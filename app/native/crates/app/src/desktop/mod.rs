@@ -101,7 +101,7 @@ pub fn add(app: App<State>) -> App<State> {
         .on_open_url(|s, url, _| {
             open();
             if let Some(pair) = links::pair(url) {
-                prefill(s, &pair.hub, &pair.code);
+                ui::screens::signin::prefill(s, &pair.hub, &pair.code);
             }
         })
         .on_power(|s, event, tx| {
@@ -237,10 +237,9 @@ fn settle(s: &State, _tx: &mut Tx) {
         let new = d.menu != Some(items);
         d.menu = Some(items);
         d.app.clone().filter(|_| new)
-    }) {
-        if let Err(e) = app.set_menu(menu::items(&items)) {
-            crash::log::note(&format!("the menu: {e}"));
-        }
+    }) && let Err(e) = app.set_menu(menu::items(&items))
+    {
+        crash::log::note(&format!("the menu: {e}"));
     }
 
     let badge = notify::badge(s);
@@ -333,6 +332,3 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
-
-// TODO: `ui::screens::signin::prefill` once its branch is here.
-fn prefill(_: &mut State, _: &str, _: &str) {}

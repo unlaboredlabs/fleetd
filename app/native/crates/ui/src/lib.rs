@@ -52,5 +52,7 @@ pub fn poll(_: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// The time now, in ms since 1970.
 fn now() -> i64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as i64)
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_millis() as i64)
 }
