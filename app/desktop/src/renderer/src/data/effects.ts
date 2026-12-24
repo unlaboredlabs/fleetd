@@ -59,7 +59,18 @@ export const ordersNamed = (event: HubEvent): readonly string[] => {
 
 // What moves the Factory's figures: a merge (the train's, one outside it, a default branch that moved on its host), a
 // change's stage stamps, and the person's own acts. The hub folds them into its metrics as they land.
-const METRICS_TYPES = new Set(["pr.merged", "pr.merged_outside", "repo.advanced", "change.state", "chat.message", "decision.recorded", "app.presence"]);
+const METRICS_TYPES = new Set([
+  "pr.merged",
+  "pr.merged_outside",
+  "repo.advanced",
+  "change.state",
+  "chat.message",
+  "decision.recorded",
+  "app.presence",
+  "workstream.created",
+  "workstream.done",
+  "workstream.state",
+]);
 
 const AGENT_PREFIXES = ["task.", "lead.", "change."];
 const AGENT_TYPES = new Set(["pr.merged", "workstream.done", "project.added", "project.removed"]);
