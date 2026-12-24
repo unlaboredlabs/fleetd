@@ -209,8 +209,7 @@ pub static PAGES: [Entry; 24] = [
             find("notifications.test", "Send a test", &["test notification", "try", "alerts"]),
             find("general.updates", "Version", &["update", "check for updates", "edge", "stable", "up to date", "upgrade"]).about("Whether fleetd is up to date"),
             find("general.about", "About", &["privacy policy", "terms of service", "legal", "support", "help", "contact"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Account, "Account", At::Index(Section::Personal), all, account::page)
         .about("Your name, workspaces and devices")
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])

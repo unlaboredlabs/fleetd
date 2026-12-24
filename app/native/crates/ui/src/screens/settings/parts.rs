@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cx, El, Icon, IntoPressHandler, Side, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextStyle, Tx, TxHandler, col, el, row, text,
 };
 
 use crate::State as App;
@@ -567,6 +567,25 @@ pub fn words_button<S, M>(
     } else {
         out.disabled(true)
     }
+}
+
+/// Small words in a line that open a page in the browser.
+pub fn web_link<S>(
+    cx: &Cx<S>,
+    key: impl Into<String>,
+    words: impl Into<String>,
+    to: impl Into<String>,
+) -> El {
+    let t = theme::of(cx);
+    let (words, to) = (words.into(), to.into());
+    let out = row().key(key.into()).role("link").label(words.clone()).focusable(true);
+    out.radius(radius::XS)
+        .focus_ring(2.0, 2.0, t.focus)
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(theme::sm()).color(t.link))
+        .on_press(move |tx: &mut Tx| {
+            let _ = tx.open_url(&to);
+        })
 }
 
 /// The plus at the end of a card's title.

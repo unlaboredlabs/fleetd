@@ -27,11 +27,13 @@ pub mod pages;
 pub mod parts;
 #[cfg(test)]
 mod tests;
+mod version;
 
 use link::calls::settings::{About, Heard};
 use link::model::{Bot, BotId};
 use rune::{Cx, El, TextEdit, Tx};
 
+pub use general::{presence, tells, test_by};
 pub use pages::{Page, admin, cloud};
 
 use self::pages::{At, Hit};
@@ -49,6 +51,7 @@ pub struct State {
     /// In the search.
     typed: TextEdit,
     about: Option<About>,
+    general: general::State,
 }
 
 impl Default for State {
@@ -59,6 +62,7 @@ impl Default for State {
             bot: None,
             typed: TextEdit::new(""),
             about: None,
+            general: general::State::default(),
         }
     }
 }
@@ -101,6 +105,14 @@ pub fn show(s: &mut App, page: Page) {
     mine.typed.clear();
     mine.open = true;
     mine.page = if may { page } else { Page::General };
+    mine.general = general::State::default();
+}
+
+/// Shows a page at one of its settings, which has the keyboard then.
+pub fn show_at(s: &mut App, page: Page, key: &'static str, tx: &mut Tx) {
+    show(s, page);
+    tx.scroll_into_view(key);
+    tx.focus_when_shown(key, true);
 }
 
 /// Opens what the search or the palette found.
@@ -109,10 +121,9 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
         close(s);
         return super::go(s, Place::Connections, tx);
     }
-    show(s, hit.entry.page);
-    if let Some(find) = hit.find {
-        tx.scroll_into_view(find.key);
-        tx.focus_when_shown(find.key, true);
+    match hit.find {
+        Some(find) => show_at(s, hit.entry.page, find.key, tx),
+        None => show(s, hit.entry.page),
     }
 }
 

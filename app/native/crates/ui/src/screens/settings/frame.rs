@@ -177,7 +177,7 @@ fn index(
     for (name, count) in groups {
         let mut style = theme::sm().lh(19.0);
         style.weight = 550.0;
-        let words = t.text.mix(t.sheet, 0.44);
+        let words = t.text.alpha(0.56);
         let title = text(name).font(style).color(words).px(10.0).pb(4.0);
         let group = col().w_full().gap(1.0).role("group").label(name);
         out = out.child(group.child(title).children(lines.by_ref().take(count)));
@@ -252,7 +252,7 @@ fn side(room: Room) -> El {
 }
 
 fn search(s: &App, _: &Cx<App>, t: &'static Theme, down: Option<String>) -> El {
-    let edge = |alpha: f32| t.text.mix(t.sheet, 1.0 - alpha);
+    let edge = |alpha: f32| t.text.alpha(alpha);
     let glyph = icon(&icons::SEARCH, 14.0, t.quiet).absolute(10.0, 9.5);
     let field = text_input(&s.screens.settings.typed, theme::md())
         .key(SEARCH)
@@ -315,7 +315,7 @@ fn plain(t: &Theme) -> El {
 fn words(t: &Theme, words: &'static str, on: bool) -> El {
     let mut style = tight(theme::md(), -0.007);
     style.weight = if on { 550.0 } else { 450.0 };
-    let color = if on { t.text } else { t.text.mix(t.sheet, 0.14) };
+    let color = if on { t.text } else { t.text.alpha(0.86) };
     text(words).font(style).color(color).truncate().min_w(0.0)
 }
 
@@ -415,7 +415,7 @@ fn keep_ring(tx: &mut Tx, key: &str) {
 
 fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf: Leaf) -> El {
     let title = leaf.title.unwrap_or_else(|| entry.name.into());
-    let side = if room.narrow { 24.0 } else { 54.0 };
+    let (start_side, end_side) = if room.narrow { (24.0, 24.0) } else { (32.0, 54.0) };
     // The scrolling column keeps eight points on both sides for its bar; the title stands over the cards.
     let column = |el: El| col().w_full().px(8.0).items_center().child(el.w_full().max_w(780.0));
 
@@ -446,7 +446,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .child(row().min_w(0.0).shrink().gap(12.0).items_center().children(leaf.mark).child(words));
     let head = row().min_h(32.0).gap(16.0).items_center().justify_between();
     let head = head.child(start).children(leaf.aside);
-    let head = head.pl(side).pr(if room.narrow { 56.0 } else { side });
+    let head = head.pl(start_side).pr(if room.narrow { 56.0 } else { end_side });
     let (above, below) = if room.low { (20.0, 12.0) } else { (28.0, 20.0) };
     let cross = super::parts::glyph_button(
         cx,
@@ -460,7 +460,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .pin(None, Some(if room.low { 22.0 } else { 30.0 }), Some(18.0), None)
         .child(cross.help("Close (Esc)"));
 
-    let cards = col().gap(22.0).pt(10.0).pb(48.0).px(side).children(leaf.items);
+    let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);
     // Another page, or an item of this one, begins at its top.
     let list = col()
         .key(format!("settings.page.{:?}.{title}", entry.page))
