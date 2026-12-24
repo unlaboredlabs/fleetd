@@ -1225,6 +1225,10 @@ export function settleConnects(hub: Hub, { machineId, projectId }: ProjectRef): 
   if (chat(hub).settleConnects(r, (service) => mcpServers(hub).connected(r, service).length > 0)) state(hub, r);
 }
 
+export function settleEveryBot(hub: Hub): void {
+  for (const r of store(hub).projectsList()) settleConnects(hub, r);
+}
+
 /** A lead's reply is final: a block in it that didn't show wakes the lead to fix it; one that showed otherwise than written, with its next wake. */
 function unshown(hub: Hub, r: ProjectRef, { text, parts }: ChatMessage): void {
   if (parts?.some((p) => p.block?.kind === "ask" && p.block.connect !== undefined)) settleConnects(hub, r);
@@ -1506,7 +1510,7 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     }
     case "mcp.oauth": {
       if ((event.data as { status?: unknown } | undefined)?.status !== "connected") return;
-      for (const r of store(hub).projectsList()) settleConnects(hub, r);
+      settleEveryBot(hub);
       return;
     }
     case "write.expired": {

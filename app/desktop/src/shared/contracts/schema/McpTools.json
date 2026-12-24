@@ -9350,7 +9350,7 @@
           "type": "string"
         },
         "returnTo": {
-          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -12408,7 +12408,7 @@
           "description": "A saved HTTP or SSE server of a project."
         },
         "returnTo": {
-          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",

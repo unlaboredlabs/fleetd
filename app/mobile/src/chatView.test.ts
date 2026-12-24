@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, it } from "vitest";
-import { openAskParts, selectThread, threadRows, withScreens } from "./chatView";
+import { bubbles, openAskParts, selectThread, threadRows, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
@@ -34,4 +36,18 @@ it.each(["10:01", "10:03"])("updates the streaming reply without losing a change
   expect(check([dismissed, longer]).openAsks.size).toBe(0);
   const final = [dismissed, { ...longer, state: "sent" as const }];
   expect(check(final).arrivalItems).toBe(final);
+});
+
+it("shows an ask for a service as its Connect button until it is connected, and choices whole", () => {
+  const ask = (part: object) => {
+    const block = { v: 1, kind: "ask", question: "To mail your report", connect: "google" };
+    const text = "ask";
+    return bubbles({ text, message: { parts: [{ start: 0, end: 3, block, ...part }] } } as never)[0];
+  };
+  expect(ask({})).toMatchObject({ kind: "ask", connect: "google" });
+  expect(ask({ dismissed: true, connected: true })).toMatchObject({ connect: "google", connected: true });
+  // The choices' buttons grow with their words, in the chat and on the bot's page.
+  const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
+  expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);
+  expect(source("screens/manage/SimpleInfo.tsx")).not.toContain("numberOfLines");
 });

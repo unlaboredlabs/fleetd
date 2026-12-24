@@ -6,6 +6,7 @@ import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
 import { space, TOUCH, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
+import { ConnectButton } from "../../ui/ConnectButton";
 import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
 import { artifactsShown } from "../artifacts/model";
@@ -106,7 +107,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
               <Text style={[type.title3, { color: theme.label }]}>{request.title}</Text>
               {request.context ? <Text style={quiet}>{request.context}</Text> : null}
               <View style={styles.options}>
-                {request.options?.length ? request.options.map((option, index) => (
+                {request.connect ? <ConnectButton service={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
                   <Pressable key={index} accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
                     style={({ pressed }) => [styles.choice, { backgroundColor: theme.accentSoft, opacity: pressed || !ready ? 0.55 : 1 }]}
                     onPress={() => {
@@ -116,7 +117,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
                     <Text style={[type.subhead, styles.label, { color: theme.accent }]}>{option}</Text>
                   </Pressable>
                 )) : <Button kind="plain" label={request.action} onPress={() => open(request.id)} />}
-                {request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
+                {request.connect || request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
               </View>
             </View>
           ))}

@@ -4,6 +4,7 @@
 // its URL (notion, notion-2, or a name the person gives it), signed in, given bots and disconnected on its own; one
 // saved by hand at an entry's URL is an account of it too. Another service is one more record in NAMED.
 import type { McpScope, McpServer, McpServerSetInput, McpValue, McpValueSet } from "../../../shared/contracts";
+import { CONNECTS, urlKey } from "../../../shared/contracts/connect";
 import { NOTION_MARK } from "../connections/logos";
 
 export interface Named {
@@ -25,8 +26,8 @@ export interface Named {
 export const NAMED: ReadonlyArray<Named> = [
   {
     id: "paper",
-    label: "Paper",
-    url: "https://mcp.paper.design",
+    label: CONNECTS.paper.label,
+    url: CONNECTS.paper.url,
     name: "paper",
     what: "Work on your designs",
     kind: "Design",
@@ -36,8 +37,8 @@ export const NAMED: ReadonlyArray<Named> = [
   {
     // Notion's hosted MCP server: OAuth with dynamic client registration, so Connect is a sign-in and nothing else.
     id: "notion",
-    label: "Notion",
-    url: "https://mcp.notion.com/mcp",
+    label: CONNECTS.notion.label,
+    url: CONNECTS.notion.url,
     name: "notion",
     what: "Read and write your pages",
     kind: "Documents",
@@ -45,17 +46,6 @@ export const NAMED: ReadonlyArray<Named> = [
     mark: NOTION_MARK,
   },
 ];
-
-/** A URL as two that reach the same server compare: host in lower case, no trailing slash, no query. */
-const urlKey = (url: string): string | null => {
-  try {
-    const u = new URL(url.trim());
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/u, "")}`;
-  } catch {
-    return null;
-  }
-};
 
 const urlOf = (server: McpServer): string | null => (server.transport.type === "stdio" ? null : server.transport.url);
 

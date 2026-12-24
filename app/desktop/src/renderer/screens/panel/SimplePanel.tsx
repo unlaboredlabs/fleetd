@@ -7,7 +7,7 @@ import { projectKey } from "../../src/data/store";
 import { Button } from "../../ui";
 import { useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
-import { DismissAsk } from "../chat/blocks/Ask";
+import { ConnectButton, DismissAsk } from "../chat/blocks/Ask";
 import { goToMessage, usePins } from "../chat/pins/pins";
 import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
@@ -79,9 +79,9 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
             <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
               <span>{request.title}</span>
               {request.context ? <small>{request.context}</small> : null}
-              {request.options?.length ? (
+              {request.connect || request.options?.length ? (
                 <div className={styles.choices}>
-                  {request.options.map((text, index) => (
+                  {request.connect ? <ConnectButton service={request.connect} disabled={!live || !ready || pending} /> : request.options?.map((text, index) => (
                     <Button key={index} wrap variant="secondary" disabled={!live || !ready || pending} onClick={() => {
                       void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
                       if (window.matchMedia("(max-width: 700px)").matches) panel?.toggle();

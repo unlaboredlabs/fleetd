@@ -3,7 +3,7 @@
 // project flow, its watchers' words, its approvals', who merges' and payments' words, the prose
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
 // state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), custom MCPs and Tailscale's words and logo, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
-// fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
+// the services a bot asks to connect (connect.ts), fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
 // GitCafe's and Origin's state in a line, and what the app's icon counts. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
@@ -54,6 +54,7 @@ export type {
   ChatWaitNotice,
   ChatMessage,
   ChatMessageEventData,
+  McpServer,
   MemoryChange,
   CommandApprovalItem,
   SecretRequestItem,
@@ -196,6 +197,9 @@ export {
 export { connectionModel } from "../../desktop/src/shared/connections";
 export { modelFrom, modelLabel, modelName, modelWords, ranName } from "../../desktop/src/shared/modelLabel";
 export { googleConnected, type AgentProviderId } from "../../desktop/src/shared/agentProviders";
+export { type Connect, connectedLine, connectOf, CONNECTS, reaches } from "../../desktop/src/shared/contracts/connect";
+export { CONNECT_STEP } from "../../desktop/src/renderer/screens/connections/google";
+export { NAMED, namedInput } from "../../desktop/src/renderer/screens/settings/namedServers";
 export { TAILSCALE_MARK } from "../../desktop/src/renderer/screens/connections/logos";
 export {
   isTailnetHost,

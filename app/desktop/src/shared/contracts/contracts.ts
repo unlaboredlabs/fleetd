@@ -4977,7 +4977,7 @@ export type GoogleConnectInput = {
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;
@@ -6938,7 +6938,7 @@ export type McpOauthStartInput = {
   /** A saved HTTP or SSE server of a project. */
   name: McpServerName;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;

@@ -17,6 +17,7 @@ import { keepPasted } from "./pasted.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administers } from "../people/roles.ts";
+import { settleEveryBot } from "../chat/flow.ts";
 import { people } from "../people/store.ts";
 import {
   forSession,
@@ -72,7 +73,12 @@ export function register(tools: Registry): void {
     // Each with its last Test's failure while it stands: the apps show it as not working.
     return { global: s.withTests(s.list({ kind: "global" })), project, ...(projects !== undefined ? { projects } : {}), google: googleState(hub) };
   });
-  tools.add("mcp_server_set", (hub, caller, input) => set(hub, caller, input));
+  tools.add("mcp_server_set", async (hub, caller, input) => {
+    const out = await set(hub, caller, input);
+    // Turned on, or given to a bot whose chat asks for it.
+    settleEveryBot(hub);
+    return out;
+  });
   tools.add("mcp_server_remove", async (hub, caller, input) => {
     const scope = checkScope(input.scope);
     const s = mcpServers(hub);

@@ -1,7 +1,10 @@
 import { useState } from "react";
 import type { AskBlock, ChatAskDismissInput, ChatReplyTo } from "../../../../shared/contracts";
 import { useDataLayer } from "../../../src/data/react";
-import { Button, Text, toast } from "../../../ui";
+import { type Connect, CONNECTS } from "../../../../shared/contracts/connect";
+import { ConnectionsSheet } from "../../connections/sheet";
+import { connectService } from "../../connections/state";
+import { Button, preloadOnReach, Text, toast } from "../../../ui";
 import { useBubbleActions } from "../actions";
 import b from "./blocks.module.css";
 
@@ -20,6 +23,15 @@ export function DismissAsk({ input, disabled, onDismiss }: { input: ChatAskDismi
   );
 }
 
+/** Opens Connections at `service`; the hub tells the bot once it is connected. */
+export function ConnectButton({ service, disabled }: { service: Connect; disabled: boolean }) {
+  return (
+    <Button variant="primary" disabled={disabled} onClick={() => connectService(service)} {...preloadOnReach(ConnectionsSheet)}>
+      Connect {CONNECTS[service].label}
+    </Button>
+  );
+}
+
 export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | undefined; replyTo: ChatReplyTo | undefined }) {
   const actions = useBubbleActions();
   const options = ask.options ?? ["Approve", "Deny"];
@@ -30,7 +42,7 @@ export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | 
         <Text size="xs" tone="quiet">{answer}</Text>
       ) : (
         <div className={b.actions}>
-          {options.map((o, i) => (
+          {ask.connect !== undefined ? <ConnectButton service={ask.connect} disabled={!actions || !replyTo} /> : options.map((o, i) => (
             <Button key={o} wrap variant={ask.options === undefined ? (i === 0 ? "primary" : "secondary") : "secondary"} disabled={!actions || !replyTo} onClick={() => replyTo && actions?.send(o, replyTo)}>
               {o}
             </Button>

@@ -6,14 +6,18 @@ import type { AskBlock, McpServer } from "./contracts.ts";
 
 export type Connect = NonNullable<AskBlock["connect"]>;
 
-export const CONNECTS: Readonly<Record<Connect, { readonly label: string; readonly sites: readonly string[]; readonly url?: string }>> = {
+export const CONNECTS = {
   google: {
     label: "Google",
     sites: ["google.com", "accounts.google.com", "mail.google.com", "gmail.com", "calendar.google.com", "drive.google.com", "docs.google.com", "sheets.google.com"],
+    url: undefined,
   },
   notion: { label: "Notion", sites: ["notion.so", "notion.com"], url: "https://mcp.notion.com/mcp" },
   paper: { label: "Paper", sites: ["paper.design", "app.paper.design"], url: "https://mcp.paper.design" },
-};
+} satisfies Record<Connect, { label: string; sites: string[]; url: string | undefined }>;
+
+/** What a settled ask says in its button's place. */
+export const connectedLine = (service: Connect): string => `${CONNECTS[service].label} is connected`;
 
 /** The service whose own page `host` is. */
 export function connectFor(host: string): Connect | undefined {
@@ -36,9 +40,13 @@ export const urlKey = (url: string): string | null => {
 export function connectOf(server: Pick<McpServer, "provider" | "transport">): Connect | undefined {
   if (server.provider !== undefined) return "google";
   const key = server.transport.type === "stdio" ? null : urlKey(server.transport.url);
-  return key === null ? undefined : (Object.keys(CONNECTS) as Connect[]).find((c) => CONNECTS[c].url !== undefined && urlKey(CONNECTS[c].url) === key);
+  return key === null ? undefined : (Object.keys(CONNECTS) as Connect[]).find((c) => urlKey(CONNECTS[c].url ?? "") === key);
 }
 
-/** The service a server is signed in to and on for. */
-export const connectedTo = (server: Pick<McpServer, "provider" | "transport" | "enabled" | "oauth">): Connect | undefined =>
-  server.enabled && server.oauth?.status === "connected" ? connectOf(server) : undefined;
+type Reached = Pick<McpServer, "provider" | "transport" | "oauth" | "headers">;
+/** The service a server reaches: signed in to, or saved by hand with a key of its own. */
+export const reaches = (server: Reached): Connect | undefined =>
+  (server.oauth === undefined ? (server.headers ?? []).length > 0 : server.oauth.status === "connected") ? connectOf(server) : undefined;
+
+/** The service a server that is on reaches. */
+export const connectedTo = (server: Reached & Pick<McpServer, "enabled">): Connect | undefined => (server.enabled ? reaches(server) : undefined);
