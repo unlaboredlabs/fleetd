@@ -229,28 +229,199 @@ pub struct CheckItem {
     pub active: bool,
 }
 
+/// What went wrong and what to do about it, worded by the hub when it answered and by the link when it didn't.
+/// `code` is the hub's (`pair_code_invalid`, `pair_code_expired`…) or empty; backticks in the words are code.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trouble {
+    pub code: String,
+    pub message: String,
+    pub fix: Option<String>,
+}
+
+/// The link's state, as facts for the window to word. `hub` is the workspace's address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Conn {
     /// Before the store has been read.
     #[default]
     Starting,
-    SignedOut,
-    Connecting,
-    Live,
-    /// No link; the app shows what the store holds and `link` tries again by itself.
+    /// `note`: why, when it isn't the person's own doing.
+    SignedOut {
+        note: Option<String>,
+    },
+    /// `attempt` counts from 1 since the link was last up.
+    Connecting {
+        hub: String,
+        attempt: u32,
+    },
+    Live {
+        hub: String,
+        protocol: u32,
+    },
+    /// No link; the app shows what the store holds and the link tries again by itself at `retry_at`.
     Offline {
-        why: String,
+        hub: String,
+        cloud: bool,
+        cause: Cause,
+        retry_at: i64,
     },
     /// The hub refused the key: only signing in again helps.
     Refused {
-        why: String,
+        hub: String,
+        message: String,
     },
+}
+
+/// Why there is no link.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cause {
+    pub why: Why,
+    /// The link had been up when it ended.
+    pub was_open: bool,
+    /// This run was connected to this hub a moment ago, so its address is right.
+    pub known: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// Nothing listens there.
+    Refused,
+    NotFound,
+    TimedOut,
+    NoRoute,
+    Reset,
+    /// The secure connection failed, in the TLS library's words.
+    Tls(String),
+    /// Something answered that doesn't speak HTTP.
+    NotHttp,
+    /// An HTTP answer in place of the link.
+    Http(u16),
+    /// The hub closed it. 1001 and 1012 are a restart.
+    Closed {
+        code: u16,
+        reason: String,
+    },
+    /// It never finished connecting. `opened`: something did accept the link.
+    NotReady {
+        opened: bool,
+    },
+    /// It went silent.
+    Silent,
+    Other(String),
+}
+
+impl Default for Why {
+    fn default() -> Self {
+        Why::Closed {
+            code: 1006,
+            reason: String::new(),
+        }
+    }
+}
+
+/// Where the workspace's key is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyStore {
+    /// The system's own: the Mac's keychain, the desktop's keyring on Linux.
+    #[default]
+    Keychain,
+    /// A file only this user can read, not encrypted: on a Linux without a keyring.
+    File,
+}
+
+/// What the pairing screen starts from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairStart {
+    /// The hub `fleetd init` or `fleetd pair` on this computer left a pairing code for.
+    pub app_pair: Option<AppPair>,
+    /// Such a code was there and not trusted, and why.
+    pub problem: Option<Trouble>,
+    /// The hub that answers there, or else at the address `fleetd init` uses.
+    pub answers: Option<Answers>,
+    pub key_store: KeyStore,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppPair {
+    pub hub: String,
+    pub expired: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answers {
+    pub hub: String,
+    pub version: String,
+    pub protocol: u32,
+}
+
+/// A sign-in to fleetd cloud, step by step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignInStep {
+    /// The browser is open at `url`; the link waits for it to come back.
+    Waiting {
+        url: String,
+    },
+    /// Signed in, with something to choose first; `Command::SignInFinish` goes on.
+    Arrived {
+        email: String,
+        invitations: Vec<Invitation>,
+        can_make: bool,
+    },
+    /// The workspaces of the account, each with what kept it from being added; `picked` is the one now on show.
+    Done {
+        email: String,
+        teams: Vec<(String, Option<Trouble>)>,
+        picked: Option<String>,
+    },
+    Failed(Trouble),
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Invitation {
+    pub name: String,
+    pub invited_by: Option<String>,
+    pub role: String,
+}
+
+/// A computer of the workspace.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub box_pub_key: String,
+    /// The hub's word: `online`, `offline`, or one newer than this build.
+    pub status: String,
+    pub agents_mac: bool,
 }
 
 /// link → app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Conn(Conn),
+    /// Where the key just written is kept.
+    Keys(KeyStore),
+    /// The answer to `Command::PairLook`.
+    PairStart(PairStart),
+    /// How a pairing ended: the workspace's name, or what went wrong.
+    Pair(Result<String, Trouble>),
+    /// Once, at the start: whether this build can sign in to fleetd cloud, and who is.
+    Cloud {
+        available: bool,
+        email: Option<String>,
+    },
+    SignIn(SignInStep),
+    /// The workspace's computers, whole.
+    Machines(Vec<Machine>),
+    /// What the hub says it can do, whole.
+    Features(Vec<String>),
+    /// How far a new bot's clone is.
+    Clone {
+        add_id: String,
+        phase: String,
+        percent: Option<f64>,
+    },
+    /// When notifications are quiet, from and to.
+    Quiet(Vec<(i64, i64)>),
     /// Every workspace, the one on show, and who is signed in there.
     Workspaces {
         all: Vec<Workspace>,
@@ -306,9 +477,35 @@ pub enum Command {
         address: String,
         code: String,
     },
+    /// Ask what there is to pair with; `Event::PairStart` answers.
+    PairLook,
+    /// Pair with the code `Event::PairStart` found on this computer.
+    PairAuto,
+    /// Connect with a key made elsewhere.
+    PairKey {
+        address: String,
+        key: String,
+    },
     /// Sign in to fleetd cloud in the browser.
     SignIn,
+    SignInCancel,
+    /// Open the browser again at the same page.
+    SignInReopen,
+    /// Go on from `SignInStep::Arrived`: the invitations to accept, by their place, and whether to make a workspace.
+    SignInFinish {
+        join: Vec<usize>,
+        make: bool,
+    },
+    /// Not me: end the sign-in that has arrived.
+    SignInDrop,
+    /// Out of the workspace on show: its key given back, its store wiped.
     SignOut,
+    /// The same with nothing said to the hub, for one that refused the key or is gone.
+    Forget,
+    /// Try now: the person asked, the computer woke, or its network changed.
+    Retry,
+    Woke,
+    NetworkChanged,
     /// Show this workspace instead.
     Switch(String),
     /// The person's pins and sections, whole, as they now are.
