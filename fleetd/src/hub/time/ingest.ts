@@ -108,7 +108,8 @@ export function who(c: Database, machine: string, thread: string): Who {
 }
 
 
-/** The orders a lead run served: the newest wake of that lead at or before the run's start. */
+/** The orders a lead run served: the newest wake of that lead at or before the run's start. A wake is kept under its
+ * bot's machine, which may not be the one the lead runs on. */
 function leadRunOrders(c: Database, machine: string, thread: string, run: string, startMs: number): string[] {
   const known = c
     .query<{ workstream_id: string }, [string, string, string]>(
@@ -119,7 +120,9 @@ function leadRunOrders(c: Database, machine: string, thread: string, run: string
   if (known.length > 0) return known.filter((w) => w !== "");
   const wake = c
     .query<{ workstreams: string }, [string, string, number, number]>(
-      `SELECT workstreams FROM time_wakes WHERE machine_id = ?1 AND thread_id = ?2 AND at_ms <= ?3
+      `SELECT workstreams FROM time_wakes
+       WHERE machine_id = COALESCE((SELECT machine_id FROM leads WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2), ?1)
+         AND thread_id = ?2 AND at_ms <= ?3
          AND at_ms >= ?4 ORDER BY at_ms DESC LIMIT 1`,
     )
     .get(machine, thread, startMs + 2_000, startMs - WAKE_SLACK_MS);

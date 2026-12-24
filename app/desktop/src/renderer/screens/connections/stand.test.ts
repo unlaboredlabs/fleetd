@@ -36,8 +36,12 @@ it("gives everything that is wrong its words and its fix", () => {
     unsigned: ["Not signed in yet.", "Sign in"],
     tailnet: ["It needs Tailscale, which isn't connected.", "Connect Tailscale"],
   });
-  const webhook = { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401" } as unknown as Connection["webhook"];
-  expect(appStand({ webhook } as Connection)).toEqual({ trouble: { text: "It isn't getting your bots' replies. Your receiver answered 401.", tone: "danger" }, fix: { kind: "webhook", label: "Fix" } });
+  const failing = { access: "send", lastUsedAt: AT, webhook: { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401" } } as Connection;
+  expect(appStand(failing)).toEqual({ trouble: { text: "It can message your bots, but isn't told when they answer.", tone: "warning" }, fix: { kind: "webhook", label: "Details" } });
+  const stopped = { access: "send", lastUsedAt: AT, webhook: { url: "https://bots.example.com/fleetd", stopped: "Your receiver answered 410 Gone, so fleetd stopped sending events. Set the address again to start." } } as Connection;
+  expect(appStand(stopped)).toEqual({ trouble: { text: "It can message your bots, but its webhook was stopped.", tone: "warning" }, fix: { kind: "webhook", label: "Details" } });
+  const unused = { access: "send", lastUsedAt: null, webhook: { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401." } } as Connection;
+  expect(appStand(unused)).toEqual({ trouble: { text: "Not used yet, and isn't told when your bots answer.", tone: "warning" }, fix: { kind: "webhook", label: "Details" } });
 });
 
 it("says why a Test got no answer in plain words, and keeps the server's own", () => {

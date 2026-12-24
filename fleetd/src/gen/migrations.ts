@@ -287,6 +287,7 @@ import m283 from "../hub/store/migrations/202612231500_model_setup.sql" with { t
 import m284 from "../hub/store/migrations/202612231827_repo_remote_used.sql" with { type: "text" };
 import m285 from "../hub/store/migrations/202612231834_chat_reads.sql" with { type: "text" };
 import m286 from "../hub/store/migrations/202612232035_ai_connections.sql" with { type: "text" };
+import m287 from "../hub/store/migrations/202612241210_usage_tokens.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -576,4 +577,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612231827_repo_remote_used", sql: m284 },
   { name: "202612231834_chat_reads", sql: m285 },
   { name: "202612232035_ai_connections", sql: m286 },
+  { name: "202612241210_usage_tokens", sql: m287 },
 ];

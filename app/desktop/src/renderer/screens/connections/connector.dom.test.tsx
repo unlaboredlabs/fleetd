@@ -149,21 +149,64 @@ it("gives a member the list and the address, without making keys or changing row
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Make a key")).toBe(false);
 });
 
-it("says what is wrong with a key on its own row, in its place, with the fix one press away and nothing over the list", async () => {
-  const hook = { url: "https://bots.example.com/fleetd", lastDeliveredAt: AT, lastError: "Your receiver answered 401." };
-  const made = (id: string, name: string, webhook: Connection["webhook"]): Connection => ({ id, name, via: "key", access: "send", bots: null, createdAt: AT, lastUsedAt: AT, webhook });
-  list = { ...list, connections: [...list.connections, made("con_bbbbbbbb", "deploy-script", hook), made("con_cccccccc", "nightly", null)] };
+it("shows a calm note when only a webhook fails, and puts the receiver's answer and repair on the app's page", async () => {
+  const hook = { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401." };
+  const stoppedHook = { url: "https://stopped.example.com/fleetd", stopped: "Your receiver answered 410 Gone, so fleetd stopped sending events. Set the address again to start." };
+  const made = (id: string, name: string, webhook: Connection["webhook"], lastUsedAt: string | null = AT): Connection => ({ id, name, via: "key", access: "send", bots: null, createdAt: AT, lastUsedAt, webhook });
+  list = {
+    ...list,
+    connections: [
+      ...list.connections,
+      made("con_bbbbbbbb", "deploy-script", hook),
+      made("con_cccccccc", "nightly", null),
+      made("con_dddddddd", "unused-app", hook, null),
+      made("con_eeeeeeee", "gone-app", stoppedHook),
+    ],
+  };
   await render(true);
   const rows = [...document.querySelectorAll<HTMLElement>("[data-connection]")];
-  expect(rows.map((r) => r.dataset.connection)).toEqual(["con_aaaaaaaa", "con_bbbbbbbb", "con_cccccccc"]);
-  expect(rows.map((r) => r.querySelector("[role='status']")?.textContent ?? null)).toEqual([null, "It isn't getting your bots' replies. Your receiver answered 401.", null]);
-  // The window begins with its title and the list; the trouble is said once, on its row.
+  expect(rows.map((r) => r.dataset.connection)).toEqual(["con_aaaaaaaa", "con_bbbbbbbb", "con_cccccccc", "con_dddddddd", "con_eeeeeeee"]);
+  expect(rows.map((r) => r.querySelector("[role='status']")?.textContent ?? null)).toEqual([
+    null,
+    "It can message your bots, but isn't told when they answer.",
+    null,
+    "Not used yet, and isn't told when your bots answer.",
+    "It can message your bots, but its webhook was stopped.",
+  ]);
+  for (const r of [rows[1], rows[3], rows[4]]) {
+    expect(r?.querySelector("[role='status']")?.getAttribute("data-tone")).toBe("warning");
+  }
+  // The list stays calm: no alert banner and no raw 401 on the row itself.
   expect(document.querySelector("[role='alert']")).toBeNull();
   expect(document.querySelector("[data-screen='connections'] h3")?.textContent).toBe("Can message your bots");
-  expect(document.body.textContent.split("401").length).toBe(2);
-  await click([...(rows[1]?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Fix") as HTMLButtonElement);
+  expect(document.body.textContent).not.toContain("401");
+
+  // Pressing Details opens the app's page with the same calm note, the receiver's answer and what to do.
+  await click([...(rows[1]?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Details") as HTMLButtonElement);
+  expect(document.querySelector("[data-screen='connections.item']")).not.toBeNull();
+  const pageStatus = document.querySelector("[data-screen='connections.item'] [role='status']");
+  expect(pageStatus?.getAttribute("data-tone")).toBe("warning");
+  expect(pageStatus?.textContent).toContain("It can message your bots, but isn't told when they answer.");
+  expect(pageStatus?.textContent).toContain("Your receiver answered 401. Ask the app to set its webhook again.");
+
+  // From the page, Change opens the Webhook dialog with the address, Test, and the same note.
+  await click(button("Change"));
   expect(document.querySelector<HTMLInputElement>("input[aria-label='Webhook address']")?.value).toBe(hook.url);
   expect(button("Test")).toBeDefined();
+});
+
+it("lets a member press Details on a failing webhook to read the app's page without admin buttons", async () => {
+  const hook = { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401." };
+  list = {
+    ...list,
+    canManage: false,
+    connections: [{ id: "con_bbbbbbbb", name: "Grok bot", via: "key", access: "send", bots: null, createdAt: AT, lastUsedAt: AT, webhook: hook }],
+  };
+  await render(true);
+  await click(button("Details"));
+  expect(document.querySelector("[data-screen='connections.item']")).not.toBeNull();
+  expect(document.body.textContent).toContain("Your receiver answered 401. Ask the app to set its webhook again.");
+  expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Change")).toBe(false);
 });
 
 it("goes back from an MCP not saved to the list as it was, on the tile that opened it", async () => {
