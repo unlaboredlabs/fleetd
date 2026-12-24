@@ -104,6 +104,53 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
       await snap("newbot-making");
     },
   ],
+  automations: [
+    "typical",
+    async ({ app, snap }) => {
+      await opens(app, "Automations");
+      await app.at("automation.au_fixtureDeps1");
+      await snap("automations-list");
+      await app.tap("automation.au_fixtureDeps1.more");
+      await app.at("menu-1");
+      await snap("automations-menu");
+      await app.tap("menu-1");
+      await app.at("automations.prompt");
+      await nap(200);
+      await snap("automations-edit");
+      await app.tap("settings.back");
+      await app.tap("automation.au_fixtureDeps1.runs");
+      await app.see("Run history");
+      await snap("automations-runs");
+      await app.tap("settings.back");
+      await app.tap("automation.au_fixtureDeps1.more");
+      await app.tap("menu-3");
+      await app.at("automations.delete.sure");
+      await nap(200);
+      await snap("automations-delete");
+      await app.tap("automations.delete.keep");
+      await app.tap("automations.watch");
+      await app.at("automations.every");
+      await snap("automations-watch");
+      await app.tap("settings.back");
+      await app.tap("automations.add");
+      await app.at("automations.name");
+      await app.type("Weekly digest");
+      await snap("automations-new");
+      await app.tap("automations.repeat.Once");
+      await snap("automations-once");
+      await app.tap("automations.repeat.Cron");
+      await snap("automations-cron");
+    },
+  ],
+};
+
+/** A page of the open bot's settings, by the bot's menu and the sidebar. */
+const opens = async (app: Drive["app"], page: string) => {
+  await app.tap("row.devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+  // A narrow window keeps the panel, which has the way there, out of sight.
+  if (width === "narrow") await app.tap("panel.show");
+  await app.tap("panel.settings");
+  await app.tap(`page.${page}`);
 };
 
 const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));

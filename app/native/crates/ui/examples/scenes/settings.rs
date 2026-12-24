@@ -16,7 +16,7 @@ use ui::screens::updates::Step;
 use crate::fixture;
 
 /// The sheet over the made-up workspace, its asker an admin there.
-fn on(s: &mut State, page: Page) {
+pub fn on(s: &mut State, page: Page) {
     *s = fixture::load("typical", "storefront");
     let about = About {
         version: "0.9.4+20261123.5877c50".into(),
@@ -105,7 +105,7 @@ fn trouble(message: &str, fix: &str) -> Trouble {
     }
 }
 
-fn offline(s: &mut State) {
+pub fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
         cloud: false,
