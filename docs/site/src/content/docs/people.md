@@ -30,7 +30,9 @@ This prints the link, plus a code and address they can type in instead.
 | Admin | All that, plus change a bot's safety settings, delete a bot, invite people, change roles and change workspace settings |
 | Owner | All that, plus manage other owners |
 
-Every bot is open to everyone on the workspace. The **Workspace** settings show only to owners and admins.
+Every bot is open to everyone on the workspace. In the **Workspace** settings a member finds **People**, to read only:
+everyone's name and role, and their own spending. Only they and the owners and admins see that spending. The other
+Workspace pages are for owners and admins.
 
 ### A bot's safety settings {#bot-safety}
 
@@ -45,7 +47,8 @@ Only owners and admins change these, in the apps, from a terminal or through a l
 
 A member sees each one as it is set, with "Only admins can change this." The workspace refuses a member's change too. A lead asked by a member to change one of these says it can't.
 
-When an admin deletes a bot, everyone else who wrote in its chat or started its work is told who deleted it.
+When an admin deletes a bot, everyone else who wrote in its chat or started its work is told who deleted it. A chat
+that is open says who archived or deleted the bot, where the message field was.
 
 A workspace on fleetd cloud holds up to 50 people. For more, write to support@fleetd.dev. A workspace you run yourself
 has no limit.
@@ -54,7 +57,7 @@ has no limit.
 
 In **Settings › Workspace › People**, each person's row has their role, devices and Claude account. Change a role or remove someone from there.
 
-Removing someone signs out every device of theirs at once. What they did keeps their name, and their bots stay.
+Removing someone signs out every device of theirs at once, and their app says they're no longer in the workspace. What they did keeps their name, and their bots stay.
 
 From a terminal on the workspace machine, or on any computer after `fleetd login`:
 
@@ -119,6 +122,8 @@ A change applies to agents started after it. See [Security](/docs/security#claud
 ## Who did what {#attribution}
 
 Chat messages, approvals, secrets, decisions and checklist ticks each show who did them. With more than one person on the workspace, the lead knows who is writing and answers them by name.
+
+An approval says who it waits on, "Waiting on Max". Anyone who could answer it before still can. Once answered it says "Approved by Ada" or "Denied by Ada", and that line stays in the chat. The apps tell you when a request of your own is done, not a teammate's.
 
 Owners and admins see the workspace's changes in one place, by name, in the [audit log](/docs/audit-log).
 

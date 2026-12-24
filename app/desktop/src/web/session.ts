@@ -12,6 +12,7 @@
 // Every call but a GET carries `x-fleetd-web: 1`, which a page on another origin can't send without a preflight the
 // cloud never answers.
 // Plain checks, not zod: this runs before the web app's first chat (shared/check.ts).
+import { notInWords } from "../shared/hub";
 import { isFields, isList, isOptional, isText, type Fields } from "../shared/check";
 import { parseHash, toHash } from "../renderer/screens/shell/routes";
 
@@ -259,7 +260,7 @@ export const withCarried = (session: WebSession, carried: readonly string[]): We
   carried.length === 0 ? session : { ...session, removed: [...new Set([...session.removed, ...carried])] };
 
 /** The one line a person removed from teams reads at their next sign-in. */
-export const removedLine = (teams: readonly string[]): string => `You were removed from ${teams.join(", ")}.`;
+export const removedLine = (teams: readonly string[]): string => teams.length < 2 ? notInWords(teams[0] ?? "that workspace") : `You’re no longer in ${teams.slice(0, -1).join(", ")} and ${teams[teams.length - 1] ?? ""}. Ask their owners if that’s a mistake.`;
 
 /**
  * Whom the person was removed from, as the session says it once (the cloud forgets it as it answers), kept until a

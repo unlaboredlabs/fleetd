@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type SecretRequestItem, proposal, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -50,7 +50,7 @@ import { askOf, chatScreens, inChat } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
-import { answerProblem, approvalOutcome, botCard, botItemNow, waitsOnMe } from "../lists";
+import { answerProblem, approvalOutcome, botCard, botItemNow, waitsOnMe, waitsOnOther } from "../lists";
 import { parseInline } from "../markdown";
 import { type Palette, shape, space, type, useTheme } from "../theme";
 import { upload } from "../upload";
@@ -72,6 +72,8 @@ import { HoldMenu } from "../ui/HoldMenu";
 import { ArtifactLinks, Grid, Markdown } from "../ui/Markdown";
 import { FileBubble, ImageBubble, ImageStrip, ImageViewer, type OpenedImage } from "../ui/Media";
 import { shareFile } from "../shareFile";
+import { setArchived } from "./manage/api";
+import { errorWords } from "./manage/parts";
 import { RevealArea, Revealed } from "../ui/Reveal";
 import type { MenuItem } from "../ui/Menu";
 import { bubbleIn, dur, ease, glide, PRESSED_OPACITY, useReduceMotion } from "../ui/motion";
@@ -187,6 +189,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         me: state.me,
         projectsLoaded: state.projects !== undefined,
         project: proj,
+        deletedBy: proj === undefined ? state.deletedBy?.[chatKey] : undefined,
         chatState: state.chatStates[chatKey],
         chatRaw,
         latest: chatRaw === undefined ? state.latest[chatKey] : undefined,
@@ -312,7 +315,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
   const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const { newestFirst, openAsks, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
-  const title = project?.title ?? "Chat";
+  // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
+  const deletedBy = slice?.deletedBy;
+  const lastTitle = useRef("Chat");
+  useEffect(() => {
+    if (project !== undefined) lastTitle.current = project.title;
+  }, [project]);
+  const title = project?.title ?? lastTitle.current;
   // The iPhone Duo unfolded has no top inset (its status is a column at the right, `insets.right`), yet iOS lays its
   // own bars, the list's beside the chat among them, a status bar's height down: the chat's bar lines up with them.
   const barTop = insets.top > 0 ? insets.top : BAR_TOP_BARE;
@@ -360,9 +369,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     [session, chatKey],
   );
 
-  // Removed elsewhere (the desktop app, another phone) while open: back to the list, as nothing is left to show. A tick
-  // later, never in the commit that removed it.
-  const gone = slice?.projectsLoaded === true && project === undefined;
+  // Removed by you elsewhere (the desktop app, another phone), or with no one to name, while open: back to the list, as
+  // nothing is left to show. A tick later, never in the commit that removed it.
+  const byOther = deletedBy !== undefined && (me === undefined || deletedBy.personId !== me);
+  const gone = slice?.projectsLoaded === true && project === undefined && !byOther;
   useEffect(() => {
     if (!gone) return;
     const timer = setTimeout(() => {
@@ -381,7 +391,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, me), quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
-  const openInfo = useCallback(() => navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } }), [navigation, chatKey]);
+  const openInfo = useCallback(() => {
+    if (!byOther) navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } });
+  }, [navigation, chatKey, byOther]);
   // iOS's bar, in the Duo's side-strip poses only: its Back and Info in the strip, the title in it as on Android. Beside
   // the list (the Duo unfolded) no Info stands apart in the strip, a pane away from the chat: the title capsule opens it,
   // with Messages' chevron, as Messages' does there.
@@ -1101,16 +1113,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               ) : null
             }
           >
-            <Composer
-              chatKey={chatKey}
-              placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
-              onSend={onComposerSend}
-              upload={onComposerUpload}
-              bottomInset={insets.bottom}
-              onStop={own && stoppable ? stop : undefined}
-              onHeight={setComposerHeight}
-              mentionables={mentionables}
-            />
+            {project === undefined && byOther ? (
+              <PutAway words={deletedWords(deletedBy, me)} bottomInset={insets.bottom} onHeight={setComposerHeight} />
+            ) : project !== undefined && isArchived(project) ? (
+              <PutAway words={archivedWords(project, me)} project={project} bottomInset={insets.bottom} onHeight={setComposerHeight} />
+            ) : (
+              <Composer
+                chatKey={chatKey}
+                placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
+                onSend={onComposerSend}
+                upload={onComposerUpload}
+                bottomInset={insets.bottom}
+                onStop={own && stoppable ? stop : undefined}
+                onHeight={setComposerHeight}
+                mentionables={mentionables}
+              />
+            )}
           </EdgeEffect>
         </KeyboardDock>
       </View>
@@ -1431,8 +1449,9 @@ function InlineBot({ chatKey, item, made, onOpen }: { chatKey: Key; item: Comman
   const session = useSession();
   const navigation = useNavigation<NavigationProp<RootParams>>();
   const now = useHubSelect((s) => botCard(item, made, s), shallowEqual);
+  const other = useHubSelect((s) => waitsOnOther(s, item.requestId));
   if (now === undefined) return null;
-  const { stage, answering, settled, forbidden, percent, key } = now;
+  const { stage, answering, settled, forbidden, percent, key, by } = now;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <BotCard
@@ -1442,6 +1461,8 @@ function InlineBot({ chatKey, item, made, onOpen }: { chatKey: Key; item: Comman
         settled={settled}
         forbidden={forbidden}
         percent={percent}
+        by={by}
+        other={other}
         onAnswer={async (d) => {
           const ok = await session.answer(item.requestId, d);
           // Answered after all, as its card already shows: nothing to say.
@@ -2407,7 +2428,33 @@ function SelectText({ text, onClose }: { text: string | null; onClose: () => voi
   );
 }
 
+/** In the composer's place on a bot nobody can write to: who archived it, with Unarchive, or who deleted it. */
+function PutAway({ words, project, bottomInset, onHeight }: { words: string; project?: ProjectSummary; bottomInset: number; onHeight: (height: number) => void }) {
+  const t = useTheme();
+  const session = useSession();
+  const [busy, setBusy] = useState(false);
+  const bringBack = (p: ProjectSummary) => {
+    setBusy(true);
+    void setArchived(session, p, false).then((r) => {
+      setBusy(false);
+      if (!r.ok) return Alert.alert(`Couldn't bring back ${p.title}`, errorWords(r.error));
+      haptics.success();
+    });
+  };
+  return (
+    <View style={[styles.putAwayBar, { paddingBottom: Math.max(bottomInset, space.sm) }]} onLayout={(e: LayoutChangeEvent) => onHeight(e.nativeEvent.layout.height)}>
+      <Glass style={styles.putAway}>
+        <Text style={[type.subhead, styles.putAwayWords, { color: t.secondary }]}>{words}</Text>
+        {project === undefined ? null : <Button label="Unarchive" kind="plain" size="small" busy={busy} onPress={() => bringBack(project)} />}
+      </Glass>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  putAwayBar: { paddingHorizontal: space.md, paddingTop: space.sm },
+  putAway: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, minHeight: 44, borderRadius: 44 / 2, borderCurve: "continuous", paddingHorizontal: space.md },
+  putAwayWords: { flexShrink: 1, paddingVertical: space.sm },
   fill: { flex: 1 },
   hidden: { opacity: 0 },
   list: { paddingHorizontal: metrics.margin, flexGrow: 1 },

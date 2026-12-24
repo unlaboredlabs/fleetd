@@ -7,9 +7,11 @@ import type { ChatMessage } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type DataLayer } from "../../src/data/queries";
+import type { ProjectRow } from "../../src/data/selectors";
 import { markShown } from "../../ui/lib/idle";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
-import { linesOf, readAll, useFollowLatest } from "./latest";
+import { latestOf, linesOf, readAll, useFollowLatest } from "./latest";
+import { toSidebar } from "./model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -113,6 +115,27 @@ describe("the sidebar's line for a proposed bot", () => {
     await push(event(2, { ...ask("denied"), updatedAt: LATER }));
     await settle();
     expect(line()).toBe("Noted");
+  });
+
+  it("does so for one that stays in the chat with who answered it", async () => {
+    const { now, push, line } = await follow([text(1, "human"), command("open")]);
+    const said = command("approved");
+    const answered = { ...said, item: { ...said.item, byPerson: { personId: "p_ada", name: "Ada" } } as unknown as NonNullable<ChatMessage["item"]>, updatedAt: LATER };
+    now.messages = [text(1, "human"), answered];
+    await push(event(2, answered));
+    expect(line()).toBe("Noted");
+  });
+
+  it("says whom a request waits on to everyone else", () => {
+    const max = { personId: "p_max", name: "Max" };
+    const said = (me: string, state = "open") => {
+      const latest = { [KEY]: latestOf([{ ...command(state), for: max }]) };
+      const row = { key: KEY, project: { ...projectRef, title: "Storefront" }, needsYou: false, state: "idle", working: false, running: 0, leadWorking: false } as unknown as ProjectRow;
+      return toSidebar([row], { me, latest })?.[0]?.line;
+    };
+    expect(said("p_ada")).toBe("Waiting on Max");
+    expect(said("p_max")).toBe("Asks for your approval");
+    expect(said("p_ada", "denied")).toBe("");
   });
 
   it.each([["a command", command], ["a secret", secret]] as const)("does so for %s answered while this computer was away, and reads it no more", async (_, ask) => {

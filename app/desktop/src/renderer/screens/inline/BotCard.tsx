@@ -74,6 +74,7 @@ export function BotCard({
   percent,
   note,
   why,
+  by,
   computer,
   forbidden,
   again,
@@ -93,6 +94,8 @@ export function BotCard({
   note?: BotNote | undefined;
   /** Why it wasn't made, kept in Details too. */
   why?: string | undefined;
+  /** Who said yes or no, on a workspace of several. */
+  by?: string | undefined;
   /** The computer it lives on, by name. */
   computer: string;
   /** The hub said this person may not answer it. */
@@ -109,7 +112,7 @@ export function BotCard({
   const look = made.projectId === undefined ? undefined : botLookOf(made.projectId);
   const paint = look === undefined ? undefined : BOT_PAINT[look.color];
   const ended = stage === "declined" || stage === "withdrawn" || stage === "expired" || stage === "failed";
-  const word = botStageWords(stage, made.repo, percent);
+  const word = botStageWords(stage, made.repo, percent, by);
   const hidden = stage === "waiting" && [made.title, made.repo, made.path].some((f) => f !== undefined && hasHidden(f));
   const line: BotNote | undefined = note ?? (hidden ? { text: HIDDEN_WARNING, tone: "warning" } : undefined);
   // The card is the bot once it is there: a click anywhere on it that isn't on a control opens it, as Open does.
@@ -182,7 +185,7 @@ export function BotCard({
         </div>
       </div>
       <span role="status" className={s.heard}>
-        {stage === "waiting" ? "" : botStageWords(stage, made.repo)}
+        {stage === "waiting" ? "" : botStageWords(stage, made.repo, undefined, by)}
       </span>
     </section>
   );

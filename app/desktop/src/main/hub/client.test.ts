@@ -342,6 +342,20 @@ describe("HubClient", () => {
     expect(hub.urls).toHaveLength(1);
   });
 
+  it("tells a removed person they are no longer in the workspace, on the open link and on the next dial", () => {
+    const refused = { phase: "refused", hub: "http://devbox:4790", message: "You're no longer in this workspace." };
+    const open = setup();
+    open.client.start();
+    open.hub.ready();
+    open.hub.close(4401, "You're no longer in this workspace.");
+    expect(open.client.state).toEqual(refused);
+    const next = setup();
+    next.client.start();
+    next.hub.open();
+    next.hub.frame({ t: "error", code: "forbidden", message: "You're no longer in this workspace.", fix: "Ask its owner if that's a mistake." });
+    expect(next.client.state).toEqual(refused);
+  });
+
   it("treats an error before ready as a refused key", () => {
     const { hub, client } = setup();
     client.start();

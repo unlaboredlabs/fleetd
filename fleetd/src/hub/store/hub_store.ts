@@ -255,6 +255,7 @@ function hydrateProject(
     repos: _repos,
     createdBy: _createdBy,
     archivedAt: _archivedAt,
+    archivedBy: _archivedBy,
     avatar: _avatar,
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,
@@ -272,6 +273,7 @@ function hydrateProject(
   const k = kept ?? {};
   if (k.createdBy) out.createdBy = k.createdBy;
   if (k.archivedAt !== undefined) out.archivedAt = k.archivedAt;
+  if (k.archivedBy !== undefined) out.archivedBy = k.archivedBy;
   if (k.avatarColor !== undefined) out.avatarColor = k.avatarColor;
   if (k.avatarShape !== undefined) out.avatarShape = k.avatarShape;
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
@@ -311,6 +313,7 @@ function nodeRow(machineId: MachineId, project: ProjectSummary): ProjectSummary 
     repos: _repos,
     createdBy: _createdBy,
     archivedAt: _archivedAt,
+    archivedBy: _archivedBy,
     avatar: _avatar,
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,

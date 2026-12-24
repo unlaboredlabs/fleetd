@@ -40,13 +40,14 @@ afterShown(loadKeys);
 /** A screen's card (ScreenCard.tsx): out of the first chat's load, there before a chat with a screen needs it. */
 const ScreenCard = preloadable(() => import("./ScreenCard").then((m) => m.ScreenCard));
 preloadWhenIdle(ScreenCard);
-import type { ChatBlock, ChatItem as InlineItem } from "../../../shared/contracts";
+import type { ChatBlock, ChatItem as InlineItem, PersonRef } from "../../../shared/contracts";
 import { imageFit } from "./attachments";
 import { TOP_BAR } from "../../../shared/frame";
 import { isBotCard } from "../../../shared/proposal";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { ArtifactCard } from "../artifacts/ArtifactCard";
 import { InlineChatItem } from "../inline";
+import { useOther, WaitsOn } from "../inline/waitsOn";
 import type { ProjectRef } from "./slots";
 import { InlineText } from "./text";
 import s from "./view.module.css";
@@ -152,9 +153,13 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
 }
 
 /** A lead's proposal to bring items from 1Password, which names its bot as an approval does. */
-function VaultImport({ project: ref, ...card }: { project: ProjectRef } & Pick<ComponentProps<typeof VaultImportCardView>, "card" | "at">) {
+function VaultImport({ project: ref, whose, ...card }: { project: ProjectRef; whose: PersonRef | undefined } & Pick<ComponentProps<typeof VaultImportCardView>, "card" | "at">) {
   const project = useData((d) => d.projects[projectKey(ref)]);
-  return <VaultImportCardView {...card} asker={project?.title} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />;
+  return (
+    <WaitsOn value={useOther(whose)}>
+      <VaultImportCardView {...card} asker={project?.title} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />
+    </WaitsOn>
+  );
 }
 
 /** An approval or a secret, ringed while it is what Show went to; its card takes the focus. */
@@ -237,7 +242,7 @@ const RowView = memo(function RowView(props: {
         return (
           <div className={s.quietRow} data-entry="event" data-glide="row">
             <Suspense fallback={<div aria-busy="true" />}>
-              <VaultImport card={r.item.message.vaultImport} at={shortClock(r.item.at)} project={project} />
+              <VaultImport card={r.item.message.vaultImport} at={shortClock(r.item.at)} project={project} whose={r.item.message.for} />
             </Suspense>
           </div>
         );

@@ -165,6 +165,24 @@ test("a key revoked on this workspace closes its connections as unauthorized", a
   expect(await app.closed).toEqual({ code: 4401, reason: "unauthorized" });
 });
 
+test("a removed person's devices read that they are no longer in the workspace and whom to ask, on the open link and on the next", async () => {
+  const key = insertKey(hub.db, all, "carols");
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_carolllll', 'Carol', 'member', 5)");
+  hub.db.conn.run("UPDATE agent_keys SET kind = 'human', person_id = 'p_carolllll' WHERE name = 'carols'");
+  const { app } = await authed(key);
+  hub.db.conn.run("UPDATE agent_keys SET revoked_ms = 1 WHERE name = 'carols'");
+  hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = 'p_carolllll'");
+  hub.auth.revokedSome();
+  const said = { code: "forbidden", message: "You're no longer in this workspace.", fix: "Ask its owner if that's a mistake." };
+  const closed = { code: 4401, reason: "You're no longer in this workspace." };
+  expect(await app.tag("error")).toMatchObject(said);
+  expect(await app.closed).toEqual(closed);
+  const again = new FakeApp(url);
+  await again.send({ t: "auth", key });
+  expect(await again.tag("error")).toMatchObject(said);
+  expect(await again.closed).toEqual(closed);
+});
+
 test("each frame runs on the key as it is now: a person lowered to member loses admin on their open connection", async () => {
   const key = insertKey(hub.db, all, "demoted");
   hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_demotedd', 'Dem', 'owner', 5)");

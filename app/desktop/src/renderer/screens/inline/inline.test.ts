@@ -50,3 +50,20 @@ describe("an approval the workspace closed", () => {
     expect(approvalOutcome({ ...item, by: "human:Ada" })?.text).toBe("Denied, nothing ran");
   });
 });
+
+describe("an approval on a workspace of several people", () => {
+  const ada = { personId: "P2", name: "Ada" };
+  const item = { requestId: "Q1", machineId: "devbox", by: "human:Ada's laptop", byPerson: ada };
+  it("says who said yes or no, by name", () => {
+    expect(approvalOutcome({ ...item, state: "denied" })?.text).toBe("Denied by Ada");
+    expect(approvalOutcome({ ...item, state: "approved" })?.text).toBe("Approved by Ada, running…");
+    expect(approvalOutcome({ ...item, state: "ran", exitCode: 0 })?.text).toBe("Approved by Ada and ran");
+    expect(approvalOutcome({ ...item, state: "failed" })?.text).toBe("Approved by Ada, didn't run");
+    const permission = { threadId: "t", requestId: "p", toolName: "mcp__mail__send", summary: "Sends a mail", preview: { server: "mail", tool: "send", action: "send", title: "Sends a mail", input: "{}" } } as const;
+    expect(approvalOutcome({ ...item, permission, state: "approved" })?.text).toBe("Approved by Ada: a send");
+    expect(approvalOutcome({ ...item, permission, state: "denied" })?.text).toBe("Denied by Ada: a send");
+    const site = { threadId: "t", requestId: "p", toolName: "WebFetch", summary: "Opens a site", site: "shop.example" } as const;
+    expect(approvalOutcome({ ...item, permission: site, state: "approved" })?.text).toBe("Allowed by Ada");
+    expect(approvalOutcome({ ...item, permission: site, state: "denied" })?.text).toBe("Denied by Ada");
+  });
+});

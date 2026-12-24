@@ -103,7 +103,7 @@ export function SignInCard({ item, who, picture, at }: { item: SecretRequestItem
         <Said text={input.why} />
         {settled === undefined && sealTo === undefined ? <Fact>Update fleetd on the workspace's machine to fill this in here.</Fact> : null}
       </AskSheet>
-      <Answers said={settled}>
+      <Answers said={settled} requestId={item.requestId}>
         <Button label="Dismiss" kind="tinted" size="large" grow busy={dismissing} onPress={() => void dismiss()} />
         <Button label={code ? "Enter code" : "Sign in"} size="large" grow disabled={sealTo === undefined || dismissing} onPress={openForm} />
       </Answers>
@@ -217,7 +217,7 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
       >
         <Said text={input?.why ?? item.text} />
       </AskSheet>
-      <Answers said={settled}>
+      <Answers said={settled} requestId={item.requestId}>
         {skips ? <Button label="Skip" kind="tinted" size="large" grow busy={busy === "skip"} disabled={busy !== undefined} onPress={() => void skip()} /> : null}
         <Button label={input === undefined ? "Save secret" : "Fill it in"} size="large" grow busy={busy === "save"} disabled={value === "" || busy !== undefined} onPress={() => void send()} />
       </Answers>

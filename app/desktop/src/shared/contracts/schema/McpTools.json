@@ -30130,7 +30130,7 @@
       "type": "object"
     },
     "WorkspaceUsageOutput": {
-      "description": "Settings › Workspace › Usage: for the workspace's owners and admins only.",
+      "description": "Settings › Workspace › Usage, whole for the workspace's owners and admins only; a member's own device gets their own counts alone (`members` and `total`), nobody else's.",
       "properties": {
         "billedSince": {
           "$ref": "defs.json#/$defs/Timestamp",
