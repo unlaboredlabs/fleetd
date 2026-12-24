@@ -1,5 +1,6 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+pub use crate::blocks::{Block, ChartKind, CheckItem, DiffFile};
 use crate::calls::alerts::Alert;
 use crate::calls::{self, approvals};
 
@@ -82,6 +83,8 @@ pub struct Bot {
     pub color: String,
     pub shape: String,
     pub picture: Option<String>,
+    /// Made for a person who wants no agents, orders or pull requests to look at.
+    pub simple: bool,
     /// Its place among the person's pins.
     pub pin: Option<u32>,
     /// Its lead writes or thinks now.
@@ -118,6 +121,8 @@ pub struct Turn {
     pub held: Option<(String, String)>,
     /// Why it can't start now, as the hub's status has it.
     pub blocked: Option<String>,
+    /// What stops nothing but is worth knowing: a check red on main.
+    pub warning: Option<String>,
     /// It runs on fleetd's computers while its own machine is away.
     pub moved: bool,
 }
@@ -147,7 +152,9 @@ pub enum Author {
     #[default]
     Lead,
     Human,
-    /// Any other the hub names: `system`, `agent`, or one newer than this build.
+    /// An agent, or another bot: `by` says which.
+    Agent,
+    /// Any other the hub names: `system`, or one newer than this build.
     Other(String),
 }
 
@@ -187,6 +194,31 @@ pub struct Message {
     /// Why its bot can't have it yet: a machine to come back, or the team's billing.
     pub waits: Option<String>,
     pub payer: Option<String>,
+    /// The bots and people it names with `@`.
+    pub mentions: Vec<Mention>,
+    /// The other bot's chat it was written in, for one that came here by naming this bot.
+    pub from: Option<Box<Origin>>,
+}
+
+/// Who a message names with `@`, by the name they had then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub who: Named,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    Bot(BotId),
+    /// By their id.
+    Person(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub bot: BotId,
+    pub title: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -213,6 +245,19 @@ pub enum Relay {
     To,
 }
 
+/// What a person sends.
+#[derive(Clone, Debug, Default)]
+pub struct Say {
+    pub text: String,
+    pub reply_to: Option<Quote>,
+    pub files: Vec<Upload>,
+    pub mentions: Vec<Mention>,
+    /// The bot's skills its words name with `$`.
+    pub skills: Vec<String>,
+    /// Stops the step the bot is at, so that it reads this at once.
+    pub now: bool,
+}
+
 /// A message quoted by another: its id, the bubble, and its first line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quote {
@@ -231,85 +276,6 @@ pub struct Part {
     /// The lead waits on an answer to this one.
     pub asks: bool,
     pub dismissed: bool,
-}
-
-/// What a lead sends besides words (`ChatBlock` in today's contracts, version 1).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Table {
-        title: String,
-        columns: Vec<String>,
-        rows: Vec<Vec<String>>,
-    },
-    Chart {
-        kind: ChartKind,
-        title: String,
-        unit: String,
-        x: Vec<String>,
-        series: Vec<(String, Vec<Option<f64>>)>,
-        stacked: bool,
-        horizontal: bool,
-    },
-    /// `patch` holds each file's hunks, unified.
-    Diff {
-        title: String,
-        files: Vec<DiffFile>,
-    },
-    Pr {
-        repo: String,
-        number: u64,
-        title: String,
-        /// open, merged, closed, draft; empty while unknown.
-        state: String,
-    },
-    Agent {
-        id: String,
-        title: String,
-        /// The hub's word: working, done, failed, waiting, queued…
-        state: String,
-    },
-    Checklist {
-        title: String,
-        items: Vec<CheckItem>,
-    },
-    Image {
-        image: Image,
-        caption: String,
-    },
-    File {
-        file: File,
-        caption: String,
-    },
-    /// Buttons, each answering with its own words as a `Send`; empty is Approve and Deny.
-    Ask {
-        question: String,
-        options: Vec<String>,
-        answered: Option<String>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ChartKind {
-    #[default]
-    Line,
-    Area,
-    Bar,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DiffFile {
-    pub path: String,
-    pub added: u32,
-    pub removed: u32,
-    pub patch: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CheckItem {
-    pub text: String,
-    pub done: bool,
-    /// Being worked on now.
-    pub active: bool,
 }
 
 /// What went wrong and what to do about it, worded by the hub when it answered and by the link when it didn't.
@@ -726,9 +692,7 @@ pub enum Command {
     Send {
         bot: BotId,
         client_id: String,
-        text: String,
-        reply_to: Option<Quote>,
-        files: Vec<Upload>,
+        say: Say,
     },
     /// Not to be sent after all: a message that has not reached the hub.
     Discard {

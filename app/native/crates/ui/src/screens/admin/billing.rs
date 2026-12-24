@@ -78,7 +78,7 @@ fn top(s: &App, cx: &Cx<App>, b: &Billing) -> Option<El> {
     Some(notice(cx, tone, words, fix))
 }
 
-fn stands(b: &Billing) -> Option<(Tone, String, Option<&str>)> {
+pub(crate) fn stands(b: &Billing) -> Option<(Tone, String, Option<&str>)> {
     if !money::on(b) {
         return None;
     }

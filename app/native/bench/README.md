@@ -20,7 +20,9 @@ What is measured here, on one machine and with the same made-up data as today's 
   puts everything 27 lower, and `click:130,213` opens the chat with months in it first. Both answer a find at once from
   the file: a real hub's time comes on top, in both.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
+- `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
+- `vault.ts`: writes a fixture for today's app with the made-up vault of the scene `vault` (or `vault-many`).
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a
 hub.

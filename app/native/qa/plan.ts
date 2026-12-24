@@ -77,12 +77,12 @@ const messages = [
 ];
 
 const changes = [
-  { messageId: "R2", memoryRefreshed: { items: [
+  { messageId: "R2", text: "Memory tidied: 1 added, 1 updated, 1 removed", at: iso(2 * MIN), memoryRefreshed: { items: [
     { scope: "project", text: "Receipts are checked in de-DE and pt-PT, not only en-US." },
     { scope: "project", topic: "releases", text: "A release needs the changelog line in the pull request.", replaced: "Write the changelog by hand before a release.", reason: "The script reads it from there now." },
     { scope: "project", text: "The staging host is behind the VPN.", forgotten: true },
   ] } },
-  { messageId: "R1", remembered: { scope: "user", text: "Short answers first, the reasons after." } },
+  { messageId: "R1", text: "Remembered: Short answers first, the reasons after.", at: iso(52 * MIN), remembered: { scope: "user", text: "Short answers first, the reasons after." } },
 ];
 
 type Event = { seq: number; at: string; type: string; summary: string; data: object };

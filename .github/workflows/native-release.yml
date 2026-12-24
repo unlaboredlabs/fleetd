@@ -57,6 +57,8 @@ jobs:
       - run: rustup toolchain install
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy squashfs-tools
+      # Rune, with our changes on it: its licence is read there.
+      - run: ./rune.sh
       - run: release/licences.py ${{ matrix.target }} > "$RUNNER_TEMP/licences.txt"
       - run: |
           release/build.sh "$VERSION" out

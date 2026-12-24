@@ -128,12 +128,12 @@ impl Pictures {
     }
 }
 
-/// A picture alone is itself; several are one strip of even tiles.
-pub(super) fn strip(s: &State, images: &[Image], l: &Look) -> El {
+/// A picture alone is itself; several are one strip of even tiles, `most` wide at the most.
+pub(super) fn strip(s: &State, images: &[&Image], l: &Look, most: f32) -> El {
     if let [one] = images {
         return alone(s, one, l, (360.0, 280.0), radius::SM);
     }
-    let wide = l.wide.min(480.0);
+    let wide = most.min(480.0);
     let shown = images.len().min(4);
     let each = (wide - 4.0 * (shown as f32 - 1.0)) / shown as f32;
     let tiles = images[..shown].iter().enumerate().map(|(i, image)| {
@@ -234,7 +234,7 @@ fn offers(s: &State, el: El, l: &Look, bot: &BotId, i: &Image) -> El {
         .center()
         .radius(radius::PILL)
         .fill(l.t.raised)
-        .hover_fill(l.t.raised.mix(l.t.text, 0.06))
+        .hover_fill(crate::theme::toward(l.t.raised, l.t.text, 0.06))
         .border(1.0, l.t.glass_edge_open)
         .cursor(rune::Cursor::Pointer)
         .role("button")

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, FocusGroupMove, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
     text_input,
 };
 
@@ -29,6 +29,8 @@ pub(super) fn tight(mut style: TextStyle, em: f32) -> TextStyle {
 pub enum Tone {
     #[default]
     Quiet,
+    /// Under way.
+    Accent,
     Success,
     Warning,
     Danger,
@@ -38,6 +40,7 @@ impl Tone {
     pub(super) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
+            Tone::Accent => t.accent,
             Tone::Success => t.success,
             Tone::Warning => t.warning,
             Tone::Danger => t.danger,
@@ -283,7 +286,7 @@ impl Row {
         let line = kit::said(self.t, words.as_ref(), theme::sm(), tone.color(self.t));
         let line = line.wrap();
         self.line = Some(match tone {
-            Tone::Quiet => line,
+            Tone::Quiet | Tone::Accent => line,
             Tone::Success | Tone::Warning => line.role("status"),
             Tone::Danger => line.role("alert"),
         });
@@ -706,7 +709,8 @@ pub(super) fn glyph_in<S, M>(
     }
 }
 
-/// One of a few, all in sight. `pick` gets the one pressed.
+/// One of a few, all in sight. Tab stops at the chosen one; the arrows, Home and End go to another and choose it.
+/// `pick` gets the one chosen.
 pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     cx: &Cx<S>,
     key: &str,
@@ -715,26 +719,61 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     chosen: T,
     pick: impl Fn(&mut S, T) + Clone + 'static,
 ) -> El {
+    choice_if(cx, key, label, all, chosen, true, pick)
+}
+
+/// A `choice` that is only shown while not `enabled`: which one is chosen still reads.
+pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
+    cx: &Cx<S>,
+    key: &str,
+    label: &str,
+    all: &[(T, &str)],
+    chosen: T,
+    enabled: bool,
+    pick: impl Fn(&mut S, T) + Clone + 'static,
+) -> El {
     let t = theme::of(cx);
     let one = |(it, words): &(T, &str)| {
         let (it, on, pick) = (*it, *it == chosen, pick.clone());
-        let words = String::from(*words);
-        let style = theme::md().medium();
-        let label = text(words.clone()).font(style).color(if on { t.text } else { t.quiet });
-        let out = row().center().h(28.0).px(12.0).radius(radius::SM).hover_group();
-        out.key(format!("{key}.{words}"))
+        let color = match (on, enabled) {
+            (true, true) => t.text,
+            (false, false) => t.faint,
+            _ => t.quiet,
+        };
+        let label = text(words.to_string()).font(theme::md().medium()).color(color);
+        let out = row().center().h(28.0).px(12.0).radius(radius::SM);
+        let out = out
+            .key(format!("{key}.{words}"))
             .role("radio")
-            .label(words)
+            .label(words.to_string())
             .checked(on)
-            .focusable(true)
-            .fill(if on { t.sheet } else { t.sheet.alpha(0.0) })
+            .fill(if on { t.sheet } else { t.sheet.alpha(0.0) });
+        if !enabled {
+            return out.disabled(true).child(label);
+        }
+        out.focusable(true)
+            .hover_group()
             .hover_motion(QUICK, QUICK)
             .child(label.group_color(t.text))
-            .on_press(move |s: &mut S| pick(s, it))
+            .on_press(move |s: &mut S| {
+                if !on {
+                    pick(s, it);
+                }
+            })
     };
+    let values: Vec<T> = all.iter().map(|(it, _)| *it).collect();
     let out = row().gap(2.0).padding(2.0).radius(radius::MD);
     let out = out.fill(t.settings_fill).role("radiogroup").label(label);
-    out.key(key.to_string()).children(all.iter().map(one))
+    let out = out.key(key.to_string()).children(all.iter().map(one));
+    let seat = all.iter().find(|(it, _)| *it == chosen);
+    let seat = seat.map(|(_, words)| format!("{key}.{words}"));
+    out.focus_group()
+        .focus_group_active(seat.unwrap_or_default())
+        .on_focus_group_move(move |s: &mut S, to: FocusGroupMove, _: &mut Tx| {
+            if let Some(it) = values.get(to.index).filter(|it| **it != chosen) {
+                pick(s, *it);
+            }
+        })
 }
 
 /// What a page has read from the workspace. It stays when a later read fails or the link goes.

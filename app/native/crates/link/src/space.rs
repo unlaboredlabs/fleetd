@@ -395,14 +395,10 @@ impl Space {
             Command::Send {
                 bot,
                 client_id,
-                text,
-                reply_to,
-                files,
+                say,
             } => {
                 let me = self.me();
-                let mut message =
-                    self.outbox
-                        .put(&self.store, &bot, client_id, text, reply_to, files);
+                let mut message = self.outbox.put(&self.store, &bot, client_id, say);
                 message.person = (!me.id.is_empty()).then_some(me);
                 let message = Box::new(message);
                 self.say(Event::Message { bot, message });
@@ -1021,6 +1017,7 @@ impl Space {
                     let turn = self.turns.entry(s.bot.clone()).or_default();
                     turn.moved = s.moved;
                     turn.blocked.clone_from(&blocked);
+                    turn.warning = s.warning;
                     self.turned = true;
                     if let Some(row) = self.row(&s.bot) {
                         row.running = s.running;

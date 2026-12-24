@@ -285,10 +285,7 @@ fn chart(json: Json) -> Got<Chart> {
     };
     let x = labels(json, "x", LONG)?;
     let given = items(json.get("series"), "series", 1, usize::MAX)?;
-    if given.len() > SERIES {
-        let n = given.len();
-        return Err(format!("a chart draws at most {SERIES} series, this one has {n}: fold the rest into \"Other\""));
-    }
+    few(given.len())?;
     let mut series: Vec<(String, Vec<Option<f64>>)> = Vec::new();
     for (i, s) in given.into_iter().enumerate() {
         let what = format!("series[{i}]");
@@ -320,6 +317,38 @@ fn chart(json: Json) -> Got<Chart> {
         return Err("a stacked chart's values can't be negative".into());
     }
     Ok(Chart { kind, unit: maybe(json, "unit", "unit")?, x, series, stacked, sideways })
+}
+
+fn few(series: usize) -> Got<()> {
+    if series <= SERIES {
+        return Ok(());
+    }
+    Err(format!("a chart draws at most {SERIES} series, this one has {series}: fold the rest into \"Other\""))
+}
+
+/// Whether a chat's chart, whose shape the link has read, can be drawn, or why not.
+pub fn given(c: &Chart) -> Got<()> {
+    few(c.series.len())?;
+    for (i, (name, _)) in c.series.iter().enumerate() {
+        if name.trim().is_empty() {
+            return Err(format!("series[{i}].name is missing"));
+        }
+        if c.series[..i].iter().any(|(n, _)| n == name) {
+            return Err(format!("two series are named {}", quoted(name)));
+        }
+    }
+    Ok(())
+}
+
+/// A chart's values as plain cells.
+pub fn data(c: &Chart) -> Grid {
+    let columns = std::iter::once(String::new()).chain(c.series.iter().map(|(n, _)| n.clone())).collect();
+    let value = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let line = |(i, x): (usize, &String)| {
+        let values = c.series.iter().map(|(_, v)| value(v.get(i).copied().flatten()));
+        std::iter::once(x.clone()).chain(values).collect()
+    };
+    (columns, c.x.iter().enumerate().map(line).collect())
 }
 
 fn delta(v: Json, good: Option<Way>, what: &str) -> Got<Delta> {

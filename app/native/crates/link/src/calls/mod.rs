@@ -297,6 +297,7 @@ areas! {
     files: Files,
     find: Find,
     projects: Projects,
+    start: Start,
     automations: Automations,
     skills: Skills,
     settings: Settings,
@@ -309,4 +310,6 @@ areas! {
     factory: Factory,
     time: Time,
     screens: Screens,
+    names: Names,
+    blocks: Blocks,
 }

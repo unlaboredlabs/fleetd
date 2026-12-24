@@ -2,12 +2,12 @@
 
 pub mod beside;
 pub(crate) mod blocks;
-mod bubble;
-pub(crate) mod chart;
-pub(crate) mod code;
+pub(crate) mod bubble;
 pub(crate) mod composer;
 mod keys;
+mod ids;
 pub(crate) mod markdown;
+mod names;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
@@ -17,21 +17,25 @@ pub mod viewer;
 mod tests;
 mod waiting;
 
+pub(crate) use super::blocks::code;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{self, Kind, icon_button};
+use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
+use super::panel::pins;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -54,6 +58,10 @@ pub struct State {
     places: HashMap<String, String>,
     /// Counts each message's changes, so that a row is built again only when its own words changed.
     seen: HashMap<String, u32>,
+    /// The agents and orders the messages speak of.
+    ids: ids::Ids,
+    /// The chat has just come on show: what is typed now is for it.
+    pub(crate) hail: bool,
     /// The first page is here: an empty chat is empty then.
     heard: bool,
     /// The last message of mine.
@@ -64,8 +72,6 @@ pub struct State {
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
     pub(super) flips: BTreeSet<String>,
-    /// The chart under the pointer and which of its values.
-    reading: Option<(String, usize)>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
     shown: Option<String>,
     hidden: Option<String>,
@@ -78,6 +84,7 @@ pub struct State {
     /// A message has just come after all others.
     pub(crate) arrived: bool,
     edit: TextEdit,
+    names: names::Names,
     /// The bot `edit` holds the draft of.
     of: Option<BotId>,
     /// What goes with a draft, by bot.
@@ -97,7 +104,7 @@ pub struct State {
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
-    own: bool,
+    pub own: bool,
     stopping: bool,
     pub beside: beside::Beside,
     pub pictures: picture::Pictures,
@@ -115,6 +122,8 @@ impl super::Part for State {
 struct With {
     reply: Option<Quote>,
     files: Vec<Upload>,
+    /// Whom the draft names.
+    mentions: Vec<Mention>,
     error: Option<String>,
 }
 
@@ -129,6 +138,8 @@ pub(crate) struct Look {
     pub still: bool,
     /// The message at hand is the last one you sent: it says that it went.
     pub sent: bool,
+    /// The bot is a simple one: its work stays out of the chat.
+    pub simple: bool,
 }
 
 const MEASURE: f32 = 720.0;
@@ -153,6 +164,7 @@ impl State {
 
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
+        self.hail = true;
         self.heard = false;
         self.asked = false;
         self.sought = None;
@@ -171,11 +183,14 @@ impl State {
         self.sight = 0..0;
         self.inside = false;
         self.seen.clear();
+        self.ids = ids::Ids::default();
         self.places.clear();
         self.flips.clear();
         self.rows.clear();
         self.version += 1;
-        self.edit = TextEdit::new(draft.map_or("", String::as_str));
+        let whom = self.with.get(bot).map_or(&[][..], |w| &w.mentions);
+        self.edit = names::edit(draft.map_or("", String::as_str), whom);
+        self.names = names::Names::default();
         self.of = Some(bot.clone());
     }
 
@@ -192,6 +207,7 @@ impl State {
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);
+        self.ids.read(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
@@ -231,12 +247,12 @@ impl State {
         over
     }
 
-    pub(super) fn copied(&mut self, id: &str, tx: &mut Tx) {
+    pub(crate) fn copied(&mut self, id: &str, tx: &mut Tx) {
         self.flips.insert(id.to_string());
         self.later(1.5, tx);
     }
 
-    pub(super) fn flip(&mut self, id: &str) {
+    pub(crate) fn flip(&mut self, id: &str) {
         if !self.flips.remove(id) {
             self.flips.insert(id.to_string());
         }
@@ -279,6 +295,7 @@ pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 pub(crate) fn refresh(s: &mut App) {
     let working = open_bot(s).is_some_and(|b| b.working);
     let waits = beside::look(s);
+    let simple = is_simple(s);
     let chat = &mut s.screens.chat;
     let wake = chat.beside.row();
     // On its own turns (an agent's news) there is nothing of mine to stop.
@@ -286,7 +303,7 @@ pub(crate) fn refresh(s: &mut App) {
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
-    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake);
+    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake, simple);
     if rows != chat.rows {
         let sign = chat.rows.len().wrapping_sub(1);
         let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
@@ -299,10 +316,15 @@ pub(crate) fn refresh(s: &mut App) {
         }
     }
     files::wanted(s);
+    ids::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
 pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if s.screens.chat.hail && s.menu.is_none() && screens::shown(s) == Screen::Chat {
+        s.screens.chat.hail = false;
+        tx.focus(composer::FIELD, false);
+    }
     beside::tick(s, now, tx)
 }
 
@@ -327,6 +349,11 @@ pub(crate) fn stoppable(s: &App) -> Option<&Bot> {
 pub(super) fn open_bot(s: &App) -> Option<&Bot> {
     let open = s.open.as_ref()?;
     s.bots.iter().find(|b| b.id == *open)
+}
+
+/// Its chat is for requests and answers: how its agents work stays out of it.
+fn is_simple(s: &App) -> bool {
+    open_bot(s).is_some_and(|b| b.simple)
 }
 
 fn reply(s: &mut App, quote: Quote, tx: &mut Tx) {
@@ -410,9 +437,14 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
     s.send(Command::Send {
         bot,
         client_id: key.to_string(),
-        text: m.text,
-        reply_to: m.reply_to,
-        files,
+        say: Say {
+            skills: names::skills(&s.screens.chat.names, &m.text),
+            text: m.text,
+            reply_to: m.reply_to,
+            files,
+            mentions: m.mentions,
+            now: false,
+        },
     });
 }
 
@@ -431,7 +463,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
             client_id: key.to_string(),
         });
     }
-    s.screens.chat.edit = TextEdit::new(&m.text);
+    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
     composer::typed(s);
     if let Some(with) = composer::with(s) {
         with.reply = m.reply_to;
@@ -521,6 +553,16 @@ pub(crate) fn between(s: &mut App) {
     s.send(ask);
 }
 
+pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
+    names::heard(s, heard);
+}
+
+/// What the hub can do was said: there is a connection.
+pub(crate) fn served(s: &mut App) {
+    s.screens.chat.ids.again();
+    ids::wanted(s);
+}
+
 fn older(s: &mut App) {
     let chat = &mut s.screens.chat;
     if chat.asked || !s.more {
@@ -537,7 +579,7 @@ fn older(s: &mut App) {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let Some(bot) = open_bot(s) else {
-        return none(s, t);
+        return none(s, cx, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
     let side = side + super::panel::width(s, cx);
@@ -549,13 +591,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         wide: (pane - 2.0 * PAD).min(MEASURE).floor(),
         still: cx.is_reduced_motion(),
         sent: false,
+        simple: bot.simple,
     };
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
     let empty = blank(s);
+    // Under the bot's name, where the messages leave it room.
+    let pins = pins::capsule(s, cx, pane - 24.0).map(|el| el.absolute(12.0, TOP));
+    let head = if pins.is_some() { TOP + 28.0 } else { TOP };
     let body = if empty {
         nothing_yet(s, bot, &look, cx)
     } else {
-        conversation(s, cx, look, dock)
+        conversation(s, cx, look, head, dock)
     };
     let over = s.screens.chat.over.then(|| dropping(t));
     col()
@@ -567,6 +613,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
+        .children(pins)
         .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
@@ -585,11 +632,12 @@ fn blank(s: &App) -> bool {
     s.screens.chat.heard && s.messages.is_empty() && !s.more
 }
 
-fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
+fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
+    super::blocks::minutes(s, cx);
     let day = words::day(look.now);
-    let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits());
+    let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits(), look.simple);
     let build = move |s: &App, i: usize| {
         let chat = &s.screens.chat;
         let Some(&at) = chat.rows.get(i) else {
@@ -605,10 +653,9 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let look = Look { sent, ..look };
                 let pictures = chat.pictures.version(m);
                 let folds = flipped(&chat.flips, key);
-                let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
-                let reading = reading.map(|(_, i)| *i);
+                let blocks = super::blocks::seen(s, m, key, &look);
                 let files = (files::moves(s, m), files::seen(s, m));
-                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, reading);
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -618,7 +665,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let all = &s.messages[from..to];
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open);
+                let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
@@ -627,9 +675,9 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let key = rows::key(&s.messages[at]);
                 let card = cards.borrow_mut().remove(key);
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
-                col().w_full().items_start().pt(16.0).children(card)
+                col().w_full().items_start().pt(3.0).children(card)
             }
-            Row::Event(at) => bubble::event(&s.messages[at], &look),
+            Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
@@ -677,7 +725,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
-        .scroll_margin(TOP + PAD)
+        .scroll_margin(head + PAD)
         .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
@@ -700,7 +748,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 .w_full()
                 .min_h_frac(1.0)
                 .items_center()
-                .pt(TOP)
+                .pt(head)
                 .pb(dock + PAD)
                 .child(list),
         )
@@ -748,7 +796,7 @@ fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
         _ => None,
     });
     let made = near.filter_map(|m| {
-        let card = crate::screens::cards::card(s, m, cx)?;
+        let card = screens::cards::card(s, m, cx)?;
         Some((rows::key(m).to_string(), card))
     });
     Rc::new(RefCell::new(made.collect()))
@@ -800,18 +848,22 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-fn none(s: &App, t: &'static Theme) -> El {
+fn none(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
     } else {
         ""
     };
+    let start = |s: &mut App, _: &mut Tx| screens::start::open(s);
+    let start = || kit::button(cx, "chat.start", "Get started", Kind::Primary, start).build();
     col()
         .key("chat")
         .w_full()
         .h_full()
         .center()
+        .gap(12.0)
         .child(text(says).font(theme::md()).color(t.quiet))
+        .children(screens::start::offered(s).then(start))
 }
 
 const STARTERS: [&str; 3] = [
@@ -820,9 +872,18 @@ const STARTERS: [&str; 3] = [
     "Explain how this bot's code is put together.",
 ];
 
+/// What a simple bot is asked.
+const PERSONAL: [&str; 3] =
+    ["Plan a weekend away", "Find a table for two this Friday", "Remind me to call home at six"];
+
 fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
     let t = l.t;
-    let starters = STARTERS.iter().map(|words| {
+    let (starters, says) = if bot.simple {
+        (PERSONAL, format!("How can {} help?", bot.title))
+    } else {
+        (STARTERS, "What would you like to do?".into())
+    };
+    let starters = starters.into_iter().map(|words| {
         row()
             .key(format!("starter.{words}"))
             .w_full()
@@ -837,8 +898,8 @@ fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
             .role("button")
             .label(words.to_string())
             .focusable(true)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.screens.chat.edit = TextEdit::new(*words);
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.screens.chat.edit = TextEdit::new(words);
                 composer::typed(s);
                 tx.focus(composer::FIELD, false);
             })
@@ -851,7 +912,7 @@ fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
             .items_center()
             .child(bubble::face_of(s, l, Some(bot), Mood::Idle, 64.0))
             .child(
-                text("What would you like to do?")
+                text(says)
                     .font(theme::xl().strong())
                     .color(t.text)
                     .mt(20.0)
@@ -929,13 +990,13 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
 
 /// What floats over the conversation: today's glass as it is with less transparency, for a blur would draw all under it
 /// again in each frame that scrolls.
-pub(super) fn capsule(t: &'static Theme, el: El) -> El {
+pub(crate) fn capsule(t: &'static Theme, el: El) -> El {
     t.glass_lift(
         el.items_center()
             .radius(radius::PILL)
             .fill(t.raised)
             .border(1.0, t.glass_edge)
-            .hover_fill(t.raised.mix(t.text, 0.05))
+            .hover_fill(theme::toward(t.raised, t.text, 0.05))
             .hover_motion(QUICK, QUICK),
     )
 }

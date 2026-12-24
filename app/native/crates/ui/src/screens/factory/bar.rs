@@ -13,8 +13,15 @@ use crate::screens::time::custom::Custom;
 use crate::screens::time::format::stamp;
 use crate::theme::{self, Theme, Weight};
 
-/// A page's row at the window's top edge: its name, a word about it, and what it has at the end.
-pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El>) -> El {
+/// A page's row at the window's top edge: the way back, its name, a word about it, and what it has at the end.
+pub(crate) fn top(
+    s: &App,
+    cx: &Cx<App>,
+    back: Vec<El>,
+    title: String,
+    about: &str,
+    end: Vec<El>,
+) -> El {
     let t = theme::of(cx);
     let mut bar = crate::shell::moves(row())
         .w_full()
@@ -42,20 +49,24 @@ pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El
         .role("heading")
         .level(1)
         .pl(12.0);
-    bar.child(if short {
-        name.nowrap()
-    } else {
-        name.truncate()
-    })
-    .child(
-        text(about.to_string())
-            .font(theme::xs())
-            .color(t.quiet)
-            .truncate()
-            .min_w(0.0),
-    )
-    .child(el().grow(1.0))
-    .children(end)
+    // Cut to a letter or two they say nothing, so a narrow page goes without.
+    let page = cx.window_size().0 - if s.shell.closed { 0.0 } else { s.shell.width };
+    let about = (page >= 680.0).then(|| about.to_string());
+    bar.children(back)
+        .child(if short {
+            name.nowrap()
+        } else {
+            name.truncate()
+        })
+        .children(about.map(|words| {
+            text(words)
+                .font(theme::xs())
+                .color(t.quiet)
+                .truncate()
+                .min_w(0.0)
+        }))
+        .child(el().grow(1.0))
+        .children(end)
 }
 
 /// Output and Agent time; none in a workspace from before the figures, which has the second only.
@@ -63,13 +74,20 @@ pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
     if s.screens.factory.has == Some(false) {
         return None;
     }
-    let turn = |s: &mut App, to: Screen, _: &mut Tx| s.turn(to);
-    Some(super::parts::segmented(
-        theme::of(cx),
+    let at = |screen| TABS.iter().find(|(s, ..)| *s == screen).map_or("", |t| t.1);
+    let turn = |s: &mut App, to: &str, _: &mut Tx| {
+        if let Some((to, ..)) = TABS.iter().find(|(_, name)| *name == to) {
+            s.turn(*to);
+        }
+    };
+    let names = TABS.map(|(_, name)| (name, name));
+    let t = theme::of(cx);
+    Some(kit::segmented(
+        t,
         "factory.tabs",
         "Factory",
-        &TABS,
-        on,
+        &names,
+        at(on),
         turn,
     ))
 }
