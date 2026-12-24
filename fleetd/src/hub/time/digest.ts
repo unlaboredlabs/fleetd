@@ -116,20 +116,29 @@ export function digestOf(rows: Row[]): Digest {
   return d;
 }
 
+export type RowFilter = "all" | "nonEdits" | "editsOnly" | "none";
+
 /** Adds `d`'s sums and rows to `into` (its kinds unless `kinds` is false); threads' order is the caller's to fold. */
 export function addDigest(
   into: Digest,
   d: Digest,
   kinds = true,
-  opts: { profiles?: boolean; editsOnly?: boolean } = {},
+  opts: { profiles?: boolean; labels?: boolean; rows?: RowFilter; editsOnly?: boolean } = {},
 ): void {
   if (kinds) for (const [k, v] of d.kinds) bump(into.kinds as Map<number, number[]>, k, v);
   if (opts.profiles !== false) for (const [k, v] of d.profiles) bump(into.profiles as Map<string, number[]>, k, v);
-  for (const [k, v] of d.labels) bump(into.labels as Map<number, number[]>, k, v);
-  if (opts.editsOnly) {
+  if (opts.labels !== false) for (const [k, v] of d.labels) bump(into.labels as Map<number, number[]>, k, v);
+  const rowsMode: RowFilter = opts.rows ?? (opts.editsOnly ? "editsOnly" : "all");
+  if (rowsMode === "none") return;
+  if (rowsMode === "editsOnly") {
     for (let i = 0; i < d.rows.length; i++) {
       const r = d.rows[i] as Row;
       if (r.kind === "tool.edit") into.rows.push(r);
+    }
+  } else if (rowsMode === "nonEdits") {
+    for (let i = 0; i < d.rows.length; i++) {
+      const r = d.rows[i] as Row;
+      if (r.kind !== "tool.edit") into.rows.push(r);
     }
   } else {
     for (let i = 0; i < d.rows.length; i++) into.rows.push(d.rows[i] as Row);
@@ -183,12 +192,19 @@ export function decodeWire(text: string): Wire {
   return JSON.parse(text) as Wire;
 }
 
-/** Adds an already-parsed wire digest into `into`, optionally skipping profiles/seqs/non-edit rows. */
+/** Adds an already-parsed wire digest into `into`, optionally skipping profiles/labels/seqs/rows. */
 export function addWire(
   into: Digest,
   w: Wire,
   kinds = true,
-  opts: { profiles?: boolean; editsOnly?: boolean; onSeq?: (thread: string, seq: Seq) => void } = {},
+  opts: {
+    profiles?: boolean;
+    labels?: boolean;
+    rows?: RowFilter;
+    editsOnly?: boolean;
+    onEdit?: (thread: string, startMs: number) => void;
+    onSeq?: (thread: string, seq: Seq) => void;
+  } = {},
 ): void {
   if (kinds) {
     for (let i = 0; i < w.k.length; i++) {
@@ -211,23 +227,36 @@ export function addWire(
       } else into.profiles.set(p, [a, m, t]);
     }
   }
-  const [ids, ns, mss] = w.l;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i] as number;
-    const v = into.labels.get(id);
-    if (v) {
-      v[0] += ns[i] as number;
-      v[1] += mss[i] as number;
-    } else into.labels.set(id, [ns[i] as number, mss[i] as number]);
+  if (opts.labels !== false) {
+    const [ids, ns, mss] = w.l;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i] as number;
+      const v = into.labels.get(id);
+      if (v) {
+        v[0] += ns[i] as number;
+        v[1] += mss[i] as number;
+      } else into.labels.set(id, [ns[i] as number, mss[i] as number]);
+    }
   }
-  const editsOnly = opts.editsOnly === true;
-  for (let i = 0; i < w.r.length; i++) {
-    const [id, kind, start, end, ws, thread, extra] = w.r[i] as WireRow;
-    if (editsOnly && kind !== EDIT_CODE) continue;
-    const row: Row = { id, kind: kindOf(kind) ?? "runner.other", startMs: start, endMs: end, exclMs: 0, lane: "", status: "ok", extra: extra ?? {} };
-    if (ws !== null) row.workstreamId = ws;
-    if (thread !== null) row.threadId = thread;
-    into.rows.push(row);
+  if (opts.onEdit) {
+    const onEdit = opts.onEdit;
+    for (let i = 0; i < w.r.length; i++) {
+      const wr = w.r[i] as WireRow;
+      if (wr[1] === EDIT_CODE && wr[5] !== null) onEdit(wr[5], wr[2]);
+    }
+  } else {
+    const rowsMode: RowFilter = opts.rows ?? (opts.editsOnly ? "editsOnly" : "all");
+    if (rowsMode !== "none") {
+      for (let i = 0; i < w.r.length; i++) {
+        const [id, kind, start, end, ws, thread, extra] = w.r[i] as WireRow;
+        if (rowsMode === "editsOnly" && kind !== EDIT_CODE) continue;
+        if (rowsMode === "nonEdits" && kind === EDIT_CODE) continue;
+        const row: Row = { id, kind: kindOf(kind) ?? "runner.other", startMs: start, endMs: end, exclMs: 0, lane: "", status: "ok", extra: extra ?? {} };
+        if (ws !== null) row.workstreamId = ws;
+        if (thread !== null) row.threadId = thread;
+        into.rows.push(row);
+      }
+    }
   }
   if (opts.onSeq) {
     for (let i = 0; i < w.s.length; i++) {
