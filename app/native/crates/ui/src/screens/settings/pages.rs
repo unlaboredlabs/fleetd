@@ -106,8 +106,6 @@ pub struct Find {
     pub about: &'static str,
     pub also: &'static [&'static str],
     pub shows: fn(&App) -> bool,
-    /// Its control is a `choice`: the keyboard goes to the one chosen, not to its first.
-    pub choice: bool,
 }
 
 const fn page(
@@ -166,14 +164,10 @@ const fn find(key: &'static str, label: &'static str, also: &'static [&'static s
         about: "",
         also,
         shows: all,
-        choice: false,
     }
 }
 
 impl Find {
-    const fn choice(self) -> Self {
-        Self { choice: true, ..self }
-    }
     const fn about(self, about: &'static str) -> Self {
         Self { about, ..self }
     }
@@ -225,7 +219,7 @@ pub static PAGES: [Entry; 24] = [
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
-            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]).choice(),
+            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]),
             find("general.presence", "Time in the app", &["tell the workspace", "presence", "focus", "activity", "privacy", "minutes", "tracking"]),
             find("notifications", "Notifications", &["notify me when", "alerts", "mute", "finished", "done", "needs me", "machine offline"]).about("What alerts you"),
             find("notifications.test", "Send a test", &["test notification", "try", "alerts"]),
@@ -239,6 +233,7 @@ pub static PAGES: [Entry; 24] = [
             find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
             find("hubs.account.signin", "fleetd account", &["sign in", "sign out", "log in", "login", "logout", "fleetd cloud", "account", "email"]).only(fleetd::offered),
             find("hubs.account.delete", "Delete account", &["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"]).only(fleetd::deletable),
+            find("accounts.plans", "Your AI accounts", &["claude account", "google account", "antigravity account", "openai account", "chatgpt", "grok", "plan", "subscription", "sign in"]).only(models::with_plans),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
@@ -266,15 +261,14 @@ pub static PAGES: [Entry; 24] = [
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
         .finds(&[
-            find("ai.setup", "Recommended setup", &["models", "reviews", "reviewer", "rules", "opus", "astra", "neon"]),
+            find("ai.setup", "Recommended setup", &["models", "reviews", "reviewer", "rules", "opus", "astra", "neon"]).only(models::with_setups),
             find("ai.providers", "Providers", &["models to pick from", "switch on", "switch off", "enable", "disable", "add an endpoint", "address", "api key", "custom model"]),
             find("hub.profiles", "Default models", &["auto", "reasoning", "effort", "fast mode", "profile", "task profiles"]),
             find("ai.leads", "Leads' model", &["lead model", "lead runs on", "reasoning"]),
             find("ai.agents", "Agents' model", &["agent model", "default profile", "which profile for what", "reasoning"]),
-            find("ai.models", "Available models", &["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model"]),
-            find("ai.presets", "Presets", &["slash", "composer", "effort", "speed"]),
-        ])
-        .unwritten(),
+            find("ai.models", "Available models", &["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model"]).only(models::with_own_list),
+            find("ai.presets", "Presets", &["slash", "composer", "effort", "speed"]).only(models::with_presets),
+        ]),
     page(Page::People, "People", At::Index(Section::Workspace), admin, admin::people)
         .about("Who is in the workspace, their roles, invites and spend limits")
         .also(&["team", "roles", "admin", "owner", "member", "members", "remove", "everyone's account"])
@@ -387,10 +381,10 @@ pub static PAGES: [Entry; 24] = [
     page(Page::Rules, "Rules & access", At::Bot, has_bot, bots::rules)
         .also(&["bot rules", "permissions"])
         .finds(&[
-            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]).choice(),
-            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]).choice(),
+            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]),
+            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]),
             find("projects.proof", "Check changes on screens before merge", &["proof", "qa", "test", "user steps", "clip", "try"]),
-            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]).choice(),
+            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]),
             find("projects.mcp", "Bot connections", &["what this bot uses", "this bot's connections"]),
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
