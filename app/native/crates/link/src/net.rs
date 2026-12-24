@@ -185,6 +185,12 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, NetError> {
         .ok_or_else(|| NetError::Tls("this computer's trusted certificates can't be read".into()))
 }
 
+/// Whom the certificate has to name: an IPv6 address without the brackets it has in a URL.
+fn server_name(host: &str) -> Result<ServerName<'static>, NetError> {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    ServerName::try_from(host.to_owned()).map_err(|_| NetError::NotFound)
+}
+
 /// A connected socket, TLS or not, that never blocks.
 pub struct Stream {
     socket: TcpStream,
@@ -201,7 +207,7 @@ impl Stream {
     fn new(socket: TcpStream, origin: &Origin) -> Result<Self, NetError> {
         socket.set_nodelay(true)?;
         let tls = if origin.tls {
-            let name = ServerName::try_from(origin.host.clone()).map_err(|_| NetError::NotFound)?;
+            let name = server_name(&origin.host)?;
             Some(Box::new(
                 rustls::ClientConnection::new(tls_config()?, name)
                     .map_err(|e| NetError::Tls(tls_words(&e)))?,
@@ -456,6 +462,23 @@ fn resolve(
             None if woken.waker && stop() => return Ok(None),
             None if Instant::now() >= until => return Err(NetError::TimedOut),
             None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_names_a_host_or_an_address() {
+        for (host, address) in [
+            ("[fd7a:115c:a1e0::1]", true),
+            ("10.0.0.1", true),
+            ("devbox.test", false),
+        ] {
+            let name = server_name(host).expect(host);
+            assert_eq!(matches!(name, ServerName::IpAddress(_)), address, "{host}");
         }
     }
 }

@@ -123,14 +123,38 @@ pub fn json(
     }
     request.push_str("\r\n");
     request.push_str(body.unwrap_or(""));
-    let Some((head, mut buf)) = ask(&mut stream, request.as_bytes(), &wait, until, None, never)?
-    else {
+    let Some((head, buf)) = ask(&mut stream, request.as_bytes(), &wait, until, None, never)? else {
         return Err(NetError::TimedOut);
     };
     let length = head
         .get("content-length")
         .and_then(|l| l.parse::<usize>().ok());
-    let chunked = head.chunked();
+    let body = whole(head.chunked(), length, buf, |buf| {
+        if !stream.read(buf)? {
+            return Ok(false);
+        }
+        wait.on(
+            Some((stream.fd(), stream.wants_write())),
+            Some(until),
+            || false,
+        );
+        if Instant::now() >= until {
+            return Err(NetError::TimedOut);
+        }
+        Ok(true)
+    })?;
+    stream.close();
+    Ok((head.status, body))
+}
+
+/// The answer's body, its start in `buf`; `more` adds what came next, and says whether the connection is still open.
+fn whole(
+    chunked: bool,
+    length: Option<usize>,
+    mut buf: Vec<u8>,
+    mut more: impl FnMut(&mut Vec<u8>) -> Result<bool, NetError>,
+) -> Result<Vec<u8>, NetError> {
+    let mut open = true;
     loop {
         if buf.len() > BODY_MOST || length.is_some_and(|l| l > BODY_MOST) {
             return Err(NetError::Other("the answer is too big".into()));
@@ -143,25 +167,17 @@ pub fn json(
                 .map(|l| buf[..l].to_vec())
         };
         if let Some(body) = whole {
-            stream.close();
-            return Ok((head.status, body));
+            return Ok(body);
         }
-        if !stream.read(&mut buf)? {
+        if !open {
             // No length said: the answer ends with the connection.
-            return if !chunked && length.is_none_or(|l| buf.len() >= l) {
-                Ok((head.status, buf))
+            return if !chunked && length.is_none() {
+                Ok(buf)
             } else {
                 Err(NetError::Reset)
             };
         }
-        wait.on(
-            Some((stream.fd(), stream.wants_write())),
-            Some(until),
-            || false,
-        );
-        if Instant::now() >= until {
-            return Err(NetError::TimedOut);
-        }
+        open = more(&mut buf)?;
     }
 }
 
@@ -480,6 +496,25 @@ mod tests {
         assert_eq!(dechunk(whole).unwrap().unwrap(), b"ab\r\ncde");
         assert!((0..whole.len() - 4).all(|n| dechunk(&whole[..n]).unwrap().is_none()));
         assert!(dechunk(b"zz\r\n").is_err());
+    }
+
+    /// The last bytes and the end of the connection often come in one read.
+    #[test]
+    fn the_end_comes_with_the_last_bytes() {
+        let read = |chunked, length, first: &[u8], last: &[u8]| {
+            whole(chunked, length, first.to_vec(), |buf| {
+                buf.extend_from_slice(last);
+                Ok(false)
+            })
+        };
+        assert_eq!(
+            read(true, None, b"2\r\nab\r\n", b"0\r\n\r\n").unwrap(),
+            b"ab"
+        );
+        assert_eq!(read(false, Some(2), b"a", b"b and more").unwrap(), b"ab");
+        assert_eq!(read(false, None, b"a", b"b").unwrap(), b"ab");
+        assert_eq!(read(true, None, b"2\r\nab\r\n", b""), Err(NetError::Reset));
+        assert_eq!(read(false, Some(3), b"a", b"b"), Err(NetError::Reset));
     }
 
     /// Answers each of `answers` once, in turn, and gives what it was asked.

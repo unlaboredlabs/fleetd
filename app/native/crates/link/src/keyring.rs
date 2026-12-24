@@ -244,6 +244,8 @@ pub struct Keyring<'a> {
     serial: u32,
     session: String,
     asks: &'a dyn Fn(bool),
+    /// A prompt's end that came while another answer was awaited.
+    done: Option<Got>,
 }
 
 /// The session's bus, where the desktop says it is, else where systemd puts it.
@@ -279,6 +281,7 @@ impl<'a> Keyring<'a> {
             serial: 0,
             session: String::new(),
             asks,
+            done: None,
         };
         let mut hello = "\0AUTH EXTERNAL ".to_owned();
         for digit in rustix::process::getuid().as_raw().to_string().bytes() {
@@ -344,6 +347,7 @@ impl<'a> Keyring<'a> {
                     let said = Dec::new(&got.body).str().unwrap_or(&got.error);
                     return Err(Fail::Said(format!("Your keyring said: {said}")));
                 }
+                4 if got.member == "Completed" => self.done = Some(got),
                 _ => {}
             }
         }
@@ -370,7 +374,10 @@ impl<'a> Keyring<'a> {
         let until = Instant::now() + PROMPT_WITHIN;
         self.bus.get_ref().set_read_timeout(Some(PROMPT_WITHIN))?;
         let got = loop {
-            let got = receive(&mut self.bus)?;
+            let got = match self.done.take() {
+                Some(got) => got,
+                None => receive(&mut self.bus)?,
+            };
             if got.kind == 4 && got.member == "Completed" && got.path == prompt {
                 break got;
             }
@@ -513,5 +520,54 @@ impl<'a> Keyring<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message to the client: `kind` 2 answers the call `reply_to`, 4 is a signal.
+    fn said(kind: u8, reply_to: u32, path: &str, member: &str, body: &[u8]) -> Vec<u8> {
+        let mut e = Enc(vec![b'l', kind, 0, 1]);
+        e.u32(body.len() as u32).u32(1).array(8, |e| {
+            for (field, value) in [(1, path), (3, member)] {
+                e.align(8);
+                e.0.push(field);
+                e.sig(if field == 1 { "o" } else { "s" }).str(value);
+            }
+            e.align(8);
+            e.0.push(5);
+            e.sig("u").u32(reply_to);
+        });
+        e.align(8);
+        e.0.extend(body);
+        e.0
+    }
+
+    /// Another thread's prompt may have unlocked the keyring already: then this one is done before its call is answered.
+    #[test]
+    fn a_prompt_done_before_its_call_is_answered() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let mut done = Enc::default();
+        done.u32(0).sig("o").str("/made");
+        for m in [
+            said(2, 1, "/", "", &[]),
+            said(4, 0, "/another", "Completed", &[]),
+            said(4, 0, "/prompt", "Completed", &done.0),
+            said(2, 2, "/", "", &[]),
+        ] {
+            theirs.write_all(&m).unwrap();
+        }
+        // Waiting for more then ends at once, not after two minutes.
+        theirs.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut keyring = Keyring {
+            bus: BufReader::new(ours),
+            serial: 0,
+            session: String::new(),
+            asks: &|_| {},
+            done: None,
+        };
+        assert_eq!(keyring.prompt("/prompt"), Ok("/made".to_owned()));
     }
 }
