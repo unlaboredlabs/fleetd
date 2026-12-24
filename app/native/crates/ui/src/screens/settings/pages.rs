@@ -372,9 +372,8 @@ pub static PAGES: [Entry; 25] = [
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
         .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
-    page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, |s, cx| automations::skills(s, cx).into())
-        .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"])
-        .unwritten(),
+    page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, automations::skills::page)
+        .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"]),
     page(Page::Automations, "Automations", At::Bot, has_bot, automations::page)
         .also(&["schedule", "cron", "webhook", "recurring", "run now", "trigger"])
         .finds(&[
