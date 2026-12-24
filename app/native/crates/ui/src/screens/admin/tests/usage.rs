@@ -55,7 +55,7 @@ fn the_period_is_read_once_and_kept() {
     assert!(w.shown().contains("Reading usage"));
     hear(&mut w.rt.state, What::Usage, &used(30, true));
     w.frames();
-    w.click("usage.period/7");
+    w.click("usage.period.7 days");
     assert!(matches!(w.asked()[..], [Ask::Period(7)]));
     let old = |w: &Window| w.rt.elements().iter().any(|e| e.busy);
     assert!(old(&w), "the 30 days step back while the 7 are read");
