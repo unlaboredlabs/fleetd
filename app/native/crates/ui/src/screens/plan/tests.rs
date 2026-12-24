@@ -96,6 +96,18 @@ fn list() -> Heard {
     Heard::List(bot(), Ok(list))
 }
 
+/// Geist has no thin space: one beside a name showed as a box until the system's fonts were read.
+#[test]
+fn a_name_keeps_its_distance_with_a_space_the_apps_type_has() {
+    let list = read(r#"{"items":[{"id":1,"text":"Ask T7 and T8 to ship","state":"doing"}]}"#);
+    let names = [("T7", "Shop"), ("T8", "Till")].map(|(id, name)| (id.into(), name.into()));
+    let heard = vec![Heard::List(bot(), Ok(list)), Heard::Names(names.into())];
+    let (rt, _sent) = window(Tab::Plan, heard);
+    let words = "Ask \u{a0}Shop\u{a0} and \u{a0}Till\u{a0} to ship";
+    let all: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(all.iter().any(|t| t == words), "{all:?}");
+}
+
 #[test]
 fn what_is_read_follows_what_is_on_show() {
     let (mut rt, sent) = window(Tab::Plan, Vec::new());
