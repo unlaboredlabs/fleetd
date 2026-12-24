@@ -13,7 +13,7 @@ import { ClaudeAccountStore, forTask, orderRefusal } from "../src/hub/claude_acc
 import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { requester } from "../src/hub/leads/inputs.ts";
+import { bindInput, chatInput, requester } from "../src/hub/leads/inputs.ts";
 import { idleLine } from "../src/hub/leads/digest.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -325,4 +325,19 @@ test("a new order binds only the person whose own message opened it, never anoth
   // Stop still wins, and a starter who left the workspace takes their account with them: the order waits.
   k.hub.db.conn.query("UPDATE people SET removed_ms = ? WHERE person_id = ?").run(k.clock.ms, ada.personId);
   expect(await k.spawn(k.order)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("no longer on this workspace") } });
+});
+
+test("a member's message that joined background work gives another person's order no work, and never stops that order's own wake", async () => {
+  const k = await sharedOrder();
+  new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === "openai")!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: held.sealedOn });
+  const codex = profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  k.ports.spawnProfile = () => codex.name;
+  const { message } = chat(k.hub).add(bot, { author: "human", person: bo, text: "Add a chart", delivery: "turn" });
+  bindInput(k.hub, bot, thread, "said", chatInput(message));
+  bindInput(k.hub, bot, thread, "other", { kind: "background" });
+  nodeTurn(k.hub, thread, ["other", "said"]);
+  expect(await k.spawn(k.shared)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("Ada's own account") } });
+  bindInput(k.hub, bot, thread, "its", { kind: "order", workstreamId: k.shared });
+  nodeTurn(k.hub, thread, ["its", "said"]);
+  expect(await k.spawn(k.shared)).toMatchObject({ result: { task: { workstreamId: k.shared } } });
 });

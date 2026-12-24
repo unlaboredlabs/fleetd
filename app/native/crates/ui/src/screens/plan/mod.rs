@@ -388,3 +388,8 @@ pub fn show(s: &mut App, on: On) {
         }
     }
 }
+
+/// For the panel's tabs: the to-dos still open, and what happened that hasn't been seen.
+pub fn counts(_: &App) -> (usize, usize) {
+    (0, 0)
+}

@@ -2,12 +2,15 @@
 // started together. Neither the model's calls nor chat's recipient hints can select a person or an order here.
 import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { routineGroup } from "../../shared/lead_groups.ts";
 import { unambiguousChips } from "../../shared/model_chips.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
 import { uuidFrom } from "../executor/ids.ts";
 import { getOn, refOf } from "../people/store.ts";
+import { approvals } from "../project_lead/checker.ts";
+import { checkerSeams } from "../project_lead/checker_turn.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
@@ -76,6 +79,9 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
   return w?.workstreamId === id && same(w.projectRef, r);
 }
 
+const groupOf = (project: ProjectRef, personId: string) => uuidFrom(JSON.stringify([project.machineId, project.projectId, personId]));
+
+/** The person whose message or steer `input` alone is, as the group their runs share; none for anything else. */
 export function leadGroup(hub: Hub, project: ProjectRef, input: LeadInput | undefined): string | undefined {
   let personId: string | undefined;
   if (input?.kind === "steer") personId = input.personId;
@@ -87,7 +93,23 @@ export function leadGroup(hub: Hub, project: ProjectRef, input: LeadInput | unde
       personId = message.person.personId;
     }
   }
-  if (personId) return uuidFrom(JSON.stringify([project.machineId, project.projectId, personId]));
+  if (personId) return groupOf(project, personId);
+}
+
+/**
+ * The group a run goes to its node with (shared/lead_groups.ts): a person's, or background work's with whose it is, so
+ * that person's message may join its turn. None for work of several people's orders, and for a confirmed automation's
+ * run where the checker asks: a message in it would end the go-ahead its person gave it (`standing`).
+ */
+export function wireGroup(hub: Hub, project: ProjectRef, input: LeadInput | undefined): string | undefined {
+  if (input?.kind !== "order" && input?.kind !== "background") return leadGroup(hub, project, input);
+  if (input.kind === "order" && approvals(hub.db.conn, project).mode === "checker" &&
+    checkerSeams(hub).running(project, input.workstreamId).some((a) => a.confirmed)) return undefined;
+  const starters = new Set(ordersOf(input).map((id) => readWorkstream(hub.db.conn, id)?.startedBy?.personId));
+  starters.delete(undefined);
+  if (starters.size > 1) return undefined;
+  const [owner] = starters;
+  return routineGroup(owner && groupOf(project, owner));
 }
 
 export function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
@@ -123,14 +145,22 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   return inputs ? inputOrigin(hub, r, inputs) : { kind: "unknown" };
 }
 
+const routine = (input: LeadInput) => input.kind === "order" || input.kind === "background";
+/** The orders background work is about. */
+const ordersOf = (input: LeadInput): string[] =>
+  input.kind === "order" ? [input.workstreamId, ...(input.intents ?? [])] : input.kind === "background" ? [...(input.continuations ?? []), ...(input.intents ?? [])] : [];
+
 /**
- * The people whose own words alone started the lead's current turn: their chat messages, an order steer, a wake one of
- * them scheduled on its thread. Undefined when anything else entered it too (an order's wake, a reminder, a recovery,
- * another bot's or an agent key's message) or it can't be read: such a turn is nobody's alone.
+ * The people whose own words are in the lead's current turn: their chat messages, an order steer, a wake one of them
+ * scheduled on its thread. Undefined when anything else entered it too (a reminder, a recovery, another bot's or an
+ * agent key's message), when it is background work alone or background work on `order`, or when it can't be read: such
+ * a turn is nobody's. Background work on something else doesn't count: what a message that joined it asks of `order` is
+ * still only its sender's ask.
  */
-export function turnPeople(hub: Hub, r: ProjectRef, threadId?: string): string[] | undefined {
-  const inputs = turnInputs(hub, r, threadId);
-  if (!inputs?.length) return undefined;
+export function turnPeople(hub: Hub, r: ProjectRef, order: string, threadId?: string): string[] | undefined {
+  const all = turnInputs(hub, r, threadId);
+  const inputs = all?.filter((input) => !routine(input));
+  if (!inputs?.length || all!.some((input) => ordersOf(input).includes(order))) return undefined;
   const people = new Set<string>();
   for (const input of inputs) {
     if (input.kind === "steer" || input.kind === "wake") people.add(input.personId);
@@ -220,6 +250,15 @@ export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn
     else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []), ...(input.cutOff ?? []));
   }
   return { turn: runs[0]!, messageIds };
+}
+
+/** The one person whose messages joined the background work the lead's current turn began as, and those messages. */
+export function joinedPerson(hub: Hub, r: ProjectRef, threadId?: string): { person: PersonRef; messages: ChatMessage[] } | undefined {
+  const inputs = turnInputs(hub, r, threadId);
+  const said = inputs?.filter((input) => !routine(input));
+  if (!said?.length || said.length === inputs!.length || !said.every((input) => input.kind === "chat")) return undefined;
+  const origin = inputOrigin(hub, r, said);
+  return origin.kind === "person" && origin.messages.length ? origin : undefined;
 }
 
 export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {
