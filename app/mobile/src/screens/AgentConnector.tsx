@@ -331,7 +331,7 @@ export function ConnectorConnection() {
           <CheckRow key={a} title={accessWord(a)} checked={c.access === a} onPress={() => change({ access: a })} />
         ))}
       </ListSection>
-      <ListSection header="Webhook" footer={!editing && trouble !== null ? trouble.detail : undefined}>
+      <ListSection header="Webhook" {...(!editing && trouble !== null ? { footer: trouble.detail } : {})}>
         {editing ? (
           [
             <FieldRow
