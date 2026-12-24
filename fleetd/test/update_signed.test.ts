@@ -2,7 +2,7 @@
 // and rollout.json out of release.signed and rollout.signed, signed by a listed key. Each rule on a stand-in release
 // signed with a key made here; fleetd's own key is never in a test.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { releases } from "../src/cli/setup/machine.ts";
 import { run as nodeRun, type Place } from "../src/node/update/index.ts";
@@ -124,6 +124,47 @@ test("a release.signed that a listed key didn't sign as it is installs nothing, 
     expect([what, await said(sums(feed))]).toEqual([what, why]);
     expect([what, feed.reads.filter((name) => !name.endsWith(".signed"))]).toEqual([what, []]);
   }
+});
+
+test("a download that isn't the build the signed files name is refused: nothing is put in place, on a machine and on a node", async () => {
+  const other = new TextEncoder().encode("not fleetd's build");
+  const mismatch = (version: string) => `\`${ASSET}\`: checksum mismatch (expected \`${sha256Hex(bytesOf(version))}\`, got \`${sha256Hex(other)}\`); nothing was changed`;
+  // `fleetd update` and a workspace: the release is signed, and the file under the build's own name holds other bytes.
+  const feed = shelf({ "release.signed": signFile("release", releaseJson("1.1.0"), KEY.key), [pin("1.1.0")]: other });
+  const c = await choose(feed, who(), "1.0.0", NOW);
+  expect(c.kind).toBe("move");
+  if (c.kind !== "move") return;
+  const to = join(home.dir, "wrong-bytes", "fleetd");
+  mkdirSync(join(home.dir, "wrong-bytes"));
+  writeFileSync(to, "old build");
+  expect(await said(checkedTo(c.feed, await c.sums(), ASSET, to))).toBe(mismatch("1.1.0"));
+  expect(readFileSync(to, "utf8")).toBe("old build");
+  expect(readdirSync(join(home.dir, "wrong-bytes"))).toEqual(["fleetd"]);
+  expect(feed.reads).toEqual(["rollout.signed", "release.signed", pin("1.1.0")]);
+  // The same for a build the signed rollout picks, from that build's own release.
+  const wrong = shelf({ [pin(v("0.9.21"))]: other }, undefined);
+  const rolled = shelf({ "rollout.signed": signFile("rollout", rolloutJson(1000, [{ build: "0.9.21", version: v("0.9.21") }, { build: "0.9.20", version: v("0.9.20") }]), KEY.key) });
+  const r = await choose(rolled, who(), v("0.9.20"), NOW, () => wrong);
+  expect(r.kind).toBe("move");
+  if (r.kind !== "move") return;
+  expect(await said(checkedTo(r.feed, await r.sums(), ASSET, to))).toBe(mismatch(v("0.9.21")));
+  expect(readFileSync(to, "utf8")).toBe("old build");
+  // A node: asked onto the release's build, and sent a build by its number.
+  const dir = join(home.dir, "node-wrong-bytes");
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  const exe = join(dir, "bin", "fleetd");
+  writeFileSync(exe, "old build");
+  const started: unknown[] = [];
+  const node = (running: string, update: Parameters<typeof nodeRun>[0], from: Feed) => {
+    const p: Place = { home: join(dir, "node"), exe, services: [{ name: "fleetd-node", unit: "node" }], running, releaseBuild: true, flavour: "bun", asset: ASSET };
+    return said(nodeRun(update, p.home, { place: p, feed: from, previous: () => new TextEncoder().encode("old build"), startWatcher: (plan) => started.push(plan) }));
+  };
+  expect(await node("1.0.0", { version: "1.1.0", channel: "edge" }, shelf({ "release.signed": signFile("release", releaseJson("1.1.0"), KEY.key), [pin("1.1.0")]: other }))).toBe(mismatch("1.1.0"));
+  const sent = { version: v("0.9.21"), channel: "edge", build: "0.9.21", sha256: { [ASSET]: sha256Hex(bytesOf(v("0.9.21"))) } };
+  expect(await node(v("0.9.20"), sent, shelf({ "rollout.signed": rolled.files["rollout.signed"]!, [pin(v("0.9.21"))]: other }))).toBe(mismatch(v("0.9.21")));
+  expect(readFileSync(exe, "utf8")).toBe("old build");
+  expect(readdirSync(join(dir, "bin"))).toEqual(["fleetd"]);
+  expect(started).toEqual([]);
 });
 
 test("a release with no release.signed installs nothing, whatever its release.json and SHA256SUMS say", async () => {
