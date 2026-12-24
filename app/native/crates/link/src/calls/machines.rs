@@ -319,6 +319,8 @@ pub enum Heard {
     Role(Box<Works>),
     Kept(Recordings),
     Checks(Result<Vec<Check>, Trouble>),
+    /// Each agents' Mac's own checks, as it said last: also from a workspace that runs none.
+    Macs(Vec<(String, Vec<Check>)>),
     Setup(Vec<Setup>),
     Boxes(Result<Boxes, Trouble>),
     Update(Box<Result<Update, Trouble>>),
@@ -378,6 +380,7 @@ pub struct Area {
     moves: moves::Mine,
     /// When each machine's link came up, as last said: a quick restart moves only this, its status stays online.
     since: BTreeMap<String, String>,
+    macs: Vec<(String, Vec<Check>)>,
 }
 
 impl Area {
@@ -461,6 +464,9 @@ impl super::Area for Area {
         match ask {
             Ask::Show(what) => {
                 let before = std::mem::replace(&mut self.shown, what);
+                if !before.contains(&What::Status) {
+                    self.macs.clear();
+                }
                 if !self.shown.contains(&What::Code) {
                     self.code = None;
                 }
@@ -578,6 +584,14 @@ impl super::Area for Area {
             if before.is_some_and(|before| before != since) && self.shown.contains(&What::Status) {
                 desk.say(Heard::Back(machine.into()));
             }
+        }
+        if kind == "live"
+            && self.shown.contains(&What::Status)
+            && let Some(macs) = frame.get("machines").map(now::macs)
+            && macs != self.macs
+        {
+            self.macs.clone_from(&macs);
+            desk.say(Heard::Macs(macs));
         }
         // What each machine runs, for whoever follows it: it is newer than what was read.
         if kind == "live"

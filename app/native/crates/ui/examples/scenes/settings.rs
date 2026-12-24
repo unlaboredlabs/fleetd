@@ -239,8 +239,6 @@ pub const ALL: &[crate::Scene] = &[
     ("settings-audit", |s| admin::on(s, Page::Audit)),
     ("settings-usage", |s| admin::on(s, Page::Usage)),
     ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
-    // Answers what each page asks, as it is opened.
-    ("settings-live", admin::live),
     // To someone who isn't an admin, and to one the workspace has said nothing to yet.
     ("settings-refused", |s| refused(s, true)),
     ("settings-refused-loading", |s| refused(s, false)),
@@ -248,6 +246,8 @@ pub const ALL: &[crate::Scene] = &[
         refused(s, false);
         offline(s);
     }),
+    // Answers what each page asks, as it is opened.
+    ("settings-live", admin::live),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {
