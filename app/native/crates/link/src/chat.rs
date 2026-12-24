@@ -152,6 +152,8 @@ pub fn message(
         mine,
         at: m.created.0,
         client_id: m.client().filter(|_| mine).map(Into::into),
+        waits: m.waiting,
+        payer: m.payer,
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
