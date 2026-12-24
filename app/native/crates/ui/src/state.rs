@@ -26,6 +26,8 @@ pub struct State {
     pub more: bool,
     /// What is typed and not sent, by bot, as the composers show it.
     pub drafts: BTreeMap<BotId, String>,
+    /// The menu that is open, over everything.
+    pub menu: Option<crate::kit::Menu>,
     /// To the link; `None` in tests and scenes.
     pub link: Option<Sender<Command>>,
 }

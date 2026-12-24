@@ -7,10 +7,10 @@ use rune::{App, AppSpec, Cx, El};
 use ui::State;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if parts::ON.with(std::cell::Cell::get) {
-        return parts::view(cx);
+    match parts::ON.get() {
+        "" => ui::view(s, cx),
+        part => ui::over(s, cx, |s, cx| parts::view(part, s, cx)),
     }
-    ui::view(s, cx)
 }
 
 fn main() {
@@ -18,7 +18,12 @@ fn main() {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(ui::poll),
-        scenes: &[("parts", |_| parts::ON.set(true))],
+        scenes: &[
+            ("parts", |_| parts::ON.set("parts")),
+            ("menu", parts::menu),
+            ("page", |_| parts::ON.set("menu")),
+            ("dialog", |_| parts::ON.set("dialog")),
+        ],
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
     .run();
