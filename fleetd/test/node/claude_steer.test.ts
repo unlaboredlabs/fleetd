@@ -35,8 +35,9 @@ const closing = (reason: string) => event("message_delta", { delta: { stop_reaso
 const FIRST = "00000000-0000-4000-8000-00000000000a";
 const NOTE = "00000000-0000-4000-8000-00000000000b";
 
-/** A turn that makes `calls` at once, then answers. */
-async function turn(calls: string[], approval: boolean, play: (t: Turn) => Promise<void>, held = false) {
+/** A turn that makes `calls` at once, then answers. `held`: the model's answer that waits for `written`; `quiet`: a
+ * lead that summarizes its context as soon as the turn is over. */
+async function turn(calls: string[], approval: boolean, play: (t: Turn) => Promise<void>, held = 0, quiet = false) {
   const home = mkdtempSync(join(tmpdir(), "claude-steer-"));
   const cwd = join(home, "work");
   mkdirSync(cwd);
@@ -63,7 +64,7 @@ async function turn(calls: string[], approval: boolean, play: (t: Turn) => Promi
     return new Response(new ReadableStream({ async start(out) {
       const put = (text: string) => out.enqueue(new TextEncoder().encode(text));
       put(opening(n) + blocks[0]![0]);
-      if (n === 1) {
+      if (n === held) {
         writing.resolve();
         await written.promise;
       }
@@ -87,7 +88,7 @@ async function turn(calls: string[], approval: boolean, play: (t: Turn) => Promi
     },
     stdin: "pipe", stdout: "pipe", stderr: "ignore",
   });
-  const driver = claudeDriver(new StreamMapper("sess", classify));
+  const driver = claudeDriver(new StreamMapper("sess", classify, () => {}, quiet ? { ttlMs: 3_600_000, minTokens: 1_000_000, quietTokens: 1 } : undefined));
   const events: Wire[] = [];
   const take = (out: { events: unknown[]; replies: unknown[] } | undefined) => {
     for (const reply of out?.replies ?? []) child.stdin.write(`${JSON.stringify(reply)}\n`);
@@ -102,8 +103,8 @@ async function turn(calls: string[], approval: boolean, play: (t: Turn) => Promi
   })();
   const t: Turn = {
     cwd, requests, of, writing: writing.promise, written: written.resolve,
-    async message(mode) {
-      take(driver.send(NOTE, "a teammate's note", mode));
+    async message(mode, person) {
+      take(driver.send(NOTE, "a teammate's note", mode, [], person));
       await until("claude to take the message in", () => of("Queued").some((e) => e.run_id === NOTE));
     },
     async answer(call, decision) {
@@ -145,10 +146,10 @@ type Turn = {
   cwd: string;
   requests: Wire[];
   of(kind: string): Wire[];
-  /** The model began its first answer, held open until `written`. */
+  /** The model began the held answer, open until `written`. */
   writing: Promise<void>;
   written(): void;
-  message(mode: SendMode): Promise<void>;
+  message(mode: SendMode, person?: string): Promise<void>;
   answer(call: string, decision: { behavior: "allow" } | { behavior: "deny"; message: string }): Promise<void>;
   stop(): void;
 };
@@ -193,7 +194,7 @@ for (const [calls, results] of [[[HELD], ["one"]], [[HELD, TWO], ["one", "two"]]
       await t.message("boundary");
       go(t);
       t.written();
-    }, true));
+    }, 1));
   }, 30_000);
 }
 
@@ -202,7 +203,7 @@ test("a teammate's message during the final answer keeps that answer and is read
     await t.writing;
     await t.message("boundary");
     t.written();
-  }, true);
+  }, 1);
   expect(r.of("AssistantText").map((e) => e.text)).toEqual(["Answer 1.", "Answer 2."]);
   expect(r.readAfterResults(1)).toBe(true);
   expect(r.ended.map(([, outcome]) => outcome)).toEqual(["Completed", "Completed"]);
@@ -239,6 +240,19 @@ test("an interrupting message stops the running call and gets a turn of its own"
   expect(r.requests).toBe(2);
   expect(r.results(1)).not.toContain("one");
   expect(r.readAfterResults(1)).toBe(true);
+}, 30_000);
+
+test("a person's message stops the summary a lead makes while nobody waits, and is answered at once", async () => {
+  const r = await turn([], false, async (t) => {
+    await t.writing;
+    await t.message("boundary", "the person");
+    await until("the message's turn to end", () => t.of("RunEnded").length === 2);
+  }, 2, true);
+  expect(r.ended).toEqual([[FIRST, "Completed"], [NOTE, "Completed"]]);
+  // The turn, the summary cut short, and the message's own turn with the whole conversation still there.
+  expect(r.requests).toBe(3);
+  expect(r.of("AssistantText").map((e) => e.text)).toEqual(["Answer 1.", "Answer 3."]);
+  expect(r.of("RunStarted").map((e) => e.run_id)).toEqual([FIRST, NOTE]);
 }, 30_000);
 
 /** A turn of two calls through the node and its session host, with a teammate's message sent while the first runs.

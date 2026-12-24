@@ -24,6 +24,7 @@ import { isConnectionModel, keyGiven, type SessionConnection } from "../../share
 import { copyPiece } from "../../shared/session_copy.ts";
 import { diskFull } from "../../shared/errors.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
+import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
 import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
@@ -2331,7 +2332,7 @@ export class SessionService {
       if (queued && track && (c.row.local.legacyWaiting || other || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
         const local = c.row.local;
         const groups = new Map(local.leadGroups);
-        if (local.legacyWaiting || other || !leadGroup || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
+        if (local.legacyWaiting || other || !personGroup(leadGroup) || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
           const waiting = local.legacyWaiting ??= { ids: [], passes: 0 };
           if (retry) (waiting.startRetries ??= []).push(runId);
           if (mode === "now") {
@@ -2576,7 +2577,7 @@ export class SessionService {
       return;
     }
     const groups = new Map(row.local.leadGroups);
-    const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || isCompact(this.store.message(id, run)?.text ?? ""))) : 0;
+    const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => personGroup(groups.get(run)) || isCompact(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
     // Held for another account: its process ends first, and the next one, on that account, takes it.
     if (!this.#onItsAccount(id, live, runId)) return;
@@ -2692,8 +2693,8 @@ export class SessionService {
     // didn't come up or whose session died before starting never sent goes before this one.
     const { local, summary } = this.#session(id);
     const group = local.leadGroups?.find(([id]) => id === runId)?.[1];
-    const unsent = group && local.unsentRunIds?.length !== 0 ? [] : local.unsent ?? [];
-    if (group) command.Send.leadGroup = group;
+    const unsent = personGroup(group) && local.unsentRunIds?.length !== 0 ? [] : local.unsent ?? [];
+    if (group && (personGroup(group) || live.link.registration.routineJoins)) command.Send.leadGroup = group;
     if ((local.role === "lead" || local.role === "assistant") && command.Send.mode === "boundary" && !live.link.registration.leadGroup && offClaudeModel(summary.model)) {
       const groups = new Map(local.leadGroups);
       if (!group || !summary.turnRunIds?.length || summary.turnRunIds.some(input => groups.get(input) !== group) ||
@@ -3298,7 +3299,7 @@ exec /bin/sh "$@"
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
     Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
-    Object.assign(env, roleVars, claude.coldCompactEnv(role));
+    Object.assign(env, roleVars, claude.coldCompactEnv(role, env));
     let systemPrompt: string | undefined;
     if (row.local.systemPrompt) {
       systemPrompt = join(dir, "system-prompt.md");

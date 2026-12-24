@@ -20,6 +20,7 @@ import {
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { getOn } from "../people/store.ts";
 import { isProject } from "../project_lead/bridge.ts";
 import { store } from "../store/hub_store.ts";
@@ -238,7 +239,7 @@ export async function personalComputerCall(
 
   // Check #1 (at receipt): every other action requires a lead turn directly answering the owner.
   const turn = resolvePersonalComputerTurnOwner(turnCtx);
-  if (!turn.ok) throw new ToolError("forbidden", turn.message);
+  if (!turn.ok) throw ownTurn(hub, caller.projectRef, caller.threadId) ?? new ToolError("forbidden", turn.message);
   const ownerPersonId = turn.personId;
 
   if (parsed.action === "list") {
