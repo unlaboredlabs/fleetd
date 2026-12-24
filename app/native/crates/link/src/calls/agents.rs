@@ -32,6 +32,10 @@ pub enum Ask {
     Also(bool),
     /// Whether the count of what its agents wrote to each other is on show.
     Letters(bool),
+    /// Whether the messages pinned in its chat are on show.
+    Pins(bool),
+    /// Pins a message for everyone in the chat, or takes its pin off.
+    Pin { bot: BotId, message: String, pinned: bool },
     /// The page on show; asked again as its agent gets a thread.
     Open(Option<Page>),
     /// The steps before those that were read.
@@ -79,6 +83,10 @@ pub enum Heard {
     Also(BotId, Got<Vec<Item>>),
     /// How many messages the bot's agents wrote to each other.
     Letters(BotId, u64),
+    /// Newest pinned first.
+    Pins(BotId, Got<Vec<Pin>>),
+    /// A pin that couldn't be set, or taken off.
+    NotPinned { pinned: bool, why: CallError },
     Order(String, Got<Box<OrderPage>>),
     Task(String, Got<Box<Task>>),
     /// `before`: which older steps these are; the newest without it.
@@ -100,17 +108,19 @@ pub enum Key {
     Board,
     Also,
     Letters,
+    Pins,
     Order,
     Task,
     Work,
 }
 
 impl Key {
-    const ALL: [Key; 7] = [
+    const ALL: [Key; 8] = [
         Key::List,
         Key::Board,
         Key::Also,
         Key::Letters,
+        Key::Pins,
         Key::Order,
         Key::Task,
         Key::Work,
@@ -131,6 +141,8 @@ pub enum Tag {
     Board(BotId),
     Also(BotId),
     Letters(BotId),
+    Pins(BotId),
+    Pin(BotId, bool),
     Order(String),
     Task(String),
     Work { thread: String, before: Option<String> },
@@ -161,8 +173,9 @@ pub struct Area {
     show: Option<(BotId, bool)>,
     also: bool,
     letters: bool,
+    pins: bool,
     page: Option<Page>,
-    reads: [Read; 7],
+    reads: [Read; 8],
     /// The list as the hub read it, without the live feed.
     rows: Option<Vec<Agent>>,
     /// The rows are from before this start.
@@ -221,7 +234,7 @@ fn read<T: Wire>(answer: Result<Json<'_>, CallError>) -> Got<T> {
 }
 
 /// Whose list a kept text is.
-fn scope(of: Option<BotId>) -> String {
+fn scope(of: Option<&BotId>) -> String {
     of.map_or_else(String::new, |b| format!("{}/{}", b.machine, b.project))
 }
 
@@ -282,6 +295,13 @@ impl Area {
                 // The answer has the count of them all.
                 let input = Obj::new().raw("projectRef", &bot(&b)).num("limit", 1);
                 ("agent_messages", input.end(), Tag::Letters(b))
+            }
+            Key::Pins => {
+                let Some(b) = of.filter(|_| self.pins) else {
+                    return;
+                };
+                let input = Obj::new().raw("projectRef", &bot(&b)).end();
+                ("chat_message_pins", input, Tag::Pins(b))
             }
             Key::Order => {
                 let Some(id) = self.order_id().cloned() else {
@@ -447,10 +467,30 @@ impl Area {
         let due = self.kept.is_none_or(|at| at.elapsed() >= KEEP);
         if let Some(raw) = raw.filter(|r| due && r.len() <= KEEP_MOST) {
             self.kept = Some(Instant::now());
-            desk.keep("list", &format!("{}\n{raw}", scope(self.scope())));
+            desk.keep("list", &format!("{}\n{raw}", scope(self.scope().as_ref())));
         }
         (self.rows, self.old) = (Some(list), false);
         self.tell(desk);
+    }
+
+    /// Another chat's pins: as they were kept, until they are read.
+    fn pins(&mut self, desk: D) {
+        if let Some((bot, _)) = self.show.as_ref().filter(|_| self.pins)
+            && let Some(kept) = desk.kept("pins")
+            && let Some((of, list)) = kept.split_once('\n')
+            && of == scope(Some(bot))
+            && let Some(list) = Json::parse_str(list).and_then(PinsIn::wire)
+        {
+            desk.say(Heard::Pins(bot.clone(), Ok(list.pins)));
+        }
+        self.anew(desk, Key::Pins);
+    }
+
+    fn pinned(&mut self, desk: D, bot: BotId, got: Result<Json<'_>, CallError>) {
+        if let Ok(list) = &got {
+            desk.keep("pins", &format!("{}\n{}", scope(Some(&bot)), list.raw()));
+        }
+        desk.say(Heard::Pins(bot, read::<PinsIn>(got).map(|p| p.pins)));
     }
 
     fn open(&mut self, desk: D, page: Option<Page>) {
@@ -544,7 +584,7 @@ impl super::Area for Area {
                 if first
                     && let Some(kept) = desk.kept("list")
                     && let Some((of, list)) = kept.split_once('\n')
-                    && of == scope(self.scope())
+                    && of == scope(self.scope().as_ref())
                     && let Some(list) = Json::parse_str(list).and_then(AgentsIn::wire)
                 {
                     (self.rows, self.old) = (Some(list.agents), true);
@@ -555,6 +595,7 @@ impl super::Area for Area {
                     self.anew(desk, Key::Board);
                     self.anew(desk, Key::Also);
                     self.anew(desk, Key::Letters);
+                    self.pins(desk);
                 }
             }
             Ask::Also(on) => {
@@ -568,6 +609,24 @@ impl super::Area for Area {
                     self.soon(desk, Key::Letters);
                 }
                 self.letters = on;
+            }
+            Ask::Pins(on) => {
+                if on && !std::mem::replace(&mut self.pins, on) {
+                    self.pins(desk);
+                }
+                self.pins = on;
+            }
+            Ask::Pin {
+                bot: b,
+                message,
+                pinned,
+            } => {
+                let input = Obj::new()
+                    .raw("projectRef", &bot(&b))
+                    .str("messageId", &message)
+                    .bool("pinned", pinned)
+                    .end();
+                desk.call("chat_message_pin", &input, CALL_TIMEOUT, Tag::Pin(b, pinned));
             }
             Ask::Open(page) => self.open(desk, page),
             Ask::Older { thread, before } => {
@@ -653,6 +712,19 @@ impl super::Area for Area {
                     desk.say(Heard::Letters(b, count.total));
                 }
             }
+            Tag::Pins(b) => {
+                if shown == Some(&b) && self.came(desk, Key::Pins, &got) {
+                    self.pinned(desk, b, got);
+                }
+            }
+            Tag::Pin(b, pinned) => match got {
+                Ok(_) => {
+                    // The next read may say again what the last one did.
+                    self.reads[Key::Pins as usize].seen = None;
+                    self.pinned(desk, b, got);
+                }
+                Err(why) => desk.say(Heard::NotPinned { pinned, why }),
+            },
             Tag::Order(id) => {
                 if self.order_id() != Some(&id) || !self.came(desk, Key::Order, &got) {
                     return;
@@ -756,6 +828,9 @@ impl super::Area for Area {
         if ours && (kind.starts_with("agent.message") || kind.starts_with("steer.")) {
             self.soon(desk, Key::Letters);
         }
+        if ours && kind == "chat.message_pins" {
+            self.soon(desk, Key::Pins);
+        }
         if kind.starts_with("task.") && names(self.task()) {
             self.soon(desk, Key::Task);
         }
@@ -823,6 +898,8 @@ pub const CALLS: &[&str] = &[
     "orders_board",
     "work_list",
     "agent_messages",
+    "chat_message_pins",
+    "chat_message_pin",
     "order_get",
     "task_get",
     "agent_work",

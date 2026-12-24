@@ -8,6 +8,7 @@ use link::wire::Wire;
 use rune::Tx;
 use ui::State;
 use ui::screens::Place;
+use ui::screens::panel::Tab;
 
 use crate::fixture;
 
@@ -105,6 +106,10 @@ pub fn answers(s: &State, name: &str) -> Vec<Heard> {
                 before: None,
                 work: Ok(agents::Work::wire(got).expect("work")),
             }),
+            "chat_message_pins" => {
+                let pins = agents::PinsIn::wire(got).expect("pins").pins;
+                out.push(Heard::Pins(s.open.clone().expect("a bot"), Ok(pins)));
+            }
             "session_prompt_get" => {
                 let of = agents::ToldOut::wire(got).expect("a session").session;
                 let prompts = titles.clone();
@@ -190,6 +195,14 @@ fn page(s: &mut State, place: impl Fn(BotId, String) -> Place, id: &str) {
     fixture::answers(later);
 }
 
+/// The messages pinned in the chat, with the tab that has them all.
+fn pins(s: &mut State) {
+    load(s, "dms-relays");
+    s.features.push("chat_find_pins".into());
+    let bot = s.open.clone().expect("a bot");
+    ui::screens::go(s, Place::Tab(bot, Tab::Pinned), &mut Tx::default());
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -220,6 +233,7 @@ pub const ALL: &[crate::Scene] = &[
     ("panel-order", |s| page(s, Place::Order, "W1")),
     ("panel-over", |s| page(s, Place::Agent, "T13")),
     ("panel-failed", |s| page(s, Place::Agent, "T14")),
+    ("panel-pins", pins),
     ("panel-offline", |s| {
         load(s, "typical");
         offline(s);
