@@ -25,7 +25,8 @@
   // ---- What may be sent -----------------------------------------------------------------------------------------------
 
   const oneOf = (...words) => (v) => words.includes(v);
-  // What a link says of itself: only words on these lists, as a free one can be an id, or name a repo or a branch.
+  // Anyone can write a link to us, so nothing its author typed is sent as it stands: of its tags only words on these
+  // lists count, as a free one can be an id, or name a repo or a branch.
   const isSource = oneOf(
     "bluesky", "chatgpt", "chatgpt.com", "devto", "discord", "email", "facebook", "github", "google", "hackernews", "hn",
     "indiehackers", "instagram", "launch", "linkedin", "lobsters", "mastodon", "medium", "newsletter", "perplexity", "producthunt",
@@ -103,12 +104,14 @@
 
   const params = new URLSearchParams(location.search);
   const written = (name) => (params.get(name) ?? "").trim().toLowerCase().replace(/\s+/g, "-");
-  function referrer() {
+  /** The site they came from: the browser says which. `from` is believed only on the way from a page of this site, whose
+   * links alone write it (carrying): in any other link it is something its author typed. */
+  function cameFrom() {
     try {
-      const host = new URL(document.referrer).hostname;
-      return host === location.hostname ? undefined : site(host);
+      const { origin, hostname } = new URL(document.referrer);
+      return site(origin === location.origin ? written("from") : hostname);
     } catch {
-      return undefined;
+      return undefined; // no referrer
     }
   }
   /** The tags as they travel on a link: utm_* and `from`, each only when there is one. */
@@ -116,7 +119,7 @@
   for (const name of UTM) if (TAGS[name](written(name))) source[name] = written(name);
   const named = written("utm_source") || written("ref");
   if (named) source.utm_source = isSource(named) ? named : "other";
-  source.from = referrer() ?? site(written("from"));
+  source.from = cameFrom();
   for (const name of Object.keys(source)) if (source[name] === undefined) delete source[name];
 
   // Off the address, so a copied link doesn't pass this visit's source on to the next reader.
@@ -233,7 +236,7 @@
     .replace(/\s+/g, " ")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "…")
     .replace(/\S+@\S+/g, "…")
-    .replace(/(["'`“‘])[^"'`“”‘’]{25,}(["'`”’])/g, "$1…$2")
+    .replace(/(["'`“‘])[^"'`“”‘’]+(["'`”’])/g, "$1…$2")
     .replace(/[A-Za-z0-9_-]{24,}/g, "…")
     .trim()
     .slice(0, 200);
@@ -249,7 +252,8 @@
         platform: "custom",
         lang: "javascript",
         function: /^[\w$.<> ]{1,80}$/.test(name ?? "") ? name : "?",
-        filename: /\.js$/.test(url.pathname) ? url.pathname : page,
+        // The page itself goes by its canonical address: a missing one can be called anything, "….js" too.
+        filename: /\.js$/.test(url.pathname) && url.pathname !== location.pathname ? url.pathname : page,
         lineno: Number(lineno),
         colno: Number(colno),
         resolved: true,

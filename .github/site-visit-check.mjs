@@ -5,7 +5,7 @@
 // stand-in that keeps what it is sent, anything else refused. So it proves, on the shipped code and without a network:
 //   - a visit is counted with its source, exactly the fields of FIELDS, and nothing is stored on the device;
 //   - the source goes along to the next page and to sign-up, and off the address;
-//   - an id or a token in the referring site's name or in a tag never leaves the device;
+//   - an id or a token in the referring site's name, or anything a link's author typed, never leaves the device;
 //   - the clicks that matter count, each under its name;
 //   - an error in the site's own code is sent scrubbed, and not at all with Global Privacy Control;
 //   - a policy page opened inside the phone app (?app=1), a preview, and a robot send nothing;
@@ -99,11 +99,10 @@ async function until(what, check) {
 const assets = (script) => ({
   fetch(request) {
     const file = path.join(SITE, decodeURIComponent(new URL(request.url).pathname));
-    if (!file.startsWith(SITE + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      return new Response(fs.readFileSync(path.join(SITE, "404.html")), { status: 404 });
-    }
-    const bytes = fs.readFileSync(file);
-    return new Response(script && file.endsWith(".html") ? bytes.toString().replace("</body>", `<script>${script}</script></body>`) : bytes);
+    const found = file.startsWith(SITE + path.sep) && fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+    const bytes = fs.readFileSync(found ? file : path.join(SITE, "404.html"));
+    const page = !found || file.endsWith(".html");
+    return new Response(script && page ? bytes.toString().replace("</body>", `<script>${script}</script></body>`) : bytes, { status: found ? 200 : 404 });
   },
 });
 
@@ -225,27 +224,38 @@ const checks = {
         ["x", "post", "launch-1", "ycombinator.com"],
       );
     }
-    await v.open("https://fleetd.sh/pricing?utm_source=x&from=ycombinator.com");
+    await v.open(TAGGED.replace("&utm_medium=post&utm_campaign=Launch%201", ""), "https://news.ycombinator.com/item?id=1");
+    await v.run("document.querySelector('header a[href=\"/pricing\"]').click()");
+    await v.at((href) => href.includes("/pricing"));
     await v.run("document.querySelector('header a.up').click()");
     assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), "https://app.fleetd.dev/?sign-up&utm_source=x&from=ycombinator.com");
-    await v.counts(7);
+    await v.counts(9);
     assert.equal(v.events().at(-1), "sign_up");
     await v.close();
   },
-  async "an id, a token, a repo or a branch in the source isn't sent, nor taken along"() {
+  async "nothing a link's author typed, and no id in a referring site's name, is sent or taken along to sign-up"() {
     const table = [
       // A link's own words: only listed ones.
       ["?utm_source=X&utm_medium=post&utm_campaign=launch-10", undefined, { utm_source: "x", utm_medium: "post", utm_campaign: "launch-10" }],
       ["?ref=producthunt", undefined, { utm_source: "producthunt" }],
-      ["?ref=0123456789abcdef0123456789abcdef&from=a1b2c3d4e5f6.preview.example.com", undefined, { utm_source: "other", from: "example.com" }],
+      ["?ref=0123456789abcdef0123456789abcdef&from=a1b2c3d4e5f6.preview.example.com", undefined, { utm_source: "other" }],
       [
         "?ref=qmxvkzptbn47&utm_campaign=fix-login&utm_content=qmxvkzptbn47.preview.example.com&from=0123456789abcdef0123456789abcdef.com",
         undefined,
-        { utm_source: "other", from: "other" },
+        { utm_source: "other" },
       ],
       ["?utm_source=qmxvkzptbn47.x.com&utm_medium=acme-shop&utm_term=launch-4711&from=acme/shop", undefined, { utm_source: "other" }],
+      // `from` in a link that isn't on a page of ours, however much it looks like a site: not believed.
+      ["?from=qmxvkzptbn47.com", undefined, {}],
+      ["?from=fix-login.dev", undefined, {}],
+      ["?from=wbpcxqmgntuksvfjhrxlnqzewtpyroda.com", undefined, {}],
+      ["?from=0123456789abcdef0123456789abcdef.com", undefined, {}],
+      ["?from=reddit.com", undefined, {}],
+      ["?from=qmxvkzptbn47.com", "https://news.ycombinator.com/", { from: "ycombinator.com" }],
+      ["?from=qmxvkzptbn47.com", "https://app.fleetd.dev/", { from: "fleetd" }],
+      ["?from=qmxvkzptbn47.com", "http://localhost:3000/", {}],
       // The site before: by its registered name.
-      ["?utm_source=showhn", "https://a1b2c3d4e5f6.preview.example.com/", { utm_source: "showhn", from: "example.com" }],
+      ["?utm_source=launch", "https://a1b2c3d4e5f6.preview.example.com/", { utm_source: "launch", from: "example.com" }],
       ["", "https://notes.small-blog.co.uk/2027/fleetd?draft=a1b2c3", { from: "small-blog.co.uk" }],
       ["", "https://old.reddit.com/r/programming/comments/abc123/", { from: "reddit.com" }],
       // Of shared hosting, the shared part.
@@ -262,7 +272,7 @@ const checks = {
       ["", "http://some-laptop/", {}],
       ["", "http://some-laptop.local/", {}],
       ["", "https://wiki.acme.internal/", {}],
-      ["?from=co.uk", undefined, {}],
+      ["", "https://co.uk/", {}],
       ["", "https://wiki.acme.zz/", { from: "other" }],
     ];
     // Three at a time, on a light page.
@@ -337,6 +347,7 @@ const checks = {
       addEventListener("load", () => {
         setTimeout(broke);
         setTimeout(broke);
+        if (location.hash) setTimeout(() => document.querySelector(location.hash + "!"));
         setTimeout(() => { const e = new Error("theirs"); e.stack = "Error: theirs\\n at x (chrome-extension://abc/x.js:1:1)"; reportError(e); });
       });`;
     const v = await visitor({ script });
@@ -351,6 +362,13 @@ const checks = {
     assert.equal(last.function, "broke");
     assert.equal(last.filename, "/pricing");
     assert.ok(last.lineno > 0 && last.colno > 0);
+    // An address anyone can make up, and an error that quotes it.
+    v.counted.length = 0;
+    await v.open("https://fleetd.sh/qmxvkzptbn47.js?q=qmxvkzptbn47#qmxvkzptbn47");
+    await v.counts(3);
+    assert.deepEqual(v.events(), ["$pageview /404", "$exception /404", "$exception /404"]);
+    assert.equal(v.counted[1].properties.$exception_list[0].stacktrace.frames.at(-1).filename, "/404");
+    assert.ok(!JSON.stringify(v.counted).includes("qmxvkzptbn47"));
     await v.close();
 
     const no = await visitor({ script, before: "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true })" });

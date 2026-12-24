@@ -119,7 +119,8 @@ device, and its `ALLOWED` list names every event and field: anything else is dro
 `/visit/count`, which the Worker passes on, so the page talks to no other address and the Content-Security-Policy names
 none. It isn't on `/phone`, whose address can hold a pairing grant, nor on the DPA's draft, and does nothing under
 `?app=1`, on a preview or for a robot. A link within the site, and to sign up or in, takes the visit's source along
-(`utm_*`, and the site they came from as `from`); the next page takes it off the address.
+(`utm_*`, and the site they came from as `from`); the next page takes it off the address. `from` counts only on the way
+from another page of the site: anywhere else it is something the link's author typed, and the browser's referrer decides.
 A referring site goes by its registered name only (`example.com`; of shared hosting, `github.io`), as a subdomain can
 hold a private id; ours are `fleetd`, and a name that looks like an id or has an unknown ending is `other`.
 
