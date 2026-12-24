@@ -158,7 +158,7 @@ export function InlineCode({ children }: { children: ReactNode }) {
 
 /**
  * A lead's block that didn't show (it broke a limit, or this build can't draw it): its words as plain lines (a table's
- * rows, a chart's numbers, `blockText`), never its JSON; a small chip when it holds none or its JSON doesn't parse.
+ * rows, a question's choices, `blockText`), never its JSON; a small chip when it holds none (a preview, a file).
  * The lead hears which block and why; the right-click menu still copies what it wrote.
  */
 export function Unshown({ code }: { code: string }) {

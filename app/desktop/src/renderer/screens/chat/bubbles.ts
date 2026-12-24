@@ -5,6 +5,7 @@
 // so every client (the CLI too) shows it as it is, and names the bubble (`replyTo`), which the lead reads whole.
 import { blockText } from "../../../shared/blockText";
 import type { ChatAnswers, ChatBlock } from "../../../shared/contracts";
+import { connectedLine, CONNECTS } from "../../../shared/contracts/connect";
 import type { ChatItem } from "../../src/data/chat";
 
 /** The block schema this build reads (the hub's BLOCK_VERSION). A newer one shows as its text. */
@@ -48,7 +49,7 @@ export function readable(block: ChatBlock): boolean {
     case "file":
       return typeof block.attachmentId === "string";
     case "ask":
-      return typeof block.question === "string" && (block.options === undefined || (isStrings(block.options) && block.options.length > 0));
+      return typeof block.question === "string" && (block.options === undefined || (isStrings(block.options) && block.options.length > 0)) && (block.connect === undefined || block.connect in CONNECTS);
     case "preview":
       return typeof block.name === "string" && /^[a-z0-9]{12}$/.test(block.name);
   }
@@ -103,7 +104,7 @@ export function unshownOnly(text: string): boolean {
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 
 /** Blocks that take the column's width rather than a bubble's. */
-export const isWide = (b: Bubble): boolean => b.kind === "block" && (b.block.kind === "chart" || b.block.kind === "table" || b.block.kind === "diff");
+export const isWide = (b: Bubble): boolean => b.kind === "block" && (b.block.kind === "chart" || b.block.kind === "table" || b.block.kind === "diff" || b.block.kind === "ask" || b.block.kind === "preview");
 
 // ---- replies ----
 
@@ -151,7 +152,11 @@ export function quoted(items: readonly ChatItem[], before: number, quote: string
 
 export function askAnswer(items: readonly ChatItem[], at: number, part: number, options: readonly string[] | undefined): string | undefined {
   const ask = items[at];
-  if (ask?.message?.parts?.[part]?.dismissed) return "Closed";
+  const own = ask?.message?.parts?.[part];
+  const service = own?.block?.kind === "ask" ? own.block.connect : undefined;
+  if (own?.dismissed) return own.connected && service !== undefined ? connectedLine(service) : "Closed";
+  // Words don't connect it: its button stays until it is connected or dismissed.
+  if (service !== undefined) return undefined;
   const who = ask?.message?.for?.personId;
   const labels = options ?? ["Approve", "Deny"];
   for (let n = at + 1; n < items.length; n++) {

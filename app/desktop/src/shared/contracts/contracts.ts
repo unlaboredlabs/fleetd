@@ -1604,6 +1604,11 @@ export type ArtifactsListOutput = {
  * it; an agent's message never does. A command that needs approval still goes through `gated_run`.
  */
 export type AskBlock = {
+  /**
+   * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
+   * the card says so and the lead is woken; no answer is sent.
+   */
+  connect?: "google" | "notion" | "paper";
   options?: string[];
   question: string;
 };
@@ -3454,6 +3459,8 @@ export type ChatPart = {
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
+  /** An ask whose service was connected; `dismissed` is set with it. */
+  connected?: boolean;
   dismissed?: boolean;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
@@ -4984,7 +4991,7 @@ export type GoogleConnectInput = {
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;
@@ -6947,7 +6954,7 @@ export type McpOauthStartInput = {
   /** A saved HTTP or SSE server of a project. */
   name: McpServerName;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;

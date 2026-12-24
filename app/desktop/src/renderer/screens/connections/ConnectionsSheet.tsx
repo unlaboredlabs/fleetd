@@ -9,8 +9,9 @@
 // Claude MCP servers, with no switch for it (W817).
 import { Dialog as D } from "radix-ui";
 import { ArrowLeft, LockKeyhole, Plus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { HostApp, McpServer } from "../../../shared/contracts";
+import { type Connect, connectOf, reaches } from "../../../shared/contracts/connect";
 import { useHub, useToolQueries, useToolQuery } from "../../src/data/react";
 import { Button } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
@@ -108,9 +109,10 @@ function useWhole(read: boolean): boolean {
 
 /**
  * `inline`: the same list as a page's part (Settings › Workspace › Connections), in the page's column under its own
- * head, a page opening in the list's place with the way back above it; else the window over the app.
+ * head, a page opening in the list's place with the way back above it; else the window over the app. `connect`: the
+ * service a bot asked for in its chat: the window opens at connecting it, and closes once that is done or left.
  */
-export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => void; inline?: boolean }) {
+export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose: () => void; inline?: boolean; connect?: Connect | undefined }) {
   const live = useLive();
   const hub = useHub();
   const admin = useSettledAdministers();
@@ -134,6 +136,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const sheet = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState("");
+  const begun = useRef(false);
   // A page takes the list's place at the list's own height; back from it, the list (or Add's page) is where it was, on
   // what was pressed, its search kept.
   const spots = useRef<{ list?: Spot | undefined; add?: Spot | undefined }>({});
@@ -229,7 +232,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
           title: CONNECT_STEP.title,
           mark: <GoogleMark />,
           screen: "google",
-          body: <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={back} />,
+          body: <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={connect === undefined ? back : onClose} />,
         };
       case "apps":
       case "agent":
@@ -277,6 +280,20 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
     onApps: () => go({ kind: "apps", from: view }, "add:apps", "add"),
     onAgent: () => go({ kind: "agent", from: view }, "add:agent", "add"),
   });
+  // What a bot asked for: connected already but off, or not that bot's, its page; signed out, its sign-in; else a new one.
+  const begin = useEffectEvent((service: Connect) => {
+    const has = [...team, ...own].filter((s) => connectOf(s) === service);
+    const on = has.find((s) => reaches(s) !== undefined);
+    if (on !== undefined) setView({ kind: "server", key: rowKey(on) });
+    else if (has[0] !== undefined) at.onSignIn(has[0], "open");
+    else addables.items.find((i) => i.id === service)?.onAdd();
+  });
+  const known = read.data !== undefined;
+  useLayoutEffect(() => {
+    if (connect === undefined || !known || begun.current) return;
+    begun.current = true;
+    begin(connect);
+  }, [connect, known]);
   const page = pageOf();
   // What it showed is gone (disconnected here or elsewhere): back to the list.
   if (view.kind !== "list" && page === null) setView(LIST);
@@ -408,7 +425,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const dialogs = (
     <>
       {dialog?.kind === "signin" ? (
-        <SignInDialog server={dialog.server} named={dialog.named} label={dialog.label} onClose={() => setDialog(null)} onSignedIn={() => void tests.run(dialog.server)} />
+        <SignInDialog server={dialog.server} named={dialog.named} label={dialog.label} onClose={() => (setDialog(null), connect === undefined ? undefined : onClose())} onSignedIn={() => void tests.run(dialog.server)} />
       ) : null}
       {dialog?.kind === "another" ? (
         <AnotherAccount entry={dialog.entry} taken={taken} onClose={() => setDialog(null)} onSaved={(server) => setDialog({ kind: "signin", server, named: dialog.entry, label: server.name })} />
@@ -469,7 +486,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
               e.preventDefault();
               return adds ? setAdding("") : setQuery("");
             }
-            if (page === null) return;
+            if (page === null || connect !== undefined) return;
             e.preventDefault();
             back();
           }}

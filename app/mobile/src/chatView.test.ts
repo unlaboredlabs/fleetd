@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { bubbles, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
@@ -48,4 +50,18 @@ it("shows a chart in the chat as the reports draw it, with every name, and its t
   if (card?.kind !== "chart") throw new Error(`not a chart: ${JSON.stringify(card)}`);
   expect(parseReportBlock("chart", card.source)).toMatchObject({ ok: true, block: { x: chart.x, series: chart.series } });
   expect(previewOf(item!)).toBe("Most are about orders. Emails by topic");
+});
+
+it("shows an ask for a service as its Connect button until it is connected, and choices whole", () => {
+  const ask = (part: object) => {
+    const block = { v: 1, kind: "ask", question: "To mail your report", connect: "google" };
+    const text = "ask";
+    return bubbles({ text, message: { parts: [{ start: 0, end: 3, block, ...part }] } } as never)[0];
+  };
+  expect(ask({})).toMatchObject({ kind: "ask", connect: "google" });
+  expect(ask({ dismissed: true, connected: true })).toMatchObject({ connect: "google", connected: true });
+  // The choices' buttons grow with their words, in the chat and on the bot's page.
+  const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
+  expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);
+  expect(source("screens/manage/SimpleInfo.tsx")).not.toContain("numberOfLines");
 });

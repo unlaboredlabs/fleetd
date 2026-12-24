@@ -183,6 +183,11 @@ export function dismissedAskWake(question: string): string {
   return `This question was dismissed without an answer. Don't wait for it or treat it as approval.\n${quoted(question)}`;
 }
 
+/** Wake line once a service the chat's Connect button asked for is connected. */
+export function connectedWake(label: string): string {
+  return `- ${label} is connected, and you have its tools. Carry on with what waited for it, unless the person has said otherwise since.`;
+}
+
 /** Wake line when repeated agent vault fills were refused on a site. */
 export function vaultRefusalWake(label: string | undefined, site: string): string {
   return `- An agent tried repeatedly to fill ${oneLine(label ?? "a vault item")} on ${oneLine(site)}, and fleetd refused it. Let the person know briefly in your own words if they should check it.`;

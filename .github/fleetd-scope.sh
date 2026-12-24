@@ -64,6 +64,8 @@ paths=(
   app/desktop/src/shared/accountKeys.ts app/desktop/src/shared/companies.ts app/desktop/src/shared/endpointForm.ts
   # How a pick names a model on an added endpoint, which the hub and the apps read alike.
   app/desktop/src/shared/connections.ts
+  # What the apps show of a card that didn't, which a test holds against what the hub tells its bot.
+  app/desktop/src/shared/blockText.ts
 )
 
 run=true

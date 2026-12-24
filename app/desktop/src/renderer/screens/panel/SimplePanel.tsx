@@ -1,19 +1,38 @@
 import { ArrowLeft, ArrowUpRight, CircleDashed, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
+import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button } from "../../ui";
 import { useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
-import { DismissAsk } from "../chat/blocks/Ask";
+import { ConnectButton, DismissAsk } from "../chat/blocks/Ask";
 import { goToMessage, usePins } from "../chat/pins/pins";
+import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
 import { useNow } from "../live/clock";
+import { useSessions } from "../sessions/hub";
 import { navigate } from "../shell/navigation";
 import { usePanelHandle } from "../shell/panel";
 import { listView, panelRoute, type ProjectKey } from "../shell/routes";
 import styles from "./simple.module.css";
+
+/** A screen whose bot waits for the person in it: why, and Take over, as its card in the chat says it. */
+function Takeover({ project, sessionId, screens }: { project: ProjectKey; sessionId: string; screens: readonly BrowserSession[] }) {
+  const row = screens.find((screen) => screen.sessionId === sessionId);
+  const take = useTakeOver(useSessions(project).find((screen) => screen.id === sessionId));
+  return (
+    <div className={styles.request}>
+      <span>{row?.takeoverReason ?? row?.asked?.reason ?? "A screen needs your help"}</span>
+      {row?.state === "live" ? (
+        <Button variant="primary" disabled={take.busy} onClick={take.run}>Take over</Button>
+      ) : (
+        <Button variant="link" onClick={() => navigate(panelRoute(project, { tab: "sessions", session: sessionId }))}>Open screen <ArrowUpRight /></Button>
+      )}
+    </div>
+  );
+}
 
 export function SimplePanel({ project, files }: { project: ProjectKey; files: boolean }) {
   const key = projectKey(project);
@@ -55,14 +74,15 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
       {count ? (
         <section aria-live="polite" className={styles.needs}>
           <h2><span className={styles.dot} />Needs you{count > 1 ? ` (${String(count)})` : ""}</h2>
+          {takeovers.map(({ id }) => <Takeover key={id} project={project} sessionId={id} screens={screens} />)}
           {requests.map((request) => (
             <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
               <span>{request.title}</span>
               {request.context ? <small>{request.context}</small> : null}
-              {request.options?.length ? (
+              {request.connect || request.options?.length ? (
                 <div className={styles.choices}>
-                  {request.options.map((text, index) => (
-                    <Button key={index} variant="secondary" disabled={!live || !ready || pending} onClick={() => {
+                  {request.connect ? <ConnectButton service={request.connect} disabled={!live || !ready || pending} /> : request.options?.map((text, index) => (
+                    <Button key={index} wrap variant="secondary" disabled={!live || !ready || pending} onClick={() => {
                       void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
                       if (window.matchMedia("(max-width: 700px)").matches) panel?.toggle();
                     }}>{text}</Button>
@@ -73,11 +93,6 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                 id: request.id, part: request.part, quote: quoteOf(request.title),
               })}>{request.action} <ArrowUpRight /></Button>}
             </div>
-          ))}
-          {takeovers.map(({ id }) => (
-            <button type="button" className={styles.request} key={id} onClick={() => navigate(panelRoute(project, { tab: "sessions", session: id }))}>
-              <span>{screens.find((screen) => screen.sessionId === id)?.takeoverReason ?? "A screen needs your help"}</span><small>Open screen <ArrowUpRight /></small>
-            </button>
           ))}
         </section>
       ) : null}

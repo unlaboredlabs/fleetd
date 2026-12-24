@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { BrowserInput } from "./desktop";
-import { characters, KeyField } from "./screen";
+import type { BrowserInput, BrowserSession } from "./desktop";
+import { characters, inChat, KeyField } from "./screen";
+
+it("a screen whose bot waits keeps its card until it is handed back, taken over or not", () => {
+  const asked = { at: "2026-12-24T09:00:00Z", reason: "Press the bank's check" };
+  const shown = (over: Partial<BrowserSession>) => inChat({ sessionId: "s1", state: "live", control: "agent", startedAt: asked.at, ...over } as BrowserSession);
+  expect(shown({ takeoverReason: asked.reason, asked })).toBe(true);
+  expect(shown({ control: "human", asked })).toBe(true);
+  expect(shown({ control: "handing_back", asked })).toBe(false);
+  expect(shown({ asked })).toBe(false);
+  expect(shown({ control: "human" })).toBe(false);
+  expect(shown({ control: "human", asked, openedBy: { personId: "ada", name: "Ada" } })).toBe(false);
+});
 
 describe("typing on the page", () => {
   // The page's text field: text goes in at its end, a delete takes the character before it.

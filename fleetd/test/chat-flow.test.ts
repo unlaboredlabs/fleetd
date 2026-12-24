@@ -5,7 +5,8 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { chatState, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { chatState, settleConnects, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { againLine } from "../src/hub/chat/resend.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
@@ -133,6 +134,33 @@ test("dismissing an ask clears Needs you, persists without a human answer and wa
   expect((await call(human, "chat_history", { projectRef: PROJECT, waiting: true })).messages).toEqual([]);
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("dismissed without an answer") }]);
   expect(wakes[0]).toMatchObject({ text: expect.stringContaining(question) });
+  done();
+});
+
+test("a Connect ask waits until the service is connected, then says so and wakes the lead once; one sent after settles at once", async () => {
+  const { hub, call, done } = withFlow();
+  const wakes: unknown[] = [];
+  leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+  const ask = (connect: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect, question: "To mail your report" })}\n\`\`\``;
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: `${ask("google")}\n\n${ask("notion")}` });
+  settleConnects(hub, PROJECT);
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  expect(wakes).toEqual([]);
+  // The person says so in words first: the lead still hears of the connection.
+  await call(human, "chat_send", { projectRef: PROJECT, text: "ok, one second", clientRequestId: "wait" });
+  wakes.length = 0;
+  const google = (status: string) =>
+    mcpServers(hub).put({ scope: { kind: "global" }, name: "google", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://workspace.google.com/" }, provider: "composio", oauth: { status, issuer: "https://accounts.google.com" }, updatedAt: new Date(0).toISOString() } as never);
+  google("signed_out");
+  settleConnects(hub, PROJECT);
+  expect(chat(hub).byId(message.messageId)?.parts?.[0]?.connected).toBeUndefined();
+  google("connected");
+  settleConnects(hub, PROJECT);
+  settleConnects(hub, PROJECT);
+  const parts = chat(hub).byId(message.messageId)?.parts;
+  expect(parts?.[0]).toMatchObject({ dismissed: true, connected: true });
+  expect(parts?.[1]?.connected).toBeUndefined();
+  expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("Google is connected") }]);
   done();
 });
 

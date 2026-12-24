@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, holds, leadRun, leadStart, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, holds, leadRun, leadStart, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -59,6 +59,7 @@ import { useBot, useJustDone } from "../ui/botState";
 import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
+import { ConnectButton } from "../ui/ConnectButton";
 import { DismissAsk } from "../ui/DismissAsk";
 import { Card } from "../ui/Card";
 import { Composer, type PendingFiles } from "../ui/Composer";
@@ -2296,12 +2297,13 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>Closed</Text> : canAnswer && target ? (
+          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect) : "Closed"}</Text> : (canAnswer || bubble.connect) && target ? (
             <View style={styles.options}>
-              {bubble.options.map((o) => (
+              {bubble.connect ? <ConnectButton service={bubble.connect} /> : bubble.options.map((o) => (
                 <Button
                   key={o}
                   label={o}
+                  wrap
                   kind="tinted"
                   size="small"
                   onPress={() => {

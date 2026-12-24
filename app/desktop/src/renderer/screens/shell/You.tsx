@@ -189,7 +189,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
 
 /** Connections, beside your picture for everyone: a row's look, lit as the open row is while its sheet is up. */
 export const ConnectionsButton = memo(function ConnectionsButton() {
-  const open = useConnectionsOpen();
+  const open = useConnectionsOpen() !== false;
   return (
     <button type="button" className={s.place} aria-haspopup="dialog" aria-expanded={open} data-opens="connections" {...preloadOnReach(ConnectionsSheet)} onClick={openConnections}>
       <Blocks aria-hidden />

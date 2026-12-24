@@ -363,6 +363,15 @@
     "AskBlock": {
       "description": "A question for the human, as buttons: Approve and Deny without `options`, one of `options` with them. The\nanswer is the human's chat reply (`chat_send` with the button's label as its text), so only the human answers\nit; an agent's message never does. A command that needs approval still goes through `gated_run`.",
       "properties": {
+        "connect": {
+          "description": "A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it\nthe card says so and the lead is woken; no answer is sent.",
+          "enum": [
+            "google",
+            "notion",
+            "paper"
+          ],
+          "type": "string"
+        },
         "options": {
           "items": {
             "maxLength": 80,
@@ -1809,6 +1818,10 @@
         },
         "block": {
           "$ref": "#/$defs/ChatBlock"
+        },
+        "connected": {
+          "description": "An ask whose service was connected; `dismissed` is set with it.",
+          "type": "boolean"
         },
         "dismissed": {
           "type": "boolean"

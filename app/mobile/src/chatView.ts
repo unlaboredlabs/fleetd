@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
+import { botLine, CONNECTS, type Connect, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -20,7 +20,7 @@ export const agentName = (m: ChatMessage | undefined): string =>
 
 export type Bubble =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean }
+  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean; readonly connect?: Connect; readonly connected?: boolean }
   | { readonly kind: "pr"; readonly repo: string; readonly number: number; readonly title: string | undefined }
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
@@ -90,7 +90,7 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
   }
   switch (block.kind) {
     case "ask":
-      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}) }];
+      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}), ...(block.connect !== undefined && block.connect in CONNECTS ? { connect: block.connect } : {}), ...(p.connected ? { connected: true } : {}) }];
     case "pr":
       return [{ kind: "pr", repo: block.repo, number: block.number, title: block.title }];
     case "checklist":

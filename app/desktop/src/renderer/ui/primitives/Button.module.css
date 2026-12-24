@@ -50,6 +50,15 @@
 .round {
   border-radius: 50%;
 }
+/* The words stand off the edge as they do in one line, however many lines they take. */
+.wrap {
+  height: auto;
+  min-height: var(--control);
+  padding-block: calc((var(--control) - var(--leading-md)) / 2 - 1px);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .primary {
   background: var(--accent-fill);

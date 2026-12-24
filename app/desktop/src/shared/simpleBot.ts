@@ -1,4 +1,5 @@
 import { questionParts } from "./chatQuestions";
+import type { Connect } from "./contracts/connect";
 import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef } from "./contracts";
 
 export const PERSONAL_STARTERS = ["Plan a weekend away", "Find a table for two this Friday", "Remind me to call home at six"];
@@ -30,7 +31,7 @@ export function waitingKey(state: ProjectChatState | undefined, messages: readon
   return JSON.stringify([state?.lastSeq, state?.needsYou, state?.openItems, state?.needsYouFor, last?.seq, last?.state, cards]);
 }
 
-export type RequestLine = { id: string; title: string; action: string; part?: number; options?: string[] | undefined; context?: string | undefined };
+export type RequestLine = { id: string; title: string; action: string; part?: number; options?: string[] | undefined; context?: string | undefined; connect?: Connect | undefined };
 
 export function requestsForMe(state: ProjectChatState | undefined, messages: readonly ChatMessage[], me: string | undefined, admin = false, waiting?: readonly ChatMessage[]): RequestLine[] {
   const mine = (person?: string) => person === undefined || me === undefined || person === me;
@@ -72,7 +73,7 @@ export function requestsForMe(state: ProjectChatState | undefined, messages: rea
       const title = ask?.question ?? text.slice(current?.start, current?.end).trim();
       const previous = parts?.[part - 1];
       const context = ask && previous && !previous.block ? text.slice(previous.start, previous.end).trim() : undefined;
-      questions.push({ id, part, title, action: "Reply in chat", options: ask ? ask.options ?? ["Approve", "Deny"] : undefined, context });
+      questions.push({ id, part, title, action: "Reply in chat", options: ask && !ask.connect ? ask.options ?? ["Approve", "Deny"] : undefined, context, connect: ask?.connect });
     }
   }
   return [...lines.values(), ...questions];

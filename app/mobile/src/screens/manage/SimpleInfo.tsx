@@ -6,6 +6,7 @@ import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
 import { space, TOUCH, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
+import { ConnectButton } from "../../ui/ConnectButton";
 import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
 import { artifactsShown } from "../artifacts/model";
@@ -90,12 +91,23 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
             <View style={[styles.dot, { backgroundColor: theme.warning }]} />
             <Text accessibilityRole="header" style={heading}>Needs you{count > 1 ? ` (${count})` : ""}</Text>
           </View>
+          {takeovers.map(({ id }) => {
+            const screen = screens?.find((one) => one.sessionId === id);
+            return (
+              <View key={id} style={styles.request}>
+                <Text style={[type.title3, { color: theme.label }]}>{screen?.takeoverReason ?? screen?.asked?.reason ?? "A screen needs your help"}</Text>
+                <View style={styles.options}>
+                  <Button label={screen?.state === "live" ? "Take over" : "Open screen"} size="small" onPress={() => navigation.navigate("Screen", { key, sessionId: id })} />
+                </View>
+              </View>
+            );
+          })}
           {requests.map((request) => (
             <View key={`${request.id}:${request.part}`} style={styles.request}>
               <Text style={[type.title3, { color: theme.label }]}>{request.title}</Text>
               {request.context ? <Text style={quiet}>{request.context}</Text> : null}
               <View style={styles.options}>
-                {request.options?.length ? request.options.map((option, index) => (
+                {request.connect ? <ConnectButton service={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
                   <Pressable key={index} accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
                     style={({ pressed }) => [styles.choice, { backgroundColor: theme.accentSoft, opacity: pressed || !ready ? 0.55 : 1 }]}
                     onPress={() => {
@@ -105,15 +117,9 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
                     <Text style={[type.subhead, styles.label, { color: theme.accent }]}>{option}</Text>
                   </Pressable>
                 )) : <Button kind="plain" label={request.action} onPress={() => open(request.id)} />}
-                {request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
+                {request.connect || request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
               </View>
             </View>
-          ))}
-          {takeovers.map(({ id }) => (
-            <Pressable key={id} accessibilityRole="button" onPress={() => navigation.navigate("Screen", { key, sessionId: id })}>
-              <Text style={text}>{screens?.find((screen) => screen.sessionId === id)?.takeoverReason ?? "A screen needs your help"}</Text>
-              <Text style={[type.body, { color: theme.link }]}>Open screen</Text>
-            </Pressable>
           ))}
         </View>
       ) : null}

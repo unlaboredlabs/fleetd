@@ -10,6 +10,7 @@ import type {
   ChatItem,
   ChatMessage,
   ChatNudge,
+  ChatPart,
   ChatNudgeCleared,
   ChatOpenItem,
   ChatOpenNudge,
@@ -67,9 +68,10 @@ import {
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
-import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
+import { connectedWake, dismissedAskWake, personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
 import { putRead } from "../chat_reads/store.ts";
+import { type Connect, CONNECTS } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import { type UnseenChat, wroteHere } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
@@ -1677,6 +1679,30 @@ export class Chat {
       });
       if (changed) this.announce(changed);
     }
+  }
+
+  /**
+   * The chat's asks for the Connect button of a service this bot now `has` are settled, answered in words or not, and
+   * the lead carries on. Whether there was one.
+   */
+  settleConnects(r: ProjectRef, has: (service: Connect) => boolean): boolean {
+    const got: Connect[] = [];
+    for (const message of this.asked(r)) {
+      if (message.author !== "lead" || message.state !== "final") continue;
+      const waits = (part: ChatPart) => (part.block?.kind === "ask" && part.dismissed !== true && part.block.connect !== undefined && has(part.block.connect) ? part.block.connect : undefined);
+      const services = (message.parts ?? []).map(waits).filter((s) => s !== undefined);
+      if (services.length === 0) continue;
+      const changed = this.update(message.messageId, (current) => {
+        for (const part of current.parts ?? []) if (waits(part) !== undefined) part.connected = part.dismissed = true;
+        current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (!changed) continue;
+      this.announce(changed);
+      got.push(...services);
+    }
+    for (const service of new Set(got)) leadWakes(this.hub).trigger(r, { kind: "line", line: "event", text: connectedWake(CONNECTS[service].label) });
+    return got.length > 0;
   }
 
   /** The nudge no longer waits: seen, dismissed or replaced. False when it wasn't waiting. */
