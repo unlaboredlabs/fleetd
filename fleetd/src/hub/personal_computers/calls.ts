@@ -11,9 +11,13 @@ import {
   PC_RESULT_KEEP_MS,
   pcActionSummary,
   pcActivity,
+  pcCharCountLabel,
   pcCommandOutput,
   pcCommandStatus,
   pcFileReadOutput,
+  pcSafeKeyForLog,
+  pcScreenWriteSensitiveValue,
+  pcScrubSensitiveError,
   resolvePersonalComputerTurnOwner,
   selectPersonalComputer,
 } from "../../shared/personal_computer.ts";
@@ -59,16 +63,32 @@ function callSummaryDetail(parsed: ReturnType<typeof parsePersonalComputerCall>)
       return [parsed.app, parsed.windowTitle].filter(Boolean).join(" · ");
     case "screen_tree":
       return [parsed.app, parsed.windowTitle, parsed.root].filter(Boolean).join(" · ");
-    case "screen_act":
-      return `${parsed.act} ${parsed.ref}${parsed.option ? ` (${parsed.option})` : ""}`;
+    case "screen_act": {
+      if (parsed.act === "type") {
+        return `type ${parsed.ref}: ${pcCharCountLabel(Array.from(parsed.text ?? "").length)}`;
+      }
+      if (parsed.act === "choose") {
+        return parsed.option !== undefined
+          ? `choose ${parsed.ref}: ${pcCharCountLabel(Array.from(parsed.option).length)}`
+          : `choose ${parsed.ref}`;
+      }
+      return `${parsed.act} ${parsed.ref}`;
+    }
     case "screen_input": {
       const target = parsed.app ?? parsed.windowTitle;
       const inTarget = target ? ` in ${target}` : "";
-      return parsed.key
-        ? `${parsed.inputKind} ${parsed.key}${inTarget}`
-        : parsed.x !== undefined && parsed.y !== undefined
-          ? `${parsed.inputKind}${inTarget} (${Math.round(parsed.x)}, ${Math.round(parsed.y)})`
-          : `${parsed.inputKind}${inTarget}`;
+      if (parsed.inputKind === "type") {
+        return `type${inTarget}: ${pcCharCountLabel(Array.from(parsed.text ?? "").length)}`;
+      }
+      if (parsed.key !== undefined) {
+        const checked = pcSafeKeyForLog(parsed.key);
+        return checked.safe
+          ? `${parsed.inputKind} ${checked.display}${inTarget}`
+          : `${parsed.inputKind}${inTarget}: ${pcCharCountLabel(checked.chars)}`;
+      }
+      return parsed.x !== undefined && parsed.y !== undefined
+        ? `${parsed.inputKind}${inTarget} (${Math.round(parsed.x)}, ${Math.round(parsed.y)})`
+        : `${parsed.inputKind}${inTarget}`;
     }
     default:
       return "";
@@ -475,6 +495,13 @@ export async function personalComputerCall(
           logActivity(reply.error === PC_REFUSE.screenLocked ? "screen locked" : "secure field left alone");
           loggedEnd = true;
           throw new ToolError("forbidden", reply.error);
+        }
+        const sensitiveWrite = pcScreenWriteSensitiveValue(parsed);
+        if (sensitiveWrite !== undefined) {
+          const scrubbed = mask.text(pcScrubSensitiveError(reply.error, sensitiveWrite));
+          logActivity("failed");
+          loggedEnd = true;
+          throw new ToolError("failed", scrubbed);
         }
         const errText = mask.text(reply.error);
         logActivity(`failed: ${errText}`);
