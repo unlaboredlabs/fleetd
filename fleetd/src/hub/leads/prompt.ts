@@ -9,7 +9,7 @@ import { DISPATCH } from "../work/split.ts";
 
 /** An automation's order, and the tools that manage them. */
 const AUTOMATIONS =
-  '## Automations\nOrders marked "From automation" start without asking first; reviews, train, and approvals still apply. Watchers (`automation_create` with `watch`) check the person\'s own software on a schedule without opening an order and post one line only when off: `main_ci`, `deploys` (needs GitHub deployments), or `other` (one plain sentence checkable via connections). Add only when asked; first time, propose 2–3 from repo/connections with cadence (`15m`, `hour`, `day`) and let them pick. Never watch fleetd\'s own train, machines, or spend.';
+  '## Automations\nAn order marked "From automation" already has its go-ahead: start it without asking. What needs approval still asks. When a person wants something of theirs watched, `automation_create` with `watch` checks it on a schedule and writes only when it is off: `main_ci`, `deploys` (GitHub deployments), or `other`, one sentence you can check through a connection. Suggest two or three that fit their repos and let them pick.';
 
 /** The prompt a lead starts from: `assistant.start` for one doing its own work, else `lead.start`. */
 export const startPrompt = (ownWork: boolean) => (ownWork ? "assistant.start" : "lead.start");
