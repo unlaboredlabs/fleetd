@@ -390,10 +390,19 @@ impl Paper<'_> {
         if alone {
             more = more.map(|m| row().w_full().justify_end().child(m));
         }
+        let gap = if narrow { 4.0 } else { 12.0 };
+        // Only what stands last goes to the line's end: the rest stays beside the answers.
+        let (left, aside) = match aside {
+            Some(aside) if long.is_none() && more.is_some() => {
+                let both = row().flex_wrap().items_center().gaps(4.0, gap);
+                (both.child(left).child(aside), None)
+            }
+            aside => (left, aside),
+        };
         let mut foot = row()
             .w_full()
             .justify_between()
-            .gaps(4.0, if narrow { 4.0 } else { 12.0 })
+            .gaps(4.0, gap)
             .child(left)
             .children(aside)
             .children(more);

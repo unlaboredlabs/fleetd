@@ -688,7 +688,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
             }
             Row::Screen(at) => {
                 let card = chat.screens.get(at).and_then(|a| cards.borrow_mut().remove(&a.session));
-                col().w_full().items_start().pt(4.0).children(card)
+                col().w_full().items_start().pt(12.0).children(card)
             }
             Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
