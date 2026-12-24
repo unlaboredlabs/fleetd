@@ -18,9 +18,9 @@ pub(super) struct Shots {
 }
 
 /// "iPhone 17 2026-10-19 at 09.03.07.png".
-fn name(device: &str, at: i64) -> String {
-    let device: String = device.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
-    format!("{device} {}.png", stamp(at))
+pub(super) fn name(of: &str, at: i64, ext: &str) -> String {
+    let of: String = of.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    format!("{} {}.{ext}", of.trim(), stamp(at))
 }
 
 fn stamp(at: i64) -> String {
@@ -36,7 +36,7 @@ pub(super) fn came(s: &mut App, session: &str, bytes: Vec<u8>) {
         let other = if x.kind == Some(Kind::Ios) { "iPhone" } else { "Android" };
         x.model.clone().unwrap_or_else(|| other.into())
     });
-    let name = name(&device, now(s));
+    let name = name(&device, now(s), "png");
     let waker = s.screens.chat.pictures.waker.clone();
     let shots = &mut s.screens.sessions.shots;
     let cache = shots.cache.get_mut().get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))));
@@ -61,7 +61,7 @@ pub(super) fn tick(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn save(name: &str, bytes: &Arc<[u8]>, tx: &mut Tx) {
+pub(super) fn save(name: &str, bytes: &Arc<[u8]>, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         file_name: Some(name.into()),
         ..Default::default()

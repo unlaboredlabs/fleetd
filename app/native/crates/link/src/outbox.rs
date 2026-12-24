@@ -454,8 +454,10 @@ impl Outbox {
 /// The person's time zone by its name, from where the system keeps it.
 pub fn time_zone() -> Option<String> {
     let link = std::fs::read_link("/etc/localtime").ok()?;
-    let name = link.to_str()?.split_once("zoneinfo/")?.1.to_owned();
-    (name.len() <= 64).then_some(name)
+    let name = link.to_str()?.split_once("zoneinfo/")?.1;
+    // As today's app names it.
+    let name = if name == "Etc/UTC" { "UTC" } else { name };
+    (name.len() <= 64).then(|| name.to_owned())
 }
 
 #[cfg(test)]

@@ -29,8 +29,7 @@ use crate::commands::{Command, On};
 use crate::wake::PANEL;
 pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
-#[allow(unused_imports)]
-pub(crate) use list::{agent_row, line};
+pub(crate) use list::{agent_row, agent_seen, line, mine};
 pub(crate) use look::Look;
 pub use words::activity;
 
@@ -207,6 +206,11 @@ impl Part for State {
     }
 }
 
+/// A machine went or came back: its agents' lines are said anew.
+pub(crate) fn machines(s: &mut App) {
+    s.screens.panel.fresh = true;
+}
+
 /// What the link says.
 pub(crate) fn heard(s: &mut App, heard: Heard) {
     let mine = &mut s.screens.panel;
@@ -253,7 +257,6 @@ pub fn agent(s: &App) -> Option<&str> {
 }
 
 /// The agent with that task or that thread, of any bot whose agents are known, as long as it isn't over.
-#[allow(dead_code)] // The blocks' card of an agent asks.
 pub(crate) fn at_work<'a>(s: &'a App, task: Option<&str>, thread: Option<&str>) -> Option<&'a agents::Agent> {
     let is = |a: &&agents::Agent| {
         let l = &a.lane;
@@ -262,6 +265,13 @@ pub(crate) fn at_work<'a>(s: &'a App, task: Option<&str>, thread: Option<&str>) 
         !l.status.settled() && (same || thread.is_some() && thread_ == thread)
     };
     s.screens.panel.agents.by.values().flatten().find(is)
+}
+
+/// What the agent with that thread is called, at work or not.
+pub(crate) fn of_thread<'a>(s: &'a App, thread: &str) -> Option<&'a str> {
+    let all = s.screens.panel.agents.by.values().flatten().map(|a| &a.lane);
+    let is = |l: &&Lane| l.thread.as_ref().is_some_and(|t| t.id == thread);
+    all.into_iter().find(is).map(|l| &*l.title)
 }
 
 /// What an agent or an order is called.

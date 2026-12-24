@@ -3,13 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use link::calls::screens::{Ask, File, Session};
+use link::calls::screens::{Ask, File, FrameBox, Session};
 use link::conn::CallError;
 use rune::{
     Color, Cx, Drag, El, GrowthSpec, Key, KeyEvent, Mods, Phase, ScrollSpec, Shape, Tx, canvas_with, col, el, memo, row, text,
 };
 
 use super::dom::{Outline, Row};
+use super::film::Film;
 use super::live;
 use super::model::{self, Stands};
 use super::step::{Does, Tone};
@@ -39,8 +40,17 @@ const STEPS: &str = "replay.steps";
 const PAGE: &str = "replay.page";
 const BACK: &str = "replay.back";
 
+/// The size of its picture, and how much of it is here in hundredths.
+type Seen = (Option<(u32, u32)>, Option<u32>);
+
 pub(super) struct Replay {
     tape: Tape,
+    /// Its video, if it has one: then that one's clock leads.
+    film: Option<Film>,
+    /// Why the video isn't seen: it can't be played here, or none of it could be read.
+    pub broken: Option<&'static str>,
+    /// What the window last showed of the video.
+    seen: Seen,
     pub known: Known,
     /// Why one of its files can't be read, until it can.
     why: Vec<(File, CallError)>,
@@ -65,19 +75,30 @@ fn file(x: &Session, file: &File) -> bool {
     x.files.iter().any(|f| f.file == *file)
 }
 
+fn video(x: &Session) -> Option<File> {
+    [File::Mp4, File::Video].into_iter().find(|f| file(x, f))
+}
+
 /// Whether a screen has anything to play.
 fn plays(x: &Session) -> bool {
-    Stands::of(x) == Stands::Ended && (file(x, &File::Actions) || file(x, &File::Dom))
+    Stands::of(x) == Stands::Ended && (file(x, &File::Actions) || file(x, &File::Dom) || video(x).is_some())
 }
 
 impl Replay {
     fn new(s: &App, x: &Session) -> Replay {
-        let tape = Tape::new(&x.id, s.screens.chat.pictures.waker.clone());
+        let waker = s.screens.chat.pictures.waker.clone();
+        let tape = Tape::new(&x.id, waker.clone());
+        let film = video(x).map(|of| {
+            ask(s, &x.id, of.clone());
+            Film::new(of, waker)
+        });
         for of in [File::Actions, File::Dom] {
             if file(x, &of) { ask(s, &x.id, of) } else { tape.without(&of) }
         }
         Replay {
             tape,
+            broken: None,
+            seen: Seen::default(),
             known: Known::default(),
             why: Vec::new(),
             length: x.ended.map_or(0, |e| (e.0 - x.started.0).max(0)) as f64,
@@ -86,15 +107,36 @@ impl Replay {
             speed: 1.0,
             resume: false,
             // Without a video they are all there is to see.
-            steps: true,
+            steps: film.is_none(),
             page: None,
             reached: None,
+            film,
         }
+    }
+
+    /// Its video, while that can be seen.
+    pub fn film(&self) -> Option<&Film> {
+        self.film.as_ref().filter(|_| self.broken.is_none())
+    }
+
+    fn reel(&mut self) -> Option<&mut Film> {
+        self.film.as_mut().filter(|_| self.broken.is_none())
+    }
+
+    /// Without its video, its steps are what there is to see.
+    fn breaks(&mut self, why: &'static str) {
+        (self.broken, self.steps) = (Some(why), true);
+        self.plays = self.plays.map(|_| Instant::now());
     }
 
     /// The last step done by now.
     pub fn step(&self) -> Option<usize> {
         self.known.steps.partition_point(|s| s.at as f64 <= self.at).checked_sub(1)
+    }
+
+    /// Where the step was done whose page is read, as its browser measures.
+    pub fn mark(&self) -> Option<&FrameBox> {
+        self.known.steps.get(self.page?)?.place.as_ref()
     }
 
     /// When a person had it, in ms.
@@ -129,16 +171,47 @@ impl Replay {
         if yours { "You had the page" } else { "Recording" }.into()
     }
 
+    /// Follows its video. Says whether the window looks different.
+    fn watch(&mut self) -> bool {
+        let Some(film) = self.reel() else { return false };
+        if let Some(why) = film.failed() {
+            self.breaks(why);
+            return true;
+        }
+        let (moved, plays) = (film.moved(), film.plays);
+        let seen = (film.size(), film.loaded().map(|part| (part * 100.0) as u32));
+        let mut news = std::mem::replace(&mut self.seen, seen) != seen;
+        if let Some((at, ended)) = moved {
+            let at = if ended { self.length } else { at.min(self.length) };
+            news |= std::mem::replace(&mut self.at, at) != at;
+            news |= plays != self.plays.is_some();
+            self.plays = self.plays.filter(|_| plays);
+        }
+        news
+    }
+
+    /// Some of it is still on its way.
+    fn comes(&self) -> bool {
+        !self.known.whole || self.film.as_ref().is_some_and(|f| f.whole().is_none())
+    }
+
     fn to(&mut self, at: f64) {
         self.at = at.clamp(0.0, self.length);
         self.plays = self.plays.map(|_| Instant::now());
+        let at = self.at;
+        if let Some(film) = self.reel() {
+            film.seek(at);
+        }
     }
 
     fn play(&mut self, on: bool) {
         if on && self.at >= self.length {
-            self.at = 0.0;
+            self.to(0.0);
         }
         self.plays = on.then(Instant::now);
+        if let Some(film) = self.reel() {
+            film.play(on);
+        }
     }
 }
 
@@ -165,9 +238,9 @@ pub(super) fn sync(s: &mut App, shows: bool) {
     }
     let next = open.map(|x| Replay::new(s, x));
     if let Some(was) = std::mem::replace(&mut s.screens.sessions.replay, next)
-        && !was.known.whole
+        && was.comes()
     {
-        for file in [File::Actions, File::Dom] {
+        for file in [Some(File::Actions), Some(File::Dom), was.film.as_ref().map(|f| f.file.clone())].into_iter().flatten() {
             let session = was.tape.session.clone();
             s.send(Ask::Stop { session, file }.into());
         }
@@ -176,16 +249,38 @@ pub(super) fn sync(s: &mut App, shows: bool) {
 
 pub(super) fn came(s: &mut App, session: &str, file: &File, at: u64, total: u64, bytes: Vec<u8>) {
     let me = s.screens.sessions.replay.as_mut();
-    if let Some(r) = me.filter(|r| r.tape.session == session) {
-        r.tape.add(file, at, total, bytes);
+    let Some(r) = me.filter(|r| r.tape.session == session) else {
+        return;
+    };
+    match &mut r.film {
+        Some(film) if film.file == *file => {
+            let first = !film.begun();
+            film.add(at, total, bytes);
+            if first {
+                film.rate(r.speed);
+                if r.at > 0.0 {
+                    film.seek(r.at);
+                }
+                film.play(r.plays.is_some());
+            }
+        }
+        _ => r.tape.add(file, at, total, bytes),
     }
 }
 
 pub(super) fn unread(s: &mut App, session: &str, file: File, why: CallError) {
     let me = s.screens.sessions.replay.as_mut();
     if let Some(r) = me.filter(|r| r.tape.session == session) {
-        // What came of it is still worth reading.
-        r.tape.without(&file);
+        // What came of it is still worth seeing.
+        match &r.film {
+            Some(film) if film.file == file => {
+                film.over();
+                if !film.begun() {
+                    r.breaks("Its video isn’t here.");
+                }
+            }
+            _ => r.tape.without(&file),
+        }
         r.why.retain(|(of, _)| *of != file);
         r.why.push((file, why));
     }
@@ -210,7 +305,8 @@ pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
         let last = r.known.steps.last().map_or(0.0, |s| s.at as f64);
         r.length = if r.length == 0.0 { last } else { r.length };
     }
-    if let Some(since) = r.plays {
+    news |= r.watch();
+    if let Some(since) = r.plays.filter(|_| r.film().is_none()) {
         let now = Instant::now();
         let gone = now.duration_since(since);
         if gone + Duration::from_millis(5) >= BEAT {
@@ -226,7 +322,11 @@ pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
             tx.scroll_into_view_in(STEPS, row_key(step));
         }
     }
-    (news, r.plays.map(|since| BEAT.saturating_sub(since.elapsed())))
+    let soon = match r.film() {
+        Some(film) => film.soon(BEAT),
+        None => r.plays.map(|since| BEAT.saturating_sub(since.elapsed())),
+    };
+    (news, soon)
 }
 
 fn wake(tx: &mut Tx) {
@@ -330,6 +430,10 @@ fn failed(cx: &Cx<App>, file: &File, why: &CallError) -> El {
     let again = move |s: &mut App, tx: &mut Tx| {
         let Some(r) = at(s) else { return };
         r.why.retain(|(file, _)| *file != of);
+        if let Some(film) = r.film.as_mut().filter(|f| f.file == of) {
+            film.again();
+            (r.broken, r.steps) = (None, false);
+        }
         let session = r.tape.session.clone();
         ask(s, &session, of.clone());
         wake(tx);
@@ -364,6 +468,9 @@ fn bar(cx: &Cx<App>, r: &Replay, x: &Session) -> El {
             .on_press(move |s: &mut App, _: &mut Tx| {
                 if let Some(r) = at(s) {
                     r.speed = speed;
+                    if let Some(film) = r.film() {
+                        film.rate(speed);
+                    }
                 }
             });
         let style = digits(theme::xs());
@@ -393,6 +500,12 @@ fn bar(cx: &Cx<App>, r: &Replay, x: &Session) -> El {
     };
     let steps = button(cx, "replay.list", "Steps", kind, list).icon(&icons::LIST_ORDERED).build();
     let help = if r.steps { "Hide the steps" } else { "What was done in it, step by step" };
+    let save = r.film.as_ref().map(|film| {
+        let word = "Save its video";
+        let here = film.loaded().is_none();
+        let button = icon_button(cx, "replay.save", &icons::DOWNLOAD, word, BAR, save).help(word);
+        if here { button } else { button.opacity(0.4) }
+    });
     row()
         .h(BAR)
         .gap(8.0)
@@ -402,6 +515,22 @@ fn bar(cx: &Cx<App>, r: &Replay, x: &Session) -> El {
         .child(text(time).font(digits(theme::xs())).color(t.quiet).nowrap())
         .child(speeds)
         .child(steps.a11y_selected(r.steps).help(help))
+        .children(save)
+}
+
+/// Keeps its video in a file, once all of it is here.
+fn save(s: &mut App, tx: &mut Tx) {
+    let me = &s.screens.sessions;
+    let film = me.replay.as_ref().and_then(|r| r.film.as_ref());
+    let (Some(film), Some(x)) = (film, me.shown()) else { return };
+    match film.whole() {
+        Some(bytes) => {
+            let of = if x.purpose.is_empty() { model::kind_word(model::kind(x)) } else { &x.purpose };
+            let name = super::shot::name(of, x.started.0, super::film::ext(&film.file));
+            super::shot::save(&name, &bytes.into(), tx);
+        }
+        None => s.toast = Some(crate::kit::Toast::new("Its video is still coming", "It can be saved once all of it is here.")),
+    }
 }
 
 /// Where it is, on a line with a mark for each step and a net over what a person did.
@@ -409,6 +538,7 @@ fn scrub(t: &'static Theme, r: &Replay, phone: bool) -> El {
     let whole = r.length.max(1.0);
     let part = move |ms: f64| (ms / whole).clamp(0.0, 1.0) as f32;
     let now = part(r.at);
+    let here = r.film().and_then(Film::loaded).unwrap_or_default() as f32;
     let ticks: Vec<f32> = r.known.steps.iter().map(|s| part(s.at as f64)).collect();
     let yours: Vec<_> = r.yours().into_iter().map(|(a, b)| (part(a), part(b))).collect();
     let (tw, th) = if phone { (10.0, 16.0) } else { (3.0, 14.0) };
@@ -418,6 +548,7 @@ fn scrub(t: &'static Theme, r: &Replay, phone: bool) -> El {
         let x = |part: f32| (tw / 2.0 + part * (w - tw)).round();
         let shape = Shape::new();
         let shape = slab(shape, (0.0, middle - 2.0), (w, 4.0), 2.0, t.hairline);
+        let shape = slab(shape, (0.0, middle - 2.0), (x(here), 4.0), 2.0, t.hairline);
         let mut shape = slab(shape, (0.0, middle - 2.0), (x(now), 4.0), 2.0, t.quiet);
         for (from, to) in &yours {
             shape = net(shape, (x(*from), middle - 5.0), (x(*to) - x(*from), 10.0), t.text.alpha(0.5));
@@ -444,7 +575,16 @@ fn scrub(t: &'static Theme, r: &Replay, phone: bool) -> El {
         .focusable(true)
         .press_on_down()
         .on_set_value(seek)
-        .on_step(|s: &mut App, steps: i32, tx: &mut Tx| {
+        .on_step(move |s: &mut App, steps: i32, tx: &mut Tx| {
+            let frames = |r: &&mut Replay| phone && steps.abs() == 1 && r.film().is_some();
+            if let Some(r) = at(s).filter(frames) {
+                close(r);
+                r.play(false);
+                if let Some(film) = r.reel() {
+                    film.step(steps);
+                }
+                return wake(tx);
+            }
             let to = at(s).map(|r| r.at + NUDGE * f64::from(steps));
             if let Some(to) = to {
                 seek(s, to, tx);
@@ -480,7 +620,7 @@ fn scrub(t: &'static Theme, r: &Replay, phone: bool) -> El {
         .child(line.absolute(0.0, 0.0).w_full().h_full())
 }
 
-fn slab(shape: Shape, (x, y): (f32, f32), (w, h): (f32, f32), round: f32, color: Color) -> Shape {
+pub(super) fn slab(shape: Shape, (x, y): (f32, f32), (w, h): (f32, f32), round: f32, color: Color) -> Shape {
     if w <= 0.0 {
         return shape;
     }

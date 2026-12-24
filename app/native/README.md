@@ -19,4 +19,6 @@ The first frame is drawn from the local store (`link::stored`); the link starts 
 
 `link::model` holds what crosses between them: `Command` to the link, `Event` back. `ui::State` is the one state.
 
-`cargo run -p fleetd-native` from this folder; rustup reads the pinned toolchain.
+`./rune.sh`, then `cargo run -p fleetd-native`, from this folder; rustup reads the pinned toolchain. `rune.sh` fetches
+Rune at the one commit it names and puts our changes to it (`patches/`) on top. Run it again after a merge that moved
+either: it does nothing when all is as it should be, and stops when a patch no longer applies.

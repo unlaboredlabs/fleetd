@@ -479,7 +479,14 @@ impl Area {
 
     /// Lines to be shown: what else has to be read for them.
     fn met(&mut self, desk: At, lines: &[feed::Line]) {
-        let said = lines.iter().flat_map(|l| [&*l.text, &*l.detail]);
+        let said = lines.iter().flat_map(|l| {
+            // A line says one of several it went to; the run it is folded into says all.
+            let all = match &l.run {
+                Some(feed::Run::Messages(all)) => &all[..],
+                _ => &[],
+            };
+            [&*l.text, &*l.detail].into_iter().chain(all.iter().map(|id| &**id))
+        });
         self.names(desk, said);
         let rule = |l: &feed::Line| match &l.undo {
             Some(undo) => undo.of != feed::Undoes::Setup,

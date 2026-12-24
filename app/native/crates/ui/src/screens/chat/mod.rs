@@ -635,6 +635,7 @@ fn blank(s: &App) -> bool {
 fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
+    super::blocks::minutes(s, cx);
     let day = words::day(look.now);
     let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits(), look.simple);
     let build = move |s: &App, i: usize| {
@@ -652,7 +653,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 let look = Look { sent, ..look };
                 let pictures = chat.pictures.version(m);
                 let folds = flipped(&chat.flips, key);
-                let blocks = s.screens.blocks.version(key);
+                let blocks = super::blocks::seen(s, m, key, &look);
                 let files = (files::moves(s, m), files::seen(s, m));
                 let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {

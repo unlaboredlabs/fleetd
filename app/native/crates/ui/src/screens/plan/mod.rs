@@ -28,6 +28,11 @@ mod todo;
 
 use parts::Look;
 
+/// Shows what the open bot's lead and the person decided, in the History tab.
+pub fn decisions(s: &mut App) {
+    s.screens.plan.settled = true;
+}
+
 /// Shows only what agents wrote to each other in the open bot's history.
 pub fn messages(s: &mut App) {
     s.screens.plan.settled = false;
@@ -198,6 +203,15 @@ impl Part for State {
             plan.settled = false;
         }
         plan.tab = tab;
+    }
+
+    /// From a decision being changed to the decisions, from there to what happened.
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
+        let here = tab == Tab::History && s.screens.plan.settled;
+        if here {
+            decided::escape(s, tx);
+        }
+        here
     }
 
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {

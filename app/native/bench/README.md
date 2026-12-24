@@ -18,7 +18,9 @@ What is measured here, on one machine and with the same made-up data as today's 
   search:k:receipt -- target/release/examples/scenes --scene find-months --size 1400x900`; `search:f:receipt` is find in
   the chat. The same probe starts today's app as `run.ts` does.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
+- `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
+- `vault.ts`: writes a fixture for today's app with the made-up vault of the scene `vault` (or `vault-many`).
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a
 hub.

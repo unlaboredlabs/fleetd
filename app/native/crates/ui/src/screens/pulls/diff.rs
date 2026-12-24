@@ -14,13 +14,15 @@ use super::changes::{At, Changes, NONE, Open, Sheet, Want, head_key};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Button, Kind as Press};
+use crate::kit::{self, Button, Kind as Press, Selects};
 use crate::screens::chat::code;
 use crate::theme::{self, Theme};
 
 /// The width of a letter of code.
 const CH: f32 = 7.8;
 const LINE: f32 = 18.0;
+/// An indent past this goes with the words, which break where they can.
+const DEEP: usize = 24;
 
 /// Whose changes a list shows: all of a pull request's, or one file's by itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -325,7 +327,7 @@ fn one(of: &Rc<Of>, at: At, look: Look) -> El {
             (_, "renamed") => "Renamed, with no other changes.".into(),
             _ => "No changed lines.".into(),
         }),
-        At::Line(open, sheet, i) => line(t, site, open, sheet, i),
+        At::Line(open, sheet, i) => line(t, site, open, sheet, i, of.path.is_some()),
         At::Pair(open, sheet, [left, right]) => {
             if left == right && sheet.page.lines[left as usize].kind == Kind::Hunk {
                 return hunk(t, sheet, left as usize);
@@ -434,23 +436,34 @@ pub(crate) fn hunk_line(t: &Theme, old: u32, new: u32, around: &str) -> El {
     )
 }
 
-fn line(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> El {
+fn line(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize, alone: bool) -> El {
     let l = &sheet.page.lines[i];
     if l.kind == Kind::Hunk {
         return hunk(t, sheet, i);
     }
     let (words, spans) = coloured(t, site, open, sheet, i);
+    if alone {
+        // In somebody else's page there is little room: the number it has now, or had.
+        let at = if l.kind == Kind::Removed { l.old } else { l.new };
+        return code_line(t, l.kind, [at], words, spans);
+    }
     code_line(t, l.kind, [l.old, l.new], words, spans)
 }
 
-/// A line of a diff in one column: its numbers in the old and the new file (0: none there), its mark and its words.
-pub(crate) fn code_line(t: &Theme, kind: Kind, [old, new]: [u32; 2], words: String, spans: Vec<Span>) -> El {
+/// A line of a diff in one column: its numbers (0: none there), in the old and the new file or just one, its mark and
+/// its words.
+pub(crate) fn code_line<const N: usize>(
+    t: &Theme,
+    kind: Kind,
+    numbers: [u32; N],
+    words: String,
+    spans: Vec<Span>,
+) -> El {
     row()
         .w_full()
         .min_h(LINE)
         .fill(ground(t, kind))
-        .child(number(t, old))
-        .child(number(t, new))
+        .children(numbers.map(|n| number(t, n)))
         .child(mark(t, kind))
         .child(code(t, words, spans))
 }
@@ -503,19 +516,27 @@ fn coloured(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> (Str
 }
 
 /// A line's words. A long one goes on under itself, a little further in.
-fn code(t: &Theme, words: String, spans: Vec<Span>) -> El {
-    rich(words, spans)
-        .font(style())
+fn code(t: &Theme, mut words: String, mut spans: Vec<Span>) -> El {
+    // Its indent is room, not letters: a long word after it would else leave it a line of its own. A copy has it.
+    let blank = words.len() - words.trim_start_matches(' ').len();
+    let indent = if blank == words.len() { 0 } else { blank.min(DEEP) };
+    words.drain(..indent);
+    for s in &mut spans {
+        s.start = s.start.saturating_sub(indent as u32);
+        s.end = s.end.saturating_sub(indent as u32);
+    }
+    let says = rich(words, spans);
+    let says = if indent > 0 { says.copy_prefix(" ".repeat(indent)) } else { says };
+    says.font(style())
         .color(t.text)
         .wrap_anywhere()
-        .text_indent(-4.0 * CH)
+        .text_indent((indent as f32 - 4.0) * CH)
         .grow(1.0)
         .flex_basis(0.0)
         .min_w(0.0)
         .pl(4.0 * CH)
         .pr(12.0)
-        .selectable(true)
-        .selection_color(t.accent.alpha(0.28))
+        .selects(t)
         .copy_breaks(1, 1)
 }
 

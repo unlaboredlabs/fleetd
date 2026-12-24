@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use link::calls::plan::feed;
 use link::calls::plan::letters::{NOTE, card as became, receipt, route, state};
 use link::calls::plan::{Ask, Got, Letter, Letters, Outcome, Recipient, Who};
 use link::model::BotId;
@@ -142,7 +143,9 @@ fn older(s: &mut App) {
 
 /// Brings the one that was asked for in sight; the pages before are read until it is there.
 pub fn arrive(s: &mut App, bot: &BotId, tx: &mut Tx) -> bool {
-    let Some(this) = s.screens.plan.bots.get(bot).map(|h| &h.letters) else {
+    // With something else on show the link reads no older ones.
+    let on = |h: &&super::Held| h.feed.only == Some(feed::Kind::Messages);
+    let Some(this) = s.screens.plan.bots.get(bot).filter(on).map(|h| &h.letters) else {
         return false;
     };
     let Some((id, page)) = this.goto.as_ref().zip(this.page()).filter(|(_, p)| p.read) else {
