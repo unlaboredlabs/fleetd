@@ -12,6 +12,7 @@ mod share;
 mod signin;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
@@ -40,6 +41,7 @@ pub struct State {
     signin: Kept<SignIn>,
     browser: browser::Mine,
     share: share::Mine,
+    usage: usage::Mine,
     /// On their way.
     busy: Vec<Act>,
     failed: Vec<(Act, Trouble)>,
@@ -101,6 +103,8 @@ fn shows(s: &App) -> &'static [What] {
         Page::SignIn => &[What::SignIn],
         // Who may delete the workspace, at its foot.
         Page::Billing => &[What::Billing, What::People],
+        // The people, for what Billing's foot has where there is no Billing.
+        Page::Usage => &[What::Usage, What::Slow, What::People],
         Page::Browser => &[What::Browser],
         Page::Share => &[What::Shares],
         // A bot's own limit, and the person's.
@@ -133,17 +137,23 @@ impl Part for State {
             (mine.over, mine.cap, mine.limit) = (None, None, None);
             mine.browser.clear();
             mine.share.clear();
+            mine.usage.clear();
             mine.failed.clear();
+            if now.contains(&What::Usage) {
+                s.send(Ask::Period(usage::days(s)).into());
+            }
             s.send(Ask::Show(now).into());
         }
         false
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        let over = s.screens.admin.over.as_ref()?;
         if !s.screens.settings.open {
             return None;
         }
+        let Some(over) = s.screens.admin.over.as_ref() else {
+            return usage::layer(s, cx);
+        };
         match over {
             Over::Invite { admin } => Some(people::inviting(s, cx, *admin)),
             Over::Made(link) => Some(people::made(s, cx, link)),
@@ -171,6 +181,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Invited(link) => mine.over = Some(Over::Made(link)),
         Heard::Browser(got) => mine.browser.kept.heard(*got),
         Heard::Shares(got) => mine.share.kept.heard(got),
+        Heard::Usage(got) => mine.usage.heard(*got),
+        Heard::Slow(slow) => mine.usage.slow(slow),
         Heard::Page(url) => mine.opens = Some(url),
         Heard::Stopped { again } => {
             let more = match again {
@@ -427,8 +439,8 @@ pub fn share(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// Time and spend.
-pub fn usage(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn usage(s: &App, cx: &mut Cx<App>) -> Leaf {
+    usage::page(s, cx)
 }
 
 /// The plan, credits and invoices, in the cloud.

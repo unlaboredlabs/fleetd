@@ -21,6 +21,8 @@ const HUB: &[(What, &str)] = &[
     (What::Pauses, "usage_status"),
     (What::Browser, "browser_egress_get"),
     (What::Shares, "share_links_list"),
+    (What::Usage, "workspace_usage"),
+    (What::Slow, "timings_get"),
 ];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
 
@@ -35,6 +37,11 @@ fn machine(m: MachineIn) -> Machine {
 }
 
 pub fn on(s: &mut State, page: Page) {
+    over(s, page, 30);
+}
+
+/// With Usage's period.
+pub fn over(s: &mut State, page: Page, days: u64) {
     let name = std::env::var("FLEETD_FIXTURE").expect("the file qa/admin.ts wrote");
     *s = fixture::load(&name, "storefront");
     let bytes = fixture::read(&name);
@@ -46,7 +53,11 @@ pub fn on(s: &mut State, page: Page) {
         .collect();
     let answer = |tool: &str| {
         let mut all = calls.iter();
-        let call = all.find(|c| c.get("tool").and_then(Json::str).as_deref() == Some(tool));
+        let period = |c: &Json| c.get("input").and_then(|i| i.get("days")?.u64());
+        let call = all.find(|c| {
+            let tool_is = c.get("tool").and_then(Json::str).as_deref() == Some(tool);
+            tool_is && period(c).is_none_or(|d| d == days)
+        });
         call.and_then(|c| c.get("outcome")?.get("output"))
     };
     let snapshot = json
@@ -112,5 +123,6 @@ pub fn on(s: &mut State, page: Page) {
     for heard in all {
         s.apply(Event::Heard(Any::Admin(heard)));
     }
+    s.shell.keep("usage.days", days.to_string());
     settings::show(s, page);
 }

@@ -307,8 +307,7 @@ pub static PAGES: [Entry; 24] = [
         .unwritten(),
     page(Page::Usage, "Usage", At::Index(Section::Administration), admin, admin::usage)
         .about("Time and spend by person and bot")
-        .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"])
-        .unwritten(),
+        .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
     page(Page::Billing, "Billing", At::Index(Section::Administration), admin::sells, admin::billing)
         .about("The plan, credits, spend cap and invoices")
         .also(&["payment", "pay", "stripe", "invoice", "card", "subscription"])

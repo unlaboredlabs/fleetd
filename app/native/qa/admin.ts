@@ -161,5 +161,10 @@ const all: Record<string, Json> = {
   "own-admin": seen("Alice", false),
   "own-member": seen("Bob", false),
   "own-none": without(seen("Sam", false)),
+  // Usage where little ran, where one model did, where nothing did, and while the workspace still counts.
+  quiet: read("usage-quiet"),
+  one: read("usage-one-model"),
+  empty: read("usage-empty"),
+  pending: read("usage-pending"),
 };
 for (const [name, f] of Object.entries(all)) writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ ...f, name }));
