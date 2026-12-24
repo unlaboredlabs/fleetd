@@ -188,6 +188,13 @@
           "$ref": "#/$defs/HubExportPart",
           "description": "The header entry."
         },
+        "incomplete": {
+          "description": "Set when the workspace's database was damaged: what couldn't be read and isn't in the file, a line each.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "machines": {
           "description": "The machines to join again.",
           "items": {

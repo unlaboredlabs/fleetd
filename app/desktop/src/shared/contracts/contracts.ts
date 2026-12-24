@@ -5547,6 +5547,8 @@ export type HubExportManifest = {
   format: string;
   /** The header entry. */
   header: HubExportPart;
+  /** Set when the workspace's database was damaged: what couldn't be read and isn't in the file, a line each. */
+  incomplete?: string[];
   /** The machines to join again. */
   machines: HubExportMachine[];
   /** One of a move's two files: `core`, which its `history` follows into the open team. Absent: the whole workspace. */

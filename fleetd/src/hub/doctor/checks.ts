@@ -22,6 +22,7 @@ import { clip, machineEntry, manual, placed, settingsFile } from "./entry.ts";
 import { guide } from "./guide.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { macLoginSummary } from "../outage/rules.ts";
+import { restoreCommand } from "../backup/trouble.ts";
 
 export { claudeAccountOverride, clip } from "./entry.ts";
 
@@ -148,14 +149,9 @@ export function hubDatabase(f: DatabaseFacts, now: number): DoctorCheck {
       "database",
       "fail",
       `The workspace's database is damaged (${f.checked.detail}); requests that touch it fail. ${copy[0]!.toUpperCase()}${copy.slice(1)}.`,
-      manual(
-        f.newest === undefined
-          ? "Stop the workspace and export what can still be read, then import it into a fresh workspace (docs: Moving a workspace)"
-          : "Stop the workspace, then put the newest copy in place of hub.sqlite (docs: Moving a workspace › Restore from a daily copy)",
-        f.newest === undefined
-          ? "fleetd export"
-          : `cd ${dirname(f.dir)} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${f.newest.file} hub.sqlite`,
-      ),
+      f.newest === undefined
+        ? manual("Take out what can still be read, then import it into a fresh workspace (docs: Moving a workspace)", "fleetd export")
+        : manual("Put the newest copy in place (docs: Moving a workspace › Restore from a daily copy); fleetd export first takes out what is newer", restoreCommand(dirname(f.dir), f.newest.file)),
     );
   }
   const checked = f.checked === undefined ? "" : `checked fine at ${when(f.checked.at)} UTC; `;
