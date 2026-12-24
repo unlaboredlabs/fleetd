@@ -19,6 +19,9 @@ const GIT_SEC = 600;
 
 export const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
+/** In the box, check the writer's two-minute pause in its git directory ($g). */
+export const noRecentGh = `recent=$(find "$g" -maxdepth 1 -name fleetd-pr -mmin -2 -print) && [ -z "$recent" ]`;
+
 /** Runs a shell script in the box; throws its output's tail when it fails. */
 export async function sh(box: BoxFs, what: string, script: string, env: Record<string, string | undefined> = {}, timeoutSec = GIT_SEC): Promise<string> {
   const all: Record<string, string> = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };
