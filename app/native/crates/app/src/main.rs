@@ -63,9 +63,9 @@ fn main() {
 fn first(tell: Sender<Command>) -> State {
     let mut s = State {
         link: Some(tell),
-        drafts: desktop::drafts(),
         ..State::default()
     };
+    desktop::restore(&mut s);
     link::stored(&dirs::data())
         .into_iter()
         .for_each(|event| s.apply(event));
