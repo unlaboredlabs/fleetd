@@ -266,6 +266,54 @@ fn simple(s: &mut State) {
     );
 }
 
+/// A chat with a bot at its turn, or between two. `qa/chat.ts` makes it.
+fn chat(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-chat".into());
+    *s = fixture::load(&name, "storefront");
+    let bot = s.open.clone().expect("a bot");
+    let mut answers = answers(s, &name);
+    let bytes = fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let mut owned = Vec::new();
+    for call in json.get("calls").and_then(Json::items).expect("calls") {
+        let output = |key| call.get("outcome")?.get("output")?.get(key);
+        let of = call.get("input").and_then(|i| i.get("attachmentId")?.str());
+        match call.get("tool").and_then(Json::str).as_deref() {
+            Some("decisions_list") => {
+                let all = output("decisions").and_then(Json::items);
+                let id = |d: Json| Some((d.get("decisionId")?.str()?.into_owned(), None));
+                owned.extend(all.into_iter().flatten().filter_map(id));
+            }
+            Some("attachment_get") => owned.extend(of.map(|id| {
+                let file = link::model::File {
+                    attachment: id.clone().into_owned(),
+                    name: output("name").and_then(Json::str).expect("a name").into(),
+                    mime: output("mime").and_then(Json::str).expect("a kind").into(),
+                    bytes: output("bytes").and_then(Json::u64).unwrap_or(0),
+                };
+                (id.into_owned(), Some(file))
+            })),
+            _ => {}
+        }
+    }
+    s.apply(Event::Heard(Any::Plan(plan::Heard::Owned(
+        bot.clone(),
+        owned,
+    ))));
+    let began = s.messages.last().map(|m| m.at);
+    s.turns.entry(bot.clone()).or_default().began = began;
+    let step = "Running the tests";
+    s.screens.chat.beside.step = Some(ui::screens::chat::turn::Step::Doing(step.into()));
+    // Asked for once the line is pressed: `--script` presses it before then.
+    answers.retain(|h| matches!(h, Heard::Work { .. }));
+    let turn = answers.into_iter().find_map(|h| match h {
+        Heard::Work { work: Ok(work), .. } => Some(Heard::Turn(bot.clone(), Ok(work.steps))),
+        _ => None,
+    });
+    let turn = turn.map(|h| (900.0, Event::Heard(Any::Agents(h))));
+    fixture::answers(turn.into_iter().collect());
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -297,6 +345,7 @@ pub const ALL: &[crate::Scene] = &[
     ("panel-over", |s| page(s, Place::Agent, "T13")),
     ("panel-failed", |s| page(s, Place::Agent, "T14")),
     ("panel-pins", pins),
+    ("chat", chat),
     ("panel-simple", simple),
     ("panel-simple-none", |s| {
         simple(s);

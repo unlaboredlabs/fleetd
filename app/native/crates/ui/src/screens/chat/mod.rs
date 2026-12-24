@@ -11,6 +11,7 @@ mod names;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
+mod steps;
 pub mod turn;
 pub mod viewer;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod tests;
 pub(crate) mod waiting;
 
 pub(crate) use super::blocks::code;
+pub(crate) use steps::took;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -626,6 +628,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
+        .children(steps::panel(s, cx, &look).into_iter().flatten())
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
         // A folder or a link to a website is for a new bot.
         .accepts_files(|p| !link::calls::dropped::may_be(p))

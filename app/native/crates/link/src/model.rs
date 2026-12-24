@@ -108,6 +108,8 @@ pub struct Bot {
 pub struct Turn {
     /// Its computer sleeps; the next message starts it.
     pub asleep: bool,
+    /// When the turn that runs began, as far as it was seen here.
+    pub began: Option<i64>,
     /// When its latest turn ended, in ms on the hub's clock, by the hub's word or as seen here; `said`: the hub says it.
     pub ended: Option<i64>,
     pub said: bool,

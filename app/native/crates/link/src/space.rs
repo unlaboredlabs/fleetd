@@ -842,6 +842,9 @@ impl Space {
         let ran = self.rows.iter().any(|r| r.bot == state.bot && r.working);
         let stopped = at.filter(|_| ran && !state.working);
         let turn = self.turns.entry(state.bot.clone()).or_default();
+        if state.working && !ran {
+            turn.began = at;
+        }
         turn.asleep = state.asleep;
         turn.said = state.idle.is_some();
         turn.ended = state

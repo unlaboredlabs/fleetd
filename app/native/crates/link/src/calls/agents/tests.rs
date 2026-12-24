@@ -341,3 +341,31 @@ fn a_leads_lane_is_named_as_the_hub_names_it() {
     };
     assert_eq!(lead_id(&long).encode_utf16().count(), 80);
 }
+
+#[test]
+fn the_bots_own_steps_are_read_while_their_panel_is_open() {
+    let mut t = T::default();
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Turn(true));
+    assert_eq!(t.table.calls.len(), 2, "where its work is read from isn't known yet");
+    t.answer("agents_list", &list(&[agent("lead:m/p", "working")]));
+    let steps = |status: &str| {
+        let one = |id: &str, status: &str| {
+            let action = format!(r#"{{"kind":"command","summary":"ls","status":"{status}","failed":false}}"#);
+            format!(r#"{{"kind":"action","id":"{id}","at":"2026-01-01T00:00:00Z","action":{action}}}"#)
+        };
+        format!(r#"{{"steps":[{},{}],"running":true}}"#, one("s1", status), one("s2", "running"))
+    };
+    let asked = t.answer("agent_work", &steps("done"));
+    assert_eq!(asked, r#"{"machineId":"m","threadId":"t-lead:m/p","limit":40}"#);
+    assert!(matches!(t.table.said.last(), Some(Heard::Turn(b, Ok(s))) if *b == bot() && s.len() == 2));
+    t.table.later.clear();
+    t.event(r#"{"type":"thread.item","projectId":"p","threadId":"t-lead:m/p","data":{}}"#);
+    assert_eq!(t.table.later.len(), 1, "a new step");
+    t.back();
+    t.answer("agent_work", &steps("running"));
+    assert_eq!(t.table.later.len(), 1, "two at once are looked at again");
+    t.ask(Ask::Turn(false));
+    t.back();
+    assert!(!t.table.calls.iter().any(|c| c.0 == "agent_work"));
+}

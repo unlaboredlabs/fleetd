@@ -140,7 +140,7 @@ fn hold(step: Step) -> Option<Held> {
     Some(Held { hash: h.finish(), step, says, ids })
 }
 
-fn label(a: &Action) -> Option<Label> {
+pub(crate) fn label(a: &Action) -> Option<Label> {
     steps::action(&steps::Action {
         kind: &a.kind,
         summary: &a.summary,
