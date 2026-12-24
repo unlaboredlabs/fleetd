@@ -5,7 +5,6 @@
 mod model;
 mod view;
 
-
 use link::calls::connections::{Account, Act, Ask as Connect, What};
 use link::calls::projects;
 use link::calls::start::{Ask, Company, Facts, Heard, Kept};
