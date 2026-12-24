@@ -6,16 +6,19 @@
 // again). The last lines are kept on this computer per hub, so a launch shows them before the hub answers, and
 // offline.
 import { useEffect, useSyncExternalStore } from "react";
-import { eventData, type ChatBlock, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
+import { eventData, type ChatBlock, type ChatItem, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
 import { isChatVisible, isPendingRequest } from "../../../shared/chatActivity";
 import type { HubId } from "../../../shared/hubs";
-import { botLine, proposal } from "../../../shared/proposal";
+import { questionParts } from "../../../shared/chatQuestions";
+import { botLine, isBotCard, proposal } from "../../../shared/proposal";
 import type { DataLayer } from "../../src/data/queries";
 import { CHAT_EVENTS } from "../../src/data/chat-contract";
 import type { ProjectRow } from "../../src/data/selectors";
 import { useShownYet } from "../../ui";
 import { replyOf } from "../chat/bubbles";
 import { plainText } from "../chat/plain";
+import { secretTitle } from "../inline/request";
+import type { NotifyKind } from "./notifier";
 
 export interface Latest {
   /** The line, without who wrote it; empty when none of its newest messages is one to show. */
@@ -30,6 +33,8 @@ export interface Latest {
   readonly rev?: string | undefined;
   /** Its request had not ended: the line may be out of date after a time offline. */
   readonly pending?: true | undefined;
+  /** What it asks you, when it does: its question, or what its card is for. A notification says this. */
+  readonly asks?: string | undefined;
 }
 
 const KEPT = "fleetd.sidebarLatest";
@@ -96,6 +101,30 @@ export const lineOf = (m: ChatMessage): string | null => {
   return line === "" ? null : line;
 };
 
+/** A bot's open card as a notification says it: what you would be saying yes to, or giving. */
+const cardAsks = (item: ChatItem): string => {
+  if (item.kind === "secret_request") return item.secureInput?.signIn === undefined ? `Asks for a secret: ${secretTitle(item)}` : `Asks you to sign in: ${secretTitle(item)}`;
+  if (item.purchase !== undefined) return `Asks to pay ${item.purchase.shop.name}`;
+  if (item.permission?.site !== undefined) return `Asks to open ${item.permission.site}`;
+  const what = item.permission?.summary ?? item.taskGated?.reason ?? item.gated?.reason ?? item.secureInput?.why ?? "";
+  return what === "" ? "Asks for your approval" : `Asks for your approval: ${plainText(what)}`;
+};
+
+/** What a message asks you, or undefined: its card, its choices' question, or its last line that ends in a question
+ * (only the question itself where that line is a long one). */
+export const asksOf = (m: ChatMessage): string | undefined => {
+  if (m.author !== "lead" || m.state === "streaming") return undefined;
+  if (m.item !== undefined) return m.item.state === "open" && !isBotCard(m.item) ? flat(cardAsks(m.item)) : undefined;
+  const parts = m.parts?.length ? m.parts : [{ start: 0, end: m.text.length }];
+  const last = questionParts(m.text, parts).at(-1);
+  const part = last === undefined ? undefined : parts[last.part];
+  if (part === undefined) return undefined;
+  if (part.block?.kind === "ask") return flat(part.block.question);
+  const line = plainText(withoutBlockFences(m.text.slice(part.start, part.end))).split("\n").findLast((l) => /\?[\s)"”]*$/u.test(l))?.trim();
+  if (line === undefined) return undefined;
+  return flat(line.length <= MAX ? line : (line.split(/(?<=[.!?…])\s+/u).at(-1) ?? line));
+};
+
 /** The chat looked at as far, with no line: its message is no longer one to show. */
 const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq });
 
@@ -122,6 +151,7 @@ export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Lates
       if (before !== undefined && m.createdAt === before.at && (m.item ?? m.vaultImport) !== undefined) before = lineless(before);
       continue;
     }
+    const asks = asksOf(m);
     const person = m.author === "human" ? { id: m.person?.personId ?? "", name: m.person?.name ?? "" } : undefined;
     return {
       text,
@@ -130,6 +160,7 @@ export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Lates
       ...(person === undefined ? {} : { person }),
       ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
       ...(isPendingRequest(m) ? { pending: true as const } : {}),
+      ...(asks === undefined ? {} : { asks }),
     };
   }
   return before === undefined ? { text: "", at: "", seq } : { ...before, seq };
@@ -184,7 +215,7 @@ const keepSoon = () => {
 
 const put = (hub: HubId, key: string, next: Latest, batch = false) => {
   const was = lines.get(hub)?.[key];
-  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev) return;
+  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev && was.asks === next.asks) return;
   lines = new Map(lines).set(hub, { ...lines.get(hub), [key]: next });
   if (batch) scheduleNotify();
   else {
@@ -223,7 +254,18 @@ const refOf = (key: string) => {
   return { machineId: key.slice(0, at), projectId: key.slice(at + 1) };
 };
 
-/** One hub's lines as they stand (tests). */
+/**
+ * What a notification of `kind` about a chat says: what the bot asks you, or how its answer begins. Undefined when its
+ * newest line isn't that: yours, or one not read yet.
+ */
+export const noticeWords = (latest: Latest | undefined, kind: NotifyKind): string | undefined => {
+  if (latest === undefined || latest.text === "" || latest.person !== undefined) return undefined;
+  if (kind === "approval") return latest.pending === true ? (latest.asks ?? latest.text) : undefined;
+  if (kind === "reply") return latest.asks ?? latest.text;
+  return kind === "done" ? latest.text : undefined;
+};
+
+/** One hub's lines as they stand. */
 export const linesOf = (hub: HubId): Lines => lines.get(hub) ?? none;
 
 /** Reads `keys`' newest messages, AT_ONCE at a time, each chat once while one is on its way; `changed`: once more after it. */

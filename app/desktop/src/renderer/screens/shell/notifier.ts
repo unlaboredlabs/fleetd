@@ -172,6 +172,9 @@ export interface DueContext {
   readonly enabled?: (kind: NotifyKind) => boolean;
   /** The project's name, for the title of a notification about one project. */
   readonly nameOf?: (project: ProjectKey) => string | undefined;
+  /** The bot's own words for it: how its answer begins, its question, what its card is for. Left out or not known:
+   * the event's summary. */
+  readonly wordsOf?: (project: ProjectKey, kind: NotifyKind) => string | undefined;
 }
 
 const oneLine = (text: string, max: number): string => {
@@ -222,7 +225,9 @@ export class Notifier {
     this.#lastSent = now;
     const [first, ...rest] = send;
     if (first === undefined) return null;
-    const body = rest.length === 0 ? first.line : `${first.line} (+${rest.length} more)`;
+    const words = first.project === null ? undefined : ctx.wordsOf?.(first.project, first.kind);
+    const line = words === undefined ? first.line : oneLine(words, 140);
+    const body = rest.length === 0 ? line : `${line} (+${rest.length} more)`;
     const one = first.project !== null && send.every((p) => sameKey(p.project, first.project)) ? first.project : null;
     const machine = first.kind === "machine";
     // Several projects: the first that needs you; the sidebar marks the rest.
