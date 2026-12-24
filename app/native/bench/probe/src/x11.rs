@@ -238,6 +238,12 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 4))?;
         out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
     }
+    if has("down") {
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
+    }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part
             .split_once(':')

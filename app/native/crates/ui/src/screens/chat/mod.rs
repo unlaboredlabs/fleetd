@@ -5,6 +5,7 @@ pub(crate) mod blocks;
 pub(crate) mod bubble;
 pub(crate) mod composer;
 mod keys;
+mod ids;
 pub(crate) mod markdown;
 mod names;
 pub mod picture;
@@ -55,6 +56,8 @@ pub struct State {
     places: HashMap<String, String>,
     /// Counts each message's changes, so that a row is built again only when its own words changed.
     seen: HashMap<String, u32>,
+    /// The agents and orders the messages speak of.
+    ids: ids::Ids,
     /// The first page is here: an empty chat is empty then.
     heard: bool,
     /// The last message of mine.
@@ -173,6 +176,7 @@ impl State {
         self.sight = 0..0;
         self.inside = false;
         self.seen.clear();
+        self.ids = ids::Ids::default();
         self.places.clear();
         self.flips.clear();
         self.rows.clear();
@@ -196,6 +200,7 @@ impl State {
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);
+        self.ids.read(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
@@ -303,6 +308,7 @@ pub(crate) fn refresh(s: &mut App) {
         }
     }
     files::wanted(s);
+    ids::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -534,6 +540,12 @@ pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
     names::heard(s, heard);
 }
 
+/// What the hub can do was said: there is a connection.
+pub(crate) fn served(s: &mut App) {
+    s.screens.chat.ids.again();
+    ids::wanted(s);
+}
+
 fn older(s: &mut App) {
     let chat = &mut s.screens.chat;
     if chat.asked || !s.more {
@@ -620,7 +632,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let blocks = s.screens.blocks.version(key);
                 let files = (files::moves(s, m), files::seen(s, m));
-                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, blocks);
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -630,7 +642,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let all = &s.messages[from..to];
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open);
+                let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
@@ -641,7 +654,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
                 col().w_full().items_start().pt(3.0).children(card)
             }
-            Row::Event(at) => bubble::event(&s.messages[at], &look),
+            Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),

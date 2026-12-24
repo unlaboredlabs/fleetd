@@ -5,9 +5,10 @@ use link::calls::agents::{Activity, Agent, AgentsIn, Item, LiveIn, Now, Status, 
 use link::json::Json;
 use link::model::{Bot, Command as Told, Conn, Machine};
 use link::wire::{Time, Wire};
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 
 use super::*;
+use crate::screens::go;
 
 fn bot() -> BotId {
     BotId {
@@ -294,4 +295,149 @@ fn nothing_is_drawn_while_nothing_happens() {
             drawn
         });
     }
+}
+
+const FORBIDDEN: &str = "forbidden";
+
+fn refused(code: &str) -> link::conn::CallError {
+    link::conn::CallError { code: code.into(), message: "no".into(), fix: None, reason: None }
+}
+
+/// An agent of an order at work, its page open.
+fn at_its_page() -> (Runtime<App>, Receiver<Told>) {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    let mut one = agent("shop", "T1", "Receipts", "working", 1);
+    one.of.order = Some("W1".into());
+    hear(&mut rt, list(None, vec![one, agent("shop", "T2", "Other", "working", 2)]));
+    rt.update(|s, tx| go(s, Place::Agent(bot(), "T1".into()), tx));
+    pass(&mut rt, 1.0, 1.5);
+    told(&sent);
+    (rt, sent)
+}
+
+fn key(rt: &mut Runtime<App>, key: Key, cmd: bool, now: f64) {
+    let mods = rune::Mods { cmd, ctrl: cmd, ..rune::Mods::default() };
+    rt.key(KeyEvent { key, mods });
+    pass(rt, now, now + 0.3);
+}
+
+/// What was asked of the hub, for a steer: its words, whether at once, and its request.
+fn steered(sent: &Receiver<Told>) -> Vec<(String, bool, String)> {
+    let one = |c: Told| match c {
+        Told::Ask(Any::Agents(Ask::Steer { task, text, now, request })) => {
+            assert_eq!(task, "T1");
+            Some((text, now, request))
+        }
+        _ => None,
+    };
+    sent.try_iter().filter_map(one).collect()
+}
+
+fn steer(id: &str, stage: &str, text: &str) -> Box<agents::Steer> {
+    let raw = format!(
+        r#"{{"id":"{id}","stage":"{stage}","text":"{text}","mode":"queue","by":{{"kind":"human"}},
+        "queuedAt":"2026-10-19T09:05:00.000Z","target":{{"taskId":"T1"}}}}"#
+    );
+    Box::new(agents::Steer::wire(Json::parse_str(&raw).unwrap()).unwrap())
+}
+
+#[test]
+fn an_agent_is_steered_and_the_words_taken_back() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Use the store's zone");
+    pass(&mut rt, 2.5, 2.8);
+    press(&mut rt, "steer.send", 3.0);
+    let asked = steered(&sent);
+    assert_eq!((asked.len(), &*asked[0].0, asked[0].1), (1, "Use the store's zone", false));
+    // On its way: a second press sends nothing.
+    key(&mut rt, Key::Enter, false, 3.6);
+    assert!(steered(&sent).is_empty());
+    hear(&mut rt, Heard::Steered(asked[0].2.clone(), Ok(steer("S4", "queued", &asked[0].0))));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(rt.state.screens.panel.steers["T1"].edit.text.is_empty());
+    press(&mut rt, "steer.back.S4", 5.0);
+    assert_eq!(told(&sent), [r#"TakeBack("S4")"#]);
+    assert!(rt.presented("steer.back.S4").is_none(), "asked once");
+    hear(&mut rt, Heard::TookBack("S4".into(), Ok(steer("S4", "withdrawn", "Use the store's zone"))));
+    pass(&mut rt, 6.0, 6.5);
+    assert!(rt.presented("steer.S4").is_some(), "it says that it was withdrawn");
+    assert!(rt.presented("steer.back.S4").is_none());
+}
+
+#[test]
+fn a_steer_that_may_have_arrived_is_sent_again_as_the_same_one() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Stop and wait");
+    key(&mut rt, Key::Enter, true, 2.5);
+    let first = steered(&sent).remove(0);
+    assert!(first.1, "with the key held it stops the step");
+    hear(&mut rt, Heard::Steered(first.2.clone(), Err(refused("timeout"))));
+    pass(&mut rt, 3.0, 3.3);
+    assert_eq!(rt.state.screens.panel.steers["T1"].edit.text, "Stop and wait");
+    key(&mut rt, Key::Enter, true, 3.5);
+    assert_eq!(steered(&sent), std::slice::from_ref(&first));
+    // Refused, it never arrived: the next is another.
+    hear(&mut rt, Heard::Steered(first.2.clone(), Err(refused(FORBIDDEN))));
+    pass(&mut rt, 4.0, 4.3);
+    key(&mut rt, Key::Enter, true, 4.5);
+    assert_ne!(steered(&sent)[0].2, first.2);
+}
+
+#[test]
+fn words_not_sent_yet_outlive_the_page() {
+    let (mut rt, _sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Half a thought");
+    pass(&mut rt, 2.5, 2.8);
+    for (at, id) in [(3.0, "T2"), (4.0, "T1")] {
+        rt.update(|s, tx| go(s, Place::Agent(bot(), id.into()), tx));
+        pass(&mut rt, at, at + 0.5);
+    }
+    assert_eq!(rt.state.screens.panel.steers["T1"].edit.text, "Half a thought");
+}
+
+#[test]
+fn an_agent_is_stopped_and_its_page_reads_how_it_ended() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, "page.stop", 2.0);
+    press(&mut rt, "page.stop", 3.0);
+    assert_eq!(told(&sent), [r#"Stop("T1")"#], "once, and with no question before it");
+    hear(&mut rt, Heard::Stopped("T1".into(), Some(refused(FORBIDDEN))));
+    pass(&mut rt, 3.6, 3.9);
+    assert!(rt.state.toast.is_some(), "it says that it couldn't");
+    press(&mut rt, "page.stop", 4.0);
+    assert_eq!(told(&sent), [r#"Stop("T1")"#]);
+    hear(&mut rt, Heard::Stopped("T1".into(), None));
+    pass(&mut rt, 5.0, 5.5);
+    // It isn't at work whatever the list still says: how it ended is read.
+    let reads = told(&sent);
+    assert!(reads.len() == 1 && reads[0].contains(r#"task: Some("T1")"#), "{reads:?}");
+    assert!(rt.presented("page.stop").is_none());
+    assert!(rt.presented(steer::DOCK).is_none());
+}
+
+#[test]
+fn escape_leaves_the_page_then_the_panel() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    key(&mut rt, Key::Escape, false, 3.0);
+    assert!(rt.state.screens.panel.page.is_none());
+    assert!(rt.presented("panel").is_some());
+    assert_eq!(told(&sent), ["Open(None)"]);
+    key(&mut rt, Key::Escape, false, 4.0);
+    assert!(rt.presented("panel").is_none());
+}
+
+#[test]
+fn a_name_in_words_opens_what_it_names() {
+    let (mut rt, _sent) = at_its_page();
+    let mut went = Vec::new();
+    for to in ["T2", "W1", "https://x.dev", "Tea"] {
+        rt.update(|s, tx| went.push(follow(s, to, tx)));
+    }
+    assert_eq!(went, [true, true, false, false]);
+    let page = rt.state.screens.panel.page.as_ref().unwrap();
+    assert_eq!((&*page.id, page.order), ("W1", true));
 }

@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::screens::{
-    Act, Ask, Button, Control, Heard, Input, Kept, Kind, List, Live, Picture, Press, Session, State as Runs,
+    Act, Ask, Button, Control, File, Heard, Input, Kept, Kind, List, Live, Picture, Press, Recorded, Session, State as Runs,
 };
 use link::conn::CallError;
 use link::model::{Bot, BotId, Command, Event};
@@ -11,9 +11,10 @@ use link::shapes::PersonRef;
 use link::wire::Time;
 use rune::{Cx, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerButton, Runtime, col, ClipboardContent};
 
-use super::{State, hands, heard, show, still};
+use super::tape::tests::{ACTIONS, DOM};
+use super::{State, hands, replay, heard, show, still};
 use crate::State as App;
-use crate::screens::Part;
+use crate::screens::{Part, Place, Screen};
 
 pub(super) fn session(id: &str) -> Session {
     Session {
@@ -413,4 +414,198 @@ fn a_screen_that_is_gone_says_so() {
     assert!(w.there("screen.missing"));
     w.press("screen.missing");
     assert!(w.rt.state.screens.sessions.open.is_none());
+}
+
+/// One that is over after ten seconds, with what was done on it and its pages.
+fn ended() -> Session {
+    let mut x = session("S1");
+    x.state = Runs::Recorded;
+    x.ended = Some(Time(11_000));
+    let file = |file| Recorded { file, bytes: 900 };
+    x.files = vec![file(File::Actions), file(File::Dom)];
+    x
+}
+
+impl Window {
+    /// The workspace gives what it has of the recording.
+    fn reads(&mut self) {
+        for (file, all) in [(File::Actions, ACTIONS), (File::Dom, DOM)] {
+            let piece = Heard::Piece {
+                session: "S1".into(),
+                file,
+                at: 0,
+                total: all.len() as u64,
+                bytes: all.into(),
+            };
+            heard(&mut self.rt.state, piece);
+        }
+        self.settles();
+    }
+
+    fn settles(&mut self) {
+        replay::settle(&mut self.rt.state);
+        self.rt.invalidate();
+        self.frames();
+    }
+
+    fn replay(&self) -> &replay::Replay {
+        self.rt.state.screens.sessions.replay.as_ref().expect("a recording")
+    }
+
+    fn tap(&mut self, key: Key) {
+        self.rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        self.frames();
+    }
+}
+
+#[test]
+fn one_that_is_over_asks_for_its_recording_once_and_stops_when_left() {
+    let mut w = window(session("S1"));
+    let bot = session("S1").bot;
+    heard(&mut w.rt.state, Heard::Session(Box::new(ended())));
+    w.frames();
+    let reads = w.told().into_iter().filter_map(|a| match a {
+        Ask::Read { file, from: 0, whole: true, .. } => Some(file),
+        _ => None,
+    });
+    assert_eq!(reads.collect::<Vec<_>>(), [File::Actions, File::Dom]);
+    show(&mut w.rt.state, &bot, "S9");
+    w.frames();
+    let stops = w.told().into_iter().filter_map(|a| match a {
+        Ask::Stop { file, .. } => Some(file),
+        _ => None,
+    });
+    assert_eq!(stops.collect::<Vec<_>>(), [File::Actions, File::Dom]);
+    assert!(w.rt.state.screens.sessions.replay.is_none());
+}
+
+#[test]
+fn a_recording_is_gone_through_by_its_steps_its_bar_and_the_keys() {
+    let mut w = window(ended());
+    w.reads();
+    assert_eq!(w.replay().length, 10_000.0);
+    assert_eq!((w.replay().step(), w.replay().url()), (Some(0), None));
+
+    w.press("step.2");
+    assert_eq!((w.replay().at, w.replay().url()), (2_000.0, Some("https://shop.example.com/")));
+
+    let [x, y, wide, high] = w.place("replay.scrub");
+    w.rt.pointer_down(x + wide / 2.0, y + high / 2.0);
+    w.rt.pointer_up(x + wide / 2.0, y + high / 2.0);
+    w.frames();
+    assert!((w.replay().at - 5_000.0).abs() < 50.0);
+    assert_eq!(w.replay().note(), "You had the page");
+
+    let was = w.replay().at;
+    w.tap(Key::Right);
+    assert_eq!(w.replay().at, was + 1_000.0);
+    w.tap(Key::End);
+    assert_eq!(w.replay().at, 10_000.0);
+    assert_eq!((w.replay().url(), w.replay().note()), (Some("https://shop.example.com/cart"), "Recording".into()));
+}
+
+#[test]
+fn space_plays_a_recording_on_and_from_its_start_once_it_is_over() {
+    let mut w = window(ended());
+    w.reads();
+    w.press("replay.speed.4");
+    w.press("replay.scrub");
+    w.tap(Key::End);
+    w.tap(Key::Text(" ".into()));
+    assert!(w.replay().at < 10_000.0, "it starts over");
+    let from = w.replay().at;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    w.frames();
+    assert!(w.replay().at >= from + 400.0);
+    w.tap(Key::Text(" ".into()));
+    let stands = w.replay().at;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    w.frames();
+    assert_eq!(w.replay().at, stands);
+}
+
+#[test]
+fn a_page_is_read_in_the_lists_place_and_escape_brings_the_list_back() {
+    let mut w = window(ended());
+    w.reads();
+    w.press("page.2");
+    w.settles();
+    assert_eq!((w.replay().page, w.replay().at), (Some(2), 2_000.0));
+    assert_eq!(w.replay().note(), "The page at 0:02");
+    assert!(w.there("target") && !w.there("step.2"));
+    w.tap(Key::Escape);
+    assert!(w.replay().page.is_none() && w.there("step.2"));
+}
+
+#[test]
+fn steps_that_cant_be_read_say_so_and_are_asked_for_again() {
+    let mut w = window(ended());
+    let why = Heard::Unread {
+        session: "S1".into(),
+        file: File::Actions,
+        why: CallError::offline(),
+    };
+    heard(&mut w.rt.state, why);
+    w.settles();
+    w.told();
+    w.press("replay.again.actions");
+    assert!(matches!(&w.told()[..], [Ask::Read { file: File::Actions, from: 0, .. }]));
+    w.reads();
+    assert!(!w.there("replay.again.actions") && w.there("step.5"));
+}
+
+/// The whole window, a chat open in it.
+fn chat(size: (f32, f32)) -> Runtime<App> {
+    let x = session("S1");
+    let bot = x.bot.clone();
+    let mut s = App {
+        known: true,
+        ..App::default()
+    };
+    s.apply(Event::Features(vec!["browser_sessions".into()]));
+    s.apply(Event::Bots(vec![Bot {
+        id: bot.clone(),
+        title: "Shop".into(),
+        ..Bot::default()
+    }]));
+    let list = List {
+        sessions: vec![x],
+        waits: Vec::new(),
+        kept: Kept { gigabytes: 5, days: 14 },
+    };
+    heard(&mut s, Heard::Listed(bot.clone(), Ok(list)));
+    s.open_chat(bot, None);
+    let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.0));
+    rt.window_focus(true);
+    pass(&mut rt, 0.0);
+    rt
+}
+
+fn pass(rt: &mut Runtime<App>, from: f64) {
+    for i in 0..5 {
+        let now = from + 0.1 * f64::from(i);
+        rt.update_if(|s, tx| crate::poll(s, now, tx));
+        rt.frame(now);
+    }
+}
+
+#[test]
+fn a_screen_opens_beside_its_chat_where_there_is_room_and_as_a_page_where_not() {
+    let place = || Place::Live(session("S1").bot, "S1".into());
+    let mut rt = chat((1400.0, 900.0));
+    rt.update(|s, tx| crate::screens::go(s, place(), tx));
+    pass(&mut rt, 1.0);
+    let panel = rt.presented("panel").expect("the panel").0;
+    let screen = rt.presented("screen.back").expect("the screen").0;
+    assert!(screen[0] >= panel[0] && panel[2] >= 480.0);
+    assert_eq!(rt.state.screen, Screen::Chat);
+
+    let mut rt = chat((1000.0, 700.0));
+    rt.update(|s, tx| crate::screens::go(s, place(), tx));
+    pass(&mut rt, 1.0);
+    assert_eq!(rt.state.screen, Screen::Sessions);
+    assert!(rt.presented("panel").is_none() && rt.presented("screen.back").is_some());
 }

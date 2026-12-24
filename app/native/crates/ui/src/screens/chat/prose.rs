@@ -1,6 +1,7 @@
 //! Markdown as the chat sets it: each block an element of its own, kept as long as its words are the same.
 
 use link::calls::plan::feed::pull_of;
+use link::calls::plan::refs;
 use link::model::Named;
 use rune::{El, GridTrack, Link, LinkPaint, PillStyle, PointerPress, Span, TextStyle, Tx, col, el, memo, rich, row, text};
 
@@ -236,11 +237,19 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
                 chips.push((r.clone(), chip(ink, 0.15, 0.24)));
             }
             Mark::Code => spans.push(span.mono().size(style.size * 0.87).bg(ink.code, 3.0)),
+            // Its link draws it.
+            Mark::Name => {}
         }
     }
     let line = ink.link.alpha(0.4);
-    let bot = |r: &Range<usize>| chips.iter().any(|(c, _)| c == r);
-    for (r, _) in w.links.iter().filter(|(r, _)| !bot(r)) {
+    let whose = |r: &Range<usize>, kind: Mark| w.marks.iter().any(|(m, k)| *k == kind && m == r);
+    for (r, _) in w.links.iter().filter(|(r, _)| !whose(r, Mark::Named)) {
+        // A title is long: unlike a pill it goes on in the next line.
+        if whose(r, Mark::Name) {
+            let span = Span::new(r.start, r.end).weight(500.0);
+            spans.push(span.bg(ink.text.alpha(0.07), 2.0));
+            continue;
+        }
         let span = Span::new(r.start, r.end).color(ink.link).underline(line);
         // The last span over a word is the one drawn: a link that is all code says both.
         let code = w.marks.iter().any(|(m, k)| *k == Mark::Code && m == r);
@@ -263,11 +272,12 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
         out = out.uncopied(at..at + 3);
     }
     if !w.links.is_empty() {
-        let bot = |r: &Range<usize>| w.marks.iter().any(|(m, k)| *k == Mark::Named && m == r);
         for (r, to) in &w.links {
             let link = Link::new(r.clone(), to.clone());
-            out = out.link(if bot(r) {
+            out = out.link(if whose(r, Mark::Named) {
                 link.hover(LinkPaint::new().bg(ink.text.alpha(0.06)))
+            } else if whose(r, Mark::Name) {
+                link.hover(LinkPaint::new().bg(ink.text.alpha(0.13)))
             } else {
                 link.hover(LinkPaint::new().underline(ink.link)).href(to.clone())
             });
@@ -304,13 +314,17 @@ fn follow(s: &mut State, to: &str, tx: &mut Tx) {
     };
     match (pull, s.open.clone()) {
         (Some((repo, number)), Some(bot)) => screens::go(s, Place::Pull(bot, repo, number), tx),
-        _ if screens::files::follow(s, to, tx) => {}
+        _ if screens::files::follow(s, to, tx) || screens::panel::follow(s, to, tx) => {}
         _ => open(to, tx),
     }
 }
 
 fn link_menu(to: &str) -> Vec<menu::Item> {
     let (go, copy) = (to.to_string(), to.to_string());
+    if let Some(refs::Part::Id(..)) = refs::split(to).first() {
+        let open = item("Open", move |s, tx| follow(s, &go, tx)).into();
+        return vec![open, item("Copy id", move |_, tx| tx.copy(copy.clone())).into()];
+    }
     let mut out = vec![item("Open link", move |s, tx| follow(s, &go, tx)).into()];
     if to.contains("://") {
         out.push(item("Copy link", move |_, tx| tx.copy(copy.clone())).into());

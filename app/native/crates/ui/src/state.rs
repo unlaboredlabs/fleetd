@@ -189,6 +189,7 @@ impl State {
             }
             Event::Features(all) => {
                 self.features.clone_from(&all);
+                crate::screens::chat::served(self);
                 self.cards.features(all);
             }
             Event::Clone {
