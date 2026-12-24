@@ -14,8 +14,12 @@ use ui::State;
 pub const APP_ID: &str = "sh.fleetd.native";
 
 fn main() {
+    if update::first(&dirs::data()) {
+        return;
+    }
     crash::start(&dirs::data());
     rune::set_app_id(APP_ID);
+    rune::fast_exit(last);
     let app = App::new(AppSpec {
         min_size: Some((900.0, 560.0)),
         ..AppSpec::new("fleetd native", (1180.0, 780.0), first, ui::view)
@@ -31,6 +35,11 @@ fn main() {
         update::start(&handle);
     })
     .run();
+}
+
+/// A quit's last word: one line for each part that needs one.
+fn last() {
+    update::quitting();
 }
 
 /// The first frame's state: what the last run left in the store, before any thread or network.
