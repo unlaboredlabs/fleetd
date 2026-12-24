@@ -12,6 +12,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use super::*;
 
 mod memory;
+mod prompts;
 
 struct Window {
     rt: Runtime<App>,
@@ -57,7 +58,9 @@ fn says(read: &Read) -> Option<&'static str> {
         Read::Memory(None) => memory::MINE,
         Read::Nightly(_) => memory::NIGHTLY,
         Read::ImportWords => r#"{"prompt":"Say what you know about me.","added":[],"skipped":[],"cap":4000,"chars":9}"#,
-        Read::Prompts(_) => r#"{"prompts":[],"orphans":[]}"#,
+        Read::Prompts(_) => prompts::LIST,
+        Read::Prompt(_, id) if id == "lead.start" => prompts::LEAD,
+        Read::Prompt(_, id) if id == "task.brief.write" => prompts::TASK,
         _ => return None,
     })
 }

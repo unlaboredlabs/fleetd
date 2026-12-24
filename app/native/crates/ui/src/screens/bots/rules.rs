@@ -130,7 +130,7 @@ pub(super) fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             kit::button(cx, "signins.keep", "Cancel", Kind::Secondary, close).disabled(busy).build(),
             kit::button(cx, "signins.go", label, Kind::Danger, go).busy(busy).disabled(!live(s) && !busy).build(),
         ],
-        width: 440.0,
+        width: 520.0,
     };
     Some(kit::dialog(cx, "signins.asks", dialog, close))
 }

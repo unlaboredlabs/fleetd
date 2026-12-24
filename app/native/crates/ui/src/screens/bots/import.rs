@@ -123,8 +123,7 @@ fn answer(s: &App, cx: &Cx<App>) -> El {
     let busy = s.screens.bots.doing.iter().any(|act| matches!(act, Act::Import(_)));
     let field = grow(cx, "import.answer", "The other assistant's answer", &mine_.answer, (6, 16), theme::md(), |s| {
         &mut mine(s).import.answer
-    });
-    let field = field.placeholder("Paste your memory details here", t.quiet).disabled(busy);
+    }, |field| field.placeholder("Paste your memory details here", t.quiet).disabled(busy));
     let press = |s: &mut App| {
         let mine = &mut mine(s).import;
         mine.went = None;
