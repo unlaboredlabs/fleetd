@@ -1,6 +1,7 @@
 //! What the workspace is connected to: the apps and servers bots reach, a sheet of its own (`Place::Connections`), and the
 //! hosts of its code, a page of Settings.
 
+use link::calls::connections::Heard;
 use rune::Cx;
 
 use super::Part;
@@ -11,6 +12,11 @@ use crate::State as App;
 pub struct State {}
 
 impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
 
 /// Apps and servers, until they have their sheet.
 pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {

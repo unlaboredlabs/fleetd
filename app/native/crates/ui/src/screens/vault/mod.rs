@@ -1,5 +1,6 @@
 //! Logins, cards and addresses: a page of Settings, and a bot’s variables.
 
+use link::calls::vault::Heard;
 use rune::Cx;
 
 use super::Part;
@@ -10,6 +11,11 @@ use crate::State as App;
 pub struct State {}
 
 impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
 
 /// The workspace’s.
 pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
