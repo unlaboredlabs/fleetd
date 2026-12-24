@@ -34,8 +34,65 @@ describe("macPersonalScreen.m security invariants", () => {
     // Legacy macOS 12-13 path captures only explicit non-protected window IDs and never falls back to CGDisplayCreateImage.
     expect(helperSrc).toContain("CGWindowListCreateImageFromArray");
     expect(helperSrc).not.toContain("CGDisplayCreateImage");
-    expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y))");
-    expect(helperSrc).toContain("layer >= kCGMainMenuWindowLevel");
+    expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y), &anyProtectedWindow)");
+    expect(helperSrc).toContain("if (err != kAXErrorSuccess || !hit) return anyProtectedWindow;");
+    expect(helperSrc).toContain("layer >= mainMenuWindowLevel");
+  });
+
+  it("refuses clicks on protected layer-0 windows beneath non-layer-0 system overlays (macOS 27 Dock layer 20)", () => {
+    const structStart = helperSrc.indexOf("typedef struct {\n  int layer;");
+    const structEnd = helperSrc.indexOf("static BOOL hitListBlocksPoint(");
+    expect(structStart).toBeGreaterThan(0);
+    expect(structEnd).toBeGreaterThan(structStart);
+    const windowStruct = helperSrc.slice(structStart, structEnd);
+    const hitListFn = extractCFunction(helperSrc, "static BOOL hitListBlocksPoint(");
+
+    const harness = [
+      "#include <stddef.h>",
+      "#include <stdio.h>",
+      "typedef int BOOL;",
+      "enum { NO = 0, YES = 1 };",
+      windowStruct,
+      hitListFn,
+      "int main(void) {",
+      "  BOOL anyProt = NO;",
+      "  // 1. macOS 27: full-screen Dock overlay at layer 20 above fleetd at layer 0 -> must block.",
+      "  const WindowAtPoint macos27Fleetd[] = { { 20, NO }, { 0, YES } };",
+      "  if (!hitListBlocksPoint(macos27Fleetd, 2, YES, 24, &anyProt) || !anyProt) return 1;",
+      "  if (!hitListBlocksPoint(macos27Fleetd, 2, NO, 24, &anyProt) || !anyProt) return 2;",
+      "  // 2. Unprotected app at layer 0 in front of fleetd at layer 0 beneath Dock layer 20 -> allow, but record anyProt=YES for AX-error fail-closed.",
+      "  const WindowAtPoint otherOnTop[] = { { 20, NO }, { 0, NO }, { 0, YES } };",
+      "  if (hitListBlocksPoint(otherOnTop, 3, YES, 24, &anyProt) || !anyProt) return 3;",
+      "  // 3. Unprotected app alone beneath Dock layer 20 -> allow, anyProt=NO.",
+      "  const WindowAtPoint otherOnly[] = { { 20, NO }, { 0, NO } };",
+      "  if (hitListBlocksPoint(otherOnly, 2, YES, 24, &anyProt) || anyProt) return 4;",
+      "  // 4. Empty menu bar (layer 24) blocks when fleetd is frontmost, allows when another app is frontmost.",
+      "  const WindowAtPoint menuBar[] = { { 24, NO }, { 20, NO }, { 0, NO } };",
+      "  if (!hitListBlocksPoint(menuBar, 3, YES, 24, &anyProt)) return 5;",
+      "  if (hitListBlocksPoint(menuBar, 3, NO, 24, &anyProt)) return 6;",
+      "  // 5. Protected status/tray icon or floating/auth panel above layer 0 always blocks even beneath an overlay.",
+      "  const WindowAtPoint trayIcon[] = { { 25, NO }, { 25, YES }, { 24, NO } };",
+      "  if (!hitListBlocksPoint(trayIcon, 3, NO, 24, &anyProt) || !anyProt) return 7;",
+      "  const WindowAtPoint floatingAuth[] = { { 20, NO }, { 3, YES }, { 0, NO } };",
+      "  if (!hitListBlocksPoint(floatingAuth, 3, NO, 24, &anyProt) || !anyProt) return 8;",
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-hitlist-"));
+    try {
+      const cPath = join(dir, "hitlist.c");
+      const binPath = join(dir, "hitlist");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], {
+        stdio: "pipe",
+      });
+      const out = execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim();
+      expect(out).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("serializes held-input state and CGEventPost releases on a serial signal queue", () => {

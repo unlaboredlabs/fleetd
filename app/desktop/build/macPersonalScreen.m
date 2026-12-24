@@ -252,15 +252,63 @@ static BOOL focusedElementIsSecure(void) {
   return secure;
 }
 
-static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt) {
+typedef struct {
+  int layer;
+  BOOL isProtected;
+} WindowAtPoint;
+
+static BOOL hitListBlocksPoint(
+  const WindowAtPoint *windows,
+  size_t count,
+  BOOL frontProtected,
+  int mainMenuWindowLevel,
+  BOOL *outAnyProtected
+) {
+  if (outAnyProtected) *outAnyProtected = NO;
+  BOOL checkedTopNormal = NO;
+  BOOL blocked = NO;
+  for (size_t i = 0; i < count; i++) {
+    int layer = windows[i].layer;
+    BOOL isProtected = windows[i].isProtected;
+    if (layer < 0) continue;
+    if (isProtected && outAnyProtected) *outAnyProtected = YES;
+    // Any protected window above the normal app layer (floating panels, auth sheets,
+    // fleetd's tray/status icon, or popup menus) always refuses clicks at this point.
+    if (layer > 0 && isProtected) {
+      blocked = YES;
+      continue;
+    }
+    // When a protected app (e.g. fleetd) is frontmost, the top menu bar belongs to it.
+    if (frontProtected && layer >= mainMenuWindowLevel) {
+      blocked = YES;
+      continue;
+    }
+    // For normal windows (layer == 0), inspect the topmost one at this point, skipping
+    // non-layer-0 system overlays (such as macOS 27's full-screen Dock overlay at layer 20).
+    if (layer == 0 && !checkedTopNormal) {
+      checkedTopNormal = YES;
+      if (isProtected) blocked = YES;
+    }
+  }
+  return blocked;
+}
+
+static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt, BOOL *outAnyProtected) {
+  if (outAnyProtected) *outAnyProtected = NO;
   CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(
     kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
     kCGNullWindowID
   );
-  if (!winInfosRef) return YES;
+  if (!winInfosRef) {
+    if (outAnyProtected) *outAnyProtected = YES;
+    return YES;
+  }
   NSArray *winInfos = CFBridgingRelease(winInfosRef);
   BOOL frontProtected = frontmostAppIsProtected();
-  BOOL checkedTop = NO;
+  WindowAtPoint stackWindows[64];
+  WindowAtPoint *windows = stackWindows;
+  size_t cap = 64;
+  size_t count = 0;
   for (NSDictionary *info in winInfos) {
     NSNumber *layerNum = info[(id)kCGWindowLayer];
     int layer = layerNum ? layerNum.intValue : 0;
@@ -274,19 +322,26 @@ static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt) {
     if (!CGRectContainsPoint(rect, pt)) continue;
     NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
     pid_t pid = pidNum ? (pid_t)pidNum.intValue : 0;
-    if (!checkedTop) {
-      checkedTop = YES;
-      if (pid > 0 && isProtectedPid(pid)) return YES;
-      // When fleetd is frontmost, the top menu bar belongs to fleetd; refuse clicks there too.
-      if (frontProtected && layer >= kCGMainMenuWindowLevel) return YES;
+    if (count == cap) {
+      size_t nextCap = cap * 2;
+      WindowAtPoint *grown = (WindowAtPoint *)malloc(nextCap * sizeof(WindowAtPoint));
+      if (!grown) {
+        if (windows != stackWindows) free(windows);
+        if (outAnyProtected) *outAnyProtected = YES;
+        return YES;
+      }
+      memcpy(grown, windows, count * sizeof(WindowAtPoint));
+      if (windows != stackWindows) free(windows);
+      windows = grown;
+      cap = nextCap;
     }
-    // Always protect fleetd's status/tray icon and popup menus at or above menu-bar layer, even if a
-    // system overlay sits above them at the same coordinates.
-    if (layer >= kCGMainMenuWindowLevel && pid > 0 && isProtectedPid(pid)) {
-      return YES;
-    }
+    windows[count].layer = layer;
+    windows[count].isProtected = (pid > 0 && isProtectedPid(pid));
+    count += 1;
   }
-  return NO;
+  BOOL blocked = hitListBlocksPoint(windows, count, frontProtected, kCGMainMenuWindowLevel, outAnyProtected);
+  if (windows != stackWindows) free(windows);
+  return blocked;
 }
 
 static BOOL axElementIsMenuBarOrMenu(AXUIElementRef el) {
@@ -303,15 +358,16 @@ static BOOL elementAtPointIsProtectedOrSecure(double x, double y, BOOL *outIsSec
   if (outIsSecure) *outIsSecure = NO;
   // Always check on-screen windows and menu/status bar first so AX hit-test failures or click-throughs
   // over fleetd, fleetd's menu bar / tray icon, or system auth prompts fail closed.
-  if (pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y))) {
+  BOOL anyProtectedWindow = NO;
+  if (pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y), &anyProtectedWindow)) {
     return YES;
   }
   AXUIElementRef sys = AXUIElementCreateSystemWide();
-  if (!sys) return NO;
+  if (!sys) return anyProtectedWindow;
   AXUIElementRef hit = NULL;
   AXError err = AXUIElementCopyElementAtPosition(sys, (float)x, (float)y, &hit);
   CFRelease(sys);
-  if (err != kAXErrorSuccess || !hit) return NO;
+  if (err != kAXErrorSuccess || !hit) return anyProtectedWindow;
   BOOL secure = axIsSecureOrInsideSecure(hit);
   BOOL protectedApp = axElementBelongsToProtectedApp(hit) ||
                       (frontmostAppIsProtected() && axElementIsMenuBarOrMenu(hit));
@@ -714,7 +770,11 @@ static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSS
   NSArray *winInfos = CFBridgingRelease(winInfosRef);
   for (NSDictionary *info in winInfos) {
     NSNumber *layerNum = info[(id)kCGWindowLayer];
-    if (layerNum && layerNum.intValue < 0) continue;
+    int layer = layerNum ? layerNum.intValue : 0;
+    if (layer < 0) continue;
+    // Skip non-layer-0 system overlays (e.g. macOS 27's full-screen Dock overlay at layer 20)
+    // when looking up the topmost normal app window at a point.
+    if (filterPid == 0 && layer != 0) continue;
     NSNumber *alphaNum = info[(id)kCGWindowAlpha];
     if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
     NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
