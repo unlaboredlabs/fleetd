@@ -15,7 +15,8 @@
 //!    `leaf().title(name).back("Machines", row_key, |s, _| …)`. Never a dialog, never unfolded in the list; a dialog is
 //!    for what must be confirmed or typed.
 //! 5. Every `find` in `pages.rs` names the `reveal` of a card or a row (or an `entry`'s key): opened from the search it
-//!    scrolls into sight and gives the keyboard to its first control. A test holds each of them to its page.
+//!    scrolls into sight and gives the keyboard to its first control (`.choice()` to the one chosen). A test holds each
+//!    of them to its page.
 //! 6. For a bot's page `settings::bot_id(s)` says whose, `settings::bot(s)` what the sidebar knows of it (nothing of an
 //!    archived one); `settings::open_bot(s, id, page)` opens one on a bot.
 //!    `settings::about(s)` has what the workspace says of itself: `admin`, and `serves("a_call")`.
@@ -141,10 +142,18 @@ pub fn show_at(s: &mut App, page: Page, key: &'static str, tx: &mut Tx) {
 fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     if hit.entry.at == At::Elsewhere {
         close(s);
-        return super::go(s, Place::Connections, tx);
+        return match hit.entry.page {
+            Page::Setup => super::start::open(s),
+            _ => super::go(s, Place::Connections, tx),
+        };
     }
     match hit.find {
-        Some(find) => show_at(s, hit.entry.page, find.key, tx),
+        Some(find) => {
+            show_at(s, hit.entry.page, find.key, tx);
+            if find.choice {
+                tx.focus_next_in(find.key, true);
+            }
+        }
         None => show(s, hit.entry.page),
     }
 }

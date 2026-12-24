@@ -177,6 +177,9 @@ fn index(
             lines.push(item(t, room, entry, entry.page == current, now, back));
         }
     }
+    if crate::screens::start::offered(s) {
+        lines.push(setup(t, room));
+    }
     out = out.child(search(s, cx, t, lines.first().map(|l| l.key.clone())));
     let mut lines = walked(t, lines, true).into_iter();
     for (name, count) in groups {
@@ -187,7 +190,22 @@ fn index(
         let group = col().w_full().gap(1.0).role("group").label(name);
         out = out.child(group.child(title).children(lines.by_ref().take(count)));
     }
-    out
+    // At the sidebar's foot, while there is room.
+    let foot = lines.next().map(|guide| col().w_full().grow(1.0).shrink_by(0.0).justify_end().child(guide));
+    out.children(foot)
+}
+
+/// The way back to Get started, until the workspace has its first bot.
+fn setup(t: &'static Theme, room: Room) -> Line {
+    let name = pages::entry(Page::Setup).name;
+    let el = plain(t).min_h(if room.low { 30.0 } else { 33.0 }).label(name);
+    Line {
+        key: "settings.setup".into(),
+        el: el.child(words(t, name, false).grow(1.0)).on_press(|s: &mut App| {
+            close(s);
+            crate::screens::start::open(s);
+        }),
+    }
 }
 
 /// A bot's own pages, in the other's place.
@@ -214,7 +232,7 @@ fn bot_index(
             .hover(t.hover)
             .hover_motion(QUICK, QUICK)
             .child(icon(&icons::ARROW_LEFT, 15.0, t.quiet))
-            .child(text("All bots").font(style).color(t.quiet))
+            .child(text("All bots").font(theme::md()).color(t.quiet))
             .on_press(|s: &mut App, tx: &mut Tx| {
                 show(s, Page::Bots);
                 keep_ring(tx, "page.Bots");
@@ -454,6 +472,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         _ => None,
     });
     let start = row()
+        .key("settings.start")
         .min_w(0.0)
         .shrink()
         .gap(8.0)
@@ -478,9 +497,11 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .child(cross.help("Close (Esc)"));
 
     let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);
-    // Another page, or an item of this one, begins at its top.
+    // Another page, or an item of this one, begins at its top, and stands there in one picture: neither list fades.
     let list = col()
         .key(format!("settings.page.{:?}.{title}", entry.page))
+        .instant_changes()
+        .transition(rune::Transition::none())
         .grow(1.0)
         .min_h(0.0)
         .w_full()

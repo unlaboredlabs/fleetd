@@ -277,6 +277,114 @@ fn the_look_is_picked_from_three() {
 }
 
 #[test]
+fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
+    use rune::ColorScheme::{Dark, Light, System};
+    let mut w = window(Page::General, of(true));
+    w.click("look.Light");
+    let go = |w: &mut Window, key, seat: &str, look| {
+        w.press(&[key]);
+        assert_eq!(w.focused().as_deref(), Some(seat));
+        assert_eq!(w.rt.state.shell.look, look);
+    };
+    w.rt.focus_by_role("radio", "Light");
+    go(&mut w, Key::Right, "look.Dark", Dark);
+    go(&mut w, Key::Down, "look.Match system", System);
+    go(&mut w, Key::Left, "look.Dark", Dark);
+    go(&mut w, Key::Home, "look.Match system", System);
+    go(&mut w, Key::End, "look.Dark", Dark);
+    go(&mut w, Key::Up, "look.Light", Light);
+    w.press(&[Key::Tab]);
+    let next = w.focused().unwrap();
+    assert!(!next.starts_with("look."), "Tab went to {next}");
+    // Found by the search it has the keyboard, on the one chosen.
+    w.rt.focus_by_role("searchbox", "Search settings");
+    w.types("appearance");
+    w.press(&[Key::Enter]);
+    assert_eq!(w.focused().as_deref(), Some("look.Light"));
+}
+
+#[test]
+fn a_press_turns_the_page_in_one_picture() {
+    let mut w = window(Page::General, of(true));
+    // As in the app's window: only what a press changed may move.
+    w.rt.core_mut().enable_motion_needs_cause();
+    for to in ["page.Account", "page.General", "settings.back", "page.Machines"] {
+        if to == "settings.back" {
+            w.rt.update(|s, _| show(s, Page::BotDefaults));
+            w.frames();
+        }
+        let [x, y, width, h] = w.rt.presented(to).unwrap_or_else(|| panic!("no {to}")).0;
+        w.rt.pointer_down(x + width / 2.0, y + h / 2.0);
+        w.rt.pointer_up(x + width / 2.0, y + h / 2.0);
+        w.rt.frame(0.016);
+        let shown = w.rt.elements();
+        let lists = shown.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("settings.page."));
+        assert_eq!(lists.count(), 1, "{to}");
+        w.frames();
+    }
+}
+
+#[test]
+fn a_toast_can_be_pressed_over_settings_which_stay_open() {
+    use crate::kit::Toast;
+    let mut w = window(Page::General, of(true));
+    let toast = |w: &mut Window| {
+        w.rt.state.toast = Some(Toast::new("Deleted", "").action("Undo", |s, _| s.shell.by_name = true));
+        w.rt.invalidate();
+        w.frames();
+    };
+    toast(&mut w);
+    w.click("toast.act");
+    assert!(w.rt.state.toast.is_none() && w.rt.state.shell.by_name);
+    toast(&mut w);
+    w.click("toast.close");
+    assert!(w.rt.state.toast.is_none() && w.mine().open);
+}
+
+#[test]
+fn the_setup_guide_is_at_the_foot_until_there_is_a_bot_and_the_search_always_finds_it() {
+    use crate::screens::Screen;
+    let mut w = window(Page::General, of(true));
+    assert!(!w.there("settings.setup"));
+    assert_eq!(search(&w.rt.state, "setup guide")[0].label(), "Setup guide");
+    w.rt.state.apply(Event::Bots(Vec::new()));
+    w.rt.invalidate();
+    w.frames();
+    let foot = w.rt.presented("settings.setup").unwrap().0;
+    let last = w.rt.presented("page.Audit").unwrap().0;
+    assert!(foot[1] > last[1] + last[3]);
+    w.rt.focus_by_role("searchbox", "Search settings");
+    w.press(&[Key::Down, Key::End, Key::Enter]);
+    assert!(!w.mine().open && w.rt.state.screen == Screen::Start);
+
+    let mut w = window(Page::General, of(true));
+    w.press(&[Key::Tab]);
+    w.types("get started");
+    w.press(&[Key::Enter]);
+    assert!(!w.mine().open && w.rt.state.screen == Screen::Start);
+    // Only for who administers it.
+    assert!(search(&window(Page::General, of(false)).rt.state, "setup guide").is_empty());
+}
+
+#[test]
+fn a_choice_that_is_off_shows_the_chosen_one_and_takes_no_press() {
+    struct Off(u8);
+    let view = |s: &Off, cx: &mut rune::Cx<Off>| {
+        let all = [(1, "One"), (2, "Two")];
+        parts::choice_if(cx, "pick", "Pick", &all, s.0, false, |s: &mut Off, to| s.0 = to)
+    };
+    let mut rt = Runtime::new(Off(1), view, (300.0, 100.0), Env::new(false, 1.0));
+    rt.frame(0.1);
+    let [x, y, w, h] = rt.presented("pick.Two").unwrap().0;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+    rt.frame(0.2);
+    assert_eq!(rt.state.0, 1);
+    assert!(rt.elements().iter().all(|e| !e.focused));
+}
+
+#[test]
 fn an_update_shows_only_while_it_has_something_to_say() {
     use crate::screens::updates::Step;
     let mut w = window(Page::General, of(true));
