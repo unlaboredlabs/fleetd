@@ -4,17 +4,20 @@
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
 mod billing;
+mod browser;
 mod limits;
 pub(crate) mod money;
 mod people;
+mod share;
 mod signin;
 #[cfg(test)]
 mod tests;
+mod usage;
 
-use link::calls::admin::{Act, Ask, Heard, Of, What};
+use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
 use link::model::{BotId, Trouble};
-use rune::{Cx, El, TextEdit, Tx, row, text};
+use rune::{Cx, El, TextEdit, Tx, row, text, text_input};
 
 use super::Part;
 use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said, to_come};
@@ -36,6 +39,9 @@ pub struct State {
     invites: Kept<Vec<EmailInvite>>,
     billing: Kept<Billing>,
     signin: Kept<SignIn>,
+    browser: browser::Mine,
+    share: share::Mine,
+    usage: usage::Mine,
     /// On their way.
     busy: Vec<Act>,
     failed: Vec<(Act, Trouble)>,
@@ -55,7 +61,7 @@ pub struct State {
     /// Whether this workspace has a Billing at all was asked, by its id.
     asked: Option<String>,
     /// For the browser, which only a frame can open.
-    opens: Option<String>,
+    opens: Option<Once>,
 }
 
 /// The dialog over Settings.
@@ -97,6 +103,10 @@ fn shows(s: &App) -> &'static [What] {
         Page::SignIn => &[What::SignIn],
         // Who may delete the workspace, at its foot.
         Page::Billing => &[What::Billing, What::People],
+        // The people, for what Billing's foot has where there is no Billing.
+        Page::Usage => &[What::Usage, What::Slow, What::People],
+        Page::Browser => &[What::Browser],
+        Page::Share => &[What::Shares],
         // A bot's own limit, and the person's.
         Page::Rules | Page::Account if cloud(s) => &[What::Billing],
         _ => &[],
@@ -120,22 +130,30 @@ impl Part for State {
         let now = shows(s);
         let mine = &mut s.screens.admin;
         if let Some(url) = mine.opens.take() {
-            let _ = tx.open_url(&url);
+            let _ = tx.open_url(&url.0);
         }
         if mine.shows != now {
             mine.shows = now;
             (mine.over, mine.cap, mine.limit) = (None, None, None);
+            mine.browser.clear();
+            mine.share.clear();
+            mine.usage.clear();
             mine.failed.clear();
+            if now.contains(&What::Usage) {
+                s.send(Ask::Period(usage::days(s)).into());
+            }
             s.send(Ask::Show(now).into());
         }
         false
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        let over = s.screens.admin.over.as_ref()?;
         if !s.screens.settings.open {
             return None;
         }
+        let Some(over) = s.screens.admin.over.as_ref() else {
+            return usage::layer(s, cx);
+        };
         match over {
             Over::Invite { admin } => Some(people::inviting(s, cx, *admin)),
             Over::Made(link) => Some(people::made(s, cx, link)),
@@ -161,7 +179,18 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::SignIn(got) => mine.signin.heard(got),
         // Closed meanwhile: it opens all the same, as this is the only time the link is shown.
         Heard::Invited(link) => mine.over = Some(Over::Made(link)),
+        Heard::Browser(got) => mine.browser.kept.heard(*got),
+        Heard::Shares(got) => mine.share.kept.heard(got),
+        Heard::Usage(got) => mine.usage.heard(*got),
+        Heard::Slow(slow) => mine.usage.slow(slow),
         Heard::Page(url) => mine.opens = Some(url),
+        Heard::Stopped { again } => {
+            let more = match again {
+                true => "Nothing answers on its port. Restart it from its card in the chat.",
+                false => "Nothing answers on its port. Ask the agent to share it again.",
+            };
+            s.toast = Some(Toast::new("Preview stopped", more).bad());
+        }
         Heard::Done(act, why) => done(s, act, why),
     }
 }
@@ -169,8 +198,13 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
 fn done(s: &mut App, act: Act, why: Option<Trouble>) {
     let mine = &mut s.screens.admin;
     mine.busy.retain(|a| *a != act);
+    if browser::routes(&act) {
+        browser::done(&mut mine.browser, &act, why.is_none());
+    }
     if let Some(why) = why {
-        if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
+        if let Act::Open(_) = act {
+            s.toast = Some(Toast::new("The preview didn’t open", said(&why)).bad());
+        } else if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
             let fix = why.fix.unwrap_or_default();
             s.toast = Some(Toast::new(why.message, fix).bad());
         } else {
@@ -204,7 +238,7 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
                 _ => {}
             }
         }
-        _ => {}
+        _ => share::done(&mut mine.share, &act),
     }
     match (&act, &mine.over) {
         (Act::Email { to, .. }, Some(Over::Email { admin, .. })) => {
@@ -225,14 +259,20 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
 
 /// Asks for a change, once.
 fn act(s: &mut App, act: Act) {
-    let mine = &mut s.screens.admin;
-    if mine.busy.contains(&act) {
-        return;
+    if begin(&mut s.screens.admin, &act) {
+        s.send(Ask::Do(act).into());
     }
-    let kind = std::mem::discriminant(&act);
+}
+
+/// It is on its way from now on; false when it was already.
+fn begin(mine: &mut State, act: &Act) -> bool {
+    if mine.busy.contains(act) {
+        return false;
+    }
+    let kind = std::mem::discriminant(act);
     mine.failed.retain(|(a, _)| std::mem::discriminant(a) != kind);
     mine.busy.push(act.clone());
-    s.send(Ask::Do(act).into());
+    true
 }
 
 /// Reads what is on show once more.
@@ -307,6 +347,22 @@ fn in_front(card: impl Into<El>) -> El {
     })
 }
 
+/// One of several in a setting's own box, as a page's rows have it.
+fn boxed(
+    cx: &Cx<App>,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: impl Into<String>,
+    enabled: bool,
+    items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
+) -> El {
+    let t = theme::of(cx);
+    let out = select(cx, key, label, chosen, enabled, items);
+    let out = out.h(30.0).gap(8.0).pr(8.0).mr(0.0).fill(t.field_bg);
+    let out = out.border(1.0, t.field_border);
+    if enabled { out.hover_border(t.field_border_hover) } else { out }
+}
+
 /// One of several, behind its button: `items` are its menu's.
 pub(crate) fn select(
     cx: &Cx<App>,
@@ -336,6 +392,32 @@ pub(crate) fn select(
         })
 }
 
+/// A field of one line for a row's end or under it, with no label of its own beside it.
+fn line_input(
+    cx: &Cx<App>,
+    key: &'static str,
+    label: &str,
+    edit: &TextEdit,
+    at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+) -> El {
+    let t = theme::of(cx);
+    text_input(edit, theme::md())
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(t.text)
+        .caret(t.text, t.link.alpha(0.28))
+        .on_edit(at)
+        .h(30.0)
+        .px(10.0)
+        .py(5.0)
+        .radius(radius::SM)
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_border(t.field_border_focus)
+}
+
 /// Who is in the workspace.
 pub fn people(s: &App, cx: &mut Cx<App>) -> Leaf {
     people::page(s, cx)
@@ -347,18 +429,18 @@ pub fn signin(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// Which way the agents’ browsers go out, in the cloud.
-pub fn browser(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn browser(s: &App, cx: &mut Cx<App>) -> Leaf {
+    browser::page(s, cx)
 }
 
 /// Dev servers shared as links.
-pub fn share(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn share(s: &App, cx: &mut Cx<App>) -> Leaf {
+    share::page(s, cx)
 }
 
 /// Time and spend.
-pub fn usage(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn usage(s: &App, cx: &mut Cx<App>) -> Leaf {
+    usage::page(s, cx)
 }
 
 /// The plan, credits and invoices, in the cloud.

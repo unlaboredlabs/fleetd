@@ -34,6 +34,9 @@ const BILLING: &str = r#"{"setUp":true,"providedOn":true,"currency":"eur","plan"
 "bots":[{"projectId":"shop","name":"Shop","limitCents":2500,"spentCents":2104,"stopped":false}]}}"#;
 const SIGN_IN: &str = r#"{"domains":[{"domain":"acme.example","state":"verified"}],"require":null,"domainJoin":false}"#;
 
+mod net;
+mod usage;
+
 struct Window {
     rt: Runtime<App>,
     sent: Receiver<Command>,
@@ -47,6 +50,10 @@ fn hear(s: &mut App, what: What, json: &str) {
 
 /// Settings open on `page` as this person sees it: in the cloud, or on a workspace of one's own.
 fn window(page: Page, me: &str, cloud: bool) -> Window {
+    sized(page, me, cloud, (1180.0, 820.0))
+}
+
+fn sized(page: Page, me: &str, cloud: bool, size: (f32, f32)) -> Window {
     let (link, sent) = channel();
     let bot = Bot {
         id: BotId { machine: "devbox".into(), project: "shop".into() },
@@ -70,7 +77,7 @@ fn window(page: Page, me: &str, cloud: bool) -> Window {
         hear(&mut s, What::Billing, &BILLING.replace("MAY", may));
         hear(&mut s, What::SignIn, SIGN_IN);
     }
-    let rt = Runtime::new(s, crate::view, (1180.0, 820.0), Env::new(false, 1.0));
+    let rt = Runtime::new(s, crate::view, size, Env::new(false, 1.0));
     let mut w = Window { rt, sent, at: 0.0 };
     settings::show(&mut w.rt.state, page);
     w.frames();
@@ -132,9 +139,16 @@ impl Window {
     }
     /// The changes asked for since last time.
     fn acts(&mut self) -> Vec<Act> {
+        let acts = self.asked().into_iter().filter_map(|a| match a {
+            Ask::Do(act) => Some(act),
+            _ => None,
+        });
+        acts.collect()
+    }
+    fn asked(&mut self) -> Vec<Ask> {
         let all = self.sent.try_iter();
         all.filter_map(|c| match c {
-            Command::Ask(calls::Ask::Admin(Ask::Do(act))) => Some(act),
+            Command::Ask(calls::Ask::Admin(ask)) => Some(ask),
             _ => None,
         })
         .collect()
