@@ -6,7 +6,7 @@ use rune::{El, Tx, col, el, row, text};
 use super::prose::{self, Ink};
 use super::{Look, picture};
 use crate::State;
-use crate::kit::{Button, Kind};
+use crate::kit::{Button, Kind, Selects};
 use crate::screens::blocks::cards::{self, card};
 use crate::screens::files;
 use crate::theme::{self, Theme, radius};
@@ -101,7 +101,7 @@ fn caption_of(t: &Theme, words: &str) -> Option<El> {
             .color(t.quiet)
             .wrap()
             .max_w(420.0)
-            .selectable(true)
+            .selects(t)
     })
 }
 

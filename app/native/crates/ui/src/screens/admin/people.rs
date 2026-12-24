@@ -10,7 +10,7 @@ use super::{
 use crate::State as App;
 use crate::icons;
 use crate::kit::menu::{Item, item};
-use crate::kit::{self, Dialog, Kind};
+use crate::kit::{self, Dialog, Kind, Selects};
 use crate::screens::settings::{self, Page, cloud};
 use crate::screens::settings::parts::{
     Leaf, Tone, card, choice, entry, leaf, list, live, more_button, note, notice, plain_card,
@@ -570,13 +570,13 @@ pub(super) fn made(s: &App, cx: &Cx<App>, link: &Link) -> El {
         .radius(theme::radius::MD)
         .fill(t.inset)
         .border(1.0, t.hairline)
-        .child(shown.truncate().selectable(true).grow(1.0).min_w(0.0))
+        .child(shown.truncate().selects(t).grow(1.0).min_w(0.0))
         .child(copy_button(s, cx, "admin.copy-link", "Copy link", &link.link.0));
     let words = format!(
         "Send it to {name}; their fleetd app opens it and joins the workspace. Without the link, they enter {} and the code {}.",
         link.hub, link.code.0
     );
-    let mut body = vec![shown, text(words).font(theme::sm()).color(t.quiet).wrap().selectable(true)];
+    let mut body = vec![shown, text(words).font(theme::sm()).color(t.quiet).wrap().selects(t)];
     if local(&link.hub) {
         let words = format!(
             "{name} can't open it yet: the workspace's address is {}, which only its own computer can reach. Give it an address other computers reach (on your Tailscale or local network) with fleetd init --listen on the workspace's computer (Settings › Machines shows its address now), then make the invite again.",

@@ -8,7 +8,7 @@ use rune::time::LocalTime;
 use rune::{Cx, El, col, row, text};
 
 use crate::State as App;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::Screen;
 use crate::screens::signin::{self, parts};
 use crate::theme;
@@ -147,7 +147,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .color(t.quiet)
         .wrap()
         .wrap_anywhere()
-        .selectable(true);
+        .selects(t);
     let quiet = |line: String| text(line).font(theme::md().features("'tnum' 1")).color(t.quiet);
     let Some(failure) = &mine.last else {
         let from = mine.since + FLASH_MS;

@@ -11,7 +11,7 @@ use super::page::{self, Page};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Button, Kind};
+use crate::kit::{Button, Kind, Selects};
 use crate::screens::chat::{self, blocks};
 use crate::screens::chat::markdown;
 use crate::screens::chat::prose::{self, Ink};
@@ -308,7 +308,7 @@ fn commits(look: &Look, task: &Task) -> Option<El> {
         return None;
     }
     let rows = all.iter().map(|c| {
-        let sha = text(c.sha.clone()).font(theme::xs().mono()).color(t.faint).nowrap().selectable(true);
+        let sha = text(c.sha.clone()).font(theme::xs().mono()).color(t.faint).nowrap().selects(t);
         let subject = text(c.subject.clone()).font(theme::sm()).color(t.text).truncate().min_w(0.0);
         let subject = subject.grow(1.0).help_when_truncated(c.subject.clone());
         row().w_full().role("listitem").items_baseline().gap(12.0).py(3.0).child(sha).child(subject)

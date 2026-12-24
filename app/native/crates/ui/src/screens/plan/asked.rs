@@ -8,7 +8,7 @@ use rune::{Color, El, Tx, col, el, text};
 use super::held;
 use super::parts::{self, Look};
 use crate::State as App;
-use crate::kit::dot;
+use crate::kit::{Selects, dot};
 use crate::screens::{Place, go};
 use crate::theme::{self, Theme, Weight, radius};
 
@@ -147,7 +147,7 @@ fn detail(s: &App, look: &Look, key: &str, ask: &Asked, folded: bool) -> El {
         .child(
             parts::said(s, &bot, ask.text.trim(), theme::sm(), t.text)
                 .wrap_anywhere()
-                .selectable(true),
+                .selects(t),
         )
 }
 

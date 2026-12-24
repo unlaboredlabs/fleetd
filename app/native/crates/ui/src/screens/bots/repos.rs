@@ -11,7 +11,7 @@ use super::words::{self, hosted, hosts, tilde};
 use super::{act, doing, record, settings_of};
 use crate::State as App;
 use crate::icons;
-use crate::kit::{self, Dialog, Kind, Toast};
+use crate::kit::{self, Dialog, Kind, Selects, Toast};
 use crate::theme;
 
 /// The most letters of a repository's own name.
@@ -100,7 +100,7 @@ pub(super) fn opened(s: &App, cx: &Cx<App>, bot: &Bot) -> Option<Leaf> {
     let fact = |title: &str, value: Option<&str>, none: &str| {
         let words = rune::text(value.unwrap_or(none).to_string()).wrap();
         let words = match value {
-            Some(_) => words.font(theme::xs().mono()).color(t.text).selectable(true),
+            Some(_) => words.font(theme::xs().mono()).color(t.text).selects(t),
             None => words.font(theme::md()).color(t.quiet),
         };
         setting(cx, title).control(words)
@@ -112,7 +112,7 @@ pub(super) fn opened(s: &App, cx: &Cx<App>, bot: &Bot) -> Option<Leaf> {
     let facts = plain_card(cx)
         .child(fact("Pushes to", repo.key.as_deref().map(words::repo), "None"))
         .child(fact("Base branch", repo.base.as_deref(), "Not known yet"))
-        .child(setting(cx, "Folder").below(rune::text(from).font(theme::xs().mono()).color(t.text).wrap().selectable(true)));
+        .child(setting(cx, "Folder").below(rune::text(from).font(theme::xs().mono()).color(t.text).wrap().selects(t)));
     if !may_go(repo, &bot.id()) {
         return Some(out.child(facts));
     }
