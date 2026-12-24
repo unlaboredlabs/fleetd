@@ -199,8 +199,19 @@ export class HostApps {
   sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms);
 
   constructor(readonly hub: Hub) {
-    const fresh = (kit: Kit): Live => ({ epoch: 0, budget: new Budget(kit.mintsAnHour), minted: new Map(), unknownUntil: this.get(kit.host) ? this.nowMs() + HOSTS[kit.host].tokenMs : 0, own: new Shared(), mirrors: new Map() });
+    const fresh = (kit: Kit): Live => ({ epoch: 0, budget: new Budget(kit.mintsAnHour), minted: new Map(), unknownUntil: this.unknownUntil(kit.host), own: new Shared(), mirrors: new Map() });
     this.live = { gitcafe: fresh(GITCAFE), origin: fresh(ORIGIN) };
+  }
+
+  /**
+   * Until when a token made before this start may still work. None is asked for once a disconnect is saved, and a request
+   * already under way then is over within its timeout: from there a token's life runs, however often the hub restarts.
+   */
+  private unknownUntil(host: AppHost): number {
+    const row = this.get(host);
+    if (!row) return 0;
+    const cutMs = row.facts.state === "disconnecting" ? parseMs(row.facts.disconnectAt ?? "") : undefined;
+    return (cutMs === undefined ? this.nowMs() : cutMs + TIMEOUT_MS) + HOSTS[host].tokenMs;
   }
 
   /** Points every call to `host` at other addresses: a stand-in in tests. */

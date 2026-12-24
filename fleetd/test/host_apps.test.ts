@@ -102,6 +102,8 @@ type Fake = {
   lies?: boolean;
   /** Refuses to revoke a token, which goes on working. */
   keepsTokens?: boolean;
+  /** Called as GitCafe is asked for a token, which it makes only once this is over. */
+  beforeMint?: () => Promise<void>;
   /** The repo names GitCafe says a new token reaches, where it isn't what was asked. */
   reaches?: string[];
   /** What the read of a branch's rules answers. */
@@ -239,6 +241,7 @@ function standIn(host: AppHost, clock: ManualClock): Fake {
         }
         const mint = /^\/api\/apps\/installations\/([^/]+)\/access_tokens$/.exec(p);
         if (mint && req.method === "POST") {
+          await fake.beforeMint?.();
           if (body.client_assertion_type !== "urn:ietf:params:oauth:client-assertion-type:jwt-bearer") return refused(400, "unknown assertion type");
           const c = app(String(body.client_assertion), true);
           if (!c) return forbidden();
@@ -981,7 +984,7 @@ for (const host of BOTH) {
       const test = (await call(three, admin(three.hub), "host_app_test", { host })).app;
       expect(test).toMatchObject({ state: "disconnecting", disconnect: { stillInstalled: true, said: "Uninstall fleetd on GitCafe to finish." } });
       fake.installations.get(f.installation)!.uninstalled = true;
-      three.clock.advance(15 * MIN);
+      three.clock.advance(16 * MIN);
       expect((await call(three, admin(three.hub), "host_app_disconnect", { host })).done).toBe(true);
     }
     expect(await apps(three)).toEqual([]);
@@ -1236,6 +1239,60 @@ test("GitCafe: with its key retired, a disconnect waits until no token made earl
       KEYS.gitcafe.publicKey = real;
       fake.keepsTokens = false;
     }
+  }
+});
+
+test("GitCafe: Check again after a restart honors the original token deadline", async () => {
+  const w = world();
+  const one = boot(w);
+  const fake = w.fakes.gitcafe;
+  await connect(one, "gitcafe");
+  expect((await one.apps.disconnect("gitcafe")).done).toBe(false);
+  expect(fake.live.size).toBe(0);
+  fake.installations.get(FACTS.gitcafe.installation)!.uninstalled = true;
+  w.clock.advance(14 * MIN);
+  const two = boot(w);
+  w.clock.advance(2 * MIN);
+  expect(await two.apps.disconnect("gitcafe")).toMatchObject({ done: true, said: SHUT_DONE });
+});
+
+test("GitCafe: a restart late in a disconnect still waits for a live token, one asked for just before the disconnect included", async () => {
+  const w = world();
+  const one = boot(w);
+  const fake = w.fakes.gitcafe;
+  const real = KEYS.gitcafe.publicKey;
+  const ask = { host: "gitcafe" as const, repos: [shop("gitcafe")], scopes: scopes("gitcafe") };
+  try {
+    await connect(one, "gitcafe");
+    await source(one)(ask);
+    // GitCafe is still at work on a token as the disconnect is saved, makes it 20 seconds later, and won't revoke it.
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    fake.beforeMint = () => (asked.resolve(), answer.promise);
+    const late = source(one)(ask).then(() => "handed out", (error: Error) => error.message);
+    await asked.promise;
+    fake.keepsTokens = true;
+    expect((await one.apps.disconnect("gitcafe")).done).toBe(false);
+    w.clock.advance(20_000);
+    answer.resolve();
+    expect(await late).toContain("the workspace was disconnected meanwhile");
+    const token = fake.mints.at(-1)!.token;
+    const works = () => fake.live.get(token)!.ends > w.clock.now();
+    KEYS.gitcafe.publicKey = STRANGER.gitcafe.publicKey;
+
+    w.clock.advance(14 * MIN - 20_000);
+    const two = boot(w);
+    // At minute 14, and at 15:10, past a token's life from the disconnect itself.
+    for (const ms of [0, MIN + 10_000]) {
+      w.clock.advance(ms);
+      expect(works()).toBe(true);
+      expect((await two.apps.disconnect("gitcafe")).done).toBe(false);
+    }
+    w.clock.advance(20_000);
+    expect(works()).toBe(false);
+    expect((await two.apps.disconnect("gitcafe")).done).toBe(true);
+  } finally {
+    KEYS.gitcafe.publicKey = real;
   }
 });
 
