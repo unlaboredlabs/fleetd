@@ -13,6 +13,7 @@ use super::{code, names};
 use super::markdown::{Block, Item, Mark, Words};
 use crate::State;
 use crate::icons::{self, icon};
+use crate::kit::AIR;
 use crate::kit::menu::{self, Menu, item};
 use crate::screens::{self, Place};
 use crate::theme::{self, Theme, Weight, radius};
@@ -193,7 +194,6 @@ fn aired(w: &Words) -> (Cow<'_, Words>, Vec<usize>) {
     if cuts.is_empty() {
         return (Cow::Borrowed(w), cuts);
     }
-    const AIR: &str = "\u{2009}";
     let mut text = String::with_capacity(w.text.len() + cuts.len() * AIR.len());
     let mut from = 0;
     let mut spaces = Vec::with_capacity(cuts.len());
@@ -269,7 +269,7 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
         .max_w_full()
         .pills(chips);
     for at in spaces {
-        out = out.uncopied(at..at + 3);
+        out = out.uncopied(at..at + AIR.len());
     }
     if !w.links.is_empty() {
         for (r, to) in &w.links {

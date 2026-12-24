@@ -2,6 +2,7 @@
 
 use link::model::{Author, Message};
 
+use super::bubble;
 use crate::words;
 
 /// By place in the messages, so that a row is small and never holds words.
@@ -46,8 +47,8 @@ fn same_writer(a: &Message, b: &Message) -> bool {
 }
 
 /// `new` is the message the "New" line stands over; `gaps` the seqs after which messages are missing; `wake` whether the
-/// bot works in silence.
-pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool) -> Vec<Row> {
+/// bot works in silence; `simple` whether its chat leaves out its work.
+pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool, simple: bool) -> Vec<Row> {
     let gap = |a: &Message, b: &Message| gaps.iter().copied().find(|&g| a.seq <= g && g < b.seq);
     let mut rows = Vec::with_capacity(messages.len() + messages.len() / 8 + 2);
     rows.push(Row::Top);
@@ -57,6 +58,10 @@ pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool)
     let mut i = 0;
     while i < messages.len() {
         let m = &messages[i];
+        if simple && bubble::is_bare(m) {
+            i += 1;
+            continue;
+        }
         if let Some(gap) = last.and_then(|l| gap(l, m)) {
             rows.push(Row::Gap(gap));
             (before, last) = (None, None);
@@ -158,7 +163,7 @@ mod tests {
         ];
         let message = |at, first, end| Row::Message { at, first, end };
         assert_eq!(
-            derive(&all, Some("f"), &[], true),
+            derive(&all, Some("f"), &[], true, false),
             [
                 Row::Top,
                 Row::Stamp(0),
@@ -196,7 +201,7 @@ mod tests {
         let message = |at, first, end| Row::Message { at, first, end };
         let relays = |from| Row::Relays { from, to: from + 1, first: true };
         assert_eq!(
-            derive(&all, None, &[5, 91], false),
+            derive(&all, None, &[5, 91], false, false),
             [
                 Row::Top,
                 Row::Stamp(0),

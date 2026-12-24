@@ -615,3 +615,46 @@ fn an_opened_chat_takes_the_keys() {
     typed(&mut rt, "And you");
     rt.update(|s, _| assert_eq!(s.drafts.get(&other).map(String::as_str), Some("And you")));
 }
+
+/// A bubble's menu says what is so now, and asks the hub for the other.
+#[test]
+fn a_message_is_pinned_from_its_menu() {
+    const REPLY: &str = "menu-3";
+    const PIN: &str = "menu-5";
+    let lead = |id: &str| Message {
+        id: id.into(),
+        seq: 1,
+        text: "Releases go out on Tuesdays".into(),
+        author: Author::Lead,
+        ..Message::default()
+    };
+    let (mut rt, sent) = window(lead("m1"));
+    let menu = |rt: &mut Runtime<State>| {
+        rt.update(|_, tx| tx.focus("say.m1.0", true));
+        rt.frame(1.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(1.1);
+    };
+    menu(&mut rt);
+    assert!(
+        rt.presented(REPLY).is_some() && rt.presented(PIN).is_none(),
+        "an older hub has no pins"
+    );
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    rt.update(|s, tx| {
+        s.hear(Event::Features(vec!["chat_find_pins".into()]), tx);
+        let none = calls::agents::Heard::Pins(bot(), Ok(Vec::new()));
+        s.hear(Event::Heard(calls::Heard::Agents(none)), tx);
+    });
+    rt.frame(1.1);
+    menu(&mut rt);
+    press(&mut rt, PIN);
+    let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
+    assert!(sent.try_iter().any(pins));
+}
