@@ -13,7 +13,8 @@ import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { startupCleanups } from "../src/node/index.ts";
 import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
-import { BOX_ROOT, boxSessionDir, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
+import { BOX_ROOT, boxAgentEnv, boxControlPath, boxSessionDir, networkIn, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
+import { browserResult } from "../src/cli/agent_mcp/results.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -151,6 +152,73 @@ test("a hosted emulator survives a service restart and its owner keeps driving i
   expect(ports).toEqual([42123, 42123]);
   expect(owner().stdout.toString().trim()).toBe(SERIAL);
   expect(other().stderr.toString()).toContain("session_start");
+});
+
+// The phone resumes from a snapshot saved before it had joined its Wi-Fi, so it is offline for its first 10 to 25 s: an
+// agent that looked then took it for a phone with no internet at all.
+test("session_start waits until the phone reaches the internet, and says in one line when it doesn't", async () => {
+  const t = testNode("box");
+  cleanups.push(t.done);
+  const root = t.node.home;
+  mkdirSync(join(root, "sdk/platform-tools"), { recursive: true });
+  // Stand in for adb: its phone's shell runs here, with an `ip` and an `nc` that find a network from the third look on.
+  const bin = join(root, "phone");
+  mkdirSync(bin);
+  script(join(bin, "ip"), `echo . >> '${root}/looks'\n[ $(wc -l < '${root}/looks') -ge "\${JOINS:-3}" ] && echo "    inet 10.0.2.16/24"\nexit 0\n`);
+  script(join(bin, "nc"), `[ -z "$NC_SAYS" ] && exit 0\necho "$NC_SAYS" >&2\nexit 1\n`);
+  script(join(root, "sdk/platform-tools/adb"), `[ "$3" = shell ] || exit 9\nPATH='${bin}':"$PATH" exec sh -c "$4"\n`);
+  const phone = (env: Record<string, string>): AndroidBox => ({
+    run: async ({ argv }) => {
+      const at = argv[2] ?? "";
+      if (at.includes("android_part.mjs")) return { exitCode: 0, timedOut: false, outputTail: "42123" };
+      if (!at.includes("wlan0")) return { exitCode: 0, timedOut: false, outputTail: "" };
+      const p = Bun.spawn(["sh", "-c", at.replaceAll(BOX_ROOT, root)], { env: { PATH: "/usr/bin:/bin", ...env }, stdout: "pipe" });
+      return { exitCode: await p.exited, timedOut: false, outputTail: await new Response(p.stdout).text() };
+    },
+    write: async () => {},
+    read: async () => { throw new Error("unexpected box read"); },
+    dial: async () => new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() }),
+  });
+  const start = async (box: AndroidBox) => {
+    const sessions = new AndroidSessions({
+      inBox: () => box, call: async () => ({}), send() {}, secrets: () => [],
+      recordings: { open: () => ({ append() {}, filled() {}, end: async () => ({ files: [] }) }) },
+    });
+    cleanups.push(() => sessions.letGo());
+    const answer = browserResult({ result: await sessions.handle("owner", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } } as never) });
+    return JSON.stringify(answer);
+  };
+  const online = await start(phone({}));
+  expect(readFileSync(join(root, "looks"), "utf8").trim().split("\n").length).toBe(3);
+  expect(online).toContain("10.0.2.2:<port>");
+  expect(online).toContain("adb reverse");
+  expect(online).not.toContain("no internet");
+
+  expect(await networkIn(phone({ JOINS: "9999" }), 1_000)).toBe("its Wi-Fi hasn't connected");
+  expect(await networkIn(phone({ NC_SAYS: "nc: www.google.com:443: No address associated with hostname" }), 1_000)).toBe("nc: www.google.com:443: No address associated with hostname");
+  const offline: AndroidBox = { ...phone({}), run: async (r) => (r.argv[2]?.includes("wlan0") ? { exitCode: 0, timedOut: false, outputTail: "its Wi-Fi hasn't connected\n" } : phone({}).run(r)) };
+  expect(await start(offline)).toContain("The phone has no internet yet: its Wi-Fi hasn't connected.");
+});
+
+test("plain adb in a hosted agent's box is its session's emulator, held back while a person has control, and the box's own adb with no session", async () => {
+  const t = testNode("box");
+  cleanups.push(t.done);
+  const root = t.node.home;
+  const local = (path: string) => path.replaceAll(BOX_ROOT, root);
+  for (const p of CLIENT_PACKAGES()) writeFileSync(join(root, `.${p.url.split("/").at(-1)}.done`), "");
+  for (const dir of ["agent-device/bin", "sdk/platform-tools", "own"]) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, "agent-device/.done"), "");
+  script(join(root, "sdk/platform-tools/adb"), 'echo "session $ANDROID_SERIAL $ANDROID_ADB_SERVER_PORT $*"\n');
+  script(join(root, "own/adb"), 'echo "own $*"\n');
+  expect(Bun.spawnSync(["/bin/sh", "-c", local(toolsScript())]).exitCode).toBe(0);
+  const env = Object.fromEntries(boxAgentEnv("owner", `${root}/own:/usr/bin:/bin`).map(([k, v]) => [k, local(v)]));
+  const adb = () => Bun.spawnSync(["/bin/sh", "-c", "adb reverse tcp:3000 tcp:3000"], { env });
+  expect(adb().stdout.toString().trim()).toBe("own reverse tcp:3000 tcp:3000");
+  mkdirSync(local(boxSessionDir("owner")), { recursive: true });
+  writeFileSync(join(local(boxSessionDir("owner")), "config.json"), `${JSON.stringify({ platform: "android", serial: SERIAL })}\n`);
+  expect(adb().stdout.toString().trim()).toBe(`session ${SERIAL} 15037 reverse tcp:3000 tcp:3000`);
+  writeFileSync(local(boxControlPath("owner")), "human\n");
+  expect(adb().exitCode).toBe(75);
 });
 
 test("a closed local emulator's port reused by another session after restart gives the old session no access", async () => {

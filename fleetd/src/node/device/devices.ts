@@ -36,6 +36,8 @@ import {
   type PartEvents,
   type PartHandle,
   type PartLink,
+  NETWORK_WAIT_MS,
+  networkIn,
   pointAgent,
   releaseAgent,
   SERIAL,
@@ -53,6 +55,8 @@ import { type RtcPartLink, startAndDialRtc } from "./box_rtc_link.ts";
 const IDLE_MINUTES = 30;
 /** How long a `session_start` waits for its box's emulator before it says to come back, within the call's own wait. */
 const BOOT_WAIT_MS = 50_000;
+/** What the phone's network gets at least, when the boot took nearly all of that. */
+const NETWORK_LEAST_MS = 5_000;
 /** The start of a result's text the action log keeps. */
 const RESULT_CHARS = 500;
 
@@ -255,13 +259,19 @@ export class AndroidSessions {
       }
       this.booting.delete(thread);
       if ("e" in done) throw new ToolError("failed", `The Android emulator did not start in your sandbox: ${done.e.message}.`, "do without it and say so in your result");
-      return await this.openOn(thread, cwd, purpose, box, started);
+      // The phone gets on the network some seconds after it booted: before its screen is streamed, as encoding it on
+      // the phone's few cores makes that two to three times as long.
+      const left = (this.host.bootWaitMs ?? BOOT_WAIT_MS) - (performance.now() - started);
+      const offline = await networkIn(box, Math.min(NETWORK_WAIT_MS, Math.max(left, NETWORK_LEAST_MS)));
+      const session = await this.openOn(thread, cwd, purpose, box);
+      // `host`: where an app in the phone finds a server on the agent's computer.
+      return { ...session, startMs: Math.round(performance.now() - started), host: "10.0.2.2", ...(offline === undefined ? {} : { offline }) };
     } finally {
       this.starting.delete(thread);
     }
   }
 
-  private async openOn(thread: string, cwd: string, purpose: string, box: AndroidBox, started: number): Promise<Record<string, unknown>> {
+  private async openOn(thread: string, cwd: string, purpose: string, box: AndroidBox): Promise<Record<string, unknown>> {
     const id = newId();
     let part: PartHandle;
     const agent = this.agentOf(thread, box);
@@ -286,7 +296,7 @@ export class AndroidSessions {
     // The stream connects in the background: the agent's first command needn't wait for it.
     void this.connect(entry).catch((e: Error) => this.addNote(entry, `no video or live view: ${e.message}`));
     await this.report(entry, "live");
-    return { sessionId: id, serial: SERIAL, startMs: Math.round(performance.now() - started) };
+    return { sessionId: id, serial: SERIAL };
   }
 
   /** Where agent session `thread`'s agent-device is: the host's `agentBox`, else the emulator's `box`. */

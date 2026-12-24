@@ -49,11 +49,18 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
     );
   }
   if (op === "session_start" && typeof at(result, "serial") === "string") {
+    const host = at(result, "host");
+    const offline = at(result, "offline");
     return text(
       `Android session ${id} is open (${startMs} ms): a fresh Android emulator, thrown away at session_end, recorded. ` +
         "Drive it with agent-device in Bash; it is already pointed at this emulator, so pass no --serial or " +
-        "--platform. Start with `agent-device open <app>` (`agent-device open settings`). End it with " +
-        "session_end when done.",
+        "--platform. Start with `agent-device open <app>` (`agent-device open settings`). " +
+        (typeof host === "string"
+          ? `Plain \`adb\` is this emulator's too. In the phone, a server on your computer is at ${host}:<port>, or at ` +
+            "localhost:<port> after `adb reverse tcp:<port> tcp:<port>`. "
+          : "") +
+        "End it with session_end when done." +
+        (typeof offline === "string" ? `\nThe phone has no internet yet: ${offline}. Check it before you test what needs it, and say so in your result.` : ""),
       false,
     );
   }
