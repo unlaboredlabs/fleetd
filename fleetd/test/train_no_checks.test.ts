@@ -1160,6 +1160,20 @@ for (const [what, read] of READS) {
   });
 }
 
+for (const [what, names] of [["a hundred jobs", 100], ["a hundred jobs, two of one name", 99]] as const) test(`a commit whose list of checks is full at ${what} may have more: the PR waits at each look, also when that commit is a day old`, async () => {
+  for (const age of [60, 25 * 60]) {
+    const k = vercel(60);
+    const other = pushOf(k, 7, age, { updatedAt: new Date(k.clock.ms - age * MINUTE).toISOString() });
+    k.gh.provider = () => [];
+    k.gh.runs = (sha) => (sha === other ? Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `job ${i % names}`, status: "completed", conclusion: "success", app: { slug: "github-actions" } })) : []);
+    const change = await k.enqueue(6);
+    k.clock.ms += 16 * MINUTE;
+    const looks = [await k.train.withoutCi(change, "main", true), await k.train.withoutCi(change, "main", true)];
+    await k.settle();
+    expect([age, looks, merges(k)]).toEqual([age, [false, false], []]);
+  }
+});
+
 test("the note names a required check by where an open PR's head has it, not by another check on main", async () => {
   const k = vercel();
   const [other, last, at] = [pushOf(k, 7, 300), k.gh.headOf("main")!, k.clock.ms - 290 * MINUTE];
@@ -1515,4 +1529,9 @@ test("a note names a check asked for by name, or says that none is known", async
   const fork = repo({ build: { f: 2 }, prs: [{ on: { f: 1 }, fork: true }] });
   const wide = { ...fork, checks: async (sha: string) => (sha === "tip" ? { runs: [check({ name: "deploy", completed_at: iso(3) })], statuses: [] } : fork.checks(sha)) };
   expect(seenText(await lastSeen(wide, NOW * HOUR, ["build"]), ["build"])).toBe("The last check seen was build (ci.example.com), on f");
+  // It ran on main too: the newer of the two is named.
+  for (const [tip, sha] of [[1.5, "f"], [2.5, "tip"]] as const) {
+    const both = repo({ build: { f: 2, tip }, prs: [{ on: { f: 1 }, fork: true }] });
+    expect(seenText(await lastSeen(both, NOW * HOUR, ["build"]), ["build"])).toBe(`The last check seen was build (ci.example.com), on ${sha}`);
+  }
 });

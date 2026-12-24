@@ -62,8 +62,14 @@ const hostname = (url: string | null | undefined) => (url && URL.canParse(url) ?
 const same = (a: Report, b: Report) => a.check === b.check && a.provider === b.provider;
 const newest = (seen: Seen[]) => seen.reduce<Seen | undefined>((a, b) => (a && (a.at ?? 0) >= (b.at ?? 0) ? a : b), undefined);
 
-/** The checks read of one commit; `sha`: that commit as the host names it, also when asked by a branch's name. */
+/**
+ * The checks read of one commit, every run as the host lists them: with one left out, a full list looks whole (`mayLack`).
+ * `sha`: that commit as the host names it, also when asked by a branch's name.
+ */
 export type Shown = { runs: CheckRun[]; statuses: CommitStatus[]; sha?: string };
+
+/** Whether the commit may have more checks than those: one that shows none is then not known to be silent. */
+export const mayLack = ({ runs, statuses }: Shown): boolean => Math.max(runs.length, statuses.length) >= LISTED;
 
 /**
  * What reported on a commit but the train. GitHub Actions' runs only with `actions`: the repo's workflow files account
@@ -144,7 +150,7 @@ export async function otherCi(h: History, now: number, note = false): Promise<Ot
   const look = async (sha: string, at = now) => {
     if (!read.has(sha)) {
       const shown = await h.checks(sha, now - at > OLD_MS ? at : undefined);
-      if (Math.max(shown.runs.length, shown.statuses.length) >= LISTED) partly.add(sha);
+      if (mayLack(shown)) partly.add(sha);
       read.set(sha, reports(shown).map((r) => ({ ...r, sha })));
     }
     return read.get(sha)!;
@@ -228,7 +234,8 @@ type Last = Seen & { settles?: boolean };
 /**
  * The check a note about a silent head names, where it reported last on the PR, the default branch or other PRs: one of
  * those asked for by name (`wanted`: required, or the repo's file's), else the one `otherCi` waits for, else any. The
- * open PRs' heads are read for it before it settles for any: a fork's, or one pushed long ago, is in no list of pushes.
+ * open PRs' heads are read too, unless `otherCi` has seen them already: a fork's, or one pushed long ago, is in no list of
+ * pushes.
  */
 export async function lastSeen(h: History, now: number, wanted: string[]): Promise<Last | undefined> {
   const { waits, settles }: OtherCi = wanted.length > 0 ? {} : await otherCi(h, now, true);
@@ -240,7 +247,7 @@ export async function lastSeen(h: History, now: number, wanted: string[]): Promi
   };
   await look([...h.heads, ...(await h.pr()).pushes.map((p) => p.sha), ...(await h.main()), ...(await h.pushes()).pushes.map((p) => p.sha)]);
   for (const { on } of h.known()?.values() ?? []) seen.push(...on.values());
-  if (!seen.some(asked)) await look(await h.open());
+  if (wanted.length > 0 || !seen.some(asked)) await look(await h.open());
   const last = newest(seen.filter(asked)) ?? newest(seen);
   return last && { ...last, settles };
 }

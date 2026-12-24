@@ -33,7 +33,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, goneText, type History, lastSeen, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
+import { CI_HISTORY, goneText, type History, lastSeen, mayLack, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -1722,7 +1722,7 @@ export class Train {
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
     };
-    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
+    const checksOf = async (sha: string) => ({ runs: await api.allCheckRuns(repo, sha), statuses: await api.statuses(repo, sha) });
     const branch = () => kept("branch", () => api.defaultBranch(repo));
     return {
       repo,
@@ -1741,7 +1741,7 @@ export class Train {
       checks: async (sha, quiet) => {
         if (quiet !== undefined && this.silentHeads.get(`${repo}@${sha}`) === quiet) return { runs: [], statuses: [] };
         const shown = sha === heads[0] ? await checksOf(sha) : await kept(`checks ${sha}`, () => checksOf(sha));
-        if (quiet !== undefined && reports(shown).length === 0) this.silentHeads.set(`${repo}@${sha}`, quiet);
+        if (quiet !== undefined && reports(shown).length === 0 && !mayLack(shown)) this.silentHeads.set(`${repo}@${sha}`, quiet);
         return shown;
       },
     };
