@@ -42,6 +42,8 @@ pub enum Ask {
     Simple(bool),
     /// A question the person won't answer.
     Dismiss { bot: BotId, message: String, part: u32 },
+    /// Another page follows the live feed as well: its frames come with no bot on show too.
+    Feed(bool),
     /// The page on show; asked again as its agent gets a thread.
     Open(Option<Page>),
     /// The steps before those that were read.
@@ -194,6 +196,8 @@ pub struct Area {
     letters: bool,
     pins: bool,
     simple: bool,
+    /// Whether another page follows the feed.
+    fed: bool,
     page: Option<Page>,
     reads: [Read; 10],
     /// The list as the hub read it, without the live feed.
@@ -411,7 +415,7 @@ impl Area {
     }
 
     fn feed(&self, desk: D) {
-        let on = self.show.is_some();
+        let on = self.show.is_some() || self.fed;
         desk.send(&Obj::new().str("t", "live").bool("board", on).end());
     }
 
@@ -685,6 +689,12 @@ impl super::Area for Area {
                     .end();
                 desk.call("chat_message_pin", &input, CALL_TIMEOUT, Tag::Pin(b, pinned));
             }
+            Ask::Feed(on) => {
+                // Asked for again, the hub's next frame is a whole one.
+                if std::mem::replace(&mut self.fed, on) != on && (on || self.show.is_none()) {
+                    self.feed(desk);
+                }
+            }
             Ask::Open(page) => self.open(desk, page),
             Ask::Older { thread, before } => {
                 let input = work(&thread, Some(&before));
@@ -933,10 +943,12 @@ impl super::Area for Area {
     }
 
     fn connected(&mut self, desk: &mut dyn Desk<Self>, _: bool) {
+        if self.fed || self.show.is_some() {
+            self.feed(desk);
+        }
         if self.show.is_none() {
             return;
         }
-        self.feed(desk);
         for key in Key::ALL {
             self.read(desk, key);
         }

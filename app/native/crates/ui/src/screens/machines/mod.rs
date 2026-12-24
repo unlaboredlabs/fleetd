@@ -26,6 +26,7 @@ mod updates;
 pub use self::moving::moved_banner;
 pub(crate) use self::moving::offers;
 
+use link::calls::agents;
 use link::calls::machines::{Act, Ask, Boxes, Check, Computer, Found, HERE, Heard, Roles, Setup, Slots, Status, What, Works};
 use link::model::Trouble;
 use rune::{Cx, El, TextEdit, Tx};
@@ -43,6 +44,8 @@ pub struct State {
     status: Kept<Status>,
     roles: Kept<Roles>,
     checks: Kept<Vec<Check>>,
+    /// Each agents' Mac's own, from the live feed.
+    macs: Vec<(String, Vec<Check>)>,
     setup: Vec<Setup>,
     boxes: Kept<Boxes>,
     hosts: Kept<Vec<Found>>,
@@ -150,6 +153,11 @@ impl Part for State {
                 shut(s);
                 moving::shut(s);
             }
+            let follows = |all: &[What]| all.contains(&What::Status);
+            if follows(&shown) != follows(&s.screens.machines.shows) {
+                // A machine that started again without being missed, and a Mac's checks, come with it alone.
+                s.send(agents::Ask::Feed(follows(&shown)).into());
+            }
             s.screens.machines.shows.clone_from(&shown);
             if on(s) && s.screens.machines.open.is_none() {
                 s.screens.machines.adds.follow();
@@ -252,6 +260,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
         }
         Heard::Checks(got) => mine.checks.heard(got),
+        Heard::Macs(macs) => mine.macs = macs,
         Heard::Setup(steps) => mine.setup = steps,
         Heard::Boxes(got) => mine.boxes.heard(got),
         Heard::Hosts(got) => mine.hosts.heard(got),

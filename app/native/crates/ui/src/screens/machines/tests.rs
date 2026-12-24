@@ -304,6 +304,42 @@ fn a_mac_for_agents_has_its_own_switch_and_phone() {
 }
 
 #[test]
+fn a_macs_setup_shows_its_own_checks_where_the_workspace_runs_none() {
+    let mut w = window(true, true);
+    w.click("machine.mini");
+    assert!(w.shown().contains("Waiting for this Mac's first checks"));
+    let fix = link::calls::machines::Fix { label: "Accept it".into(), command: Some("sudo xcodebuild -license".into()), on: None };
+    let check = Check {
+        id: "mini/mac_xcode".into(),
+        on: link::calls::machines::On::Machine,
+        machine: Some("mini".into()),
+        status: link::calls::machines::Level::Warn,
+        message: "Its license isn't accepted.".into(),
+        fix: Some(fix),
+    };
+    w.hears(Heard::Macs(vec![("mini".into(), vec![check])]));
+    assert!(w.there("mac.xcode.copy") && !w.shown().contains("Waiting for this Mac's first checks"));
+}
+
+#[test]
+fn the_live_feed_is_on_while_a_page_of_machines_is() {
+    let mut w = window(true, false);
+    let feeds = |w: &mut Window| {
+        let of = |c| match c {
+            Command::Ask(calls::Ask::Agents(agents::Ask::Feed(on))) => Some(on),
+            _ => None,
+        };
+        w.sent.try_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(feeds(&mut w), [true], "with no bot's chat behind it");
+    w.click("machine.rack");
+    assert!(feeds(&mut w).is_empty());
+    settings::show(&mut w.rt.state, Page::General);
+    w.frames();
+    assert_eq!(feeds(&mut w), [false]);
+}
+
+#[test]
 fn a_page_whose_checks_are_missing_has_them_made_once() {
     let mut w = window(true, false);
     w.asked();
