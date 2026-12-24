@@ -187,8 +187,12 @@ fn the_page_opens_by_its_own_command_and_no_other() {
     use ui::commands::{Command as Named, run};
     let mut w = Window::new();
     w.rt.update(|s, _| s.turn(Screen::Chat));
-    w.rt.update(|s, tx| run(s, Named::Find, tx));
+    w.rt.update(|s, tx| {
+        run(s, Named::Find, tx);
+    });
     assert!(w.rt.state.screen == Screen::Chat);
-    w.rt.update(|s, tx| run(s, Named::AgentTime, tx));
+    w.rt.update(|s, tx| {
+        run(s, Named::AgentTime, tx);
+    });
     assert!(w.rt.state.screen == Screen::Time);
 }
