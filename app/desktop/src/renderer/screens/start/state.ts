@@ -4,7 +4,7 @@
 // one. What only this browser knows (the repo picked, a computer of their own asked for, the plan picked, a Start that
 // went to Stripe's checkout, Skip for now) is kept in its storage per workspace (kept.ts).
 //
-// Both paths are here, the same three steps. A self-hosted workspace's (`self`) runs on its own machine, Claude is that
+// Both paths are here, the same two steps. A self-hosted workspace's (`self`) runs on its own machine, Claude is that
 // machine's login (or the workspace's API key), and its repos are the machine's checkouts and what gh lists there
 // (project_discover); a cloud team's are fleetd's App's, on fleetd's computers or one of its own.
 import { pathOf } from "../../../shared/gitHost.ts";

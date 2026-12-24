@@ -1,5 +1,6 @@
 // Whether the person is using fleetd right now, by fleetd's own windows alone: the input they take (keys, clicks,
-// scrolls, the pointer over them) and their focus coming or going. An update waits only for that: typing in another
+// scrolls, the pointer over them) and their focus coming or going (a
+// report's page in a frame says so itself: renderer/screens/artifacts/HtmlFrame.tsx). An update waits only for that: typing in another
 // app is no reason to hold it, as the computer's idle time made it (one update waited 102 minutes behind an editor).
 // A restart into a downloaded update closes the app for a few seconds, so it waits until the person is likely gone:
 // RESTART_AFTER_S without a use, wherever fleetd's windows are. A window's reload takes under 2 s and waits less: a while
@@ -18,9 +19,6 @@ export interface Wait {
 
 /** A renderer hot update: the window reloads onto the new page in under 2 s, on the same route. */
 export const RELOAD_WAIT: Wait = { focused: 60, away: 10 };
-/** Seconds without a use before the app restarts itself into a downloaded update (quiet.ts): a coffee, not a glance at
- * another window. The docs name it (updating-and-uninstall.md). */
-export const RESTART_AFTER_S = 10 * 60;
 
 /** fleetd is not in use: no input to its windows for `wait`'s seconds, the longer while one of them has the focus. */
 export const notInUse = (focused: boolean, idleSeconds: number, wait: Wait): boolean => idleSeconds >= (focused ? wait.focused : wait.away);

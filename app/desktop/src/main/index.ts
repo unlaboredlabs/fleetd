@@ -296,7 +296,11 @@ void app.whenReady().then(() => {
     win.webContents.on("input-event", touched);
     // On Linux the menu bar is up only while Alt has it: always there, it is a second bar over the app's own, white on
     // a dark one.
-    if (process.platform === "linux") win.autoHideMenuBar = true;
+    if (process.platform === "linux") {
+      win.autoHideMenuBar = true;
+      // The window came with the bar up: hiding by itself starts only once it is down.
+      win.setMenuBarVisibility(false);
+    }
   });
   const inUse = () => ({ focused: BrowserWindow.getFocusedWindow() !== null, idleSeconds: ownUse.idleSeconds(Date.now()) });
   // A newer page the app took on its own (renderer-hot.ts), served before the built-in one; none in dev and test builds.

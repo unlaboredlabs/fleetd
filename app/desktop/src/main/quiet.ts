@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
-import { RESTART_AFTER_S } from "./in-use";
+import { RESTART_AFTER_S } from "../shared/updates";
 import type { SessionBack } from "./sessionWindow";
 
 /** A restart marker older than this is left over from an earlier run: the next start ignores it. */
