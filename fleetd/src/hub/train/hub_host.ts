@@ -35,6 +35,7 @@ import { time as timeArea } from "../time/index.ts";
 import type { EventView, GitLogin, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
 import { mentionsPr } from "./held_rules.ts";
+import { readySource, readyText } from "./ready_text.ts";
 import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
@@ -564,6 +565,24 @@ export class HubHost implements TrainHost {
     } catch (error) {
       console.warn(`train: lead chat notes for ${seams.refKey(r)} not read: ${error}`);
       return undefined;
+    }
+  }
+
+  readyToMerge(change: Change, title: string, checked: boolean): boolean {
+    try {
+      chat(this.hub).add(change.projectRef, { author: "lead", text: readyText(change.repo, change.prNumber, title, checked), source: readySource(change) });
+      return true;
+    } catch (error) {
+      console.warn(`train: ${change.changeId}'s person was not told in the chat that it is ready:`, error);
+      return false;
+    }
+  }
+
+  mergeOver(r: ProjectRef, prNumber: number, prUrl: string): void {
+    try {
+      chat(this.hub).mergeOver(r, prNumber, prUrl);
+    } catch (error) {
+      console.warn(`train: the chat's questions about ${prUrl} were not closed:`, error);
     }
   }
 

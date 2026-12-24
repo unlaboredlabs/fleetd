@@ -90,6 +90,7 @@ export type {
   OrderCard,
   PrRow,
   PrGetOutput,
+  PrMergeOutput,
   PrCouncil,
   PrCouncilChoice,
   PrCouncilFinding,

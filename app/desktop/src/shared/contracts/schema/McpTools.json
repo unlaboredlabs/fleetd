@@ -14313,6 +14313,12 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "pr_merge.input": {
+          "$ref": "#/$defs/PrMergeInput"
+        },
+        "pr_merge.output": {
+          "$ref": "#/$defs/PrMergeOutput"
+        },
         "pr_priority.input": {
           "$ref": "#/$defs/PrPriorityInput"
         },
@@ -15245,6 +15251,8 @@
         "push_relay_set.output",
         "requests_list.input",
         "requests_list.output",
+        "pr_merge.input",
+        "pr_merge.output",
         "pr_priority.input",
         "pr_priority.output",
         "review_amend.input",
@@ -19318,7 +19326,7 @@
       "x-open": true
     },
     "PrHeldFor": {
-      "description": "Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
       "enum": [
         "person",
         "hold",
@@ -19415,6 +19423,15 @@
     "PrQueue": {
       "description": "Where the PR stands in fleetd's merge queue. Absent from a PR fleetd doesn't land.",
       "properties": {
+        "askedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "Who pressed Merge on it in the app, while the train merges it for them."
+        },
+        "canMerge": {
+          "const": true,
+          "description": "It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs.",
+          "type": "boolean"
+        },
         "changeId": {
           "$ref": "defs.json#/$defs/ChangeId"
         },
@@ -22767,6 +22784,42 @@
         }
       ],
       "x-open": true
+    },
+    "PrMergeInput": {
+      "description": "A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes.",
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number"
+      ],
+      "type": "object"
+    },
+    "PrMergeOutput": {
+      "properties": {
+        "asked": {
+          "const": true,
+          "type": "boolean"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "asked"
+      ],
+      "type": "object"
     },
     "PrPriorityInput": {
       "properties": {

@@ -3,9 +3,9 @@
 import type { Change, ChangeId, ChangeState, ProjectRef, TrainState, WorkstreamId } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 import type { ReadRequirements } from "./github.ts";
-import { waitsForPerson } from "./notes.ts";
+import { heldFor, waitsForPerson } from "./notes.ts";
 import type { TrainSettings } from "./settings.ts";
-import { encode, HEAD_STATES, isDraft, type ListFilter, parseState, QUEUED_STATES, TERMINAL_STATES, type TrainRow, type Wait, type Watch, type WatchCheck } from "./states.ts";
+import { encode, HEAD_STATES, isDraft, type ListFilter, parseState, QUEUED_STATES, READY_TO_MERGE, TERMINAL_STATES, type TrainRow, type Wait, WAIT_OWN_RED, WAIT_PERSON, type Watch, type WatchCheck } from "./states.ts";
 
 type SavedRequirements = { config?: ReadRequirements; settings?: TrainSettings };
 
@@ -20,6 +20,7 @@ export {
   parsePrUrl,
   parseState,
   QUEUED_STATES,
+  READY_TO_MERGE,
   TERMINAL_STATES,
   type TrainRow,
   type Wait,
@@ -525,6 +526,13 @@ export class ChangeRecords {
   /** Moves the `kind` of wait on the Change at `head` to start at `sinceMs`; a wait at another head stays as it is. */
   restartWait(changeId: ChangeId, kind: string, head: string, sinceMs: number): void {
     this.db.conn.query("UPDATE train_waits SET since_ms = ?4 WHERE change_id = ?1 AND kind = ?2 AND head = ?3").run(changeId, kind, head, sinceMs);
+  }
+
+  /** Whether the Change is a person's to merge right now: reviewed, its checks green, and they were told (person.ts `waits`). */
+  mergeReady(change: Change): boolean {
+    if (heldFor(change) !== "person" || change.patchId === undefined) return false;
+    const told = this.wait(change.changeId, WAIT_PERSON);
+    return told?.state === READY_TO_MERGE && told.head === change.patchId && this.wait(change.changeId, WAIT_OWN_RED)?.head !== change.headSha;
   }
 
   endWait(changeId: ChangeId, kind: string): void {

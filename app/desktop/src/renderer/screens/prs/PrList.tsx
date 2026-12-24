@@ -172,7 +172,7 @@ function Row({ row, project, nowMs, changes }: { row: PrRow; project: ProjectRef
 function RowLink({ row, nowMs, ...rest }: { row: PrRow; nowMs: number } & ComponentProps<"a">) {
   const meta = rowMeta(row);
   const at = row.mergedAt ?? row.updatedAt;
-  const full = row.checks === undefined ? undefined : checksWord(row.checks)?.text;
+  const full = row.checks === undefined ? undefined : checksWord(row.checks, row)?.text;
   const name = row.branch === undefined ? meta.ref : `${meta.ref} · ${row.branch}`;
   const detail =
     meta.why === undefined ? (

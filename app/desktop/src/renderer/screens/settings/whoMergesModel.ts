@@ -14,13 +14,13 @@ export const mergesOf = (summary: Pick<ProjectSummary, "merges"> | undefined): M
 
 /** What You and fleetd mean, in the words both apps' explanations use. */
 export const whoMergesWords = (host: string): Readonly<Record<Merger, string>> => ({
-  people: `fleetd reviews its PRs and keeps them up to date, merges only those its rules let merge themselves, and tells you when each other one is ready; you merge it on ${host}.`,
+  people: `fleetd reviews its PRs and keeps them up to date, merges only those its rules let merge themselves, and says in the chat when each other one is ready, with a button to merge it. You can merge it on ${host} too.`,
   fleetd: "The merge train (fleetd's own way of testing and merging reviewed pull requests) merges each one once it's reviewed and its tests pass. One with the hold label waits for you either way.",
 });
 
 /** The picked choice's one line, shown under the choice (D786); the hover keeps the longer words. */
 export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
-  people: `You: fleetd reviews each PR and keeps it ready; you merge it on ${HOSTS.github.name}.`,
+  people: `You: fleetd reviews each PR and keeps it ready; you merge it from the chat or on ${HOSTS.github.name}.`,
   fleetd: "fleetd: the merge train merges each pull request once it's reviewed and its tests pass.",
 };
 
@@ -36,7 +36,7 @@ export function newBotHost(repos: readonly RepoDraft[]): string {
   return hosts.length === repos.length ? hostNames(hosts) : "";
 }
 
-export const newBotMergesWhat = (host: string) => `fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them${host ? ` on ${host}` : ""}.`;
+export const newBotMergesWhat = (host: string) => `fleetd merges each pull request once it's reviewed and its tests pass. Off, the chat says when each is ready and you merge it${host ? `, there or on ${host}` : ""}.`;
 export const NEW_BOT_MERGES_WHAT = newBotMergesWhat(HOSTS.github.name);
 export const newBotMerges = (host: string): Readonly<Record<Merger, string>> => ({
   people: `You merge its pull requests${host ? ` on ${host}` : ""} once they're reviewed and their tests pass.`,

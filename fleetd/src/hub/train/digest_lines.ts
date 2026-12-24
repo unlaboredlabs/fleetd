@@ -4,7 +4,7 @@
 import type { Change, TrainState } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import { WAITING_FOR_RUNNERS } from "./next_rules.ts";
-import { approvalNote, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, peopleNote, timedOut } from "./notes.ts";
+import { approvalNote, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, peopleNote, timedOut, WHO_MERGES_SETTING } from "./notes.ts";
 import { DRAFT, isDraft } from "./states.ts";
 
 export type TrainFacts = {
@@ -22,7 +22,7 @@ export type TrainFacts = {
 
 /** The section's first line on a bot whose people merge its PRs. */
 export const PEOPLE_MERGE_LINE =
-  "- People merge this bot's PRs: the train reviews each and keeps it up to date, and merges one itself only when every file matches the bot's merges-itself rules. Tell the human once when one waiting for a person is reviewed and green, with its link; never say such a PR is queued to merge.";
+  `- People merge this bot's PRs (${WHO_MERGES_SETTING}: name it when the human asks why one waits): the train reviews each and keeps it up to date, and merges one itself only when every file matches the bot's merges-itself rules. Once one is the human's to merge, fleetd tells them in the chat, with a button that merges it: don't repeat it, and never say such a PR is queued to merge.`;
 
 
 const PARKED = ["needs_rebase", "ci_failed"];

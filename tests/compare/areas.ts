@@ -216,6 +216,7 @@ const NOT_HERE: Readonly<Record<string, string>> = {
   pr_files: "not called: it reads a pull request from GitHub, which a run doesn't reach",
   pr_diff: "not called: it reads a pull request from GitHub, which a run doesn't reach",
   review_choose: "not called: it answers a PR held at a review limit, which only a live merge train holds",
+  pr_merge: "not called: it merges a PR in a live merge train",
   pr_priority: "not called: it changes urgent priority on a PR in a live merge train",
   skill_update: "not called: it fetches from outside, and only a skill installed from outside, which no run can install, has a source to fetch",
   vault_move: "not called: it moves an item set aside at the upgrade, which no tool makes",

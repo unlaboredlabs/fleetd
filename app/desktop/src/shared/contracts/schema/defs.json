@@ -788,6 +788,26 @@
           "maxLength": 2000,
           "type": "string"
         },
+        "mergeAsked": {
+          "description": "A person pressed Merge on it in the app: the train merges that patch for them. New work on the PR waits for a person again.",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "by": {
+              "$ref": "#/$defs/PersonRef"
+            },
+            "patchId": {
+              "$ref": "#/$defs/PatchId"
+            }
+          },
+          "required": [
+            "at",
+            "by",
+            "patchId"
+          ],
+          "type": "object"
+        },
         "mergeRule": {
           "description": "Where people merge its bot's PRs: the rule that decided who merges it, in words (every file matches docs, or\na file matches an always-a-person rule). Absent on a bot fleetd merges.",
           "type": "string"

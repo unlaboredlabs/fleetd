@@ -10,7 +10,7 @@
 // the repo allows no squash, the train merges by rebase or with a merge commit. Rules it can't read change nothing.
 import { githubPrExample, type HostId, hostOf, parsePrUrl as parseAnyPr, prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import { tokenHostOf } from "../../shared/git_login.ts";
-import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
+import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, PersonRef, PrHeldFor, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
@@ -79,6 +79,7 @@ import { openBlocking } from "../reviews/read.ts";
 import { prKey } from "../reviews/verdict_input.ts";
 import type { HubDb } from "../store/db.ts";
 import {
+  askedToMerge,
   BLOCKED_WAKE_MS,
   CHECKS_START_WAIT_MS,
   CI_CANCELLED,
@@ -471,6 +472,8 @@ export class Train {
    * `person`. Where people merge, the PR's files are read from GitHub once per head. What can't be read holds the PR.
    */
   async mergeDecision(change: Change): Promise<MergeDecision> {
+    // Read as it is now: the press may be newer than the caller's copy.
+    if (askedToMerge(this.records.get(change.changeId) ?? change)) return { by: "asked" };
     let who: { merges: Merger; rules: RiskRules } | undefined;
     try {
       who = this.host.whoMerges?.(change.projectRef);
@@ -561,16 +564,20 @@ export class Train {
       }
     } else if (heldFor(current) !== heldFor(changed)) {
       // A ready PR that starts or stops waiting for a person keeps its state: the apps read its PR panel again on this.
-      const held = heldFor(changed);
-      this.emit(changed.projectRef, "change.held", `${changed.changeId} ${held ?? "no longer held"}: ${changed.repo}#${changed.prNumber}`, {
-        changeId: changed.changeId,
-        workstreamId: changed.workstreamId,
-        repo: changed.repo,
-        prNumber: changed.prNumber,
-        ...(held === undefined ? {} : { heldFor: held }),
-      });
+      this.sayHeld(changed, heldFor(changed));
     }
     return changed;
+  }
+
+  /** Who a ready PR waits for changed, or that it can be merged now: `change.held`. */
+  sayHeld(change: Change, held: PrHeldFor | undefined): void {
+    this.emit(change.projectRef, "change.held", `${change.changeId} ${held ?? "no longer held"}: ${change.repo}#${change.prNumber}`, {
+      changeId: change.changeId,
+      workstreamId: change.workstreamId,
+      repo: change.repo,
+      prNumber: change.prNumber,
+      ...(held === undefined ? {} : { heldFor: held }),
+    });
   }
 
   /** Spans opened, so that two in one millisecond keep their own keys. */
@@ -964,7 +971,10 @@ export class Train {
 
   async abandon(change: Change, why: string): Promise<void> {
     const done = this.update(change.changeId, [change.state], (c) => ({ ...c, state: "abandoned", lastError: why }));
-    if (done) await this.wakeLead(change.projectRef, prLeft(change.changeId, change.prUrl, why), change.workstreamId);
+    if (!done) return;
+    // Closed on its host: nobody can merge it any more.
+    if (why.startsWith(CLOSED)) this.host.mergeOver?.(done.projectRef, done.prNumber, done.prUrl);
+    await this.wakeLead(change.projectRef, prLeft(change.changeId, change.prUrl, why), change.workstreamId);
   }
 
   /**
@@ -1045,8 +1055,10 @@ export class Train {
     data.mergedAt = isoMs(this.nowMs());
     if (landed) data.batchPr = landed.prNumber;
     if (hand) Object.assign(data, hand);
+    else if (askedToMerge(merged)) data.askedBy = merged.mergeAsked!.by;
     const note = landed ? ` in batch #${landed.prNumber}` : "";
     this.emit(merged.projectRef, "pr.merged", `${merged.changeId} merged: ${merged.repo}#${merged.prNumber}${asSha}${note}`, data);
+    this.host.mergeOver?.(merged.projectRef, merged.prNumber, merged.prUrl);
     await this.wakeLead(merged.projectRef, prMerged(merged.changeId, merged.prUrl, asSha, merged.taskId), merged.workstreamId);
     // The PRs held for this one may go now, in whichever repo they are.
     for (const repo of this.records.afterRepos(merged.prUrl)) this.kick(repo);
@@ -1492,6 +1504,36 @@ export class Train {
     const out = updated ?? current;
     this.kick(key);
     return out;
+  }
+
+  /**
+   * A person pressed Merge on a PR that waits for one: the train takes it like any other, with every check it makes, and
+   * stops short of its base's own rules (a `hold` label, an approval) as ever. It holds for this change alone
+   * (`askedToMerge`): new work pushed to the PR waits for a person again. Pressed twice, it is asked once.
+   */
+  askMerge(repo: string, prNumber: number, person: PersonRef): Change {
+    const key = repo.toLowerCase();
+    const name = `${repo}#${prNumber}`;
+    const change = this.records.openFor(key, prNumber);
+    if (!change) throw err("not_found", `${name} isn't waiting to be merged.`, "It may have been merged or closed: reload it.");
+    if (askedToMerge(change)) return change;
+    const held = heldFor(change);
+    if (held !== "person" || change.patchId === undefined) {
+      const host = hostOf(repo).name;
+      if (held === "approval") throw err("failed", `${name} needs an approval on ${host} first.`, `Approve it on ${host}: fleetd merges it then.`);
+      if (held === "hold") throw err("failed", `${name} is on hold.`, `Take the \`hold\` label off it on ${host} first.`);
+      throw err("failed", `${name} isn't ready to merge yet.`, "The chat says when it is.");
+    }
+    if (!this.records.mergeReady(change)) throw err("failed", `${name}'s checks haven't passed yet.`, "The chat says when it is ready to merge.");
+    const { patchId } = change;
+    const asked = this.update(change.changeId, ["ready"], (c) => {
+      const { lastError: _, mergeRule: _rule, ...rest } = c;
+      return { ...rest, mergeAsked: { by: person, at: this.nowIso(), patchId } };
+    });
+    if (!asked) throw err("failed", `${name} just changed.`, "Reload it and try again.");
+    this.personChecks.delete(change.changeId);
+    this.kick(key);
+    return asked;
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
@@ -3069,6 +3111,7 @@ export class Train {
       if (change) data.changeId = change.changeId;
       const line = `${repo}#${pr.number} was merged into ${pr.base} without the merge train.`;
       this.emit(owner, "pr.merged_outside", line, data);
+      this.host.mergeOver?.(owner, pr.number, change?.prUrl ?? buildPrUrl(repo, pr.number));
       // Where the landing scanner watches, its `work.landed` line tells the lead, once.
       if (!this.host.landingsWatched(repo, pr.base)) await this.wakeLead(owner, line);
     }

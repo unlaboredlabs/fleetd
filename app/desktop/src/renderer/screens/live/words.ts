@@ -13,6 +13,39 @@ export const isWorking = (s: LaneStatus): boolean => s === "starting" || s === "
 
 export const isChecker = (role: AgentRole): boolean => role === "reviewer" || role === "verifier" || role === "qa";
 
+type Check = Pick<AgentLane, "laneId" | "role" | "model" | "modelName" | "pr" | "status" | "startedAt">;
+
+/** Which check a checker makes: its kind, its model and its PR; undefined for any other agent. */
+const checkOf = (l: Check): string | undefined => (isChecker(l.role) && l.pr !== undefined ? [l.role, l.model ?? l.modelName, l.pr.url, l.pr.number].join(" ") : undefined);
+
+/**
+ * The lanes, without a checker whose turn ended where a newer one makes the same check: the older only waits on a job
+ * it left running, and the two read as one review listed twice.
+ */
+export const withoutOldChecks = <T>(items: readonly T[], laneOf: (item: T) => Check): readonly T[] => {
+  const newest = new Map<string, Check>();
+  for (const l of items.map(laneOf)) {
+    const key = checkOf(l);
+    const other = key === undefined ? undefined : newest.get(key);
+    if (key !== undefined && !isFinal(l.status) && (other === undefined || (l.startedAt ?? "\uffff") > (other.startedAt ?? "\uffff"))) newest.set(key, l);
+  }
+  return items.filter((item) => {
+    const l = laneOf(item);
+    const key = l.status === "idle" ? checkOf(l) : undefined;
+    return key === undefined || newest.get(key) === undefined || newest.get(key)?.laneId === l.laneId;
+  });
+};
+
+/** Whether a lane counted at work hasn't begun: its session still starts, or waits for a computer to start on. */
+export const notBegun = (l: Pick<AgentLane, "status" | "live">): boolean => l.status === "starting" || (isWorking(l.status) && l.live?.activity?.activity.kind === "starting");
+
+/** Whether what a lane that hasn't begun says is that no computer is free for it. */
+const NO_COMPUTER = /\bat capacity\b/iu;
+export const waitsForComputer = (l: Pick<AgentLane, "status" | "live">): boolean => {
+  const act = l.live?.activity?.activity;
+  return isWorking(l.status) && act?.kind === "starting" && NO_COMPUTER.test(act.text);
+};
+
 /**
  * One activity line: words in the UI voice, then machine text (a command, path or pattern) in mono. `thinking`
  * marks waiting on the model: true, but the quiet state; tool work is what reads loud.

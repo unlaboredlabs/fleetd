@@ -5,7 +5,7 @@
 // - the event log (`fromEvent`): what happens outside a tool call: a person joining on an invite, a new device, a merge,
 //   a use of the vault (its own `vault_audit` row, read by number once its outcome is known).
 // Never a value or chat content: names, labels, settings' names and their new choices only.
-import type { AgentKeyInfo, AuditActor, HubEvent, PersonId, ProjectRef } from "../../shared/contracts.ts";
+import type { AgentKeyInfo, AuditActor, HubEvent, PersonId, PersonRef, ProjectRef } from "../../shared/contracts.ts";
 import type { ToolError } from "../../shared/errors.ts";
 import { HOSTS } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
@@ -131,6 +131,12 @@ const PLANS: Record<AuditedTool, Plan> = {
     target: "Memory",
     summary: input.keep === true ? "Kept a memory line held for an admin" : "Didn't keep a memory line held for an admin",
   }),
+  pr_merge: (hub, input) => {
+    const repo = str(input.repo);
+    const num = typeof input.number === "number" ? input.number : undefined;
+    const pr = repo !== undefined && num !== undefined ? `${repo}#${num}` : "a PR";
+    return { kind: "bot.settings", bot: repo !== undefined ? botOf(hub, ownerOf(hub, repo, num)) : undefined, target: pr, summary: `Pressed Merge on ${pr}` };
+  },
   pr_priority: (hub, input) => {
     const repo = str(input.repo);
     const num = typeof input.number === "number" ? input.number : undefined;
@@ -489,10 +495,11 @@ export function fromEvent(hub: Hub, e: HubEvent): NewAuditRow | undefined {
     case "pr.merged_outside": {
       const pr = typeof data.prNumber === "number" ? `#${data.prNumber}` : "a PR";
       const repo = str(data.repo);
-      const outside = e.type === "pr.merged_outside";
+      const outside = e.type === "pr.merged_outside" || data.byHand === true;
+      const asked = data.askedBy as PersonRef | undefined;
       return {
         kind: "pr.merged",
-        actor: outside ? { kind: "person", name: str(data.mergedBy) ?? "Someone on GitHub" } : { kind: "workspace", name: "fleetd's merge train" },
+        actor: outside ? { kind: "person", name: str(data.mergedBy) ?? "Someone on GitHub" } : asked ? { kind: "person", ...asked } : { kind: "workspace", name: "fleetd's merge train" },
         bot: botOf(hub, { machineId: e.machineId, projectId: e.projectId }),
         target: pr,
         summary: `Merged ${pr}${repo ? ` into ${repo}` : ""}${outside ? " on GitHub" : ""}`,

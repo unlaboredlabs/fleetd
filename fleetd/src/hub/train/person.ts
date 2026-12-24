@@ -10,8 +10,8 @@ import type { Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { holdsForApproval, holdsForRules, provesApproval, rebasesWithGit } from "./host_rules.ts";
 import { lineStopped } from "./landing.ts";
-import { approvalNote, peopleNote, RULES_HELD } from "./notes.ts";
-import { WAIT_PERSON, WAIT_RULES, WAITING } from "./records.ts";
+import { approvalNote, askedToMerge, peopleNote, RULES_HELD } from "./notes.ts";
+import { READY_TO_MERGE, WAIT_PERSON, WAIT_RULES, WAITING } from "./records.ts";
 import { updateWithGit } from "./regen.ts";
 import { short } from "./rules.ts";
 import type { Train } from "./service.ts";
@@ -121,14 +121,27 @@ export async function waits(t: Train, change: Change, pull: Pull, note: string):
   const host = hostOf(change.repo).name;
   const own = await ownCiRed(t, change.repo, change, base);
   if (own.red.length > 0) return tellOwnRed(t, change, own.red, "it waits for a person, and no one merges it red");
-  if (own.why !== undefined) return;
+  // A PR no CI runs on is ready on its review alone.
+  const unchecked = own.empty === true && (await t.withoutCi(change, base));
+  if (own.why !== undefined && !unchecked) return;
   if ((note === peopleNote(change.repo) || note === HELD) && (await keepCurrent(t, change, pull))) return;
-  if (!t.records.startWait(change, WAIT_PERSON, change.patchId, now, "told")) return;
-  const at = `reviewed and green at ${short(change.headSha)}`;
-  const why = (t.records.get(change.changeId)?.mergeRule ?? "people merge this bot's PRs").replace(/^waits for a person: /, "");
+  const as = note === peopleNote(change.repo) ? READY_TO_MERGE : note === HELD ? "hold" : "approval";
+  const was = t.records.wait(change.changeId, WAIT_PERSON);
+  if (was?.head === change.patchId) {
+    // Told already: that it is theirs to merge says it all, unless they pressed Merge and its base wants an approval too.
+    if (was.state === as || (was.state === READY_TO_MERGE && !askedToMerge(t.records.get(change.changeId) ?? change))) return;
+    t.records.endWait(change.changeId, WAIT_PERSON);
+  }
+  t.records.startWait(change, WAIT_PERSON, change.patchId, now, as);
+  // From now it can be merged in the app: a PR page already open reads it again on this.
+  if (as === READY_TO_MERGE) t.sayHeld(change, "person");
+  const inChat = as === READY_TO_MERGE && t.host.readyToMerge?.(change, pull.title, !unchecked) === true;
+  const at = unchecked ? `reviewed at ${short(change.headSha)} (no checks run on it: never say its tests or checks passed)` : `reviewed and green at ${short(change.headSha)}`;
   const text =
-    note === peopleNote(change.repo)
-      ? `${at}, and ready for a person to merge on ${host} (${why}), so the train never merges it. Tell the human it is ready, this once, with its link: ${change.prUrl}`
+    as === READY_TO_MERGE
+      ? inChat
+        ? `${at}, and the human's to merge. fleetd told them in the chat, with a button that merges it there: don't repeat it. Take back anything you said that no longer holds ("not yet", "hold off") in one line, else say nothing`
+        : `${at}, and ready for a person to merge. Tell the human it is ready, this once, with its link: ${change.prUrl}`
       : note === HELD
         ? `${at}, and held by its \`hold\` label. If a person merges it, tell them it is ready, this once`
         : `${at}, and waiting for a person's approval on ${host}, which its base requires: tell them, this once. The train merges it by itself once it is approved`;

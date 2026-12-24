@@ -27,6 +27,8 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
+import { mentionsPr } from "../train/held_rules.ts";
+import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { parts as split } from "./parts.ts";
 
 export const CHAT_TEXT_MAX = 100_000;
@@ -174,6 +176,32 @@ function questionBubbles(text: string, parts?: ChatMessage["parts"]) {
 
 export function asksQuestion(text: string, parts?: ChatMessage["parts"]): boolean {
   return questionParts(text, questionBubbles(text, parts)).length > 0;
+}
+
+/** The source of the message that says a change is ready to merge (train/ready_text.ts), one per change. */
+export const MERGE_READY_SOURCE = "merge-ready:";
+
+/** Whether fleetd posted the lead's message `source` itself (a check-in's offer, a change ready to merge): it answers nobody. */
+export const postedByHub = (source: string | null | undefined): boolean => source?.startsWith(OFFER_SOURCE) === true || source?.startsWith(MERGE_READY_SOURCE) === true;
+
+/**
+ * A lead message's parts once PR `number` has merged: what it asked about merging it asks no more, as a person's answer
+ * would have it. Undefined when it asked nothing of the kind. A question about merging that names no PR is about the one
+ * that just did; one about another PR, or about anything else, still waits.
+ */
+export function mergeAskOver(m: ChatMessage, number: number, prUrl: string): ChatMessage["parts"] {
+  const parts = m.parts ?? [{ start: 0, end: m.text.length }];
+  const named = mentionsPr(m.text, number, prUrl) || new RegExp(`\\bPR ?${number}\\b`, "i").test(m.text) || parts.some((p) => p.block?.kind === "pr" && p.block.number === number);
+  if (!named && /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text)) return undefined;
+  const asks = new Set(questionParts(m.text, parts).map((q) => q.part));
+  let over = false;
+  const out = parts.map((p, i) => {
+    const words = p.block?.kind === "ask" ? JSON.stringify(p.block) : m.text.slice(p.start, p.end);
+    if (!asks.has(i) || !/\bmerg(?:e|ed|ing)\b/i.test(words)) return p;
+    over = true;
+    return p.block ? { ...p, dismissed: true } : { ...p, reply: "info" as const };
+  });
+  return over ? out : undefined;
 }
 
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");

@@ -194,6 +194,7 @@ export function fillHolds(hub: Hub, ctx: RowCtx, changes: Change[]): boolean {
   for (const c of changes) {
     if (TERMINAL_STATES.includes(c.state) || ctx.holds.has(c.changeId)) continue;
     records ??= new ChangeRecords(hub.db);
+    if (records.mergeReady(c)) (ctx.mergeReady ??= new Set()).add(c.changeId);
     if (isBack(c) && records.wait(c.changeId, STRANDED)?.head === c.headSha) {
       clockDependent = true;
       const recovery = stranded(records, c, hub.clock.now());

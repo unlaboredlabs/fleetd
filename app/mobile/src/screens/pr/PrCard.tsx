@@ -1,6 +1,6 @@
 // A PR's card in a chat: its title and number, then one quiet line read live from the workspace (pr_get), as the
 // desktop's card: where it is, its checks, its review's short verdict ("Approved by 3 · 1 follow-up"), "Needs you ·
-// same finding twice" in amber, with the first choice under it. Tapping it opens the PR (Pr.tsx); a failed read
+// same finding twice" in amber, with the first choice under it, and Merge under one that is theirs to merge. Tapping it opens the PR (Pr.tsx); a failed read
 // leaves the card as it was, never the chat.
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -11,8 +11,9 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
-import { useRead } from "../manage/parts";
-import { choose, peekPr, readPr } from "./api";
+import { errorWords, useRead } from "../manage/parts";
+import { choose, merge, peekPr, readPr } from "./api";
+import { useMoves } from "./useMoves";
 import { cardFacts, titleOf } from "./model";
 
 export const PrCard = memo(function PrCard({ repo, number, title, onOpen }: { repo: string; number: number; title: string | undefined; onOpen: () => void }) {
@@ -27,6 +28,8 @@ export const PrCard = memo(function PrCard({ repo, number, title, onOpen }: { re
   const got: PrGetOutput | undefined = read.value?.ok === true ? read.value.value : undefined;
   const facts = got === undefined ? undefined : cardFacts(got.pr);
   const [choosing, setChoosing] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  useMoves(session, repo, number, read.reload);
   const first = facts?.choice;
   return (
     <Pressable accessibilityRole="button" accessibilityHint="Opens the pull request" onPress={onOpen} style={styles.blockCard}>
@@ -69,6 +72,34 @@ export const PrCard = memo(function PrCard({ repo, number, title, onOpen }: { re
                 }}
               />
             </View>
+          )}
+          {facts?.merge !== true || !live ? null : (
+            <View style={styles.choice}>
+              <Button
+                label="Merge"
+                size="small"
+                busy={choosing}
+                onPress={() => {
+                  haptics.tap();
+                  setChoosing(true);
+                  setRefused(null);
+                  void merge(session, repo, number).then((r) => {
+                    setChoosing(false);
+                    if (r.ok) haptics.success();
+                    else {
+                      haptics.warning();
+                      setRefused(`Not merged: ${errorWords(r.error)}`);
+                    }
+                    read.reload();
+                  });
+                }}
+              />
+            </View>
+          )}
+          {refused === null ? null : (
+            <Text style={[type.footnote, { color: t.danger }]} accessibilityRole="alert">
+              {refused}
+            </Text>
           )}
         </Card>
       )}

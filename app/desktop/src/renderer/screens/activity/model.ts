@@ -1,7 +1,7 @@
 // The Activity feed's model: which hub events it shows and in what words, the kinds its chips filter by, and the
 // rows it lays them out as (days, the "since you last looked" divider, and runs of one thing folded into one row).
 // Pure, so the grouping is tested without a screen.
-import { prLink, repoText } from "../../../shared/gitHost.ts";
+import { hostOf, prLink, repoText } from "../../../shared/gitHost.ts";
 import type { HubEvent, HubEventType } from "../../../shared/contracts";
 import { dayLabel } from "../chat/model";
 import { keyWords } from "../decisions/model";
@@ -233,13 +233,14 @@ export function describe(e: HubEvent): Line | undefined {
       };
     }
     case "change.refused":
-      return { ...base, icon: "refused", tone: "failed", text: `${prWord} refused by the merge train`, detail: str(data["fix"]) ?? tail(e.summary), link: prView(pr) };
+      return { ...base, icon: "refused", tone: "failed", text: `${prWord} wasn’t merged`, detail: str(data["fix"]) ?? tail(e.summary), link: prView(pr) };
     case "pr.merged": {
       const into = str(data["base"]);
-      return { ...base, icon: "merged", tone: "done", text: `Merged ${prWord}${into === undefined ? "" : ` into ${into}`}`, link: prView(pr) };
+      const asked = str(record(data["askedBy"])["name"]);
+      return { ...base, icon: "merged", tone: "done", text: `Merged ${prWord}${into === undefined ? "" : ` into ${into}`}`, ...(asked === undefined ? {} : { detail: `for ${asked}` }), link: prView(pr) };
     }
     case "pr.merged_outside":
-      return { ...base, icon: "merged", tone: "quiet", text: `${prWord} merged outside the merge train`, detail: str(data["mergedBy"]), link: prView(pr) };
+      return { ...base, icon: "merged", tone: "quiet", text: `${prWord} was merged on ${hostOf(pr?.repo ?? "").name}`, detail: str(data["mergedBy"]), link: prView(pr) };
     case "request.opened":
     case "request.updated":
       return request(e, data, base);
