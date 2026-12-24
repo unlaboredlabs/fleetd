@@ -276,6 +276,10 @@ fn chat(s: &mut State) {
     let bot = s.open.clone().expect("a bot");
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
+    let phase = json.get("state").and_then(|s| s.get("phase")?.str());
+    if phase.as_deref() == Some("retrying") {
+        s.apply(super::find::away());
+    }
     let mut owned = Vec::new();
     for call in json.get("calls").and_then(Json::items).expect("calls") {
         let output = |key| call.get("outcome")?.get("output")?.get(key);

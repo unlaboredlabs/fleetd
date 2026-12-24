@@ -2,12 +2,12 @@
 // app's alike: today's "chat-streaming" fixture with its first bot at work, the ids it names, what it noted, and a
 // message it wants looked at.
 //
-//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked | models | relays]
+//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked | models | relays | away]
 //   FLEETD_FIXTURE=native-chat cargo run -p ui --example scenes -- --scene chat --snap chat.png
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [out, kind = "steps"] = process.argv.slice(2);
-if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked | models | relays]");
+if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked | models | relays | away]");
 const fixture = JSON.parse(readFileSync(new URL("../../desktop/fixtures/chat-streaming.json", import.meta.url), "utf8"));
 type Call = { tool: string; input?: Record<string, any>; outcome: { ok: boolean; output?: any } };
 const calls = fixture.calls as Call[];
@@ -76,7 +76,7 @@ const tail = kind === "models" ? wished : kind === "relays" ? letters : [human(2
 const messages = [...start, ...(kind === "lines" ? lines : []), ...(kind === "nudge" ? [nudged] : kind === "blocked" ? [say("lead", 9 * MIN, "The receipts are out.")] : tail)];
 messages.forEach((m, i) => Object.assign(m, { seq: i + 1, messageId: `m${i + 1}` }));
 
-const busy = kind === "steps" || kind === "lines";
+const busy = kind === "steps" || kind === "lines" || kind === "away";
 const state = {
   projectRef, needsYou: false, leadWorking: busy, lastSeq: messages.length, lastMessageAt: messages.at(-1)!.createdAt,
   ...(kind === "nudge" && { nudges: [{ messageId: nudged.messageId, at: iso(9 * MIN), reason: "the new receipt page" }] }),
@@ -140,6 +140,11 @@ if (kind === "relays") {
   const { messageId, seq, text, createdAt } = letters[1]!;
   const pin = { messageId, seq, text, author: "agent", by: "billing", createdAt, pinnedAt: iso(MIN), pinnedBy: { personId: "p1", name: "Ada" } };
   fixture.calls.push(answer("chat_message_pins", { projectRef }, { pins: [pin] }));
+}
+if (kind === "away") {
+  const { hub } = fixture.state;
+  const fix = "Start the workspace on that machine (`fleetd doctor` there says why it's down), or check the address and port.";
+  fixture.state = { phase: "retrying", hub, reason: "Nothing is listening at devbox:4790", fix, retryAt: now + 5000 };
 }
 const activity = { activity: { kind: "command", text: "pnpm test --filter emails" }, since: iso(19_000) };
 live.frame.lanes = [...live.frame.lanes.filter((l: any) => l.laneId !== laneId), ...(busy ? [{ laneId, status: "working", activity }] : [])];
