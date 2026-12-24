@@ -151,11 +151,8 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
 /// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
-        let page = col().w_full().h_full().child(screens::view(s, cx));
-        return page.children(
-            cfg!(target_os = "macos")
-                .then(|| moves(el().key("window.top").absolute(0.0, 0.0).w_full().h(28.0))),
-        );
+        let page = col().w_full().h_full().children(top());
+        return page.child(screens::view(s, cx));
     }
     let t = theme::of(cx);
     let main = col()
@@ -164,6 +161,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.0)
         .h_full()
         .fill(t.bg)
+        .children(top())
         .child(screens::view(s, cx));
     let frame = row().w_full().h_full().fill(t.frame).items_stretch();
     let naming = section::dialog(s, cx);
@@ -181,10 +179,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// buttons keep their presses.
 pub(crate) fn moves(el: El) -> El {
     if cfg!(target_os = "macos") {
-        el.window_drag()
+        el.window_drag().wheel_passes_below()
     } else {
         el
     }
+}
+
+/// The strip that moves a Mac's window from every screen. It lies under the screen, whose buttons and fields come first.
+fn top() -> Option<El> {
+    let strip = || el().key("window.top").absolute(0.0, 0.0).w_full().h(28.0);
+    cfg!(target_os = "macos").then(|| moves(strip()))
 }
 
 /// Where the sidebar meets the screen: eight points to take it by, a line that shows once the pointer is on it.
