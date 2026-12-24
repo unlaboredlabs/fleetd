@@ -5,9 +5,9 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdir
 import { dirname, join } from "node:path";
 import { claudeFiles, installedFile, readInstalled } from "../../shared/installed.ts";
 import { autoupdaterOff, turnAutoupdaterOn } from "../../node/runner/install.ts";
-import { npmCacheDir } from "../../node/browser/npm.ts";
 import { size } from "../transfer.ts";
-import { nodeDirs } from "./node_install.ts";
+import { nodeDirs } from "../../node/browser/nodejs.ts";
+import { npmCacheDir } from "../../node/browser/npm.ts";
 
 /** What fleetd fetches into its own folders, by the name a person knows it by. The next start fetches it again. */
 export const downloads = (fleetd: string, nodeHome: string): [name: string, paths: string[]][] => [
