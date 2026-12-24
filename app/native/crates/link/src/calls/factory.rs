@@ -251,7 +251,11 @@ wire! {
         coverage "coverage": Coverage,
         truncated "truncated": bool,
     }
-    Compare = "MetricsComparePeriod" { days "days": Vec<Day> }
+    Compare = "MetricsComparePeriod" {
+        since "since": Time,
+        until "until": Time,
+        days "days": Vec<Day>,
+    }
     Day = "MetricsDay" {
         /// "2026-10-12", in the person's zone.
         day "day": String,
@@ -273,6 +277,8 @@ wire! {
         n "n": u32,
         stages "stages": Stages,
         sent_back "sentBack": SentBack,
+        ci_median "ciMedianMs": Option<i64>,
+        runner_median "runnerMedianMs": Option<i64>,
     }
     Stages = "StageMs" {
         review "review": i64,
@@ -312,7 +318,12 @@ wire! {
         reviews "reviews": u32,
         sent_back "sentBack": SentBack,
         stages "stages": Stages,
+        flaky "flaky": u32,
+        /// From the train's push to the first job's start.
+        wait "waitMs": Option<i64>,
+        slowest "slowestJob": Option<JobTime>,
     }
+    JobTime = "CiJobTime" { name "name": String, ms "ms": i64 }
     Repo = "MetricsRepoRow" {
         repo "repo": String,
         n "n": u32,
@@ -359,6 +370,7 @@ wire! {
     }
     Merged = "MergedTile" {
         n "n": u32,
+        per_day "perDay": f64,
         was_per_day "previousPerDay": Option<f64>,
     }
     ToMerged = "OrderToMergedTile" {
@@ -372,6 +384,8 @@ wire! {
         was_median "previousMedianMs": Option<i64>,
         was_p90 "previousP90Ms": Option<i64>,
         trend "trend": Option<Vec<Bucket>>,
+        was_from_opened "previousFromOpened": Option<u32>,
+        was_trend "previousTrend": Option<Vec<Bucket>>,
     }
     /// A column's own: its days, first and last.
     Bucket = "OrderToMergedBucket" {
