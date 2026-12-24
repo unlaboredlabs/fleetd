@@ -195,7 +195,9 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
 
 /// The window: signing in and getting started have it whole, any other screen shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if screens::trouble::missing(s).is_some() || matches!(screens::shown(s), Screen::SignIn | Screen::Start) {
+    if screens::trouble::missing(s).is_some()
+        || matches!(screens::shown(s), Screen::SignIn | Screen::Start)
+    {
         let page = col().w_full().h_full().children(top());
         return page.child(screens::view(s, cx));
     }

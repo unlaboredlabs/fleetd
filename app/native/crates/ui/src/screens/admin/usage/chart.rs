@@ -6,7 +6,7 @@ use rune::{Align, Color, El, Key, KeyEvent, PointerEvent, Shape, Side, Tx, col, 
 use super::model::Column;
 use super::{Mine, Paper, tnum};
 use crate::State as App;
-use crate::screens::factory::plot::{self, Axis, Bars, Plot, Slots};
+use crate::screens::blocks::plot::{self, Axis, Bars, Plot, Slots};
 use crate::theme::{self, Theme, Weight, radius};
 
 pub const TOP: f32 = 8.0;
