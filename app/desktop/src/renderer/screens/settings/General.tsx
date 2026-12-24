@@ -128,6 +128,7 @@ function AnalyticsSetting() {
   const { available, on, choose } = useAnalytics(useHub());
   return available ? (
     <SwitchRow
+      reveal="general.analytics"
       title="Share usage and errors"
       line="Send PostHog the screens you open, actions you take and where errors happen in this workspace on this device. Messages and files stay private."
       checked={on}
