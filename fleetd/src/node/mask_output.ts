@@ -3,7 +3,7 @@
 // exports from `CLAUDE_ENV_FILE` (`env.sh`) and any sourced order script `. '<path>'`.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { Masker } from "./mask.ts";
-import { orderScriptPath, orderVarsForSpawn, projectEntries, sessionVarsPath } from "./secrets/env.ts";
+import { orderScriptPath, orderValues, projectEntries, sessionVarsPath } from "./secrets/env.ts";
 
 export type RequestMasker = Masker | (() => Masker);
 
@@ -67,7 +67,7 @@ export function loadSessionMasker(nodeHome: string, projectId: string, orderId?:
         .filter((e) => e.secret)
         .map((e) => [e.name, e.value])
     : [];
-  if (nodeHome && orderId) secrets.push(...orderVarsForSpawn(nodeHome, projectId, orderId).vars);
+  if (nodeHome && orderId) secrets.push(...orderValues(nodeHome, projectId, orderId));
   if (secrets.length === 0 && envFile) secrets.push(...parseEnvScriptSecrets(envFile));
   return new Masker(secrets);
 }
