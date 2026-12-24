@@ -55,15 +55,17 @@ fn the_top_of_a_chat_moves_it_but_no_button_there_and_no_message() {
         more: false,
     });
     let mut rt = window(s);
-    assert_eq!(dragged(&mut rt, 800.0, 20.0), MOVES);
-    assert_eq!(dragged(&mut rt, 950.0, 300.0), None);
+    assert_eq!(dragged(&mut rt, 600.0, 20.0), MOVES);
+    assert_eq!(dragged(&mut rt, 600.0, 300.0), None);
+    // So does the strip over the panel beside it, round its tabs.
+    assert_eq!(dragged(&mut rt, 850.0, 5.0), MOVES);
     // The bot's name there is a button, and stays one.
     let [x, y, w, h] = rt.presented("chat.bot").expect("no bot's name").0;
     assert_eq!(dragged(&mut rt, x + w / 2.0, y + h / 2.0), None);
     // The messages under it still scroll from there.
     let at = |rt: &Runtime<State>| rt.presented("say.m1.0").expect("no message").0[1];
     let before = at(&rt);
-    rt.wheel(800.0, 20.0, 200.0);
+    rt.wheel(600.0, 20.0, 200.0);
     rt.frame(3.0);
     rt.frame(4.0);
     assert_ne!(at(&rt), before);

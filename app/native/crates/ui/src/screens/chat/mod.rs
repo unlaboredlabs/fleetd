@@ -465,7 +465,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return none(s, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
-    let side = side + super::panel::width(s);
+    let side = side + super::panel::width(s, cx);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
         t,
@@ -826,6 +826,8 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         );
     }
     bar.child(name)
+        .child(row().grow(1.0))
+        .children(super::panel::door(s, cx))
 }
 
 /// What floats over the conversation: today's glass as it is with less transparency, for a blur would draw all under it
