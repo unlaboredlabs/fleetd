@@ -3,6 +3,7 @@
 import { useContext, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import type { CloneProgressData, CommandApprovalItem } from "../../../shared/contracts";
 import { botStage, clonePercent, type Proposal } from "../../../shared/proposal";
+import { machineLabel } from "../../../shared/providers";
 import { useData, useDataLayer } from "../../src/data/react";
 import { navigate } from "../shell/navigation";
 import { BotCard, type BotNote } from "./BotCard";
@@ -14,7 +15,7 @@ import { WaitsOn } from "./waitsOn";
 export function BotItem({ item, made, read }: { item: CommandApprovalItem; made: Proposal; read: number | undefined }) {
   const live = useLive();
   const answerable = useAnswerable();
-  const computer = useMachines()[made.machineId]?.name ?? made.machineId;
+  const computer = machineLabel(useMachines(), made.machineId);
   const other = useContext(WaitsOn);
   const { call } = useDataLayer();
   const section = useRef<HTMLElement>(null);

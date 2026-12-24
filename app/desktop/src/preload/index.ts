@@ -8,6 +8,7 @@ import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, Billin
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
+import type { MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { KeyStore, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { UpdatesState } from "../shared/updates";
 import type { FleetdApi } from "./api";
@@ -250,6 +251,11 @@ const api: FleetdApi = {
     updateHub: (hub) => ipcRenderer.invoke(IPC.macSetupUpdateHub, hub) as Promise<MacHubUpdateOutcome>,
     leave: () => ipcRenderer.invoke(IPC.macSetupLeave) as Promise<MacLeaveOutcome>,
     exit: () => ipcRenderer.invoke(IPC.macSetupExit) as Promise<void>,
+  },
+  macPersonal: {
+    permissions: () => ipcRenderer.invoke(IPC.macPersonalPermissions) as Promise<MacPersonalPermissionsStatus>,
+    request: (kind) => ipcRenderer.invoke(IPC.macPersonalRequest, kind) as Promise<MacPersonalPermissionsStatus>,
+    openPane: (kind) => ipcRenderer.invoke(IPC.macPersonalOpenPane, kind) as Promise<void>,
   },
   menuBar: {
     read: () => ipcRenderer.invoke(IPC.menuBarRead) as Promise<MacMenuBarRead | null>,

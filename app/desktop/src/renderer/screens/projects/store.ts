@@ -12,6 +12,7 @@ import { botName, busy, createStep, hubMessages, failedLine, initialCreate, ownR
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
+import { machineLabel } from "../../../shared/providers";
 
 export interface Note {
   readonly text: string;
@@ -60,7 +61,7 @@ let layer: DataLayer | undefined;
 const hubState = (): DataState | undefined => layer?.store.getState();
 
 /** A machine's name from the store, else its id. */
-export const machineName = (id: string): string => hubState()?.machines[id]?.name ?? id;
+export const machineName = (id: string): string => machineLabel(hubState()?.machines ?? {}, id);
 
 /** Stops waiting for the bot just made to be listed. */
 let stopWaiting: (() => void) | undefined;
@@ -294,7 +295,7 @@ export const create = (machineId: string | undefined, why?: string, typed?: Repo
   }
   // Made on the hub it is on now, which it keeps until it is done, whichever hub is on view meanwhile.
   set(layer === undefined ? shown : { ...shown, hub: layer.hub });
-  dispatch({ t: "start", draft: { name, ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos } });
+  dispatch({ t: "start", draft: { name, ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos }, projects: Object.values(hubState()?.projects ?? {}) });
 };
 
 /**
@@ -313,6 +314,9 @@ export const refuseCreate = (why: string): void => set({ ...ui, refused: why });
 export const retryRepo = (key: string, use?: CopyChoice): void => dispatch(use === undefined ? { t: "retry", key } : { t: "retry", key, use });
 
 export const dismissRepo = (key: string): void => dispatch({ t: "dismiss", key });
+
+/** The bot seen after a lost answer is the person's: its repos go on. */
+export const adopt = (): void => dispatch({ t: "adopt" });
 
 export const back = (): void => dispatch({ t: "back" });
 

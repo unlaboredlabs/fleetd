@@ -29,6 +29,7 @@ import {
   type Wake,
   type WakeIn,
 } from "./desktop";
+import { oursOnly } from "./machines";
 import type { Key, State } from "./store";
 import { leadActivityOf, leadActivitySinceOf } from "./turn";
 
@@ -100,6 +101,7 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
     stale,
     // Its machine offline, its lead waiting for it: "Machine offline" in one line, not dots that keep moving (S9).
     offline: machineOfflineFor(s, key),
+    ours: oursOnly(s.machines ?? []),
   };
 };
 

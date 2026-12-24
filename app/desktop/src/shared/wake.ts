@@ -82,6 +82,8 @@ export interface WakeIn {
   readonly stale?: boolean | undefined;
   /** The bot's machine is offline: nothing runs there until it is back, whatever the lead's last state said. */
   readonly offline?: boolean | undefined;
+  /** The team has no machine of its own: the bot runs on fleetd's computers alone, so no words send for a machine. */
+  readonly ours?: boolean | undefined;
   /** Status's blocked reason as it reads, before `heldWords` (`blocked` is that): a lead mid-turn says it its own way. */
   readonly blockedWhy?: string | undefined;
 }
@@ -95,6 +97,9 @@ export const FOLLOW_UP_MS = 15_000;
 
 /** The bot's words while no eligible machine is online and the hub gave no reason of its own. */
 export const MACHINE_OFFLINE_LINE = "No machine is online.";
+
+/** The same where the team has no machine of its own (`WakeIn.ours`). */
+const OURS_OFFLINE_LINE = "fleetd's computers aren't answering.";
 
 /**
  * The hub's words when what stops the lead is that no model is connected (its machine is online; placement.ts
@@ -188,8 +193,8 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   if (waiting && i.held !== undefined && !(needsModel(i.held) && (i.working || i.writing))) return { phase: "held", reason: i.held };
   // Its machine went offline: the lead's last state ("working") is stale, so no step that keeps counting (S9). Mid-turn,
   // the lead carries on once it is back, so it never says it can't start; with nothing running, it can't.
-  if (i.offline === true && !i.asleep && i.working) return { phase: "held", reason: carriesOnWords(i.blockedWhy) };
-  if (i.offline === true && !i.asleep && waiting) return { phase: "held", reason: i.blocked ?? MACHINE_OFFLINE_LINE };
+  if (i.offline === true && !i.asleep && i.working) return { phase: "held", reason: carriesOnWords(i.blockedWhy, i.ours) };
+  if (i.offline === true && !i.asleep && waiting) return { phase: "held", reason: i.blocked ?? (i.ours === true ? OURS_OFFLINE_LINE : MACHINE_OFFLINE_LINE) };
   // The bot stays in the reply's place for the whole of its lead's turn (W949): after its first words too, and on a
   // turn of its own (an agent's news, an automation), its step beside it in plain words. A reply streaming has it too.
   if (i.working || i.writing) {
@@ -350,10 +355,11 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
   }
 };
 
-/** Try again's label: with the seconds until the start tries again by itself, while it waits for that. */
+/** Try again's label: with how long until the start tries again by itself, while it waits for that: minutes from two up. */
 export const tryAgainLabel = (w: Extract<Wake, { phase: "failed" }>, nowMs: number): string => {
   const left = w.retryAt === undefined ? 0 : Math.ceil((w.retryAt - nowMs) / 1000);
-  return left > 0 ? `Try again · ${String(left)}s` : "Try again";
+  if (left <= 0) return "Try again";
+  return `Try again · ${left < 120 ? `${String(left)}s` : `${String(Math.ceil(left / 60))} min`}`;
 };
 
 /**
@@ -477,10 +483,11 @@ export const followUpUntil = (
 /** What holds the lead up, in one short line: the hub's word on why it doesn't have your message (its first sentence),
  * or why the bot is blocked (its machine offline, its usage paused). Undefined when there is none. */
 /** A lead whose machine went offline mid-turn, in one line: why (Status's reason), and that it carries on. */
-export const carriesOnWords = (why: string | undefined): string => {
+export const carriesOnWords = (why: string | undefined, ours = false): string => {
   const reason = why?.trim().replace(/[.\s]+$/u, "") ?? "";
   // Its words as they come: they start with the machine's name, "No machine is online" or "Connect a model to start".
   if (needsModel(reason)) return `${reason}. The bot carries on once one is connected.`;
+  if (ours) return `${reason === "" ? OURS_OFFLINE_LINE.slice(0, -1) : reason}. The bot carries on when they're back.`;
   return `${reason === "" ? "No machine is online" : reason}. The bot carries on when a machine is back.`;
 };
 

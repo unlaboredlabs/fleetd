@@ -21,6 +21,7 @@ import {
   restartNote,
   resumeNote,
   RUNNER_ID,
+  FLEETD_COMPUTERS,
   settingsPath,
   STIR_MS,
   tryAgainLabel,
@@ -464,7 +465,7 @@ function ResumeUsage({ machineId }: { machineId: string }) {
   const t = useTheme();
   const session = useSession();
   const foundName = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
-  const name = foundName ?? (machineId === RUNNER_ID ? "fleetd’s computers" : machineId);
+  const name = machineId === RUNNER_ID ? FLEETD_COMPUTERS : (foundName ?? machineId);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   useAnnounceChange(note);

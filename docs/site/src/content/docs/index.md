@@ -14,7 +14,7 @@ or fleetd's computers, and readies checked pull requests, or lands them.
 
 ## Start here
 
-1. [Quick start](/docs/quick-start): set up a workspace and send your first message.
+1. [Quick start](/docs/quick-start): set up a workspace, on fleetd cloud or your own machine, and send your first message.
 2. [Install](/docs/install): what the installer puts where, and its options.
 3. [How fleetd works](/docs/how-fleetd-works): the parts, and how work goes from a chat to a merge.
 

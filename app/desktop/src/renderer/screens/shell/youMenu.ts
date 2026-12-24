@@ -118,8 +118,10 @@ export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null
   // The first dial is the usual start. From the second on it is out of reach, in the same words between attempts and
   // during one, so the line doesn't flip on every redial.
   if (hub.phase === "connecting" && hub.attempt <= 1) return { ...named, mark: "quiet", text: `Connecting to ${name}…`, ...hubs };
-  if (hub.phase === "connecting") return { ...named, mark: "warning", text: `Can't reach ${name}`, aside: "Trying…" };
-  return { ...named, mark: "warning", text: `Can't reach ${name}`, action: "Retry", does: { to: "retry" } };
+  // fleetd cloud works on without this app: only the link is on its way back.
+  const away = cloud ? `Reconnecting to ${name}…` : `Can't reach ${name}`;
+  if (hub.phase === "connecting") return { ...named, mark: "warning", text: away, ...(cloud ? {} : { aside: "Trying…" }) };
+  return { ...named, mark: "warning", text: away, action: "Retry", does: { to: "retry" } };
 };
 
 /**

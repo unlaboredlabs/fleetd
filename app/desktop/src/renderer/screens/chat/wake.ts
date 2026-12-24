@@ -10,7 +10,7 @@ import { leadLaneId } from "../../../shared/turnWords";
 import { askedAt, chatWake, checkModelHold, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { resendsOf, retrying } from "../../src/data/chat";
-import { useCloudTeam, useData, useToolQuery } from "../../src/data/react";
+import { useCloudTeam, useData, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { selectLeadAtWork, selectLeadParked } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
@@ -96,6 +96,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const held = heldWords({ leadWaiting });
   const blockedWhy = row?.state === "blocked" ? (row.blockedReason ?? "") : undefined;
   const cloud = useCloudTeam();
+  const ours = useNoOwnMachine();
   const checkModels = cloud && waiting && !working && blockedWhy !== undefined && leadWaiting === undefined && payerWait === undefined && checkModelHold(row?.blockedFix);
   const models = useToolQuery("ai_models_get", ALL, { enabled: checkModels });
   const blocked = heldWords({ blocked: blockedWhy, companies: checkModels ? models.data?.companies : undefined });
@@ -118,8 +119,8 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const isCold = cold.see(key, working, activity, landed);
   const stale = asked !== undefined && staleAt === asked;
   return useMemo(
-    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, waitEndedAt, followUp, idleKnown: idleAt !== undefined, held, payerWait, orderWait, blocked, blockedWhy, stale, offline }),
-    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, waitEndedAt, followUp, idleAt, held, payerWait, orderWait, blocked, blockedWhy, stale, offline],
+    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, waitEndedAt, followUp, idleKnown: idleAt !== undefined, held, payerWait, orderWait, blocked, blockedWhy, stale, offline, ours }),
+    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, waitEndedAt, followUp, idleAt, held, payerWait, orderWait, blocked, blockedWhy, stale, offline, ours],
   );
 }
 

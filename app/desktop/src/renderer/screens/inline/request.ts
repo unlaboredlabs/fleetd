@@ -52,11 +52,16 @@ export type SecretTarget =
   | { readonly ok: false; readonly offline: true };
 
 /** The one line an open item says while there is no fresh connection: nothing can be answered now. */
-export const OFFLINE_LINE = { secret: "Offline: save it once the workspace is back.", approval: "Offline: approve once the workspace is back." } as const;
+const OFFLINE_LINE = { secret: "Offline: save it once the workspace is back.", approval: "Offline: approve once the workspace is back." } as const;
+
+/** The same on fleetd cloud, which is only reconnecting. */
+const CLOUD_LINE = { secret: "Reconnecting: save it in a moment.", approval: "Reconnecting: approve in a moment." } as const;
+
+export const offlineLine = (of: keyof typeof OFFLINE_LINE, cloud: boolean): string => (cloud ? CLOUD_LINE : OFFLINE_LINE)[of];
 
 /** Why an open approval can't be answered now, or undefined when it can. */
-export const approvalOffline = (state: string, live: boolean): string | undefined =>
-  state === "open" && !live ? OFFLINE_LINE.approval : undefined;
+export const approvalOffline = (state: string, live: boolean, cloud = false): string | undefined =>
+  state === "open" && !live ? offlineLine("approval", cloud) : undefined;
 
 /** secrets.rs parse_secret_sink, as far as the item needs it: the machine and the path, or an order sink's order. */
 const SINK = /^(env|file):([a-z0-9-]{1,32}):(\/[^\n\r]*)$/u;

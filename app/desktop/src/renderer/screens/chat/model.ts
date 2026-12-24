@@ -68,9 +68,9 @@ export type Row =
 
 export type TopState = "more" | "loading" | "start" | "held" | "reread";
 
-/** The header's chip on a held chat: it is never shown as current, connected or not. */
-export const heldLabel = (offline: boolean, asOf: string | undefined): string => {
-  const state = offline ? "Offline" : "Last known";
+/** The header's chip on a held chat: it is never shown as current, connected or not. fleetd cloud (`cloud`) is only reconnecting. */
+export const heldLabel = (offline: boolean, asOf: string | undefined, cloud = false): string => {
+  const state = offline ? (cloud ? "Reconnecting" : "Offline") : "Last known";
   return asOf === undefined ? state : `${state}, ${asOf}`;
 };
 

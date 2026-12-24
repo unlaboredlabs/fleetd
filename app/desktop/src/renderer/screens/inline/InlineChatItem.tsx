@@ -9,7 +9,7 @@ import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureI
 import type { HubError } from "../../../shared/hub";
 import type { PickedSignIn } from "../../../shared/signInPicker";
 import { Button, Code, cx, InlineCode, preloadable, preloadWhenIdle } from "../../ui";
-import { useActable, useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
+import { useActable, useCloudTeam, useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
 import { OpenedFromLabel, patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
@@ -18,6 +18,7 @@ import { answerWords, blockedWords, confirmStep, confirmWords } from "./toolPrev
 import { googleAsk, textStart } from "../../../shared/googleAsk";
 import { unquoted } from "../../../shared/hidden";
 import { proposal } from "../../../shared/proposal";
+import { machineLabel } from "../../../shared/providers";
 import { useOther, WaitsOn } from "./waitsOn";
 import { GoogleAskDetail, GoogleAskHead } from "./GoogleAskDetail";
 import { Ask, Decide, Quote, Said, Title, Toggle, type Sign } from "./Ask";
@@ -32,7 +33,7 @@ import {
   codeOnly,
   failureLine,
   needsConfirm,
-  OFFLINE_LINE,
+  offlineLine,
   secretOutcome,
   secretTarget,
   secretTitle,
@@ -338,6 +339,7 @@ const GIVEN = "••••••••••••";
 
 function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
   const input = item.secureInput;
+  const cloud = useCloudTeam();
   const layer = useDataLayer();
   const machines = useMachines();
   const live = useLive();
@@ -431,7 +433,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
           outcome !== undefined ? (
             <Decide said={went} />
           ) : !live ? (
-            <Decide said={OFFLINE_LINE.secret} />
+            <Decide said={offlineLine("secret", cloud)} />
           ) : (
             <Decide said={busy ? (local.acting === "skip" ? "Skipping…" : input === undefined ? "Saving…" : "Filling it in…") : sayFailed(failed)} tone={failed === null ? "quiet" : "danger"}>
               {retry ? (
@@ -489,6 +491,7 @@ const FIELD_WORDS: Record<SignInField, string> = { username: "Email or username"
  * by itself. "Other ways" opens the form with 1Password and the login's authenticator secret (SignInForm.tsx).
  */
 function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRequestItem; input: SecureInput; signIn: SignInForm; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
+  const cloud = useCloudTeam();
   const layer = useDataLayer();
   const live = useLive();
   const answerable = useAnswerable();
@@ -580,7 +583,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
           outcome !== undefined ? (
             <Decide said={went} />
           ) : !live ? (
-            <Decide said={OFFLINE_LINE.secret} />
+            <Decide said={offlineLine("secret", cloud)} />
           ) : sealTo === undefined ? (
             <Decide said="This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine." tone="warning" />
           ) : (
@@ -769,19 +772,20 @@ const field = (input: unknown, name: string): string | undefined => {
 };
 
 function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
+  const cloud = useCloudTeam();
   const live = useLive();
   const answerable = useAnswerable();
   const machines = useMachines();
   const { call } = useDataLayer();
   const target = item.taskGated;
-  const machine = target === undefined ? machines[item.machineId]?.name ?? item.machineId : target.machineName === target.machineId ? target.machineId : `${target.machineName} (${target.machineId})`;
+  const machine = target === undefined ? machineLabel(machines, item.machineId) : target.machineName === target.machineId ? target.machineId : `${target.machineName} (${target.machineId})`;
   const section = useRef<HTMLElement>(null);
   const key = useKey(target === undefined ? item.requestId : `${item.requestId}/${target.confirmationId}`);
   const { local, shown, busy, failed, confirming, setConfirming, run, refocus, focused, stay } = useSent(key, item, read, machine, section);
   const [opened, setOpened] = useState(false);
   const outcome = approvalOutcome(shown);
   const { note, went } = useNote(item, outcome, stay);
-  const offline = approvalOffline(shown.state, live);
+  const offline = approvalOffline(shown.state, live, cloud);
   const { permission, purchase } = item;
   const gated = target ?? item.gated;
   const preview = permission?.preview;

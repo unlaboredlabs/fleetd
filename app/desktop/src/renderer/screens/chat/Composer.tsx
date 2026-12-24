@@ -23,7 +23,7 @@ import { useModelPicker } from "./ModelPicker";
 import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
 import marks from "./mentionPicker.module.css";
 import type { ChatItem } from "../../src/data/chat";
-import { useData, useDataLayer } from "../../src/data/react";
+import { useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
 import { selectCanStop, selectLeadAtWork, selectLeadHeld, selectLeadParked, selectLeadWorking } from "../../src/data/selectors";
 import { Button, cx, IdChip, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
@@ -299,6 +299,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const atWork = useData(selectLeadAtWork(projectKey));
   const parked = useData(selectLeadParked(projectKey));
   const own = useOwnTurnIn(projectKey);
+  // On fleetd cloud the banner alone says it: the work carries on, and nothing here is about to stop.
+  const cloud = useCloudTeam();
   const stopOffline = own && atWork === "held";
   const showStop = ((own || parked) && atWork === "live" && canStop) || stopOffline;
 
@@ -551,7 +553,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             <Text size="xs" tone="quiet">
               Stopping {name} and its agents…
             </Text>
-          ) : stopOffline ? (
+          ) : stopOffline && !cloud ? (
             <Text size="xs" tone="quiet">
               Offline: you can stop {name} and its agents once the workspace is back.
             </Text>

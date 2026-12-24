@@ -13,6 +13,8 @@ export interface ChatStatusIn {
   readonly start?: "starting" | "failed" | undefined;
   /** The bot's machine is offline: the lead's "working" is stale until it is back, and a message can't start it. */
   readonly machineOffline: boolean;
+  /** The team has no machine of its own (machines.ts oursOnly): what is offline is fleetd's computers. */
+  readonly ours?: boolean;
   readonly waitsOnMe: boolean;
   /** "on devbox": where the bot runs. */
   readonly quiet: string | undefined;
@@ -23,8 +25,9 @@ export const chatStatus = (i: ChatStatusIn): { readonly text: string | undefined
   if (i.link?.busy === true) return { text: i.linkWord ?? i.quiet, busy: false };
   if (i.link !== undefined) return { text: "Offline", busy: false };
   // No eligible machine is online: never "Working…" beside a bot waiting for a machine.
-  if (i.working && i.machineOffline) return { text: "No machine online", busy: false };
+  const offline = i.ours === true ? "Computers offline" : "No machine online";
+  if (i.working && i.machineOffline) return { text: offline, busy: false };
   if (i.start === "failed") return { text: "Couldn’t start", busy: false };
   if (i.working) return { text: i.start === "starting" ? "Starting…" : "Working…", busy: true };
-  return { text: i.waitsOnMe ? "Waiting for you" : i.machineOffline ? "No machine online" : i.quiet, busy: false };
+  return { text: i.waitsOnMe ? "Waiting for you" : i.machineOffline ? offline : i.quiet, busy: false };
 };

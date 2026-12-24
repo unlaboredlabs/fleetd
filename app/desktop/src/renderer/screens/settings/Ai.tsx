@@ -858,7 +858,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
             onSelect: () =>
               row.setRemoving({
                 title: "Remove the workspace's Gemini API key?",
-                description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
+                description: noMachine ? "From their next start, agents on Google run on a person's Google sign-in." : "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
                 onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
@@ -941,6 +941,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
+  const forgets = noMachine ? "" : "Each machine forgets it. ";
   const hint = [
     mine,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
@@ -966,7 +967,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
             onSelect: () =>
               row.setRemoving({
                 title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
-                description: provider === "xai" ? "Each machine forgets it. Grok Build agents will need a Grok subscription or a new key." : "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
+                description: provider === "xai" ? `${forgets}Grok Build agents will need a Grok subscription or a new key.` : `${forgets}Agents on OpenAI run on their person's ChatGPT sign-in from their next start.`,
                 action: "Remove",
                 onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),

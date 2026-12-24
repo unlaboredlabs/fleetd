@@ -159,7 +159,7 @@ export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink }
 export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type TeamInfo } from "../../desktop/src/shared/workspaces";
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
 export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
-export { RUNNER_ID } from "../../desktop/src/shared/providers";
+export { FLEETD_COMPUTERS, machineLabel, noneOwn, RUNNER_ID } from "../../desktop/src/shared/providers";
 export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
 export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
 export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
@@ -173,7 +173,7 @@ export { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../
 export * from "../../desktop/src/renderer/src/data/chat";
 export { archivedWords, deletedWords, deleterOf, deleteWords, isArchived, type Deleter, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
 export { APP_HOSTS, cardOf, hostName } from "../../desktop/src/renderer/screens/gitHosts/model";
-export { addSource, baseName, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
+export { addSource, baseName, NO_FOLDERS, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
 export { discovery, pickLabel, projectHome, refusedRepo, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
 export {
   botAtFolder,
@@ -181,6 +181,7 @@ export {
   botName,
   busy as createBusy,
   createStep,
+  failedWords,
   initialCreate,
   needsUpdate,
   failedLine,
