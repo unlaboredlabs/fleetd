@@ -46,8 +46,14 @@ export const followTouch = (): void => {
   const view = window.visualViewport;
   if (view === null) return;
   let open: View | null = null;
+  // Safari shows the field by moving the page, which `fit` undoes: the list the field is in scrolls to it instead.
+  const showField = () => {
+    const field = document.activeElement;
+    if (open !== null && field !== null && !field.closest("[data-composer]")) field.scrollIntoView({ block: "nearest" });
+  };
   const fit = () => {
     const px = covered(root.clientHeight, view);
+    const before = open?.height;
     open = px > KEYBOARD_PX ? above(open, view) : null;
     root.toggleAttribute("data-covered", px > 0);
     root.toggleAttribute("data-keyboard", px > KEYBOARD_PX);
@@ -55,7 +61,9 @@ export const followTouch = (): void => {
     if (px > 0) root.style.setProperty("--window-h", `${String(Math.round(open?.height ?? view.height))}px`);
     else root.style.removeProperty("--window-h");
     if (view.scale <= 1.01 && (window.scrollY !== 0 || view.offsetTop > 0)) window.scrollTo(0, 0);
+    if (open?.height !== before) showField();
   };
+  document.addEventListener("focusin", showField);
   view.addEventListener("resize", fit);
   view.addEventListener("scroll", fit);
   fit();

@@ -35,9 +35,16 @@
   -webkit-touch-callout: none;
 }
 /* Over a keyboard the page is what is left of the window, and so is all that is fixed in it: a sheet, a menu, a toast. */
+:root[data-covered] {
+  background: var(--bg);
+}
 :root[data-covered] body {
   height: var(--window-h);
   contain: layout;
+}
+/* Room around the field you type in, when a list scrolls to it. */
+[data-touch] :is(input, textarea) {
+  scroll-margin-block: var(--space-6);
 }
 /* A phone on its side keeps a line or two over its keyboard: they are the message box's. */
 :root[data-little] {

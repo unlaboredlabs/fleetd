@@ -5,6 +5,7 @@ import { pointerHover } from "../../scripts/touchHover";
 import { composerSendOn } from "../renderer/screens/chat/composerModel";
 import { resized, sidebarHidden } from "../renderer/screens/shell/sidebarState";
 import { PHONE, TOUCH } from "../renderer/ui/lib/touch";
+import { sideX } from "../renderer/ui/primitives/ContextMenuPanel";
 import { above, covered } from "./touch";
 
 describe("the keyboard", () => {
@@ -59,4 +60,9 @@ it("a tablet turned upright keeps the list, a computer's window made narrow hide
 it("a hover's look is a pointer's alone, at the weight it had", () => {
   expect(pointerHover(".a:hover > .b")).toBe(".a:hover:where(html:not([data-touch]) *) > .b");
   expect(pointerHover(".a:focus, .hover")).toBe(".a:focus, .hover");
+});
+
+it("a menu held open mid-phone keeps to a side with room for it, and opens at the press anywhere else", () => {
+  expect([20, 180, 220, 390].map((x) => sideX(x, 400, true))).toEqual([20, 100, 300, 390]);
+  expect(sideX(200, 400, false)).toBe(200);
 });

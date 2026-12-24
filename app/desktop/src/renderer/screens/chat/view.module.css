@@ -141,6 +141,10 @@
 .island > * {
   pointer-events: auto;
 }
+/* Over a phone's keyboard there is room for one box to type in: a card's, while that is the one. */
+:root[data-phone][data-keyboard] .stage:has(.scroller :focus) .island {
+  visibility: hidden;
+}
 /* Over the pill: a band as tall as a capsule and its gaps, empty or not, where the island (Island.tsx) and what needs
    you float, together in its middle. The capsules sit on its bottom, a gap over the pill; the island's card opens
    upward from it, over the conversation, which keeps its place (ChatScreen counts the band at its own height). */

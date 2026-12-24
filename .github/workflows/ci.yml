@@ -413,6 +413,13 @@ jobs:
         # SIGUSR1, and both MP4s must be H.264 with frames.
         if: steps.scope.outputs.run == 'true'
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/record-smoke.ts
+      - name: The web app in Safari's engine, at an iPhone's and an iPad's size
+        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts).
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install --with-deps webkit
+          pnpm build:web
+          node scripts/web-touch-check.ts
 
   desktop-budgets-parts:
     # app/desktop's Linux perf budgets on the test build, on each PR and batch, so a PR that regresses them never merges:

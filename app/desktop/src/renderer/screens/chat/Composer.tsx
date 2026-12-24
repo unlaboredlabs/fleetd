@@ -503,7 +503,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     () => (
       // While the lead works, how to have it read this now: the pill has no room beside its words for a line of hints.
       <Tooltip content={working === true ? `Send · ${nowKeys()} stops its step and sends now` : "Send"}>
-        <Button variant="primary" size="md" iconOnly aria-label="Send" disabled={!sendable} onClick={() => latest.current.send()}>
+        {/* A press leaves the caret in the box, and with it a phone's keyboard, for the next message. */}
+        <Button variant="primary" size="md" iconOnly aria-label="Send" disabled={!sendable} onMouseDown={(e) => e.preventDefault()} onClick={() => latest.current.send()}>
           <ArrowUp />
         </Button>
       </Tooltip>
