@@ -14,8 +14,8 @@ mod keycap;
 pub(crate) mod light;
 pub mod menu;
 mod segmented;
-mod sheet;
 mod select;
+mod sheet;
 mod switch;
 pub(crate) mod toast;
 
@@ -30,7 +30,7 @@ pub use group::{fold, group, note};
 pub use keycap::keycap;
 pub use menu::{At, Item, Menu, item, submenu};
 pub use segmented::segmented;
-pub use sheet::{Sheet, sheet, sheet_room};
 pub use select::Selects;
+pub use sheet::{Sheet, sheet, sheet_room};
 pub use switch::switch;
 pub use toast::Toast;
