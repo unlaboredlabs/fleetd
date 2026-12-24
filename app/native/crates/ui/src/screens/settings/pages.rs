@@ -363,12 +363,11 @@ pub static PAGES: [Entry; 24] = [
     page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, |s, cx| automations::skills(s, cx).into())
         .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"])
         .unwritten(),
-    page(Page::Automations, "Automations", At::Bot, has_bot, |s, cx| automations::page(s, cx).into())
+    page(Page::Automations, "Automations", At::Bot, has_bot, automations::page)
         .also(&["schedule", "cron", "webhook", "recurring", "run now", "trigger"])
         .finds(&[
-            find("automations.checkin", "Daily check-in", &["check in", "morning", "offer", "preset"]),
-        ])
-        .unwritten(),
+            find("automations.list", "Daily check-in", &["check in", "morning", "offer", "preset"]),
+        ]),
     page(Page::Rules, "Rules & access", At::Bot, has_bot, bots::rules)
         .also(&["bot rules", "permissions"])
         .finds(&[

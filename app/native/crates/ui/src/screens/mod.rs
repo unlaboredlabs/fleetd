@@ -148,8 +148,9 @@ screens! {
         files,
         blocks,
         newbot,
-        automations,
         settings,
+        // Its dialogs open over Settings.
+        automations,
         connections,
         machines,
         bots,
