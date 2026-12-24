@@ -453,8 +453,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     shown === undefined && unreachable(state.hub) && !hubSays.hold ? (
       <EmptyState
         icon="offline"
-        title="Can't Reach the Workspace"
-        body={`${paired.hubName} isn't answering. Check that this ${DEVICE} is on the workspace's network, or its VPN, and that the workspace is running.`}
+        title={paired.cloud === true ? "Reconnecting" : "Can't Reach the Workspace"}
+        body={paired.cloud === true ? `Your work carries on. If this lasts, check that this ${DEVICE} is online.` : `${paired.hubName} isn't answering. Check that this ${DEVICE} is on the workspace's network, or its VPN, and that the workspace is running.`}
         action={{
           label: "Try Again",
           onPress: () => {

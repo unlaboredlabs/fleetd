@@ -9,6 +9,7 @@
 // switch per kind (D574) to turn on. Pure, so it is unit-tested. The phone app runs it
 // too, on Hermes, which has no Array toSorted: each list here sorts its own fresh copy instead.
 import type { BrowserSession, MachineRolesEntry, PrRow, SimModel } from "../../../shared/contracts";
+import { FLEETD_COMPUTERS, RUNNER_ID } from "../../../shared/providers";
 
 export type ScreenKind = "browser" | "ios" | "android" | "linux_desktop" | "mac";
 
@@ -40,9 +41,9 @@ interface HostChoice {
 }
 
 /** The agents' Mac offers only Apple's kinds, whatever an older hub or node of it says it has ready; an iPhone is only
- * a Mac's that lends simulators (it, or a Mac that runs agents). */
-const offers = (m: Pick<MachineRolesEntry, "mac" | "sims">, kind: ScreenKind): boolean =>
-  kind === "ios" ? m.mac !== undefined || m.sims !== undefined : kind === "mac" || m.mac === undefined;
+ * a Mac's that lends simulators (it, or a Mac that runs agents); fleetd's computers are never a Mac. */
+const offers = (m: Pick<MachineRolesEntry, "machineId" | "mac" | "sims">, kind: ScreenKind): boolean =>
+  m.machineId === RUNNER_ID ? !APPLE.has(kind) : kind === "ios" ? m.mac !== undefined || m.sims !== undefined : kind === "mac" || m.mac === undefined;
 
 const ready = (m: MachineRolesEntry, kind: ScreenKind): boolean =>
   offers(m, kind) && m.roles.includes("sessions") && m.hostsOthers && (m.hosts ?? []).some((h) => h.host === HOST[kind] && h.ready);
@@ -106,6 +107,11 @@ const NEEDS: Readonly<Record<ScreenKind, string>> = {
 
 /** One machine's reason, ranked: the one that fixes it soonest first. */
 const machineOff = (m: MachineRolesEntry, kind: ScreenKind): (OffReason & { readonly rank: number }) | null => {
+  // Nobody here updates or repairs fleetd's own computers: not ready, and nothing to press.
+  if (m.machineId === RUNNER_ID) {
+    const kindReady = m.hostsOthers && (m.hosts ?? []).some((h) => h.host === HOST[kind] && h.ready);
+    return m.online && kindReady ? null : { rank: 5, why: `${FLEETD_COMPUTERS} can’t open ${LOWER[kind]} right now. Try again in a few minutes.`, short: "Not ready", fix: "none" };
+  }
   const machine = { machineId: m.machineId, name: m.name };
   const noun = PLURAL[kind];
   const old = `${m.name}’s fleetd is too old to host screens from here.`;

@@ -9,7 +9,7 @@
 import { Plus } from "lucide-react";
 import type { RefCallback } from "react";
 import type { Machine } from "../../../shared/contracts";
-import { useData, useToolQuery } from "../../src/data/react";
+import { useData, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { selectMachines, selectNotLive } from "../../src/data/selectors";
 import { known } from "../../src/data/store";
 import { Button, Text, Truncate } from "../../ui";
@@ -56,6 +56,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
   const slots = useData((st) => (known(st) ? (st.live.slots ?? st.slots) : undefined));
   const nowMs = useNow(true, 60_000);
   const machines = useTeamMachines();
+  const ours = useNoOwnMachine();
   // With none yet, a search for "add machine" lands on the empty list's own button.
   const noneRef = useReveal<HTMLDivElement>("hub.add-machine");
   const rolesRef = useReveal<HTMLElement>("hub.roles");
@@ -75,7 +76,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
             <GroupNote>Loading…</GroupNote>
           ) : machines.length === 0 ? (
             <div ref={noneRef} className={a.none} data-machines-none="">
-              <Text tone="quiet">No machines yet</Text>
+              <Text tone="quiet">{ours ? "None of your own" : "No machines yet"}</Text>
               {onAdd === undefined ? null : <AddMachineButton onClick={onAdd} />}
             </div>
           ) : (

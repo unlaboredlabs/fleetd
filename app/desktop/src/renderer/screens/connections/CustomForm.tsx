@@ -9,6 +9,7 @@
 import { KeySquare, Lock, X } from "lucide-react";
 import { useState } from "react";
 import type { McpServer, McpServerSetOutput, VaultItemSummary } from "../../../shared/contracts";
+import { machineLabel } from "../../../shared/providers";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, Field, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, SecretInput, Segmented, Select, Tooltip } from "../../ui";
@@ -138,7 +139,7 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   // The saved server predates the browser sign-in. Only the subsequent test can ask for it again.
   const signInWanted = phase.kind === "tested" && !("error" in phase.tested) && phase.tested.result.signIn === true;
   const works = tested !== null && !("error" in tested) && tested.result.error === undefined && tested.result.signIn !== true;
-  const result = tested === null || signInWanted ? null : testLine(tested, "machineId" in tested ? (machines[tested.machineId]?.name ?? tested.machineId) : "", phase.kind === "tested" ? phase.server : undefined);
+  const result = tested === null || signInWanted ? null : testLine(tested, "machineId" in tested ? (machineLabel(machines, tested.machineId)) : "", phase.kind === "tested" ? phase.server : undefined);
   const busy = phase.kind === "saving" || phase.kind === "testing" || phase.kind === "signin";
   const putValue = (ix: number, value: DraftValue) => change({ values: draft.values.map((v, i) => (i === ix ? value : v)) });
   const addValue = () => change({ values: [...draft.values, command ? pasteValue("", "") : draft.values.length === 0 ? pasteValue("Authorization", "Bearer ") : pasteValue("", "")] });
