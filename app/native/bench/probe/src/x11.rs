@@ -289,6 +289,7 @@ pub fn main() -> Res<()> {
         let took = Duration::from_secs(4);
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
         out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
+    }
     for part in parts.iter().filter_map(|p| p.strip_prefix("wheel:")) {
         let (at, name) = part.split_once(':').ok_or("wheel:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;

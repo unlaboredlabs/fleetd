@@ -10,17 +10,18 @@ pub fn said(t: &Theme, words: &str, style: TextStyle, color: Color) -> El {
         let Some(len) = rest[a + 1..].find('`') else {
             break;
         };
-        // The code's ground is wider than its letters: a hair of space keeps it off its neighbours.
+        // The code's ground is wider than its letters: a space keeps it off its neighbours.
+        // One of the face itself: a hair space comes from another face, which isn't there yet the first time.
         out.push_str(&rest[..a]);
         if a > 0 {
-            out.push('\u{200a}');
+            out.push('\u{a0}');
         }
         let from = out.len();
         out.push_str(&rest[a + 1..a + 1 + len]);
         spans.push(inline(t, from, out.len(), style.size));
         rest = &rest[a + len + 2..];
         if !rest.is_empty() {
-            out.push('\u{200a}');
+            out.push('\u{a0}');
         }
     }
     out.push_str(rest);
