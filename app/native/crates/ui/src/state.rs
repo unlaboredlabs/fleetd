@@ -72,12 +72,14 @@ impl State {
         self.more = false;
         self.screens.chat.opened(&bot, self.drafts.get(&bot));
         self.open = Some(bot);
+        crate::screens::chat::beside::fed(self);
         crate::screens::bot(self);
     }
 
     pub fn apply(&mut self, event: Event) {
         crate::screens::signin::heard(self, &event);
         crate::screens::trouble::heard(self, &event);
+        crate::screens::settings::told(self, &event);
         match event {
             Event::Conn(conn) => {
                 self.conn = conn;
@@ -138,7 +140,10 @@ impl State {
                 }
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
-                self.screens.chat.page(&messages, unread);
+                if self.screens.chat.page(&messages, unread) {
+                    let why = "The older messages didn’t load.";
+                    self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
+                }
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
             }
@@ -158,9 +163,6 @@ impl State {
                 }
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
-            Event::Saved { attachment, result } => {
-                crate::screens::chat::saved(self, &attachment, result);
-            }
             Event::Image { attachment, bytes } => {
                 self.cards.image(&attachment, &bytes);
                 self.screens.chat.pictures.came(attachment, bytes);

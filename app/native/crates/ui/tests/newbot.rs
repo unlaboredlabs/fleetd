@@ -318,10 +318,10 @@ fn only_an_admin_has_the_switch_for_merging_and_deletes_a_bot() {
 }
 
 /// Where the rows of a bot's menu are, after its place in the list; the lines between them count.
-const RENAME: usize = 5;
-const PATH: usize = 7;
-const ARCHIVE: usize = 9;
-const DELETE: usize = 11;
+const RENAME: usize = 4;
+const PATH: usize = 6;
+const ARCHIVE: usize = 8;
+const DELETE: usize = 10;
 
 #[test]
 fn a_new_name_takes_the_place_of_the_old_one() {

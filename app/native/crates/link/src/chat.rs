@@ -210,6 +210,10 @@ pub fn message(
             out.files.push(file(a));
         }
     }
+    let quotes = out.author == Author::Human && reply_of(&m.text).is_some();
+    if quotes || m.text.contains("fleetd-block") {
+        out.written = Some(m.text.as_str().into());
+    }
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.
         (Author::Lead, true, Some(answers)) => out.parts.push(Part {
