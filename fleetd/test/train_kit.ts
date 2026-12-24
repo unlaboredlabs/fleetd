@@ -87,6 +87,8 @@ export type FakePull = {
   merged: boolean;
   mergeSha?: string;
   mergedAt?: string;
+  /** When something last happened on it, where a test sets it: else its merge or its branch's last push. */
+  updatedAt?: string;
   labels: string[];
   draft: boolean;
   comments: string[];
@@ -196,6 +198,7 @@ export class FakeGh implements GhRunner {
   }
 
   pullJson(n: number, p: FakePull): Record<string, unknown> {
+    const updated = p.updatedAt ?? p.mergedAt ?? this.activity(`refs/heads/${p.branch}`)[0]?.timestamp ?? "2026-10-16T09:00:00Z";
     return {
       number: n,
       title: p.title,
@@ -210,7 +213,8 @@ export class FakeGh implements GhRunner {
       draft: p.draft,
       user: { login: "ada-lovelace", type: "User" },
       created_at: "2026-10-16T09:00:00Z",
-      updated_at: "2026-10-17T12:00:00Z",
+      updated_at: updated,
+      closed_at: p.state === "closed" ? (p.mergedAt ?? updated) : null,
       merged_by: p.merged ? { login: "ada-lovelace", type: "User" } : null,
       mergeable: p.mergeable ?? null,
       mergeable_state: p.mergeable === true ? "clean" : p.mergeable === false ? "dirty" : "unknown",
@@ -444,7 +448,9 @@ export class FakeGh implements GhRunner {
     if (a === "pulls" && parts.length === 1 && method === "GET") {
       const head = q("head")?.split(":")[1];
       const state = q("state") ?? "open";
-      return pullsOf((p) => (state === "all" || p.state === state) && (head === undefined || p.branch === head));
+      const found = pullsOf((p) => (state === "all" || p.state === state) && (head === undefined || p.branch === head));
+      if (q("sort") !== "updated") return found;
+      return ok((JSON.parse(found.stdout) as { updated_at: string }[]).sort((x, y) => Date.parse(y.updated_at) - Date.parse(x.updated_at)));
     }
     if (a === "pulls" && parts.length === 1 && method === "POST") {
       const n = 100 + this.pulls.size;

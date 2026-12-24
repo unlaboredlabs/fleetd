@@ -44,6 +44,7 @@ import {
   type MergeOutcome,
   type OpenPull,
   type Pull,
+  type PullTimes,
   type ReadRequirements,
   type RepoMade,
   type RunJob,
@@ -1121,15 +1122,16 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
-  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). `more`: the page was full. */
-  async pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; before?: string }[]; more: boolean }> {
-    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, branch, when, and the commit before it (undefined: it made the branch). `more`: the page was full. */
+  async pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; branch: string; before?: string }[]; more: boolean }> {
+    const list = await this.json<{ ref?: string; before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
     const pushes = list.flatMap((a) => {
       const [sha, before] = [String(a.after).toLowerCase(), String(a.before).toLowerCase()];
       const at = Date.parse(String(a.timestamp));
       // One with no commit after it took the branch away.
       if (Number.isNaN(at) || !isSha(sha) || !isSha(before) || /^0+$/.test(sha)) return [];
-      return [/^0+$/.test(before) ? { sha, at } : { sha, at, before }];
+      const push = { sha, at, branch: branch ?? String(a.ref).replace(/^refs\/heads\//, "") };
+      return [/^0+$/.test(before) ? push : { ...push, before }];
     });
     return { pushes, more: list.length >= 100 };
   }
@@ -1205,6 +1207,12 @@ export class TrainGitHub implements HostApi {
       typeof (v as any)?.default_branch === "string" ? (v as any) : undefined,
     );
     return r.default_branch;
+  }
+
+  /** The repo's newest 100 PRs, open or not, the one that changed last first. `more`: the page was full. */
+  async recentPulls(repo: string): Promise<{ pulls: PullTimes[]; more: boolean }> {
+    const pulls = await this.json<PullTimes[]>("GET", `repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+    return { pulls, more: pulls.length >= 100 };
   }
 
   /** The repo's open PRs, newest first (one page). */

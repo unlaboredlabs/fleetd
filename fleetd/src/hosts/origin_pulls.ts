@@ -140,6 +140,7 @@ export function originPulls(api: Api, appId?: string) {
     },
     async closedBy() { return undefined; }, // No timeline over REST.
     async pullEvents() { return undefined; },
+    async recentPulls() { return { pulls: [], more: false }; },
     async editReviewComment(repo, id, body, n) {
       ensure(typeof id === "string");
       if (!(await comments(repo, n)).some(c => c.id === id && c.author?.kind === "app" && (!appId || c.author.id === appId))) return false;

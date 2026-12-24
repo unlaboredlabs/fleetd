@@ -30,22 +30,25 @@ Every key is optional. With no required checks and no list, the train waits for 
 A check that fails outside this set still blocks the merge, unless it's in `afterMerge`. Checks from other CI
 providers (CircleCI, Buildkite, Jenkins) count too.
 
-The train stops waiting for such a provider once it's gone: it stayed silent on two pushes in a row after its last
-report, for at least 15 minutes each. Pushes to the PR count, reviewed or not, and so do pushes to the default branch if
-the provider has reported on such a push before. What it reported on a PR's own commits, before they were merged, doesn't
-make it one that runs on the default branch. The PR's newest push always gets its 15 minutes. With nothing else to wait
-for, the PR merges on its review alone.
+Once a provider has reported in the repo, on a PR or on the default branch, every PR waits for it until it's gone. It's
+gone once two different PR heads stayed silent: each pushed after the provider's last report on a PR, and each the head
+of its open PR for at least 15 minutes, not at the same time. This PR's heads count, and so do other PRs'. With nothing
+else to wait for, the PR then merges on its review alone, and the train's status on it names the provider and the last
+commit it reported on.
 
-A PR waits for a provider that reported on its own earlier pushes or on the default branch: on one of its 10 newest
-commits, or on one of its 100 newest pushes if the train has read that report since it started. A provider seen only on other PRs isn't
-waited for.
+- **Late isn't gone.** The PR's newest push always gets its 15 minutes, again when the PR is marked ready.
+- **One silent head isn't enough.** If your repo has a single PR with a single push, push to it once more.
+- **Only PRs decide.** Pushes to the default branch, to a batch's branch or to a branch with no PR show neither that a
+  provider is gone nor that it isn't. A check that runs only on the default branch stops holding PRs after two silent
+  heads.
+- **Doubt means waiting.** Heads of drafts and of PRs that changed in the last 15 minutes don't count, nor do heads
+  pushed before the provider first reported. When GitHub's list of 100 pushes or 100 PRs is full, only heads pushed at
+  least 45 minutes after its oldest entry count. A list the train can't read means that the PR waits.
 
-The last report is the newest of those on the PR's pushes, the default branch's 10 newest commits, the repo's 100 newest
-pushes (not those to forks), and any the train has read since it started. If the repo has 100 pushes or more, one
-counts as silent only if it came at least 45 minutes after the oldest of the 100. A check that runs again on a commit
-older than those 100 pushes can be missed if the train never read it, or read it only before a restart. If your repo
-can't accept that, make the check required: the train always waits for a required check, one your `train.json` names, and
-a workflow that runs on the PR.
+If your CI skips some PRs on purpose and is then more than 15 minutes late on another, that PR can merge without it. To
+rule that out, make the check required on the base branch: the train always waits for a required check, for one your
+`train.json` names, and for a workflow that runs on the PR. The train can also miss a report that GitHub doesn't list for
+it: one on an older commit of a PR from a fork, or a check run again on a commit older than the 100 newest pushes.
 
 If you rename a job, update the list in the same PR. The train warns when a listed check never runs.
 
@@ -55,7 +58,8 @@ If you rename a job, update the list in the same PR. The train warns when a list
   to 2 hours.
 - A failed check is re-run once. If it passes, the train counts it as flaky and carries on.
 - When no check starts within 15 minutes, fleetd tells the agent that wrote the PR, or its lead if it can't be reached.
-  The note names the last check it saw, its provider and the commit it reported on.
+  The note names the last check it saw, its provider and the commit it reported on. If that provider is gone, one more
+  push to a PR settles it.
 - CI that runs out of time isn't sent back to the agent. If it finishes green later, the PR goes back in line.
 
 ## Skip slow jobs when PRs are tested together {#scarce-runners}

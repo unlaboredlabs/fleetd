@@ -86,6 +86,9 @@ export type Pull = {
   deletions?: number;
 };
 
+/** A PR's head, and when it opened, closed and last changed, as a PR and a PR list both tell them. */
+export type PullTimes = Pick<Pull, "number" | "head" | "draft" | "created_at"> & { closed_at?: string | null; updated_at?: string | null };
+
 /** The label that keeps a PR off the train until someone takes it off. */
 export const HOLD_LABEL = "hold";
 
@@ -202,6 +205,8 @@ export type HostPulls = {
   pullsFor(repo: string, branch: string, state: string): Promise<Pull[]>;
   /** The repo's open PRs, newest first (one page). */
   openPulls(repo: string): Promise<OpenPull[]>;
+  /** The repo's newest 100 PRs, open or not, the one that changed last first; none when the host doesn't list its pushes. `more`: there may be others. */
+  recentPulls(repo: string): Promise<{ pulls: PullTimes[]; more: boolean }>;
   /** Changes the PR's `title`, `body`, `base` or `state`. */
   editPull(repo: string, n: number, fields: [string, string][]): Promise<void>;
   /** Comments with why, then closes it. `once`: no comment when the PR already has that one. */
@@ -320,8 +325,8 @@ export type HostCode = {
   commitFiles(repo: string, sha: string): Promise<ChangedFile[]>;
   /** Each path's last changes on the commit `at`, newest first. */
   history(repo: string, at: string, paths: string[]): Promise<Version[][]>;
-  /** The newest pushes to `branch`, or to all of the repo's, newest first: each one's commit, when, and the commit before it; none when the host doesn't list them. `more`: older ones may be missing. */
-  pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; before?: string }[]; more: boolean }>;
+  /** The newest pushes to `branch`, or to all of the repo's, newest first: each one's commit, branch, when, and the commit before it; none when the host doesn't list them. `more`: older ones may be missing. */
+  pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; branch: string; before?: string }[]; more: boolean }>;
   /** The push that made `sha` the head of `branch`; undefined when the host doesn't list it. */
   headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined>;
   /** The files that differ between `before` and `sha`; undefined when the host may not list them all. */

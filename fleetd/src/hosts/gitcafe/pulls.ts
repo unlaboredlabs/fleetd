@@ -199,6 +199,9 @@ export function pulls(api: Api): Omit<HostPulls, "pullFiles" | "addedFiles"> {
     async pullEvents() {
       return undefined;
     },
+    async recentPulls() {
+      return { pulls: [], more: false };
+    },
     async closedBy() {
       return undefined;
     },
