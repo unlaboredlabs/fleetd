@@ -14,7 +14,7 @@ import { type FakePull, git, Kit, PROJECT, REPO } from "./train_kit.ts";
 export type Other = "gitcafe" | "origin";
 const KEYS: Record<Other, string> = { gitcafe: "git.cafe", origin: "origin.cursor.com" };
 
-const CANT = ["updateBranch", "createBranch", "mergeInto", "revertPull", "turnOffStrict", "scheduledRuns", "workflowRun", "runJobs", "rerunJob", "rerunFailedJobs", "rerunRun", "createRepo"];
+const CANT = ["updateBranch", "createBranch", "mergeInto", "revertPull", "turnOffStrict", "scheduledRuns", "workflowRun", "runJobs", "rerunJob", "rerunFailedJobs", "rerunRun", "cancelRun", "createRepo"];
 const NO_DIFF = ["diff", "patchId", "patchIdFrom", "commitPatchId"];
 
 /** These hosts read the checks of a commit by its whole id: neither takes a branch's name, as GitHub does. */

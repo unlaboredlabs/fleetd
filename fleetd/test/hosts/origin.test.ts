@@ -387,7 +387,7 @@ test("local answers, unsupported methods and incomplete evidence never issue req
   for (const value of await Promise.all([
     c.createRepo({ name: "test", private: true }, "acme"), c.updateBranch(repo, 17), c.mergeInto(repo, "main", head, "message"),
     c.revertPull(repo, 17, "undo"), c.scheduledRuns(repo, "main"), c.runJobs(repo, 1), c.workflowRun(repo, 1),
-    c.jobLog(repo, 1), c.rerunJob(repo, 1), c.rerunRun(repo, 1), c.rerunFailedJobs(repo, 1),
+    c.jobLog(repo, 1), c.rerunJob(repo, 1), c.rerunRun(repo, 1), c.cancelRun(repo, 1), c.rerunFailedJobs(repo, 1),
     c.turnOffStrict(repo, "main", { classic: true, rulesets: [], orgRulesets: [] }),
   ])) expect(value).toEqual(UNSUPPORTED);
   for (const f of [() => c.diff(repo, base, head), () => c.patchId(repo, "main", head), () => c.patchIdFrom(repo, base, head),
