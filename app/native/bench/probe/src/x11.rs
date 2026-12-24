@@ -208,6 +208,22 @@ pub fn main() -> Res<()> {
             let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
             let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / 30 % 2]))?;
             out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
+        } else if let Some(part) = part.strip_prefix("drag:") {
+            let (at, name) = part.split_once(':').ok_or("drag:<x>,<y>:<name>")?;
+            let Area(x, y, ..) = spot(at)?;
+            w.point(Area(x, y, 0, 0))?;
+            let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
+            w.x.xtest_fake_input(4, 1, 0, w.root, 0, 0, 0)?;
+            let drawn = w.pictures(took, |w, i| {
+                // Out to the left and back, a second and a bit each way.
+                let far = 150 - (i as i32 * 2 % 300 - 150).abs();
+                let x = w.at.0 + x - far as i16;
+                w.x.xtest_fake_input(6, 0, 0, w.root, x, w.at.1 + y, 0)?;
+                Ok(w.x.flush()?)
+            })?;
+            w.x.xtest_fake_input(5, 1, 0, w.root, 0, 0, 0)?;
+            w.x.flush()?;
+            out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
         } else if let Some(part) = part.strip_prefix("over:") {
             let (y, name) = part.split_once(':').ok_or("over:<y>:<name>")?;
             let y: i16 = y.parse()?;

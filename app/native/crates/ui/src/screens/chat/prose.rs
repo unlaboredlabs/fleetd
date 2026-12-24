@@ -370,5 +370,7 @@ pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[b
         .key(id.to_string())
         .w_full()
         .scroll_x()
-        .child(grid)
+        // As wide as the chat, or as its words need at least: what the table may fill, and how far it scrolls.
+        .grid_columns(&[GridTrack::minmax(GridTrack::min_content(), GridTrack::fr(1.0))])
+        .child(row().child(grid))
 }
