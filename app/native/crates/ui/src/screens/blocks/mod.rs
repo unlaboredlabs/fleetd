@@ -1,12 +1,15 @@
 //! Charts, tables, diffs and the other blocks in chats and reports.
 
+pub(crate) mod cards;
 mod chart;
 mod checks;
+pub(crate) mod code;
 mod diagram;
 mod document;
 pub mod format;
 mod heat;
 mod layout;
+mod paint;
 mod pen;
 pub mod plot;
 pub mod spec;
@@ -19,7 +22,7 @@ use std::hash::{Hash, Hasher};
 use rune::{El, row, text};
 
 use super::Part;
-use super::chat::{code, prose::Ink};
+use super::chat::prose::Ink;
 use crate::theme;
 pub use document::document;
 use pen::Pen;
@@ -92,26 +95,30 @@ pub fn fence(ink: Ink, s: &State, id: &str, lang: &str, source: &str, wide: f32,
                 Body::Checks(c) => checks::draw(p, head, c),
             }
         }
-        Err(bad) => broken(p, ink, kind, source, bad),
+        Err(bad) => {
+            let data = match &bad.table {
+                Some(data) => grid(p, kind.name(), &bad.title, data),
+                None => code::block(ink, id, "json", source),
+            };
+            broken(p, kind.name(), bad.title, &bad.why, data)
+        }
     })
 }
 
-fn broken(p: Pen, ink: Ink, kind: Kind, source: &str, bad: spec::Bad) -> El {
+/// The data of a block that can't be drawn, as a table inside its card.
+fn grid(p: Pen, kind: &str, title: &str, (columns, rows): &spec::Grid) -> El {
+    let rows: Vec<Vec<table::Cell>> = rows.iter().map(|r| r.iter().map(|c| table::Cell::read(c)).collect()).collect();
+    let label = if title.is_empty() { format!("The {kind}'s data") } else { title.into() };
+    let inner = Pen { wide: (p.wide - 2.0 * pen::CARD).max(1.0), ..p };
+    table::draw(inner, &label, columns, &rows, false)
+}
+
+fn broken(p: Pen, kind: &str, title: String, why: &str, data: El) -> El {
     let t = p.t;
-    let this = if kind.name().ends_with('s') { "these" } else { "this" };
-    let said = text(format!("Couldn't draw {this} {}: {}.", kind.name(), bad.why));
+    let this = if kind.ends_with('s') { "these" } else { "this" };
+    let said = text(format!("Couldn't draw {this} {kind}: {why}."));
     let said = said.font(theme::sm()).color(t.quiet).wrap().selectable(true).min_w(0.0).grow(1.0);
     let note = row().w_full().items_start().gap(8.0).child(pen::warn(14.0, t.warning).mt(2.0)).child(said);
-    let inner = Pen { wide: (p.wide - 2.0 * pen::CARD).max(1.0), ..p };
-    let data = match &bad.table {
-        Some((columns, rows)) => {
-            let rows: Vec<Vec<table::Cell>> =
-                rows.iter().map(|r| r.iter().map(|c| table::Cell::read(c)).collect()).collect();
-            let label = if bad.title.is_empty() { format!("The {}'s data", kind.name()) } else { bad.title.clone() };
-            table::draw(inner, &label, columns, &rows, false)
-        }
-        None => code::block(ink, p.id, "json", source),
-    };
-    let title = spec::Head { title: bad.title, subtitle: String::new() };
+    let title = spec::Head { title, subtitle: String::new() };
     pen::card(t).children(pen::heading(t, &title, vec![])).child(note).child(data.w_full())
 }

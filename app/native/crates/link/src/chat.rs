@@ -2,16 +2,12 @@
 //! makes in the list. The rules are today's app's (`shared/chatActivity.ts`, `chat/bubbles.ts`, `shell/latest.ts`).
 use std::borrow::Cow;
 
+use crate::blocks::{self, Block};
 use crate::json::Json;
-use crate::model::{
-    Author, Block, ChartKind, CheckItem, DiffFile, File, Image, Message, Part, Person, Quote, Relay,
-};
+use crate::model::{Author, File, Image, Message, Part, Person, Quote, Relay};
 use crate::shapes::{Answered, Attachment, MessageIn, PartIn, PersonRef, State, Who};
 use crate::wire::Wire;
 use crate::words::{flat, plain, reply_of, unfenced};
-
-/// The block schema this build reads (the hub's `BLOCK_VERSION`).
-const BLOCK_VERSION: u64 = 1;
 
 /// Who is signed in, and what people are called now.
 pub trait People {
@@ -288,7 +284,7 @@ fn file(a: Attachment) -> File {
 }
 
 fn part(p: PartIn, words: &str, answered: impl FnOnce(&[String]) -> Option<String>) -> Part {
-    let mut block = p.block.as_ref().and_then(|b| read_block(b.json()));
+    let mut block = p.block.as_ref().and_then(|b| blocks::read(b.json()));
     let mut asks = false;
     if let Some(Block::Ask {
         options,
@@ -315,154 +311,6 @@ fn part(p: PartIn, words: &str, answered: impl FnOnce(&[String]) -> Option<Strin
         asks,
         dismissed: p.dismissed,
     }
-}
-
-/// The block, when this build can draw it: a kind and version it knows, with the fields its drawing reads.
-fn read_block(b: Json<'_>) -> Option<Block> {
-    if b.get("v")?.u64()? != BLOCK_VERSION {
-        return None;
-    }
-    let text = |key: &str| word(b, key).map(Cow::into_owned).unwrap_or_default();
-    let strings = |j: Json<'_>| -> Option<Vec<String>> {
-        j.items()?.map(|s| s.str().map(Cow::into_owned)).collect()
-    };
-    let title = text("title");
-    Some(match &*word(b, "kind")? {
-        "table" => Block::Table {
-            title,
-            columns: strings(b.get("columns")?)?,
-            rows: b
-                .get("rows")?
-                .items()?
-                .map(strings)
-                .collect::<Option<_>>()?,
-        },
-        "chart" => {
-            let x = strings(b.get("x")?)?;
-            let series: Vec<(String, Vec<Option<f64>>)> = b
-                .get("series")?
-                .items()?
-                .map(|s| {
-                    let values: Vec<_> = s.get("values")?.items()?.map(|v| v.f64()).collect();
-                    let name = word(s, "name").unwrap_or_default().into_owned();
-                    (values.len() == x.len()).then_some((name, values))
-                })
-                .collect::<Option<_>>()?;
-            if x.is_empty() || series.is_empty() {
-                return None;
-            }
-            let yes = |key: &str| b.get(key).and_then(Json::bool) == Some(true);
-            Block::Chart {
-                kind: match word(b, "chart").as_deref() {
-                    Some("bar") => ChartKind::Bar,
-                    Some("area") => ChartKind::Area,
-                    _ => ChartKind::Line,
-                },
-                title,
-                unit: text("unit"),
-                stacked: yes("stacked"),
-                horizontal: yes("horizontal"),
-                x,
-                series,
-            }
-        }
-        "diff" => match (b.get("files"), b.get("pr")) {
-            (Some(files), None) => Block::Diff {
-                title,
-                files: files
-                    .items()?
-                    .map(|f| {
-                        let patch = strings(f.get("hunks")?)?.join("\n");
-                        let count = |c: char| patch.lines().filter(|l| l.starts_with(c)).count();
-                        Some(DiffFile {
-                            path: word(f, "path")?.into_owned(),
-                            added: count('+') as u32,
-                            removed: count('-') as u32,
-                            patch,
-                        })
-                    })
-                    .collect::<Option<_>>()?,
-            },
-            // A pull request's changes: it opens there.
-            (None, Some(pr)) => pull(pr)?,
-            _ => return None,
-        },
-        "pr" => pull(b)?,
-        "agent" => match (word(b, "taskId"), b.get("threadRef")) {
-            (Some(id), None) => Block::Agent {
-                id: id.into_owned(),
-                title: String::new(),
-                state: String::new(),
-            },
-            (None, Some(thread)) => Block::Agent {
-                id: word(thread, "threadId")?.into_owned(),
-                title: String::new(),
-                state: String::new(),
-            },
-            _ => return None,
-        },
-        "checklist" => Block::Checklist {
-            title,
-            items: b
-                .get("items")?
-                .items()?
-                .map(|i| {
-                    Some(CheckItem {
-                        text: word(i, "text")?.into_owned(),
-                        done: i.get("done").and_then(Json::bool) == Some(true),
-                        active: i.get("active").and_then(Json::bool) == Some(true),
-                    })
-                })
-                .collect::<Option<_>>()?,
-        },
-        kind @ ("image" | "file" | "clip") => {
-            let number = |key: &str| b.get(key).and_then(Json::u64).unwrap_or(0);
-            let (attachment, name) = (word(b, "attachmentId")?.into_owned(), text("name"));
-            let caption = text("caption");
-            if kind == "image" {
-                Block::Image {
-                    image: Image {
-                        attachment,
-                        name,
-                        width: number("width") as u32,
-                        height: number("height") as u32,
-                    },
-                    caption,
-                }
-            } else {
-                Block::File {
-                    file: File {
-                        attachment,
-                        name,
-                        bytes: number("bytes"),
-                        mime: text("mime"),
-                    },
-                    caption,
-                }
-            }
-        }
-        "ask" => {
-            let options = b.get("options").map(strings).unwrap_or(Some(Vec::new()))?;
-            if options.is_empty() && b.get("options").is_some() {
-                return None;
-            }
-            Block::Ask {
-                question: word(b, "question")?.into_owned(),
-                options,
-                answered: None,
-            }
-        }
-        _ => return None,
-    })
-}
-
-fn pull(b: Json<'_>) -> Option<Block> {
-    Some(Block::Pr {
-        repo: word(b, "repo")?.into_owned(),
-        number: b.get("number")?.u64()?,
-        title: word(b, "title").unwrap_or_default().into_owned(),
-        state: String::new(),
-    })
 }
 
 /// A person's message as an answer to a lead's ask.

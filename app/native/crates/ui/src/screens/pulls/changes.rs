@@ -633,7 +633,7 @@ mod tests {
             let of = |s: &Span| &d.page.words(i)[s.start as usize..s.end as usize];
             all[i].iter().map(of).collect()
         };
-        assert_eq!(said(0), ["let", "1", "/* one"]);
+        assert_eq!(said(0), ["let", "=", "1", "/* one"]);
         assert_eq!(said(1), ["two"]);
         assert_eq!(said(2), ["é */", "let"]);
         assert_eq!(said(3), ["gone \"é\""]);
