@@ -287,7 +287,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
 }
 
 /// The small round button of a line's own: the arrow keys reach it, Tab passes it by.
-pub(super) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
+pub(crate) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
     row()
         .center()
         .size(28.0, 28.0)

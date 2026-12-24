@@ -1,8 +1,10 @@
-//! The blocks of a report in a real window: read with the pointer and the keys, sorted, switched, copied.
+//! The blocks of a report and of a chat in a real window: read with the pointer and the keys, sorted, switched, copied.
 
 use std::cell::Cell;
 use std::sync::Arc;
 
+use link::json::Json;
+use link::model::{Author, Bot, BotId, Event, Message, Part};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
 use ui::screens::blocks;
@@ -100,6 +102,125 @@ fn lines(rt: &Runtime<State>, table: &str) -> Vec<String> {
         }
     }
     out.into_iter().map(|(_, l)| l).collect()
+}
+
+/// A bot's message of these blocks, in its chat: the parts of row `m`, from 0.
+fn chat(blocks: &str) -> Runtime<State> {
+    let bot = BotId {
+        machine: "devbox".into(),
+        project: "shop".into(),
+    };
+    let part = |b: Json| Part {
+        block: link::blocks::read(b),
+        ..Part::default()
+    };
+    let parts: Vec<Part> = Json::parse_str(blocks)
+        .unwrap()
+        .items()
+        .unwrap()
+        .map(part)
+        .collect();
+    assert!(parts.iter().all(|p| p.block.is_some()));
+    let message = Message {
+        id: "m".into(),
+        seq: 1,
+        author: Author::Lead,
+        parts,
+        ..Message::default()
+    };
+    let mut s = State::default();
+    s.apply(Event::Bots(vec![Bot {
+        id: bot.clone(),
+        title: "Shop".into(),
+        ..Bot::default()
+    }]));
+    s.apply(Event::Opened(bot.clone()));
+    s.apply(Event::Page {
+        bot,
+        messages: vec![message],
+        more: false,
+    });
+    let mut rt = Runtime::new(s, ui::view, (1000.0, 1600.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    rt
+}
+
+fn texts(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
+}
+
+#[test]
+fn a_chats_chart_is_a_reports() {
+    let mut rt = chat(
+        r#"[{"v":1,"kind":"chart","chart":"bar","title":"Days","x":["Mon","Tue"],"series":[{"name":"Runs","values":[3,4]}]},
+        {"v":1,"kind":"chart","x":["a"],"series":[{"name":"n","values":[7]},{"name":"n","values":[8]}]}]"#,
+    );
+    let [x, y, w, h] = rect(&rt, "m.0/plot");
+    rt.pointer_move(x + w * 0.9, y + h / 2.0);
+    settle(&mut rt);
+    assert_eq!(said(&rt).as_deref(), Some("Tue, 4"));
+    rt.pointer_move(1.0, 1.0);
+    settle(&mut rt);
+    assert!(rt.presented("m.0/said").is_none());
+    press(&mut rt, "m.0/view/table");
+    assert_eq!(lines(&rt, "m.0/table")[1..], ["Mon 3", "Tue 4"]);
+
+    let all = texts(&rt);
+    assert!(
+        all.iter()
+            .any(|t| t == "Couldn't draw this chart: two series are named \"n\"."),
+        "{all:#?}"
+    );
+    assert_eq!(
+        lines(&rt, "m.1/table").last().map(String::as_str),
+        Some("a 7 8")
+    );
+}
+
+#[test]
+fn a_chats_table_fills_its_card_and_copies_as_cells() {
+    let mut rt = chat(
+        r#"[{"v":1,"kind":"table","columns":["Check","Runs"],"rows":[["unit","1,204"],["e2e","212"]]}]"#,
+    );
+    let [x, y, w, h] = rect(&rt, "m.0/table");
+    let of = |rt: &Runtime<State>, s: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(s))
+            .unwrap()
+            .rect
+    };
+    let last = of(&rt, "212");
+    assert!(
+        (last[0] + last[2] - (x + w - 12.0)).abs() < 1.5,
+        "a number stands at the end of its column"
+    );
+    rt.pointer_down(x + 1.0, y + h * 0.5);
+    rt.pointer_move(x + w / 2.0, y + h * 0.7);
+    rt.pointer_move(x + w - 1.0, y + h * 0.85);
+    rt.pointer_up(x + w - 1.0, y + h * 0.85);
+    settle(&mut rt);
+    assert_eq!(rt.selected_text().as_deref(), Some("unit\t1,204\ne2e\t212"));
+}
+
+#[test]
+fn each_card_says_what_it_stands_for() {
+    let rt = chat(
+        r#"[{"v":1,"kind":"checklist","items":[{"text":"One","done":true},{"text":"Two","done":false}]},
+        {"v":1,"kind":"diff","pr":{"repo":"acme/shop","number":4}},
+        {"v":1,"kind":"preview","name":"a1","port":5173}]"#,
+    );
+    let all = texts(&rt);
+    for says in [
+        "Checklist",
+        "1 of 2 done",
+        "Pull request 4",
+        "acme/shop #4",
+        "Preview of port 5173",
+        "Port 5173",
+    ] {
+        assert!(all.iter().any(|t| t == says), "{says}: {all:#?}");
+    }
 }
 
 #[test]
