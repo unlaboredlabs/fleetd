@@ -7,7 +7,7 @@ publish.workspace = true
 
 # Its own line to Rune, not the workspace's, so each feature can be left out alone (bench/size.ts).
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["full-runtime"] }
+rune = { path = "../../.rune/crates/rune", default-features = false, features = ["full-runtime"] }
 
 [features]
 # What the app uses: the workspace's list. bench/size.ts builds with it less one at a time.

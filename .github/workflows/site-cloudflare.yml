@@ -1,3 +1,7 @@
+# Builds fleetd.sh on changes in site/ or docs/site/. Main uploads new showcase media and deploys production; a pull
+# request only builds, and site-preview.yml, which always runs main's own file, uploads its private preview from the
+# built artifact. The keys are in environments only main's jobs reach: the media bucket's in `release`, the Worker's
+# deploy token in `site-production` (and `site-preview`, for site-preview.yml).
 name: Cloudflare site
 
 on:
@@ -19,7 +23,37 @@ env:
   WRANGLER_VERSION: 4.173.1
 
 jobs:
+  media:
+    # Main only, before the build: the build takes each clip from the bucket once it is there (site/media.mjs). A job of
+    # its own, so the bucket's keys are never beside the build's npm packages.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment:
+      name: release
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            site/media.mjs
+            site/showcase-*
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Upload new showcase media before building production assets
+        run: node site/media.mjs upload
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
   build:
+    # After main's media upload; a pull request, where that job is skipped, builds at once.
+    needs: media
+    if: ${{ !cancelled() && needs.media.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -35,13 +69,6 @@ jobs:
         with:
           node-version: 24
       - run: node --test site/site.test.mjs site/cloudflare/worker.test.mjs
-      - name: Upload new showcase media before building production assets
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: node site/media.mjs upload
-        env:
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: |
           npm ci --prefix docs/site --no-audit --no-fund
           npm run build --prefix docs/site
@@ -59,17 +86,17 @@ jobs:
           retention-days: 1
 
   publish:
+    # Production, from main only. A pull request's preview is site-preview.yml's.
     needs: build
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-production' }}
-      url: ${{ steps.preview.outputs.url || steps.production.outputs.url }}
+      name: site-production
+      url: https://fleetd.sh
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: site/cloudflare
       - uses: actions/setup-node@v7
@@ -80,28 +107,14 @@ jobs:
         with:
           name: site
           path: site
-      - id: preview
-        if: github.event_name == 'pull_request'
-        working-directory: site/cloudflare
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: node preview.mjs "$PR_NUMBER"
       - name: Find changed public pages
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         continue-on-error: true
         run: node site/cloudflare/indexnow.mjs before "$RUNNER_TEMP/changed-pages.json"
-      - id: production
-        if: github.event_name != 'pull_request'
-        working-directory: site/cloudflare
+      - working-directory: site/cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          wrangler deploy --no-bundle
-          echo 'url=https://fleetd.sh' >> "$GITHUB_OUTPUT"
+        run: wrangler deploy --no-bundle
       - name: Notify Bing of changed pages now live
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         continue-on-error: true
         run: node site/cloudflare/indexnow.mjs submit "$RUNNER_TEMP/changed-pages.json"

@@ -31,7 +31,10 @@ permissions:
 
 jobs:
   staple:
-    if: github.repository == 'unlaboredlabs/fleetd'
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main'
+    environment:
+      name: release
+      deployment: false
     runs-on: macos-latest
     timeout-minutes: 15
     outputs:
@@ -58,6 +61,9 @@ jobs:
     # as the key's other jobs.
     needs: staple
     if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && needs.staple.outputs.now != ''
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
