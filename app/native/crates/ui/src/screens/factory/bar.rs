@@ -75,7 +75,8 @@ pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
         return None;
     }
     let at = |screen| TABS.iter().find(|(s, ..)| *s == screen).map_or("", |t| t.1);
-    let turn = |s: &mut App, to: &str, _: &mut Tx| {
+    let turn = |s: &mut App, to: &str, tx: &mut Tx| {
+        tx.instant();
         if let Some((to, ..)) = TABS.iter().find(|(_, name)| *name == to) {
             s.turn(*to);
         }

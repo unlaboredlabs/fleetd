@@ -50,6 +50,8 @@ impl Drop for Kill {
 
 /// What shows through a window that hasn't drawn yet.
 const UNPAINTED: u32 = 0x00ff_00ff;
+/// Its key's name in X.
+const CONTROL: u32 = 0xffe3;
 /// What the server itself fills Rune's new window with, before the program has drawn.
 const UNTOUCHED: u32 = 0;
 
@@ -185,11 +187,32 @@ pub fn main() -> Res<()> {
             shown.ok_or("no chat")?
         ));
     }
-    for at in parts.iter().filter_map(|p| p.strip_prefix("click:")) {
-        let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
-        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
-        w.press(4, 5, 1)?;
-        sleep(Duration::from_secs(1));
+    for part in parts {
+        if let Some(at) = part.strip_prefix("click:") {
+            let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
+            w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+            w.press(4, 5, 1)?;
+            sleep(Duration::from_secs(1));
+        } else if let Some(part) = part.strip_prefix("open:") {
+            let (press, name) = part.split_once(':').ok_or("open:<press>:<name>")?;
+            out.push(w.open(pid, press, name)?);
+        } else if let Some(name) = part.strip_prefix("turn:") {
+            w.point(chat)?;
+            let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
+            let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / 30 % 2]))?;
+            out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
+        } else if let Some(part) = part.strip_prefix("over:") {
+            let (y, name) = part.split_once(':').ok_or("over:<y>:<name>")?;
+            let y: i16 = y.parse()?;
+            w.point(Area(chat.0, y, 0, 0))?;
+            let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
+            let drawn = w.pictures(took, |w, i| {
+                let x = chat.0 + (i * 7 % chat.2 as usize) as i16;
+                w.x.xtest_fake_input(6, 0, 0, w.root, w.at.0 + x, w.at.1 + y, 0)?;
+                Ok(w.x.flush()?)
+            })?;
+            out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
+        }
     }
     if has("end") {
         w.point(chat)?;
@@ -320,11 +343,83 @@ impl Win {
         Ok(())
     }
 
+    /// Presses `<x>,<y>` or `ctrl+<letter>`, and says when something moved and when the page stood as it stays: ms from
+    /// the press, the processor time until then, and the pictures on the way.
+    fn open(&self, pid: u32, press: &str, name: &str) -> Res<String> {
+        let page = self.chat();
+        let letter = press.strip_prefix("ctrl+").and_then(|k| k.bytes().next());
+        let codes = match letter {
+            Some(letter) => {
+                self.focus()?;
+                let ctrl = self.code(CONTROL)?.ok_or("no Ctrl key")?;
+                Some((ctrl, self.code(u32::from(letter))?.ok_or("no such key")?))
+            }
+            None => {
+                let (x, y) = press.split_once(',').ok_or("open:<x>,<y>:<name>")?;
+                self.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+                None
+            }
+        };
+        // The list's own signs may move all the time, so only the page has to stand still.
+        let mut last = self.picture(page)?;
+        for _ in 0..20 {
+            sleep(Duration::from_millis(300));
+            let before = std::mem::replace(&mut last, self.picture(page)?);
+            if differ(&before, &last) == 0 {
+                break;
+            }
+        }
+        while self.changed(Duration::ZERO)? {}
+        let (from, before) = (Instant::now(), cpu_ms(pid)?);
+        if let Some((ctrl, key)) = codes {
+            self.x.xtest_fake_input(2, ctrl, 0, self.root, 0, 0, 0)?;
+            self.press(2, 3, key)?;
+            self.x.xtest_fake_input(3, ctrl, 0, self.root, 0, 0, 0)?;
+            self.x.flush()?;
+        } else {
+            self.press(4, 5, 1)?;
+        }
+        let mut seen: Vec<(f64, f64, Vec<u8>)> = Vec::new();
+        let mut moved = Instant::now();
+        while moved.elapsed() < Duration::from_millis(1500)
+            && from.elapsed() < Duration::from_secs(20)
+        {
+            if !self.changed(Duration::from_millis(1))? {
+                continue;
+            }
+            let (at, cpu) = (ms(from.elapsed()), cpu_ms(pid)?);
+            let picture = self.picture(page)?;
+            if differ(&last, &picture) > 0 {
+                last.clone_from(&picture);
+                seen.push((at, cpu - before, picture));
+                moved = Instant::now();
+            }
+        }
+        let (first, _, _) = seen.first().ok_or("the press changed nothing")?;
+        let settled = seen.iter().find(|(.., p)| differ(p, &last) < 100);
+        let (at, cpu, _) = settled.ok_or("it never stood still")?;
+        Ok(format!(
+            "\"{name}FirstMs\":{first:.1},\"{name}Ms\":{at:.1},\"{name}CpuMs\":{cpu:.0},\"{name}Pictures\":{}",
+            seen.len()
+        ))
+    }
+
+    /// No window manager runs, so nobody else gives the window the keyboard.
+    fn focus(&self) -> Res<()> {
+        let (to, now) = (InputFocus::PARENT, x11rb::CURRENT_TIME);
+        Ok(self.x.set_input_focus(to, self.id, now)?.check()?)
+    }
+
+    /// The key that types `sym`.
+    fn code(&self, sym: u32) -> Res<Option<u8>> {
+        let map = self.x.get_keyboard_mapping(8, 248)?.reply()?;
+        let mut keys = map.keysyms.chunks(map.keysyms_per_keycode as usize);
+        Ok(keys.position(|k| k[0] == sym).map(|i| i as u8 + 8))
+    }
+
     fn keys(&mut self) -> Res<Vec<f64>> {
         let (w, h) = self.size;
-        // No window manager runs, so nobody else gives the window the keyboard.
-        self.x
-            .set_input_focus(InputFocus::PARENT, self.id, x11rb::CURRENT_TIME)?;
+        self.focus()?;
         let strip = Area((w / 5) as i16, (h - 130) as i16, w * 7 / 10, 130);
         let up = std::env::var("BENCH_BOX").map_or(Ok(34), |v| v.parse::<u16>())?;
         self.point(Area(strip.0, (h - up) as i16, strip.2, 0))?;

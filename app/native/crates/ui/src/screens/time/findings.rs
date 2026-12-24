@@ -136,6 +136,7 @@ fn loading(t: &Theme, wide: f32) -> El {
         row().h(40.0).pl(40.0).items_center().child(bone)
     });
     col()
+        .key("time.asking")
         .role("status")
         .w_full()
         .gap(8.0)

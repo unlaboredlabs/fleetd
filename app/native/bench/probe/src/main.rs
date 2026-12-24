@@ -2,16 +2,20 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [end] [rest] [keys] [scroll] [watch:<from s>:<for s>:<name>] -- <program> <args…>`,
+//! `probe [start] [click:<x>,<y>] [open:<press>:<name>] [end] [rest] [keys] [scroll] [turn:<name>] [over:<y>:<name>] [watch:<from s>:<for s>:<name>] -- <program> <args…>`,
 //! one JSON line out:
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
 //!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
 //! - click:<x>,<y>: opens a chat in the list before the parts below;
+//! - open:<press>:<name>: presses `<x>,<y>` or `ctrl+<letter>`: ms until something moved, and until the middle of the
+//!   window is as it stays, with the processor time that took;
 //! - end: turns the wheel to the chat's newest end;
 //! - rest: 10 s after that, for 10 s with nothing touched: memory (PSS, RSS), processor time, times a thread woke,
 //!   pictures drawn;
 //! - keys: 100 letters 60 ms apart into the box at the bottom, each from the press to the picture with the letter;
 //! - scroll: 4 s of wheel turns, 16 ms apart, back through the chat: pictures a second, the longest wait, processor time;
+//! - turn:<name>: the same down and up a page, half a second each way;
+//! - over:<y>:<name>: the same while the pointer moves over the page at that height, 7 pixels every 16 ms;
 //! - watch: the same without touching anything, for an answer that arrives.
 //!
 //! Linux with an X server only (Xvfb in CI). `BENCH_SHOT=<file>` keeps the last picture as a PPM; `BENCH_BOX` is
