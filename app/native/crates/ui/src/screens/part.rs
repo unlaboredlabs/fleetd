@@ -119,8 +119,9 @@ pub trait Part: Default {
 }
 
 impl State {
-    /// Shows a screen.
+    /// Shows a screen: Settings, which stands over all of them, is done with then.
     pub fn turn(&mut self, to: Screen) {
+        super::settings::close(self);
         let from = std::mem::replace(&mut self.screen, to);
         if from != to {
             super::left(self, from);
