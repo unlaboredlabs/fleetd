@@ -238,7 +238,7 @@ fn every_page_draws_at_the_smallest_window_and_says_its_name_once() {
 /// What the search and the palette promise is on the page: `key` is what they scroll to.
 #[test]
 fn every_setting_the_search_offers_is_on_its_page() {
-    for entry in PAGES.iter().filter(|e| !e.to_come && e.at != At::Elsewhere) {
+    for entry in PAGES.iter().filter(|e| e.at != At::Elsewhere) {
         let w = window(entry.page, of(true));
         // One this workspace doesn't have is looked at where there is one.
         if w.mine().page != entry.page {
