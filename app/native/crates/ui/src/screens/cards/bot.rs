@@ -242,7 +242,13 @@ fn words(p: &Paper, made: &Proposal, line: Option<(Option<Tone>, String)>) -> El
             name.exact(&words, true);
             sub.children((p.wide > 400.0).then(|| text("New bot on").font(quiet).color(t.quiet)))
                 .children(github.then(|| rune::icon(&GITHUB, 14.0).color(t.text).a11y_hidden()))
-                .child(name.build().max_lines(1).min_w(0.0).shrink().help_when_truncated(words))
+                .child(
+                    name.build()
+                        .max_lines(1)
+                        .min_w(0.0)
+                        .shrink()
+                        .help_when_truncated(words),
+                )
         }
     };
     let title = title
