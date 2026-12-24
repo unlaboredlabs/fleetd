@@ -18,6 +18,7 @@ case "$(uname -s)-$(uname -m)" in
   *) machine=linux-x86_64 ;;
 esac
 export FLEETD_NATIVE_VERSION="$version" CARGO_PROFILE_RELEASE_STRIP=none MACOSX_DEPLOYMENT_TARGET=12.0
+./rune.sh
 cargo build --release --locked -p fleetd-native
 built="${CARGO_TARGET_DIR:-target}/release/fleetd-native"
 gzip -9nc "$built" > "$out/fleetd-native-$version-$machine.symbols.gz"
