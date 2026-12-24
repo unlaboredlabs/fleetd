@@ -201,7 +201,7 @@ export function RefreshedChanges({
 }
 
 /**
- * A "Memory tidied" line, opened: Undo all while two or more can be undone, or any the line doesn't list, then each
+ * A "Memory tidied" line, opened (the line itself says how many): Undo all while two or more can be undone, or any the line doesn't list, then each
  * change it lists, with its Undo, then how many more it made.
  */
 export function RefreshedBody({
@@ -223,9 +223,13 @@ export function RefreshedBody({
   const open = total - (refreshed.undone ?? refreshed.items.length - listedOpen);
   return (
     <div data-entry="memory-refreshed" className={s.sysText}>
-      <Text size="sm" tone="quiet">
-        {tidied(message.text, refreshed)}
-      </Text>
+      {open > 1 || open > listedOpen ? (
+        <div className={s.sysActions}>
+          <Button size="sm" variant="link" disabled={busy} onClick={() => undo()}>
+            Undo all
+          </Button>
+        </div>
+      ) : null}
       {failed ? (
         <Text size="xs" tone="danger">
           {failed}
@@ -244,13 +248,6 @@ export function RefreshedBody({
           </div>
         ) : null}
       </div>
-      {open > 1 || open > listedOpen ? (
-        <div className={s.sysActions}>
-          <Button size="sm" variant="link" disabled={busy} onClick={() => undo()}>
-            Undo all
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }

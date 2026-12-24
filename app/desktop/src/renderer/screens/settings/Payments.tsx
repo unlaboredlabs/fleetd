@@ -29,9 +29,6 @@ const CARDS_MS = 240_000;
 const VAULT_HELP =
   "The card it pays with at a checkout, from the vault. fleetd fills it in at the checkout, and the bot never sees it. Use a virtual or low-limit card, never your main one. Each purchase is listed below, with the shop and the total.";
 
-/** A picked card's name: a vault card's label, never its raw `vault:` id. */
-const pickedName = (card: { ref: string; label?: string }): string => card.label ?? (card.ref.startsWith("vault:") ? "a card no longer in the vault" : cardLabel(card));
-
 export function PaymentsSetting({ projectRef, locked = false }: { projectRef: Ref; locked?: boolean }) {
   const vault = useData((d) => vaultServed(d.features));
   const live = useLive();
@@ -86,7 +83,7 @@ export function PaymentsSetting({ projectRef, locked = false }: { projectRef: Re
             ? live
               ? "Loading…"
               : "Not connected."
-            : `${card === undefined ? "No card: the lead can't pay at a checkout." : `Pays with ${pickedName(card)}.`}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`
+            : `${card === undefined ? "No card: the lead can't pay at a checkout." : `Pays with ${cardLabel(card)}.`}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`
       }
       hint={vault ? VAULT_HELP : PAYMENTS_HELP}
       lineTone={read.isLoadingError ? "danger" : "quiet"}

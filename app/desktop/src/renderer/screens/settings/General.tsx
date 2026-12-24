@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
 import { knownVersion, versionLabel } from "../../../shared/updates";
 import { useAnalytics } from "../../src/analytics";
+import { useReplays } from "../../src/replay/Replays";
 import { useData, useHasData, useHub } from "../../src/data/react";
 import { canSeeThrough, Segmented, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
@@ -14,6 +15,7 @@ import { useUpdateStatus } from "../updates/hooks";
 import { useAppUpdate } from "../updates/state";
 import { UpdateStatus } from "../updates/UpdateStatus";
 import { Notifications } from "./Notifications";
+import { PersonalComputerSection } from "./PersonalComputer";
 import { PageHead, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import { useReveal } from "./reveal";
 import s from "./settings.module.css";
@@ -36,7 +38,9 @@ export function General() {
           {/* App presence is the desktop app's: main reads the OS's idle time. */}
           {onWeb() ? null : <PresenceSetting />}
           <AnalyticsSetting />
+          <ReplaysSetting />
         </SettingsSection>
+        {onWeb() ? null : <PersonalComputerSection />}
         <Notifications />
         <Update />
         <Foot />
@@ -133,6 +137,22 @@ function AnalyticsSetting() {
       line="Send PostHog the screens you open, actions you take and where errors happen in this workspace on this device. Messages and files stay private."
       checked={on}
       onCheckedChange={choose}
+    />
+  ) : null;
+}
+
+function ReplaysSetting() {
+  const { available, usage, on, choose } = useReplays(useHub());
+  return available ? (
+    <SwitchRow
+      reveal="general.replays"
+      title="Share masked replays"
+      line={usage
+        ? "Record how you use chats, General, Factory and Time for PostHog, on every computer you use this workspace on. Words and pictures are masked before they leave the device."
+        : "Needs Share usage and errors."}
+      checked={on}
+      disabled={!usage}
+      onCheckedChange={(next) => void choose(next ? "yes" : "no")}
     />
   ) : null;
 }
