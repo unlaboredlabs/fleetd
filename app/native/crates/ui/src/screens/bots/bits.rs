@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Icon, IntoPressHandler, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::super::settings::parts::{Tone, choice, words_button};
+use super::super::settings::parts::{Tone, words_button};
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{self, Item};
@@ -249,38 +249,6 @@ pub fn rest(cx: &Cx<App>, key: impl Into<String>, more: String, out: bool, flip:
     let words = if out { "Show fewer".into() } else { more };
     let button = words_button(cx, key, words, Tone::Quiet, true, move |s: &mut App| flip(s));
     row().py(4.0).child(button.expanded(out).ml(-10.0))
-}
-
-/// `choice`, which shows without taking a press while it isn't `enabled`.
-pub fn pick<T: Copy + PartialEq + 'static>(
-    cx: &Cx<App>,
-    key: &str,
-    label: &str,
-    all: &[(T, &str)],
-    chosen: T,
-    enabled: bool,
-    run: impl Fn(&mut App, T) + Clone + 'static,
-) -> El {
-    if enabled {
-        return choice(cx, key, label, all, chosen, run);
-    }
-    let t = theme::of(cx);
-    let one = |(it, words): &(T, &str)| {
-        let on = *it == chosen;
-        let style = theme::md().medium();
-        let name = text(words.to_string()).font(style).color(if on { t.quiet } else { t.faint });
-        let out = row().center().h(28.0).px(12.0).radius(radius::SM);
-        let out = out.fill(if on { t.sheet } else { t.sheet.alpha(0.0) });
-        out.key(format!("{key}.{words}"))
-            .role("radio")
-            .label(words.to_string())
-            .checked(on)
-            .disabled(true)
-            .child(name)
-    };
-    let out = row().gap(2.0).padding(2.0).radius(radius::MD);
-    let out = out.fill(t.settings_fill).role("radiogroup").label(label.to_string());
-    out.key(key.to_string()).children(all.iter().map(one))
 }
 
 /// A few small pictures, one of them chosen: the arrows walk them, and choose.

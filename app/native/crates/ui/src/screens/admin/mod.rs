@@ -487,7 +487,6 @@ pub(crate) fn sells(s: &App) -> bool {
 }
 
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
-#[allow(dead_code)] // the bot's own pages take it next
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
 }

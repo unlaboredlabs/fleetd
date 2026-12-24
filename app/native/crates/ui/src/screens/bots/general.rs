@@ -4,6 +4,7 @@ use link::calls::bots::{Act, Bot, Done, Read, Set};
 use link::model::BotId;
 use rune::{Cx, El, Tx, el, text};
 
+use super::super::models;
 use super::super::newbot::manage;
 use super::super::settings::parts::{
     Leaf, Row, card, leaf, live, plain_card, setting,
@@ -120,13 +121,6 @@ fn look_row(s: &App, cx: &mut Cx<App>, bot: &Bot) -> Row {
     }
 }
 
-/// A row that only opens another page.
-pub(super) fn opens(cx: &Cx<App>, name: &'static str, title: &str, hint: &str, to: &str, page: Page) -> Row {
-    let press = move |s: &mut App| settings::show(s, page);
-    let button = kit::button(cx, format!("{name}.open"), to, Kind::Secondary, press);
-    setting(cx, title).reveal(name).hint(hint).control(button)
-}
-
 /// A switch, off to the touch while the bot can't be asked or `may` says no.
 pub(super) fn switch(
     s: &App,
@@ -200,15 +194,8 @@ fn issues(s: &App, cx: &Cx<App>, bot: &Bot) -> Option<El> {
 }
 
 fn models(s: &App, cx: &mut Cx<App>, id: &BotId) -> El {
-    let out = card(cx, "Models & limits");
-    let out = out.child(opens(
-        cx,
-        "agents.models",
-        "Bot's models",
-        "Which model its lead and its agents run on.",
-        "Open AI & models",
-        Page::Models,
-    ));
+    let out = card(cx, "Models & limits").reveal("agents.models").hint(models::LEAD_NOTE);
+    let out = out.children(models::of_bot(s, cx, id));
     let out = out.child(agents::row_of(s, cx, id));
     let Some(kept) = settings_of(s, id).and_then(|it| it.own_machines) else {
         return out.into();
@@ -300,7 +287,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>, id: &BotId) -> Leaf {
         Some(_) => repos::code(s, cx, &bot),
         None => card(cx, "Code").reveal("projects.repos").children(kept(s, &Read::Fleet).view(s, cx, "its repos", super::again, |_| Vec::new())),
     };
-    let code = code.children(issues(s, cx, &bot)).children(vault::row_of_bot(s, cx, &bot.id()));
+    let code = code.children(vault::row_of_bot(s, cx, &bot.id())).children(issues(s, cx, &bot));
     leaf()
         .children(lost)
         .child(profile(s, cx, &bot))
