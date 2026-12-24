@@ -67,7 +67,7 @@ pub struct Feed {
     before: Option<String>,
     older: Older,
     /// Its newest steps were read.
-    pub read: bool,
+    read: bool,
     pub failed: bool,
     rows: Vec<Row>,
     /// Counted up with every change of the rows.
@@ -259,6 +259,11 @@ impl Feed {
         }
         rows.extend(cards.map(|(_, id)| Row::Letter(id.into())));
         self.rows = rows;
+    }
+
+    /// Its steps were read, and are in its rows.
+    pub fn known(&self) -> bool {
+        self.read && self.laid != 0
     }
 
     pub fn is_empty(&self) -> bool {

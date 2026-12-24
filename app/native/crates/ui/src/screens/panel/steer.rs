@@ -71,7 +71,7 @@ fn receipt(s: &agents::Steer) -> (String, Tone) {
     match &s.stage {
         Stage::Queued if detail.starts_with("queued until") => quiet("Queued: it gets this when it starts"),
         Stage::Queued if detail.starts_with("waiting for") => {
-            quiet("Queued: its computer is offline; this goes when it’s back")
+            quiet("Queued until its computer is back online")
         }
         Stage::Queued if s.mode == Mode::Now => quiet("Stopping its current step…"),
         Stage::Queued => quiet("Queued: it reads this at its next step"),

@@ -28,6 +28,8 @@ pub struct Page {
     pub task: Got<Task>,
     /// The order, or the one the agent works for.
     pub about: Got<OrderPage>,
+    /// Counted up each time that is read.
+    pub reads: u64,
     pub feed: Feed,
     /// Whose steps the feed holds.
     pub thread: Option<Thread>,
@@ -48,6 +50,7 @@ impl Page {
             order,
             task: None,
             about: None,
+            reads: 0,
             feed: Feed::default(),
             thread: None,
             report: Message::default(),
@@ -208,13 +211,14 @@ pub fn heard_task(s: &mut App, id: &str, got: Result<Box<Task>, CallError>) {
     }
 }
 
-pub fn heard_order(s: &mut App, id: &str, got: Result<Box<OrderPage>, CallError>) {
+pub fn heard_order(s: &mut App, id: &str, mut got: Result<Box<OrderPage>, CallError>) {
     let mine = match &s.screens.panel.reads {
         Some(agents::Page::Order(of)) => of == id,
         Some(agents::Page::Agent { order, .. }) => order.as_deref() == Some(id),
         None => false,
     };
-    if let Ok(page) = &got {
+    if let Ok(page) = &mut got {
+        super::order::sort(page);
         let titles = &mut s.screens.panel.orders;
         titles.insert(page.order.id.clone(), page.order.title.clone());
     }
@@ -223,6 +227,7 @@ pub fn heard_order(s: &mut App, id: &str, got: Result<Box<OrderPage>, CallError>
     };
     if got.is_ok() || !matches!(page.about, Some(Ok(_))) {
         page.about = Some(got);
+        page.reads += 1;
     }
 }
 
@@ -252,7 +257,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     };
     let back = Button::new(look.t, look.still, "page.back", "All agents", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
         s.screens.panel.page = None;
-        tx.animated();
+        tx.instant();
     });
     let back = row().w_full().px(8.0).pt(4.0).child(back.icon(&icons::CHEVRON_LEFT).build());
     let body = if page.order {
@@ -421,6 +426,8 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
         _ => None,
     };
     let told = lane.thread.as_ref().map(|thread| told(&look, bot, thread, &lane.role));
+    // Alone on its line, its words begin where the others do.
+    let told = told.map(|b| if place.is_none() { b.ml(-10.0) } else { b });
     let links = (place.is_some() || told.is_some())
         .then(|| row().w_full().gap(8.0).items_center().children(place).children(told));
     let screen = s.screens.sessions.of(bot).iter().find(|x| {
@@ -444,7 +451,7 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
         None
     } else if feed.failed {
         Some(("Couldn’t read its work. The agent keeps going; this reads again at its next step.", true))
-    } else if feed.read {
+    } else if feed.known() {
         Some(("Nothing yet.", false))
     } else {
         (!live).then_some(("Its work shows once you’re connected.", false))

@@ -212,11 +212,12 @@ impl Part for State {
                 frame::show(s, Tab::Agents);
                 if simple::is(s) {
                     // Its panel has no agents to open.
-                    return tx.animated();
+                    return;
                 }
                 s.screens.panel.page = page;
                 page::open(s, id, order);
-                tx.animated();
+                // One page's words fading through the other's can't be read.
+                tx.instant();
             }
             _ => {}
         }

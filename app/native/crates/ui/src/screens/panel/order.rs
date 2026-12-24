@@ -1,10 +1,11 @@
 //! An order's page: where it stands, its agents at work and finished, and its pull requests.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use link::calls::agents::{Lane, OrderPage, Role, Status};
 use link::model::Conn;
-use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 
 use super::finished::group;
 use super::look::Look;
@@ -29,13 +30,45 @@ fn phase(word: &str) -> &str {
     }
 }
 
-/// Its agents, each once and without its lead: those at work, then those that ended.
-fn agents(page: &OrderPage) -> [Vec<&Lane>; 2] {
+/// Puts its agents each in one place, without its lead: those at work in the order's own list, those that ended in the
+/// other.
+pub fn sort(page: &mut OrderPage) {
+    let all = std::mem::take(&mut page.order.lanes).into_iter().chain(std::mem::take(&mut page.done));
     let mut seen = HashSet::new();
-    let all = page.order.lanes.iter().chain(&page.done);
-    let all = all.filter(|l| l.role != Role::Lead && seen.insert(&*l.id));
-    let (over, at_work) = all.partition(|l| l.status.settled());
-    [at_work, over]
+    let all = all.filter(|l| l.role != Role::Lead && seen.insert(l.id.clone()));
+    (page.done, page.order.lanes) = all.partition(|l| l.status.settled());
+}
+
+fn read(s: &App) -> Option<&OrderPage> {
+    s.screens.panel.page.as_ref()?.about.as_ref()?.as_ref().ok().map(|page| &**page)
+}
+
+fn agent(look: &Look, page: &OrderPage, l: &Lane) -> El {
+    let id = l.task.clone().unwrap_or_else(|| l.id.clone());
+    let place = Place::Agent(page.order.bot.clone(), id);
+    let waits = l.status == Status::Waiting;
+    line(look, key(l), &l.title, words::state(&l.status), waits, place)
+}
+
+fn key(l: &Lane) -> String {
+    format!("order.{}", l.id)
+}
+
+/// Those that ended, of which an old order has a thousand: only those in sight are made.
+fn over(look: Look, reads: u64, count: usize) -> El {
+    fn of(s: &App, i: usize) -> Cow<'_, str> {
+        read(s).and_then(|page| page.done.get(i)).map(key).unwrap_or_default().into()
+    }
+    col()
+        .key("order.over")
+        .growth(GrowthSpec::default())
+        .mx(-8.0)
+        .role("list")
+        .virtual_rows(count, 26.0, of, move |s: &App, i| {
+            let one = read(s).and_then(|page| Some(agent(&look, page, page.done.get(i)?)));
+            one.unwrap_or_else(el).w_full()
+        })
+        .virtual_rows_version(reads)
 }
 
 fn line(look: &Look, key: String, says: &str, more: &str, strong: bool, place: Place) -> El {
@@ -97,18 +130,11 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: &Look, page: &Page) -> El {
         .child(state)
         .children(detail.is_some().then(|| text("·").font(theme::xs()).color(t.faint)))
         .children(detail);
-    let [at_work, over] = agents(of);
-    let none = at_work.is_empty() && over.is_empty();
-    let rows = |label: &str, lanes: Vec<&Lane>| {
-        let one = |l: &Lane| {
-            let id = l.task.clone().unwrap_or_else(|| l.id.clone());
-            let place = Place::Agent(order.bot.clone(), id);
-            let waits = l.status == Status::Waiting;
-            line(look, format!("order.{}", l.id), &l.title, words::state(&l.status), waits, place)
-        };
-        let list = col().mx(-8.0).role("list").children(lanes.iter().map(|l| one(l)));
-        (!lanes.is_empty()).then(|| group(look, label, None, list))
-    };
+    let (at_work, ended) = (&order.lanes, of.done.len());
+    let none = at_work.is_empty() && ended == 0;
+    let list = || col().mx(-8.0).role("list").children(at_work.iter().map(|l| agent(look, of, l)));
+    let at_work = (!at_work.is_empty()).then(|| group(look, "At work", None, list()));
+    let over = (ended > 0).then(|| group(look, "Finished", None, over(*look, page.reads, ended)));
     let prs = order.prs.iter().map(|pr| {
         let place = Place::Pull(order.bot.clone(), pr.repo.clone(), pr.number);
         let says = format!("PR #{}", pr.number);
@@ -122,8 +148,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: &Look, page: &Page) -> El {
         .px(16.0)
         .pt(12.0)
         .pb(16.0)
-        .children(rows("At work", at_work))
-        .children(rows("Finished", over))
+        .children(at_work)
+        .children(over)
         .children(none.then(|| page::note(look, "No agents yet.")))
         .children(prs);
     let body = col().key("order.scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);

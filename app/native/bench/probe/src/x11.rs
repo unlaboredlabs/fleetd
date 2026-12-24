@@ -141,7 +141,7 @@ pub fn main() -> Res<()> {
         // Nor does one whose agents are at work.
         .or(parts
             .iter()
-            .any(|p| p.starts_with("scroll:"))
+            .any(|p| p.starts_with("scroll:") || p.starts_with("open:"))
             .then_some(Duration::from_secs(6)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
@@ -206,7 +206,9 @@ pub fn main() -> Res<()> {
         let (at, name) = part.split_once(':').ok_or("open:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;
         let whole = Area(0, 0, w.size.0, w.size.1);
-        while w.changed(Duration::from_millis(300))? {}
+        // The signs of agents at work never stand still.
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(2) && w.changed(Duration::from_millis(300))? {}
         let (before, cpu) = (w.picture(whole)?, cpu_ms(pid)?);
         let from = Instant::now();
         w.press(4, 5, 1)?;
@@ -218,7 +220,7 @@ pub fn main() -> Res<()> {
                 continue;
             }
             let (at, picture) = (ms(from.elapsed()), w.picture(whole)?);
-            if differ(&seen[seen.len() - 1].1, &picture) > 60 {
+            if differ(&seen[seen.len() - 1].1, &picture) > MOVES {
                 seen.push((at, picture));
                 last = Instant::now();
                 // Only the first and the latest are looked at again.
@@ -228,7 +230,7 @@ pub fn main() -> Res<()> {
             }
         }
         let end = seen[seen.len() - 1].1.clone();
-        let shown = seen.iter().find(|(_, p)| differ(p, &end) < 400);
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= MOVES);
         out.push(format!(
             "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
             shown.map_or(0.0, |(at, _)| *at),
@@ -290,12 +292,16 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
         out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
     }
-    for part in parts.iter().filter_map(|p| p.strip_prefix("wheel:")) {
+    let wheels = parts.iter().filter_map(|p| {
+        let down = p.strip_prefix("wheel:").map(|part| (part, 5));
+        down.or_else(|| p.strip_prefix("up:").map(|part| (part, 4)))
+    });
+    for (part, turn) in wheels {
         let (at, name) = part.split_once(':').ok_or("wheel:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;
         let before = cpu_ms(pid)?;
         let took = Duration::from_secs(4);
-        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, turn))?;
         out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
@@ -322,6 +328,9 @@ pub fn main() -> Res<()> {
     println!("{{{}}}", out.join(","));
     Ok(())
 }
+
+/// More pixels than the small signs of agents at work, a caret and a clock change between two pictures.
+const MOVES: usize = 1500;
 
 impl Win {
     /// Right of the list and above the box to write in, in both apps.
