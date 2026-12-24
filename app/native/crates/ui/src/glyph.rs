@@ -142,7 +142,10 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
                     m.seen = (m.seen + if seen { 1 } else { -1 }).max(0);
                 }
             });
-            tx.wake_after_key(GLYPHS, std::time::Duration::ZERO);
+            if seen {
+                tx.wake_after_key(GLYPHS, std::time::Duration::ZERO);
+            }
+            tx.live_only();
         })
 }
 
@@ -182,7 +185,7 @@ pub fn tick(now: f64, tx: &mut Tx) {
             s.beat = beat;
             s.draw();
         }
-        tx.wake_at_key(GLYPHS, (beat + 1) as f64 * BEAT);
+        crate::wake::beat(tx, GLYPHS, now, (beat + 1) as f64 * BEAT);
     });
 }
 

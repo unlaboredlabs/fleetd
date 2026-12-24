@@ -1,5 +1,6 @@
 //! One bot's conversation: the messages under a glass name, the composer floating over their end.
 
+pub mod beside;
 pub(crate) mod blocks;
 mod bubble;
 pub(crate) mod chart;
@@ -10,14 +11,15 @@ pub(crate) mod markdown;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
-pub(crate) mod viewer;
+pub mod turn;
+pub mod viewer;
 mod waiting;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Author, Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Bot, BotId, Command, Message, Quote, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -27,6 +29,7 @@ use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
+use super::files;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -52,7 +55,7 @@ pub struct State {
     /// The message the "New" line stands over.
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
-    flips: BTreeSet<String>,
+    pub(super) flips: BTreeSet<String>,
     /// The chart under the pointer and which of its values.
     reading: Option<(String, usize)>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
@@ -76,25 +79,27 @@ pub struct State {
     sent: u32,
     /// The files of what is on its way or didn't go, by its own id, to send them again.
     outbox: HashMap<String, Vec<Upload>>,
-    /// The names of the files being saved, by attachment.
-    saving: HashMap<String, String>,
     /// The rows in sight, with a good margin: only their cards are made.
     near: std::ops::Range<usize>,
     /// The rows in sight now, and whether the keyboard is in one of them.
     sight: std::ops::Range<usize>,
     inside: bool,
     /// The picture seen large.
-    viewing: Option<String>,
+    viewing: Option<viewer::Viewing>,
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
     own: bool,
     stopping: bool,
+    pub beside: beside::Beside,
     pub pictures: picture::Pictures,
 }
 
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
+    fn offers(s: &crate::State) -> Vec<super::Offer> {
+        waiting::offer(s).into_iter().collect()
+    }
 }
 
 /// What goes with the words of a draft.
@@ -130,6 +135,10 @@ pub(crate) const ROWS: &str = "rows";
 const GLIDE: Spring = Spring::new(0.281, 0.0);
 
 impl State {
+    pub(crate) fn flips(&self) -> &BTreeSet<String> {
+        &self.flips
+    }
+
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.heard = false;
@@ -140,6 +149,7 @@ impl State {
         self.went = false;
         self.own = false;
         self.stopping = false;
+        self.beside.open();
         self.viewing = None;
         self.pictures.leave();
         self.near = 0..0;
@@ -214,10 +224,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -225,11 +238,12 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
 /// What is flipped under this name, for a memo's version.
-pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
+pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     let under = flips.range(name.to_string()..);
@@ -239,16 +253,12 @@ pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
-    let bot = open_bot(s);
-    // Only while my newest message has no answer: on its own turns (an agent's news) the bot would come and go here.
-    let mut newest = s.messages.iter().rev();
-    let unanswered = newest
-        .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
-        .is_some_and(|m| m.mine);
-    let working = bot.is_some_and(|b| b.working);
-    let wake = working && unanswered;
+    let working = open_bot(s).is_some_and(|b| b.working);
+    let waits = beside::look(s);
     let chat = &mut s.screens.chat;
-    chat.own = working && (chat.own || unanswered);
+    let wake = chat.beside.row();
+    // On its own turns (an agent's news) there is nothing of mine to stop.
+    chat.own = working && (chat.own || waits);
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
@@ -264,6 +274,16 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+    files::wanted(s);
+}
+
+/// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
+pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    beside::tick(s, now, tx)
+}
+
+pub(crate) fn arm(s: &mut App, tx: &mut Tx) {
+    beside::arm(s, tx);
 }
 
 /// Ends the open bot's turn, and its agents'. It stays asked for until the turn is over.
@@ -393,35 +413,9 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// Asks where a file goes, and has it saved there.
-pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
-    let Some(bot) = s.open.clone() else { return };
-    let (attachment, name) = (file.attachment.clone(), file.name.clone());
-    let options = rune::FileDialogOptions {
-        file_name: name.rsplit(['/', '\\']).next().map(str::to_string),
-        ..Default::default()
-    };
-    tx.save_file(options, move |s: &mut App, to, _| match to {
-        Ok(Some(to)) => {
-            s.screens.chat.saving.insert(attachment.clone(), name);
-            s.send(Command::Save { bot, attachment, to });
-        }
-        Ok(None) => {}
-        Err(e) => s.toast = Some(crate::kit::Toast::new(format!("Couldn’t save {name}"), e.to_string())),
-    });
-}
-
-pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
-    let name = s.screens.chat.saving.remove(attachment);
-    let name = name.as_deref().unwrap_or("the file");
-    s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new(format!("Saved {name}"), ""),
-        Err(why) => crate::kit::Toast::new(format!("Couldn’t save {name}"), why),
-    });
-}
-
-/// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
-/// it is.
+/// The link's own way to save, which no press takes any more: `files::save_as` does.
+/// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
+/// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -429,7 +423,8 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.screens.chat.goto.take() else {
         return;
     };
-    if s.messages.iter().any(|m| m.id == id) {
+    let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
+    if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
         show(s, &id, tx);
     } else if s.more {
         older(s);
@@ -456,7 +451,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return none(s, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
-    let side = side + super::panel::width(s);
+    let side = side + super::panel::width(s, cx);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
         t,
@@ -487,6 +482,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
+        // A folder or a link to a website is for a new bot.
+        .accepts_files(|p| !link::calls::dropped::may_be(p))
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], tx: &mut Tx| {
             s.screens.chat.over = false;
             composer::read(s, paths);
@@ -516,7 +513,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
-                let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
+                let files = (files::moves(s, m), files::seen(s, m));
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, reading);
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -542,7 +540,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
             // The answer takes its place: it doesn't wait for the sign to fade.
-            Row::Wake => wake(s, &look),
+            Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
         match at {
@@ -584,6 +582,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_margin(TOP + PAD)
+        .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
         .on_key(keys::key)
@@ -691,30 +690,6 @@ fn oldest(s: &App, l: &Look) -> El {
         .pt(16.0)
         .pb(8.0)
         .child(text(says).font(theme::xs()).color(t.quiet))
-}
-
-/// The bot at work before its first word: its face where the answer will stand.
-fn wake(s: &App, l: &Look) -> El {
-    let t = l.t;
-    let bot = open_bot(s);
-    let name = bot.map_or("", |b| b.title.as_str());
-    row()
-        .w_full()
-        .items_center()
-        .gap(10.0)
-        .pt(16.0)
-        .pb(2.0)
-        .role("status")
-        .label(format!("{name} is working"))
-        .child(bubble::face_of(s, l, bot, Mood::Working, 36.0))
-        .child(
-            // Gone at once: the answer stands where it was.
-            text("Working…")
-                .font(theme::md())
-                .color(t.quiet)
-                .a11y_hidden()
-                .transition_motion(QUICK, rune::Anim::INSTANT),
-        )
 }
 
 fn none(s: &App, t: &'static Theme) -> El {
@@ -840,6 +815,8 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         );
     }
     bar.child(name)
+        .child(row().grow(1.0))
+        .children(super::panel::door(s, cx))
 }
 
 /// What floats over the conversation: today's glass as it is with less transparency, for a blur would draw all under it
