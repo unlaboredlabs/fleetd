@@ -65,7 +65,7 @@ impl Field {
     }
 
     pub fn placeholder(mut self, words: &str) -> Self {
-        self.input = self.input.placeholder(words, self.t.faint);
+        self.input = self.input.placeholder(words, self.t.quiet);
         self
     }
 

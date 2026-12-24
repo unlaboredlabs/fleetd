@@ -49,14 +49,16 @@ pub fn dialog(s: &App, cx: &Cx<App>) -> El {
         .children(parts)
         .modal(true, |s: &mut App| super::close(s));
     let card = super::drops(t.sheet_lift(card).transition(theme::pop(cx.is_reduced_motion())));
-    el().key("newbot-over")
+    let over = el()
+        .key("newbot-over")
         .absolute(0.0, 0.0)
         .w(w)
         .h(h)
         .fill(t.settings_scrim)
         .on_press(|s: &mut App, _: &mut Tx| super::close(s))
         .transition(theme::fade())
-        .child(col().w_full().pt(top).items_center().child(card))
+        .child(col().w_full().pt(top).items_center().child(card));
+    crate::kit::covers(over)
 }
 
 /// The whole window, while something it can use is held over it.
@@ -351,7 +353,7 @@ fn adding(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let mut over = None;
     if s.screens.newbot.this_one().is_some() {
         field = field.pr(88.0);
-        let browse = kit::button(cx, "newbot.browse", "Browse…", Kind::Quiet, super::browse).build();
+        let browse = kit::button(cx, "newbot.browse", "Browse…", Kind::Ghost, super::browse).build();
         over = Some(row().absolute(0.0, 4.0).w_full().pr(4.0).justify_end().child(browse));
     }
     let field = el().w_full().h(36.0).child(field).children(over);

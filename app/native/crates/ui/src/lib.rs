@@ -44,13 +44,14 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
     let root = rune::col().w_full().h_full();
-    screens::newbot::drops(root)
-        .child(page)
-        .children(screens::cards::layer(s, cx))
-        .children(screens::chat::viewer::layer(s, cx))
-        .children(screens::layers(s, cx))
-        .children(kit::menu::layer(s, cx))
-        .children(kit::toast::layer(s, cx))
+    let root = screens::newbot::drops(root).child(page);
+    kit::cover::front(|| {
+        root.children(screens::cards::layer(s, cx))
+            .children(screens::chat::viewer::layer(s, cx))
+            .children(screens::layers(s, cx))
+            .children(kit::menu::layer(s, cx))
+            .children(kit::toast::layer(s, cx))
+    })
 }
 
 /// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.

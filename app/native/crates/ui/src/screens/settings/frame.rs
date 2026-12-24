@@ -95,7 +95,7 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
             theme::fade()
         });
     let at = col().w_full().h_full().pt(top).pb(foot).center();
-    over.child(at.child(lift(t, sheet).transition(rise(still))))
+    crate::kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
 }
 
 fn lift(t: &Theme, el: El) -> El {

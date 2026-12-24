@@ -262,7 +262,7 @@ fn form(s: &App, cx: &Cx<App>) -> El {
     let token = token.mono().placeholder("ops_…").autofocus().disabled(own.saving).on_submit(save);
     let words = if own.saving { "Saving…" } else { "Save and test" };
     let go = kit::button(cx, "onepassword.save", words, Kind::Primary, save).busy(own.saving);
-    let cancel = kit::button(cx, "onepassword.cancel", "Cancel", Kind::Quiet, |s: &mut App| {
+    let cancel = kit::button(cx, "onepassword.cancel", "Cancel", Kind::Ghost, |s: &mut App| {
         let own = &mut s.screens.vault.own;
         own.shut();
         own.trouble = None;
