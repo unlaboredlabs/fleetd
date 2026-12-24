@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
 use link::model::{Bot, BotId, Command, Conn, Event, Machine, Message, Person, Section, Workspace};
+use rune::Tx;
 
 use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
@@ -78,6 +79,10 @@ impl State {
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
                 let moved = std::mem::replace(&mut self.workspace, current) != self.workspace;
+                if moved {
+                    self.open = None;
+                    self.messages.clear();
+                }
                 self.me = me;
                 self.meet(self.me.picture.clone());
                 if moved {
@@ -93,6 +98,16 @@ impl State {
                 crate::screens::chat::refresh(self);
             }
             Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
+            Event::NoChat => {
+                let shown = crate::shell::order::shown(self);
+                let first = shown.first().copied().or(self.bots.first());
+                let first = first.map(|b| b.id.clone());
+                let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
+                if let Some(bot) = first.filter(|_| !listed) {
+                    self.show(bot.clone());
+                    self.send(Command::Open(bot));
+                }
+            }
             Event::Page {
                 bot,
                 messages,
@@ -121,12 +136,6 @@ impl State {
                     .retain(|m| m.seq == 0 || !seqs.contains(&m.seq));
                 crate::screens::chat::refresh(self);
             }
-            Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
-                if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
-                    m.text.push_str(&append);
-                    self.screens.chat.touched(m, true);
-                }
-            }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Saved { attachment, result } => {
                 crate::screens::chat::saved(self, &attachment, result);
@@ -154,6 +163,15 @@ impl State {
         }
     }
 
+    /// What the link says while the window is open: a message that comes last rises into its place, and the ones above
+    /// it make room. Without a word nothing moves that no press moved.
+    pub fn hear(&mut self, event: Event, tx: &mut Tx) {
+        self.apply(event);
+        if std::mem::take(&mut self.screens.chat.arrived) {
+            tx.animated();
+        }
+    }
+
     /// Asks for a person's or a bot's picture, the first time they are met.
     fn meet(&mut self, picture: Option<String>) {
         if let Some(ask) = self.screens.chat.pictures.unmet(picture.as_ref()) {
@@ -168,7 +186,7 @@ impl State {
             self.cards.posted(item);
         }
         self.meet(message.person.as_ref().and_then(|p| p.picture.clone()));
-        self.screens.chat.touched(&message, false);
+        self.screens.chat.touched(&message);
         let sent = self.messages.partition_point(|m| m.seq != 0);
         let same = |m: &Message| m.client_id.is_some() && m.client_id == message.client_id;
         if let Some(i) = self.messages[sent..].iter().position(same) {
@@ -181,7 +199,10 @@ impl State {
         let sent = self.messages.partition_point(|m| m.seq != 0);
         match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
-            Err(i) => self.messages.insert(i, message),
+            Err(i) => {
+                self.screens.chat.arrived |= i == sent;
+                self.messages.insert(i, message);
+            }
         }
     }
 }

@@ -1,10 +1,13 @@
 //! What every folder of screens can take part in, each through its own `impl Part for State`. All of it does nothing
 //! until that folder says otherwise, so a new part changes no file but its own.
 
+use std::rc::Rc;
+
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
 use super::Screen;
+use super::palette::Group;
 use super::panel::Tab;
 use super::settings::Page;
 use crate::State;
@@ -54,14 +57,21 @@ impl Place {
     }
 }
 
-/// A row the palette lists while its screen offers it, under Actions.
+/// What a row or a button does.
+pub type Act = Rc<dyn Fn(&mut State, &mut Tx)>;
+
+/// A row the palette lists while its part offers it.
 pub struct Offer {
     /// Kept with how often it ran: the same after a restart.
-    pub id: &'static str,
+    pub id: String,
     pub title: String,
+    /// Its second line; empty for none.
+    pub detail: String,
+    /// The heading it stands under.
+    pub group: Group,
     /// Other words that find it.
     pub also: &'static [&'static str],
-    pub run: fn(&mut State, &mut Tx),
+    pub run: Act,
 }
 
 pub trait Part: Default {

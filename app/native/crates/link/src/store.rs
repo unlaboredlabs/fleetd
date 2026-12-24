@@ -5,6 +5,7 @@
 //! - `c/<chat>`: a chat, one line a message: its seq, a space, the hub's JSON as it came. A later line for a seq wins, so a
 //!   new or changed message is one append. Line 0 says whether the hub has older ones.
 //! - `a/<image>`: pictures as shown, the least lately used dropped first.
+//! - `k/<name>`: what an area of `calls` last had, or has yet to tell the hub, in its own words.
 //! - `out/<id>` and `out/<id>.<n>`: a message not yet with the hub, and its files.
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -19,6 +20,7 @@ const KEEP: usize = 200;
 const LOG_BYTES: u64 = 512 * 1024;
 const LOG_LINES: usize = 2 * KEEP;
 const CHATS: usize = 64;
+const NOTES: usize = 256;
 const IMAGES: u64 = 50 * 1024 * 1024;
 
 pub struct Store {
@@ -87,7 +89,7 @@ fn text(path: &Path) -> Option<String> {
 
 impl Store {
     pub fn open(dir: PathBuf) -> Self {
-        for part in ["c", "a", "out"] {
+        for part in ["c", "a", "k", "out"] {
             let _ = private_dir(&dir.join(part));
         }
         Store { dir }
@@ -193,6 +195,20 @@ impl Store {
         size
     }
 
+    /// What was kept under this name.
+    pub fn note(&self, of: &str) -> Option<String> {
+        text(&self.dir.join("k").join(name(of)))
+    }
+
+    /// Whole, in the place of what was there; nothing is kept of an empty one.
+    pub fn save_note(&self, of: &str, note: &str) {
+        let path = self.dir.join("k").join(name(of));
+        let _ = match note {
+            "" => fs::remove_file(path),
+            _ => write_whole(&path, note.as_bytes()),
+        };
+    }
+
     pub fn image(&self, id: &str) -> Option<Vec<u8>> {
         let path = self.dir.join("a").join(name(id));
         let bytes = fs::read(&path).ok()?;
@@ -205,7 +221,7 @@ impl Store {
         let _ = write_whole(&self.dir.join("a").join(name(id)), bytes);
     }
 
-    /// Drops the chats and pictures not looked at for longest, past what is kept.
+    /// Drops the chats, notes and pictures not looked at for longest, past what is kept.
     pub fn trim(&self) {
         let listed = |part: &str| {
             let mut all: Vec<_> = fs::read_dir(self.dir.join(part))
@@ -220,7 +236,8 @@ impl Store {
             all.sort_by_key(|e| std::cmp::Reverse(e.0));
             all
         };
-        for (_, _, path) in listed("c").into_iter().skip(CHATS) {
+        let chats = listed("c").into_iter().skip(CHATS);
+        for (_, _, path) in chats.chain(listed("k").into_iter().skip(NOTES)) {
             let _ = fs::remove_file(path);
         }
         let images = listed("a");
@@ -391,6 +408,10 @@ pub mod tests {
         let kept = store.page(&bot, u64::MAX, 9999);
         assert!(kept.more && kept.rows.len() <= LOG_LINES && size.lines <= LOG_LINES);
         assert_eq!(kept.iter().next_back(), Some((999, "x")));
+        store.save_note("plan/../x", "[1]");
+        assert_eq!(store.note("plan/../x").as_deref(), Some("[1]"));
+        store.save_note("plan/../x", "");
+        assert_eq!(store.note("plan/../x"), None);
         Store::wipe(&dir.0).unwrap();
         assert!(store.list().is_none() && !dir.0.exists());
     }

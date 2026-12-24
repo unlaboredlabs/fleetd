@@ -115,7 +115,9 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
         glyph,
         Glyph::Working | Glyph::Thinking | Glyph::AtWork | Glyph::OnYou
     ) {
-        return canvas(drawn(Shape::new(), (glyph, phase, cell), color, None)).size(side, side);
+        return canvas(drawn(Shape::new(), (glyph, phase, cell), color, None))
+            .size(side, side)
+            .a11y_hidden();
     }
     let hue = [color.r, color.g, color.b, color.a].map(f32::to_bits);
     let key = (glyph, phase, cell.to_bits(), hue);
@@ -133,6 +135,7 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
     });
     canvas_live(&shape)
         .size(side, side)
+        .a11y_hidden()
         .on_visible_any(move |seen, tx| {
             STAGE.with_borrow_mut(|s| {
                 if let Some(m) = s.marks.get_mut(&key) {
