@@ -562,11 +562,6 @@ pub enum Event {
         orders: Vec<Order>,
         agents: Vec<Agent>,
     },
-    /// A file the person saved is at its place, or why not.
-    Saved {
-        attachment: String,
-        result: Result<(), String>,
-    },
     /// An image's bytes as the hub stores them (PNG, JPEG, WebP); none when it has none by that name.
     Image {
         attachment: String,
@@ -671,12 +666,6 @@ pub enum Command {
     Work(BotId),
     /// The window came to the front: is the link still good?
     Front,
-    /// Write a file of a chat to `to`.
-    Save {
-        bot: BotId,
-        attachment: String,
-        to: std::path::PathBuf,
-    },
     Card(approvals::Act),
     /// What a screen asks of its area of the hub's calls.
     Ask(calls::Ask),
