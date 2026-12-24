@@ -2,7 +2,8 @@
 // the sidebar's right-click menu at its bottom, for an admin, one rule for every bot (D287): a short confirm naming the
 // bot and what goes, a red Delete and Cancel, no name to type; everything fleetd keeps for it erased with its fleetd
 // worktrees (`removeWorktrees`), and a tickbox, off by default, naming its folder that deletes the folder too
-// (`removeFolder`). Its branches and pull requests stay either way. The workspace answers at once and the bot leaves
+// (`removeFolder`). A bot on fleetd's computers has no tickbox: its folder always goes, and the confirm says so. Its
+// pull requests stay either way, and its branches with its folder. The workspace answers at once and the bot leaves
 // every list then; its machine stops its agents and takes it out after. The phone's sheet says the same words
 // (projects/model.ts `deleteWords`).
 //
@@ -19,6 +20,7 @@ import { projectKey } from "../../src/data/store";
 import { useEveryone } from "../admin/role";
 import { unsavedWorktrees } from "../settings/projectModel";
 import { isOwn } from "../settings/repoModel";
+import { RUNNER_ID } from "../../../shared/providers";
 import { HubText } from "./HubText";
 import { deleteWords } from "./model";
 import { tilde } from "./source";
@@ -121,7 +123,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
     }
     close();
     onRemoved?.();
-    if (folderToo) {
+    if (folderToo || p.machineId === RUNNER_ID) {
       toast({ title: `${p.title} deleted`, description: "Its folder is gone too." });
       return;
     }
@@ -133,7 +135,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
     });
   };
 
-  const words = project === null ? null : deleteWords(project.title, "", tilde(project.path), everyone);
+  const words = project === null ? null : deleteWords(project.title, project.machineId === RUNNER_ID, tilde(project.path), everyone);
   const unsaved = check.t === "read" ? check.unsaved : [];
   return (
     <Dialog
@@ -182,7 +184,9 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
               <HubText>{`Its working copies can't be checked for unsaved work right now: ${check.why} Delete it once they can.`}</HubText>
             </Text>
           ) : null}
-          <Checkbox checked={folderToo} onCheckedChange={(on) => setFolderToo(on === true)} disabled={busy} label={words.folder} description={words.folderNote} />
+          {words.folder === undefined ? null : (
+            <Checkbox checked={folderToo} onCheckedChange={(on) => setFolderToo(on === true)} disabled={busy} label={words.folder.label} description={words.folder.note} />
+          )}
         </>
       ) : null}
       {error ? (

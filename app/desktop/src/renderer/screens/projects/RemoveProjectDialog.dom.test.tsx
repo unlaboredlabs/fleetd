@@ -139,3 +139,19 @@ it("opened again on the same bot, waits for a fresh read of its worktrees before
   expect(dialog()?.querySelector("[role='alert']")?.textContent).toContain("fix-cart");
   expect(button("Delete")?.disabled).toBe(false);
 });
+
+it("on a machine of one's own, the folder stays unless its box is ticked", async () => {
+  await open(STOREFRONT);
+  expect(dialog()?.textContent).toContain("Its folder stays unless you tick below.");
+  expect(dialog()?.textContent).toContain("Also delete its folder, /srv/storefront");
+  await act(async () => (button("Delete")?.click(), await Promise.resolve()));
+  expect(calls.at(-1)).toEqual({ tool: "project_remove", input: { machineId: "devbox", projectId: "storefront", removeWorktrees: true } });
+});
+
+it("on fleetd's computers, says before the click that the folder goes too, with no box", async () => {
+  await open({ ...STOREFRONT, machineId: "hosted" });
+  expect(dialog()?.textContent).toContain("Its folder is deleted too, with every file in it, uncommitted work included. This can't be undone.");
+  expect(dialog()?.textContent).not.toContain("stays");
+  expect(dialog()?.querySelector("[role='checkbox'], input[type='checkbox']")).toBeNull();
+  expect(button("Delete")?.disabled).toBe(false);
+});

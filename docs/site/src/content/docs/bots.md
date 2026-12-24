@@ -99,7 +99,7 @@ To bring it back, open **Settings › Bots › Archived**, find the bot, and cli
 2. At the end of **General**, click **Delete bot…**.
 3. Type the bot's name to confirm.
 
-Deleting stops its agents and erases everything fleetd keeps for it: chat, memory, skills, automations and sign-ins. Its checkout, branches and pull requests stay. Tick **Also delete its folder** to remove the files too.
+Deleting stops its agents and erases everything fleetd keeps for it: chat, memory, skills, automations and sign-ins. Its checkout, branches and pull requests stay. Tick **Also delete its folder** to remove the files too. For a bot on fleetd's computers, its folder is always deleted, uncommitted work included.
 
 If any agent copy has uncommitted changes, the dialog names them first.
 

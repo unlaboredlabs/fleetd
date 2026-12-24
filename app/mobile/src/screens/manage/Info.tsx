@@ -333,7 +333,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     const blocked = deleteBlocked(read.value);
     if (blocked !== undefined) return Alert.alert(`Can't delete ${p.title} now`, blocked);
     // Erased, with the tickbox for its folder: the sheet with its name typed, as on the desktop.
-    setTyping(deleteWords(p, read.value, machine, everyoneIn(paired.hubName, slice?.people)));
+    setTyping(deleteWords(p, read.value, everyoneIn(paired.hubName, slice?.people)));
   };
 
   // Back to Chats first, then the delete: its row then goes from a list on screen, never in the same commit as these

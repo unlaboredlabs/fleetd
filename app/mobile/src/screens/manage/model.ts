@@ -196,9 +196,9 @@ export interface DeleteWords {
   readonly unsaved: readonly string[];
   /**
    * The tickbox that deletes its folder too, off by default, and its note: the desktop's label, its folder on a line of
-   * its own under it, as a phone's row is too narrow for both.
+   * its own under it, as a phone's row is too narrow for both. None on fleetd's computers, where it always goes.
    */
-  readonly folder: { readonly label: string; readonly path: string; readonly note: string };
+  readonly folder?: { readonly label: string; readonly path: string; readonly note: string };
 }
 
 /**
@@ -206,12 +206,12 @@ export interface DeleteWords {
  * keeps for it is erased, its folder too when ticked. Uncommitted changes it would lose are named apart (`unsaved`); the
  * confirm always asks for its name. `everyone`: who loses it, in a workspace of more than one person.
  */
-export const deleteWords = (p: ProjectSummary, settings: ProjectSettings, machine: string, everyone?: string): DeleteWords => {
+export const deleteWords = (p: ProjectSummary, settings: ProjectSettings, everyone?: string): DeleteWords => {
   const unsaved = (settings.worktrees?.worktrees ?? []).filter((w) => w.uncommitted).map((w) => w.branch ?? tilde(w.path));
   const path = tilde(settings.workspaceRoot);
-  const words = eraseWords(p.title, machine, path, everyone);
-  const label = words.folder.endsWith(`, ${path}`) ? words.folder.slice(0, -(path.length + 2)) : words.folder;
-  return { title: `Delete ${p.title}?`, message: words.message, button: "Delete Bot", unsaved, folder: { label, path, note: words.folderNote } };
+  const { message, folder } = eraseWords(p.title, p.machineId === RUNNER_ID, path, everyone);
+  const label = folder?.label.endsWith(`, ${path}`) ? folder.label.slice(0, -(path.length + 2)) : folder?.label;
+  return { title: `Delete ${p.title}?`, message, button: "Delete Bot", unsaved, ...(folder === undefined || label === undefined ? {} : { folder: { label, path, note: folder.note } }) };
 };
 
 /** A delete is confirmed by typing its name, as on the desktop: exactly, around spaces. */

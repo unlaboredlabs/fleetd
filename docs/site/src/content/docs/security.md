@@ -164,8 +164,11 @@ files on that computer as your OS user, without a card per command.
 
 ## Software {#software}
 
-- **Installs are checksummed.** The installer, `fleetd update` and `fleetd machine add` refuse any file that doesn't
-  match the release's `SHA256SUMS`.
+- **Updates take only a release fleetd has signed.** `fleetd update`, a workspace, its machines and
+  `fleetd machine add` read a release's build and its checksums out of files signed with fleetd's updates key
+  ([Signed files](/docs/releases#signed)), and refuse any download that doesn't match them. A release without those
+  files, or with ones another key signed, installs nothing.
+- **Installs are checksummed.** The installer refuses any file that doesn't match the release's `SHA256SUMS`.
 - **Models only through `claude`.** fleetd never calls a model API itself.
 
 ## On fleetd cloud {#cloud}

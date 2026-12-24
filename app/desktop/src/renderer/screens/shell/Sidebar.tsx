@@ -33,6 +33,7 @@
 // drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
 // a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
+import { RUNNER_ID } from "../../../shared/providers";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -709,7 +710,8 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
         <ContextMenuItem onSelect={() => setRenaming({ machineId, projectId, title })}>Rename…</ContextMenuItem>
         {/* Its connections, sign-ins, approvals and the rest are in its settings. */}
         <ContextMenuItem onSelect={() => go({ id: "settings", tab: "projects", for: `${machineId}/${projectId}`, ...at })}>Open settings</ContextMenuItem>
-        <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>
+        {/* A folder on fleetd's computers is no path a person can open. */}
+        {machineId === RUNNER_ID ? null : <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>}
         <ContextMenuSeparator />
         {/* Archive keeps everything and shows an Undo; Delete, last and set apart, can't be undone. */}
         <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }, !isArchived(p.project)))}>
