@@ -178,6 +178,9 @@ fn index(
             lines.push(item(t, room, entry, entry.page == current, now, back));
         }
     }
+    if crate::screens::start::offered(s) {
+        lines.push(setup(t, room));
+    }
     out = out.child(search(s, cx, t, lines.first().map(|l| l.key.clone())));
     let mut lines = walked(t, lines, true).into_iter();
     for (name, count) in groups {
@@ -188,7 +191,22 @@ fn index(
         let group = col().w_full().gap(1.0).role("group").label(name);
         out = out.child(group.child(title).children(lines.by_ref().take(count)));
     }
-    out
+    // At the sidebar's foot, while there is room.
+    let foot = lines.next().map(|guide| col().w_full().grow(1.0).shrink_by(0.0).justify_end().child(guide));
+    out.children(foot)
+}
+
+/// The way back to Get started, until the workspace has its first bot.
+fn setup(t: &'static Theme, room: Room) -> Line {
+    let name = pages::entry(Page::Setup).name;
+    let el = plain(t).min_h(if room.low { 30.0 } else { 33.0 }).label(name);
+    Line {
+        key: "settings.setup".into(),
+        el: el.child(words(t, name, false).grow(1.0)).on_press(|s: &mut App| {
+            close(s);
+            crate::screens::start::open(s);
+        }),
+    }
 }
 
 /// A bot's own pages, in the other's place.

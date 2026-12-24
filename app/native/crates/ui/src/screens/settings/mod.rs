@@ -142,7 +142,10 @@ pub fn show_at(s: &mut App, page: Page, key: &'static str, tx: &mut Tx) {
 fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     if hit.entry.at == At::Elsewhere {
         close(s);
-        return super::go(s, Place::Connections, tx);
+        return match hit.entry.page {
+            Page::Setup => super::start::open(s),
+            _ => super::go(s, Place::Connections, tx),
+        };
     }
     match hit.find {
         Some(find) => {

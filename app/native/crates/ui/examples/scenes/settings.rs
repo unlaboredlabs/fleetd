@@ -192,6 +192,11 @@ pub const ALL: &[crate::Scene] = &[
         on(s, Page::General);
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
+    ("settings-setup", |s| {
+        on(s, Page::General);
+        s.apply(Event::Bots(Vec::new()));
+        s.toast = Some(ui::kit::Toast::new("Archived “Shop”", "").action("Undo", |_, _| ()));
+    }),
     ("settings-bot", |s| on(s, Page::Bot)),
     ("settings-people", |s| admin::on(s, Page::People)),
     ("settings-signin", |s| admin::on(s, Page::SignIn)),

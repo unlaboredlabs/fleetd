@@ -24,6 +24,8 @@ pub enum Page {
     Hosts,
     /// What bots reach: a sheet of its own, not a page.
     Connections,
+    /// Get started, the first run's guide: a screen of its own.
+    Setup,
     Machines,
     Browser,
     Share,
@@ -206,7 +208,7 @@ fn with_vault(s: &App) -> bool {
 
 /// In the sidebar's order, a page's own before those opened from it.
 #[rustfmt::skip]
-pub static PAGES: [Entry; 24] = [
+pub static PAGES: [Entry; 25] = [
     page(Page::Connections, "Connections", At::Elsewhere, all, connections::page)
         .also(&["integrations", "apps", "connect", "sign in", "oauth", "mcp", "mcp servers", "custom mcp", "tools", "servers", "global", "headers"])
         .finds(&[
@@ -215,6 +217,8 @@ pub static PAGES: [Entry; 24] = [
             find("connections.notion", "Notion", &["docs", "wiki", "connect"]),
             find("connections.tailscale", "Tailscale", &["tailnet", "network", "vpn", "magicdns", "private", "gateway", "connect"]),
         ]),
+    page(Page::Setup, "Setup guide", At::Elsewhere, admin, connections::page)
+        .also(&["setup", "guided setup", "get started", "first run", "fleetd init", "steps"]),
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
@@ -452,9 +456,8 @@ impl Hit {
 /// All this person may open, in the pages' order. A page to come is there; its settings aren't yet.
 pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
     let pages = PAGES.iter().filter(move |e| (e.shows)(s));
-    let elsewhere = |e: &Entry| e.at == At::Elsewhere;
     let has = crate::screens::has(&crate::screens::Place::Connections);
-    let pages = pages.filter(move |e| has || !elsewhere(e));
+    let pages = pages.filter(move |e| has || e.page != Page::Connections);
     pages.flat_map(move |entry| {
         let finds = entry.finds.iter().filter(move |f| !entry.to_come && (f.shows)(s));
         let page = Hit { entry, find: None };
