@@ -260,6 +260,7 @@ export const IPC = {
   appLinkHandler: "app:linkHandler",
   /** invoke(boolean | null) → boolean. App presence (src/main/presence.ts): null only reads; a boolean turns it on or off. */
   appPresence: "app:presence",
+  appMetrics: "app:metrics",
   /** invoke(MenuCommand[]) → void. The menu commands enabled now; main greys out the rest. */
   appMenuState: "app:menuState",
   /** invoke(ErrorReport) → void. An error the page caught (an error card, an uncaught error); main logs it, scrubbed. */

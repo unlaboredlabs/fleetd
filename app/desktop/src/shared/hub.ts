@@ -1,8 +1,11 @@
 // The hub data the renderer sees: the /app protocol's own shapes, generated from crates/fleetd-contracts.
-import type { BrowserFrame, ChatDelta, FleetStatus, HubEvent, HubInfoOutput, LiveFrame, ScreenThumb } from "./contracts";
+import type { AppAnalytics, BrowserFrame, ChatDelta, FleetStatus, HubEvent, HubInfoOutput, LiveFrame, ScreenThumb } from "./contracts";
 
-/** A call's input as JSON, at most; the hub has no use for more, and main shouldn't buffer it (ipc.ts checks it). */
-export const MAX_CALL_INPUT_BYTES = 1024 * 1024;
+/**
+ * A call's input as JSON, at most; the hub has no use for more, and main shouldn't buffer it (ipc.ts checks it). Room
+ * for a file's last piece as base64 (transfer.ts's UP_LAST_PIECE_BYTES), well within the 32 MiB a frame may be.
+ */
+export const MAX_CALL_INPUT_BYTES = 12 * 1024 * 1024;
 
 export type { BrowserFrame, HubEvent, LiveFrame };
 
@@ -56,7 +59,7 @@ export type HubState =
    * `version`: the hub's fleetd version from its ready frame, absent from hubs before it; `features`: what newer the
    * hub serves, from the same frame (`browser_sessions`: the Agents section's Sessions). Both fresh on each connection.
    */
-  | { readonly phase: "live"; readonly hub: string; readonly protocol: number; readonly version?: string | undefined; readonly features?: readonly string[] | undefined }
+  | { readonly phase: "live"; readonly analytics?: AppAnalytics; readonly hub: string; readonly protocol: number; readonly version?: string | undefined; readonly features?: readonly string[] | undefined }
   /** `reason`: what went wrong, one sentence without a final period; `fix`: what to do about it. `retryAt` is epoch ms. */
   | {
       readonly phase: "retrying";

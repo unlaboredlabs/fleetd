@@ -13,8 +13,10 @@ import { policy, policyPath } from "../src/node/browser/agent_browser.ts";
 import { seal as sealBrowser } from "../src/node/browser/credentials.ts";
 import { Broker, broker as browser, start as startNodeBrowser } from "../src/node/browser/index.ts";
 import { start as startScreens } from "../src/node/screens/index.ts";
+import { Proxy } from "../src/node/browser/cdp_proxy.ts";
+import { LEAD_CALL_DEFS } from "../src/hub/api/decode.ts";
 import { Channel } from "../src/node/session_route/relay.ts";
-import { Router, start as startRoute } from "../src/node/session_route/index.ts";
+import { ROUTED, Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { addMachine, addProject, agent, callLead, setLead, testHub } from "./screens_helpers.ts";
@@ -142,6 +144,28 @@ async function fleet(opts: { lead?: boolean; secrets?: [string, string][]; box2H
   relays(t.hub).tap = (m) => piped.push(Buffer.from(m as Uint8Array).toString("latin1"));
   return { t, runner, agentNode: nodes.get("devbox")!, piped };
 }
+
+// 24 December 2026: refused as `unknown variant `browser_check`` whenever the browser was on another machine.
+test("every call an agent's node routes to its session elsewhere decodes at the workspace", () => {
+  const variants = (LEAD_CALL_DEFS.BrowserCall?.oneOf ?? []).map((v) => (v.properties?.op as { const?: string }).const);
+  for (const op of ROUTED) expect(variants).toContain(op);
+});
+
+test("the driver's first question is answered here while its relay isn't joined yet", async () => {
+  const asked: unknown[] = [];
+  const proxy = Proxy.serve("a".repeat(64), {
+    live: () => undefined,
+    remote: () => ({ url: "ws://127.0.0.1:1/relay", key: new Uint8Array(32) }),
+    pipe: (driver) => driver.onMessage((m) => asked.push(JSON.parse(String(m)))),
+  });
+  cleanups.push(() => proxy.stop());
+  const ws = new WebSocket(proxy.url("t1"));
+  await new Promise((r) => (ws.onopen = r));
+  const answer = new Promise((r) => (ws.onmessage = (e) => r(JSON.parse(String(e.data)))));
+  ws.send(JSON.stringify({ id: 1, method: "session.status", params: {} }));
+  expect(await answer).toEqual({ id: 1, error: { code: -32000, message: "'session.status' wasn't found" } });
+  expect(asked).toEqual([]);
+});
 
 test("a restarted lead can end the browser still listed under its previous thread", async () => {
   const { t, agentNode } = await fleet({ lead: true });

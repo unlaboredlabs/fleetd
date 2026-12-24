@@ -88,7 +88,12 @@ when it can't play, the laptop's still shows. A phone's width shows no laptop an
 The Worker serves `docs/index.html` at `/docs` and `docs/<page>.html` at `/docs/<page>`.
 It serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off
 their own); it shows at the missing address, so its links and assets are absolute. `robots.txt` names `sitemap.xml`
-(home, pricing, the legal pages and support) and the docs' own sitemap. `favicon.ico` and `apple-touch-icon.png` come from `npm run icons` in
+and the docs' own sitemap. The Cloudflare build lists each top-level page and built doc at its canonical URL,
+excluding pages marked `noindex`. Dates come from the last Git commit that touched the HTML or Markdown source.
+A shallow local checkout omits dates. The production deploy compares the new pages with the live HTML.
+After release it checks the changed pages and sitemaps again and submits just the live changes to Bing via IndexNow.
+The matching text file at the site root is public proof of ownership. A notification failure never blocks deployment. Add one link from an existing page so a reader can reach a new one.
+`llms.txt` points assistants to the plain-text overview and a short list of guides. `favicon.ico` and `apple-touch-icon.png` come from `npm run icons` in
 `app/mobile`, with `icon.svg`. `card.jpg` is the link card (og:image) of home, pricing and the docs: the page's own hero
 at 1200x630 and 2x, shot in Chrome from `node .github/docs-serve.mjs` with the header's nav, the stage, the facts
 line and everything under the hero hidden and the hero 75 px lower, once the bot has its first colour: Pebble in blue
@@ -130,6 +135,24 @@ first. A source that isn't listed counts as `other`; another unlisted tag is dro
 `utm_source=test` marks a visit as a test (`test: true`), which the dashboard leaves out.
 `node .github/site-visit-check.mjs --print` (CI's `site` job) proves all of this in Chrome and prints a visit's fields.
 `/privacy#analytics` says what is counted in words: change `visit.js` and the page together.
+
+## A page that answers a search
+
+A comparison, a use case or a guide that answers one search is a page of its own, such as `conductor-alternatives.html`
+(`/conductor-alternatives`) and `run-multiple-claude-code-agents.html`. They share `page.css` and `page.js`. To write one:
+
+1. Copy the closest of the two. Name the file after the search, and change the comment at the top, the title,
+   description, canonical and og tags, the JSON-LD and its dates.
+2. Make the one `h1` the search in plain words, and answer it whole in the `.answer` lines under it. Then a `.sec` per
+   question, using the parts there are: `.points`, `.code`, `.tree`, `.grid` in a `.sec.wide` (each cell's `data-label`
+   is its column's name on a phone), `.qa`, and a `.shot` from the `showcase-*` stills. End with `.src` and `.end`.
+   Add no styles for one page alone.
+3. Read every fact on its own source that day, link it under Sources and put the date under the answer. Say what fleetd
+   doesn't do, and who another product suits better.
+4. Link to it from `home.html` or another page where a reader would want it. The build adds it to the sitemap. Check it at
+   390 and 1440 px, dark and light.
+
+When a fact changes, change the page's text, its visible date and `dateModified` together.
 
 ## The comparison
 
@@ -362,8 +385,8 @@ The desktop updater itself reads GitHub Releases (`app/desktop/src/main/update-f
 The clips and posters (`showcase-*`) are served from Cloudflare R2 (the `fleetd-media` bucket at
 `https://media.unlabored.net`, `BASE` in `media.mjs`). Each file
 is the object `<name>.<16 hex of its sha256>.<ext>`, with `Cache-Control: public, max-age=31536000, immutable`, so a
-new recording gets new names and no cache serves a stale clip. `home.html` itself names the repo's files, which a local
-preview loads; the build (`build.mjs`) rewrites its poster paths, and fills `fleetdMedia`, the clips' map,
+new recording gets new names and no cache serves a stale clip. Each page names the repo's files, which a local preview loads.
+The build (`build.mjs`) rewrites poster paths on all pages and fills `fleetdMedia`, the clips' map,
 with the R2 URL of each file that `BASE` already answers for, and keeps the rest in the Worker's static assets.
 
 On main the Cloudflare site workflow runs `node site/media.mjs upload` before building. It uploads only missing
@@ -382,8 +405,8 @@ site/media.mjs check`: it fails when the page names a media file that isn't in `
 one a build would leave in the static assets. To check the live page:
 
 ```sh
-curl -fsS https://fleetd.sh/home | grep -o 'https://media.unlabored.net/showcase-[^" ]*' | sort -u   # every file, on R2
-curl -fsSI "$(curl -fsS https://fleetd.sh/home | grep -o 'https://media.unlabored.net/showcase-[^" ]*webm' | head -1)"
+curl -fsS -A Mozilla https://fleetd.sh/ | grep -o 'https://media.unlabored.net/showcase-[^" ]*' | sort -u   # every file, on R2
+curl -fsSI "$(curl -fsS -A Mozilla https://fleetd.sh/ | grep -o 'https://media.unlabored.net/showcase-[^" ]*webm' | head -1)"
 # 200, content-type: video/webm, cache-control: public, max-age=31536000, immutable
 ```
 

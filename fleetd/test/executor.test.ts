@@ -1,6 +1,6 @@
 // The executor against a fake node link (crates/fleetd/src/hub/executor/fake_node_tests.rs's link side), and the
 // tools on its caches (executor/tools.rs), and fleetd_status's quiet hours (hub/attention).
-import { expect, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executorHooks } from "../src/hub/executor/hooks.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
@@ -10,6 +10,7 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { Machine, WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import type { SessionSummary } from "../src/shared/sessions.ts";
+import { crashable } from "./property/crash-db.ts";
 import { AT, key, kit } from "./work-kit.ts";
 
 const machine = (status: Machine["status"] = "online"): Machine => ({
@@ -69,6 +70,47 @@ test("a node's sessions of a removed project leave no rows, so each start erases
   expect(store(k.hub).threadGet({ machineId: "devbox", threadId: "s1" })).toBeDefined();
   expect(store(k.hub).threadGet({ machineId: "devbox", threadId: "s2" })).toBeUndefined();
   expect(pruneOrphans(k.hub)).toBe(0);
+});
+
+test("a run that ends while the disk is full is heard of once there is room, before what came after it", async () => {
+  const k = kit();
+  const wrapped = crashable(k.hub.db.conn);
+  (k.hub.db as unknown as { conn: unknown }).conn = wrapped.conn;
+  store(k.hub).machineUpsert(machine());
+  const node = fakeNode(k);
+  await node.ex.awaitLive("devbox");
+  const busy = (id: string) => session(id, { status: "running", activeRunId: `run-${id}`, latestRun: { id: `run-${id}`, status: "running", ordinal: 1 } });
+  const done = (id: string) => session(id, { latestRun: { id: `run-${id}`, status: "completed", ordinal: 1 } });
+  node.event({ type: "snapshot", projects: [{ projectId: "app", title: "App", workspaceRoot: "/w/app", updatedAt: AT }], sessions: [busy("s1"), busy("s2")] });
+  await settle();
+  const log = events(k.hub);
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  jest.useFakeTimers();
+  try {
+    const pass = async () => {
+      for (let i = 0; i < 6; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    const heard = () => log.page(0, ["thread.completed"]).events.map((e) => e.threadId);
+    wrapped.crash.full = true;
+    node.event({ type: "session_updated", ...done("s1") });
+    node.event({ type: "session_updated", ...done("s2") });
+    await pass();
+    expect(heard()).toEqual([]);
+    // The link drops and comes back meanwhile: the new one starts from what is stored.
+    const again = fakeNode(k, 2);
+    await pass();
+    expect(again.sent).toEqual([]);
+    wrapped.crash.full = false;
+    jest.advanceTimersByTime(1000);
+    await pass();
+    expect(heard()).toEqual(["s1"]);
+    expect(store(k.hub).threadGet({ machineId: "devbox", threadId: "s1" })?.thread.status).toBe("completed");
+    // s2's end comes again with the subscription, as it is past the cursor.
+    expect(again.sent.find((f) => f.call.op === "subscribe")?.call).toMatchObject({ after: 2 });
+  } finally {
+    jest.useRealTimers();
+    quiet.mockRestore();
+  }
 });
 
 test("an older link never takes over, and a dropped one leaves the machine stale", async () => {

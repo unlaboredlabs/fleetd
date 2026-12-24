@@ -182,6 +182,10 @@ export function machineSignedOutLine(title: string, why?: string): string {
   return `${said}${fix} The lead carries on by itself once that's done.`;
 }
 
+/** The chat's one line for a lead whose provider doesn't answer, however long that lasts. */
+export const unansweredLine = (provider: string): string =>
+  `${provider} isn't answering. The lead keeps trying and carries on by itself once it does.`;
+
 /** The chat's line when the model declined to answer a turn of the lead's (the API's stop reason `refusal`): its node
  * took that turn out of the lead's conversation, which would otherwise have every later turn declined too. */
 export const DECLINED_LINE =

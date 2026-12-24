@@ -30,12 +30,12 @@ const diff = { lines: [{ kind: "hunk", text: "@@" }, { kind: "add", new: 1, text
 const root = domRoot();
 afterEach(() => void vi.restoreAllMocks());
 
-/** A workspace whose pr_get answers when the test says. */
-function slow(pr: PrRow = ROW) {
+/** A workspace whose pr_get answers when the test says, and whose pr_files answers `filesAnswer`. */
+function slow(pr: PrRow = ROW, filesAnswer: () => CallOutcome = () => ({ ok: true, output: files })) {
   let land!: (out: CallOutcome) => void;
   const got = new Promise<CallOutcome>((resolve) => (land = resolve));
   const { hub, calls, push } = fakeHub((tool) =>
-    tool === "pr_get" ? got : Promise.resolve({ ok: true, output: tool === "pr_files" ? files : tool === "pr_diff" ? diff : tool === "agents_list" ? { agents: [] } : {} }),
+    tool === "pr_get" ? got : tool === "pr_files" ? Promise.resolve(filesAnswer()) : Promise.resolve({ ok: true, output: tool === "pr_diff" ? diff : tool === "agents_list" ? { agents: [] } : {} }),
   );
   const layer = createDataLayer(hub);
   const connect = () => act(() => { push(live()); push(snapshot(1)); });
@@ -90,12 +90,13 @@ it("offers Retry under what it knows when GitHub can't be asked", async () => {
   expect(text()).toContain("Couldn’t load the rest of #233.");
 });
 
-it("reads the changes once the pull request is here, and shows them without asking again", async () => {
+it("asks for the changes with the pull request, before GitHub has answered it, and shows them without asking again", async () => {
   const pr = slow();
   await pr.show(ROW);
+  expect(pr.reads()).toEqual([]);
   pr.connect();
   await settle();
-  expect(pr.reads()).toEqual(["pr_get"]);
+  expect(pr.reads()).toEqual(["pr_get", "pr_files", "pr_diff"]);
   await pr.land();
   expect(pr.calls.filter((c) => c.tool === "pr_files" || c.tool === "pr_diff").map((c) => c.input)).toEqual([
     { repo: REPO, number: 233 },
@@ -121,6 +122,33 @@ it("reads every page kept of a long pull request's files again, each at its own 
   expect(layer.queryClient.getQueryData<{ pages: ReturnType<typeof page>[] }>(queryKey)?.pages.map((p) => p.files[0]?.path)).toEqual(["file-0", "file-100"]);
   expect(calls.filter((c) => c.tool === "pr_files")).toHaveLength(2);
   stop();
+});
+
+it("says GitHub isn't connected as soon as the workspace does, asks on behind it, and shows the files if they come", async () => {
+  const why = "The workspace's GitHub App isn't installed on acme/storefront: an admin installs it there.";
+  let answer: CallOutcome = { ok: false, error: { code: "failed", message: why } };
+  const pr = slow(ROW, () => answer);
+  await pr.show(ROW, "changes");
+  pr.connect();
+  // The first answer, with the later tries (a second on, and two) still to come.
+  await vi.waitFor(() => expect(text()).toContain("Couldn’t load the changed files."), { timeout: 500 });
+  expect(pr.reads().filter((tool) => tool === "pr_files")).toHaveLength(1);
+  expect(text()).toContain(why);
+  answer = { ok: true, output: files };
+  const retry = [...root.host.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+  act(() => retry?.click());
+  await vi.waitFor(() => expect(text()).toContain("2 files"), { timeout: 500 });
+  expect(pr.reads().filter((tool) => tool === "pr_files")).toHaveLength(2);
+  expect(text()).not.toContain(why);
+});
+
+it("keeps loading the changes when only the connection dropped", async () => {
+  const pr = slow(ROW, () => ({ ok: false, error: { code: "disconnected", message: "gone" } }));
+  await pr.show(ROW, "changes");
+  pr.connect();
+  await settle();
+  expect(text()).toContain("Loading the changes…");
+  expect(text()).not.toContain("Couldn’t load");
 });
 
 const BATCH = { repo: REPO, moving: { stage: "ci", since: ROW.updatedAt, prs: [233, 234].map((number) => ({ changeId: `X${number}`, repo: REPO, number, title: `Change ${number}`, at: ROW.updatedAt })) } } as const;

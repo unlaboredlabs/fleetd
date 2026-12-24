@@ -19,7 +19,7 @@ import { HostLink as Link, type HostDial, type Registration } from "./host_link.
 export { PROTOCOL, shutdown, type HostDial, type HostHandlers, type HostSocket, type Numbered, type Refusal, type Registration, type RunnerEvent, type SessionCommand } from "./host_link.ts";
 
 export const COMMAND = "session-host";
-const START_TIMEOUT_MS = 10_000;
+export const START_TIMEOUT_MS = 10_000;
 const STOP_WAIT_MS = 8_000;
 
 export function readRegistration(dir: string): Registration | undefined {

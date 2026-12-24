@@ -24,7 +24,7 @@ export const recovered = {
   "model at capacity": { failure: { class: "other", message: "Selected model is at capacity. Please try a different model." },
     minutes: [1, 2], texts: [note("OpenAI was overloaded", 0), note("OpenAI was overloaded", 0)] },
   "network failure past the node's tries": { failure: { class: "network", message: "stream disconnected before completion", retries: 30 },
-    minutes: [15, 60], texts: [note("OpenAI couldn't be reached", 1), note("OpenAI couldn't be reached", 3)] },
+    minutes: [1, 2], texts: [note("OpenAI couldn't be reached", 0), note("OpenAI couldn't be reached", 0)] },
   "content filter": { failure: { class: "content_safety", message: "The provider's content filter blocked the turn.", keptTurn: true },
     minutes: [0], texts: [note("The provider's content filter blocked the turn.", 1)] },
 } satisfies Record<string, Recovered>;
