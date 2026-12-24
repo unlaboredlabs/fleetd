@@ -13,10 +13,10 @@ use crate::calls::approvals::{Approvals, Calls, Done};
 use crate::calls::{self, Areas};
 use crate::cloud::{self, Account, Cancel, Config, Joined, SignedIn};
 use crate::conn::{self, CallError, Io, Owner, Target, Turn};
-use crate::json::Json;
+use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{self, tries};
-use crate::model::{Command, Conn, Event, PairStart, Person, SignInStep, Trouble};
+use crate::model::{COLORS, Command, Conn, Event, PairStart, Person, SignInStep, Trouble};
 use crate::net::{Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
@@ -26,6 +26,8 @@ use crate::terminal;
 
 /// The key ring's name for the cloud session's id.
 const SESSION: &str = "session";
+/// The workspace as fleetd cloud names it for everyone in it.
+const TEAM: &str = "/accounts/v1/team";
 
 /// Bytes over the network since the start, received and sent.
 pub static BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -54,6 +56,10 @@ enum Did {
     /// `None`: cancelled.
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
     Finished(Result<Account, Trouble>),
+    /// A workspace's new name and colour, taken or not where it is named.
+    Label(String, String, String, Result<(), Trouble>),
+    /// What the cloud calls the workspace now.
+    Name(String, String),
     /// The keyring asks the person for its password, or is done asking.
     Asks(bool),
 }
@@ -207,27 +213,7 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
                 into.push(Job::Command(command));
             }
         });
-    let heard = emit.clone();
-    let asks = handle.clone();
-    let mut app = App {
-        keys: Keys::new(
-            &dir,
-            Arc::new(move |now| asks.push(Job::Did(Did::Asks(now)))),
-        ),
-        book: Book::read(&dir),
-        config: Config::built(),
-        cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
-        areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
-        dir,
-        emit,
-        handle,
-        space: None,
-        key: None,
-        conn: Conn::Starting,
-        go: None,
-        signing: None,
-        sign_in: 0,
-    };
+    let mut app = App::new(dir, Config::built(), handle, emit);
     let hello = cloud(&app.book, &app.config);
     app.say(hello);
     app.open(false);
@@ -238,6 +224,29 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
 }
 
 impl App {
+    fn new(dir: PathBuf, config: Option<Config>, handle: Handle, emit: Emit) -> Self {
+        let (heard, asks) = (emit.clone(), handle.clone());
+        App {
+            keys: Keys::new(
+                &dir,
+                Arc::new(move |now| asks.push(Job::Did(Did::Asks(now)))),
+            ),
+            book: Book::read(&dir),
+            config,
+            cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
+            areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
+            dir,
+            emit,
+            handle,
+            space: None,
+            key: None,
+            conn: Conn::Starting,
+            go: None,
+            signing: None,
+            sign_in: 0,
+        }
+    }
+
     fn say(&self, event: Event) {
         (self.emit)(event);
     }
@@ -431,6 +440,7 @@ impl App {
                     self.go = Some(Go::Dial);
                 }
             }
+            Command::Label { id, name, color } => self.label(id, &name, color),
             Command::SignOut => self.go = Some(Go::Out { tell: true }),
             Command::Forget => self.go = Some(Go::Out { tell: false }),
 
@@ -485,6 +495,58 @@ impl App {
             }
         }
         Turn::Stay
+    }
+
+    /// The cloud names its workspaces for everyone in them, so it is asked first; refused, nothing changes here.
+    fn label(&mut self, id: String, name: &str, color: String) {
+        let Some(entry) = self.book.all.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let Some(name) = label(name).filter(|_| color.is_empty() || COLORS.contains(&&*color))
+        else {
+            let why = trouble("", "Use a name of 1 to 40 characters.", "");
+            return self.say(Event::Labelled(id, Some(why)));
+        };
+        if !entry.cloud || entry.name == name {
+            return self.did(Did::Label(id, name, color, Ok(())));
+        }
+        let (dir, hub) = (self.dir.clone(), entry.hub.clone());
+        self.handle.aside("rename", move || {
+            let body = Obj::new().str("name", &name).end();
+            let got = cloud::team(&dir, &hub, TEAM, Some(&body));
+            Did::Label(id, name, color, got.map(drop))
+        });
+    }
+
+    /// One of the cloud's may have been renamed elsewhere.
+    fn read_name(&self) {
+        let Some(entry) = self.book.now().filter(|e| e.cloud) else {
+            return;
+        };
+        let (dir, hub, id) = (self.dir.clone(), entry.hub.clone(), entry.id.clone());
+        self.handle.aside("name", move || {
+            let got = cloud::team(&dir, &hub, TEAM, None).ok();
+            let name =
+                got.and_then(|body| Json::parse(&body)?.get("name")?.str().map(String::from));
+            Did::Name(id, name.unwrap_or_default())
+        });
+    }
+
+    /// Changes a workspace's line in the book, and tells the window.
+    fn relabel(&mut self, id: &str, name: &str, color: Option<Option<String>>) {
+        let entry = self.book.all.iter_mut().find(|e| e.id == id);
+        let (Some(entry), Some(name)) = (entry, label(name)) else {
+            return;
+        };
+        let was = entry.clone();
+        entry.name = name;
+        entry.color = color.unwrap_or(entry.color.take());
+        if *entry != was {
+            self.book.save(&self.dir);
+            if let Some(space) = &mut self.space {
+                space.news = true;
+            }
+        }
     }
 
     fn pair(
@@ -643,6 +705,12 @@ impl App {
                     None => SignInStep::Cancelled,
                 }));
             }
+            Did::Label(id, name, color, Ok(())) => {
+                self.relabel(&id, &name, Some((!color.is_empty()).then_some(color)));
+                self.say(Event::Labelled(id, None));
+            }
+            Did::Label(id, _, _, Err(why)) => self.say(Event::Labelled(id, Some(why))),
+            Did::Name(id, name) => self.relabel(&id, &name, None),
             Did::Asks(now) => self.say(Event::KeyringAsks(now)),
             Did::Finished(result) => {
                 self.signing = None;
@@ -776,6 +844,9 @@ impl Owner for App {
         }
         self.cards.reread();
         self.areas.connected(io, resumed);
+        if !resumed {
+            self.read_name();
+        }
     }
 
     fn event(&mut self, io: &mut Io<Tag>, event: Json<'_>) {
@@ -858,3 +929,6 @@ impl Owner for App {
         space.into_iter().chain(self.areas.due()).min()
     }
 }
+
+#[cfg(test)]
+mod tests;

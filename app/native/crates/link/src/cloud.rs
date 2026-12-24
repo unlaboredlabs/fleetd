@@ -654,11 +654,14 @@ pub fn keep(
 ) -> Result<Joined, String> {
     let hub = hub.to_string();
     let was = book.at(&hub);
+    // One of the person's own keeps the name they gave it; the cloud's is called what the cloud says.
+    let theirs = was.filter(|e| !cloud && !e.cloud).map(|e| &*e.name);
     let entry = Entry {
         id: was.map_or_else(random_id, |e| e.id.clone()),
-        name: name.into(),
+        name: theirs.unwrap_or(name).into(),
         hub,
         cloud: cloud || was.is_some_and(|e| e.cloud),
+        color: was.and_then(|e| e.color.clone()),
     };
     let old = match was {
         Some(e) => keys.get(&e.id).ok().flatten(),

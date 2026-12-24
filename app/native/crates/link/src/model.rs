@@ -25,7 +25,14 @@ pub struct Workspace {
     pub needs_you: bool,
     /// What is off with it, in words to show.
     pub trouble: Option<String>,
+    /// It came with the fleetd cloud account.
+    pub cloud: bool,
+    /// The colour its person tells it by, one of `COLORS`; empty: none.
+    pub color: String,
 }
+
+/// Those a workspace can have, by the names today's app keeps them under.
+pub const COLORS: [&str; 6] = ["blue", "green", "amber", "rose", "violet", "slate"];
 
 /// A person. `picture` names an image for `Command::Image`, here and below.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
@@ -481,6 +488,8 @@ pub enum Event {
         current: String,
         me: Person,
     },
+    /// How `Command::Label` went, for which workspace: why it is as it was.
+    Labelled(String, Option<Trouble>),
     /// The person's own sections, whole.
     Sections(Vec<Section>),
     /// The whole list, newest line first; the app puts pins and sections in their places.
@@ -582,6 +591,13 @@ pub enum Command {
     NetworkChanged,
     /// Show this workspace instead.
     Switch(String),
+    /// What this workspace is called, and its colour (`COLORS`; empty: none). One of the cloud's is renamed there, for
+    /// everyone in it. `Event::Labelled` answers.
+    Label {
+        id: String,
+        name: String,
+        color: String,
+    },
     /// The person's pins and sections, whole, as they now are.
     Pins(Vec<BotId>),
     Sections(Vec<Section>),
