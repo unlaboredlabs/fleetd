@@ -146,7 +146,7 @@ pub fn toggle_sheet(s: &mut State) {
     };
 }
 
-fn close(s: &mut State) {
+pub fn close(s: &mut State) {
     s.palette.over = Over::Nothing;
 }
 
