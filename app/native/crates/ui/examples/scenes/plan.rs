@@ -98,6 +98,21 @@ fn bare(s: &mut State, tab: Tab) {
     ui::screens::tab(s, Some(tab));
 }
 
+/// Its first row of a list is pressed, and so on.
+fn on(s: &mut State, of: part::On) {
+    load(s, Tab::History);
+    part::show(s, of);
+}
+
+fn offline(s: &mut State) {
+    s.apply(Event::Conn(Conn::Offline {
+        hub: "http://devbox:4790".into(),
+        cloud: false,
+        cause: Default::default(),
+        retry_at: 0,
+    }));
+}
+
 /// A scene's name begins with its part's: "plan-…".
 pub const ALL: &[crate::Scene] = &[
     ("plan", |s| load(s, Tab::Plan)),
@@ -114,11 +129,16 @@ pub const ALL: &[crate::Scene] = &[
     }),
     ("plan-offline", |s| {
         load(s, Tab::Plan);
-        s.apply(Event::Conn(Conn::Offline {
-            hub: "http://devbox:4790".into(),
-            cloud: false,
-            cause: Default::default(),
-            retry_at: 0,
-        }));
+        offline(s);
     }),
+    ("plan-history", |s| load(s, Tab::History)),
+    ("plan-history-loading", |s| bare(s, Tab::History)),
+    ("plan-history-offline", |s| {
+        load(s, Tab::History);
+        offline(s);
+    }),
+    ("plan-history-open", |s| on(s, part::On::Open)),
+    ("plan-dms", |s| on(s, part::On::Letters)),
+    ("plan-decisions", |s| on(s, part::On::Decisions)),
+    ("plan-form", |s| on(s, part::On::Form)),
 ];

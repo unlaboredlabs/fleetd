@@ -213,6 +213,11 @@ const card = () => [...host.querySelectorAll("[role='tooltip'] tr")].map((r) => 
 /** The table on show, a line per row. */
 const rows = (label: string) => [...host.querySelectorAll(`table[aria-label='${label}'] tbody tr`)].map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent));
 
+it("says how many runs never told their tokens in full", async () => {
+  await open((days) => Promise.resolve({ ...withTokens(days), missingTokenRuns: 1_204 }));
+  expect(host.querySelector("section[aria-label='Token value']")?.textContent).toContain("1,204 runs without full token figures");
+});
+
 it("leads with Token value and tokens, and splits them by model, kind of work, bot and person", async () => {
   await open((days) => Promise.resolve(withTokens(days)));
   const lead = host.querySelector("section[aria-label='Token value']");
@@ -224,6 +229,7 @@ it("leads with Token value and tokens, and splits them by model, kind of work, b
   expect(lead?.textContent).toContain("On your API keys$20.00Billed by the providers");
   expect(lead?.textContent).not.toContain("Billed by the providers since");
   expect(lead?.textContent).toContain("Counted since Oct 5");
+  expect(lead?.textContent).not.toContain("without full token figures");
 
   expect(rows("By model")).toEqual([
     ["Opus 5.6", "1", "1h", "5M", "63%$50.00"],

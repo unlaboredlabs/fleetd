@@ -1,0 +1,136 @@
+//! One answer of the workspace made ready to draw, once as it arrives: a pointer over a chart, a fold, a press only
+//! draws it again.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use link::calls::factory::{Figures, Want};
+
+use super::model::{self, Column, Sort};
+use super::trend::{self, Times};
+use crate::words;
+
+pub struct Page {
+    pub want: Want,
+    pub data: Arc<Figures>,
+    pub weekly: bool,
+    pub columns: Vec<Column>,
+    /// The period before in columns as wide, only when the workspace knows all of it.
+    pub before: Option<Vec<Column>>,
+    pub trend: Option<Vec<Times>>,
+    pub prior: Option<Vec<Times>>,
+    /// The columns that hold less than their days.
+    pub cut: Vec<bool>,
+    /// Each merge's day, in the person's zone.
+    days: Vec<i64>,
+    pub orders: BTreeMap<String, String>,
+}
+
+impl Page {
+    pub fn of(want: Want, data: Arc<Figures>) -> Page {
+        let weekly = model::weekly(data.days.len());
+        let columns = model::columns(&data.days, weekly);
+        // An older hub sends the days before even when it doesn't know all of them.
+        let known = data.tiles.merged.was_per_day.is_some();
+        let compare = data.compare.as_ref().filter(|_| known);
+        let before = compare.map(|c| model::columns(&c.days, weekly));
+        let was = data
+            .tiles
+            .to_merged
+            .was_trend
+            .as_ref()
+            .filter(|_| compare.is_some());
+        let prior = was.and_then(|t| t.iter().map(Times::of).collect());
+        let cut = columns
+            .iter()
+            .map(|c| {
+                trend::bounds(c.from, c.to, data.since.0, data.until.0).2 || (weekly && c.days < 7)
+            })
+            .collect();
+        let days = data
+            .merges
+            .iter()
+            .map(|m| words::day(m.merged_at.0))
+            .collect();
+        let named = data
+            .requests
+            .iter()
+            .flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
+        let orders = named
+            .filter_map(|r| Some((r.order.clone(), r.title.clone()?)))
+            .collect();
+        let trend = trend::trend(&data, &columns);
+        Page {
+            want,
+            weekly,
+            columns,
+            before,
+            trend,
+            prior,
+            cut,
+            days,
+            orders,
+            data,
+        }
+    }
+
+    pub fn order(&self, id: &str) -> Option<String> {
+        self.orders.get(id).cloned()
+    }
+
+    /// The merges of a column that came with the answer; every one of it when none is picked.
+    fn here(&self, picked: Option<usize>) -> usize {
+        match picked.and_then(|i| self.columns.get(i)) {
+            Some(c) => self.days.iter().filter(|d| c.holds(**d)).count(),
+            None => self.data.merges.len(),
+        }
+    }
+
+    pub fn total(&self, picked: Option<usize>) -> u32 {
+        picked
+            .and_then(|i| self.columns.get(i))
+            .map_or(self.data.tiles.merged.n, Column::total)
+    }
+
+    /// What has to be read by itself to list a column whose merges the answer leaves out.
+    pub fn detail(&self, picked: Option<usize>) -> Option<Want> {
+        let c = &self.columns[picked?];
+        if self.here(picked) >= c.total() as usize || self.data.days.len() <= c.days {
+            return None;
+        }
+        let (since, until, _) = trend::bounds(c.from, c.to, self.data.since.0, self.data.until.0);
+        Some(Want {
+            since,
+            until: Some(until),
+            compare: false,
+            bot: self.want.bot.clone(),
+        })
+    }
+}
+
+/// The merges on show: of the answer, or of a picked column's own.
+pub struct Rows {
+    pub from: Arc<Figures>,
+    /// In the table's order.
+    pub all: Vec<usize>,
+    /// The timed ones, slowest first.
+    pub slow: Vec<usize>,
+}
+
+impl Rows {
+    /// `from` is the page's own answer or the picked column's.
+    pub fn of(page: &Page, from: Arc<Figures>, picked: Option<usize>, by: Sort) -> Rows {
+        let own = Arc::ptr_eq(&from, &page.data);
+        let column = picked.filter(|_| own).and_then(|i| page.columns.get(i));
+        let keep = |i: usize| column.is_none_or(|c| page.days.get(i).is_some_and(|d| c.holds(*d)));
+        let title = |id: &str| page.order(id);
+        let all = model::sorted(&from.merges, keep, by, &title);
+        let slowest = Sort {
+            key: model::Key::ToMerged,
+            down: true,
+        };
+        let timed = |i: usize| keep(i) && from.merges[i].to_merged.is_some();
+        let slow = model::sorted(&from.merges, timed, slowest, &title);
+        Rows { from, all, slow }
+    }
+}
