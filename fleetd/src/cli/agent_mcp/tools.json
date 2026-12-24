@@ -521,7 +521,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Run a shell command by linked machine ID. Max 400 characters. Split longer work into steps. Clean home. No approval. Activity logs it. No secrets. Up to 20s or 1800s in background. Read with machine and handle within 30m of exit.",
+   "description": "Run a shell command by linked machine ID; none: your own shell. Max 400 characters; split longer work. Clean home. No approval. Activity logs it. No secrets. Up to 20s or 1800s in background. Read with machine and handle within 30m of exit.",
    "inputSchema": {
     "properties": {
      "machine": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
@@ -591,7 +591,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name (default stripe.key → STRIPE_KEY). A local sink keyed vault.env wins regardless of envName. Order variables override the bot's unless you omit workstreamId. Exit and output follow.",
+   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name (default stripe.key → STRIPE_KEY). On hosted, order variables only: request_secret, then workstreamId. A local sink keyed vault.env wins regardless of envName. Order variables override the bot's unless you omit workstreamId. Exit and output follow.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -669,7 +669,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv in a running or finished writer's linked folder in this open order. IDs from agents. No cwd, secretEnv or Vault variables. For Vault, use gated_run from a separate checkout on the bot's linked machine. Never switch computers on failure.",
+   "description": "Ask approval for exact argv in a running or finished writer's linked folder in this open order. IDs from agents. No cwd, secretEnv or Vault variables. For Vault, use gated_run from a separate checkout. Never switch computers on failure.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -1344,7 +1344,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks: add a repo to your bot, by url (a GitHub URL or owner/repo, cloned onto its machine) or path (a checkout already there). You are woken when the clone ends, or fails, with the fix. A folder that is already another bot is the person's to add.",
+   "description": "When a person asks: add a repo to your bot, by url (a GitHub URL or owner/repo, cloned for it) or path (a checkout already on its machine; none on fleetd's computers). You are woken when the clone ends, or fails, with the fix. A folder that is already another bot is the person's to add.",
    "inputSchema": {
     "properties": {
      "name": {
