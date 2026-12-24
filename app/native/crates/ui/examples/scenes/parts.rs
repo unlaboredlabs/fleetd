@@ -9,7 +9,7 @@ use ui::kit::{
     Dialog, Item, Kind, Menu, block, button, check, dialog, icon_button, item, said, submenu,
     switch,
 };
-use ui::screens::settings::parts::choice_if;
+use ui::screens::settings::parts::{Tone, choice_if, setting};
 use ui::theme::{self, Weight};
 
 thread_local!(pub static ON: Cell<&'static str> = const { Cell::new("") });
@@ -203,4 +203,14 @@ fn turned(cx: &Cx<State>) -> El {
         .children([("pick", true), ("held", false)].map(|(key, enabled)| {
             choice_if(cx, key, "Look", &all, 1, enabled, |_: &mut State, _| {})
         }))
+        .children(
+            [
+                ("Connected", Some(Tone::Quiet)),
+                ("Expired", Some(Tone::Warning)),
+                ("Not yet", None),
+            ]
+            .map(|(title, tone)| {
+                El::from(setting(cx, title).mark(tone).line("A line about it.")).w(140.0)
+            }),
+        )
 }

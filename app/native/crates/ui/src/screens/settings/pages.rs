@@ -108,8 +108,6 @@ pub struct Find {
     pub about: &'static str,
     pub also: &'static [&'static str],
     pub shows: fn(&App) -> bool,
-    /// Its control is a `choice`: the keyboard goes to the one chosen, not to its first.
-    pub choice: bool,
 }
 
 const fn page(
@@ -167,14 +165,10 @@ const fn find(key: &'static str, label: &'static str, also: &'static [&'static s
         about: "",
         also,
         shows: all,
-        choice: false,
     }
 }
 
 impl Find {
-    const fn choice(self) -> Self {
-        Self { choice: true, ..self }
-    }
     const fn about(self, about: &'static str) -> Self {
         Self { about, ..self }
     }
@@ -228,7 +222,7 @@ pub static PAGES: [Entry; 25] = [
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
-            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]).choice(),
+            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]),
             find("general.presence", "Time in the app", &["tell the workspace", "presence", "focus", "activity", "privacy", "minutes", "tracking"]),
             find("notifications", "Notifications", &["notify me when", "alerts", "mute", "finished", "done", "needs me", "machine offline"]).about("What alerts you"),
             find("notifications.test", "Send a test", &["test notification", "try", "alerts"]),
