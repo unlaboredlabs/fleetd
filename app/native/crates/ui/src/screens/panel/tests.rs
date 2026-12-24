@@ -566,3 +566,150 @@ fn a_pin_opens_the_chat_at_it_and_comes_off_in_the_list() {
     hear(&mut rt, Heard::Pins(other, Ok(Vec::new())));
     assert_eq!(pins::is(&rt.state, &bot(), "m1"), None);
 }
+
+/// The page of a simple bot, asked for what each line of `waits` is: a message as the hub has it.
+fn simple(waits: &[&str]) -> (Runtime<App>, Receiver<Told>) {
+    let (mut rt, sent) = window((1400.0, 1200.0));
+    rt.update(|s, _| {
+        s.me.id = "ada".into();
+        s.shell.now = Some(Time::parse("2026-10-19T09:00:00Z").unwrap().0);
+        s.bots[0].simple = true;
+    });
+    pass(&mut rt, 1.0, 1.5);
+    let expected = ["Simple(true)", r#"show Some(("shop", false))"#, "Also(false)"];
+    assert_eq!(told(&sent)[2..], expected, "none of its agents are read");
+    hear(&mut rt, Heard::Waiting(bot(), Ok(waiting(waits))));
+    hear(&mut rt, Heard::Coming(bot(), Ok(Vec::new())));
+    hear(&mut rt, Heard::Orders(bot(), Vec::new()));
+    pass(&mut rt, 2.0, 2.5);
+    (rt, sent)
+}
+
+fn waiting(lines: &[&str]) -> Vec<agents::Waits> {
+    let one = |(i, more): (usize, &&str)| {
+        let i = i + 1;
+        format!(r#"{{"messageId":"m{i}","seq":{i},"author":"lead","state":"final","createdAt":"2026-10-19T08:00:00Z",{more}}}"#)
+    };
+    let all: Vec<String> = lines.iter().enumerate().map(one).collect();
+    agents::Waits::all(Json::parse_str(&format!("[{}]", all.join(","))).unwrap())
+}
+
+/// The keys on the page that begin so, from the top.
+fn lines(rt: &Runtime<App>, begin: &str) -> Vec<String> {
+    let all = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key);
+    let mut all: Vec<_> = all.filter(|k| k.starts_with(begin)).collect();
+    all.dedup();
+    all.sort_by(|a, b| rt.presented(a).unwrap().0[1].total_cmp(&rt.presented(b).unwrap().0[1]));
+    all
+}
+
+fn says(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(words)))
+}
+
+const ASK: &str = r#""text":"Two are free. Which one?","parts":[{"start":0,"end":13},{"start":14,"end":24,
+    "block":{"v":1,"kind":"ask","question":"Which one?","options":["The first","The second"]}}]"#;
+
+#[test]
+fn a_simple_bot_shows_what_it_needs_from_this_person() {
+    let (mut rt, sent) = simple(&[
+        ASK,
+        r#""for":{"personId":"bo","name":"Bo"},"text":"Bo, when?""#,
+        r#""text":"","remembered":{"scope":"project","text":"No nuts","hold":"waiting"}"#,
+        r#""text":"","item":{"kind":"command_approval","requestId":"Q1","machineId":"den","state":"open","gated":{"argv":["ls"],"class":"money","reason":"Look around"}}"#,
+        r#""text":"**Today** or tomorrow?""#,
+    ]);
+    // The cards first, then the questions. Bo's isn't for Ada, and the memory waits for an admin.
+    let rows = |rt: &Runtime<App>| lines(rt, "simple.m").into_iter().filter(|k| k.matches('.').count() == 2).collect::<Vec<_>>();
+    assert_eq!(rows(&rt), ["simple.m4.0", "simple.m1.1", "simple.m5.0"]);
+    assert!(says(&rt, "Needs you (3)") && says(&rt, "Two are free.") && says(&rt, "Today or tomorrow?"));
+    assert!(rt.presented("panel.Agents").is_none(), "it has no tabs");
+    let asked = |sent: &Receiver<Told>| sent.try_iter().any(|c| matches!(c, Told::Ask(Any::Settings(_))));
+    assert!(asked(&sent), "whether the person is an admin");
+    let about = link::calls::settings::About { version: String::new(), admin: true, without: Vec::new() };
+    rt.update(|s, _| crate::screens::settings::heard(s, link::calls::settings::Heard::About(about)));
+    pass(&mut rt, 3.0, 3.5);
+    assert_eq!(rows(&rt)[0], "simple.m3.0");
+    // One without answers of its own is answered in the chat.
+    press(&mut rt, "simple.m5.0.go", 4.0);
+    assert_eq!(rt.state.screens.chat.goto.as_deref(), Some("m5"));
+}
+
+#[test]
+fn a_simple_bots_question_is_answered_or_put_away() {
+    let (mut rt, sent) = simple(&[ASK]);
+    told(&sent);
+    press(&mut rt, "simple.m1.1.off", 3.0);
+    press(&mut rt, "simple.m1.1.1", 4.0);
+    let away = Ask::Dismiss { bot: bot(), message: "m1".into(), part: 1 };
+    assert_eq!(told(&sent), [format!("{away:?}")], "and no answer to one on its way out");
+    hear(&mut rt, Heard::NotDismissed(refused("offline")));
+    pass(&mut rt, 5.0, 5.5);
+    assert_eq!(rt.state.toast.as_ref().unwrap().title(), "Couldn’t dismiss that question");
+    sent.try_iter().count();
+    press(&mut rt, "simple.m1.1.1", 6.0);
+    press(&mut rt, "simple.m1.1.0", 7.0);
+    let said = sent.try_iter().filter_map(|c| match c {
+        Told::Send { say, .. } => say.reply_to.map(|to| (say.text, to.id, to.part)),
+        _ => None,
+    });
+    let said: Vec<_> = said.collect();
+    assert_eq!(said, [("The second".into(), "m1".into(), 1)], "once, whatever is pressed while it goes");
+}
+
+#[test]
+fn a_simple_bot_shows_what_comes_and_what_it_works_on() {
+    let (mut rt, _sent) = simple(&[]);
+    assert!(says(&rt, "Nothing pending") && says(&rt, "Ask shop to set a reminder"));
+    let task = |id: &str, more: &str| format!(r#"{{"automationId":"{id}","name":"{id}","prompt":"Words of {id}"{more}}}"#);
+    let all = [
+        task("later", r#","nextRunAt":"2026-12-24T09:00:00Z""#),
+        task("next", r#","nextRunAt":"2026-10-20T09:00:00Z","schedule":{"cron":"0 9 * * *","tz":"UTC"}"#),
+        task("paused", r#","nextRunAt":"2026-10-20T08:00:00Z","paused":true"#),
+        task("watches", r#","nextRunAt":"2026-10-20T08:00:00Z","watch":{"kind":"main_ci","every":"15m"}"#),
+        task("hooked", ""),
+    ];
+    let all = format!(r#"{{"automations":[{}]}}"#, all.join(","));
+    let all = link::calls::automations::ListOut::wire(Json::parse_str(&all).unwrap()).unwrap();
+    hear(&mut rt, Heard::Coming(bot(), Ok(all.automations)));
+    let order = |id: &str, name: &str, state: &str| {
+        format!(
+            r#"{{"workstreamId":"{id}","projectRef":{{"machineId":"devbox","projectId":"shop"}},"title":"{name}","state":"{state}",
+            "phase":"","lanes":[],"prs":[],"settled":0,"total":0,"needsYou":0}}"#
+        )
+    };
+    let orders = [order("W1", "Compare quotes", "open"), order("W2", "Old", "done")].join(",");
+    let orders = format!(r#"{{"orders":[{orders}]}}"#);
+    let orders = agents::BoardIn::wire(Json::parse_str(&orders).unwrap()).unwrap().orders;
+    hear(&mut rt, Heard::Orders(bot(), orders));
+    pass(&mut rt, 3.0, 3.5);
+    assert!(!says(&rt, "Nothing pending") && says(&rt, "Tomorrow"));
+    let shown = lines(&rt, "simple.");
+    let shown: Vec<_> = shown.iter().filter(|k| ["W1", "W2", "next", "later", "paused", "watches", "hooked"].iter().any(|x| k.ends_with(x))).collect();
+    assert_eq!(shown, ["simple.W1", "simple.next", "simple.later"], "in the order they come");
+    press(&mut rt, "simple.next", 4.0);
+    assert!(says(&rt, "Words of next") && rt.presented("simple.next.set").is_some());
+    // What was read stays when it can't be read again, and is said so.
+    hear(&mut rt, Heard::Coming(bot(), Err(refused("internal"))));
+    pass(&mut rt, 5.0, 5.5);
+    assert!(says(&rt, "Some tasks couldn’t load.") && rt.presented("simple.later").is_some());
+}
+
+#[test]
+fn what_a_simple_bot_keeps_has_a_way_back() {
+    let (mut rt, sent) = simple(&[]);
+    rt.update(|s, _| s.features = vec!["chat_find_pins".into()]);
+    hear(&mut rt, Heard::Pins(bot(), Ok(vec![pin("m2", "Friday")])));
+    pass(&mut rt, 3.0, 3.5);
+    for by_key in [false, true] {
+        press(&mut rt, "simple.Pinned", 4.0);
+        assert!(rt.presented("pin.m2").is_some());
+        if by_key { escape(&mut rt, 5.0) } else { press(&mut rt, "simple.back", 5.0) }
+        assert!(rt.presented("pin.m2").is_none() && rt.presented("simple.Pinned").is_some());
+    }
+    // A link to an agent of its shows the page, and nothing of the agent's is read.
+    told(&sent);
+    rt.update(|s, tx| go(s, Place::Agent(bot(), "T1".into()), tx));
+    pass(&mut rt, 6.0, 6.5);
+    assert!(rt.presented("simple.page").is_some() && told(&sent).is_empty());
+}

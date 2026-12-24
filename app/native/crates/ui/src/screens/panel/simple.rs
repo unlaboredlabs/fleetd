@@ -160,10 +160,11 @@ fn questions(parts: &[(Part, Option<bool>)]) -> Vec<(usize, String, String, Vec<
                 };
                 out.push((i, question.clone(), context, options));
             }
-            None if !cards && *marked != Some(false) => {
-                if waiting::questions(&part.text, *marked == Some(true)) > 0 {
-                    out.push((i, bubble::plain(&part.text), String::new(), Vec::new()));
-                }
+            None if !cards
+                && *marked != Some(false)
+                && waiting::questions(&part.text, *marked == Some(true)) > 0 =>
+            {
+                out.push((i, bubble::plain(&part.text), String::new(), Vec::new()));
             }
             _ => {}
         }
@@ -400,7 +401,7 @@ fn working(look: &Look, id: &str, name: &str) -> El {
         .py(8.0)
         .items_start()
         .child(icon(&icons::CIRCLE_DASHED, 17.0, look.t.success).mt(3.0))
-        .child(body(look, name, theme::body()))
+        .child(body(look, name, theme::body()).grow(1.0).shrink())
 }
 
 fn body(look: &Look, words: &str, style: TextStyle) -> El {
@@ -454,7 +455,7 @@ fn task(s: &App, look: &Look, a: &Automation, at: i64, wide: f32) -> El {
                 .children(repeats.then(|| icon(&icons::REPEAT_2, 15.0, t.quiet).mt(3.5))),
         );
     let more = open.then(|| {
-        let words = (a.prompt != a.name).then(|| quiet(look, bubble::plain(&a.prompt)).mt(14.0).mb(14.0).selectable(true));
+        let words = (a.prompt != a.name).then(|| quiet(look, bubble::plain(&a.prompt)).mt(6.0).mb(6.0).selectable(true));
         let key = format!("simple.{}.set", a.id);
         let manage = kit::Button::new(t, look.still, key, "Manage schedule", Kind::Link, |s: &mut App, _: &mut Tx| {
             if let Some(bot) = s.open.clone() {
@@ -512,7 +513,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
             .child(text(words).font(theme::md().strong().lh(20.7)).color(t.warning));
         let asks = asks.into_iter().map(|r| request(s, &look, bot, r, !live || sending));
         let screens = screens.into_iter().map(|x| screen(&look, bot, x));
-        let rows = asks.chain(screens).enumerate().map(|(i, el)| el.mt(if i == 0 { 12.0 } else { 24.0 }));
+        let rows = asks.chain(screens).enumerate().map(|(i, el)| el.mt(if i == 0 { 4.0 } else { 24.0 }));
         all.push(section("needs").child(head).children(rows));
         first = false;
     }
@@ -546,8 +547,15 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
         all.push(
             section("saved")
                 .child(heading(&look, first, "Saved"))
-                .children(files.then(|| kept(&look, Tab::Artifacts, "Files and reports", &icons::FILE_TEXT)))
-                .children(pinned.then(|| kept(&look, Tab::Pinned, "Pinned messages", &icons::PIN))),
+                .child(
+                    // Their marks under the heading's first letter.
+                    row()
+                        .flex_wrap()
+                        .gap(4.0)
+                        .ml(-10.0)
+                        .children(files.then(|| kept(&look, Tab::Artifacts, "Files and reports", &icons::FILE_TEXT)))
+                        .children(pinned.then(|| kept(&look, Tab::Pinned, "Pinned messages", &icons::PIN))),
+                ),
         );
     }
     let page = col()

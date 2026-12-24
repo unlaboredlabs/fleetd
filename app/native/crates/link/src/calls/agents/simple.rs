@@ -43,6 +43,11 @@ pub enum What {
 }
 
 impl Waits {
+    /// Those among the messages that the hub gave.
+    pub fn all(messages: Json<'_>) -> Vec<Waits> {
+        messages.items().into_iter().flatten().filter_map(Waits::read).collect()
+    }
+
     fn read(raw: Json<'_>) -> Option<Waits> {
         let marks = MarksIn::wire(raw)?;
         let m = MessageIn::wire(raw)?;
@@ -75,10 +80,6 @@ impl Waits {
     }
 }
 
-fn all(list: Json<'_>) -> Vec<Waits> {
-    list.items().into_iter().flatten().filter_map(Waits::read).collect()
-}
-
 impl Area {
     /// Another chat, or its page came on show: what waited when it was last read, until it is read again.
     pub(super) fn simple(&mut self, desk: D) {
@@ -88,7 +89,7 @@ impl Area {
             && of == scope(Some(bot))
             && let Some(list) = Json::parse_str(list)
         {
-            desk.say(Heard::Waiting(bot.clone(), Ok(all(list))));
+            desk.say(Heard::Waiting(bot.clone(), Ok(Waits::all(list))));
         }
         self.anew(desk, Key::Waiting);
         self.anew(desk, Key::Coming);
@@ -114,7 +115,7 @@ impl Area {
         let Some(list) = Json::parse_str(&list) else { return };
         if self.came(desk, Key::Waiting, &Ok(list)) {
             desk.keep("waiting", &format!("{}\n{}", scope(Some(&of)), list.raw()));
-            desk.say(Heard::Waiting(of, Ok(all(list))));
+            desk.say(Heard::Waiting(of, Ok(Waits::all(list))));
         }
     }
 
