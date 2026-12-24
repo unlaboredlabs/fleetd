@@ -520,7 +520,7 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.6 },
   // In the To-do's plain section: flush with its label, as its rows are.
   item: { flexDirection: "row", alignItems: "center", gap: space.md, paddingVertical: 11, minHeight: 44 },
-  foot: { flexDirection: "row", gap: space.xl, marginHorizontal: space.lg, marginTop: space.xxl },
+  foot: { flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md, marginHorizontal: space.lg, marginTop: space.xxl },
   footLink: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 },
   footNote: { marginHorizontal: space.lg, marginTop: space.xs },
 });

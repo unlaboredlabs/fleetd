@@ -99,7 +99,7 @@ export const Hero = memo(function Hero({ project: p, state, glance, days, onBot 
     <View style={styles.hero}>
       <View style={styles.top}>
         <View style={styles.grow}>
-          <Text style={[styles.name, { color: t.label }]} numberOfLines={2} selectable>
+          <Text style={[styles.name, { color: t.label }]} numberOfLines={2} maxFontSizeMultiplier={1.6} selectable>
             {p.title}
           </Text>
           <LiveLine state={state} working={glance.working} />

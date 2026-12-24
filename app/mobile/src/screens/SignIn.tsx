@@ -23,7 +23,7 @@ import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { useTypedCard } from "../ui/typing";
 import { errorWords } from "./manage/parts";
-import { codeOnly, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
+import { codeOnly, halfTyped, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
 import { totpKeyProblem } from "./vault/totp";
 import { sealToHub } from "./vault/api";
 
@@ -115,7 +115,8 @@ export function SignInCard({ item, who, picture, at }: { item: SecretRequestItem
 
 /**
  * A secret an agent needs, or one field of a site's (request_secure_input). What is typed is sealed here to the
- * workspace's own key (or its machine's, where the request names none) and goes with secret_submit; the field is emptied once it is sent, or as the card goes.
+ * workspace's own key (or its machine's, where the request names none) and goes with secret_submit; the field is emptied
+ * once it is sent, skipped or withdrawn. Left half typed, it is there again when the chat is.
  */
 export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem } & Asker) {
   const t = useTheme();
@@ -124,7 +125,13 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   const open = useHubSelect((s) => item.state === "open" && (s.requests === undefined || s.requests.some((r) => r.requestId === item.requestId)));
   const skips = useHubSelect((s) => skipShown(s.hub));
   const typed = useTypedCard();
-  const [value, setValue] = useState("");
+  const kept = halfTyped(session);
+  const [value, show] = useState(() => kept.get(item.requestId) ?? "");
+  const setValue = (v: string) => {
+    if (v === "") kept.delete(item.requestId);
+    else kept.set(item.requestId, v);
+    show(v);
+  };
   const [busy, setBusy] = useState<"save" | "skip">();
   const [done, setDone] = useState<string>();
   const settled = done ?? (item.state === "stored" ? (input === undefined ? "Saved" : "Filled in") : (withdrawnOutcome(item.state, item.by, "Skipped") ?? (open === true ? undefined : "Answered")));
