@@ -662,6 +662,15 @@ fn leaving_the_page_ends_the_sign_in_and_forgets_what_was_typed() {
 }
 
 #[test]
+fn the_sidebar_leads_back_to_the_page_from_a_provider_s_own() {
+    let mut w = several().open();
+    w.click("ai.claude");
+    assert!(!w.mine().at.is_empty() && !w.there("ai.claude"));
+    w.click("page.Models");
+    assert!(w.mine().at.is_empty() && w.there("ai.claude"));
+}
+
+#[test]
 fn cancel_gives_the_keyboard_back_to_the_button_that_opened_it() {
     let mut w = none().open();
     w.click("ai.google.key");

@@ -128,6 +128,9 @@ pub fn show(s: &mut App, page: Page) {
     if s.screens.settings.page == Page::Account {
         account::opened(s);
     }
+    if s.screens.settings.page == Page::Models {
+        crate::screens::models::shown(s);
+    }
 }
 
 /// Shows a page at one of its settings, which has the keyboard then.
