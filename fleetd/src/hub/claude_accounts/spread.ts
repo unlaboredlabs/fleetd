@@ -6,7 +6,8 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_CONNECTIONS, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_CONNECTIONS, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL, CAP_TOOL_OPTIONS } from "../../shared/node_link.ts";
+import { codingToolName } from "../../shared/tool_options.ts";
 import type { Hub } from "../api/hub.ts";
 import { connections } from "../connections/index.ts";
 import { executors } from "../executor/index.ts";
@@ -19,6 +20,7 @@ import { sweep } from "../sweep/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { allTokens, CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
 import { store } from "../store/hub_store.ts";
+import { toolOptions } from "../tool_options/index.ts";
 import { accountFromKey, ClaudeAccountStore } from "./index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "./setup.ts";
 
@@ -186,6 +188,24 @@ function held(hub: Hub, s: ClaudeAccountStore, machines: Set<string>): Held[] {
         if (on) added.putSealedOn(c.id, on);
       },
     });
+  }
+  // Each variable an admin gave a coding tool (../tool_options).
+  const options = toolOptions(hub);
+  for (const { tool, sealedOn } of options.all()) {
+    for (const [name, on] of Object.entries(sealedOn)) {
+      out.push({
+        what: `the value of ${codingToolName(tool)}'s ${name}`,
+        on,
+        takes: CAP_TOOL_OPTIONS,
+        seals: CAP_TOOL_OPTIONS,
+        reseal: (to) => ({ op: "tool_variable_reseal", tool, name, to }),
+        put: (sealed) => ({ op: "tool_variable", tool, name, set: { sealed } }),
+        record: (m, fp) => {
+          const now = holding(options.get(tool)?.sealedOn[name] ?? [], m, fp);
+          if (now) options.putSealedOn(tool, name, now);
+        },
+      });
+    }
   }
   for (const [personId, t] of allTokens(hub.db)) {
     out.push({

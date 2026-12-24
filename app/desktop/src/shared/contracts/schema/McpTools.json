@@ -14637,6 +14637,18 @@
         "timings_report.output": {
           "$ref": "#/$defs/TimingsReportOutput"
         },
+        "tool_options_get.input": {
+          "$ref": "#/$defs/ToolOptionsGetInput"
+        },
+        "tool_options_get.output": {
+          "$ref": "#/$defs/ToolOptionsGetOutput"
+        },
+        "tool_options_set.input": {
+          "$ref": "#/$defs/ToolOptionsSetInput"
+        },
+        "tool_options_set.output": {
+          "$ref": "#/$defs/ToolOptionsSetOutput"
+        },
         "usage_resume.input": {
           "$ref": "#/$defs/UsageResumeInput"
         },
@@ -15365,6 +15377,10 @@
         "timings_get.output",
         "timings_report.input",
         "timings_report.output",
+        "tool_options_get.input",
+        "tool_options_get.output",
+        "tool_options_set.input",
+        "tool_options_set.output",
         "usage_resume.input",
         "usage_resume.output",
         "usage_status.input",
@@ -27788,6 +27804,189 @@
       },
       "required": [
         "state"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsDrop": {
+      "description": "What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "description": "`--search`, `HTTPS_PROXY`: never a value."
+        }
+      },
+      "required": [
+        "at",
+        "machineId",
+        "names"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsEntry": {
+      "description": "The command-line flags and environment variables fleetd starts one coding tool with beside its own.",
+      "properties": {
+        "dropped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsDrop"
+          },
+          "maxItems": 500,
+          "description": "Absent: every machine's last start took them all."
+        },
+        "flags": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "As typed; empty for none."
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string",
+          "description": "`claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "name",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsGetInput": {
+      "type": "object"
+    },
+    "ToolOptionsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "type": "boolean",
+          "description": "The caller may change them: an owner or admin."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsEntry"
+          },
+          "maxItems": 50,
+          "description": "Every coding tool fleetd runs."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetInput": {
+      "description": "One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes.",
+      "properties": {
+        "flags": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsSetVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetOutput": {
+      "properties": {
+        "failure": {
+          "type": "string",
+          "description": "Why nothing was saved: what the tool said as it was started with them."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolOptionsEntry",
+          "description": "As it is now."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetVariable": {
+      "description": "A variable as it is to be.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sealed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "description": "Its value, sealed to each machine. Absent: the saved one stays."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsVariable": {
+      "description": "A variable a coding tool starts with. Its value is on the machines alone and never shown.",
+      "properties": {
+        "missingOn": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "maxItems": 500,
+          "description": "Machines without its value yet."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
