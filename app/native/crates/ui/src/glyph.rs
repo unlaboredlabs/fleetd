@@ -63,7 +63,11 @@ fn level(glyph: Glyph, phase: usize, cell: usize, beat: Option<u64>) -> f32 {
             }
         }
         Glyph::OnYou if paused.contains(&cell) => {
-            if at(7, 24) == Some(cell / 3) { 0.3 } else { 1.0 }
+            if at(7, 24) == Some(cell / 3) {
+                0.3
+            } else {
+                1.0
+            }
         }
         Glyph::OnYou => 0.0,
         Glyph::Waiting => 1.0,
@@ -74,7 +78,12 @@ fn level(glyph: Glyph, phase: usize, cell: usize, beat: Option<u64>) -> f32 {
     }
 }
 
-fn drawn(mut shape: Shape, (glyph, phase, cell): (Glyph, usize, f32), color: Color, beat: Option<u64>) -> Shape {
+fn drawn(
+    mut shape: Shape,
+    (glyph, phase, cell): (Glyph, usize, f32),
+    color: Color,
+    beat: Option<u64>,
+) -> Shape {
     for i in 0..9 {
         let a = level(glyph, phase, i, beat);
         if a > 0.0 {
@@ -97,7 +106,10 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
     };
     let side = 3.0 * cell + 2.0;
     let phase = seed.bytes().fold(7, |h, b| (h * 31 + usize::from(b)) % 997) % 4;
-    if !matches!(glyph, Glyph::Working | Glyph::Thinking | Glyph::AtWork | Glyph::OnYou) {
+    if !matches!(
+        glyph,
+        Glyph::Working | Glyph::Thinking | Glyph::AtWork | Glyph::OnYou
+    ) {
         return canvas(drawn(Shape::new(), (glyph, phase, cell), color, None)).size(side, side);
     }
     let key = (glyph, phase, cell.to_bits(), t.dark);
@@ -113,14 +125,16 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
             .shape
             .clone()
     });
-    canvas_live(&shape).size(side, side).on_visible_any(move |seen, tx| {
-        STAGE.with_borrow_mut(|s| {
-            if let Some(m) = s.marks.get_mut(&key) {
-                m.seen = (m.seen + if seen { 1 } else { -1 }).max(0);
-            }
-        });
-        tx.wake_after_key(GLYPHS, std::time::Duration::ZERO);
-    })
+    canvas_live(&shape)
+        .size(side, side)
+        .on_visible_any(move |seen, tx| {
+            STAGE.with_borrow_mut(|s| {
+                if let Some(m) = s.marks.get_mut(&key) {
+                    m.seen = (m.seen + if seen { 1 } else { -1 }).max(0);
+                }
+            });
+            tx.wake_after_key(GLYPHS, std::time::Duration::ZERO);
+        })
 }
 
 struct Mark {

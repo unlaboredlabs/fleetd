@@ -87,7 +87,12 @@ fn set<const N: usize>(mut base: [f64; N], values: &[(usize, f64)]) -> [f64; N] 
 
 fn pose_of(mood: Mood) -> Pose {
     let rest = set([0.0; 11], &[(EYES, 1.0)]);
-    let make = |pose: &[(usize, f64)], loops: &[(usize, f64)], blink, twice, slow, kick: &[(usize, f64)]| Pose {
+    let make = |pose: &[(usize, f64)],
+                loops: &[(usize, f64)],
+                blink,
+                twice,
+                slow,
+                kick: &[(usize, f64)]| Pose {
         pose: set(rest, pose),
         loops: set([0.0; 7], loops),
         blink,
@@ -96,7 +101,14 @@ fn pose_of(mood: Mood) -> Pose {
         kick: set([0.0; 11], kick),
     };
     match mood {
-        Mood::Idle => make(&[], &[(BREATH, 1.0), (GLANCE, 1.0)], Some((2.0, 4.6)), 0.2, false, &[]),
+        Mood::Idle => make(
+            &[],
+            &[(BREATH, 1.0), (GLANCE, 1.0)],
+            Some((2.0, 4.6)),
+            0.2,
+            false,
+            &[],
+        ),
         Mood::Thinking => make(
             &[(GX, -0.62), (GY, -0.74), (LEAN, -2.4), (EYES, 0.97)],
             &[(BREATH, 0.7), (PONDER, 1.0)],
@@ -114,7 +126,14 @@ fn pose_of(mood: Mood) -> Pose {
             &[(SQUASH, 0.28)],
         ),
         Mood::Needs => make(
-            &[(LIFT, 3.0), (SQUASH, -0.042), (EYES, 1.14), (GY, -0.16), (GLOW, 1.0), (LEAN, 3.2)],
+            &[
+                (LIFT, 3.0),
+                (SQUASH, -0.042),
+                (EYES, 1.14),
+                (GY, -0.16),
+                (GLOW, 1.0),
+                (LEAN, 3.2),
+            ],
             &[(BREATH, 0.5), (PERK, 1.0)],
             Some((2.0, 3.8)),
             0.45,
@@ -148,7 +167,14 @@ fn pose_of(mood: Mood) -> Pose {
             &[(LIFT, -9.0), (SQUASH, 0.35)],
         ),
         Mood::Asleep => make(
-            &[(UP, 0.97), (GY, 0.3), (SQUASH, 0.045), (LIFT, -1.4), (LEAN, -1.2), (DIM, 0.3)],
+            &[
+                (UP, 0.97),
+                (GY, 0.3),
+                (SQUASH, 0.045),
+                (LIFT, -1.4),
+                (LEAN, -1.2),
+                (DIM, 0.3),
+            ],
             &[(BREATH, 1.7)],
             None,
             0.0,
@@ -156,7 +182,13 @@ fn pose_of(mood: Mood) -> Pose {
             &[],
         ),
         Mood::Waking => make(
-            &[(UP, 0.5), (GY, 0.12), (SQUASH, 0.02), (LIFT, -0.5), (DIM, 0.12)],
+            &[
+                (UP, 0.5),
+                (GY, 0.12),
+                (SQUASH, 0.02),
+                (LIFT, -0.5),
+                (DIM, 0.12),
+            ],
             &[(BREATH, 1.2), (GLANCE, 0.7)],
             Some((1.1, 2.4)),
             0.6,
@@ -167,7 +199,11 @@ fn pose_of(mood: Mood) -> Pose {
 }
 
 fn bump(p: f64, a: f64, b: f64) -> f64 {
-    if p < a || p > b { 0.0 } else { (PI * (p - a) / (b - a)).sin().powi(2) }
+    if p < a || p > b {
+        0.0
+    } else {
+        (PI * (p - a) / (b - a)).sin().powi(2)
+    }
 }
 
 /// Adds each loop, at its share in `a`, to `o` at `t`; `body` scales what the body does.
@@ -199,7 +235,11 @@ fn add_loops(t: f64, a: &Loops, o: &mut Channels, body: f64) {
         let pk = a[PERK];
         let p = (t / 3.2).fract();
         let crouch = bump(p, 0.0, 0.13);
-        let air = if p > 0.13 && p < 0.37 { (PI * (p - 0.13) / 0.24).sin() } else { 0.0 };
+        let air = if p > 0.13 && p < 0.37 {
+            (PI * (p - 0.13) / 0.24).sin()
+        } else {
+            0.0
+        };
         let land = bump(p, 0.36, 0.5);
         o[LIFT] += pk * body * (7.0 * air - crouch);
         o[SQUASH] += pk * body * (0.08 * crouch - 0.035 * air + 0.07 * land);
@@ -378,7 +418,10 @@ impl Rig {
 
     fn look_aside(&mut self, t: f64, tall: f64, least: f64, more: f64) {
         let side = if self.random.next() < 0.5 { -1.0 } else { 1.0 };
-        self.glance = [side * (0.8 + self.random.next() * 0.35), (self.random.next() - 0.6) * tall];
+        self.glance = [
+            side * (0.8 + self.random.next() * 0.35),
+            (self.random.next() - 0.6) * tall,
+        ];
         self.glance_end = t + least + self.random.next() * more;
     }
 
@@ -397,7 +440,8 @@ impl Rig {
             if calm {
                 (self.amp[i], self.amp_v[i]) = (0.0, 0.0);
             } else {
-                self.amp_v[i] += (AMP.0 * (m.loops[i] - self.amp[i]) - AMP.1 * self.amp_v[i]) * STEP;
+                self.amp_v[i] +=
+                    (AMP.0 * (m.loops[i] - self.amp[i]) - AMP.1 * self.amp_v[i]) * STEP;
                 self.amp[i] += self.amp_v[i] * STEP;
             }
         }
@@ -441,7 +485,13 @@ impl Rig {
             }
         }
         shut &= !calm;
-        let (k, d) = if shut { CLOSE } else if m.slow { OPEN_SLOW } else { OPEN };
+        let (k, d) = if shut {
+            CLOSE
+        } else if m.slow {
+            OPEN_SLOW
+        } else {
+            OPEN
+        };
         self.lid_v += (k * (f64::from(u8::from(shut)) - self.lid) - d * self.lid_v) * STEP;
         self.lid += self.lid_v * STEP;
     }
@@ -454,11 +504,22 @@ impl Rig {
         let (sx, sy) = (1.0 + sq * 0.8, 1.0 - sq);
         let (a, b, c, d) = (cos * sx, sin * sx, -sin * sy, cos * sy);
         let (x, y) = (50.0, 85.0);
-        [a, b, c, d, lean * 0.3 + x - (a * x + c * y), -self.x[LIFT] + y - (b * x + d * y)]
+        [
+            a,
+            b,
+            c,
+            d,
+            lean * 0.3 + x - (a * x + c * y),
+            -self.x[LIFT] + y - (b * x + d * y),
+        ]
     }
 
     pub fn glow(&self) -> f64 {
-        if self.glows { self.x[GLOW].clamp(0.0, 1.2) } else { 0.0 }
+        if self.glows {
+            self.x[GLOW].clamp(0.0, 1.2)
+        } else {
+            0.0
+        }
     }
 
     pub fn dim(&self) -> f64 {

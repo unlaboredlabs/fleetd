@@ -99,20 +99,38 @@ impl Button {
         if let Some(i) = self.icon {
             el = el.child(icon(i, 14.0, color));
         }
-        el = el.child(label).role("button").label(self.label).key(self.key).hover_group();
+        el = el
+            .child(label)
+            .role("button")
+            .label(self.label)
+            .key(self.key)
+            .hover_group();
         if self.kind == Kind::Link {
-            return if off { el.disabled(true) } else { el.cursor(Cursor::Pointer).on_press(self.press) };
+            return if off {
+                el.disabled(true)
+            } else {
+                el.cursor(Cursor::Pointer).on_press(self.press)
+            };
         }
         let (height, pad, round) = if self.tall {
             (36.0, 14.0, radius::MD)
         } else {
             (28.0, 10.0, radius::SM)
         };
-        el = el.h(height).px(pad).radius(round).hover_motion(QUICK, QUICK);
+        el = el
+            .h(height)
+            .px(pad)
+            .radius(round)
+            .hover_motion(QUICK, QUICK);
         if self.disabled {
-            return el
-                .disabled(true)
-                .border(1.0, if self.kind == Kind::Quiet { t.hairline.alpha(0.0) } else { t.hairline });
+            return el.disabled(true).border(
+                1.0,
+                if self.kind == Kind::Quiet {
+                    t.hairline.alpha(0.0)
+                } else {
+                    t.hairline
+                },
+            );
         }
         if let Some(fill) = fill {
             el = el.fill(fill);
@@ -125,9 +143,12 @@ impl Button {
                     .box_shadow(theme::drop(1.0, 2.0, 0.0, t.shadow.alpha(t.shadow.a * 0.6)));
             }
             Kind::Secondary => {
-                el = el
-                    .border(1.0, t.text.alpha(0.13))
-                    .box_shadow(theme::drop(1.0, 1.0, 0.0, t.shadow.alpha(t.shadow.a * 0.45)));
+                el = el.border(1.0, t.text.alpha(0.13)).box_shadow(theme::drop(
+                    1.0,
+                    1.0,
+                    0.0,
+                    t.shadow.alpha(t.shadow.a * 0.45),
+                ));
             }
             Kind::Quiet | Kind::Link => {}
         }
@@ -170,5 +191,9 @@ pub fn icon_button<S, M>(
         .key(key.into())
         .on_press(press)
         .child(icon(glyph, (size * 0.53).round(), t.quiet).group_color(t.text));
-    if cx.is_reduced_motion() { el } else { el.press_scale(0.94) }
+    if cx.is_reduced_motion() {
+        el
+    } else {
+        el.press_scale(0.94)
+    }
 }

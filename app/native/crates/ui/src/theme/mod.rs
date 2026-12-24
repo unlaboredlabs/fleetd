@@ -3,7 +3,10 @@
 
 use std::sync::OnceLock;
 
-use rune::{Color, Curve, Cx, Easing, El, Shadow, Spring, TextStyle};
+use rune::{
+    Color, Curve, Cx, Easing, Effect, El, HelpLook, Shadow, Spring, SpringPair, TextStyle,
+    Transition,
+};
 
 macro_rules! colors {
     ($($name:ident $light:literal $dark:literal;)*) => {
@@ -141,3 +144,43 @@ pub const QUICK: Curve = Curve::tween(0.12, Easing::cubic(0.2, 0.0, 0.0, 1.0));
 pub const ENTER: Curve = Curve::tween(0.1, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 /// What travels: a row to its new place, a fold.
 pub const TRAVEL: Spring = Spring::from_response(0.36, 1.0);
+
+/// How a menu, a popover or a dialog comes and goes: from a hair smaller, and away with a short fade.
+pub fn pop(still: bool) -> Transition {
+    Transition {
+        insertion: Effect {
+            opacity: 0.0,
+            scale: if still { 1.0 } else { 0.97 },
+            ..Effect::IDENTITY
+        },
+        removal: Effect::opacity(0.0),
+        springs: SpringPair::new(
+            Spring::from_response(0.14, 1.0),
+            Spring::from_response(0.1, 1.0),
+        ),
+        ..Transition::identity()
+    }
+}
+
+pub fn fade() -> Transition {
+    pop(true)
+}
+
+/// Every tooltip: today's dark label, after half a second.
+pub fn help(t: &Theme) -> HelpLook {
+    HelpLook::system(t.dark)
+        .fill(t.text)
+        .ink(t.bg)
+        .ring(0.0, t.text)
+        .radius(radius::SM)
+        .padding(8.0, 4.0)
+        .font(xs())
+        .max_width(Some(360.0))
+        .gap(6.0)
+        .margin(8.0)
+        .delay(0.5)
+        .skip_delay(0.3)
+        .fade(0.1, 0.06, 1.0)
+        .shadows([])
+        .keycaps(t.bg.alpha(0.16), t.bg, xs(), false)
+}
