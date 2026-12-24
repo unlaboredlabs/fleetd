@@ -207,9 +207,10 @@ impl From<Card> for El {
         let t = card.t;
         let mut out = col()
             .w_full()
-            .pt(19.0)
-            .px(22.0)
-            .pb(12.0)
+            // Its edge takes no room of its own: a point more on each side is today's.
+            .pt(20.0)
+            .px(23.0)
+            .pb(13.0)
             .radius(radius::CARD)
             .fill(t.settings_card)
             .border(1.0, t.settings_card_edge)
@@ -622,9 +623,22 @@ pub(super) fn glyph_button<S, M>(
     enabled: bool,
     press: impl IntoPressHandler<M>,
 ) -> El {
+    let color = theme::of(cx).text;
+    glyph_in(cx, key, glyph, color, label, enabled, press)
+}
+
+pub(super) fn glyph_in<S, M>(
+    cx: &Cx<S>,
+    key: impl Into<String>,
+    glyph: &'static Icon,
+    color: rune::Color,
+    label: impl Into<String>,
+    enabled: bool,
+    press: impl IntoPressHandler<M>,
+) -> El {
     let t = theme::of(cx);
     let label = label.into();
-    let color = if enabled { t.text } else { t.faint };
+    let color = if enabled { color } else { t.faint };
     let out = row().center().size(28.0, 28.0).radius(radius::SM);
     let out = out.key(key.into()).role("button").focusable(true);
     let out = out.label(label.clone()).child(icon(glyph, 16.0, color));

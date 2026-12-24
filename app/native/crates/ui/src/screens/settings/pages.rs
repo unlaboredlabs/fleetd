@@ -379,7 +379,7 @@ pub static PAGES: [Entry; 24] = [
 ];
 
 fn has_bot(s: &App) -> bool {
-    super::bot(s).is_some()
+    super::bot_id(s).is_some()
 }
 fn has_vault(s: &App) -> bool {
     has_bot(s) && with_vault(s)

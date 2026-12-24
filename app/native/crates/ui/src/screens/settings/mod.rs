@@ -16,7 +16,8 @@
 //!    for what must be confirmed or typed.
 //! 5. Every `find` in `pages.rs` names the `reveal` of a card or a row (or an `entry`'s key): opened from the search it
 //!    scrolls into sight and gives the keyboard to its first control. A test holds each of them to its page.
-//! 6. For a bot's page `settings::bot(s)` says whose; `settings::open_bot(s, id, page)` opens one on a bot.
+//! 6. For a bot's page `settings::bot_id(s)` says whose, `settings::bot(s)` what the sidebar knows of it (nothing of an
+//!    archived one); `settings::open_bot(s, id, page)` opens one on a bot.
 //!    `settings::about(s)` has what the workspace says of itself: `admin`, and `serves("a_call")`.
 //! 7. Scenes go in `examples/scenes/settings.rs`, on made-up data: loading, empty, a failure, offline, a long list.
 
@@ -84,12 +85,19 @@ pub fn about(s: &App) -> &About {
     s.screens.settings.about()
 }
 
-/// The bot whose pages Settings shows: the one it was opened on, else the one in the chat, else the first.
+/// Whose pages Settings shows: the bot it was opened on, an archived one too, else the one in the chat, else the first.
+pub fn bot_id(s: &App) -> Option<BotId> {
+    let listed = |id: &&BotId| s.bots.iter().any(|b| b.id == **id);
+    let there = |id: &&BotId| listed(id) || super::bots::title(s, id).is_some();
+    let named = s.screens.settings.bot.as_ref().filter(there);
+    let named = named.or(s.open.as_ref().filter(listed));
+    named.or(s.bots.first().map(|b| &b.id)).cloned()
+}
+
+/// That bot as the sidebar has it: none for an archived one.
 pub fn bot(s: &App) -> Option<&Bot> {
-    let named = |id: &BotId| s.bots.iter().find(|b| b.id == *id);
-    let mine = s.screens.settings.bot.as_ref().and_then(named);
-    mine.or_else(|| s.open.as_ref().and_then(named))
-        .or(s.bots.first())
+    let id = bot_id(s)?;
+    s.bots.iter().find(|b| b.id == id)
 }
 
 /// Opens Settings on a page of this bot.

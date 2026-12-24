@@ -8,7 +8,7 @@ use rune::{
 
 use super::pages::{self, At, Entry, Hit, PAGES, Page, Section};
 use super::parts::{Back, Leaf, tight};
-use super::{bot, close, open, show};
+use super::{bot, bot_id, close, open, show};
 use crate::State as App;
 use crate::face::{self, Look};
 use crate::icons::{self, icon};
@@ -221,16 +221,27 @@ fn bot_index(
     lines.extend(own.map(|e| item(t, room, e, e.page == current, now, back)));
     let mut lines = walked(t, lines, false).into_iter();
     let out = side(room).children(lines.next());
-    let Some(bot) = bot(s) else {
+    let known = bot(s);
+    let id = bot_id(s);
+    let archived = || crate::screens::bots::title(s, id.as_ref()?);
+    let Some(name) = known.map(|b| b.title.clone()).or_else(archived) else {
         return out.children(lines);
     };
-    let look = Look::new(&bot.id.to_string(), &bot.color, &bot.shape);
-    let own = s.screens.chat.pictures.portrait(bot.picture.as_ref(), 36.0);
-    let face = own.unwrap_or_else(|| face::bot(cx, &look, crate::shell::mood(bot), 36.0));
-    let name = text(bot.title.clone()).font(style).color(t.text).truncate();
+    let face = match known {
+        Some(bot) => {
+            let look = Look::new(&bot.id.to_string(), &bot.color, &bot.shape);
+            let own = s.screens.chat.pictures.portrait(bot.picture.as_ref(), 36.0);
+            own.unwrap_or_else(|| face::bot(cx, &look, crate::shell::mood(bot), 36.0))
+        }
+        None => {
+            let id = id.map(|id| id.to_string()).unwrap_or_default();
+            face::bot(cx, &Look::new(&id, "", ""), face::Mood::default(), 36.0)
+        }
+    };
+    let words = text(name.clone()).font(style).color(t.text).truncate();
     let title = row().w_full().px(8.0).gap(9.0).items_center();
-    let title = title.child(face.a11y_hidden()).child(name.min_w(0.0).shrink());
-    let group = col().w_full().gap(1.0).role("group").label(bot.title.clone());
+    let title = title.child(face.a11y_hidden()).child(words.min_w(0.0).shrink());
+    let group = col().w_full().gap(1.0).role("group").label(name);
     out.child(title).child(group.children(lines))
 }
 
@@ -448,16 +459,17 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
     let head = head.child(start).children(leaf.aside);
     let head = head.pl(start_side).pr(if room.narrow { 56.0 } else { end_side });
     let (above, below) = if room.low { (20.0, 12.0) } else { (28.0, 20.0) };
-    let cross = super::parts::glyph_button(
+    let cross = super::parts::glyph_in(
         cx,
         "settings.close",
         &icons::X,
+        t.quiet,
         "Close settings",
         true,
         |s: &mut App| close(s),
     );
     let cross = row()
-        .pin(None, Some(if room.low { 22.0 } else { 30.0 }), Some(18.0), None)
+        .pin(None, Some(if room.low { 22.0 } else { 30.0 }), Some(26.0), None)
         .child(cross.help("Close (Esc)"));
 
     let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);

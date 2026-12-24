@@ -8,9 +8,6 @@
 //! What the hub sends is read with `wire!`, and each such type is given in `shapes`, so tests/schema.rs holds it
 //! against today's schemas. Test an area with [`trial::Trial`].
 
-// While no area says anything, what carries it can't run. The first one that does takes this line out.
-#![allow(unreachable_code, unused_variables)]
-
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,6 +22,7 @@ use crate::wire::Shape;
 
 pub mod alerts;
 pub mod approvals;
+pub mod shown;
 #[cfg(test)]
 pub mod trial;
 
@@ -300,6 +298,12 @@ areas! {
     automations: Automations,
     skills: Skills,
     settings: Settings,
+    bots: Bots,
+    models: Models,
+    connections: Connections,
+    vault: Vault,
+    machines: Machines,
+    admin: Admin,
     factory: Factory,
     time: Time,
     screens: Screens,
