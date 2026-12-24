@@ -330,17 +330,18 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       over = false;
     },
     take(until = Number.POSITIVE_INFINITY) {
-      const done = calls.filter((c) => c.n < until);
+      // A call that failed before any answer isn't counted, also when it told its prompt's tokens first.
+      const done = calls.filter((c) => c.n < until && c.answered);
       calls = calls.filter((c) => c.n >= until);
+      if (done.length === 0) return undefined;
       const known = done.flatMap((c) => (c.tokens ? [c.tokens] : []));
-      if (known.length === 0) return undefined;
       const sum = (of: Exclude<keyof Tokens, "cost">) => known.reduce((all, t) => all + t[of], 0);
       const usage: RunUsage = { inputTokens: sum("input"), outputTokens: sum("output"), cacheReadInputTokens: sum("cacheRead"), cacheCreationInputTokens: sum("cacheWrite") };
       // An answer's own cost first, where it is in dollars: an endpoint that routes to several hosts, or asks more for a
       // long prompt, bills another price than its list's. A call with neither, or one that told no tokens, leaves the turn
       // without a cost, not with a part of it.
       const { price } = model;
-      const costs = done.filter((c) => c.answered).map(({ tokens: t, dollars }) => {
+      const costs = done.map(({ tokens: t, dollars }) => {
         if (t && dollars && t.cost !== undefined) return t.cost;
         return t && price && (t.input * price.input + t.output * price.output + t.cacheRead * (price.cacheRead ?? price.input) + t.cacheWrite * (price.cacheWrite ?? price.input)) / 1_000_000;
       });

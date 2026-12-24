@@ -39,7 +39,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
   A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that
   is in US dollars (`DOLLARS` in `shared/connections.ts`), else its list's price. A call that told neither leaves the turn
-  without a cost, and an explicit 0 is a known cost.
+  without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
   apps: the TypeScript types (`contracts.ts`), which the hub, the node and both apps import, and the JSON Schemas
   (`schema/`), which the hub decodes calls with and the app's fixtures are checked against. Both are kept by hand: a

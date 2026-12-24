@@ -128,7 +128,24 @@ test("a turn with an answered call of unknown cost has its tokens and no cost; a
       await post();
       await post();
       expect(relay.take()).toEqual({ ...tokens, ...(cost === undefined ? {} : { costUsd: cost }) });
+      // Alone, one of unknown cost is still told apart from a turn that got no answer.
+      const one = router("chat", () => first, connection);
+      await one.post();
+      expect(one.relay.take()).toEqual(cost === undefined ? { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } : undefined);
     }
+  }
+});
+
+test("a call that told its prompt's tokens and failed before any answer is no free one: neither they nor a cost of 0 are the turn's", async () => {
+  const began = { type: "message_start", message: { role: "assistant", content: [], usage: { input_tokens: 10_000, output_tokens: 1 } } };
+  const failed: Reply = { lines: [began, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }].map((l) => JSON.stringify(l)) };
+  for (const [connection, cost] of [[{}, 0.0012], [{ model: UNPRICED }, undefined]] as const) {
+    const { relay, post } = setup("messages", (n) => (n < 3 ? failed : { text: "hi", usage: { input: 1_000, output: 20 } }), { connection });
+    await post();
+    expect(relay.take()).toBeUndefined();
+    await post();
+    await post();
+    expect(relay.take()).toEqual({ inputTokens: 1_000, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, ...(cost === undefined ? {} : { costUsd: cost }) });
   }
 });
 

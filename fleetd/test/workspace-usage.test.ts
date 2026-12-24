@@ -291,11 +291,11 @@ test("a review on an added endpoint costs what the endpoint publishes, or says i
     s.putModels(id, [{ id: "openai/gpt-6.2-sol", facts: { id: "openai/gpt-6.2-sol", ...(price ? { price } : {}) }, typed: false, gone: false, enabled: true }], at);
     kit.hub.db.conn
       .query("INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, excl_ms, lane, role, profile, status, extra) VALUES ('n:devbox', ?, 1, 0, ?, ?, 0, 'thread:devbox/s', 'reviewer', 'high', 0, ?)")
-      .run(id, kit.now - 60_000, kit.now - 30_000, JSON.stringify({ model: `@${id}/openai/gpt-6.2-sol`, inputTokens: 100_000, cacheReadTokens: 100_000, runOutputTokens: 10_000 }));
+      .run(id, kit.now - 60_000, kit.now - 30_000, JSON.stringify({ model: `@${id}/openai/gpt-6.2-sol`, inputTokens: 100_000, cacheReadTokens: 100_000, runOutputTokens: 10_000, ...(price ? { costUsd: 0.15 } : {}) }));
   }
   const review = (await call(kit, 7)).review!;
   const lanes = Object.fromEntries(review.lanes.map((l) => [l.companyName, l]));
-  expect(lanes.Acme).toMatchObject({ company: "@aaaaaaaa", modelName: "openai/gpt-6.2-sol", costUsd: 0.15, estimated: true, inputTokens: 200_000 });
+  expect(lanes.Acme).toMatchObject({ company: "@aaaaaaaa", modelName: "openai/gpt-6.2-sol", costUsd: 0.15, inputTokens: 200_000 });
   expect(lanes.Acme).not.toHaveProperty("noPrice");
   expect(lanes.Bolt).toMatchObject({ company: "@bbbbbbbb", costUsd: 0, noPrice: true });
   expect(review.costUsd).toBe(0.15);
@@ -309,6 +309,17 @@ test("a run that reports it cost nothing has a price: only one with no cost at a
   expect(lane(0, 0.25)).toMatchObject({ costUsd: 0.25, runs: 2 });
   expect(lane(0, 0.25)).not.toHaveProperty("noPrice");
   expect(lane(0.25, undefined)).toMatchObject({ costUsd: 0.25, noPrice: true });
+});
+
+test("a run whose cost its endpoint left unknown isn't priced from the tokens it did tell, also where the model has a price", () => {
+  const lane = (...extras: object[]) =>
+    reviewUsage(extras.map((e) => ({ ms: 20, extra: JSON.stringify({ model: "@aaaaaaaa/m", ...e }) }) as Parameters<typeof reviewUsage>[0][number]), () => ({ company: "@aaaaaaaa", companyName: "Acme", modelName: "m", price: { input: 1, output: 10 } }))!.lanes[0]!;
+  const told = { inputTokens: 100_000, runOutputTokens: 1_000 };
+  expect(lane(told)).toMatchObject({ costUsd: 0, noPrice: true, inputTokens: 100_000, outputTokens: 1_000 });
+  expect(lane(told)).not.toHaveProperty("estimated");
+  expect(lane({ ...told, costUsd: 0.25 }, told)).toMatchObject({ costUsd: 0.25, noPrice: true });
+  // One that failed before the model answered used nothing.
+  expect(lane({ ...told, costUsd: 0.25 }, {})).not.toHaveProperty("noPrice");
 });
 
 test("review totals survive new counts but expire at local midnight and include runs once their start passes", async () => {
