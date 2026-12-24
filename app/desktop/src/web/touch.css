@@ -34,6 +34,11 @@
   user-select: none;
   -webkit-touch-callout: none;
 }
+/* A phone's width goes to what is read, not to a scrollbar's room. */
+[data-phone] ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
 /* Over a keyboard the page is what is left of the window, and so is all that is fixed in it: a sheet, a menu, a toast. */
 :root[data-covered] {
   background: var(--bg);

@@ -379,6 +379,11 @@
 :root[data-phone] .sheet[data-index-open] .indexHead {
   left: 16px;
 }
+/* The list alone: no page of it is open. */
+:root[data-phone] .sheet[data-index-open] .item[aria-current="page"] {
+  background: none;
+  font-weight: 450;
+}
 :root[data-touch] .item {
   min-height: 44px;
 }

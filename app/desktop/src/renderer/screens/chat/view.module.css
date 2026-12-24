@@ -116,6 +116,7 @@
  * (ChatScreen measures it into --island-inset), so the last message scrolls clear of it.
  */
 .stage {
+  --gutter: 10px;
   --island-h: 88px;
   --island-inset: calc(var(--island-gap) + var(--island-h) + var(--island-band-h) + var(--space-2));
   position: relative;
@@ -124,8 +125,11 @@
   flex-direction: column;
   min-height: 0;
 }
+/* A phone's scrollbars take no room (touch.css). */
+:root[data-phone] .stage {
+  --gutter: 0px;
+}
 .island {
-  --gutter: 10px;
   position: absolute;
   z-index: 2;
   left: 0;
@@ -170,7 +174,7 @@
   position: absolute;
   z-index: 1;
   left: 0;
-  right: 10px;
+  right: var(--gutter);
   bottom: 0;
   height: calc(var(--island-gap) + var(--space-4));
   background: linear-gradient(to top, color-mix(in srgb, var(--bg) 92%, transparent), color-mix(in srgb, var(--bg) 50%, transparent) 50%, transparent);
@@ -943,6 +947,11 @@ a.sentToBot:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bubble);
+}
+/* A phone's column can be narrower than that box: the image narrows with it, keeping its shape. */
+:root[data-phone] :is(.attachmentImage, .attachmentWait) {
+  max-width: min(360px, calc(100vw - 2 * var(--pad)));
+  height: auto !important;
 }
 /* An image you can open large: the image itself is the button. */
 .attachmentOpen {
