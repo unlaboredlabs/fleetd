@@ -30,5 +30,8 @@ export const reaching = (
   return { hub: state.hub, reason: held?.reason ?? null, fix: held?.fix ?? null, retryAt: null };
 };
 
+/** What the banner says while fleetd cloud is out of reach. */
+export const CLOUD_RECONNECTING = "Reconnecting. Your work carries on.";
+
 /** A reason as a sentence: a final period unless it already ends in one, or in ? or !. */
 export const sentence = (text: string): string => (/[.?!…]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);

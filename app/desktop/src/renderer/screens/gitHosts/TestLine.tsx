@@ -1,4 +1,5 @@
 import { Check } from "lucide-react";
+import { useNoOwnMachine } from "../../src/data/react";
 import type { HostAppHost, HostAppTest } from "../../../shared/contracts";
 import { Text } from "../../ui";
 import { testWords } from "../github/AdminGithub";
@@ -13,8 +14,9 @@ import g from "../github/github.module.css";
  */
 export function TestLine({ host, test, lacks = false, early = false }: { host: HostAppHost; test: HostAppTest | undefined; lacks?: boolean; early?: boolean }) {
   const nowMs = useNow(true, 60_000);
+  const ours = useNoOwnMachine();
   if (test === undefined) return null;
-  const said = test.ok ? test.said : withNext(host, test.said);
+  const said = test.ok ? test.said : withNext(host, test.said, ours);
   const { ok, text } = testWords({ ...test, said }, nowMs);
   if (!ok) return <Notice tone={early ? "warning" : "danger"}>{early ? said : text}</Notice>;
   if (lacks) return <Notice tone="warning">{text}</Notice>;
