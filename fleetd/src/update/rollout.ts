@@ -55,9 +55,15 @@ export type RolloutBuild = {
   /** Sent to everyone at once, an urgent fix (.github/release/rollout.ts `urgent`): its `passedAt` is set back past
    * the last stage, so every hub, one from before this field too, finds it at 100%. */
   urgentAt?: string;
+  /** Its desktop app's Linux packages' SHA-256s, by asset (the app `appVersion` names). */
+  appSha256?: Record<string, string>;
 };
 
-export type Rollout = { builds: RolloutBuild[] };
+export type Rollout = {
+  builds: RolloutBuild[];
+  /** Higher with each rollout.json written (.github/release/rollout.ts): which of two is the later one. */
+  serial?: number;
+};
 
 const HOUR = 3_600_000;
 /** The staged rollout after the first ring: share of hubs (by bucket) from that long after `passedAt`. */
@@ -123,7 +129,7 @@ function aheadOfAll(r: Rollout, running: string): boolean {
 
 /** rollout.json's contents, or why it isn't one. */
 export function parseRollout(text: string): Rollout {
-  const v = JSON.parse(text) as { builds?: unknown };
+  const v = JSON.parse(text) as { builds?: unknown; serial?: unknown };
   if (v === null || typeof v !== "object" || !Array.isArray(v.builds)) throw new Error("rollout.json has no builds");
   const builds = v.builds.filter(
     (b): b is RolloutBuild =>
@@ -136,7 +142,7 @@ export function parseRollout(text: string): Rollout {
       (b as RolloutBuild).sha256 !== null &&
       Object.values((b as RolloutBuild).sha256).every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h)),
   );
-  return { builds };
+  return { builds, ...(Number.isSafeInteger(v.serial) ? { serial: v.serial as number } : {}) };
 }
 
 /** A build's checksums as the downloads take them: pinned, so each comes from its own name. */

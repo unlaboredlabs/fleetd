@@ -2,10 +2,12 @@
 // auto-compact window, the hooks that tell claude's summary what to keep and bring an agent's brief back whole, and a
 // cold wake's `/compact` first (src/node/runner/host/mapper.ts, host/cold.ts).
 import { expect, test } from "bun:test";
-import { COLD_COMPACT_MIN_TOKENS } from "../../src/node/runner/claude/compact.ts";
+import { COLD_COMPACT_MIN_TOKENS, coldCompactEnv, compactAt, QUIET_COMPACT_MIN_TOKENS } from "../../src/node/runner/claude/compact.ts";
+import { coldOf } from "../../src/node/runner/host/cold.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
-import { StreamMapper, type Classify, type Now } from "../../src/node/runner/host/mapper.ts";
+import { StreamMapper, systemNow, type Classify, type Now } from "../../src/node/runner/host/mapper.ts";
 import { decode, type Input, type Line } from "../../src/node/runner/host/protocol.ts";
+import { claudeDriver } from "../../src/node/runner/host/session.ts";
 
 const T0 = 1_792_000_000_000;
 const at = (ms: number): Now => ({ at: new Date(T0 + ms).toISOString(), ms: T0 + ms });
@@ -40,4 +42,106 @@ test("a stop during the compaction ends its runs, and their messages never go", 
   expect(m.hasOpenRun()).toBe(false);
   // claude's bookkeeping after it is no run of fleetd's.
   expect(shape(m.feed(lifecycle(uuid, "completed"), at(10 * MIN)).events)).toEqual([]);
+});
+
+/** A lead whose turn just read `context` tokens, as its session's host drives it. */
+function lead(context: number, quiet = true) {
+  const mapper = new StreamMapper("s", none, () => {}, { ttlMs: 60 * MIN, minTokens: COLD_COMPACT_MIN_TOKENS, ...(quiet ? { quietTokens: QUIET_COMPACT_MIN_TOKENS } : {}) });
+  const driver = claudeDriver(mapper);
+  const sent: Input[] = [];
+  const events: RunnerEvent[] = [];
+  const take = (out: { events: RunnerEvent[]; replies: unknown[] } | undefined) => {
+    events.push(...(out?.events ?? []));
+    const replies = (out?.replies ?? []) as Input[];
+    sent.push(...replies);
+    return replies.map((r) => (r.type === "user" ? String(r.message.content) : r.type === "control_request" ? String(r.request.subtype) : r.type));
+  };
+  const feed = (v: unknown) => take(driver.line(JSON.stringify(v), systemNow()));
+  const life = (uuid: string, state: string) => feed({ type: "command_lifecycle", command_uuid: uuid, state });
+  const over = (uuid: string) => feed({ type: "result", subtype: "success", is_error: false, result: "", user_message_uuid: uuid });
+  const send = (id: string, group: string, mode: "plain" | "boundary" | "now" = "boundary") => take(driver.send(id, id, mode, [], group));
+  return {
+    driver, events, feed, life, over, send,
+    /** A whole turn of `id`, whose model call read `read` tokens; what the host writes as it ends. */
+    turn(id: string, read = context) {
+      if (!sent.some((s) => s.type === "user" && s.uuid === id)) send(id, "routine");
+      life(id, "started");
+      feed({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: read } } } });
+      return over(id);
+    },
+    /** The uuid of the last `/compact` written. */
+    compact: () => users(sent).findLast(([, text]) => text === "/compact")![0]!,
+    ended: () => shape(events).filter((e) => e.startsWith("ended")),
+  };
+}
+
+test("a lead summarizes a big context after its turn, and background work waits for it", () => {
+  const l = lead(QUIET_COMPACT_MIN_TOKENS);
+  expect(l.turn("wake-1")).toEqual(["/compact"]);
+  // The session is idle meanwhile: no run of its own.
+  expect(l.driver.hasOpenRun()).toBe(false);
+  l.life(l.compact(), "started");
+  expect(l.send("wake-2", "routine", "plain")).toEqual([]);
+  l.feed({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9_000 } });
+  expect(l.over(l.compact())).toEqual(["wake-2"]);
+  expect(l.turn("wake-2", 30_000)).toEqual([]);
+  expect(l.ended()).toEqual(['ended wake-1 {"Completed":{"text":""}}', 'ended wake-2 {"Completed":{"text":""}}']);
+});
+
+test("a person's message stops that summary and goes ahead of the background work it held", () => {
+  const l = lead(QUIET_COMPACT_MIN_TOKENS);
+  l.turn("wake-1");
+  l.life(l.compact(), "started");
+  l.send("wake-2", "routine", "plain");
+  expect(l.send("hi", "ana")).toEqual(["interrupt"]);
+  // One stop is enough, however many messages come.
+  expect(l.send("hello?", "ana")).toEqual([]);
+  expect(l.over(l.compact())).toEqual(["hi", "hello?"]);
+  l.life(l.compact(), "cancelled");
+  expect(l.ended()).toHaveLength(1);
+  // Not tried again until the context has grown.
+  l.life("hi", "started");
+  l.life("hello?", "started");
+  expect(l.over("hi")).toEqual(["wake-2"]);
+  expect(l.turn("wake-2")).toEqual([]);
+  expect(l.turn("wake-3", QUIET_COMPACT_MIN_TOKENS + 20_000)).toEqual(["/compact"]);
+});
+
+test("a message that comes before the summary started stops it as it starts", () => {
+  const l = lead(QUIET_COMPACT_MIN_TOKENS);
+  l.turn("wake-1");
+  expect(l.send("hi", "ana")).toEqual([]);
+  expect(l.life(l.compact(), "started")).toEqual(["interrupt"]);
+  expect(l.over(l.compact())).toEqual(["hi"]);
+});
+
+test("no summary while work waits, after a stop, under the size, before claude's own turn, or without the size set", () => {
+  const busy = lead(QUIET_COMPACT_MIN_TOKENS);
+  busy.send("wake-1", "routine");
+  busy.life("wake-1", "started");
+  busy.send("ana's", "ana", "plain");
+  expect(busy.turn("wake-1")).toEqual(["ana's"]);
+
+  const stopped = lead(QUIET_COMPACT_MIN_TOKENS);
+  stopped.send("wake-1", "routine");
+  stopped.life("wake-1", "started");
+  stopped.feed({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 290_000 } } } });
+  expect(stopped.feed({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_streaming", user_message_uuid: "wake-1" })).toEqual([]);
+
+  expect(lead(QUIET_COMPACT_MIN_TOKENS - 1).turn("wake-1")).toEqual([]);
+  expect(lead(290_000, false).turn("wake-1")).toEqual([]);
+
+  const watching = lead(QUIET_COMPACT_MIN_TOKENS);
+  watching.send("wake-1", "routine");
+  watching.life("wake-1", "started");
+  watching.feed({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 290_000 } } } });
+  watching.feed({ type: "system", subtype: "task_notification", status: "completed", tool_use_id: "monitor-1" });
+  expect(watching.over("wake-1")).toEqual([]);
+});
+
+test("only leads summarize in quiet moments, and never against a size the person set", () => {
+  const quiet = (role: "worker" | "lead" | "assistant" | "plain", env = {}) => coldOf({ CLAUDE_CODE_PROMPT_CACHE_TTL: "1h", ...coldCompactEnv(role, env) })?.quietTokens;
+  expect(["lead", "assistant", "worker", "plain"].map((r) => quiet(r as "lead"))).toEqual([QUIET_COMPACT_MIN_TOKENS, QUIET_COMPACT_MIN_TOKENS, undefined, undefined]);
+  expect(quiet("lead", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" })).toBeUndefined();
+  expect(QUIET_COMPACT_MIN_TOKENS).toBeLessThan(compactAt("lead")!);
 });

@@ -17,7 +17,7 @@ import { settingsOverlay } from "../src/node/sessions/index.ts";
 import {
   AUTO_MEMORY_OFF_ENV, HELPER_MODEL_ENV, MODEL, LEAD_ENV, PROMPT_CACHE_TTL_VARS, RECORDED, TESTED, WORKER_ENV,
 } from "../src/node/runner/claude.ts";
-import { AUTO_COMPACT_WINDOW, COLD_COMPACT_MIN_TOKENS, COMPACT_AT_WHY } from "../src/node/runner/claude/compact.ts";
+import { AUTO_COMPACT_WINDOW, COLD_COMPACT_MIN_TOKENS, COMPACT_AT_WHY, QUIET_COMPACT_MIN_TOKENS } from "../src/node/runner/claude/compact.ts";
 import {
   AGENT_DISALLOWED_WHY, AUTO_MEMORY_OFF_WHY, DEFAULT_ENV_WHY, DISALLOWED_WHY, HELPER_MODEL_WHY, LEAD_ALLOWED_WHY,
   LEAD_ASK_WHY, LEAD_DISALLOWED_WHY, LEAD_ENV_WHY, NESTING_VARS_WHY, PROMPT_CACHE_TTL_WHY, SESSION_ENV_WHY, SUBAGENTS_OFF_ENV_WHY,
@@ -682,7 +682,7 @@ function switches(): string {
   line(
     [AUTO_COMPACT_WINDOW],
     DEFAULT,
-    `When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with ${COLD_COMPACT_MIN_TOKENS / 1000}k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:`,
+    `When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with ${COLD_COMPACT_MIN_TOKENS / 1000}k tokens or more, compacts first too, since the whole context would be written again anyway. A lead with ${QUIET_COMPACT_MIN_TOKENS / 1000}k tokens or more compacts after a turn, while nothing waits, and a person's message stops that and is answered first. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:`,
   );
   for (const [[role, at], why] of COMPACT_AT_WHY) md += `  - ${at / 1000}k tokens for ${CACHE_WHO[role]}: ${sourceText(why)}\n`;
   for (const [[name, value], why] of WORKER_ENV_WHY) line([name], ` = \`${value}\` for agents${DEFAULT}`, why);

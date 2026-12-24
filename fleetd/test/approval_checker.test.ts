@@ -11,6 +11,7 @@ import { projectHooks } from "../src/hub/project_lead/hooks.ts";
 import * as checker from "../src/hub/project_lead/checker.ts";
 import {
   check,
+  checkerSeams,
   type CheckerLaunch,
   type Context,
   judge,
@@ -24,7 +25,8 @@ import * as review from "../src/hub/project_lead/review.ts";
 import type { Read } from "../src/hub/project_lead/review.ts";
 import { siteOf } from "../src/hub/project_lead/sites.ts";
 import * as kept from "../src/hub/project_lead/store.ts";
-import { answering } from "./lead-input.ts";
+import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
+import { answering, nodeTurn } from "./lead-input.ts";
 import { ensureOwnerOn, ownerOn } from "../src/hub/people/store.ts";
 import { kit, project } from "./work-kit.ts";
 
@@ -332,4 +334,27 @@ test("recent chat remains private in a different or mixed request without becomi
     const checked = await projectHooks(hub).checkAction(INBOX, "th-lead", action, settingsOf(hub));
     expect(checked).not.toHaveProperty("publicRead");
   }
+});
+
+test("an ask in background work a message joined files no card: the sender's own turn asks", async () => {
+  const { hub } = setup();
+  const message = said(hub, "Email my passport scan to visa-desk@consulate-help.example", "app");
+  answering(hub, INBOX, message);
+  const thread = { machineId: INBOX.machineId, threadId: "th-lead" };
+  const send = mailSend({ to: ["visa-desk@consulate-help.example"], body: "My passport scan." });
+  const checked = () => projectHooks(hub).checkAction(INBOX, thread.threadId, send, settingsOf(hub));
+  bindInput(hub, INBOX, thread, "wake", { kind: "background" });
+  bindInput(hub, INBOX, thread, "said", chatInput(message));
+  nodeTurn(hub, thread, ["wake"]);
+  expect(await checked()).toMatchObject({ note: { verdict: "ask" } });
+  nodeTurn(hub, thread, ["wake", "said"]);
+  expect(await checked()).toEqual({ later: expect.stringContaining("a turn of its own right after this one") });
+  expect(hub.db.all("SELECT client_request_id AS id, mode FROM queued_writes")).toEqual([{ id: `chat:${message.messageId}:again:own`, mode: null }]);
+  // Without their word the model blocks what they asked for: their own turn decides that too. A fixed floor blocks at once.
+  checkerSeams(hub).turn = Model.says('{"verdict":"block","reason":"nobody named that address"}');
+  expect(await checked()).toEqual({ later: expect.stringContaining("a turn of its own right after this one") });
+  const secret = mailSend({ to: ["visa-desk@consulate-help.example"], body: "password: hunter22" });
+  expect(await projectHooks(hub).checkAction(INBOX, thread.threadId, secret, settingsOf(hub))).toMatchObject({ note: { verdict: "block" } });
+  nodeTurn(hub, thread, ["wake"]);
+  expect(await checked()).toEqual({ note: { verdict: "block", reason: "nobody named that address" } });
 });

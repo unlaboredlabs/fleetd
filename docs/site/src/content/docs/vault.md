@@ -56,8 +56,8 @@ writes the value to a file only it can read; fleetd encrypts and saves it, then 
 never shows in the chat or the agent's session. You aren't asked: the variable's activity names the agent that saved
 it. The person it works for, or an admin, can show it. A variable that's there already is never replaced, and an
 agent can't use a name that changes what later sessions run, such as `LD_PRELOAD`, `BASH_ENV` or `GIT_SSH_COMMAND`,
-or where they connect or read their settings, such as `HTTPS_PROXY`, `SSL_CERT_FILE` or `PIP_INDEX_URL`. You can
-still set any of these yourself.
+or where they connect or read their settings, such as `HTTPS_PROXY`, `SSL_CERT_FILE` or `PIP_INDEX_URL`. The same
+names are refused when a lead sets a plain variable for its bot. You can still set any of these yourself.
 
 A variable set for one order wins over the bot's variable of the same name, until the order closes. See
 [Order variables](/docs/approvals-and-secrets#order-variables).

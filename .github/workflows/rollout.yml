@@ -73,13 +73,15 @@ jobs:
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          # Signs the rollout.json it writes (.github/release/sign.sh): main's scripts only, as page-withdraw's.
+          UPDATES_PRIVATE_KEY_PEM: ${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}
         run: bun .github/release/rollout.ts "$ACTION" "$BUILD"
 
   page-withdraw:
     # A desktop page's withdrawal: edge's renderer-withdrawn.json with its archive added, signed with the update key.
-    # Its own job, apart from the flag's: the key is never beside the cloud's credentials, and nothing of npm's runs
-    # (renderer-bundle.ts and renderer-withdraw.mts need only Node's own modules). Main's scripts only, as the key's
-    # other job (desktop-renderer.yml's publish). One at a time, every one waiting in turn (`queue: max`: the default
+    # Its own job, apart from the flag's, and nothing of npm's runs (renderer-bundle.ts and renderer-withdraw.mts need
+    # only Node's own modules). Main's scripts only, as the key's other jobs (desktop-renderer.yml's publish, and the
+    # flag and the ticker here, where rollout.ts hands it to sign.sh alone). One at a time, every one waiting in turn (`queue: max`: the default
     # keeps one waiting and cancels it for the next, its archive never withdrawn); one that lost a race to another
     # fails once it reads the list back.
     if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'page-withdraw'
@@ -135,6 +137,8 @@ jobs:
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          # Signs the rollout.json it writes (.github/release/sign.sh): main's scripts only, as page-withdraw's.
+          UPDATES_PRIVATE_KEY_PEM: ${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}
         run: |
           end=$(( $(date +%s) + 340 * 60 ))
           first=1

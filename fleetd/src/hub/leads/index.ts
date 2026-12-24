@@ -7,7 +7,7 @@ import { isConnectionModel } from "../../shared/connections.ts";
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_TURN_ACCOUNT, CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT, CAP_ROUTINE_JOINS } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
@@ -44,7 +44,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { splitWork } from "../work/awareness.ts";
-import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
+import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput, wireGroup } from "./inputs.ts";
 import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
@@ -1526,7 +1526,7 @@ export class Leads {
       }
     };
     checkFollow();
-    const group = !ahead && deferred === undefined && leadGroup(this.hub, r, input);
+    const group = !ahead && deferred === undefined && (link(this.hub).can(runMachine, CAP_ROUTINE_JOINS) ? wireGroup : leadGroup)(this.hub, r, input);
     const threadId = await wiring.ports.launch(
       runMachine,
       {

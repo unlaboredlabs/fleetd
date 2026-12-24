@@ -254,15 +254,25 @@ fn fresh(command: &mut Command) {
 /// The program of `app` runs on this machine, and is the version it should be.
 pub fn runs(app: &Path, args: &[&str], says: &str) -> bool {
     use std::io::Read as _;
-    let Ok(mut child) = program(app)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
     let until = Instant::now() + Duration::from_secs(20);
+    let mut child = loop {
+        let started = program(app)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(child) => break child,
+            // Another process, started while this file was written, holds it open for a moment: until it runs its own
+            // program, Linux won't run ours.
+            Err(why)
+                if why.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return false,
+        }
+    };
     let ended = loop {
         match child.try_wait() {
             Ok(Some(ended)) => break ended.success(),
@@ -301,6 +311,31 @@ mod tests {
         assert!(put(&dir.join("none"), &app).is_err());
         assert_eq!(fs::read(&app).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_program_still_held_open_for_a_moment_runs() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let app = super::super::scratch("busy").join("app");
+        let mut held = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&app)
+            .unwrap();
+        // This test's own program: a script's own file is never "busy", and the machine's programs may go by their name.
+        let own = std::env::current_exe().unwrap();
+        io::copy(&mut fs::File::open(own).unwrap(), &mut held).unwrap();
+        let busy = program(&app).spawn().map(drop).unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::ExecutableFileBusy);
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let args = ["--list", "a_new_program_still_held_open_for_a_moment_runs"];
+        assert!(runs(&app, &args, "1 test, 0 benchmarks"));
+        closes.join().unwrap();
     }
 
     #[test]
