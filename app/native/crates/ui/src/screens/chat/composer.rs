@@ -285,22 +285,18 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .radius(radius::SM)
         .help("Attach a file")
         .help_above();
-    let stop = bot.working.then(|| {
-        icon_button(
-            cx,
-            "stop",
-            &icons::SQUARE,
-            format!("Stop {}", bot.title),
-            32.0,
-            |s: &mut State, _: &mut Tx| {
-                if let Some(bot) = s.open.clone() {
-                    s.send(Command::Stop(bot));
-                }
-            },
-        )
-        .border(1.0, t.hairline)
-        .help(format!("Stop {} and its agents", bot.title))
-        .help_above()
+    // Only on a turn that answers me: the bot's own turns (an agent's news) end by themselves, and stop from its menu.
+    let stop = chat.own.then(|| {
+        let says = match chat.stopping {
+            true => format!("Stopping {} and its agents…", bot.title),
+            false => format!("Stop {} and its agents", bot.title),
+        };
+        icon_button(cx, "stop", &icons::SQUARE, says.clone(), 32.0, |s: &mut State, _: &mut Tx| super::stop(s))
+            .border(1.0, t.hairline)
+            .disabled(chat.stopping)
+            .opacity(if chat.stopping { 0.5 } else { 1.0 })
+            .help(says)
+            .help_above()
     });
     let mut box_ = col()
         .w_full()

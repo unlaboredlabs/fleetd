@@ -12,7 +12,7 @@ pub mod cards;
 pub mod palette;
 mod part;
 
-pub use part::{Offer, Part, Place, go};
+pub use part::{Act, Offer, Part, Place, go};
 
 macro_rules! screens {
     (screens { $($folder:ident: $name:ident,)* } parts { $($part:ident,)* }) => {

@@ -57,7 +57,6 @@ impl Owner for Errand {
     }
     fn snapshot(&mut self, _: &mut Io<()>, _: Json<'_>, _: bool) {}
     fn event(&mut self, _: &mut Io<()>, _: Json<'_>) {}
-    fn delta(&mut self, _: &mut Io<()>, _: Json<'_>) {}
     fn answer(&mut self, io: &mut Io<()>, (): (), answer: Result<Json<'_>, CallError>) {
         match answer {
             Ok(_) if self.asked => self.over = Some(true),

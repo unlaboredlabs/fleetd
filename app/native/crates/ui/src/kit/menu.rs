@@ -268,10 +268,13 @@ fn entry(
         _ => t.text,
     };
     let quiet = if e.danger || e.disabled { ink } else { t.quiet };
-    let mut words = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(text(e.label.clone()).font(theme::md()).color(ink));
+    // As wide as they are, for the widest row to set the menu's width.
+    let mut words = col().shrink().min_w(0.0).child(
+        text(e.label.clone())
+            .font(theme::md())
+            .color(ink)
+            .truncate(),
+    );
     if let Some(more) = e.more {
         words = words.child(text(more).font(theme::xs()).color(t.quiet));
     }
@@ -289,7 +292,7 @@ fn entry(
     } else if let Some(i) = e.icon {
         el = el.child(icon(i, 15.0, quiet));
     }
-    el = el.child(words);
+    el = el.child(words).child(row().grow(1.0).ml(-8.0));
     if let Some(hint) = e.hint {
         el = el.child(
             row()

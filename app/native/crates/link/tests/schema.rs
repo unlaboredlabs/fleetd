@@ -184,7 +184,6 @@ fn everything_read_is_in_the_hubs_schemas() {
         s::MessageEvent,
         s::PersonEvent,
         s::Clone,
-        s::Delta,
         s::Letter,
         s::Origin,
         cloud::SignedIn,
