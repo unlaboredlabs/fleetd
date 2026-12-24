@@ -268,8 +268,9 @@ export class SpanBuilder {
   }
 
   /** The run ended at `ms`: whatever it left open is cut, every span of the run comes back with its exclusive time, and
-   * the uncovered time is `runner.other`. Nothing when the run never started. */
-  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number, usage?: RunUsage, model?: string): SpanWire[] {
+   * the uncovered time is `runner.other`. Nothing when the run never started. `long`: the part of `usage` in requests at
+   * the model's long-context price (shared/model_prices.ts `isLong`). */
+  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number, usage?: RunUsage, model?: string, long?: RunUsage): SpanWire[] {
     const open = this.#runs.get(run);
     if (!open) return [];
     const isActive = this.#active === run;
@@ -298,7 +299,7 @@ export class SpanBuilder {
     }
     if (isActive) this.#active = undefined;
     this.#runs.delete(run);
-    return finish(this.session, run, open, status, durations, ms, usage, model);
+    return finish(this.session, run, open, status, durations, ms, usage, model, long);
   }
 }
 
@@ -312,6 +313,7 @@ function finish(
   end: number,
   usage?: RunUsage,
   model?: string,
+  long?: RunUsage,
 ): SpanWire[] {
   const start = Math.min(open.start, end);
   for (const l of open.leaves) {
@@ -338,7 +340,7 @@ function finish(
     if (l.parent === undefined) l.parent = runKey;
     out.push(wire(session, run, l, excl[i]));
   });
-  // The run's tokens, cost and model, for what each kind of task costs (review lanes in Usage, escapes_store.ts).
+  // The run's tokens, cost and model, for what they are worth (Usage, escapes_store.ts).
   const tokens = usage
     ? {
         inputTokens: count(usage.inputTokens),
@@ -346,6 +348,14 @@ function finish(
         cacheWriteTokens: count(usage.cacheCreationInputTokens),
         runOutputTokens: count(usage.outputTokens),
         costUsd: usd(usage.costUsd),
+        ...(long && long.inputTokens + long.cacheReadInputTokens + long.cacheCreationInputTokens > 0
+          ? {
+              longInputTokens: count(long.inputTokens),
+              longCacheReadTokens: count(long.cacheReadInputTokens),
+              longCacheWriteTokens: count(long.cacheCreationInputTokens),
+              longOutputTokens: count(long.outputTokens),
+            }
+          : {}),
       }
     : {};
   const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens, model: text(model, 120) }), true);

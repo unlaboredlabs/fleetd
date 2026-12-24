@@ -13,6 +13,7 @@ import { people } from "../people/store.ts";
 import { isoMs } from "../store/time.ts";
 import { catchUp } from "./fold.ts";
 import { KEY_FALLBACK_DAYS, period, readWithFacts, type Rows, type WeekCache } from "./read.ts";
+import type { TokenRow } from "./tokens.ts";
 
 const DAY_MS = 86_400_000;
 type CachedUsage = {
@@ -27,6 +28,7 @@ type CachedUsage = {
   mergesSig: string;
   ordersSig: string;
   rollupsSig: string;
+  tokensSig: string;
   counts?: { history: Rows["facts"]; recent: Rows["facts"] };
   perDayHistory?: Rows["perDay"];
   perDayRecent?: Rows["perDay"];
@@ -50,6 +52,7 @@ type HubRollupCache = {
   bot: Map<string, Rows["botMs"]>;
   person: Map<string, Rows["personMs"]>;
 };
+type HubTokenCache = { sig: string; rows: Map<string, { rows: TokenRow[]; since: number | null }> };
 type HubFallbackCache = {
   fb: number;
   dataVersion: number;
@@ -61,6 +64,7 @@ type HubFallbackCache = {
 const usageCache = new WeakMap<Hub, Map<string, CachedUsage>>();
 const weekCaches = new WeakMap<Hub, HubWeekCache>();
 const rollupCaches = new WeakMap<Hub, HubRollupCache>();
+const tokenCaches = new WeakMap<Hub, HubTokenCache>();
 const fallbackCaches = new WeakMap<Hub, HubFallbackCache>();
 const tracking = new WeakSet<Database>();
 
@@ -316,6 +320,7 @@ export function register(tools: Registry): void {
           run: number;
           w: number;
           fb: number;
+          tk: number;
           pr: string;
         },
         []
@@ -328,6 +333,7 @@ export function register(tools: Registry): void {
            (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS run,
            (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS w,
            (SELECT COALESCE(MAX(seq), 0) FROM events WHERE type = 'usage.key_fallback') AS fb,
+           (SELECT COALESCE(MAX(n), 0) FROM usage_cursors WHERE source = 'tokens') AS tk,
            (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(name || ':' || COALESCE(model, ''), ','), '') FROM profiles)
              || (SELECT COALESCE(GROUP_CONCAT(id || name || tested_at), '') FROM ai_connections) AS pr`,
       )
@@ -350,6 +356,8 @@ export function register(tools: Registry): void {
     const rOrderSig = `${v.rOrder}:${v.dv}`;
     const rollupsSig = `${rFleetSig}|${rProjectSig}|${rOrderSig}|${ordersSig}`;
     const reviewSig = `${v.reviewSpans}:${v.dv}|${stats.pr}`;
+    // The fold counts each run it adds up, on whichever connection.
+    const tokensSig = String(stats.tk);
     const sig = `${stats.fb}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
@@ -369,6 +377,7 @@ export function register(tools: Registry): void {
       sameMerges &&
       sameReview &&
       sameRollups &&
+      cached.tokensSig === tokensSig &&
       cached.sig === sig &&
       (cached.oldestFallbackAt === undefined || cached.oldestFallbackAt >= fbCutoff)
     ) {
@@ -385,12 +394,15 @@ export function register(tools: Registry): void {
     const cachedFleetMs = rc.fleet.get(fleetKey);
     const cachedBotMs = rc.bot.get(botKey);
     const cachedPersonMs = rc.person.get(personKey);
+    let tc = tokenCaches.get(hub);
+    if (tc?.sig !== tokensSig) tokenCaches.set(hub, (tc = { sig: tokensSig, rows: new Map() }));
+    const tokensKey = `${frame.prevSince}:${frame.since}:${frame.end}`;
     const fc = fallbackCaches.get(hub);
     const cachedFallbacks =
       fc && fc.fb === stats.fb && fc.dataVersion === v.dv && now >= fc.now && (fc.oldestAt === undefined || fc.oldestAt >= fbCutoff)
         ? fc.rows
         : undefined;
-    const { out, history, recent, rollups, perDayHistory, perDayRecent, merges, keyFallbacks } = await readWithFacts(
+    const { out, tokens, history, recent, rollups, perDayHistory, perDayRecent, merges, keyFallbacks } = await readWithFacts(
       <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
       { now, tz, days, people: peopleList, bots, endpointModel: (model) => connections(hub).usageOf(model) },
       {
@@ -406,8 +418,13 @@ export function register(tools: Registry): void {
         now: [{ queued: stats.q, running: stats.run, waiting: stats.w }],
         review: sameReview ? cached.out.review : undefined,
         rollups: { fleetMs: cachedFleetMs, botMs: cachedBotMs, personMs: cachedPersonMs },
+        tokens: tc.rows.get(tokensKey),
       },
     );
+    if (tokens.rows.length <= 50_000) {
+      if (tc.rows.size >= 8) tc.rows.clear();
+      tc.rows.set(tokensKey, tokens);
+    }
     if (!cachedFleetMs && rollups.fleetMs.length <= 1_024) {
       if (rc.fleet.size >= 16) rc.fleet.clear();
       rc.fleet.set(fleetKey, rollups.fleetMs);
@@ -444,6 +461,7 @@ export function register(tools: Registry): void {
       mergesSig,
       ordersSig,
       rollupsSig,
+      tokensSig,
       counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
       perDayHistory: perDayHistory.length <= 50_000 ? perDayHistory : undefined,
       perDayRecent: perDayRecent.length <= 50_000 ? perDayRecent : undefined,

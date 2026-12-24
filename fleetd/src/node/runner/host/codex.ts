@@ -2,6 +2,7 @@
 // One process, one persistent thread. A steer joins a turn, not a second model invocation: keep it
 // queued until its userMessage actually appears. Never replay a thread's items on resume.
 import { shortName } from "../../../shared/ai_models.ts";
+import { isLong } from "../../../shared/model_prices.ts";
 import type { ItemKind, PermissionDecision, RunFailure, SendMode } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { ACP_TURN_PROMPT, CLOSED_TEXT, SUBAGENT_TEXT, type AcpOut as Out } from "./acp.ts";
@@ -155,7 +156,7 @@ export class CodexDriver {
   #begin({ runId, leadGroup }: Send, now: Now, out: Out): Turn {
     this.#spans.runStarted(runId, now.ms);
     out.events.push({ RunStarted: { run_id: runId } });
-    return { runId, leadGroup, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage), messages: 0, retries: 0 };
+    return { runId, leadGroup, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage, (prompt) => isLong(this.#model, prompt, now.ms)), messages: 0, retries: 0 };
   }
 
   // If a steer missed the active turn, give it the next turn ahead of ordinary wakes. Never
@@ -539,7 +540,7 @@ export class CodexDriver {
     // A routed/custom id only identifies OpenAI with its fleetd prefix. Without it the usage
     // readers count the cached prefix twice, treating this as a Claude run.
     const model = this.#model.startsWith("gpt-") ? this.#model : `openai/${this.#model}`;
-    const spans = this.#spans.runEnded(runId, status, [undefined, undefined], now.ms, usage, model);
+    const spans = this.#spans.runEnded(runId, status, [undefined, undefined], now.ms, usage, model, turn?.usage.long);
     if (spans.length) out.events.push({ Spans: spans });
     out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, tool_calls: turn?.tools.calls ?? 0 } });
   }

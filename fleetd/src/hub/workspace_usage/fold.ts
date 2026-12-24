@@ -1,5 +1,5 @@
-// The Usage page's counts table (usage_facts): each thing it counts, folded from the tables that keep it, a batch at a
-// time from each one's last row read. Rows only ever added (chat messages, orders, agents) fold once; answers that come
+// The Usage page's counts table (usage_facts), and the sums of its model runs' tokens (usage_tokens: `runs` below). The
+// counts: each thing it counts, folded from the tables that keep it, a batch at a time from each one's last row read. Rows only ever added (chat messages, orders, agents) fold once; answers that come
 // later (an approval) fold when they come; states that can change back (an agent failed, an order stopped) are read
 // whole each time, as there are few. Before people existed every message and lead's order was the owner's, so those
 // count for the owner. A message copied into the chat from before it (`history`, an order's own words) is no one's
@@ -9,14 +9,15 @@ import type { Hub } from "../api/hub.ts";
 import { tableVersion } from "../store/table_version.ts";
 import { parseMs } from "../store/time.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
+import type { SpanExtra } from "../../shared/contracts.ts";
 import type { Kind } from "./read.ts";
+import { paidBy, runRows, SLOT_MS, workKind } from "./tokens.ts";
 
 /** Rows read per source table per fold: a year of history folds in a few hundred milliseconds' steps. */
 export const BATCH = 2_000;
 export const DAY_MS = 86_400_000;
 /** The counts are kept as long as the Time view's roll-ups, which hold the agent time beside them. */
 export const KEEP_DAYS = ROLLUP_DAYS;
-
 
 type Fact = { kind: Kind; key: string; at: number; m: string; p: string; order?: string | null; person?: string | null };
 
@@ -187,11 +188,134 @@ function approvals(c: Database, o: ReturnType<typeof owner>): boolean {
   return rows.length === BATCH;
 }
 
+type RunRow = {
+  id: number;
+  startMs: number;
+  endMs: number;
+  m: string | null;
+  p: string | null;
+  order: string | null;
+  thread: string | null;
+  run: string | null;
+  role: string | null;
+  task: string | null;
+  extra: string | null;
+  model: string | null;
+  speed: number | null;
+};
+
+/** The bot a session works for and the kind of session it is, which its span may lack: an agent on another machine than
+ * its bot's, or one whose agent has a newer session since. */
+function sessionOf(c: Database, r: RunRow): { m: string | null; p: string | null; order: string | null; role: string | null; task: boolean } {
+  const n = r.task !== null && /^T\d+$/u.test(r.task) ? Number(r.task.slice(1)) : null;
+  const task = c
+    .query<{ m: string; p: string; order: string; kind: string | null; qa: number | null }, [number | null, string | null, string | null]>(
+      `SELECT machine_id AS m, project_id AS p, workstream_id AS "order", json_extract(data, '$.kind') AS kind, json_extract(data, '$.qa') AS qa FROM tasks
+       WHERE n = COALESCE(?1, (SELECT n FROM task_threads WHERE machine_id = ?2 AND thread_id = ?3))`,
+    )
+    .get(n, r.m, r.thread);
+  if (task) {
+    const role = task.kind === "read" ? "reader" : task.kind === "review" ? (task.qa === 1 ? "qa" : "reviewer") : "implementer";
+    return { m: task.m, p: task.p, order: r.order ?? task.order, role: r.role ?? role, task: true };
+  }
+  const lead = c
+    .query<{ m: string; p: string }, [string | null, string | null]>(
+      "SELECT machine_id AS m, project_id AS p FROM leads WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2",
+    )
+    .get(r.m, r.thread);
+  if (lead) return { ...lead, order: r.order, role: r.role ?? "lead", task: false };
+  // A lead's earlier session on another machine: the bot is the only one with its id.
+  const bots = c.query<{ m: string }, [string | null]>("SELECT machine_id AS m FROM projects WHERE project_id = ?1 LIMIT 2").all(r.p);
+  const m = bots.length === 1 ? bots[0]!.m : r.m;
+  return { m, p: r.p, order: r.order, role: r.role, task: n !== null };
+}
+
+/** Who a lead's turn is for: its orders' starters; with no order, who last wrote to it since its turn before began. */
+function turnFor(c: Database, r: RunRow, m: string | null, p: string | null): (string | null)[] {
+  const starters = c
+    .query<{ person: string | null }, [string | null, string | null, string | null]>(
+      `SELECT o.person_id AS person FROM time_lead_runs l LEFT JOIN usage_facts o ON o.kind = 'order' AND o.key = l.workstream_id
+       WHERE l.machine_id = ?1 AND l.thread_id = ?2 AND l.run_id = ?3 AND l.workstream_id <> ''`,
+    )
+    .all(r.m, r.thread, r.run);
+  if (starters.length > 0) return starters.map((s) => s.person);
+  const prev = c
+    .query<{ at: number | null }, [string | null, string | null, number]>(
+      "SELECT MAX(start_ms) AS at FROM time_spans WHERE machine_id = ?1 AND thread_id = ?2 AND start_ms < ?3 AND kind = 1",
+    )
+    .get(r.m, r.thread, r.startMs)?.at;
+  const wrote = c
+    .query<{ person: string | null }, [number, number, string | null, string | null]>(
+      `SELECT person_id AS person FROM usage_facts INDEXED BY usage_facts_by_time
+       WHERE at_ms > ?1 AND at_ms <= ?2 AND kind = 'message' AND machine_id = ?3 AND project_id = ?4 ORDER BY at_ms DESC LIMIT 1`,
+    )
+    .get(prev ?? r.startMs - DAY_MS, r.startMs + CLOCK_SLACK_MS, m, p);
+  return [wrote?.person ?? null];
+}
+
+/** A machine's clock may be this far behind the hub's, by which a message is timed. */
+const CLOCK_SLACK_MS = 2_000;
+
+/**
+ * Finished runs' tokens into their sums (`usage_tokens`). The hub lists each run once, as its span ends
+ * (time/store.ts `write`, which counts a resent one only the first time), and its line goes as it is added up, so a
+ * restart between two folds, or a node sending its runs again, never counts one twice. After orders and messages,
+ * whose people a run counts for.
+ */
+function runs(c: Database): boolean {
+  const rows = c
+    .query<RunRow, [number]>(
+      `SELECT q.span_id AS id, s.start_ms AS startMs, COALESCE(s.end_ms, s.start_ms) AS endMs, s.machine_id AS m, s.project_id AS p,
+         s.workstream_id AS "order", s.thread_id AS thread, s.run_id AS run, s.role, s.task_id AS task, s.extra, p.model, p.fast AS speed
+       FROM (SELECT span_id FROM usage_runs_new ORDER BY span_id LIMIT ?1) q
+       JOIN time_spans s ON s.id = q.span_id LEFT JOIN profiles p ON p.name = s.profile
+       ORDER BY q.span_id`,
+    )
+    .all(BATCH);
+  const account = c.query<{ account: string }, [string | null, string | null]>(
+    "SELECT account FROM thread_accounts WHERE machine_id = ?1 AND thread_id = ?2",
+  );
+  const add = c.query(
+    `INSERT INTO usage_tokens (slot, machine_id, project_id, person_id, kind, model, speed, paid, reported,
+       runs, ms, input, cache_read, cache_write, output, long_input, long_read, long_write, long_output, micro_usd)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+     ON CONFLICT DO UPDATE SET runs = runs + excluded.runs, ms = ms + excluded.ms, input = input + excluded.input,
+       cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, output = output + excluded.output,
+       long_input = long_input + excluded.long_input, long_read = long_read + excluded.long_read,
+       long_write = long_write + excluded.long_write, long_output = long_output + excluded.long_output, micro_usd = micro_usd + excluded.micro_usd`,
+  );
+  for (const r of rows) {
+    const on = sessionOf(c, r);
+    const kind = workKind(on.role, on.task);
+    const who =
+      kind === "lead"
+        ? turnFor(c, r, on.m, on.p)
+        : [on.order === null ? null : (c.query<{ person: string | null }, [string]>("SELECT person_id AS person FROM usage_facts WHERE kind = 'order' AND key = ?1").get(on.order)?.person ?? null)];
+    let extra: SpanExtra = {};
+    try {
+      extra = (JSON.parse(r.extra ?? "{}") as SpanExtra | null) ?? {};
+    } catch {
+      extra = {};
+    }
+    const paid = paidBy(account.get(r.m, r.thread)?.account);
+    for (const t of runRows({ startMs: r.startMs, endMs: r.endMs, m: on.m, p: on.p, kind, who, profileModel: r.model, speed: r.speed, paid, extra }))
+      add.run(
+        t.at / SLOT_MS, t.m, t.p, t.who ?? "", t.kind, t.model, t.speed, t.paid, t.reported,
+        t.runs, t.ms, t.input, t.cacheRead, t.cacheWrite, t.output, t.longInput, t.longRead, t.longWrite, t.longOutput, t.microUsd,
+      );
+  }
+  // Lines whose span has gone since go with the rest of the batch.
+  const taken = c.query("DELETE FROM usage_runs_new WHERE span_id IN (SELECT span_id FROM usage_runs_new ORDER BY span_id LIMIT ?1)").run(BATCH).changes;
+  if (rows.length > 0) setCursor(c, "tokens", cursor(c, "tokens") + rows.length);
+  return taken === BATCH;
+}
+
 /** One fold step over every source table; true while some table has more to fold. */
 export function fold(c: Database, reconcile = true): boolean {
   const o = owner(c);
   // Orders before their agents, though a read joins them either way.
-  const more = [orders(c, o), agents(c), messages(c, o), approvals(c, o)].some(Boolean);
+  const before = [orders(c, o), agents(c), messages(c, o), approvals(c, o)].some(Boolean);
+  const more = before || runs(c);
   if (reconcile) ended(c);
   return more;
 }
@@ -370,7 +494,8 @@ export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
   if (last?.endings === end.sig && last.sources === sources) {
     const hasNew = hub.db.conn.query(
       `SELECT 1 WHERE EXISTS (SELECT 1 FROM tasks WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'tasks'), 0))
-                  OR EXISTS (SELECT 1 FROM workstreams WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'orders'), 0))`,
+                  OR EXISTS (SELECT 1 FROM workstreams WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'orders'), 0))
+                  OR EXISTS (SELECT 1 FROM usage_runs_new)`,
     );
     if (!hasNew.get()) return false;
   }
@@ -396,4 +521,5 @@ export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
 /** Drops counts older than KEEP_DAYS. */
 export function prune(c: Database, nowMs: number): void {
   c.query("DELETE FROM usage_facts WHERE at_ms < ?1").run(nowMs - KEEP_DAYS * DAY_MS);
+  c.query("DELETE FROM usage_tokens WHERE slot < ?1").run(Math.floor((nowMs - KEEP_DAYS * DAY_MS) / SLOT_MS));
 }

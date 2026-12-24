@@ -21,9 +21,11 @@ import type {
 } from "../../shared/contracts.ts";
 import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
+import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
+import { SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -66,7 +68,7 @@ const median = (xs: number[]): number | undefined => {
   return Math.round(s.length % 2 === 1 ? (s[mid] ?? 0) : ((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2);
 };
 
-const FIELD: Record<Kind, keyof WorkspaceUsageCounts> = {
+const FIELD: Record<Kind, Exclude<keyof WorkspaceUsageCounts, "tokens">> = {
   message: "messages",
   order: "orders",
   agent: "agents",
@@ -96,7 +98,10 @@ class Tally {
   }
 }
 
-const any = (c: WorkspaceUsageCounts) => c.agents + c.agentMs + c.approvals + c.failed + c.merged + c.messages + c.orders > 0;
+const any = (c: WorkspaceUsageCounts) => c.agents + c.agentMs + c.approvals + c.failed + c.merged + c.messages + c.orders + (c.tokens?.runs ?? 0) > 0;
+/** Who used the most comes first: by token value, then agent time, then orders. */
+const most = (a: WorkspaceUsageCounts, b: WorkspaceUsageCounts) =>
+  (b.tokens?.valueUsd ?? 0) - (a.tokens?.valueUsd ?? 0) || b.agentMs - a.agentMs || b.orders - a.orders;
 const NUMBERS = ["agents", "agentMs", "approvals", "failed", "merged", "messages", "orders"] as const;
 
 /** The period's windows: its calendar days in `tz`, the period before of the same length, and the UTC days of agent time in each. */
@@ -159,6 +164,12 @@ export type Rows = {
   /** Review runs (`time_spans` with `role = 'reviewer'` and `kind = 1`) in the period, for Usage › Review per-lane cost.
    * Absent from an older reader: no Review section shown. */
   reviewSpans?: ReviewSpanRow[];
+  /** The model runs of both periods (tokens.ts), by when they started: the period's by calendar day (or finer) and
+   * everything a row says; the period before's (`at` before `since`) need no bot, person or kind of work. Absent from
+   * an older reader: no tokens in the answer. */
+  tokens?: TokenRow[];
+  /** When the first run kept started; null before there is one. */
+  tokensSince?: number | null;
 };
 
 /** One review run span read from `time_spans` (joined to `profiles` for legacy rows without `extra.model`). */
@@ -399,6 +410,7 @@ export async function readWithFacts(
     now?: Rows["now"];
     review?: WorkspaceUsageReview;
     rollups?: Partial<Rollups>;
+    tokens?: { rows: TokenRow[]; since: number | null };
   },
 ) {
   const frame = cached?.frame ?? period(i);
@@ -407,7 +419,7 @@ export async function readWithFacts(
   const perCutoff = Math.max(since, Math.min(cutoff, until));
   const [allMin, allMax] = dayRange(frame.allDays);
   const [perMin, perMax] = dayRange(frame.periodDays);
-  const [history, perDayHistory, perDayRecent, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, recent] = await Promise.all([
+  const [history, perDayHistory, perDayRecent, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, tokens, first, recent] = await Promise.all([
     cached?.history ?? (cached?.weekCache ? countsWithWeeks(q, prevSince, since, cutoff, cached.weekCache) : counts(q, prevSince, since, cutoff)),
     cached?.perDayHistory ?? perDayRange(q, since, perCutoff),
     cached?.perDayRecent ?? perDayRange(q, perCutoff, until),
@@ -458,6 +470,10 @@ export async function readWithFacts(
            WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
           [since, until],
         ),
+    cached?.tokens?.rows ?? tokenRows(q, frame),
+    cached?.tokens
+      ? [{ slot: cached.tokens.since === null ? null : cached.tokens.since / SLOT_MS }]
+      : q<{ slot: number | null }>("SELECT MIN(slot) AS slot FROM usage_tokens", []),
     cached?.recent ?? (cutoff < until ? countsCurRange(q, cutoff, until) : []),
   ]);
   const facts = history.concat(recent);
@@ -470,7 +486,9 @@ export async function readWithFacts(
     });
   const perDay = perDayRecent.length ? perDayHistory.concat(perDayRecent) : perDayHistory;
   const rollups = { fleetMs, botMs, personMs };
+  const tokensSince = first[0]?.slot == null ? null : first[0].slot * SLOT_MS;
   return {
+    tokens: { rows: tokens, since: tokensSince },
     history,
     recent,
     rollups,
@@ -478,17 +496,59 @@ export async function readWithFacts(
     perDayRecent,
     merges,
     keyFallbacks,
-    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans }, i, frame, cached?.review),
+    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans, tokens, tokensSince }, i, frame, cached?.review),
   };
 }
 
+/**
+ * The runs' sums of the period's days, each a row per bot, person, kind of work and model, and of the period before by
+ * its UTC days and models: only prices need its dates.
+ */
+export function tokenRows(q: Read, frame: Frame): Promise<TokenRow[]> {
+  const slot = (ms: number) => Math.floor(ms / SLOT_MS);
+  const days = frame.bounds.map(([from], k) => [slot(from), slot(frame.bounds[k + 1]?.[0] ?? frame.end)]);
+  const sums = `SUM(runs) AS runs, SUM(ms) AS ms, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite,
+      SUM(output) AS output, SUM(long_input) AS longInput, SUM(long_read) AS longRead, SUM(long_write) AS longWrite,
+      SUM(long_output) AS longOutput, SUM(micro_usd) AS microUsd`;
+  return q<TokenRow>(
+    `SELECT d.value ->> 0 AS at, machine_id AS m, project_id AS p, NULLIF(person_id, '') AS who, kind, model, speed, paid, reported, ${sums}
+     FROM json_each(?1) d CROSS JOIN usage_tokens WHERE slot >= (d.value ->> 0) AND slot < (d.value ->> 1)
+     GROUP BY d.key, machine_id, project_id, person_id, kind, model, speed, paid, reported
+     UNION ALL
+     SELECT MIN(slot), '', '', NULL, 'other', model, speed, paid, reported, ${sums}
+     FROM usage_tokens WHERE slot >= ?2 AND slot < ?3 GROUP BY slot / 96, model, speed, paid, reported`,
+    [JSON.stringify(days), slot(frame.prevSince), slot(frame.since)],
+  ).then((rows) => {
+    for (const r of rows) r.at *= SLOT_MS;
+    return rows;
+  });
+}
+
 /** The page's answer from the rows: the same figures wherever the rows came from. */
-export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsage(rows.reviewSpans ?? [], i.endpointModel)): WorkspaceUsageOutput {
+export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsage(rows.reviewSpans ?? [], i.endpointModel, i.now)): WorkspaceUsageOutput {
   const { facts, perDay, merges, fleetMs, botMs, personMs, now } = rows;
-  const { since, until, dates, bounds, periodDays } = frame;
+  const { since, prevSince, until, dates, bounds, periodDays } = frame;
   const people = new Tally();
   const bots = new Tally();
   const whole = new Tally();
+  const dayOf = (ms: number) => {
+    if (ms < since || bounds.length === 0) return -1;
+    let k = Math.min(bounds.length - 1, Math.floor((ms - since) / DAY_MS));
+    while (k > 0 && ms < bounds[k]![0]!) k--;
+    while (k + 1 < bounds.length && ms >= bounds[k + 1]![0]!) k++;
+    return k;
+  };
+  const known = new Set(i.people.map((p) => p.personId));
+  const spent =
+    rows.tokens &&
+    tallyTokens(rows.tokens, {
+      since,
+      dayOf,
+      days: dates.length,
+      bot: (key) => (i.bots.has(key) ? key : ""),
+      person: (id) => (id !== null && known.has(id) ? id : null),
+      endpointModel: (model) => i.endpointModel?.(model) ?? unknownEndpointModel(model),
+    });
   for (const r of facts) {
     const field = FIELD[r.kind];
     if (r.cur !== 1) {
@@ -518,14 +578,7 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
   for (const r of botMs) bots.of(r.key).agentMs += r.ms;
   for (const r of personMs) people.of(r.who).agentMs += r.ms;
 
-  const days: WorkspaceUsageDay[] = dates.map((d) => ({ agentMs: 0, date: dateText(d), failed: 0, merged: 0, orders: 0 }));
-  const dayOf = (ms: number) => {
-    if (ms < since || bounds.length === 0) return -1;
-    let k = Math.min(bounds.length - 1, Math.floor((ms - since) / DAY_MS));
-    while (k > 0 && ms < bounds[k]![0]!) k--;
-    while (k + 1 < bounds.length && ms >= bounds[k + 1]![0]!) k++;
-    return k;
-  };
+  const days: WorkspaceUsageDay[] = dates.map((d, k) => ({ agentMs: 0, date: dateText(d), failed: 0, merged: 0, orders: 0, ...spent?.days[k] }));
   for (const r of perDay) {
     const day = days[dayOf(r.at)];
     if (day === undefined) continue;
@@ -545,17 +598,17 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
 
   const roleOf = new Map<string, HubRole>(i.people.map((p) => [p.personId, p.role]));
   const members: WorkspaceUsageMember[] = i.people
-    .filter((p) => p.removedAt === undefined || any(people.of(p.personId)))
+    .filter((p) => p.removedAt === undefined || any(people.of(p.personId)) || spent?.members.by.has(p.personId) === true)
     .map((p) => ({
-      counts: people.done(p.personId),
+      counts: { ...people.done(p.personId), ...(spent ? { tokens: spent.members.out(p.personId) } : {}) },
       person: { name: p.name, personId: p.personId },
       ...(p.removedAt === undefined ? {} : { removed: true }),
       role: roleOf.get(p.personId) ?? "member",
     }))
-    .sort((a, b) => b.counts.agentMs - a.counts.agentMs || b.counts.orders - a.counts.orders || a.person.name.localeCompare(b.person.name));
+    .sort((a, b) => most(a.counts, b.counts) || a.person.name.localeCompare(b.person.name));
 
-  const total = whole.done("total");
-  const unattributed = zero();
+  const total: WorkspaceUsageCounts = { ...whole.done("total"), ...(spent ? { tokens: spent.total } : {}) };
+  const unattributed: WorkspaceUsageCounts = { ...zero(), ...(spent ? { tokens: spent.members.out(null) } : {}) };
   for (const f of NUMBERS) unattributed[f] = Math.max(0, total[f] - members.reduce((s, m) => s + m.counts[f], 0));
 
   // Bots removed since are one row: their names went with them.
@@ -566,74 +619,55 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
     for (const f of NUMBERS) g[f] += c[f];
     for (const ms of bots.asks.get(key) ?? []) gone.ask("", ms);
   }
-  const usage: WorkspaceUsageBot[] = [...bots.by.keys()]
+  const tokensOf = (key: string) => (spent ? { tokens: spent.bots.out(key) } : {});
+  if (spent?.bots.by.has("") === true) gone.of("");
+  const usage: WorkspaceUsageBot[] = [...new Set([...bots.by.keys(), ...(spent?.bots.by.keys() ?? [])])]
     .filter((key) => i.bots.has(key))
     .map((key): WorkspaceUsageBot => {
       const slash = key.indexOf("/");
-      return { counts: bots.done(key), name: i.bots.get(key) ?? key, projectRef: { machineId: key.slice(0, slash), projectId: key.slice(slash + 1) } };
+      return { counts: { ...bots.done(key), ...tokensOf(key) }, name: i.bots.get(key) ?? key, projectRef: { machineId: key.slice(0, slash), projectId: key.slice(slash + 1) } };
     })
-    .concat(gone.by.size === 0 ? [] : [{ counts: gone.done(""), name: "Removed bots" }])
+    .concat(gone.by.size === 0 ? [] : [{ counts: { ...gone.done(""), ...tokensOf("") }, name: "Removed bots" }])
     .filter((b) => any(b.counts))
-    .sort((a, b) => b.counts.agentMs - a.counts.agentMs || b.counts.orders - a.counts.orders || a.name.localeCompare(b.name));
+    .sort((a, b) => most(a.counts, b.counts) || a.name.localeCompare(b.name));
 
   const fallbacks = keyFallbackLines(rows.keyFallbacks ?? [], i.people);
+  const first = rows.tokensSince ?? undefined;
+  // A period before that runs weren't recorded for in full would only look like growth.
+  const compares = spent !== undefined && first !== undefined && first <= prevSince;
   return {
     bots: usage,
     days,
     ...(fallbacks.length > 0 ? { keyFallbacks: fallbacks } : {}),
     members,
+    ...(spent ? { models: spent.models } : {}),
     now: now[0] ?? { queued: 0, running: 0, waiting: 0 },
-    previous: whole.done("previous"),
+    previous: { ...whole.done("previous"), ...(compares ? { tokens: spent.previous } : {}) },
     ...(review !== undefined ? { review } : {}),
     since: isoMs(since),
+    ...(spent && first !== undefined ? { tokensSince: isoMs(first) } : {}),
     total,
     unattributed,
     until: isoMs(until),
+    ...(spent ? { work: spent.work } : {}),
   };
-}
-
-/** Per-million-token USD pricing fallback `[uncachedInput, cacheWrite, cacheRead, output]` when a runner reports no
- * API cost directly (e.g. ACP runners). */
-type TokenRates = readonly [number, number, number, number];
-
-function ratesFor(model: string): TokenRates {
-  const m = model.toLowerCase();
-  if (m.includes("haiku")) return [1, 1.25, 0.1, 5];
-  if (m.includes("claude-opus-5-6")) return [4, 5, 0.2, 20];
-  if (m.includes("claude-sonnet-5-6")) return [2, 2.5, 0.1, 10];
-  if (m.includes("claude-mythos-5-2")) return [8, 10, 0.2, 40];
-  if (m.includes("fable") || m.includes("sonnet")) return [3, 3.75, 0.3, 15];
-  if (m.includes("claude")) return [4, 5, 0.4, 20];
-  if (m.includes("flash")) return [0.3, 0.3, 0.03, 2.5];
-  if (m.includes("neon") || m.includes("pro")) return [2.5, 2.5, 0.25, 15];
-  if (m.includes("gemini") || m.startsWith("antigravity/")) return [1.25, 1.25, 0.125, 10];
-  if (m.includes("luna") || m.includes("mini") || m.includes("nano")) return [0.4, 0.4, 0.04, 1.6];
-  if (m.startsWith("grok-") || m.startsWith("xai/")) return [2, 2, 0.5, 6];
-  if (m.startsWith("gpt-") || m.startsWith("openai/")) return [2.5, 2.5, 0.25, 15];
-  return [4, 5, 0.4, 20];
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 const roundUsd = (v: number): number => Math.round(v * 1e6) / 1e6;
 
 /**
- * Estimates a review run's USD cost from token counts when the runner did not report `costUsd`.
+ * What a review run's tokens are worth at published prices (0 without one), when the runner did not report `costUsd`.
  * OpenAI's Responses API reports `inputTokens` inclusive of cached tokens, whereas Claude and Antigravity report
  * uncached `inputTokens` separately from `cacheReadTokens`/`cacheWriteTokens`.
  */
 export function estimateReviewCostUsd(
   model: string,
   tokens: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; outputTokens: number },
+  atMs = Date.now(),
 ): { costUsd: number; totalInputTokens: number } {
-  const [inRate, writeRate, readRate, outRate] = ratesFor(model);
-  const company = familyOf(model);
-  const cached = tokens.cacheReadTokens + tokens.cacheWriteTokens;
-  const uncached = company === "openai" || company === "xai" ? Math.max(0, tokens.inputTokens - cached) : tokens.inputTokens;
-  const totalInputTokens = company === "openai" || company === "xai" ? Math.max(tokens.inputTokens, cached) : tokens.inputTokens + cached;
-  const cost =
-    (uncached * inRate + tokens.cacheWriteTokens * writeRate + tokens.cacheReadTokens * readRate + tokens.outputTokens * outRate) /
-    1_000_000;
-  return { costUsd: roundUsd(cost), totalInputTokens };
+  const t = apart(familyOf(model), tokens);
+  return { costUsd: roundUsd(valueUsd(model, t, { atMs }) ?? 0), totalInputTokens: t.input + t.cacheRead + t.cacheWrite };
 }
 
 /** A run on an added endpoint's model at the price it publishes (fleetd cloud reads it too); its `inputTokens` leave out cached ones, as Claude's. */
@@ -648,7 +682,7 @@ export function endpointCostUsd(price: AiConnectionPrice | undefined, t: Paramet
 export const unknownEndpointModel = (model: string): EndpointModel => ({ company: companyOf(model), companyName: "A removed endpoint", modelName: shortName(model) });
 
 /** Aggregates review run spans per `(company, model)` lane for Settings › Workspace › Usage › Review. */
-export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: EndpointModelOf): WorkspaceUsageReview | undefined {
+export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: EndpointModelOf, atMs = Date.now()): WorkspaceUsageReview | undefined {
   if (rows.length === 0) return undefined;
   type Acc = {
     company: string;
@@ -693,11 +727,13 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
       cacheWriteTokens: num(extra.cacheWriteTokens),
       outputTokens: num(extra.runOutputTokens ?? extra.outputTokens),
     };
-    const est = added ? endpointCostUsd(added.price, tokens) : estimateReviewCostUsd(model, tokens);
+    const est = added ? endpointCostUsd(added.price, tokens) : estimateReviewCostUsd(model, tokens, atMs);
     const reported = typeof extra.costUsd === "number" && Number.isFinite(extra.costUsd) && extra.costUsd >= 0 ? extra.costUsd : undefined;
     // A run on an added endpoint reports its cost, a free one's 0 included, already at the list's price where that is all
     // there is. One that used the model and reports none has calls nobody told the tokens of: those told aren't priced here.
-    const unpriced = added !== undefined && reported === undefined && (added.price === undefined || extra.inputTokens !== undefined);
+    // Nor has a model that fleetd knows no published price of a cost to show.
+    const unpriced =
+      reported === undefined && (added !== undefined ? added.price === undefined || extra.inputTokens !== undefined : est.totalInputTokens + tokens.outputTokens > 0 && priceOf(model, atMs) === undefined);
     acc.runs += 1;
     acc.agentMs += Math.max(0, Math.round(r.ms));
     acc.inputTokens += Math.round(est.totalInputTokens);

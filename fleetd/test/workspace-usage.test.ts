@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
@@ -8,10 +9,11 @@ import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from ".
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
+import { ingestNode } from "../src/hub/time/ingest.ts";
+import { PRUNE_BATCH as spanBatch, prune as pruneTime, write } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
 import { estimateReviewCostUsd, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
-import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
+import type { SpanExtra, WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
 
@@ -257,7 +259,7 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
       agentMs: 60_000,
       company: "google",
       companyName: "Google Antigravity",
-      costUsd: 0.105,
+      costUsd: 0.111,
       estimated: true,
       inputTokens: 60_000,
       model: "gemini-4-neon",
@@ -269,7 +271,7 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
       agentMs: 45_000,
       company: "openai",
       companyName: "OpenAI",
-      costUsd: 0.0525,
+      costUsd: 0.04,
       estimated: true,
       inputTokens: 60_000,
       model: "gpt-6.2-sol",
@@ -278,9 +280,9 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
       runs: 1,
     },
   ]);
-  expect(out.review!.costUsd).toBe(0.3025);
+  expect(out.review!.costUsd).toBe(0.296);
   kit.hub.db.conn.query("UPDATE time_spans SET extra = json_set(extra, '$.costUsd', 0.245) WHERE src_key = 'rev-claude-1'").run();
-  expect((await call(kit, 7)).review!.costUsd).toBe(0.4025);
+  expect((await call(kit, 7)).review!.costUsd).toBe(0.396);
 });
 
 test("a review on an added endpoint costs what the endpoint publishes, or says it has no price", async () => {
@@ -429,4 +431,99 @@ test("workspace_usage invalidates historical week caches on backfill, replace, s
       other.close();
     }
   }
+});
+
+/** A seeded workspace with an order of Tom's on the bot "storefront", its lead (thread "lead"), and runs as its machine sends them. */
+function working() {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const bot = { machineId: "devbox", projectId: "prj-storefront" };
+  const at = kit.now - 3_600_000;
+  const iso = new Date(at - 60_000).toISOString();
+  db.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (901, 'devbox', 'prj-storefront', 'open', ?)").run(
+    JSON.stringify({ workstreamId: "W901", projectRef: bot, createdAt: iso, updatedAt: iso, startedBy: { personId: "p_tom", name: "Tom" }, source: { by: "lead:devbox/x" } }),
+  );
+  const task = (n: number, thread: string, kind: string, machine = "devbox") => {
+    db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, data) VALUES (?, 'devbox', 'prj-storefront', 'W901', 'done', ?)").run(
+      n,
+      JSON.stringify({ taskId: `T${n}`, workstreamId: "W901", projectRef: bot, kind, createdAt: iso, threadId: thread }),
+    );
+    db.query("INSERT OR REPLACE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(machine, thread, n);
+  };
+  db.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'prj-storefront', 'lead', '', 1)");
+  const run = (thread: string, id: string, extra: SpanExtra, startMs = at, machine = "devbox") =>
+    kit.hub.db.transaction((c) =>
+      ingestNode(c, machine, 0, [{ key: `run/${id}`, kind: "run", sessionId: thread as never, runId: id, startMs, endMs: startMs + 60_000, status: "ok", extra }]),
+    );
+  return { ...kit, db, at, task, run };
+}
+const someTokens = { inputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, runOutputTokens: 100_000 };
+
+test("Usage counts the tokens of leads, agents and reviews, for each their bot, person and kind of work", async () => {
+  const kit = working();
+  kit.task(901, "writer", "write");
+  kit.task(902, "reviewer", "review");
+  // An agent on another machine than its bot's.
+  kit.task(903, "far", "read", "devbox-2");
+  kit.db.query("INSERT INTO time_lead_runs (machine_id, thread_id, run_id, workstream_id, n, at_ms) VALUES ('devbox', 'lead', 'l1', 'W901', 1, ?)").run(kit.at);
+  kit.db.query("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, data) VALUES ('devbox', 'prj-storefront', 1, ?, ?)").run(
+    kit.at + 100_000,
+    JSON.stringify({ author: "human", person: { personId: "p_maya", name: "Maya" } }),
+  );
+  kit.run("lead", "l1", { model: "claude-opus-5-6", ...someTokens, costUsd: 5 });
+  // A turn with no order: for who wrote to the lead.
+  kit.run("lead", "l2", { model: "claude-opus-5-6", ...someTokens, costUsd: 1 }, kit.at + 120_000);
+  kit.run("writer", "w1", { model: "claude-opus-5-6", ...someTokens });
+  kit.run("reviewer", "r1", { model: "gemini-4-neon", ...someTokens, costUsd: 0.5 });
+  kit.run("far", "f1", { model: "some-new-model", ...someTokens }, kit.at, "devbox-2");
+  kit.db.run("INSERT INTO thread_accounts VALUES ('devbox', 'lead', 'hub'), ('devbox', 'writer', 'p_tom'), ('devbox', 'reviewer', 'google:hub')");
+
+  const out = await call(kit, 7);
+  // Opus 5.6's own rates: a million in at $4, 100,000 out at $20.
+  expect(out.total.tokens).toEqual({
+    runs: 5, runMs: 300_000, inputTokens: 5_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 500_000,
+    valueUsd: 12.5, billedUsd: 6.5, estimated: true, unpricedTokens: 1_100_000,
+  });
+  expect(out.previous.tokens).toBeUndefined();
+  expect(out.tokensSince).toBe(new Date(Math.floor(kit.at / 900_000) * 900_000).toISOString());
+  expect(out.work?.map((w) => [w.kind, w.tokens.runs, w.tokens.valueUsd])).toEqual([["agent", 2, 6], ["lead", 2, 6], ["review", 1, 0.5]]);
+  expect(out.models?.map((m) => [m.modelName, m.tokens.runs, m.tokens.valueUsd])).toEqual([["Opus 5.6", 3, 12], ["Gemini 4 Neon", 1, 0.5], ["some-new-model", 1, 0]]);
+  expect(out.bots.map((b) => [b.name, b.counts.tokens?.runs])).toEqual([["storefront", 5]]);
+  const of = (id: string) => out.members.find((m) => m.person.personId === id)?.counts.tokens;
+  expect(of("p_tom")).toMatchObject({ runs: 4, valueUsd: 11.5 });
+  expect(of("p_maya")).toMatchObject({ runs: 1, valueUsd: 1 });
+  expect(out.unattributed.tokens?.runs).toBe(0);
+  expect(out.days.reduce((n, d) => n + (d.tokens?.runs ?? 0), 0)).toBe(5);
+});
+
+test("a run sent again, after a restart or a fold, counts once; an open one when it ends", async () => {
+  const kit = working();
+  kit.task(901, "writer", "write");
+  const extra = { model: "gpt-6.3-astra", ...someTokens };
+  kit.run("writer", "w1", extra);
+  kit.run("writer", "w1", extra);
+  const runs = async () => (await call(kit, 7)).total.tokens?.runs;
+  expect(await runs()).toBe(1);
+  kit.run("writer", "w1", { ...extra, inputTokens: 9 });
+  expect(await runs()).toBe(1);
+  const open = { src: "n:devbox", srcKey: "run/w2", kind: "run" as const, startMs: kit.at, ids: { machineId: "devbox", threadId: "writer" }, lane: "thread:devbox/writer", status: "ok" as const };
+  kit.hub.db.transaction((c) => write(c, open));
+  expect(await runs()).toBe(1);
+  kit.hub.db.transaction((c) => write(c, { ...open, endMs: kit.at + 5, extra }));
+  expect(await runs()).toBe(2);
+  // Spans go after 30 days, their sums stay.
+  kit.db.run("DELETE FROM time_spans");
+  kit.clock.advance(1);
+  expect(await runs()).toBe(2);
+});
+
+test("runs recorded before the sums existed are added up, more than a batch of them", async () => {
+  const kit = working();
+  kit.db.query(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 4500)
+    INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, lane, machine_id, project_id, thread_id, role, status, extra)
+    SELECT 'n:devbox', 'old/' || n, 1, 0, ?1 - n * 1000, ?1 - n * 1000 + 10, 'thread:devbox/lead', 'devbox', 'prj-storefront', 'lead', 'lead', 0, ?2 FROM rows`)
+    .run(kit.at, JSON.stringify({ model: "claude-opus-5-6", inputTokens: 10, runOutputTokens: 1 }));
+  // The migration's own line.
+  kit.db.run(readFileSync(new URL("../src/hub/store/migrations/202612241210_usage_tokens.sql", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("INSERT INTO usage_runs_new"))!);
+  expect((await call(kit, 7)).total.tokens).toMatchObject({ runs: 4500, inputTokens: 45_000, outputTokens: 4500 });
 });

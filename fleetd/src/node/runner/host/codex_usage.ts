@@ -13,8 +13,10 @@ const tokens = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) 
 export class CodexUsage {
   #previous: Wire | undefined;
   usage?: RunUsage;
+  /** The part of `usage` in requests `isLong` says are priced as long ones, by their prompt's tokens. */
+  long?: RunUsage;
 
-  constructor(previous?: Wire) { this.#previous = previous; }
+  constructor(previous?: Wire, private readonly isLong: (prompt: number) => boolean = () => false) { this.#previous = previous; }
 
   update({ total, last }: Wire): { usage: RunUsage; output: number; reasoning: number } | undefined {
     if (!total || !last) return;
@@ -24,15 +26,16 @@ export class CodexUsage {
     const delta = (key: string) => before ? Math.max(0, tokens(total[key]) - tokens(before[key])) : tokens(last[key]);
     const output = delta("outputTokens");
     const reasoning = delta("reasoningOutputTokens");
-    const add = (key: keyof RunUsage, value: number) => (this.usage?.[key] ?? 0) + value;
     // OpenAI's input includes cache hits (see estimateReviewCostUsd), and output already
     // includes reasoning. Keep the latter breakdown on the model.message span only.
-    this.usage = {
-      inputTokens: add("inputTokens", delta("inputTokens")),
-      cacheReadInputTokens: add("cacheReadInputTokens", delta("cachedInputTokens")),
-      cacheCreationInputTokens: add("cacheCreationInputTokens", delta("cacheWriteInputTokens")),
-      outputTokens: add("outputTokens", output),
-    };
+    const plus = (was: RunUsage | undefined): RunUsage => ({
+      inputTokens: (was?.inputTokens ?? 0) + delta("inputTokens"),
+      cacheReadInputTokens: (was?.cacheReadInputTokens ?? 0) + delta("cachedInputTokens"),
+      cacheCreationInputTokens: (was?.cacheCreationInputTokens ?? 0) + delta("cacheWriteInputTokens"),
+      outputTokens: (was?.outputTokens ?? 0) + output,
+    });
+    this.usage = plus(this.usage);
+    if (this.isLong(tokens(last.inputTokens))) this.long = plus(this.long);
     return { usage: this.usage, output, reasoning };
   }
 }

@@ -158,6 +158,9 @@ export const CARRIED = [
   "train_watch_checks",
   "train_watches",
   "trains",
+  // The runs the sums still lack go with them, so the hub loaded into adds each up once and no other again.
+  "usage_runs_new",
+  "usage_tokens",
   "vault_audit",
   "vault_deliveries",
   "vault_imports",
