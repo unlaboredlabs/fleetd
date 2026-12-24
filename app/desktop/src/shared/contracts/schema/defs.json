@@ -7211,6 +7211,14 @@
           "minimum": 1,
           "type": "integer"
         },
+        "inputMode": {
+          "enum": [
+            "command",
+            "screen",
+            "pointer_keys"
+          ],
+          "type": "string"
+        },
         "runId": {
           "type": "string"
         },
