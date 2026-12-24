@@ -239,7 +239,7 @@ async function open(fixture: string, hash: string, teams = 1, width = 1360, only
   });
   await context.routeWebSocket(/\/t\/team_\d+\/app/u, workspace(data, asked, line, only));
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(20_000);
   page.on("pageerror", (e) => void errors.add(e.message.slice(0, 400)));
   await page.goto(`${ORIGIN}/${hash}`);
   // Everything the app loads by itself once idle has loaded: what is timed is what a person's press waits for.
@@ -254,7 +254,7 @@ interface Took { readonly shown: number | null; readonly last: number; readonly 
 const took = new Map<string, Took[]>();
 
 /** From the press in `act` to the first frame each goal holds, and to the last time its words changed in the `watch` ms after. */
-async function time(page: Page, asked: Ask[], act: () => Promise<unknown>, goals: readonly Goal[], watch = 1600) {
+async function time(page: Page, asked: Ask[], act: () => Promise<unknown>, goals: readonly Goal[], watch = 1600 + 12 * RTT + (LOSS > 0 ? 1500 : 0)) {
   await page.evaluate(({ goals, watch }) => {
     const w = window as unknown as { __wait: Promise<{ shown: number | null; last: number }[]> };
     let from = 0;
@@ -294,7 +294,9 @@ async function time(page: Page, asked: Ask[], act: () => Promise<unknown>, goals
 /** A mouse that comes from elsewhere and presses after --rest: at 0, no rest over the button for a read-ahead to use. */
 const press = async (page: Page, at: Locator) => {
   await at.waitFor();
-  const box = await at.boundingBox();
+  // What just came can still be swapped for its next state: null then, asked again.
+  let box = await at.boundingBox();
+  for (let i = 0; box === null && i < 100; i++) { await page.waitForTimeout(20); box = await at.boundingBox(); }
   if (box === null) throw new Error("not on screen");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   if (REST > 0) await page.waitForTimeout(REST);
@@ -303,6 +305,16 @@ const press = async (page: Page, at: Locator) => {
 };
 const shot = async (page: Page, name: string) => {
   if (SHOT !== "") await page.screenshot({ path: `${SHOT}-${name}.png` });
+};
+/** Until a row stays where it is: on a slow line, lists that come later still push it down, and a press would miss it. */
+const settled = async (page: Page, at: Locator) => {
+  await at.waitFor();
+  for (let was = "", same = 0; same < 5; ) {
+    await page.waitForTimeout(50 + RTT / 2);
+    const now = JSON.stringify(await at.boundingBox());
+    same = now === was ? same + 1 : 0;
+    was = now;
+  }
 };
 const go = (page: Page, hash: string) => page.evaluate((h) => void (location.hash = h), hash);
 
@@ -356,7 +368,7 @@ const suites: Record<string, () => Promise<void>> = {
     const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`);
     const row = (n: number) => page.locator(`#project-panel a[data-pr="${String(n)}"]`).first();
     const pr = (step: string, words: readonly string[], partly = false): Goal => ({ step, within: "[data-screen^='prs.detail']", words, partly });
-    await row(229).waitFor();
+    await settled(page, row(229));
     const opened = time(page, asked, () => press(page, row(229)), [pr("PR opens, what is known", ["Search filters by price range", "Written by"], true), pr("PR opens, all of it", ["Search filters by price range", "Checks"])]);
     if (SHOT !== "") { await page.waitForTimeout(200); await shot(page, "pr-opening"); }
     await opened;
@@ -375,7 +387,9 @@ const suites: Record<string, () => Promise<void>> = {
   async prnow() {
     // Changes pressed the moment the pull request has shown, not after a look at it.
     const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`);
-    await press(page, page.locator('#project-panel a[data-pr="229"]').first());
+    const row = page.locator('#project-panel a[data-pr="229"]').first();
+    await settled(page, row);
+    await press(page, row);
     await page.waitForFunction(() => document.querySelector("[data-screen^='prs.detail']")?.querySelector("[aria-busy=true]") === null);
     await time(page, asked, () => press(page, page.locator("[data-changes]")), [{ step: "PR Changes tab, at once", within: "[data-screen^='prs.detail']", words: ["charge(order);"] }]);
     await close();
@@ -440,7 +454,7 @@ const suites: Record<string, () => Promise<void>> = {
   async nogithub() {
     const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`, 1, 1360, "nogithub");
     const row = page.locator(`#project-panel a[data-pr="${String(NO_GITHUB)}"]`).first();
-    await row.waitFor();
+    await settled(page, row);
     await press(page, row);
     await page.waitForTimeout(1500);
     await time(page, asked, () => press(page, page.locator("[data-changes]")), [{ step: "Changes, GitHub not connected", within: "[data-screen^='prs.detail']", words: ["Couldn’t load the changed files."], partly: true }], 6000);
