@@ -7,5 +7,5 @@
     "allowImportingTsExtensions": true,
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.node.tsbuildinfo"
   },
-  "include": ["../../fleetd/src/shared/git_host.ts", "../../fleetd/src/shared/oauth_return.ts", "../../fleetd/src/shared/return_origin.ts", "electron.vite.config.ts", "vite.web.config.ts", "vitest.config.ts", "scripts/**/*", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "../../fleetd/test/fake-accounts.ts"]
+  "include": ["../../fleetd/src/shared/contracts.ts", "../../fleetd/src/shared/errors.ts", "../../fleetd/src/shared/git_host.ts", "../../fleetd/src/shared/oauth_return.ts", "../../fleetd/src/shared/return_origin.ts", "../../fleetd/src/shared/upgrade_proof.ts", "../../fleetd/src/shared/personal_computer.ts", "../../fleetd/src/shared/personal_computer_link.ts", "../../fleetd/src/node/mask.ts", "../../fleetd/src/personal_computer/**/*", "electron.vite.config.ts", "vite.web.config.ts", "vitest.config.ts", "scripts/**/*", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "../../fleetd/test/fake-accounts.ts"]
 }

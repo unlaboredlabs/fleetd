@@ -2,9 +2,9 @@
 // agent's status comes from the live feed and a project's needs-you from the hub's chat state, never from a count the
 // board cached when it was fetched.
 //
-// Every selector of hub data is undefined while the connection is not fresh (a skeleton, never the last connection's
-// data shown as live) and until the reads it depends on loaded. The exceptions are the sidebar's projects and the
-// chats (selectShownProjects, selectChat): they keep what was last seen on screen, and say since when.
+// A list keeps what it last showed through a drop and a reconnect (store.ts `known`), and is undefined only until the
+// reads it depends on first loaded; its screen says when it isn't live (react.tsx useNotLive). What only a fresh
+// connection can say (whether a lead works, whether it can be stopped) is undefined without one.
 //
 // Selectors are memoized on the slices they read, so a component re-renders only when its inputs changed, and
 // useSyncExternalStore sees a stable value between changes.
@@ -12,7 +12,7 @@ import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState
 import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, retrying, type ChatItem, type ChatSend } from "./chat";
-import { projectKey, settled, type DataState, type ProjectKey } from "./store";
+import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
 import { leadRun } from "../../../shared/wake";
 
@@ -56,7 +56,7 @@ const perKey = <R>(make: (key: string) => (s: DataState) => R) => {
 export type ConnectionView =
   | { readonly view: "unpaired" }
   | { readonly view: "refused"; readonly message: string }
-  /** Connecting, retrying, or connected but not yet resynced: show skeletons, not the last data. */
+  /** Connecting, retrying, or connected but not yet resynced: nothing can be read now. */
   | {
       readonly view: "skeleton";
       readonly hub: string;
@@ -120,9 +120,9 @@ const noWork: ProjectWork = { lanes: [], prs: [], orders: [], doneLanes: [] };
 
 /** Every project's work; undefined until the board loaded. */
 const selectWorkByProject = memo(
-  (s) => [s.fresh, s.orders, s.live.lanes, s.live.ended, s.details],
-  (fresh, orders, liveLanes, ended, details): Readonly<Record<ProjectKey, ProjectWork>> | undefined => {
-    if (!fresh || orders === undefined) return undefined;
+  (s) => [s.orders, s.live.lanes, s.live.ended, s.details],
+  (orders, liveLanes, ended, details): Readonly<Record<ProjectKey, ProjectWork>> | undefined => {
+    if (orders === undefined) return undefined;
     const out: Record<ProjectKey, { lanes: AgentLane[]; prs: PrRef[]; orders: string[]; doneLanes: AgentLane[] }> = {};
     const seen = new Set<string>();
     for (const card of Object.values(orders)) {
@@ -172,9 +172,9 @@ export const withLive = (m: Machine, live: Pick<MachineLive, "status" | "asOf"> 
   live === undefined ? m : { ...m, status: live.status, lastSeenAt: live.asOf };
 
 export const selectMachines = memo(
-  (s) => [s.fresh, s.machines, s.live.machines],
-  (fresh, machines, live): readonly MachineView[] | undefined =>
-    !fresh
+  (s) => [known(s), s.machines, s.live.machines],
+  (isKnown, machines, live): readonly MachineView[] | undefined =>
+    !isKnown
       ? undefined
       : Object.values(machines)
       .map((machine) => {
@@ -194,8 +194,8 @@ export const selectOrphanProjects = memo(
 );
 
 export const selectProjects = memo(
-  (s) => [s.fresh, s.projects],
-  (fresh, projects) => (fresh ? Object.values(projects).sort((a, b) => a.title.localeCompare(b.title)) : undefined),
+  (s) => [known(s), s.projects],
+  (isKnown, projects) => (isKnown ? Object.values(projects).sort((a, b) => a.title.localeCompare(b.title)) : undefined),
 );
 
 /** The hub's clock now, from the live feed's skew. */
@@ -425,14 +425,15 @@ export const selectChat = perKey((key) =>
     (fresh, chat, sends, asOf, w, again): ChatView | undefined => {
       if (chat === undefined || (!chat.loaded && chat.cached !== true)) return undefined;
       const held = !fresh || !chat.loaded;
-      if (w !== undefined && !held) {
+      if (w !== undefined) {
         // A window shows its own messages; the person's sends and the live ones are the chat's, at its end.
         return {
           items: chatItems({ ...emptyChat, messages: w.messages }, noSends),
           hasOlder: w.hasOlder,
           loadingOlder: w.loadingOlder,
-          held: false,
-          offline: false,
+          held: !fresh || w.held === true,
+          offline: !fresh,
+          asOf: !fresh || w.held === true ? asOf : undefined,
           window: { at: w.at, hasNewer: w.hasNewer, loadingNewer: w.loadingNewer },
         };
       }
@@ -482,14 +483,14 @@ let lastAgents: readonly LiveAgent[] | undefined;
 
 /**
  * Every agent at work or waiting, across all projects; a lead only while it works or waits. Undefined until
- * agents_list answered on this connection. By project, its lead first, then oldest first: an agent never moves as
+ * agents_list first answered. By project, its lead first, then oldest first: an agent never moves as
  * others start, change or finish, so the row under the pointer stays put. A lane frame that changes no row's fields
  * hands back the same list.
  */
 export const selectLiveAgents = memo(
-  (s) => [s.fresh, s.agents, s.live.lanes, s.live.ended],
-  (fresh, agents, liveLanes, ended): readonly LiveAgent[] | undefined => {
-    if (!fresh || agents === undefined) return (lastAgents = undefined);
+  (s) => [s.agents, s.live.lanes, s.live.ended],
+  (agents, liveLanes, ended): readonly LiveAgent[] | undefined => {
+    if (agents === undefined) return (lastAgents = undefined);
     const before = new Map((lastAgents ?? []).map((a) => [a.id, a]));
     const out: LiveAgent[] = [];
     for (const r of agents) {

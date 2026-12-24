@@ -3,11 +3,12 @@
 // before Connections (D653): a link to it (`projects.mcp`) lands on this row.
 import type { McpServer } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
-import { Button } from "../../ui";
+import { Button, preloadOnReach } from "../../ui";
 import { useLive } from "../settings/hub";
 import { accountLabel, namedOf } from "../settings/namedServers";
 import { SettingsRow } from "../settings/parts";
 import { googleLabel, usable, usedBy } from "./model";
+import { ConnectionsSheet } from "./sheet";
 import { openConnections } from "./state";
 
 /** What a bot uses, by name: Google and the named services first as they are called (an account by its own name when
@@ -40,7 +41,7 @@ export function BotConnections({ projectRef }: { projectRef: { machineId: string
       hint="Google, Paper, Notion, Tailscale and custom MCPs: what this bot's lead and agents can use."
       line={line}
       control={
-        <Button size="sm" onClick={openConnections} data-opens="connections">
+        <Button size="sm" onClick={openConnections} data-opens="connections" {...preloadOnReach(ConnectionsSheet)}>
           Open
         </Button>
       }

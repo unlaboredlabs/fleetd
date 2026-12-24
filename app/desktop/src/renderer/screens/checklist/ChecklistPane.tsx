@@ -7,8 +7,7 @@
 import { Circle, CircleCheck, CircleDot, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { TodoItem, TodoState } from "../../../shared/contracts";
-import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { selectNotLive } from "../../src/data/selectors";
+import { useData, useDataLayer, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, ContextMenu, ContextMenuItem, ContextMenuSeparator, Dot, RefText, Text, Tooltip } from "../../ui";
 import { AskedRows, useAskedWork } from "../asked/AskedRows";
@@ -56,7 +55,7 @@ const screenOf = (at: "asked" | null, list: "ready" | "empty" | "loading" | "err
 
 export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?: "asked" | null }) {
   const { missing, fresh, list, items } = useChecklist(project);
-  const notLive = useData(selectNotLive);
+  const notLive = useNotLive("checklist_get", { projectRef: project });
   const remove = useRemove(project);
   const asked = useAskedWork(project, !missing);
   const asks = asked.data?.asks;

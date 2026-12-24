@@ -219,7 +219,7 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     out.company = raw.company;
   }
   if (raw.model != null) {
-    out.model = text(raw.model, "model", 1, 200);
+    out.model = text(raw.model, "model", 1, 210);
   }
   if (raw.resolved != null) {
     out.resolved = readResolved(raw.resolved);

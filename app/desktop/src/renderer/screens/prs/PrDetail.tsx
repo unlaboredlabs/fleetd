@@ -4,13 +4,14 @@
 // its own: Changes is one switch on the top line, and pressing it again is back to the PR.
 import { hostOf, HOSTS, repoText, webHostOf } from "../../../shared/gitHost";
 import { ChevronLeft, ExternalLink } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { useData, useToolQuery } from "../../src/data/react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectLiveAgents } from "../../src/data/selectors";
 import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow, ProjectRef } from "../../../shared/contracts";
 import { codeRuns, machineCode } from "../chat/format";
 import { Button, InlineCode, Markdown, StatusChip, Text, Tooltip, Truncate, cx, toast, type TextTone } from "../../ui";
 import { AgentRowLink } from "../agents/AgentsPane";
+import { readChangesAhead } from "./ahead";
 import { CheckIcon, ChecksMark } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
@@ -87,6 +88,12 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   const fresh = useData((st) => st.fresh);
   const data = query.data;
   const pr = data?.pr ?? row;
+  const layer = useDataLayer();
+  // Changes' files and first lines are read once the pull request itself is here, so the switch shows them at once.
+  const known = data !== undefined;
+  useEffect(() => {
+    if (known) void readChangesAhead(layer, { repo, number });
+  }, [layer, repo, number, known]);
 
   if (pr === undefined) {
     // Nothing held and no hub to ask: "Loading" would never finish.
@@ -173,24 +180,29 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
         </div>
       ) : (
         <div className={s.overview}>
-          {data === undefined ? (
-            !fresh ? (
-              <div className={s.paneNote}>
-                <Text tone="quiet">The rest of #{number} shows once you’re connected.</Text>
-              </div>
-            ) : query.isError ? (
-              <div className={s.paneNote} role="alert">
-                <Text tone="quiet">Couldn’t load the rest of #{number}.</Text>
-                <Button onClick={() => void query.refetch()}>Retry</Button>
-              </div>
-            ) : (
-              <div className={s.paneNote} aria-busy="true">
-                <Text tone="quiet">Loading…</Text>
-              </div>
-            )
-          ) : (
-            <Overview data={data} now={now} githubSaid={githubSaid} project={project} />
-          )}
+          <Overview
+            pr={pr}
+            data={data}
+            now={now}
+            githubSaid={githubSaid}
+            project={project}
+            rest={
+              !fresh ? (
+                <div className={s.paneNote}>
+                  <Text tone="quiet">The rest of #{number} shows once you’re connected.</Text>
+                </div>
+              ) : query.isError ? (
+                <div className={s.paneNote} role="alert">
+                  <Text tone="quiet">Couldn’t load the rest of #{number}.</Text>
+                  <Button onClick={() => void query.refetch()}>Retry</Button>
+                </div>
+              ) : (
+                <div className={s.paneNote} aria-busy="true">
+                  <Text tone="quiet">Loading…</Text>
+                </div>
+              )
+            }
+          />
         </div>
       )}
     </div>
@@ -229,18 +241,23 @@ function Priority({ repo, number, urgent }: { repo: string; number: number; urge
   );
 }
 
-function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: number; githubSaid: boolean; project: ProjectRef | undefined }) {
-  const pr = data.pr;
+/**
+ * The summary, then the description, checks, reviews and its way to main. Until pr_get answers (`data` undefined) the
+ * summary says what the list's row knows, and `rest` stands where the others come; a fact the row doesn't settle is
+ * left open, never given as none.
+ */
+function Overview({ pr, data, now, githubSaid, project, rest }: { pr: PrRow; data: PrGetOutput | undefined; now: number; githubSaid: boolean; project: ProjectRef | undefined; rest: ReactNode }) {
   const state = stateLine(pr);
   const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
-  const reviews = reviewsWord(pr, data.reviews);
+  // What closed one keeps of its reviews is only in its own read.
+  const reviews = data === undefined && !isOpen(pr) ? undefined : reviewsWord(pr, data?.reviews);
   const author = authorWords(pr.author, pr.repo);
   const host = hostOf(pr.repo).name;
   // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
   const council = councilOf(pr);
   return (
     <div className={s.measure}>
-      {data.githubError !== undefined && !githubSaid ? (
+      {data?.githubError !== undefined && !githubSaid ? (
         <div className={s.notice} role="status">
           <Text size="sm" tone="warning">
             {pr.checks !== undefined ? githubLine([pr], host) : `${host} couldn’t be reached, so the description, checks and files may be missing.`}
@@ -264,7 +281,9 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
         </div>
         <dl className={s.facts}>
           <Fact label="Checks">
-            {checks === undefined ? (
+            {checks === undefined && data === undefined ? (
+              <Unread />
+            ) : checks === undefined ? (
               <Text size="sm" tone="quiet">
                 {pr.checks === undefined ? `Not known: ${host} wasn’t reached.` : "No checks."}
               </Text>
@@ -273,10 +292,14 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
             )}
           </Fact>
           <Fact label={council === undefined ? "Reviews" : "Review"}>
-            <Text size="sm" tone={reviews?.tone === "failed" ? "danger" : reviews?.tone === "needs-you" ? "warning" : reviews === undefined ? "quiet" : "default"}>
-              {reviews?.text ?? "None asked for."}
-            </Text>
-            {pr.state === "open" && isOpen(pr) && data.reviewAssignment !== undefined && data.reviewAssignment.reviewers.length > 0 ? (
+            {reviews === undefined && data === undefined ? (
+              <Unread />
+            ) : (
+              <Text size="sm" tone={reviews?.tone === "failed" ? "danger" : reviews?.tone === "needs-you" ? "warning" : reviews === undefined ? "quiet" : "default"}>
+                {reviews?.text ?? "None asked for."}
+              </Text>
+            )}
+            {pr.state === "open" && isOpen(pr) && data?.reviewAssignment !== undefined && data.reviewAssignment.reviewers.length > 0 ? (
               <Reviewers repo={pr.repo} number={pr.number} assignment={data.reviewAssignment} />
             ) : null}
           </Fact>
@@ -286,9 +309,13 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
             </Fact>
           ) : null}
           <Fact label="Written by">
-            <Text size="sm" tone={author === undefined ? "quiet" : "default"}>
-              {author ?? "Not known."}
-            </Text>
+            {author === undefined && data === undefined ? (
+              <Unread />
+            ) : (
+              <Text size="sm" tone={author === undefined ? "quiet" : "default"}>
+                {author ?? "Not known."}
+              </Text>
+            )}
             {pr.author.title !== undefined && pr.author.title !== "" && pr.author.title !== pr.title ? (
               <Text size="xs" tone="quiet">
                 Asked to: {pr.author.title}
@@ -308,6 +335,24 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
 
       {isOpen(pr) ? <AtWork repo={pr.repo} number={pr.number} /> : null}
 
+      {data === undefined ? rest : <Rest pr={pr} data={data} now={now} project={project} />}
+    </div>
+  );
+}
+
+/** A fact its row doesn't settle, while the pull request's own read is out. */
+const Unread = () => (
+  <Text size="sm" tone="quiet">
+    …
+  </Text>
+);
+
+/** What only pr_get says: the description, checks, reviews and their findings, and its way to main. */
+function Rest({ pr, data, now, project }: { pr: PrRow; data: PrGetOutput; now: number; project: ProjectRef | undefined }) {
+  const host = hostOf(pr.repo).name;
+  const council = councilOf(pr);
+  return (
+    <>
       <Section title="Description">
         {data.body.trim() === "" ? (
           <Text size="sm" tone="quiet">
@@ -354,7 +399,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
           <History steps={data.history} now={now} />
         </Section>
       ) : null}
-    </div>
+    </>
   );
 }
 

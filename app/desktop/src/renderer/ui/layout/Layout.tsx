@@ -12,6 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { ChevronRight, PanelLeft } from "lucide-react";
 import { cx } from "../lib/cx";
+import { preloadOnReach } from "../lib/idle";
 import { tabPlace } from "../lib/tabTitle";
 import { ContextMenu } from "../primitives/ContextMenu";
 import { StateGlyph } from "../primitives/StateGlyph";
@@ -325,6 +326,8 @@ export interface TitlePress {
   readonly opens: string;
   /** The id of what it opens, while it shows. */
   readonly controls: string;
+  /** Loads the code of what it opens, as the pointer or the keyboard reaches it. */
+  readonly page: { readonly preload: () => Promise<unknown> };
 }
 
 /**
@@ -389,6 +392,7 @@ export function FrameTitle(props: {
               aria-pressed={press.pressed}
               aria-label={press.label}
               aria-controls={press.pressed ? press.controls : undefined}
+              {...preloadOnReach(press.page)}
               onClick={press.onPress}
             >
               {props.lead}

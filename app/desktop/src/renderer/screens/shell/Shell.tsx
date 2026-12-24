@@ -8,9 +8,9 @@
 // panel have no toggle icon: ⌘B, ⌥⌘B, the View menu and the palette show and hide them, and the chat's pill opens
 // the panel too. ⌘K, not a button, opens the palette.
 import { projectHosts } from "../../../shared/gitHost";
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { HubId } from "../../../shared/hubs";
-import { AppFrame, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
+import { AppFrame, Arriving, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
 import { PaletteHost, useCommands, type Command } from "../palette";
 import { ConnectionsHost } from "../connections/ConnectionsHost";
 import { AppAnalytics } from "../../src/analytics";
@@ -67,7 +67,7 @@ const MOVED_AFTER_CHAT_MAX_MS = 30_000;
 const JUMPS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 // The empty home: setup's welcome for an admin while a required step is left, else Get started.
-const FirstRun = lazy(() => import("../setup/FirstRun").then((m) => ({ default: m.FirstRun })));
+const FirstRun = preloadable(() => import("../setup/FirstRun").then((m) => m.FirstRun));
 
 /** The project `#/` opens, kept across launches: the app opens where you left it. */
 const LAST_PROJECT = "fleetd.lastProject";
@@ -148,9 +148,9 @@ export function Shell() {
         ))}
         <Frame route={{ ...route, at: hub.id }} away={away} hubs={hubs} sidebar={sidebar} sheetHub={sheetHub} />
       </HubScope>
-      <Suspense fallback={null}>
+      <Arriving fallback={null}>
         <NewBot on={viewedHub(view, hubs, hub.id)} />
-      </Suspense>
+      </Arriving>
       <WorkspacePicker />
     </>
   );
@@ -516,9 +516,9 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
           <div className={s.screen} data-held={held || undefined}>
             {stray ? null : shown.id === "home" && projects !== undefined && !projects.some((p) => p.hub === route.at) ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
-                <Suspense fallback={null}>
+                <Arriving fallback={null}>
                   <FirstRun onAddProject={() => go({ id: "projects.add" })} />
-                </Suspense>
+                </Arriving>
               </div>
             ) : (
               <>
@@ -538,7 +538,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
       </PanelHandleProvider>
       {settings ? (
         <Boundary key="settings" part="Settings">
-          <Suspense fallback={null}>
+          <Arriving fallback={null}>
             <SettingsSheet
               hub={sheetHub}
               onClose={() => {
@@ -546,7 +546,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 back(away.id === "home" && beneath === away && home !== null ? home : away);
               }}
             />
-          </Suspense>
+          </Arriving>
         </Boundary>
       ) : null}
       <Hosts hubs={hubs} on={route.at} />
@@ -563,9 +563,9 @@ const Hosts = memo(function Hosts({ hubs, on }: { hubs: readonly HubView[]; on: 
   return (
     <>
       <PaletteHost />
-      <Suspense fallback={null}>
+      <Arriving fallback={null}>
         <ProjectsHost />
-      </Suspense>
+      </Arriving>
       <ConnectionsHost />
       <Suspense fallback={null}>
         {hubs.map((hub) => (

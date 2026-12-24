@@ -118,6 +118,8 @@
     "./shared/model_prices": "./fleetd/src/shared/model_prices.ts",
     "./shared/model_endpoint": "./fleetd/src/shared/model_endpoint.ts",
     "./shared/machine_run": "./fleetd/src/shared/machine_run.ts",
+    "./shared/personal_computer": "./fleetd/src/shared/personal_computer.ts",
+    "./shared/personal_computer_link": "./fleetd/src/shared/personal_computer_link.ts",
     "./shared/node_link": "./fleetd/src/shared/node_link.ts",
     "./shared/oauth_return": "./fleetd/src/shared/oauth_return.ts",
     "./shared/redact": "./fleetd/src/shared/redact.ts",

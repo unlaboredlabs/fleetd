@@ -56,6 +56,7 @@ import { timingSafeEqual } from "node:crypto";
 import { selfArgv } from "../util.ts";
 import { VERSION } from "../../shared/version.ts";
 import { SECRET_HEADER } from "../../sandbox/providers/common.ts";
+import { isSessionToolServer, peerPid } from "../lead/peer.ts";
 import { COMMAND as SESSION_HOST, hostAlive, PROTOCOL as HOST_PROTOCOL, readRegistration, type Registration } from "../runner/host.ts";
 import { GUEST_PROTOCOL, HOST, type HostInfo, Mux, NODE_CHANNELS, READ_CHUNK, type Target } from "./mux.ts";
 import { BoxTailnet } from "./tailnet_box.ts";
@@ -317,7 +318,16 @@ export class Guest {
    * over the link. Nothing of it is read until it is on its way. */
   #accept(socket: Socket, target: Target, key: string): void {
     const to = this.#redirects.get(key)?.to;
-    if (to === undefined) return this.#carry(socket, target);
+    if (to === undefined) {
+      if ("unix" in target) {
+        const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+        const pid = peerPid(fd);
+        const reg = this.#host ? readRegistration(this.#host.dir) : undefined;
+        const toolServer = pid !== undefined && reg?.pid !== undefined && isSessionToolServer(pid, reg.pid);
+        return this.#carry(socket, toolServer ? { ...target, toolServer: true } : target);
+      }
+      return this.#carry(socket, target);
+    }
     const local = connect({ host: "127.0.0.1", port: to, noDelay: true, allowHalfOpen: true });
     // Nothing answers there (the driver went): over the link, as before the redirect.
     const refused = () => this.#carry(socket, target);

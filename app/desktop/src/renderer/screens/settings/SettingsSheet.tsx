@@ -1,6 +1,6 @@
 import { ArrowLeft, Menu, Search, X } from "lucide-react";
-import { Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Button, cx, tabPlace, underModal } from "../../ui";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Arriving, Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { useAnalytics } from "../../src/analytics";
 import { HubScope, useHub, useToolQuery } from "../../src/data/react";
@@ -235,9 +235,9 @@ function Index() {
   if (project !== null) return <BotIndex project={project} />;
   if (!cloud) return <IndexOf startLeft={null} />;
   return (
-    <Suspense fallback={<IndexOf startLeft={null} />}>
+    <Arriving fallback={<IndexOf startLeft={null} />}>
       <StartLeft>{(left) => <IndexOf startLeft={left} />}</StartLeft>
-    </Suspense>
+    </Arriving>
   );
 }
 

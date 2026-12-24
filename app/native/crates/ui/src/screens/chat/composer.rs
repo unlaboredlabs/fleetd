@@ -1,0 +1,437 @@
+//! Where you write: a glass box that grows with the words, what goes with them on rows over it.
+
+use std::path::PathBuf;
+
+use link::model::{Author, Bot, Command, Message, Quote, Upload};
+use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+
+use super::{Look, PAD, With, blocks, capsule, latest, waiting};
+use crate::State;
+use crate::glyph::{Glyph, glyph_in};
+use crate::icons::{self, icon};
+use crate::kit::icon_button;
+use crate::theme::{self, QUICK, radius};
+
+pub const FIELD: &str = "composer";
+/// Longer than this, pasted words go as a file.
+const PASTE: usize = 20_000;
+/// The hub takes no larger one.
+const LARGEST: u64 = 25 * 1024 * 1024;
+
+pub(super) fn with(s: &mut State) -> Option<&mut With> {
+    let bot = s.open.clone()?;
+    Some(s.screens.chat.with.entry(bot).or_default())
+}
+
+/// The draft as it now stands, for whoever keeps it.
+pub(super) fn typed(s: &mut State) {
+    let Some(bot) = s.open.clone() else { return };
+    let words = s.screens.chat.edit.text.to_string();
+    if words.is_empty() {
+        s.drafts.remove(&bot);
+    } else {
+        s.drafts.insert(bot, words);
+    }
+    if let Some(with) = with(s) {
+        with.error = None;
+    }
+}
+
+pub(super) fn send(s: &mut State, tx: &mut Tx) {
+    let words = s.screens.chat.edit.text.trim().to_string();
+    let Some(with) = with(s) else { return };
+    if words.is_empty() && with.files.is_empty() {
+        return;
+    }
+    let With { reply, files, .. } = std::mem::take(with);
+    s.screens.chat.edit = TextEdit::new("");
+    typed(s);
+    go(s, words, reply, files, tx);
+}
+
+/// Sends, and shows it at once in the conversation, as on its way.
+pub(super) fn go(
+    s: &mut State,
+    words: String,
+    reply_to: Option<Quote>,
+    files: Vec<Upload>,
+    tx: &mut Tx,
+) {
+    let Some(bot) = s.open.clone() else { return };
+    let chat = &mut s.screens.chat;
+    chat.sent += 1;
+    let now = s.shell.now.unwrap_or_else(crate::now);
+    let client_id = format!("native-{now:x}-{}", chat.sent);
+    chat.new = None;
+    if !files.is_empty() {
+        chat.outbox.insert(client_id.clone(), files.clone());
+    }
+    let message = Message {
+        id: client_id.clone(),
+        author: Author::Human,
+        mine: true,
+        text: words.clone(),
+        at: now,
+        reply_to: reply_to.clone(),
+        files: files
+            .iter()
+            .map(|f| link::model::File {
+                attachment: String::new(),
+                name: f.name.clone(),
+                bytes: f.bytes.len() as u64,
+                mime: f.mime.clone(),
+            })
+            .collect(),
+        client_id: Some(client_id.clone()),
+        ..Message::default()
+    };
+    s.put(message);
+    super::refresh(s);
+    // An answer to something further up leaves you there; the capsule says that it went.
+    let chat = &mut s.screens.chat;
+    if chat.away && reply_to.is_some() {
+        chat.went = true;
+    } else {
+        tx.scroll_to_bottom(format!("{}.{bot}", super::LIST));
+    }
+    s.send(Command::Send {
+        bot,
+        client_id,
+        text: words,
+        reply_to,
+        files,
+    });
+}
+
+/// Files dropped, pasted or picked: read whole, one too large said.
+pub(super) fn read(s: &mut State, paths: &[PathBuf]) {
+    let mut files = Vec::new();
+    let mut error = None;
+    for path in paths {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let size = std::fs::metadata(path);
+        match size {
+            Ok(m) if m.is_dir() => error = Some(format!("{name} is a folder. Attach its files.")),
+            Ok(m) if m.len() > LARGEST => {
+                error = Some(format!("{name} is larger than 25 MB. Attach a smaller one."));
+            }
+            _ => match std::fs::read(path) {
+                Ok(bytes) => match link::files::mime(&name, &bytes) {
+                    Some(mime) => files.push(Upload {
+                        mime: mime.into(),
+                        name,
+                        bytes,
+                    }),
+                    None => {
+                        error = Some(format!("{name} can't be sent. A bot takes {}.", link::files::TAKES));
+                    }
+                },
+                Err(_) => error = Some(format!("{name} can't be read. Check that it is still there.")),
+            },
+        }
+    }
+    if let Some(with) = with(s) {
+        with.files.extend(files);
+        with.error = error;
+    }
+}
+
+fn paste(s: &mut State, held: &ClipboardContent, _: &mut Tx) -> bool {
+    if !held.files().is_empty() {
+        let paths = held.files().to_vec();
+        read(s, &paths);
+        return true;
+    }
+    let count = |s: &mut State| with(s).map_or(0, |w| w.files.len()) + 1;
+    if let Some(image) = held.image() {
+        let file = Upload {
+            name: format!("pasted-{}.png", count(s)),
+            mime: "image/png".into(),
+            bytes: image.png().to_vec(),
+        };
+        if let Some(with) = with(s) {
+            with.files.push(file);
+        }
+        return true;
+    }
+    if held.text().len() > PASTE {
+        let file = Upload {
+            name: format!("pasted-{}.txt", count(s)),
+            mime: "text/plain".into(),
+            bytes: held.text().as_bytes().to_vec(),
+        };
+        if let Some(with) = with(s) {
+            with.files.push(file);
+        }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
+    tx.open_files(rune::FileDialogOptions::default(), |s: &mut State, got, tx| {
+        if let Ok(Some(paths)) = got {
+            read(s, &paths);
+            tx.focus(FIELD, false);
+        }
+    });
+}
+
+/// What floats over the conversation's end: the band with its capsules, then the box.
+pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
+    let t = l.t;
+    let band = row()
+        .w_full()
+        .h(36.0)
+        .items_center()
+        .justify_center()
+        .gap(8.0)
+        .pb(8.0)
+        .children(fleet(bot, l))
+        .children(waiting::pill(s, cx, l))
+        .children(latest(s, t));
+    let shade = el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert()
+        .gradient(t.bg.alpha(0.0), t.bg);
+    col()
+        .key(super::DOCK)
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .items_center()
+        .pb(PAD)
+        .child(shade)
+        .child(col().w(l.wide).child(band).child(field(s, cx, bot, l)))
+}
+
+/// "2 agents", over the box while the bot's agents work.
+fn fleet(bot: &Bot, l: &Look) -> Option<El> {
+    let t = l.t;
+    if bot.agents == 0 {
+        return None;
+    }
+    let quiet = if bot.agents == 1 { "agent" } else { "agents" };
+    Some(
+        capsule(t, row())
+            .key("fleet")
+            .h(28.0)
+            .px(12.0)
+            .gap(3.0)
+            .role("status")
+            .label(format!("{} {quiet} at work", bot.agents))
+            .child(glyph_in(t.text, Glyph::Working, "fleet", 3.0).mr(3.0))
+            .child(
+                text(bot.agents.to_string())
+                    .font(theme::xs().features("'tnum' 1"))
+                    .color(t.text),
+            )
+            .child(text(quiet).font(theme::xs()).color(t.quiet)),
+    )
+}
+
+fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
+    let t = l.t;
+    let chat = &s.screens.chat;
+    let with = chat.with.get(&bot.id);
+    let ready = !chat.edit.text.trim().is_empty() || with.is_some_and(|w| !w.files.is_empty());
+    let style = rune::TextStyle::new(15.0, 400.0).lh(20.0);
+    let line = text_input(&chat.edit, style)
+        .key(FIELD)
+        .label(format!("Message {}", bot.title))
+        .placeholder(format!("Message {}", bot.title), t.faint)
+        .color(t.text)
+        .caret(t.text, t.link.alpha(0.28))
+        .dir_by_paragraph()
+        .spellcheck(true)
+        .w_full()
+        .min_h(20.0)
+        .max_h(240.0)
+        .on_edit(|s: &mut State| &mut s.screens.chat.edit)
+        .on_input_change(|s: &mut State, _: &mut Tx| typed(s))
+        .on_submit(send)
+        .on_input_paste(paste)
+        .on_input_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
+            let reply = with_reply(s);
+            if e.key == Key::Escape && reply {
+                if let Some(with) = self::with(s) {
+                    with.reply = None;
+                }
+                return true;
+            }
+            // Up in an empty box brings back the last thing you sent.
+            let plain = !(e.mods.shift || e.mods.alt || e.mods.cmd || e.mods.ctrl);
+            if e.key == Key::Up && plain && s.screens.chat.edit.text.is_empty() {
+                let mut mine = s.messages.iter().rev().filter(|m| m.mine);
+                if let Some(m) = mine.find(|m| !m.text.trim().is_empty()) {
+                    s.screens.chat.edit = TextEdit::new(&m.text);
+                    typed(s);
+                    return true;
+                }
+            }
+            false
+        });
+    let attach = icon_button(cx, "attach", &icons::PAPERCLIP, "Attach a file", 32.0, pick)
+        .radius(radius::SM)
+        .help("Attach a file")
+        .help_above();
+    let stop = bot.working.then(|| {
+        icon_button(
+            cx,
+            "stop",
+            &icons::SQUARE,
+            format!("Stop {}", bot.title),
+            32.0,
+            |s: &mut State, _: &mut Tx| {
+                if let Some(bot) = s.open.clone() {
+                    s.send(Command::Stop(bot));
+                }
+            },
+        )
+        .border(1.0, t.hairline)
+        .help(format!("Stop {} and its agents", bot.title))
+        .help_above()
+    });
+    let mut box_ = col()
+        .w_full()
+        .padding(6.0)
+        .gap(4.0)
+        .radius(radius::COMPOSER)
+        .fill(t.raised)
+        .border(1.0, t.text.alpha(0.13));
+    if let Some(with) = with {
+        if let Some(error) = &with.error {
+            box_ = box_.child(
+                text(error.clone())
+                    .font(theme::xs())
+                    .color(t.danger)
+                    .wrap()
+                    .px(8.0)
+                    .pt(2.0)
+                    .role("status"),
+            );
+        }
+        box_ = box_.children(with.reply.as_ref().map(|q| answering(t, q)));
+        if !with.files.is_empty() {
+            let chips = with.files.iter().enumerate().map(|(i, f)| {
+                let more = row()
+                    .key(format!("unattach.{i}"))
+                    .center()
+                    .size(16.0, 16.0)
+                    .radius(radius::XS)
+                    .hover(t.hover)
+                    .role("button")
+                    .label(format!("Remove {}", f.name))
+                    .focusable(true)
+                    .on_press(move |s: &mut State, _: &mut Tx| {
+                        if let Some(with) = self::with(s)
+                            && i < with.files.len()
+                        {
+                            with.files.remove(i);
+                        }
+                    })
+                    .child(icon(&icons::X, 12.0, t.quiet));
+                blocks::file_chip(t, &f.name, f.bytes.len() as u64).child(more)
+            });
+            box_ = box_.child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .px(4.0)
+                    .pb(4.0)
+                    .children(chips),
+            );
+        }
+    }
+    t.glass_lift(
+        box_.child(
+            row()
+                .w_full()
+                .items_end()
+                .gap(4.0)
+                .child(attach)
+                .child(row().grow(1.0).min_w(0.0).px(4.0).py(6.0).child(line))
+                .children(stop)
+                .child(key(l, ready)),
+        ),
+    )
+}
+
+fn with_reply(s: &mut State) -> bool {
+    with(s).is_some_and(|w| w.reply.is_some())
+}
+
+fn key(l: &Look, ready: bool) -> El {
+    let t = l.t;
+    let (fill, ink) = if ready {
+        (t.accent_fill, t.on_accent)
+    } else {
+        (t.selected, t.faint)
+    };
+    let el = row()
+        .key("send")
+        .center()
+        .size(32.0, 32.0)
+        .radius(radius::SM)
+        .fill(fill)
+        .role("button")
+        .label("Send")
+        .help("Send")
+        .help_above()
+        .child(icon(&icons::ARROW_UP, 16.0, ink));
+    if !ready {
+        return el.disabled(true);
+    }
+    let el = el
+        .hover_fill(fill.mix(rune::Color::BLACK, 0.12))
+        .hover_motion(QUICK, QUICK)
+        .focusable(true)
+        .on_press(send);
+    if l.still { el } else { el.press_scale(0.97) }
+}
+
+fn answering(t: &'static theme::Theme, q: &Quote) -> El {
+    let words = if q.text.is_empty() {
+        "Replying".to_string()
+    } else {
+        q.text.replace('\n', " ")
+    };
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .mx(8.0)
+        .pl(8.0)
+        .pr(12.0)
+        .py(2.0)
+        .border_sides([0.0, 0.0, 0.0, 2.0], t.hairline)
+        .child(icon(&icons::REPLY, 12.0, t.quiet))
+        .child(
+            text(words)
+                .font(theme::xs())
+                .color(t.quiet)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            row()
+                .key("unreply")
+                .center()
+                .size(16.0, 16.0)
+                .radius(radius::XS)
+                .hover(t.hover)
+                .role("button")
+                .label("Don't reply to it")
+                .focusable(true)
+                .on_press(|s: &mut State, _: &mut Tx| {
+                    if let Some(with) = with(s) {
+                        with.reply = None;
+                    }
+                })
+                .child(icon(&icons::X, 12.0, t.quiet)),
+        )
+}

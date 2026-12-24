@@ -532,7 +532,7 @@ export class Boxes {
         return t ? t.dns(name, type) : Promise.reject(new Error("this machine reaches no tailnet"));
       },
     };
-    return Box.open({ session, dial: () => this.dial(b), nodeSock: leadSocketPath(this.home), tcp: b.tcp, ...(b.relays?.length ? { relays: b.relays } : {}), lead: (s) => leadChannel(s, lead), tailnet, goneMs: 120_000 });
+    return Box.open({ session, dial: () => this.dial(b), nodeSock: leadSocketPath(this.home), tcp: b.tcp, ...(b.relays?.length ? { relays: b.relays } : {}), lead: (s, toolServer) => leadChannel(s, lead, toolServer), tailnet, goneMs: 120_000 });
   }
 
   /** Deletes the box; one already gone is no error. */

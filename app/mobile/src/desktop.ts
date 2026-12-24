@@ -6,6 +6,7 @@
 // fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
 // GitCafe's and Origin's state in a line, and what the app's icon counts. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
+export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";

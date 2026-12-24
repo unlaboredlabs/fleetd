@@ -141,6 +141,26 @@ The [agents' Mac](/docs/agents-mac) lends its screen to agents.
 - **Only while it can be seen.** Agents drive the screen only while it is on and unlocked.
 - **Your files stay yours** if the Mac joined from [a user of its own](/docs/agents-mac#own-user).
 
+## Your own computer {#personal-computer}
+
+**Let bots use this computer** (in the desktop app, off by default) lets a bot's lead run commands and read or write
+files on that computer as your OS user, without a card per command.
+
+- **Only for your own turn.** A lead may reach your computer only while answering your own message, never in another
+  person's turn, an order, an automation, a webhook, or a background agent.
+- **Everyone who shares the bot can steer what it does on this computer.** Shared leads run in one session and share
+  memory, so a teammate who shares a bot can steer its lead (and on the lead's machine, everything runs as the same OS
+  user). Everyone on the bot can also read what the lead brings back into chat.
+- **Stop ends what is running.** Pressing **Stop**, flipping the switch off, or quitting the app disconnects at once
+  and stops what is currently running on the computer. Commands that detach themselves or schedule work outside the app
+  (for example via `launchd`, `systemd` or `cron`) are not undone by Stop.
+- **Recorded in Activity.** Every command and file access is recorded in the bot's Activity. On a workspace you run
+  yourself, Activity keeps 30 days.
+- **Pairing and accounts.** On a workspace you run yourself, an admin can pair a device in your name (and whoever runs
+  the workspace server can run commands on the computer while the switch is on); redeeming an invite for someone who
+  already has a computer switched on turns their computers off. On fleetd cloud, **Let bots use this computer** works
+  only for someone signed in with their own account (someone paired only with a code must sign in first).
+
 ## Software {#software}
 
 - **Installs are checksummed.** The installer, `fleetd update` and `fleetd machine add` refuse any file that doesn't

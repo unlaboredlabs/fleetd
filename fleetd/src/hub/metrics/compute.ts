@@ -793,6 +793,11 @@ export type RequestOrderRow = {
   by?: string;
   clientRequestId?: string;
   automationRevision?: string;
+  /** A lead may fold a bot's ask into an existing human order. */
+  hasBotAsk?: boolean;
+  hasStarter?: boolean;
+  botArchived?: boolean;
+  messageId?: string;
   requestedMs: number;
   requestedBasis?: RequestedBasis;
   /** When the order closed as done or stopped, in epoch ms (`updatedAt` for closed orders). */
@@ -857,6 +862,7 @@ function toRequestOrder(row: RequestOrderRow, durationMs: number, doneMs?: numbe
     workstreamId: row.workstreamId,
     ...(title === undefined ? {} : { title }),
     ...(ref === undefined ? {} : { projectRef: ref }),
+    ...(row.messageId && /^m[1-9][0-9]*$/.test(row.messageId) ? { messageId: row.messageId } : {}),
     requestedAt: ts(row.requestedMs),
     ...(basis === undefined ? {} : { requestedBasis: basis }),
     ...(doneMs === undefined ? {} : { doneAt: ts(doneMs) }),
@@ -867,7 +873,7 @@ function toRequestOrder(row: RequestOrderRow, durationMs: number, doneMs?: numbe
 /**
  * Per-order request time: asking to done, once per human request (even orders with no PRs),
  * with median, nearest-rank P90, comparison against `[prevSince, since)`, still-open orders longest-first,
- * and cancelled/automated orders counted apart.
+ * and cancellations, automations and requests between bots counted apart.
  */
 export function requestTime(rows: Iterable<RequestOrderRow>, range: RequestTimeRange): MetricsRequests {
   const clockNow = range.now ?? range.until;
@@ -879,31 +885,37 @@ export function requestTime(rows: Iterable<RequestOrderRow>, range: RequestTimeR
   let fromOpened = 0;
   let stopped = 0;
   let automated = 0;
+  let betweenBots = 0;
 
   for (const row of rows) {
     if (!Number.isFinite(row.requestedMs)) continue;
+    if (row.state === "open" && row.requestedMs > clockNow) continue;
+    const inRange = row.state === "open" ||
+      (row.closedMs !== undefined && row.closedMs >= range.since && row.closedMs < range.until);
     if (isAutomatedOrder(row)) {
-      if (row.state === "open") {
-        if (row.requestedMs <= clockNow) automated++;
-      } else if (row.closedMs !== undefined && Number.isFinite(row.closedMs) && row.closedMs >= range.since && row.closedMs < range.until) {
-        automated++;
-      }
+      if (inRange) automated++;
+      continue;
+    }
+    if (row.state === "open" && row.botArchived) {
+      stopped++;
+      continue;
+    }
+    if (row.channel === "lead" && row.hasBotAsk && !row.hasStarter && row.requestedBasis !== "chat") {
+      if (inRange) betweenBots++;
       continue;
     }
     if (row.state === "open") {
-      if (row.requestedMs <= clockNow) {
-        openEntries.push({ row, durationMs: count(Math.trunc(clockNow - row.requestedMs)) });
-      }
+      openEntries.push({ row, durationMs: count(Math.trunc(clockNow - row.requestedMs)) });
       continue;
     }
     if (row.closedMs === undefined || !Number.isFinite(row.closedMs)) continue;
     if (row.state === "stopped") {
-      if (row.closedMs >= range.since && row.closedMs < range.until) stopped++;
+      if (inRange) stopped++;
       continue;
     }
     if (row.state === "done") {
       const dur = count(Math.trunc(row.closedMs - row.requestedMs));
-      if (row.closedMs >= range.since && row.closedMs < range.until) {
+      if (inRange) {
         curDurations.push(dur);
         if (row.requestedBasis === "opened") fromOpened++;
         doneEntries.push({ row, durationMs: dur, doneMs: row.closedMs });
@@ -951,6 +963,7 @@ export function requestTime(rows: Iterable<RequestOrderRow>, range: RequestTimeR
     ...opt("oldestOpenMs", openEntries.length > 0 ? openEntries[0]!.durationMs : undefined),
     stopped: count(stopped),
     automated: count(automated),
+    betweenBots: count(betweenBots),
     doneOrders,
     openOrders,
   };

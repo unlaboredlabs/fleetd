@@ -1,0 +1,259 @@
+//! The frame of every signed-in screen: the sidebar flush down the left, the screen beside it.
+
+mod list;
+pub mod order;
+mod place;
+mod section;
+mod sidebar;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use link::json::{Json, Obj};
+use link::model::{BotId, HIDDEN, Section};
+use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
+
+use crate::State;
+use crate::screens::palette::Uses;
+use crate::screens::{self, Screen};
+use crate::theme;
+pub(crate) use list::{bot_menu_under, mood};
+
+pub struct Shell {
+    /// Put away, by ⌘B.
+    pub closed: bool,
+    pub width: f32,
+    pub by_name: bool,
+    /// One line a bot.
+    pub compact: bool,
+    /// Sections folded or opened by the person; any other is open, Hidden folded.
+    pub folded: BTreeMap<String, bool>,
+    /// Light, dark, or the system's.
+    pub look: ColorScheme,
+    /// What was run from the palette: the most used comes first.
+    pub uses: Uses,
+    /// The clock, held still for pictures.
+    pub now: Option<i64>,
+    /// The rows as they were when the pointer came over them.
+    pub(crate) held: Option<Vec<BotId>>,
+    /// ⌘ (Ctrl) is down: the numbers show.
+    jump: bool,
+    lift: Option<place::Lift>,
+    /// The sidebar's own edge under the pointer, for its width.
+    grabbed: Option<f32>,
+    /// How the window last looked, for a menu's marks.
+    dark: Cell<bool>,
+    /// A section being named.
+    naming: Option<section::Naming>,
+    /// Where the last keys of a dialog that has closed go.
+    spare: TextEdit,
+}
+
+pub const WIDTH: f32 = 256.0;
+const NARROWEST: f32 = 208.0;
+const WIDEST: f32 = 400.0;
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell {
+            closed: false,
+            width: WIDTH,
+            by_name: false,
+            compact: false,
+            folded: BTreeMap::new(),
+            look: ColorScheme::System,
+            uses: Uses::new(),
+            now: None,
+            held: None,
+            jump: false,
+            lift: None,
+            grabbed: None,
+            dark: Cell::new(false),
+            naming: None,
+            spare: TextEdit::new(""),
+        }
+    }
+}
+
+impl Shell {
+    pub fn is_folded(&self, section: &str) -> bool {
+        self.folded
+            .get(section)
+            .copied()
+            .unwrap_or(section == HIDDEN)
+    }
+
+    /// A bot that opens is in sight, its section with it.
+    pub(crate) fn unfold(&mut self, sections: &[Section], bot: &BotId) {
+        let section = order::section_of(sections, bot);
+        if self.is_folded(section) {
+            self.folded.insert(section.into(), false);
+        }
+    }
+
+    /// What outlives the window, as text for a file.
+    pub fn saved(&self) -> String {
+        let folded = self.folded.iter();
+        let uses = self.uses.iter().fold(Obj::new(), |all, (id, (n, last))| {
+            let one = Obj::new().num("count", *n).num("last", *last as u64);
+            all.raw(id, &one.end())
+        });
+        Obj::new()
+            .num("width", self.width as u64)
+            .bool("closed", self.closed)
+            .bool("byName", self.by_name)
+            .bool("compact", self.compact)
+            .str(
+                "look",
+                match self.look {
+                    ColorScheme::Light => "light",
+                    ColorScheme::Dark => "dark",
+                    _ => "system",
+                },
+            )
+            .raw(
+                "folded",
+                &folded
+                    .fold(Obj::new(), |all, (id, yes)| all.bool(id, *yes))
+                    .end(),
+            )
+            .raw("uses", &uses.end())
+            .end()
+    }
+
+    /// Takes back what `saved` said; what it can't read stays as it is.
+    pub fn restore(&mut self, text: &str) {
+        let Some(saved) = Json::parse_str(text) else {
+            return;
+        };
+        let yes = |key: &str| saved.get(key).and_then(Json::bool).unwrap_or_default();
+        if let Some(width) = saved.get("width").and_then(Json::f64) {
+            self.width = (width as f32).clamp(NARROWEST, WIDEST);
+        }
+        self.closed = yes("closed");
+        self.by_name = yes("byName");
+        self.compact = yes("compact");
+        self.look = match saved.get("look").and_then(Json::str).as_deref() {
+            Some("light") => ColorScheme::Light,
+            Some("dark") => ColorScheme::Dark,
+            _ => ColorScheme::System,
+        };
+        let folded = saved.get("folded").and_then(Json::entries);
+        self.folded = folded
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, yes)| Some((id.into(), yes.bool()?)))
+            .collect();
+        let uses = saved.get("uses").and_then(Json::entries);
+        let one = |(id, one): (_, Json)| {
+            let num = |key| one.get(key).and_then(Json::f64);
+            Some((
+                String::from(id),
+                (num("count")? as u64, num("last")? as i64),
+            ))
+        };
+        self.uses = uses.into_iter().flatten().filter_map(one).collect();
+    }
+
+    fn fold(&mut self, section: &str) {
+        let folded = !self.is_folded(section);
+        self.folded.insert(section.into(), folded);
+    }
+}
+
+/// For `App::on_modifiers`: while ⌘ (Ctrl) alone is down the bots wear their numbers.
+pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
+    s.shell.jump = mods.cmd && !mods.shift && !mods.alt;
+}
+
+/// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
+        let page = col().w_full().h_full().children(top());
+        return page.child(screens::view(s, cx));
+    }
+    let t = theme::of(cx);
+    let main = col()
+        .key("main")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(t.bg)
+        .children(top())
+        .child(screens::view(s, cx));
+    let frame = row().w_full().h_full().fill(t.frame).items_stretch();
+    let naming = section::dialog(s, cx);
+    if s.shell.closed {
+        return frame.child(main).children(naming);
+    }
+    frame
+        .child(sidebar::view(s, cx))
+        .child(main.border_sides([0.0, 0.0, 0.0, 1.0], t.hairline))
+        .child(edge(s, t))
+        .children(naming)
+}
+
+/// A Mac's window has no title bar of its own: what lies along its top moves it, and a double press there zooms it. Its
+/// buttons keep their presses.
+pub(crate) fn moves(el: El) -> El {
+    if cfg!(target_os = "macos") {
+        el.window_drag().wheel_passes_below()
+    } else {
+        el
+    }
+}
+
+/// The strip that moves a Mac's window from every screen. It lies under the screen, whose buttons and fields come first.
+fn top() -> Option<El> {
+    let strip = || el().key("window.top").absolute(0.0, 0.0).w_full().h(28.0);
+    cfg!(target_os = "macos").then(|| moves(strip()))
+}
+
+/// Where the sidebar meets the screen: eight points to take it by, a line that shows once the pointer is on it.
+fn edge(s: &State, t: &'static theme::Theme) -> El {
+    let held = s.shell.grabbed.is_some();
+    row()
+        .key("sidebar.edge")
+        .absolute(s.shell.width - 4.0, 0.0)
+        .w(8.0)
+        .h_full()
+        .justify_center()
+        .hover_group()
+        .cursor(rune::Cursor::ResizeEw)
+        .role("separator")
+        .label("Sidebar width")
+        .child(
+            el().w(2.0)
+                .h_full()
+                .fill(if held { t.border } else { t.border.alpha(0.0) })
+                .group_fill(t.border),
+        )
+        .on_drag(|s: &mut State, d, _| match d.phase {
+            rune::Phase::Down if d.clicks == 2 => s.shell.width = WIDTH,
+            rune::Phase::Down => s.shell.grabbed = Some(s.shell.width),
+            rune::Phase::Up => s.shell.grabbed = None,
+            rune::Phase::Move => {
+                if let Some(from) = s.shell.grabbed {
+                    s.shell.width = (from + d.dx).round().clamp(NARROWEST, WIDEST);
+                }
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sidebar_comes_back_as_it_was_left() {
+        let mut left = Shell::default();
+        (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
+        left.fold("one");
+        left.uses.insert("bot:devbox/a".into(), (3, 7));
+        let mut back = Shell::default();
+        back.restore("nothing a sidebar wrote");
+        back.restore(&left.saved());
+        assert_eq!(back.saved(), left.saved());
+        assert!(back.is_folded("one") && back.is_folded(HIDDEN));
+    }
+}

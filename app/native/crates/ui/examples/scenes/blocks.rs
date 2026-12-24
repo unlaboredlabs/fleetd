@@ -1,0 +1,465 @@
+//! A conversation with one of everything a message can hold, none of which today's fixtures have.
+
+use link::model::*;
+use ui::State;
+
+use crate::fixture;
+
+fn at(minutes: i64, s: &State) -> i64 {
+    s.shell.now.unwrap_or(0) - minutes * 60_000
+}
+
+fn says(s: &State, before: i64, text: &str) -> Message {
+    Message {
+        author: Author::Lead,
+        text: text.into(),
+        at: at(before, s),
+        ..Message::default()
+    }
+}
+
+fn mine(s: &State, before: i64, text: &str) -> Message {
+    Message {
+        author: Author::Human,
+        mine: true,
+        ..says(s, before, text)
+    }
+}
+
+fn sends(s: &State, before: i64, blocks: Vec<Block>) -> Message {
+    let part = |b| Part {
+        block: Some(b),
+        ..Part::default()
+    };
+    Message {
+        parts: blocks.into_iter().map(part).collect(),
+        ..says(s, before, "")
+    }
+}
+
+/// Shows `messages` after a day of their own, in place of the fixture's.
+fn chat(messages: impl Fn(&State) -> Vec<Message>) -> State {
+    let mut s = fixture::load("typical", "storefront");
+    if let Some(b) = s.bots.iter_mut().find(|b| Some(&b.id) == s.open.as_ref()) {
+        b.working = false;
+        b.agents = 0;
+    }
+    let bot = s.open.clone().unwrap();
+    let mut messages = messages(&s);
+    for (i, m) in messages.iter_mut().enumerate() {
+        if m.id.is_empty() {
+            m.id = format!("b{i}");
+            m.seq = i as u64 + 1;
+        }
+    }
+    s.messages.clear();
+    s.apply(Event::Page {
+        bot,
+        messages,
+        more: false,
+    });
+    s
+}
+
+const WORDS: &str = "## What changed\nThe **receipt** job now reads `STORE_TZ` and *falls back* to UTC, \
+see [the run](https://example.com/run). ~~Two~~ One email is left:\n\n1. Invoice, sent by `mailer.send()`\n2. Reminder\n   - only on Mondays\n\
+\x20  - never twice\n\n- [x] Date format\n- [ ] Currency\n\n> Keep receipts in English for now.\n\n```ts\nexport async function total(cart: Cart) \
+{\n  // Tax is added at checkout\n  const sum = cart.items.reduce((a, i) => a + i.price * i.count, 0);\n  \
+return { sum, currency: \"EUR\" };\n}\n```\n\n| Check | Before | After |\n|---|---:|---:|\n| Unit | 41 s | 12 s |\n| e2e (webkit) \
+| 6 m 02 s | 1 m 48 s |\n";
+
+fn words(s: &State) -> Vec<Message> {
+    let person = |name: &str| {
+        Some(Person {
+            id: name.into(),
+            name: name.into(),
+            picture: None,
+        })
+    };
+    let mut quoted = mine(s, 7, "Take the first one");
+    quoted.reply_to = Some(Quote {
+        id: "b0".into(),
+        part: 0,
+        text: "What changed: the receipt job now reads STORE_TZ".into(),
+        by: Some("storefront".into()),
+    });
+    let mut took = says(s, 6, "Done, it's on main.");
+    took.took = 200_000;
+    vec![
+        says(s, 10, WORDS),
+        mine(s, 9, "👍"),
+        mine(
+            s,
+            8,
+            "In `ops/mail.ts` too? Look at https://example.com/a-very-long-address/that-goes-on/and-on/until-it-has-to-break",
+        ),
+        Message {
+            person: person("Mira Sol"),
+            ..Message {
+                author: Author::Human,
+                ..says(s, 8, "I can take the reminder one.")
+            }
+        },
+        quoted,
+        took,
+        says(
+            s,
+            5,
+            "تم دمج طلب السحب `#42` والاختبارات ناجحة.\n\n合并已完成，所有测试通过 🎉 — 発送メールは日本語のままです。",
+        ),
+        Message {
+            author: Author::Other("system".into()),
+            ..says(s, 4, "The model was changed to Opus.")
+        },
+        Message {
+            relay: Some(Relay::From),
+            by: Some("checkout".into()),
+            ..says(s, 3, "Is the new date format live?")
+        },
+        Message {
+            relay: Some(Relay::To),
+            by: Some("billing".into()),
+            ..says(s, 3, "Receipts change today.")
+        },
+        Message {
+            failed: Some("the hub can't be reached".into()),
+            client_id: Some("c1".into()),
+            id: "c1".into(),
+            ..mine(s, 1, "Ship it when it's green")
+        },
+        Message {
+            client_id: Some("c2".into()),
+            id: "c2".into(),
+            ..mine(s, 0, "and tell billing")
+        },
+    ]
+}
+
+const PATCH: &str = "@@ -12,7 +12,8 @@ export function receipt(order: Order)\n   const at = order.paidAt;\n-  const day = at.toLocaleDateString();\n\
+\x2b  const zone = process.env.STORE_TZ ?? \"UTC\";\n+  const day = format(at, \"d MMM yyyy\", { timeZone: zone });\n   return { day, total: order.total };\n }\n";
+
+fn cards(s: &State) -> Vec<Message> {
+    let row = |cells: [&str; 4]| cells.map(String::from).to_vec();
+    let file = |path: &str, added, removed| DiffFile {
+        path: path.into(),
+        added,
+        removed,
+        patch: PATCH.into(),
+    };
+    let item = |text: &str, done, active| CheckItem {
+        text: text.into(),
+        done,
+        active,
+    };
+    let sheet = |name: &str, bytes| File {
+        attachment: name.into(),
+        name: name.into(),
+        mime: "text/csv".into(),
+        bytes,
+    };
+    let agent = |title: &str, state: &str| Block::Agent {
+        id: title.into(),
+        title: title.into(),
+        state: state.into(),
+    };
+    vec![
+        Message {
+            files: vec![sheet("orders.csv", 4_310)],
+            ..mine(s, 9, "Where are we?")
+        },
+        sends(
+            s,
+            8,
+            vec![
+                Block::Pr {
+                    repo: "acme/storefront".into(),
+                    number: 42,
+                    title: "Receipts use the store's own time zone".into(),
+                    state: "open".into(),
+                },
+                agent("Invoice email in the new format", "working"),
+                Block::File {
+                    file: sheet("receipts-december.csv", 48_200),
+                    caption: String::new(),
+                },
+                Block::Checklist {
+                    title: "Receipts".into(),
+                    items: vec![
+                        item("Read the store's time zone", true, false),
+                        item("Change the invoice email", false, true),
+                        item("Tell billing", false, false),
+                    ],
+                },
+            ],
+        ),
+        sends(
+            s,
+            7,
+            vec![
+                Block::Table {
+                    title: "Slowest checks".into(),
+                    columns: ["Check", "Runs", "Median", "Worst"]
+                        .map(String::from)
+                        .into(),
+                    rows: vec![
+                        row(["e2e (webkit)", "212", "1 m 48 s", "6 m 02 s"]),
+                        row(["e2e (chromium)", "214", "1 m 12 s", "2 m 40 s"]),
+                        row(["unit", "1,204", "12 s", "41 s"]),
+                    ],
+                },
+                Block::Diff {
+                    title: String::new(),
+                    files: vec![
+                        file("src/mail/receipt.ts", 2, 1),
+                        file("src/mail/invoice.ts", 2, 1),
+                    ],
+                },
+            ],
+        ),
+        sends(
+            s,
+            6,
+            vec![Block::Ask {
+                question: "Send the new receipts to **every** store, or to `test-store` first?"
+                    .into(),
+                options: ["Every store", "test-store first", "Wait"]
+                    .map(String::from)
+                    .into(),
+                answered: None,
+            }],
+        ),
+    ]
+}
+
+fn charts(s: &State) -> Vec<Message> {
+    let x = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(String::from);
+    let line = |name: &str, v: [f64; 7]| (name.to_string(), v.map(Some).to_vec());
+    let chart = |kind, title: &str, unit: &str, stacked, horizontal| Block::Chart {
+        kind,
+        title: title.into(),
+        unit: unit.into(),
+        x: x.to_vec(),
+        series: vec![
+            line("Card", [310.0, 420.0, 388.0, 512.0, 690.0, 820.0, 640.0]),
+            line("Invoice", [120.0, 90.0, 160.0, 140.0, 210.0, 60.0, 40.0]),
+        ],
+        stacked,
+        horizontal,
+    };
+    let picture = |id: &str, width, height| Image {
+        attachment: id.into(),
+        name: "receipt.png".into(),
+        width,
+        height,
+    };
+    let mut strip = says(s, 3, "Before, after, and on a phone:");
+    strip.images = (0..6)
+        .map(|i| picture(&format!("p{}", i % 3), 900, 600))
+        .collect();
+    vec![
+        sends(
+            s,
+            5,
+            vec![
+                chart(ChartKind::Line, "Orders a day", "", false, false),
+                chart(ChartKind::Bar, "Orders a day, stacked", "", true, false),
+            ],
+        ),
+        strip,
+        sends(
+            s,
+            2,
+            vec![
+                Block::Image {
+                    image: picture("p0", 900, 600),
+                    caption: "The new receipt".into(),
+                },
+                Block::File {
+                    file: File {
+                        attachment: "f".into(),
+                        name: "receipts-november.csv".into(),
+                        bytes: 48_213,
+                        mime: "text/csv".into(),
+                    },
+                    caption: String::new(),
+                },
+            ],
+        ),
+    ]
+}
+
+/// A made-up photograph as a PNG, stored without compression.
+fn png(seed: u8) -> Vec<u8> {
+    const W: usize = 300;
+    const H: usize = 200;
+    let mut raw = Vec::with_capacity((W * 3 + 1) * H);
+    for y in 0..H {
+        raw.push(0);
+        for x in 0..W {
+            let hill = 120.0 + 30.0 * ((x as f32 / 50.0 + f32::from(seed)).sin());
+            let (sky, k) = ((y as f32) < hill, (y as f32 / H as f32 * 90.0) as u8);
+            raw.extend(if sky {
+                [120 + k, 170 + k / 2, 230]
+            } else {
+                [60 + 40 * seed, 120, 90 - k / 2]
+            });
+        }
+    }
+    let crc = |data: &[u8]| {
+        !data.iter().fold(!0u32, |c, b| {
+            (0..8).fold(c ^ u32::from(*b), |c, _| {
+                (c >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(c & 1)))
+            })
+        })
+    };
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), x| {
+        let a = (a + u32::from(*x)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    let mut z = vec![0x78, 0x01];
+    let blocks = raw.chunks(65535).count();
+    for (i, c) in raw.chunks(65535).enumerate() {
+        z.push(u8::from(i + 1 == blocks));
+        z.extend((c.len() as u16).to_le_bytes());
+        z.extend((!(c.len() as u16)).to_le_bytes());
+        z.extend(c);
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut put = |kind: &[u8], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body = [kind, data].concat();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    };
+    let head = [(W as u32).to_be_bytes(), (H as u32).to_be_bytes()].concat();
+    put(b"IHDR", &[&head[..], &[8, 2, 0, 0, 0]].concat());
+    put(b"IDAT", &z);
+    put(b"IEND", &[]);
+    out
+}
+
+const FOUND: &str = "Found it. The gift card came off *before* the tax was worked out, so the total and the receipt \
+disagreed by a few cents, and the payment was refused.\n\n```ts\nconst due = total(cart) - giftCard.balance;\n\n\
+// Never below zero: a card may hold more than the cart costs.\nreturn { due: Math.max(0, due), currency };\n```\n\n\
+Two old tests had the wrong total written down. I changed those too.";
+
+/// A morning's work, all of it made up: the picture to show people.
+fn story() -> State {
+    let mut s = chat(|s| {
+        let merged = says(
+            s,
+            2,
+            "Merged, and the live checkout takes gift cards again.",
+        );
+        vec![
+            mine(
+                s,
+                14,
+                "Checkout refuses carts with a gift card. Can you look?",
+            ),
+            says(s, 13, FOUND),
+            sends(
+                s,
+                9,
+                vec![Block::Pr {
+                    repo: "acme/storefront".into(),
+                    number: 42,
+                    title: "Take the gift card off after tax".into(),
+                    state: "merged".into(),
+                }],
+            ),
+            mine(s, 8, "Nice. Ship it once the tests pass"),
+            merged,
+        ]
+    });
+    let now = s.shell.now.unwrap_or(0);
+    let open = s.open.clone().unwrap_or_default();
+    let bot = |i: i64, title: &str, shape: &str, color: &str, says: &str| Bot {
+        id: match title {
+            "Storefront" => open.clone(),
+            _ => BotId {
+                machine: "devbox".into(),
+                project: title.into(),
+            },
+        },
+        title: title.into(),
+        shape: shape.into(),
+        color: color.into(),
+        preview: says.into(),
+        at: now - i * 60_000,
+        ..Bot::default()
+    };
+    let mut bots = vec![
+        bot(
+            2,
+            "Storefront",
+            "ghost",
+            "purple",
+            "Merged, and the live checkout takes gift cards again.",
+        ),
+        bot(6, "Mobile app", "kitty", "teal", "Working…"),
+        bot(
+            21,
+            "Billing",
+            "toast",
+            "amber",
+            "Invoices for March went out",
+        ),
+        bot(
+            48,
+            "Docs",
+            "bunny",
+            "pink",
+            "The setup guide has pictures now",
+        ),
+        bot(
+            95,
+            "Support",
+            "pebble",
+            "green",
+            "Four questions answered, one for you",
+        ),
+        bot(
+            190,
+            "Research",
+            "ghost",
+            "blue",
+            "Three sources read, one still open",
+        ),
+    ];
+    bots[1].working = true;
+    bots[4].unread = 1;
+    s.apply(Event::Workspaces {
+        all: vec![Workspace {
+            id: "acme".into(),
+            name: "Acme".into(),
+            ..Workspace::default()
+        }],
+        current: "acme".into(),
+        me: Person {
+            id: "sam".into(),
+            name: "Sam Reed".into(),
+            picture: None,
+        },
+    });
+    s.apply(Event::Bots(bots));
+    s
+}
+
+pub const ALL: &[crate::Scene] = &[
+    ("story", |s| *s = story()),
+    ("words", |s| *s = chat(words)),
+    ("cards", |s| *s = chat(cards)),
+    ("charts", |s| {
+        *s = chat(charts);
+        for i in 0..3 {
+            s.apply(Event::Image {
+                attachment: format!("p{i}"),
+                bytes: png(i),
+            });
+        }
+        s.screens.chat.pictures.wait();
+    }),
+    ("empty", |s| *s = chat(|_| Vec::new())),
+];
