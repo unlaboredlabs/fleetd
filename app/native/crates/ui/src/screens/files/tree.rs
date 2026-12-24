@@ -78,6 +78,8 @@ impl Tree {
             Some(b'[') => Kind::Folded(value.items().map_or(0, Iterator::count) as u32),
             _ => Kind::Leaf,
         };
+        // Nothing to open: it reads as a value.
+        let kind = if kind == Kind::Folded(0) { Kind::Leaf } else { kind };
         Row {
             depth,
             kind,
@@ -224,9 +226,9 @@ impl Tree {
 
 fn key(r: &Row) -> String {
     match r.kind {
-        Kind::More(..) => format!("m{}", r.at.0),
-        Kind::Close => format!("c{}", r.at.0),
-        _ => format!("v{}", r.at.0),
+        Kind::More(..) => format!("line.m{}", r.at.0),
+        Kind::Close => format!("line.c{}", r.at.0),
+        _ => format!("line.v{}", r.at.0),
     }
 }
 
@@ -239,7 +241,7 @@ fn one(t: &'static Theme, tree: &Tree, i: usize) -> El {
     let left = f32::from(r.depth) * 16.0 + if branch { 0.0 } else { 16.0 };
     let line = row().w_full().min_h(22.0).pl(left).items_start().radius(radius::SM);
     let pressed = |line: El, says: String| {
-        line.key(format!("line.{}", key(r)))
+        line.key(key(r))
             .items_center()
             .hover_fill(t.hover)
             .cursor(rune::Cursor::Pointer)
@@ -279,6 +281,7 @@ fn one(t: &'static Theme, tree: &Tree, i: usize) -> El {
             let color = match raw.as_bytes().first() {
                 Some(b'"') => t.shiki_token_string,
                 Some(b't' | b'f' | b'n') => t.shiki_token_keyword,
+                Some(b'{' | b'[') => t.shiki_token_punctuation,
                 _ => t.shiki_token_constant,
             };
             let mut cut = raw.len().min(LONG);
@@ -371,7 +374,7 @@ mod tests {
     fn it_folds_and_unfolds() {
         let text = r#" {"a": 1, "b": {"c": [true, "x"], "d": null}, "e": []} "#;
         let mut tree = Tree::of(&text.into());
-        let folded = ["=Open(3)", " a=1", " b=Folded(2)", " e=Folded(0)", "=Close"];
+        let folded = ["=Open(3)", " a=1", " b=Folded(2)", " e=[]", "=Close"];
         assert_eq!(said(&tree), folded);
         tree.press(2);
         tree.press(3);

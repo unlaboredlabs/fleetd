@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use link::calls::files::{Ask, Artifact, Heard, Listing, Sent, Summary, To, Version, look};
 use link::calls;
+use link::calls::files::{Artifact, Ask, Heard, Listing, Sent, Summary, To, Version, look};
 use link::model::{Bot, BotId, Command, Event};
 use link::wire::Time;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -122,14 +122,17 @@ fn copied(rt: &mut Runtime<State>) -> String {
     };
     let key = Key::Command('c');
     rt.key(KeyEvent { key, mods });
-    rt.take_copy_request().expect("a copy").text
+    frames(rt);
+    rt.take_copy_request().expect("a copy").to_string()
 }
 
 #[test]
 fn a_report_opens_and_goes_back_to_an_older_version() {
     let (mut rt, from) = window();
     press(&mut rt, "a.sweep");
-    assert!(matches!(&asked(&from)[..], [Ask::Artifact { name, version: None, .. }] if name == "sweep"));
+    assert!(
+        matches!(&asked(&from)[..], [Ask::Artifact { name, version: None, .. }] if name == "sweep")
+    );
     assert!(files::wide(&rt.state));
     let got = Artifact {
         name: "sweep".into(),
@@ -147,14 +150,25 @@ fn a_report_opens_and_goes_back_to_an_older_version() {
     rt.invalidate();
     frames(&mut rt);
     press(&mut rt, "files.version");
-    assert!(rt.state.menu.as_ref().is_some_and(|m| m.is_at("files.version")));
+    assert!(
+        rt.state
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.is_at("files.version"))
+    );
 
     files::open_report(&mut rt.state, bot(), "sweep".into(), Some(1));
     rt.invalidate();
     frames(&mut rt);
     // The one that was on show stays until the other is here.
     assert!(rt.presented("files.version").is_some());
-    assert!(matches!(&asked(&from)[..], [Ask::Artifact { version: Some(1), .. }]));
+    assert!(matches!(
+        &asked(&from)[..],
+        [Ask::Artifact {
+            version: Some(1),
+            ..
+        }]
+    ));
 
     press(&mut rt, "files.back");
     assert!(matches!(asked(&from)[..], [Ask::Left]));
@@ -167,7 +181,9 @@ fn what_the_window_cant_show_goes_to_its_own_app_once() {
     let (mut rt, from) = window();
     press(&mut rt, "f.id.terms.zip");
     press(&mut rt, "f.id.terms.zip");
-    assert!(matches!(&asked(&from)[..], [Ask::Take { name, to: To::Open, .. }] if name == "terms.zip"));
+    assert!(
+        matches!(&asked(&from)[..], [Ask::Take { name, to: To::Open, .. }] if name == "terms.zip")
+    );
     assert!(!files::wide(&rt.state));
 }
 
@@ -176,14 +192,19 @@ fn a_table_is_picked_as_in_a_spreadsheet() {
     let (mut rt, from) = window();
     press(&mut rt, "f.id.stock.csv");
     assert!(matches!(&asked(&from)[..], [Ask::Look { name, .. }] if name == "stock.csv"));
-    looked(&mut rt, "stock.csv", "text/csv", "city,stock\nOslo,12\nBergen,9\nVoss,4");
+    looked(
+        &mut rt,
+        "stock.csv",
+        "text/csv",
+        "city,stock\nOslo,12\nBergen,9\nVoss,4",
+    );
     let [x, y, ..] = rt.presented("files.grid").expect("the table").0;
     // Two rows of heads, each of 26 points; numbers 44 wide beside them, and "city" 64.
     let at = |column: f32, row: f32| (x + 44.0 + 64.0 * column + 20.0, y + 26.0 * row + 13.0);
     let (ax, ay) = at(1.0, 2.0);
     let (bx, by) = at(1.0, 4.0);
     rt.pointer_down(ax, ay);
-    rt.pointer_moved(bx, by);
+    rt.pointer_move(bx, by);
     rt.pointer_up(bx, by);
     frames(&mut rt);
     assert_eq!(copied(&mut rt), "12\n9\n4");
