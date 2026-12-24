@@ -275,6 +275,12 @@ pub struct Sort {
     pub down: bool,
 }
 
+impl Default for Sort {
+    fn default() -> Sort {
+        NEWEST
+    }
+}
+
 pub const NEWEST: Sort = Sort { key: Key::Date, down: true };
 
 /// What a column sorts by, `order` giving an order's title. What is missing goes last either way.

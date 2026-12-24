@@ -1,0 +1,131 @@
+//! What stands over the page: its name, its two tabs, and the one row of filters.
+
+use rune::{Cx, El, Tx, col, el, row, text};
+
+use super::filters::{Filters, Range};
+use super::parts::{quiet, xs};
+use super::{Dialog, OFFLINE, TABS};
+use crate::State as App;
+use crate::icons;
+use crate::kit::{self, Item, Kind, Menu, button, icon_button, item};
+use crate::screens::Screen;
+use crate::screens::time::custom::Custom;
+use crate::screens::time::format::stamp;
+use crate::theme::{self, Theme, Weight};
+
+/// A page's row at the window's top edge: its name, a word about it, and what it has at the end.
+pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El>) -> El {
+    let t = theme::of(cx);
+    let mut bar = crate::shell::moves(row()).w_full().h(48.0).px(12.0).gap(8.0).items_center();
+    if s.shell.closed {
+        let left = cx.chrome_insets().leading;
+        let show = icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, |s: &mut App, _: &mut Tx| {
+            s.shell.closed = false
+        });
+        bar = bar.pl(left.max(12.0)).child(show.help("Show the sidebar"));
+    }
+    bar.child(text(title).font(theme::body().strong()).color(t.text).role("heading").level(1).truncate().pl(12.0))
+        .child(text(about.to_string()).font(theme::xs()).color(t.quiet).truncate().min_w(0.0))
+        .child(el().grow(1.0))
+        .children(end)
+}
+
+/// Output and Agent time; none in a workspace from before the figures, which has the second only.
+pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
+    if s.screens.factory.has == Some(false) {
+        return None;
+    }
+    let turn = |s: &mut App, to: Screen, _: &mut Tx| s.turn(to);
+    Some(super::parts::segmented(theme::of(cx), "factory.tabs", "Factory", &TABS, on, turn))
+}
+
+/// That it isn't connected, beside figures that are still there.
+pub(crate) fn offline(t: &Theme) -> El {
+    text(OFFLINE).font(theme::xs()).color(t.warning).role("status").truncate().min_w(0.0)
+}
+
+fn set(s: &mut App, change: impl FnOnce(&mut Filters)) {
+    change(&mut s.screens.factory.filters);
+    let kept = s.screens.factory.filters.text();
+    s.shell.keep(super::KEPT, &kept);
+    super::look(s);
+}
+
+pub fn compare(s: &mut App) {
+    set(s, |f| f.compare = !f.compare);
+}
+
+pub fn custom(s: &mut App, span: (i64, Option<i64>), _: &mut Tx) {
+    set(s, |f| (f.range, f.custom) = (Range::Custom, Some(span)));
+}
+
+fn ranges(s: &App) -> Vec<Item> {
+    let on = s.screens.factory.filters.range;
+    let one = |r: Range| {
+        let label = if r == Range::Custom { "Custom…" } else { r.label() };
+        let run = move |s: &mut App, _: &mut Tx| {
+            if r != Range::Custom {
+                return set(s, |f| f.range = r);
+            }
+            let page = &mut s.screens.factory;
+            page.custom = Custom::of(page.filters.custom, page.now);
+            page.dialog = Some(Dialog::Range);
+        };
+        item(label, run).checked(r == on).into()
+    };
+    Range::ALL.into_iter().map(one).collect()
+}
+
+fn bots(s: &App) -> Vec<Item> {
+    let on = s.screens.factory.bot.clone();
+    let mut bots: Vec<_> = s.bots.iter().collect();
+    bots.sort_by_key(|b| (b.title.to_lowercase(), b.id.clone()));
+    let all = item("All bots", |s, _| super::of_bot(s, None)).checked(on.is_none());
+    let mut out = vec![all.into(), Item::Line];
+    out.extend(bots.into_iter().map(|b| {
+        let id = b.id.clone();
+        let run = move |s: &mut App, _: &mut Tx| super::of_bot(s, Some(id.clone()));
+        item(b.title.clone(), run).checked(on.as_ref() == Some(&b.id)).into()
+    }));
+    out
+}
+
+fn opens(s: &mut App, key: &'static str, label: &'static str, items: fn(&App) -> Vec<Item>) {
+    s.menu = Some(Menu::under(key, label, items));
+}
+
+/// The range first, then the bot, then the period before.
+pub fn filters(s: &App, cx: &Cx<App>) -> El {
+    let t = theme::of(cx);
+    let page = &s.screens.factory;
+    let f = page.filters;
+    let open = |key: &str| s.menu.as_ref().is_some_and(|m| m.is_at(key));
+    let bot = page.bot.as_ref().map_or("All bots".into(), |b| super::bot_title(s, b));
+    let (since, until) = f.period(page.now);
+    let words = format!("{} to {}", stamp(since), until.map_or("now".into(), stamp));
+    let (kind, label) = if f.compare {
+        (Kind::Secondary, "Comparing with the period before")
+    } else {
+        (Kind::Quiet, "Compare with the period before")
+    };
+    let range = kit::chip(t, "factory.range", f.range.label(), open("factory.range"), |s: &mut App| {
+        opens(s, "factory.range", "Range", ranges)
+    });
+    let bot = kit::chip(t, "factory.bot", bot, open("factory.bot"), |s: &mut App| opens(s, "factory.bot", "Bot", bots));
+    let press = |s: &mut App| compare(s);
+    let bar = row()
+        .role("toolbar")
+        .label("Filters")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .py(8.0)
+        .px(16.0)
+        .child(range)
+        .child(bot)
+        .child(button(cx, "factory.compare", label, kind, press).build().checked(f.compare))
+        .child(el().grow(1.0))
+        .child(quiet(t, words).font(xs()));
+    col().w_full().child(bar).child(el().w_full().h(1.0).fill(t.hairline))
+}
