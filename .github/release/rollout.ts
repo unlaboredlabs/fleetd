@@ -494,15 +494,37 @@ async function readRolloutAsync(): Promise<Rollout> {
   }
   return readJsonAsync("rollout.json", parseRollout, { builds: [] });
 }
+/** Edge's rollout as it is now, when its two files don't both hold it: what rollout.signed holds, checked, or
+ * rollout.json's builds while there is no signed file yet. Undefined when both hold the same, or nothing is listed. */
+function apart(): Rollout | undefined {
+  if (!SIGNS) return undefined;
+  const signed = readSigned();
+  if (signed === undefined) {
+    const plain = readJson("rollout.json", parseRollout, { builds: [] });
+    return plain.builds.length > 0 ? plain : undefined;
+  }
+  try {
+    if (JSON.stringify(readJson("rollout.json", parseRollout, { builds: [] })) === JSON.stringify(signed)) return undefined;
+  } catch {
+    // A rollout.json that doesn't read is one that doesn't hold it.
+  }
+  return signed;
+}
 /** A changed rollout goes up under a higher serial than any before it: the time, so one made anew never goes lower.
- * One whose two files don't both hold it (a write cut short or crossed, a rollout.json that isn't the signed one, no
- * signed file yet) is written again too, both files from the one read here. */
+ * With nothing to change, edge's two files are still written again when they don't both hold its rollout (a write cut
+ * short or crossed, a rollout.json that isn't the signed one, no signed file yet): from what edge holds at that moment
+ * (apart), never from what this run read earlier, so a build or a flag another run wrote meanwhile stays. */
 const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
   updateJson(
     readRollout,
     "rollout.json",
     (r) => {
-      if (!change(r) && (r.builds.length === 0 || bothHold(r))) return false;
+      if (!change(r)) {
+        const now = apart();
+        if (now === undefined) return false;
+        for (const key of Object.keys(r)) delete (r as Record<string, unknown>)[key];
+        Object.assign(r, now);
+      }
       r.serial = Math.max(Date.now(), (r.serial ?? 0) + 1);
       return true;
     },

@@ -49,6 +49,13 @@ if (cmd === "view") {
   if (!existsSync(join(dir, name))) fail("no assets match the file pattern");
   mkdirSync(flag("-D"), { recursive: true });
   copyFileSync(join(dir, name), join(flag("-D"), name));
+  // GH_LANDS=<dir>: another run's whole write (the files in <dir>) lands right after this one first reads
+  // rollout.signed, once.
+  const lands = process.env.GH_LANDS;
+  if (lands && name === "rollout.signed" && existsSync(lands)) {
+    for (const f of readdirSync(lands)) copyFileSync(join(lands, f), join(dir, f));
+    rmSync(lands, { recursive: true });
+  }
 } else if (cmd === "upload") {
   if (!existsSync(dir)) fail("release not found");
   for (const f of rest.filter((a) => !a.startsWith("--"))) copyFileSync(f, join(dir, basename(f)));
@@ -269,6 +276,35 @@ test("a write another run's signed file crossed is made again: the build is in b
   expect(out).toContain("another write crossed this one; trying again");
   expect(parseRollout(f.signed()).builds.map((b) => b.build)).toEqual(["0.9.21", "0.9.20"]);
   expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
+});
+
+test("a tick with nothing to change leaves what another run wrote while it ran: a build added, a halt", async () => {
+  const f = fresh("mid-tick");
+  await rollout(["add"], f.dist, f.add);
+  await rollout(["urgent", "0.9.20"], ROOT, { GH_ROOT: f.root });
+  const files = ["rollout.signed", "rollout.json"];
+  const held = () => files.map((name) => readFileSync(f.edge(name)));
+  const was = held();
+  mkdirSync(join(f.root, "build-0.9.21"), { recursive: true });
+  const writes = [
+    () => rollout(["halt", "0.9.20"], ROOT, { GH_ROOT: f.root }),
+    () => rollout(["add"], f.dist, { ...f.add, BUILD: "0.9.21", VERSION: "0.9.21+20261224.2222222", RELEASE_SHA: "2".repeat(40) }),
+  ];
+  for (const [i, write] of writes.entries()) {
+    // What the other run writes, kept aside, with edge back as the tick first reads it.
+    await write();
+    const wrote = held();
+    const lands = join(f.root, `lands-${i}`);
+    mkdirSync(lands);
+    for (const [n, name] of files.entries()) {
+      writeFileSync(join(lands, name), wrote[n]!);
+      writeFileSync(f.edge(name), was[n]!);
+    }
+    await rollout(["tick"], ROOT, { GH_ROOT: f.root, GH_LANDS: lands });
+    expect(existsSync(lands)).toBe(false);
+    expect([i, ...held().map((bytes, n) => Buffer.from(bytes).equals(Buffer.from(wrote[n]!)))]).toEqual([i, true, true]);
+    for (const [n, name] of files.entries()) writeFileSync(f.edge(name), was[n]!);
+  }
 });
 
 test("a key the programs' list doesn't name, or no key in fleetd's own repo, stops the write before anything goes up", async () => {
