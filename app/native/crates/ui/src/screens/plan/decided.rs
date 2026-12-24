@@ -253,16 +253,6 @@ pub fn escape(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Escape closes what is being changed, and then the decisions. The panel has the keyboard still.
-pub fn escape(s: &mut App, tx: &mut Tx) {
-    if this(s).is_some_and(|h| h.form.is_some()) {
-        cancel(s);
-    } else {
-        back(s, tx);
-        tx.focus(format!("panel.{:?}", Tab::History), false);
-    }
-}
-
 pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     let none = Held::default();
     let this = this(s).unwrap_or(&none);
