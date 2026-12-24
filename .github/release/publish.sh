@@ -9,6 +9,10 @@
 # previous run's assets, checksums and versions for it. These files go up last, so a reader never sees checksums for
 # assets that are not there yet.
 #
+# release.json also goes up signed, as release.signed (sign.sh, with the updates key): the one file fleetd's programs
+# and site/install.sh take a build and its checksums from (fleetd/src/update/signed.ts). release.json and SHA256SUMS
+# stay as they are beside it, for the builds from before it. The nightly copy has none: only those builds read it.
+#
 # Edge replaces its assets in place, and GitHub's downloads can hand one reader files of two builds (a cache's older
 # SHA256SUMS beside the next build's binary). So each CLI build and desktop app package also goes up pinned, under a
 # name with the first 16 hex digits of its SHA-256 (pinned.sh) that never changes once uploaded, and release.json's
@@ -48,7 +52,7 @@
 # no longer waits the 2 minutes they take.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
-# built; GITHUB_SHA without it), GITHUB_REF_NAME.
+# built; GITHUB_SHA without it), GITHUB_REF_NAME, UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
 set -euo pipefail
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -178,6 +182,10 @@ jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --a
     appVersion: (if $app == "true" then $version else $p.appVersion end),
     appCommit: (if $app == "true" then $commit else $p.appCommit end)
   } + (if ($sha | length) > 0 then {sha256: $sha} else {} end) | with_entries(select(.value != null))' > release.json
+# Signed before anything goes up: a key that isn't the one fleetd's programs check with stops the publish here.
+"$here/sign.sh" release release.json release.signed
+signed=()
+if [ -f release.signed ]; then signed=(./release.signed); fi
 cat SHA256SUMS release.json
 jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
 
@@ -228,7 +236,9 @@ upload() {
   shift 2
   upload_many "$to" "${assets[@]}"
   if [ $# -gt 0 ]; then upload_many "$to" "$@"; fi
-  upload_many "$to" "$lists/SHA256SUMS" "$lists/release.json" changes.json
+  local listed=("$lists/SHA256SUMS" "$lists/release.json" changes.json)
+  if [ -f "$lists/release.signed" ]; then listed+=("$lists/release.signed"); fi
+  upload_many "$to" "${listed[@]}"
   for name in "${retired[@]}"; do gh release delete-asset "$to" "$name" -y 2>/dev/null || true; done
   echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/$to"
 }
@@ -276,7 +286,7 @@ if [ "$CHANNEL" = edge ]; then
     # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
     upload_many edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
     if [ ${#feeds[@]} -gt 0 ]; then upload_many edge "${feeds[@]}"; fi
-    upload_many edge ./SHA256SUMS ./release.json changes.json
+    upload_many edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
     keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
       pin="$(pinned "$name" "$sum")"
       printf '%s\n%s\n' "$pin" "$pin.blockmap"

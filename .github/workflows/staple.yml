@@ -44,4 +44,6 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          # Signs the release.json it rewrites (.github/release/sign.sh): main's scripts only.
+          UPDATES_PRIVATE_KEY_PEM: ${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}
         run: .github/release/macos-staple.sh

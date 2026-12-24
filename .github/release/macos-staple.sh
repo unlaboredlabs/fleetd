@@ -13,7 +13,7 @@
 # accepted submission of the app whose ticket matches. Then it staples, requires Gatekeeper to say
 # "accepted, source=Notarized Developer ID", and replaces the zip and its SHA256SUMS line as publish.sh writes them:
 # the new zip and its blockmap go up pinned too (pinned.sh), before the feed that names them, and release.json's sha256
-# line for the zip (when it pins its builds) goes up last, with SHA256SUMS.
+# line for the zip (when it pins its builds) goes up last, with SHA256SUMS, and signed again as release.signed (sign.sh).
 # Without SUBMISSION, "nothing to do yet" (no notary key, an edge build running, nothing accepted) exits 0. With it,
 # the submission must cover the app.
 #
@@ -21,7 +21,7 @@
 # its own: TAG=edge (TAG=nightly means it too) staples edge, then copies edge's app zip, its feed (with the copy's
 # nightly-named version, naming the plain zip, as nightly holds no pins) and edge's SHA256SUMS to nightly whenever nightly's line for the zip differs from edge's. So
 # both hold the same bytes under the same checksums, and a copy cut short is made on the next run.
-# Env: TAG, GH_TOKEN, NOTARY_KEY_ID, NOTARY_ISSUER, NOTARY_KEY_P8_BASE64, optional SUBMISSION.
+# Env: TAG, GH_TOKEN, NOTARY_KEY_ID, NOTARY_ISSUER, NOTARY_KEY_P8_BASE64, UPDATES_PRIVATE_KEY_PEM, optional SUBMISSION.
 set -euo pipefail
 : "${TAG:?}"
 if [ "$TAG" = nightly ]; then TAG=edge; fi
@@ -147,6 +147,9 @@ for s in sorted(json.load(sys.stdin)["history"], key=lambda s: s["createdDate"],
   if [ -f "$work/release.json" ] && jq -e '.sha256' "$work/release.json" > /dev/null; then
     jq --arg a "$asset" --arg s "$sum" '.sha256[$a] = $s' "$work/release.json" > "$work/out/release.json"
     lists+=("$work/out/release.json")
+    # And the signed file fleetd's programs read it from (sign.sh), which would else go on naming the unstapled zip.
+    "$here/sign.sh" release "$work/out/release.json" "$work/out/release.signed"
+    [ ! -f "$work/out/release.signed" ] || lists+=("$work/out/release.signed")
   fi
   awk 'NR == FNR { built[$2] = 1; next } !($2 in built)' "$work/new" "$work/SHA256SUMS" | cat "$work/new" - | sort -k2 > "$work/out/SHA256SUMS"
   cat "$work/out/SHA256SUMS"
