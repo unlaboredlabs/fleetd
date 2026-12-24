@@ -5732,7 +5732,7 @@
       "oneOf": [
         {
           "const": "queue",
-          "description": "Enter, \"add to the lead's queue\": taken in at the agent's next tool boundary, as its own turn. Never cuts a\nrunning tool.",
+          "description": "Enter, \"add to the lead's queue\": taken in at the agent's next tool boundary. Never cuts a\nrunning tool.",
           "type": "string"
         },
         {

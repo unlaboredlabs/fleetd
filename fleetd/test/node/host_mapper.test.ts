@@ -122,7 +122,7 @@ function replay(name: string, beforeExit: (m: StreamMapper) => void = () => {}):
       if (msg.type === "user") {
         const runId: string = msg.uuid;
         out.sent.push(runId);
-        const mode: SendMode = msg.priority === "now" ? "boundary" : steer && steer[0] === runId && steer[1] === "steer-send-now" ? "now" : "plain";
+        const mode: SendMode = steer?.[0] !== runId ? "plain" : steer[1] === "steer-send-now" ? "now" : steer[1] === "steer-joined" ? "boundary" : "plain";
         const lines = mapper.send(runId, msg.message.content, mode);
         expect(lines.length).toBe(1);
         ours = lines[0]!;
@@ -317,10 +317,10 @@ test("a turn the model refused fails as refused, from the stream's stop reason, 
 });
 
 test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usage Review never double-counts cumulative total_cost_usd", () => {
-  // Real 2-turn recorded fixture (total_cost_usd 0.00012009 then cumulative 0.00032223).
-  const steer = replay("claude-2.1.302-steer-boundary.jsonl");
+  // Real 2-turn recorded fixture (total_cost_usd 0.00013609 then cumulative 0.00037812).
+  const steer = replay("claude-2.1.302-steer-send-now.jsonl");
   const steerRunSpans = steer.spans.filter((s) => s.kind === "run");
-  expect(steerRunSpans.map((s) => s.extra?.costUsd)).toEqual([0.00012, 0.000202]);
+  expect(steerRunSpans.map((s) => s.extra?.costUsd)).toEqual([0.000136, 0.000242]);
   const steerUsage = reviewUsage(
     steerRunSpans.map((s) => ({
       model: s.extra?.model ?? "claude-haiku-5-5",
@@ -329,7 +329,7 @@ test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usag
       extra: JSON.stringify(s.extra),
     })),
   );
-  expect(steerUsage?.costUsd).toBe(0.000322);
+  expect(steerUsage?.costUsd).toBe(0.000378);
 
   // Two turns in one review session (e.g. nudged reviewer): running totals 1.0 then 1.5 -> per-run deltas 1.0 and 0.5 -> Usage Review total 1.5 (not 2.5).
   const mapper = new StreamMapper("rev-1", () => undefined);

@@ -523,6 +523,8 @@ type Live = {
   watching: Map<string, number>;
   /** Queued runs explicitly withdrawn via `withdraw` (`by_stop: false`), so their end doesn't re-queue their message. */
   withdrawn: Set<string>;
+  /** Queued runs the node withdrew with a stop (`#stopTurn`): dropped by the stop, not by `withdraw`. */
+  stopped: Set<string>;
   /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
    * for another never goes to it (`#onItsAccount`). */
   account?: ClaudeAccount;
@@ -911,7 +913,7 @@ export class SessionService {
   #newLive(link: HostLink, secrets: [string, string][]): Live {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
-    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set() };
+    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set(), stopped: new Set() };
   }
 
   /** The original user message stays unchanged for deduplication. A known-unread retry also
@@ -2320,7 +2322,7 @@ export class SessionService {
     }
     if (recorded.held) {
       if (!session?.summary.activeRunId) this.#restartLegacy(id);
-      if (mode === "now") live?.link.send("Interrupt");
+      if (mode === "now" && live) this.#stopTurn(id, live);
       return { queued: true };
     }
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
@@ -2342,13 +2344,9 @@ export class SessionService {
       return recorded;
     }
     const row = this.store.session(id);
-    // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
-    // stop in their place: claude reads a note that it was fleetd's. Antigravity's and Codex's turns skip nothing.
-    const handed = mode === "boundary" && recorded.queued && !offClaudeModel(row?.summary.model ?? "");
-    const sent = handed ? claude.handedOver(text) : text;
     const send = async () => {
       try {
-        await this.#dispatch(id, { Send: { run_id: runId, text: sent, mode } });
+        await this.#dispatch(id, { Send: { run_id: runId, text, mode } });
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
@@ -2654,6 +2652,7 @@ export class SessionService {
       if (!group || !summary.turnRunIds?.length || summary.turnRunIds.some(input => groups.get(input) !== group) ||
         this.store.runs(id).some(run => isActive(run.status) && groups.get(run.id) !== group)) command.Send.mode = "plain";
     }
+    if (command.Send.mode === "boundary" && this.#cutsForBoundary(id, live)) command.Send.mode = "plain";
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     // Record provenance before handoff: a replacement node can adopt the host immediately after send.
@@ -2675,6 +2674,30 @@ export class SessionService {
         delete c.row.local.unsentRunIds;
       });
     }
+  }
+
+  /** A Claude host an older fleetd started, which runs on through an update: its `boundary` ends the turn and drops its
+   * calls, so such a message goes to it as `plain`, which its Claude reads right after the calls. */
+  #cutsForBoundary(id: string, live: Live): boolean {
+    return !live.link.registration.boundaryJoins && !offClaudeModel(this.#session(id).summary.model);
+  }
+
+  /** Ends the running turn, and with it the messages that wait on it. A host's stop withdraws those itself, except the
+   * ones an older host got as `plain` (`#cutsForBoundary`): the node withdraws them. */
+  #stopTurn(id: string, live: Live): void {
+    live.link.send("Interrupt");
+    if (!this.#cutsForBoundary(id, live)) return;
+    const steers = this.#session(id).local.queuedSteers ?? [];
+    for (const run of this.store.runs(id)) {
+      if (run.status !== "queued" || !steers.includes(run.id)) continue;
+      live.stopped.add(run.id);
+      live.link.send({ Withdraw: { run_id: this.#sentAs(live, run.id) } });
+    }
+  }
+
+  /** The uuid `runId` waits under in the agent: a run sent again (`#resend`) waits under its newest. */
+  #sentAs(live: Live, runId: string): string {
+    return [...live.aliases].findLast(([, run]) => run === runId)?.[0] ?? runId;
   }
 
   /** The fleetd run id of claude's user-message uuid. */
@@ -3544,10 +3567,11 @@ exec /bin/sh "$@"
             break;
           case "Withdrawn": {
             const run = this.#resolve(live, body.run_id);
-            if (body.cancelled && !body.by_stop) live.withdrawn.add(run);
+            const byStop = live.stopped.delete(run) || !!body.by_stop;
+            if (body.cancelled && !byStop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, !!body.by_stop));
+            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, byStop));
             break;
           }
           default:
@@ -4573,9 +4597,7 @@ exec /bin/sh "$@"
     if (this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
     if (!live || !queued) return { kind: "withdrawn", cancelled: false };
     const answered = new Promise<boolean>((resolve) => this.#withdrawWaiters.set(runId, resolve));
-    // A run sent again (`#resend`) waits in the agent under its newest uuid.
-    const sentAs = [...live.aliases].findLast(([, run]) => run === runId)?.[0] ?? runId;
-    const cancelled = live.link.send({ Withdraw: { run_id: sentAs } })
+    const cancelled = live.link.send({ Withdraw: { run_id: this.#sentAs(live, runId) } })
       ? await Promise.race([answered, Bun.sleep(WITHDRAW_WAIT_MS).then(() => false)])
       : false;
     this.#withdrawWaiters.delete(runId);
@@ -4638,7 +4660,7 @@ exec /bin/sh "$@"
     }
     live.ending = cause;
     if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
-    live.link.send("Interrupt");
+    this.#stopTurn(id, live);
     setTimeout(() => {
       if (this.#live.get(id) !== live) return;
       const still = this.store.runs(id).some((r) => r.id === active.id && isActive(r.status));
@@ -5212,7 +5234,7 @@ exec /bin/sh "$@"
       if (this.store.newestItems(id, 20)[0].some((i) => i.status === "running")) continue;
       console.log(`${nowIso()} INFO claude said nothing since the machine woke; interrupting it to resume the run {"sessionId":"${id}"}`);
       live.slept = run;
-      live.link.send("Interrupt");
+      this.#stopTurn(id, live);
       setTimeout(() => {
         if (this.#live.get(id) !== live || live.slept === undefined) return;
         live.closing = true;

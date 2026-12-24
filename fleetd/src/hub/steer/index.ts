@@ -1,6 +1,6 @@
 // Steering: a person's (or a lead's) words to a running agent, sent straight to
-// its thread as one short message, never through the wake debounce or with the digest. `queue` lands at the agent's
-// next tool boundary as its own turn; `now` stops its current step. Every steer has a receipt the node decides from
+// its thread as one short message, never through the wake debounce or with the digest. `queue` is read once
+// the agent's running tool calls finish and never cuts one; `now` stops its current step. Every steer has a receipt the node decides from
 // claude's own frames, stored here and emitted as `steer.*` events.
 import type { KnownHubEventType, ProjectRef, Steer, SteerBy, SteerMode, SteerStage, SteerTarget, Task, ThreadRef } from "../../shared/contracts.ts";
 import { companyOf } from "../../shared/ai_models.ts";

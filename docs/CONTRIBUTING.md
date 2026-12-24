@@ -15,7 +15,9 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   (`fleetd session-host`, `runner/host/`) that outlives the node. Claude's stream-json output is not a stable public
   API, so the runner accepts a pinned `claude` version range, and fixture tests
   (`fleetd/test/fixtures/runner/claude-<version>-*.jsonl`) hold it to recorded output. Widening the range may mean
-  re-recording the fixtures in the same PR. Antigravity and Grok Build speak ACP. For Grok Build, update the version
+  re-recording the fixtures in the same PR. How a message joins a busy turn is held to the real one by
+  `CLAUDE_TEST_BIN=/absolute/path/to/claude bun test test/node/claude_steer.test.ts` (from `fleetd/`, no key, a stand-in
+  model); without it the test runs on `fake-claude.ts`. Antigravity and Grok Build speak ACP. For Grok Build, update the version
   and platform hashes together in `grok_spec.ts` and check `grok agent stdio` with `--no-subagents` and the xAI
   API key relay. OpenAI sessions use the official Codex
   app-server over stdio. The node installs `codex` and its sibling `codex-code-mode-host` in its own directory,
