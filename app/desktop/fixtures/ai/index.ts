@@ -169,6 +169,23 @@ function endpoints(f: Fixture, { trouble = {}, canEdit = true }: { trouble?: Tro
   return f;
 }
 
+/** Flags and variables of the coding tools; `trouble`: a flag a newer tool refuses, and a value a computer lacks. */
+function options(f: Fixture, { trouble = false, canEdit = true }: { trouble?: boolean; canEdit?: boolean } = {}): Fixture {
+  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "tool_options"] };
+  const machine = isObject(f.snapshot) && Array.isArray(f.snapshot["machines"]) && isObject(f.snapshot["machines"][0]) ? asText(f.snapshot["machines"][0]["machineId"]) : "devbox";
+  const tool = (id: string, name: string, flags = "", variables: JsonObject[] = [], more: JsonObject = {}): JsonObject => ({ tool: id, name, flags, variables, ...more });
+  const tools = [
+    tool("claude", "Claude Code", "--max-turns 200 --betas context-1m", [{ name: "HTTPS_PROXY" }, { name: "MAX_MCP_OUTPUT_TOKENS" }]),
+    tool("codex", "Codex", "-c tool_output_token_limit=20000 --no-alt-screen", [{ name: "HTTPS_PROXY", ...(trouble ? { missingOn: [machine] } : {}) }], trouble ? { dropped: [{ machineId: machine, names: ["--no-alt-screen"], at: AT }] } : {}),
+    tool("antigravity", "Antigravity"),
+    tool("grok", "Grok Build"),
+    tool("opencode", "OpenCode"),
+  ];
+  f.drop("tool_options_get").answer("tool_options_get", {}, { canEdit, tools });
+  f.answer("tool_options_set", undefined, { tool: tools[1] ?? {}, failure: "error: unexpected argument '--no-colour' found", next: "Nothing was saved." }, 900);
+  return f;
+}
+
 export default defineGroup({
   fixtures: (base) => {
     const made = (name: string, note: string, on: readonly Built[], me: "owner" | "member" = "owner"): Fixture => {
@@ -204,6 +221,9 @@ export default defineGroup({
       }),
       member,
       removed,
+      options(endpoints(made("ai-options", "Flags and variables of the coding tools", all))),
+      options(endpoints(made("ai-options-dropped", "A flag a newer Codex refuses", all)), { trouble: true }),
+      options(endpoints(made("ai-options-member", "Flags and variables as a member reads them", all, "member"), { canEdit: false }), { canEdit: false }),
     ];
   },
 });

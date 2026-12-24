@@ -1,0 +1,237 @@
+// @vitest-environment happy-dom
+// Settings › AI & models › Flags and variables: what is refused while it is typed, what a save sends and says, what was
+// left out, what stays typed, and what a member reads.
+import { act } from "react";
+import { expect, it, vi } from "vitest";
+import type { ToolOptionsEntry, ToolOptionsSetOutput } from "../../../../shared/contracts";
+import { createDataLayer } from "../../../src/data/queries";
+import { DataProvider } from "../../../src/data/react";
+import { UiProvider } from "../../../ui";
+import { click, domRoot, fakeHub, settle } from "../../dom.test-util";
+import { DetailHost } from "../ListDetail";
+import { optionsFor, searchSettings } from "../search";
+import { ToolOptions } from "./ToolOptions";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.hoisted(() => {
+  (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
+});
+
+const SECRET = "http://made-up:hunter2@proxy.example:8080";
+let canEdit: boolean;
+let serves: boolean;
+let tools: ToolOptionsEntry[];
+/** What the page handed main to seal and send, and what the hub answers. */
+let handed: { tool: string; flags: string; variables: { name: string; value?: string }[] }[];
+let answers: (entry: ToolOptionsEntry) => ToolOptionsSetOutput;
+
+const dom = domRoot({
+  before: () => {
+    canEdit = true;
+    serves = true;
+    tools = [
+      { tool: "claude", name: "Claude Code", flags: "", variables: [] },
+      { tool: "codex", name: "Codex", flags: "--no-alt-screen", variables: [{ name: "HTTPS_PROXY" }] },
+    ];
+    handed = [];
+    answers = (tool) => ({ tool, next: "Codex started with them. Each session uses them from its next start." });
+    vi.stubGlobal("fleetd", {
+      platform: "linux",
+      fixture: null,
+      secret: {
+        toolOptions: (_hub: string, request: (typeof handed)[number]) => {
+          handed.push(request);
+          const was = tools.find((t) => t.tool === request.tool);
+          if (was === undefined) throw new Error("no such tool");
+          const out = answers({ ...was, flags: request.flags, variables: request.variables.map((v) => ({ name: v.name })) });
+          if (out.failure === undefined) tools = tools.map((t) => (t.tool === request.tool ? out.tool : t));
+          return Promise.resolve({ ok: true, output: out });
+        },
+      },
+    });
+  },
+  after: () => vi.unstubAllGlobals(),
+});
+
+const rest = async () => {
+  for (let i = 0; i < 4; i++) await settle();
+};
+const render = async () => {
+  const fake = fakeHub((tool) => (tool === "tool_options_get" ? Promise.resolve({ ok: true as const, output: { canEdit, tools } }) : Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } })));
+  await act(async () => {
+    dom.root.render(
+      <UiProvider>
+        <DataProvider layer={createDataLayer(fake.hub)}>
+          <DetailHost>
+            <ToolOptions />
+          </DetailHost>
+        </DataProvider>
+      </UiProvider>,
+    );
+    await Promise.resolve();
+  });
+  await act(async () => {
+    fake.push({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: serves ? ["tool_options"] : [] } });
+    fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
+    await Promise.resolve();
+  });
+  await rest();
+  return fake;
+};
+
+const shown = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter((x) => x.closest("[hidden]") === null);
+const one = (selector: string): HTMLElement => {
+  const [el] = shown(selector);
+  if (el === undefined) throw new Error(`no ${selector}`);
+  return el;
+};
+const row = async (name: string) => {
+  await click(one(`[role='listitem'][aria-label='${name}'] button`));
+  await rest();
+};
+const press = async (name: string) => {
+  const b = shown("button").find((x) => x.textContent === name || x.getAttribute("aria-label") === name);
+  if (b === undefined) throw new Error(`no ${name} button`);
+  await click(b);
+  await rest();
+};
+const has = (name: string) => shown("button").some((x) => x.textContent === name || x.getAttribute("aria-label") === name);
+const type = async (el: HTMLElement, text: string) => {
+  await act(async () => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await settle();
+};
+const flags = () => one("textarea") as HTMLTextAreaElement;
+const names = () => shown("input[aria-label='Name']") as HTMLInputElement[];
+const alerts = () => shown("[role='alert']").map((x) => x.textContent);
+const codex = async () => {
+  await row("Flags and variables");
+  await row("Codex");
+};
+
+it("is one line that opens the tools, each with how much it has", async () => {
+  await render();
+  await row("Flags and variables");
+  expect(one("[role='listitem'][aria-label='Codex']").textContent).toContain("1 flag, 1 variable");
+  expect(one("[role='listitem'][aria-label='Claude Code']").textContent).toContain("None");
+  await row("Codex");
+  expect(one("[data-screen]").dataset["screen"]).toBe("settings.ai.options.tool");
+  expect(has("Test and save")).toBe(false);
+});
+
+it("isn't there on a workspace that doesn't take them, nor in its search", async () => {
+  serves = false;
+  await render();
+  expect(document.body.textContent).toBe("");
+  const found = (on: boolean) => searchSettings("environment variables", optionsFor(false, true, false, false, false, false, true, false, true, on)).some((o) => o.key === "ai.options");
+  expect([found(true), found(false)]).toEqual([true, false]);
+});
+
+it("refuses fleetd's own flag while it is typed, with the reason, and says nothing of a flag half typed", async () => {
+  await render();
+  await codex();
+  for (const half of ["-", "--", "--color '"]) {
+    await type(flags(), half);
+    expect(alerts(), half).toEqual([]);
+  }
+  await type(flags(), "--color always --model gpt-6");
+  expect(alerts()).toEqual(["--model can't be set here. fleetd starts it on the model picked in AI & models."]);
+  await press("Test and save");
+  expect(handed).toEqual([]);
+  await type(flags(), "--color 'always");
+  await press("Test and save");
+  expect(alerts()).toEqual(["A quote isn't closed."]);
+  expect(handed).toEqual([]);
+});
+
+it("refuses a variable of fleetd's own by name, and one with no value once it is saved", async () => {
+  await render();
+  await codex();
+  await press("Add a variable");
+  await type(names()[1] as HTMLElement, "OPENAI_API_KEY");
+  expect(alerts()).toEqual(["OPENAI_API_KEY can't be set here. Keys, sign-ins and addresses are set in AI & models, so work is paid by the right account."]);
+  await type(names()[1] as HTMLElement, "HTTPS_PROXY");
+  expect(alerts()).toEqual(["HTTPS_PROXY is there twice."]);
+  await type(names()[1] as HTMLElement, "MY_TOOL");
+  expect(alerts()).toEqual([]);
+  await press("Test and save");
+  expect(alerts()).toEqual(["Type its value, or remove it."]);
+  expect(handed).toEqual([]);
+});
+
+it("sends what was typed, keeps a saved value nobody typed over, and forgets the typed one", async () => {
+  await render();
+  await codex();
+  await type(flags(), "--no-alt-screen -c tool_output_token_limit=20000");
+  await press("Add a variable");
+  // Pasted as NAME=value, it fills both, and the value's own "=" stays.
+  await type(names()[1] as HTMLElement, `MY_PROXY=${SECRET}?a=b`);
+  await press("Test and save");
+  expect(handed).toMatchObject([{ tool: "codex", flags: "--no-alt-screen -c tool_output_token_limit=20000", variables: [{ name: "HTTPS_PROXY" }, { name: "MY_PROXY", value: `${SECRET}?a=b` }] }]);
+  expect(handed[0]?.variables[0]).toEqual({ name: "HTTPS_PROXY" });
+  expect(has("Test and save")).toBe(false);
+  expect(names().map((n) => n.value)).toEqual(["HTTPS_PROXY", "MY_PROXY"]);
+  expect(shown("input").some((i) => (i as HTMLInputElement).value.includes("hunter2"))).toBe(false);
+});
+
+it("says what the tool said when it didn't start, and keeps what was typed", async () => {
+  answers = () => ({ tool: tools[1] as ToolOptionsEntry, failure: "error: unexpected argument '--no-colour' found", next: "Nothing was saved." });
+  await render();
+  await codex();
+  await type(flags(), "--no-colour");
+  await press("Test and save");
+  expect(alerts()).toEqual(["Codex didn't start with these, so nothing was saved. It said: error: unexpected argument '--no-colour' found"]);
+  expect(flags().value).toBe("--no-colour");
+  expect(has("Test and save")).toBe(true);
+});
+
+it("keeps what was typed when its page is left, and says so on the way", async () => {
+  await render();
+  await codex();
+  await type(flags(), "--color always");
+  await press("Back to Flags and variables");
+  expect(one("[role='listitem'][aria-label='Codex']").textContent).toContain("not saved");
+  await press("Back to AI & models");
+  expect(one("[role='listitem'][aria-label='Flags and variables']").textContent).toContain("not saved");
+  await codex();
+  expect(flags().value).toBe("--color always");
+  await press("Discard");
+  expect(flags().value).toBe("--no-alt-screen");
+});
+
+it("never saves over what someone else saved meanwhile", async () => {
+  const fake = await render();
+  await codex();
+  await type(flags(), "--color always");
+  tools = tools.map((t) => (t.tool === "codex" ? { ...t, flags: "--theirs" } : t));
+  await act(async () => {
+    fake.push({ t: "event", event: { seq: 2, at: "2026-12-24T09:00:00.000Z", type: "tool_options.changed", summary: "Changed", data: { tool: "codex" } } } as never);
+    await new Promise((r) => setTimeout(r, 300));
+  });
+  await rest();
+  expect(document.body.textContent).toContain("Someone else changed Codex's flags or variables while you typed.");
+  expect(has("Test and save")).toBe(false);
+  await press("Discard mine");
+  expect(flags().value).toBe("--theirs");
+});
+
+it("says what a newer tool no longer takes, on the way to it and on its page", async () => {
+  tools = tools.map((t) => (t.tool === "codex" ? { ...t, dropped: [{ machineId: "devbox", names: ["--no-alt-screen"], at: "2026-12-24T09:00:00.000Z" }] } : t));
+  await render();
+  expect(one("[role='listitem'][aria-label='Flags and variables']").textContent).toContain("1 left out");
+  await codex();
+  expect(one("[role='status']").textContent).toContain("On devbox, Codex no longer takes --no-alt-screen, so it starts without it");
+});
+
+it("shows a member the flags and the variables' names, with nothing to change", async () => {
+  canEdit = false;
+  await render();
+  await codex();
+  expect(shown("pre").map((x) => x.textContent)).toEqual(["--no-alt-screen", "HTTPS_PROXY"]);
+  expect(shown("input, textarea")).toEqual([]);
+  expect(shown("[data-screen='settings.ai.options.tool'] button").map((b) => b.getAttribute("aria-label"))).toEqual(["Back to Flags and variables"]);
+});
