@@ -414,7 +414,7 @@ impl Space {
         };
         self.chat = Some(chat);
         let read: Vec<_> = page.iter().filter_map(|(_, json)| parsed(json)).collect();
-        let messages = self.take(read, &mut Vec::new(), &mut Vec::new());
+        let messages = self.take(read, false, &mut Vec::new(), &mut Vec::new());
         let more = self.chat.as_mut().is_some_and(|c| {
             c.want();
             c.more
@@ -441,7 +441,7 @@ impl Space {
         let page = self.store.page(&bot, before, PAGE);
         let read: Vec<_> = page.iter().filter_map(|(_, json)| parsed(json)).collect();
         if !read.is_empty() {
-            let messages = self.take(read, &mut Vec::new(), &mut Vec::new());
+            let messages = self.take(read, false, &mut Vec::new(), &mut Vec::new());
             let more = page.more;
             self.say(Event::Page {
                 bot: bot.clone(),
@@ -722,7 +722,7 @@ impl Space {
             }
         } else if open {
             self.flush_words();
-            for message in self.take(vec![(raw, m)], &mut log, &mut gone) {
+            for message in self.take(vec![(raw, m)], true, &mut log, &mut gone) {
                 self.say(Event::Message {
                     bot: bot.clone(),
                     message: Box::new(message),
@@ -855,10 +855,12 @@ impl Space {
     }
 
     /// Takes copies of the open chat's messages, oldest first: the ones to show anew, what to write down, and the seqs
-    /// that are no longer in the chat.
+    /// that are no longer in the chat. A request that ends `live` in a chat that showed it stays there until the chat is
+    /// read afresh, so its card says how it ended and nothing around it moves.
     fn take<'a>(
         &mut self,
         copies: Vec<(Json<'a>, MessageIn)>,
+        live: bool,
         log: &mut Vec<(u64, Option<&'a str>)>,
         gone: &mut Vec<u64>,
     ) -> Vec<Message> {
@@ -884,8 +886,12 @@ impl Space {
             chat.asks.retain(|(seq, _)| *seq != m.seq);
             if !m.visible() {
                 if let Ok(i) = place {
-                    chat.index.remove(i);
-                    gone.push(m.seq);
+                    if live && m.item.is_some() {
+                        chat.index[i].stamp = stamp;
+                    } else {
+                        chat.index.remove(i);
+                        gone.push(m.seq);
+                    }
                 }
                 continue;
             }
@@ -1238,7 +1244,7 @@ impl Space {
             .filter(|(_, m)| m.state != State::Streaming && m.visible())
             .map(|(raw, m)| (m.seq, Some(raw.raw())))
             .collect();
-        let messages = self.take(copies, &mut log, &mut gone);
+        let messages = self.take(copies, false, &mut log, &mut gone);
         if before.is_none() {
             let size = if joins {
                 let mut size = self.store.size(&bot);
@@ -1773,5 +1779,53 @@ fn agent(a: AgentIn) -> model::Agent {
         started: a.started.map_or(0, |t| t.0),
         order: a.order.unwrap_or_default(),
         pr: a.pr.map(pr),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    fn asked(state: &str, at: &str) -> String {
+        format!(
+            r#"{{"messageId":"m1","projectRef":{{"machineId":"devbox","projectId":"website"}},"seq":1,"author":"lead",
+            "text":"","createdAt":"2026-12-24T10:00:00.000Z","updatedAt":"2026-12-24T10:00:{at}.000Z","state":"final",
+            "item":{{"kind":"gated","requestId":"Q1","state":"{state}"}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_request_that_ends_in_view_stays_until_the_chat_is_read_afresh() {
+        let dir = std::env::temp_dir().join(format!("fleetd-native-ended-{}", std::process::id()));
+        let gone = Arc::new(Mutex::new(Vec::new()));
+        let heard = gone.clone();
+        let emit: Emit = Arc::new(move |event| {
+            if let Event::Gone { seqs, .. } = event {
+                heard.lock().unwrap().extend(seqs);
+            }
+        });
+        let mut space = Space::open(dir.clone(), emit);
+        let hear = |space: &mut Space, json: &str| {
+            let (raw, m) = parsed(json).unwrap();
+            let bot = BotId {
+                machine: "devbox".into(),
+                project: "website".into(),
+            };
+            space.chat.get_or_insert_with(|| Chat::new(bot.clone()));
+            space.message(bot, raw, m);
+        };
+        hear(&mut space, &asked("open", "00"));
+        hear(&mut space, &asked("approved", "01"));
+        hear(&mut space, &asked("ran", "02"));
+        assert!(gone.lock().unwrap().is_empty());
+
+        // A page that has it ended later than what is held: it goes.
+        let json = asked("ran", "03");
+        let (mut log, mut seqs) = (Vec::new(), Vec::new());
+        space.take(vec![parsed(&json).unwrap()], false, &mut log, &mut seqs);
+        assert_eq!(seqs, [1]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
