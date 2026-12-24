@@ -185,21 +185,21 @@ fn only_what_is_on_show_and_moved_is_read_again() {
     // Rested on, then opened: it is on its way already.
     t.ask(Ask::Read(Read::One(pull())));
     t.ask(Ask::Open(Some((bot(), pull())), false));
-    assert_eq!(tools(&t), ["pr_get", "agents_list"]);
+    assert_eq!(tools(&t), ["pr_get"]);
     settle(&mut t);
     assert!(tools(&t).is_empty());
     t.ask(Ask::Open(Some((bot(), pull())), true));
     assert_eq!(tools(&t), ["pr_files"]);
     settle(&mut t);
     t.event(&event("change.state", "p1"));
-    assert_eq!(tools(&t), ["pr_get", "agents_list", "pr_files"]);
+    assert_eq!(tools(&t), ["pr_get", "pr_files"]);
 
     // Asked for while the link was down: read once it is up, though the events go on where they were.
     settle(&mut t);
     t.ask(Ask::Read(Read::One(pull())));
     t.refuse("pr_get", CallError::offline());
     t.connected(true);
-    assert_eq!(tools(&t), ["pr_get", "agents_list", "pr_files"]);
+    assert_eq!(tools(&t), ["pr_get", "pr_files"]);
     settle(&mut t);
     t.connected(true);
     assert!(tools(&t).is_empty());

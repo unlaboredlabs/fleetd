@@ -188,10 +188,8 @@ wire! {
         note "lastError": Option<String>,
     }
     Changes = "ChangesListOutput" { changes "changes": Vec<Change> }
-    Agent = "AgentRow" { id "laneId": String, title "title": String, role "role": String, status "status": String, model "modelName": Option<String>, pr "pr": Option<Pull> }
     /// Which one: its repo as the hub names it, and its number there.
     Pull = "PrRef" { repo "repo": String, number "number": u32 }
-    Agents = "AgentsListOutput" { agents "agents": Vec<Agent> }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +276,6 @@ pub enum Read {
     Train(BotId),
     One(Pull),
     /// The agents of a bot at work on it.
-    Agents(BotId, Pull),
     /// Its files from this one on.
     Files(Pull, u32),
     /// A page of a file's diff, from this line on.
@@ -323,7 +320,6 @@ pub enum Heard {
     List(BotId, Option<String>, Answer<List>),
     Train(BotId, Answer<Vec<Change>>),
     One(Pull, Answer<Box<One>>),
-    Agents(Pull, Answer<Vec<Agent>>),
     Files(Pull, u32, Answer<Files>),
     Diff(Pull, String, u32, Answer<Diff>),
     /// The person's act went through, or why it didn't.
@@ -415,10 +411,6 @@ impl Area {
                 return;
             }
             Read::One(pull) => ("pr_get", of(pull)),
-            Read::Agents(bot, _) => (
-                "agents_list",
-                Obj::new().raw("projectRef", &id_json(bot)),
-            ),
             Read::Files(pull, from) => {
                 let from = (*from > 0).then_some(*from);
                 (
@@ -453,9 +445,8 @@ impl Area {
                 self.read(desk, Read::Train(bot), again);
             }
         }
-        if let Some((bot, pull)) = self.open.clone().filter(|_| moved.one) {
+        if let Some((_, pull)) = self.open.clone().filter(|_| moved.one) {
             self.read(desk, Read::One(pull.clone()), again);
-            self.read(desk, Read::Agents(bot, pull.clone()), again);
             if self.changes && moved.changes {
                 self.read(desk, Read::Files(pull, 0), again);
             }
@@ -558,16 +549,6 @@ impl super::Area for Area {
                 let heard = match read.clone() {
                     Read::List(bot, next) => Heard::List(bot, next, take(answer)),
                     Read::One(pull) => Heard::One(pull, take(answer).map(Box::new)),
-                    Read::Agents(_, pull) => {
-                        let mut out = take::<Agents>(answer).map(|all| all.agents);
-                        if let Ok(all) = &mut out {
-                            let over = |a: &Agent| {
-                                matches!(a.status.as_str(), "done" | "failed" | "cancelled")
-                            };
-                            all.retain(|a| a.pr.as_ref() == Some(&pull) && !over(a));
-                        }
-                        Heard::Agents(pull, out)
-                    }
                     Read::Files(pull, from) => Heard::Files(pull, from, take(answer)),
                     Read::Diff(pull, path, from) => Heard::Diff(pull, path, from, take(answer)),
                     // Each of its states has a tag of its own.
@@ -686,7 +667,6 @@ fn words(e: &CallError) -> String {
 
 /// The hub's calls made here; tests/schema.rs knows them.
 pub const CALLS: &[&str] = &[
-    "agents_list",
     "changes_list",
     "pr_diff",
     "pr_files",
@@ -705,7 +685,6 @@ pub fn shapes() -> Vec<Shape> {
         Files::shape(),
         Diff::shape(),
         Changes::shape(),
-        Agents::shape(),
     ]
 }
 

@@ -29,7 +29,7 @@ use crate::wake::PANEL;
 pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
 #[allow(unused_imports)]
-pub(crate) use list::{agent_row, line};
+pub(crate) use list::{agent_row, line, mine};
 pub(crate) use look::Look;
 pub use words::activity;
 

@@ -1,7 +1,8 @@
 //! Pull requests as the panel's Shipping tab draws them, over `bench/pulls.ts`'s made-up ones: the fixture's own calls
 //! answer what the link would ask, so a picture of today's app on the same file shows the same.
 
-use link::calls::pulls::{Agents, Answer, Changes, Heard, Pull};
+use link::calls::agents::AgentsIn;
+use link::calls::pulls::{Answer, Changes, Heard, Pull};
 use link::json::Json;
 use link::wire::Wire;
 use rune::{Cx, El, Tx, row};
@@ -54,12 +55,14 @@ fn over(s: &mut State, open: Option<u32>) {
     let of = format!(r#""number":{number}"#);
     let one = said(json, "pr_get", |i| i.contains(&of)).map(Box::new);
     heard(Heard::One(pull.clone(), one));
-    let agents = said::<Agents>(json, "agents_list", |_| true).map(|a| a.agents);
-    let here = agents.map(|a| {
-        let on = |p: &Option<Pull>| p.as_ref() == Some(&pull);
-        a.into_iter().filter(|a| on(&a.pr)).collect()
-    });
-    heard(Heard::Agents(pull.clone(), here));
+    let rows = said::<AgentsIn>(json, "agents_list", |_| true).map(|a| a.agents);
+    let all = link::calls::agents::Heard::Agents {
+        of: None,
+        rows: rows.unwrap_or_default(),
+        old: false,
+        ahead: 0,
+    };
+    s.apply(link::model::Event::Heard(link::calls::Heard::Agents(all)));
     screens::go(
         s,
         Place::Pull(bot, pull.repo, number.into()),
