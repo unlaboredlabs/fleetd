@@ -128,6 +128,9 @@ export const fixtures = [
   "connections-long-bot",
   // On cloud: Origin connected in one click, GitCafe still to connect in Settings.
   "connections-hosts-cloud",
+  // Factory: busy period (done + open requests, merges) and empty period (fixtures/factory).
+  "factory-busy",
+  "factory-empty",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 
@@ -486,6 +489,8 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("alert")).toBeVisible();
     },
   },
+  // Factory: request time (asking to done, still open longest first) in busy and empty periods.
+  { id: "factory", route: "#/factory", fixtures: ["factory-busy", "factory-empty"], sizes: ["narrow", "medium"] },
 ];
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();

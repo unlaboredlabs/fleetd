@@ -62,7 +62,23 @@ const HOST: Record<string, string> = {
 };
 const pct = (v: number) => `${roundHalfAway(v)}%`;
 const prs = (n: number) => (n === 1 ? "1 PR" : `${n} PRs`);
+const reqs = (n: number) => (n === 1 ? "1 request" : `${n} requests`);
 const has = (v: unknown) => v !== undefined && v !== null;
+
+function requestCells(r: any): [string, string] {
+  const parts: string[] = [];
+  if (has(r.medianMs) && has(r.p90Ms)) {
+    parts.push(`median · p90 ${dur(r.p90Ms)} · ${reqs(r.done)} done`);
+    if (has(r.previousMedianMs)) parts.push(`was ${dur(r.previousMedianMs)}`);
+  } else {
+    parts.push("no completed requests");
+  }
+  if (r.open > 0) parts.push(`${r.open} open${has(r.oldestOpenMs) ? ` (oldest ${dur(r.oldestOpenMs)})` : ""}`);
+  else parts.push("0 open");
+  if (r.stopped > 0) parts.push(`${r.stopped} cancelled`);
+  if (r.automated > 0) parts.push(`${r.automated} automated apart`);
+  return [has(r.medianMs) ? dur(r.medianMs) : "—", parts.join(" · ")];
+}
 
 function humanCells(h: any): [string, string] {
   const total = h.totalMs;
@@ -100,6 +116,7 @@ export function render(scope: string, days: number, out: any, zone: string): str
     has(f.pct) && has(f.madeByFleetdPct) ? [pct(f.pct), `${pct(f.madeByFleetdPct)} made by fleetd`] : ["—", "nothing merged"];
   const figures: [string, string, string][] = [
     ["merged per day", m.perDay.toFixed(1), mergedNote],
+    ...(out.requests ? [["request time", ...requestCells(out.requests)] as [string, string, string]] : []),
     ["order to merged", order[0], orderNote],
     ["your minutes per PR", human, humanNote],
     ["through fleetd", share, shareNote],
@@ -108,6 +125,21 @@ export function render(scope: string, days: number, out: any, zone: string): str
   const valueW = Math.max(...figures.map((x) => [...x[1]].length));
   lines.push("");
   for (const [label, value, note] of figures) lines.push(`${padEnd(label, labelW)}  ${padStart(value, valueW)}  ${note}`);
+  if (out.requests) {
+    lines.push("  request time counts until the lead marked it done; automations and scheduled checks are kept apart");
+    const openOrders: any[] = out.requests.openOrders ?? [];
+    if (openOrders.length > 0) {
+      lines.push("", `open requests (${out.requests.open}, longest first)`);
+      const orows = openOrders.slice(0, LISTED).map((x) => [
+        `  ${dur(x.durationMs)}`,
+        `asked ${local(x.requestedAt, zone)}`,
+        has(x.title) ? oneLine(x.title, 60) : "Untitled request",
+      ]);
+      const ow = [0, 1].map((c) => Math.max(0, ...orows.map((r) => [...r[c]!].length)));
+      for (const r of orows) lines.push(`${padStart(r[0]!, ow[0]!)}  ${padEnd(r[1]!, ow[1]!)}  ${r[2]}`.replace(/\s+$/, ""));
+      if (out.requests.open > LISTED) lines.push(`  and ${out.requests.open - LISTED} more (--json lists them)`);
+    }
+  }
   const byRoute: [string, number][] = [
     ["train", m.byRoute.train],
     ["fleetd_by_hand", m.byRoute.fleetdByHand],
