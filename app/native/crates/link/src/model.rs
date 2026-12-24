@@ -1,5 +1,6 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+pub use crate::blocks::{Block, ChartKind, CheckItem, DiffFile};
 use crate::calls::alerts::Alert;
 use crate::calls::{self, approvals};
 
@@ -229,85 +230,6 @@ pub struct Part {
     /// The lead waits on an answer to this one.
     pub asks: bool,
     pub dismissed: bool,
-}
-
-/// What a lead sends besides words (`ChatBlock` in today's contracts, version 1).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Table {
-        title: String,
-        columns: Vec<String>,
-        rows: Vec<Vec<String>>,
-    },
-    Chart {
-        kind: ChartKind,
-        title: String,
-        unit: String,
-        x: Vec<String>,
-        series: Vec<(String, Vec<Option<f64>>)>,
-        stacked: bool,
-        horizontal: bool,
-    },
-    /// `patch` holds each file's hunks, unified.
-    Diff {
-        title: String,
-        files: Vec<DiffFile>,
-    },
-    Pr {
-        repo: String,
-        number: u64,
-        title: String,
-        /// open, merged, closed, draft; empty while unknown.
-        state: String,
-    },
-    Agent {
-        id: String,
-        title: String,
-        /// The hub's word: working, done, failed, waiting, queued…
-        state: String,
-    },
-    Checklist {
-        title: String,
-        items: Vec<CheckItem>,
-    },
-    Image {
-        image: Image,
-        caption: String,
-    },
-    File {
-        file: File,
-        caption: String,
-    },
-    /// Buttons, each answering with its own words as a `Send`; empty is Approve and Deny.
-    Ask {
-        question: String,
-        options: Vec<String>,
-        answered: Option<String>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ChartKind {
-    #[default]
-    Line,
-    Area,
-    Bar,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DiffFile {
-    pub path: String,
-    pub added: u32,
-    pub removed: u32,
-    pub patch: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CheckItem {
-    pub text: String,
-    pub done: bool,
-    /// Being worked on now.
-    pub active: bool,
 }
 
 /// What went wrong and what to do about it, worded by the hub when it answered and by the link when it didn't.

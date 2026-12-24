@@ -7,6 +7,7 @@
 pub mod address;
 mod app;
 pub mod b64;
+pub mod blocks;
 pub mod book;
 pub mod calls;
 pub mod chat;

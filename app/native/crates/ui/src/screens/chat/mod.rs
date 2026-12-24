@@ -2,9 +2,7 @@
 
 pub mod beside;
 pub(crate) mod blocks;
-mod bubble;
-pub(crate) mod chart;
-pub(crate) mod code;
+pub(crate) mod bubble;
 pub(crate) mod composer;
 mod keys;
 pub(crate) mod markdown;
@@ -14,6 +12,8 @@ pub(crate) mod rows;
 pub mod turn;
 pub(crate) mod viewer;
 mod waiting;
+
+pub(crate) use super::blocks::code;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,8 +55,6 @@ pub struct State {
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
     flips: BTreeSet<String>,
-    /// The chart under the pointer and which of its values.
-    reading: Option<(String, usize)>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
     shown: Option<String>,
     hidden: Option<String>,
@@ -214,12 +212,12 @@ impl State {
         over
     }
 
-    pub(super) fn copied(&mut self, id: &str, tx: &mut Tx) {
+    pub(crate) fn copied(&mut self, id: &str, tx: &mut Tx) {
         self.flips.insert(id.to_string());
         self.later(1.5, tx);
     }
 
-    pub(super) fn flip(&mut self, id: &str) {
+    pub(crate) fn flip(&mut self, id: &str) {
         if !self.flips.remove(id) {
             self.flips.insert(id.to_string());
         }
@@ -531,9 +529,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let look = Look { sent, ..look };
                 let pictures = chat.pictures.version(m);
                 let folds = flipped(&chat.flips, key);
-                let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
-                let reading = reading.map(|(_, i)| *i);
-                let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
+                let blocks = s.screens.blocks.version(key);
+                let state = (version(m), first, end, (marked, sent), pictures, folds, blocks);
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
