@@ -75,7 +75,14 @@ const ORDER_LOOKBACK_MS = 365 * DAY;
 
 export interface TimeQuery {
   readonly scope: TimeScope;
+  readonly range: Range;
+  readonly custom?: { readonly since: number; readonly until?: number };
+  /** Logical filter identity ignoring clock drift on rolling windows, so cached answers match across minutes. */
+  readonly filterKey: string;
+  /** Main breakdown without `compare`, so main totals never wait for the comparison period. */
   readonly breakdown: TimeBreakdownInput;
+  /** Separate comparison period breakdown when compare is on, fetched alongside the main call. */
+  readonly compareBreakdown?: TimeBreakdownInput | undefined;
   readonly insights: TimeInsightsInput;
   /** Set for an order: its timeline needs every span; other scopes show totals only. */
   readonly spans: boolean;
@@ -102,9 +109,15 @@ export const queryOf = (f: Filters, order: string | undefined, nowMs: number): T
     ...(f.role !== undefined ? { role: f.role } : {}),
   };
   const window = { since: isoOf(since), ...(until === undefined ? {} : { until: isoOf(until) }) };
+  const rangeKey = order !== undefined ? "order" : f.range === "custom" ? `custom:${since}:${until ?? ""}` : f.range;
+  const filterKey = JSON.stringify({ scope, filters, range: rangeKey });
   return {
     scope,
-    breakdown: { scope, ...window, ...(compare ? { compare } : {}), filters },
+    range: f.range,
+    ...(f.custom === undefined ? {} : { custom: f.custom }),
+    filterKey,
+    breakdown: { scope, ...window, filters },
+    ...(compare === undefined ? {} : { compareBreakdown: { scope, since: compare.since, until: compare.until, filters } }),
     insights: { scope, ...window, ...(compare ? { compare } : {}) },
     spans: order !== undefined,
   };
