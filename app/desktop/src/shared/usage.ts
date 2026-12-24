@@ -212,7 +212,8 @@ export const seriesOf = (models: readonly WorkspaceUsageModel[], held: Map<strin
   const tokens = models.reduce((a, m) => a + allTokens(m.tokens), 0);
   const weight = (m: WorkspaceUsageModel) => Math.max(value > 0 ? m.tokens.valueUsd / value : 0, tokens > 0 ? allTokens(m.tokens) / tokens : 0);
   const named: WorkspaceUsageModel[] = [];
-  for (const m of models.toSorted((a, b) => weight(b) - weight(a))) {
+  // Not toSorted: Hermes, which runs the phone, has none.
+  for (const m of [...models].sort((a, b) => weight(b) - weight(a))) {
     const of = hueOf(m);
     if (named.length < NAMED && named.filter((x) => hueOf(x) === of).length < HUES[of]) named.push(m);
   }
@@ -230,7 +231,7 @@ export const seriesOf = (models: readonly WorkspaceUsageModel[], held: Map<strin
     taken.add(free);
   }
   const at = (slot: string) => ORDER.findIndex((x) => slot.startsWith(`${x}-`)) * 10 + Number(slot.at(-1));
-  const out: ModelSeries[] = named.map((m) => ({ slot: held.get(m.model) ?? "other", label: m.modelName, models: [m.model] })).toSorted((a, b) => at(a.slot) - at(b.slot));
+  const out: ModelSeries[] = named.map((m) => ({ slot: held.get(m.model) ?? "other", label: m.modelName, models: [m.model] })).sort((a, b) => at(a.slot) - at(b.slot));
   const rest = models.filter((m) => !named.includes(m));
   if (rest.length === 1 && rest[0] !== undefined) out.push({ slot: "other", label: rest[0].modelName, models: [rest[0].model] });
   else if (rest.length > 1) out.push({ slot: "other", label: "Other models", models: rest.map((m) => m.model) });
