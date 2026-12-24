@@ -3,12 +3,14 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::screens::{
-    Act, Ask, Button, Control, File, Heard, Input, Kept, Kind, List, Live, Picture, Press, Recorded, Session, State as Runs,
+    Act, Ask, Button, Control, Count, File, Heard, Host, Input, Kept, Kind, List, Live, New, Picture, Press, Recorded, Session,
+    State as Runs, Wait,
 };
 use link::conn::CallError;
 use link::model::{Bot, BotId, Command, Event};
 use link::shapes::PersonRef;
-use link::wire::Time;
+use link::json::Json;
+use link::wire::{Time, Wire};
 use rune::{Cx, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerButton, Runtime, col, ClipboardContent};
 
 use super::tape::tests::{ACTIONS, DOM};
@@ -66,6 +68,7 @@ fn picture(id: &str) -> Picture {
         session: id.into(),
         watched: true,
         jpeg,
+        count: Count::default(),
     }
 }
 
@@ -374,11 +377,12 @@ fn the_search_offers_what_can_be_done_with_the_open_one() {
         let w = window(x);
         State::offers(&w.rt.state).into_iter().map(|o| o.title).collect()
     };
-    assert_eq!(offered(session("S1")), [""; 0]);
-    assert_eq!(offered(mine(session("S1"))), ["Hand back the page"]);
+    let counts = "Show or hide the screen’s performance";
+    assert_eq!(offered(session("S1")), [counts]);
+    assert_eq!(offered(mine(session("S1"))), ["Hand back the page", counts]);
     let mut own = mine(session("S1"));
     own.opened_by = Some(PersonRef { id: "ada".into(), name: "Ada".into() });
-    assert_eq!(offered(own), ["End this screen"]);
+    assert_eq!(offered(own), ["End this screen", counts]);
 }
 
 #[test]
@@ -559,29 +563,38 @@ fn steps_that_cant_be_read_say_so_and_are_asked_for_again() {
 
 /// The whole window, a chat open in it.
 fn chat(size: (f32, f32)) -> Runtime<App> {
-    let x = session("S1");
-    let bot = x.bot.clone();
+    app(size, vec![session("S1")]).0
+}
+
+fn app(size: (f32, f32), sessions: Vec<Session>) -> (Runtime<App>, Receiver<Command>) {
+    let bot = session("S1").bot;
+    let (link, sent) = channel();
     let mut s = App {
         known: true,
+        link: Some(link),
         ..App::default()
     };
-    s.apply(Event::Features(vec!["browser_sessions".into()]));
+    s.apply(Event::Features(vec!["browser_sessions".into(), "screen_open".into()]));
     s.apply(Event::Bots(vec![Bot {
         id: bot.clone(),
         title: "Shop".into(),
         ..Bot::default()
     }]));
-    let list = List {
-        sessions: vec![x],
-        waits: Vec::new(),
-        kept: Kept { gigabytes: 5, days: 14 },
-    };
-    heard(&mut s, Heard::Listed(bot.clone(), Ok(list)));
+    listed(&mut s, sessions, Vec::new());
     s.open_chat(bot, None);
     let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.0));
     rt.window_focus(true);
     pass(&mut rt, 0.0);
-    rt
+    (rt, sent)
+}
+
+fn listed(s: &mut App, sessions: Vec<Session>, waits: Vec<Wait>) {
+    let list = List {
+        sessions,
+        waits,
+        kept: Kept { gigabytes: 5, days: 14 },
+    };
+    heard(s, Heard::Listed(session("S1").bot, Ok(list)));
 }
 
 fn pass(rt: &mut Runtime<App>, from: f64) {
@@ -608,4 +621,189 @@ fn a_screen_opens_beside_its_chat_where_there_is_room_and_as_a_page_where_not() 
     pass(&mut rt, 1.0);
     assert_eq!(rt.state.screen, Screen::Sessions);
     assert!(rt.presented("panel").is_none() && rt.presented("screen.back").is_some());
+}
+
+/// New screen's dialog, open over the chat.
+struct Dialog {
+    rt: Runtime<App>,
+    sent: Receiver<Command>,
+    at: f64,
+}
+
+const HOSTS: &str = r#"[
+    {"machineId":"devbox","name":"devbox","online":true,"hostsOthers":true,"roles":["agents","sessions"],"maxSessions":3,
+     "sessionsLive":1,"maxSessionsWhy":"set","hosts":[
+        {"host":"browser","ready":true,"detail":"Chrome","idleMinutes":30},
+        {"host":"android","ready":false,"detail":"","off":"missing","fix":"Install the emulator"}]},
+    {"machineId":"mini","name":"Studio","online":true,"hostsOthers":true,"roles":["agents","sessions"],"maxSessions":3,
+     "sessionsLive":3,"maxSessionsWhy":"set","mac":{"on":true,"ready":true},"hosts":[
+        {"host":"ios","ready":true,"detail":"","sims":{"live":3,"max":3,"models":[{"id":"17","name":"iPhone 17",
+         "family":"iphone","runtimes":[{"id":"r2","name":"iOS 26.2"}]}]}}]}]"#;
+
+fn new_screen(sessions: Vec<Session>) -> Dialog {
+    let (rt, sent) = app((1400.0, 900.0), sessions);
+    let mut d = Dialog { rt, sent, at: 1.0 };
+    d.rt.update(|s, _| super::new::open(s));
+    d.pass();
+    let hosts = Vec::<Host>::wire(Json::parse_str(HOSTS).unwrap()).unwrap();
+    d.hears(Heard::Hosts(Ok(hosts)));
+    d
+}
+
+impl Dialog {
+    fn pass(&mut self) {
+        pass(&mut self.rt, self.at);
+        self.at += 0.5;
+    }
+
+    fn hears(&mut self, what: Heard) {
+        heard(&mut self.rt.state, what);
+        self.rt.invalidate();
+        self.pass();
+    }
+
+    fn press(&mut self, key: &str) {
+        let [x, y, w, h] = self.rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+        self.rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        self.rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        self.pass();
+    }
+
+    fn opens(&self) -> Vec<New> {
+        let asks = self.sent.try_iter().filter_map(|c| match c {
+            Command::Ask(link::calls::Ask::Screens(Ask::Do(Act::Open(new)))) => Some(new),
+            _ => None,
+        });
+        asks.collect()
+    }
+
+    fn there(&self) -> bool {
+        self.rt.presented("screen.cancel").is_some() || self.rt.presented("screen.close").is_some()
+    }
+}
+
+#[test]
+fn a_new_screen_opens_on_its_computer_and_then_shows() {
+    let mut d = new_screen(vec![session("S1")]);
+    d.press("screen.go");
+    let opens = d.opens();
+    let [new] = &opens[..] else { panic!("{opens:?}") };
+    assert_eq!((new.machine.as_str(), &new.kind, new.waits, &new.pr), ("devbox", &Kind::Browser, false, &None));
+    // Pressed again while it opens, it is still one.
+    d.press("screen.go");
+    assert_eq!(d.opens(), []);
+    d.hears(Heard::Did(Box::new(Act::Open(new.clone())), Ok(())));
+    assert!(d.there());
+    // The list says it a moment after the answer does.
+    let mut own = mine(session("S2"));
+    own.opened_by = Some(PersonRef { id: "ada".into(), name: "Ada".into() });
+    listed(&mut d.rt.state, vec![own, session("S1")], Vec::new());
+    d.pass();
+    assert!(!d.there());
+    let open = d.rt.state.screens.sessions.open.as_ref().expect("the new one");
+    assert_eq!((open.session.as_str(), open.beside), ("S2", true));
+}
+
+#[test]
+fn a_new_screen_that_didnt_open_says_why_and_can_be_tried_again() {
+    let mut d = new_screen(Vec::new());
+    d.press("screen.go");
+    let new = d.opens().remove(0);
+    d.hears(Heard::Did(Box::new(Act::Open(new)), Err(CallError::offline())));
+    assert!(d.there() && d.rt.state.toast.is_none());
+    d.press("screen.go");
+    assert_eq!(d.opens().len(), 1);
+    // Closed meanwhile, what goes wrong is said where the person is.
+    d.press("screen.cancel");
+    let new = New { bot: session("S1").bot, machine: "devbox".into(), kind: Kind::Browser, sim: None, pr: None, waits: false };
+    d.hears(Heard::Did(Box::new(Act::Open(new)), Err(CallError::offline())));
+    assert!(!d.there() && d.rt.state.toast.is_some());
+}
+
+#[test]
+fn a_kind_no_computer_can_open_says_why_and_opens_nothing() {
+    let mut d = new_screen(Vec::new());
+    d.press("screen.kind/android");
+    d.press("screen.go");
+    assert_eq!(d.opens(), []);
+    assert!(d.there());
+}
+
+#[test]
+fn an_iphone_waits_for_a_place_and_is_followed_until_it_is_theirs() {
+    let mut d = new_screen(Vec::new());
+    d.press("screen.kind/ios");
+    d.press("screen.go");
+    let new = d.opens().remove(0);
+    assert!(new.waits);
+    assert_eq!(new.sim, Some(("17".into(), Some("r2".into()))));
+    d.hears(Heard::Did(Box::new(Act::Open(new)), Ok(())));
+    let wait = |stage: &str| {
+        let json = format!(
+            r#"{{"waitId":"W1","projectRef":{{"machineId":"devbox","projectId":"shop"}},"kind":"ios","threadId":"T9",
+                "machineId":"mini","ahead":1,"stage":"{stage}","since":"2026-10-19T09:00:00Z"}}"#
+        );
+        Wait::wire(Json::parse_str(&json).unwrap()).expect("a wait")
+    };
+    listed(&mut d.rt.state, Vec::new(), vec![wait("waiting")]);
+    d.pass();
+    assert!(d.rt.presented("screen.close").is_some(), "it is followed in the dialog");
+    // It is on: the dialog gives way to it.
+    let mut x = mine(session("S9"));
+    (x.kind, x.thread) = (Some(Kind::Ios), "T9".into());
+    listed(&mut d.rt.state, vec![x], Vec::new());
+    d.pass();
+    assert!(!d.there());
+    assert_eq!(d.rt.state.screens.sessions.open.as_ref().map(|o| o.session.as_str()), Some("S9"));
+}
+
+#[test]
+fn one_that_failed_to_start_goes_with_the_dialog_that_said_so() {
+    let mut d = new_screen(Vec::new());
+    d.press("screen.kind/ios");
+    d.press("screen.go");
+    let new = d.opens().remove(0);
+    d.hears(Heard::Did(Box::new(Act::Open(new)), Ok(())));
+    let json = r#"{"waitId":"W1","projectRef":{"machineId":"devbox","projectId":"shop"},"kind":"ios","threadId":"T9",
+        "machineId":"mini","ahead":0,"stage":"failed","error":"No room","since":"2026-10-19T09:00:00Z"}"#;
+    listed(&mut d.rt.state, Vec::new(), vec![Wait::wire(Json::parse_str(json).unwrap()).expect("a wait")]);
+    d.pass();
+    d.rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    d.pass();
+    assert!(!d.there());
+    let gave = d.sent.try_iter().any(|c| {
+        matches!(c, Command::Ask(link::calls::Ask::Screens(Ask::Do(Act::GiveUp(id)))) if id == "W1")
+    });
+    assert!(gave);
+}
+
+#[test]
+fn the_measures_show_beside_the_screen_and_only_then_are_taken() {
+    let mut w = window(session("S1"));
+    let before = w.place("screen.stage");
+    assert!(w.rt.state.screens.sessions.feed.second().is_none());
+    w.press("screen.performance");
+    w.frames();
+    let (stage, panel) = (w.place("screen.stage"), w.place("performance"));
+    assert!(stage[0] + stage[2] <= panel[0] && stage[2] < before[2], "{stage:?} {panel:?}");
+    assert!(w.rt.state.screens.sessions.feed.second().is_some());
+    // Narrow, it goes under the screen.
+    w.rt.set_viewport((680.0, 700.0), 1.0);
+    (0..10).for_each(|_| w.frames());
+    let (stage, panel) = (w.place("screen.stage"), w.place("performance"));
+    assert!(stage[1] + stage[3] <= panel[1] && panel[3] <= 700.0 * 0.38 + 1.0, "{stage:?} {panel:?}");
+    w.press("performance.hide");
+    assert!(!w.there("performance") && w.rt.state.screens.sessions.feed.second().is_none());
+}
+
+#[test]
+fn beside_a_chat_the_measures_go_by_the_panels_own_width() {
+    let mut rt = chat((1200.0, 800.0));
+    rt.update(|s, tx| crate::screens::go(s, Place::Live(session("S1").bot, "S1".into()), tx));
+    rt.update(|s, _| super::gauge::turn(s));
+    pass(&mut rt, 1.0);
+    let at = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    let (panel, stage, measures) = (at("panel"), at("screen.stage"), at("performance"));
+    assert!(panel[2] < 720.0 && stage[1] + stage[3] <= measures[1], "{panel:?} {stage:?} {measures:?}");
+    assert!((measures[2] - panel[2]).abs() <= 2.0);
 }
