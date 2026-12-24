@@ -584,3 +584,34 @@ fn an_agent_is_read_by_its_name_and_opens() {
     };
     assert!(asked.iter().any(opens), "{asked:?}");
 }
+
+/// Nobody presses the field first: what is typed once a chat has opened is a message to that bot.
+#[test]
+fn an_opened_chat_takes_the_keys() {
+    let (mut rt, _sent) = chat(Vec::new());
+    let typed = |rt: &mut Runtime<State>, words: &str| {
+        rt.update(|s, tx| {
+            ui::poll(s, 1.2, tx);
+        });
+        rt.frame(1.3);
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(1.4);
+    };
+    typed(&mut rt, "Ship it");
+    let other = BotId {
+        project: "site".into(),
+        ..bot()
+    };
+    rt.update(|s, _| {
+        assert_eq!(s.drafts.get(&bot()).map(String::as_str), Some("Ship it"));
+        let bots = [bot(), other.clone()].map(|id| Bot {
+            id,
+            ..Bot::default()
+        });
+        s.apply(Event::Bots(bots.to_vec()));
+        s.open_chat(other.clone(), None);
+    });
+    rt.frame(1.5);
+    typed(&mut rt, "And you");
+    rt.update(|s, _| assert_eq!(s.drafts.get(&other).map(String::as_str), Some("And you")));
+}

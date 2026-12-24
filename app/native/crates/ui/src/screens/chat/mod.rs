@@ -30,7 +30,8 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, 
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{self, Kind, icon_button};
+use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
@@ -58,6 +59,8 @@ pub struct State {
     seen: HashMap<String, u32>,
     /// The agents and orders the messages speak of.
     ids: ids::Ids,
+    /// The chat has just come on show: what is typed now is for it.
+    pub(crate) hail: bool,
     /// The first page is here: an empty chat is empty then.
     heard: bool,
     /// The last message of mine.
@@ -158,6 +161,7 @@ impl State {
 
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
+        self.hail = true;
         self.heard = false;
         self.asked = false;
         self.sought = None;
@@ -313,6 +317,10 @@ pub(crate) fn refresh(s: &mut App) {
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
 pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if s.screens.chat.hail && s.menu.is_none() && screens::shown(s) == Screen::Chat {
+        s.screens.chat.hail = false;
+        tx.focus(composer::FIELD, false);
+    }
     beside::tick(s, now, tx)
 }
 
@@ -562,7 +570,7 @@ fn older(s: &mut App) {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let Some(bot) = open_bot(s) else {
-        return none(s, t);
+        return none(s, cx, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
     let side = side + super::panel::width(s, cx);
@@ -773,7 +781,7 @@ fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
         _ => None,
     });
     let made = near.filter_map(|m| {
-        let card = crate::screens::cards::card(s, m, cx)?;
+        let card = screens::cards::card(s, m, cx)?;
         Some((rows::key(m).to_string(), card))
     });
     Rc::new(RefCell::new(made.collect()))
@@ -825,18 +833,22 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-fn none(s: &App, t: &'static Theme) -> El {
+fn none(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
     } else {
         ""
     };
+    let start = |s: &mut App, _: &mut Tx| screens::start::open(s);
+    let start = || kit::button(cx, "chat.start", "Get started", Kind::Primary, start).build();
     col()
         .key("chat")
         .w_full()
         .h_full()
         .center()
+        .gap(12.0)
         .child(text(says).font(theme::md()).color(t.quiet))
+        .children(screens::start::offered(s).then(start))
 }
 
 const STARTERS: [&str; 3] = [
