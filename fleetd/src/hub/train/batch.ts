@@ -16,7 +16,7 @@ import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { DRAFT, errorText, WAIT_CI, WAIT_OWN_RED, WAITING } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { type Fast, isRed, short } from "./rules.ts";
+import { Fast, isRed, short, statusRuns } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
 import { notRun, stallWhy, timeAlone } from "./stall.ts";
@@ -700,10 +700,11 @@ export async function withBehind(t: Train, repo: string, base: string, chain: St
   }
   console.info(`train: ${stageName(lead)} of ${repo} ran out of time in CI (${ranOut}); batch #${behind.pr} built on it can still land both`);
   waitNote(t, lead, `${RAN_OUT_WAITING}${ranOut}; batch #${behind.pr} behind it can still land both`);
+  // Its CI is never read again: a batch's runs give their machines to the one behind. A PR's own head keeps its runs.
+  await stopRuns(t, repo, chain.slice(1));
   const failed = await stageCi(t, repo, base, behind);
   waitNote(t, lead, undefined);
-  const ran = failed || needs.length === 0 ? [] : await hostApi(t, repo).allCheckRuns(repo, behind.sha, base).catch(() => []);
-  const untested = failed ? [] : notRun(latest(ran), needs);
+  const untested = failed || needs.length === 0 ? [] : notRun(await reported(t, repo, base, behind.sha).catch(() => []), needs);
   if (untested.length > 0) {
     const why = `batch #${behind.pr} doesn't run ${untested.join(", ")}, which ${stageName(lead)} ahead still needs; it forms again on ${base}`;
     for (const stage of chain.slice(1)) release(t, own(stage), why);
@@ -721,6 +722,12 @@ export async function withBehind(t: Train, repo: string, base: string, chain: St
   await stopRuns(t, repo);
   await giveUp();
   if (failed.kind === "ci") await failAlone(t, behind, failed.what);
+}
+
+/** Everything that reported on `sha`: its check runs, and the commit statuses another CI provider posts. */
+async function reported(t: Train, repo: string, base: string, sha: string): Promise<CheckRun[]> {
+  const [runs, statuses] = await Promise.all([hostApi(t, repo).allCheckRuns(repo, sha, base), hostApi(t, repo).statuses(repo, sha)]);
+  return [...latest(runs), ...statusRuns(statuses, new Fast([], { fastChecks: [], afterMerge: [] }))];
 }
 
 /**

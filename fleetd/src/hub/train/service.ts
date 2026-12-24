@@ -256,7 +256,7 @@ export type CiOutcome =
   | { kind: "green" }
   | { kind: "none"; gone: Seen[] }
   | { kind: "red"; runs: CheckRun[]; own?: Flaky[] }
-  /** `onlyAlone`: checks a batch PR skips that a PR alone still needs. `needs`: the others it waits for, or skipped for want of the label. */
+  /** `onlyAlone`: checks a batch PR skips that a PR alone still needs. `needs`: the others it waits for, that never reported, or skipped for want of the label. */
   | { kind: "timeout"; stall: Stall; onlyAlone?: string[]; needs?: string[] }
   | { kind: "missing" }
   | { kind: "moved"; closed?: true }
@@ -1397,7 +1397,9 @@ export class Train {
       const stall = stalled(own, last.filter((r) => r.status !== "completed"), unreported, start, now, this.options);
       if (stall) {
         this.checkSpans(change, sha, last);
-        const needs = [...last.filter((r) => r.status !== "completed"), ...(lone ? next.unprovenSkips(own, lone) : [])].map((r) => r.name);
+        // What the base's rules want beyond named checks (`ruled`) is no check's name: a batch is judged on it by itself.
+        const absent = unreported.filter((n) => !ruled.missing.includes(n));
+        const needs = [...last.filter((r) => r.status !== "completed").map((r) => r.name), ...(lone ? next.unprovenSkips(own, lone).map((r) => r.name) : []), ...absent];
         return {
           kind: "timeout",
           stall: stall.kind === "unreported" ? { ...stall, all: unreported.every((n) => baseRequires.includes(n)) } : stall,

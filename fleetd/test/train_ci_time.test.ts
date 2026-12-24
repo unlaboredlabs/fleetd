@@ -185,6 +185,57 @@ for (const [what, workflow, behindRuns] of [
   });
 }
 
+/** PR 11 alone in CI with PR 13 to form a batch behind it: what the train said on PR 13. */
+async function rideOn(k: Kit): Promise<string[]> {
+  await add(k, 11, ONE);
+  third(k);
+  return await notes(k, 13, () => k.train.step(REPO));
+}
+
+test("a pull request out of time on a required check that never came doesn't land with a batch that skipped it", async () => {
+  const k = kit({ [ONE]: [["unit", 0, 1]], [BEHIND]: [["unit", 20, 60], ["e2e", 0, 1, "skipped"]] });
+  k.gh.required = ["unit", "e2e"];
+  const runs = k.gh.runs!;
+  k.gh.runs = (sha) => (sha === k.gh.headOf("fleetd/T13-three") ? shown([["unit", 0, 0], ["e2e", 0, 0]], 0, k.clock.ms) : runs(sha));
+  const said = await rideOn(k);
+  expect(k.change(11)).toMatchObject({ state: "ci_failed", lastError: expect.stringContaining("the required check e2e never reported") });
+  expect(pullOn(k, BEHIND)[1].merged).toBe(false);
+  expect(said.some((s) => s.includes("doesn't run e2e, which #11 ahead still needs"))).toBe(true);
+});
+
+test("a pull request out of time on another CI provider's status lands with the batch behind it that has it green", async () => {
+  const k = kit({ [ONE]: [["unit", 0, 1]], [BEHIND]: [["unit", 20, 60]] });
+  // Rules the train can't read in full: every status counts, beside the check runs.
+  k.gh.unreadable = ["contexts"];
+  k.gh.provider = (sha) => [["circle/e2e", sha === k.gh.headOf(ONE) ? "pending" : "success"]];
+  await rideOn(k);
+  expect(pullOn(k, BEHIND)[1].merged).toBe(true);
+  expect(states(k, 11, 13)).toEqual(["merged", "merged"]);
+});
+
+test("a batch out of time gives its CI machines to the batch built on it, whose runs go on", async () => {
+  const k = kit({ [BATCH]: HUNG, [BEHIND]: [...LINUX, ["mac 1/3", 70, 84]] });
+  await two(k);
+  third(k);
+  const began = k.clock.ms;
+  const heads = new Map<string, [number, string]>();
+  k.gh.shaRuns = (sha) => {
+    const branch = [BATCH, BEHIND].find((b) => k.gh.headOf(b) === sha);
+    if (branch && !heads.has(sha)) heads.set(sha, [heads.size + 1, branch]);
+    const [id, head_branch] = heads.get(sha) ?? [];
+    return id ? [{ id, event: "pull_request", head_sha: sha, head_branch, status: "in_progress" }] : [];
+  };
+  const cancelled: [string, number][] = [];
+  k.gh.cancelReply = (id) => {
+    cancelled.push([[...heads.values()].find(([n]) => n === id)![1], Math.round((k.clock.ms - began) / MIN)]);
+    return undefined;
+  };
+  await k.train.step(REPO);
+  expect(pullOn(k, BEHIND)[1].merged).toBe(true);
+  expect(cancelled[0]).toEqual([BATCH, 65]);
+  expect(cancelled.filter(([branch]) => branch === BEHIND)).toEqual([]);
+});
+
 test("a hold put on a batch out of time, while the one built on it could still land both, keeps that pull request out", async () => {
   const k = kit({ [BATCH]: HUNG, [BEHIND]: [...LINUX, ["mac 1/3", 80, 94]] });
   await two(k);
