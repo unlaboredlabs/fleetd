@@ -14,6 +14,8 @@ pub enum Row {
     /// A day, or a pause of an hour.
     Stamp(usize),
     Event(usize),
+    /// A question to answer, a command to approve: a row of its own, in no run.
+    Card(usize),
     Message {
         at: usize,
         /// Opens its run: it names its writer, when that isn't you.
@@ -74,7 +76,17 @@ pub fn derive(messages: &[Message], new: Option<&str>, wake: bool) -> Vec<Row> {
             i = to;
             continue;
         }
-        if matches!(m.author, Author::Other(_)) && m.card.is_none() {
+        if m.card.is_some() {
+            if !(m.text.trim().is_empty() && m.parts.is_empty()) {
+                rows.push(Row::Message {
+                    at: i,
+                    first: true,
+                    end: true,
+                });
+            }
+            rows.push(Row::Card(i));
+            before = None;
+        } else if matches!(m.author, Author::Other(_)) {
             rows.push(Row::Event(i));
             before = None;
         } else {
@@ -100,7 +112,10 @@ pub fn derive(messages: &[Message], new: Option<&str>, wake: bool) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    use link::calls::approvals::Item;
+    use link::json::Json;
     use link::model::Relay;
+    use link::wire::Wire;
 
     use super::*;
 
@@ -116,6 +131,10 @@ mod tests {
         };
         let mut relay = said("e", 7, false);
         relay.relay = Some(Relay::From);
+        let mut asks = said("g", 101, false);
+        let request = include_str!("../../../../../../desktop/fixtures/inline/asks.json");
+        let request = Json::parse_str(request).unwrap().get("items").unwrap();
+        asks.card = request.items().unwrap().find_map(Item::wire).map(Box::new);
         let all = [
             said("a", 0, false),
             said("b", 1, false),
@@ -124,6 +143,8 @@ mod tests {
             relay.clone(),
             relay,
             said("f", 100, false),
+            asks,
+            said("h", 102, false),
         ];
         let message = |at, first, end| Row::Message { at, first, end };
         assert_eq!(
@@ -143,6 +164,8 @@ mod tests {
                 Row::Stamp(6),
                 Row::New,
                 message(6, true, true),
+                Row::Card(7),
+                message(8, true, true),
                 Row::Wake,
             ]
         );

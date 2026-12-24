@@ -46,6 +46,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .w_full()
         .h_full()
         .child(page)
+        .children(screens::chat::viewer::layer(s, cx))
         .children(kit::menu::layer(s, cx))
         .children(kit::toast::layer(s, cx))
 }
@@ -55,6 +56,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     face::tick(now, tx);
     glyph::tick(now, tx);
     let chat = s.screens.chat.tick(now);
+    screens::chat::goto(s, tx);
     kit::toast::tick(s, now, tx) || chat
 }
 

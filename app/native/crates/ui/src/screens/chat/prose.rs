@@ -39,7 +39,7 @@ impl<'a> Ink<'a> {
             link: t.link,
             code: t.selected,
             hair: t.hairline,
-            select: t.accent.alpha(0.28),
+            select: t.focus.alpha(0.24),
         }
     }
 
@@ -70,6 +70,23 @@ pub fn blocks(ink: Ink, id: &str, blocks: &[Block], style: TextStyle) -> El {
         out = out.child(if lead { drawn.mt(6.0) } else { drawn });
     }
     out
+}
+
+/// The buttons in what [`blocks`] draws under the same `id`, in order.
+pub fn actions(id: &str, blocks: &[Block], out: &mut Vec<String>) {
+    for (i, block) in blocks.iter().enumerate() {
+        let id = format!("{id}{i}");
+        match block {
+            Block::Code { .. } => out.extend(["nowrap", "copied"].map(|b| format!("{id}/{b}"))),
+            Block::List { items, .. } => {
+                for (i, item) in items.iter().enumerate() {
+                    actions(&format!("{id}.{i}."), &item.blocks, out);
+                }
+            }
+            Block::Quote(inner) => actions(&format!("{id}q"), inner, out),
+            _ => {}
+        }
+    }
 }
 
 fn one(ink: Ink, id: &str, block: &Block, style: TextStyle) -> El {
@@ -264,7 +281,7 @@ pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[b
         }
     }
     row()
-        .key(format!("{id}table"))
+        .key(id.to_string())
         .w_full()
         .scroll_x()
         .child(grid)

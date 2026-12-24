@@ -139,23 +139,17 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         }
         None => bubble(s, m, part, p, most, l),
     };
-    let words = part.text.trim().to_string();
-    let quote = Quote {
-        id: m.id.clone(),
-        part: p.part as u32,
-        text: excerpt(&words),
-        by: None,
-    };
-    let key = format!("say.{}.{}", p.key, p.part);
+    let (words, quote) = about(m, p.part);
+    let key = super::keys::name(p.key, p.part);
     let menu_quote = quote.clone();
-    let real = m.seq != 0;
     let body = body
         .key(key.clone())
         .focusable(true)
+        .tab_index(-1)
         .focus_ring(2.0, 2.0, t.focus)
         .on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
             let (words, quote) = (words.clone(), menu_quote.clone());
-            s.menu = Some(Menu::at(at, "Message", move |_| menu(&words, real.then_some(&quote))));
+            s.menu = Some(Menu::at(at, "Message", move |_| menu(&words, quote.as_ref())));
         });
     // Beside a wide block there is no room; its menu holds the same.
     if wide || m.streaming {
@@ -165,13 +159,15 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         .font(theme::xs().features("'tnum' 1"))
         .color(t.quiet)
         .nowrap();
+    let beside_key = format!("{key}.line");
     let mut aside = row()
         .items_center()
         .gap(4.0)
         .h(34.0)
         .group_opacity(0.0, 1.0)
+        .group_focus_within(beside_key.clone())
         .hover_motion(QUICK, QUICK);
-    let answer = real.then(|| {
+    let answer = quote.map(|quote| {
         plain_icon(t, &format!("{key}.reply"), &icons::REPLY, "Reply")
             .on_press(move |s: &mut State, tx: &mut Tx| reply(s, quote.clone(), tx))
     });
@@ -192,7 +188,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         )
     });
     let beside = row().children(stamp).child(aside);
-    let line = row().items_end().max_w_full().hover_group();
+    let line = row().key(beside_key).items_end().max_w_full().hover_group();
     if mine {
         line.child(beside.mr(4.0)).children(mark).child(body)
     } else {
@@ -200,7 +196,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     }
 }
 
-/// The small round button of a line's own.
+/// The small round button of a line's own: the arrow keys reach it, Tab passes it by.
 pub(super) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
     row()
         .center()
@@ -214,6 +210,7 @@ pub(super) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label
         .help(label.to_string())
         .help_above()
         .focusable(true)
+        .tab_index(-1)
         .child(icon(glyph, 14.0, t.quiet))
 }
 
@@ -352,6 +349,18 @@ fn unsent(t: &'static Theme, key: &str, why: &str) -> El {
         )
         .child(act("Try again", "again", super::again))
         .child(act("Edit", "edit", super::take_back))
+}
+
+/// What a bubble's menu copies and answers. What isn't on the hub yet can't be answered.
+pub(super) fn about(m: &Message, part: usize) -> (String, Option<Quote>) {
+    let words = m.parts.get(part).map_or(m.text.as_str(), |p| p.text.as_str()).trim();
+    let quote = Quote {
+        id: m.id.clone(),
+        part: part as u32,
+        text: excerpt(words),
+        by: None,
+    };
+    (words.to_string(), (m.seq != 0).then_some(quote))
 }
 
 pub(super) fn menu(words: &str, quote: Option<&Quote>) -> Vec<Item> {

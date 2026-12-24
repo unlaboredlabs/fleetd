@@ -4,11 +4,13 @@ mod blocks;
 mod bubble;
 mod chart;
 mod code;
-mod composer;
+pub(crate) mod composer;
+mod keys;
 mod markdown;
 pub mod picture;
 mod prose;
 pub(crate) mod rows;
+pub(crate) mod viewer;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -63,6 +65,17 @@ pub struct State {
     /// A file is held over the window.
     over: bool,
     sent: u32,
+    /// The files of what is on its way or didn't go, by its own id, to send them again.
+    outbox: HashMap<String, Vec<Upload>>,
+    /// The rows in sight, with a good margin: only their cards are made.
+    near: std::ops::Range<usize>,
+    /// The rows in sight now, and whether the keyboard is in one of them.
+    sight: std::ops::Range<usize>,
+    inside: bool,
+    /// The picture seen large.
+    viewing: Option<String>,
+    /// Your own message went while you read further up.
+    went: bool,
     pub pictures: picture::Pictures,
 }
 
@@ -90,6 +103,8 @@ pub(super) struct Look {
 const MEASURE: f32 = 720.0;
 const TOP: f32 = 48.0;
 const PAD: f32 = 16.0;
+/// Rows on either side of those in sight whose cards are made.
+const MARGIN: usize = 32;
 const DOCK: &str = "dock";
 const LIST: &str = "messages";
 
@@ -101,6 +116,11 @@ impl State {
         self.new = None;
         self.away = false;
         self.missed = 0;
+        self.went = false;
+        self.viewing = None;
+        self.near = 0..0;
+        self.sight = 0..0;
+        self.inside = false;
         self.seen.clear();
         self.flips.clear();
         self.rows.clear();
@@ -112,6 +132,11 @@ impl State {
     /// A message was put in place or grew.
     pub(crate) fn touched(&mut self, message: &Message, grew: bool) {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
+        if message.seq != 0
+            && let Some(id) = &message.client_id
+        {
+            self.outbox.remove(id);
+        }
         if !grew && self.away && !message.mine {
             self.missed += 1;
         }
@@ -208,17 +233,40 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
 fn again(s: &mut App, key: &str, tx: &mut Tx) {
     if let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) {
         let m = s.messages.remove(i);
-        composer::go(s, m.text, m.reply_to, Vec::new(), tx);
+        let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
+        composer::go(s, m.text, m.reply_to, files, tx);
     }
 }
 
 fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     if let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) {
         let m = s.messages.remove(i);
+        let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
         s.screens.chat.edit = TextEdit::new(&m.text);
         composer::typed(s);
+        if let Some(with) = composer::with(s) {
+            with.reply = m.reply_to;
+            with.files.extend(files);
+        }
         refresh(s);
         tx.focus(composer::FIELD, false);
+    }
+}
+
+/// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
+/// it is.
+pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
+    if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
+        return;
+    }
+    let Some(id) = s.screens.chat.goto.take() else {
+        return;
+    };
+    if s.messages.iter().any(|m| m.id == id) {
+        show(s, &id, tx);
+    } else if s.more {
+        older(s);
+        s.screens.chat.goto = Some(id);
     }
 }
 
@@ -263,6 +311,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .children((!empty).then(|| keys::door(s)))
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
@@ -294,18 +343,14 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let marked = chat.marked.as_deref() == Some(key);
                 let sent = chat.last.as_deref() == Some(key);
                 let look = Look { sent, ..look };
-                let card = m.card.as_ref().and_then(|_| cards.borrow_mut().remove(key));
                 let pictures = chat.pictures.version(m);
                 let folds = flipped(&chat.flips, key);
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
                 let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
-                let mut row = memo(format!("m.{key}"), (state, env), || {
+                let row = memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 });
-                if let Some(card) = card {
-                    row = col().w_full().gap(3.0).child(row).child(card);
-                }
                 // What I send is whole when it comes; an answer grows by its words.
                 if m.streaming {
                     row.streaming(true)
@@ -321,6 +366,10 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
+            }
+            Row::Card(at) => {
+                let card = cards.borrow_mut().remove(rows::key(&s.messages[at]));
+                col().w_full().items_start().pt(16.0).children(card)
             }
             Row::Event(at) => bubble::event(&s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
@@ -346,7 +395,18 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             build,
         )
         .virtual_rows_version(chat.version)
-        .virtual_overscan(1.0, 0.5);
+        .virtual_overscan(1.0, 0.5)
+        .role("list")
+        .on_visible_rows(|s: &mut App, seen: std::ops::Range<usize>| {
+            // In steps, so that most frames that scroll change nothing here.
+            let from = (seen.start / MARGIN * MARGIN).saturating_sub(MARGIN);
+            let to = (seen.end / MARGIN + 2) * MARGIN;
+            let chat = &mut s.screens.chat;
+            let moved = chat.near != (from..to);
+            chat.sight = seen;
+            chat.near = from..to;
+            moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_)))
+        });
     let bot = s.open.as_ref().map(ToString::to_string).unwrap_or_default();
     col()
         .key(format!("{LIST}.{bot}"))
@@ -356,6 +416,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .scroll_margin(TOP + PAD)
         .role("log")
         .label("Messages")
+        .on_key(keys::key)
+        .on_focus_within_change(|s: &mut App, on: bool, _: &mut Tx| s.screens.chat.inside = on)
         .on_near_top(900.0, |s: &mut App, near: bool| {
             if near {
                 older(s);
@@ -364,6 +426,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .on_far_from_bottom_under(120.0, "chat", |s: &mut App, far: bool| {
             s.screens.chat.away = far;
             if !far {
+                s.screens.chat.went = false;
                 s.screens.chat.missed = 0;
             }
         })
@@ -385,6 +448,7 @@ fn row_key(s: &App, i: usize) -> String {
             format!("row.{}", rows::key(&s.messages[*at]))
         }
         Some(Row::Relays { from, .. }) => format!("relays.{}", rows::key(&s.messages[*from])),
+        Some(Row::Card(at)) => format!("card.{}", rows::key(&s.messages[*at])),
         Some(Row::Stamp(at)) => format!("stamp.{}", rows::key(&s.messages[*at])),
         Some(Row::New) => "new".into(),
         Some(Row::Top) => "top".into(),
@@ -396,8 +460,15 @@ fn row_key(s: &App, i: usize) -> String {
 /// The cards the messages carry are another folder's and need the view's own `cx`: they are made here, for their rows
 /// to take.
 fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
-    let made = s.messages.iter().filter(|m| m.card.is_some());
-    let made = made.filter_map(|m| {
+    let chat = &s.screens.chat;
+    // Before the first layout says what is in sight, that is the end.
+    let last = chat.rows.len();
+    let near = if chat.near.is_empty() { last.saturating_sub(2 * MARGIN)..last } else { chat.near.clone() };
+    let near = near.filter_map(|i| match chat.rows.get(i) {
+        Some(Row::Card(at)) => s.messages.get(*at),
+        _ => None,
+    });
+    let made = near.filter_map(|m| {
         let card = crate::screens::cards::card(s, m, cx)?;
         Some((rows::key(m).to_string(), card))
     });
@@ -611,16 +682,16 @@ fn dropping(t: &'static Theme) -> El {
 }
 
 /// "Latest", in the band over the composer.
-fn latest(s: &App, cx: &mut Cx<App>, t: &'static Theme) -> Option<El> {
+fn latest(s: &App, t: &'static Theme) -> Option<El> {
     let chat = &s.screens.chat;
     if !chat.away || s.messages.is_empty() {
         return None;
     }
     let says = match chat.missed {
+        0 if chat.went => "Sent".into(),
         0 => "Latest".into(),
         n => format!("{n} new"),
     };
-    let _ = cx;
     Some(
         capsule(t, row())
             .h(28.0)
@@ -637,7 +708,7 @@ fn latest(s: &App, cx: &mut Cx<App>, t: &'static Theme) -> Option<El> {
                 }
             })
             .transition(theme::fade())
-            .child(icon(&icons::ARROW_DOWN, 14.0, t.quiet))
+            .child(icon(if says == "Sent" { &icons::CHECK } else { &icons::ARROW_DOWN }, 14.0, t.quiet))
             .child(text(says).font(theme::xs().medium()).color(t.text).nowrap()),
     )
 }

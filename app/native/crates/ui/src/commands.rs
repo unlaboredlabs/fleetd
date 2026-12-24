@@ -248,6 +248,8 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
             }
         }
         Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
+        Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
+        Command::Attach => crate::screens::chat::composer::pick(s, tx),
         Command::PreviousWorkspace => workspace(s, false),
         Command::NextWorkspace => workspace(s, true),
         Command::About
@@ -279,6 +281,9 @@ pub fn on(s: &State, command: Command) -> On {
             when(sidebar(s).any(|b| b.needs_you && s.open.as_ref() != Some(&b.id)))
         }
         Command::ToggleSidebar => On::Yes,
+        Command::FocusComposer | Command::Attach => {
+            when(s.screen == crate::screens::Screen::Chat && s.open.is_some())
+        }
         Command::PreviousWorkspace | Command::NextWorkspace => {
             when(s.workspaces.iter().any(|w| w.id != s.workspace))
         }
