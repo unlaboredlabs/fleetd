@@ -473,6 +473,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         _ => None,
     });
     let start = row()
+        .key("settings.start")
         .min_w(0.0)
         .shrink()
         .gap(8.0)
@@ -497,9 +498,11 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .child(cross.help("Close (Esc)"));
 
     let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);
-    // Another page, or an item of this one, begins at its top.
+    // Another page, or an item of this one, begins at its top, and stands there in one picture: neither list fades.
     let list = col()
         .key(format!("settings.page.{:?}.{title}", entry.page))
+        .instant_changes()
+        .transition(rune::Transition::none())
         .grow(1.0)
         .min_h(0.0)
         .w_full()

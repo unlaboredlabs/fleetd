@@ -289,6 +289,27 @@ fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
 }
 
 #[test]
+fn a_press_turns_the_page_in_one_picture() {
+    let mut w = window(Page::General, of(true));
+    // As in the app's window: only what a press changed may move.
+    w.rt.core_mut().enable_motion_needs_cause();
+    for to in ["page.Account", "page.General", "settings.back", "page.Machines"] {
+        if to == "settings.back" {
+            w.rt.update(|s, _| show(s, Page::BotDefaults));
+            w.frames();
+        }
+        let [x, y, width, h] = w.rt.presented(to).unwrap_or_else(|| panic!("no {to}")).0;
+        w.rt.pointer_down(x + width / 2.0, y + h / 2.0);
+        w.rt.pointer_up(x + width / 2.0, y + h / 2.0);
+        w.rt.frame(0.016);
+        let shown = w.rt.elements();
+        let lists = shown.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("settings.page."));
+        assert_eq!(lists.count(), 1, "{to}");
+        w.frames();
+    }
+}
+
+#[test]
 fn a_toast_can_be_pressed_over_settings_which_stay_open() {
     use crate::kit::Toast;
     let mut w = window(Page::General, of(true));
