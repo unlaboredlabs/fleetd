@@ -107,7 +107,9 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
       let next = "Already remembered, word for word.";
       if (item) {
         const by = call.own === true ? undefined : taughtBy;
-        taught(hub.db, r, call.topic as string | undefined, call.text, by?.personId, nowMs(hub.clock));
+        // The nightly refresh rewords and teaches nothing: a line it puts in place of a person's stays that person's.
+        const kept = caller.agent.kind === "memory_refresh" && replaced !== undefined ? whoTaught(hub.db, r, remember.topic, replaced) : undefined;
+        taught(hub.db, r, call.topic as string | undefined, call.text, (kept ?? by)?.personId, nowMs(hub.clock));
         remembered(hub, r, caller, { ...item, ...(by ? { by } : {}) });
         next = `Remembered in ${nameOf(target)}. Sessions get it from their next start; you already know it.`;
       }

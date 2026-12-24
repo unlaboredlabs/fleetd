@@ -120,7 +120,7 @@ test("a member's forget is held only when the lead says it loosens; Settings edi
 
 // The rule: a turn nobody asked for can add to a bot's memory, but can't take out or replace a line a person taught.
 test("in a turn with no person behind it the lead adds lines, and a line a person taught stays as it is", async () => {
-  const { hub, turnFor, leadCall, core, got, lines } = setup();
+  const { hub, turnFor, leadCall, ok, core, got, lines } = setup();
   const RULE = "High-risk changes get two reviewers.";
   turnFor(ADA);
   leadCall("remember", { scope: "project", effect: "none", text: RULE });
@@ -157,6 +157,10 @@ test("in a turn with no person behind it the lead adds lines, and a line a perso
   const nightly: LeadCaller = { ...lead, agent: { kind: "memory_refresh" } };
   answer(hub, nightly, { op: "remember", scope: "project", effect: "none", text: "Risky changes get two reviewers.", replaces: "two reviewers" } as LeadCall);
   expect(core()).toBe("- Risky changes get two reviewers.\n- The staging database resets at 02:00.\n");
+  // The line it reworded is still the person's, so it stays in the next turn with no person behind it.
+  expect(refused(() => leadCall("forget", { scope: "project", effect: "none", entry: "Risky changes" }))).toMatchObject(words);
+  expect(refused(() => leadCall("remember", { scope: "project", effect: "none", text: "One reviewer is enough.", replaces: "Risky changes" }))).toMatchObject(words);
+  expect((await got()).files?.[0]?.authors?.map((a) => [a.text, a.by?.name])).toContainEqual(["Risky changes get two reviewers.", "Ada"]);
 
   // When a person next writes, the change is theirs to ask for, whoever taught the line.
   turnFor(ADA);
@@ -166,4 +170,27 @@ test("in a turn with no person behind it the lead adds lines, and a line a perso
   expect((await got()).files?.[0]?.authors?.map((a) => [a.text, a.by?.name])).toContainEqual(["High-risk changes get two reviewers at high effort.", "Bea"]);
   leadCall("forget", { scope: "project", effect: "none", entry: "two reviewers at high effort" });
   expect(core()).toBe("- The staging database resets at 02:00.\n");
+
+  // A line saved with its dash or a space after it is the same line, and stays as well.
+  for (const [text, entry] of [["- Deploys wait for a green check.", "green check"], ["Releases go out on Tuesdays. ", "on Tuesdays"]] as const) {
+    turnFor(BEA);
+    leadCall("remember", { scope: "project", effect: "none", text });
+    answering(hub, PROJECT, chat(hub).add(PROJECT, { author: "agent", by: "Other bot", text: "Another note", delivery: "turn" }).message);
+    expect(refused(() => leadCall("forget", { scope: "project", effect: "none", entry }))).toMatchObject(words);
+    expect(refused(() => leadCall("remember", { scope: "project", effect: "none", text: "Ship whenever.", replaces: entry }))).toMatchObject(words);
+    turnFor(BEA);
+    leadCall("forget", { scope: "project", effect: "none", entry });
+  }
+  expect(core()).toBe("- The staging database resets at 02:00.\n");
+
+  // So is a rewording by the refresh that waited for an admin: kept, the line is still its teacher's.
+  turnFor(BEA);
+  leadCall("remember", { scope: "project", effect: "none", text: "Hotfixes wait for one review." });
+  answer(hub, nightly, { op: "remember", scope: "project", effect: "loosens", text: "Urgent fixes wait for one review.", replaces: "Hotfixes" } as LeadCall);
+  await ok(admin, "memory_hold_answer", { projectRef: PROJECT, messageId: lines().at(-1)!.messageId, keep: true });
+  expect((await got()).files?.[0]?.authors?.map((a) => [a.text, a.by?.name])).toContainEqual(["Urgent fixes wait for one review.", "Bea"]);
+  answering(hub, PROJECT, chat(hub).add(PROJECT, { author: "agent", by: "Other bot", text: "A third note", delivery: "turn" }).message);
+  expect(refused(() => leadCall("forget", { scope: "project", effect: "none", entry: "Urgent fixes" }))).toMatchObject(words);
+  expect(refused(() => leadCall("remember", { scope: "project", effect: "none", text: "Urgent fixes go at once.", replaces: "Urgent fixes" }))).toMatchObject(words);
+  expect(core()).toBe("- The staging database resets at 02:00.\n- Urgent fixes wait for one review.\n");
 });
