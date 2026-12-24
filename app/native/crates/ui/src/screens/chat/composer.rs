@@ -118,11 +118,16 @@ pub(super) fn read(s: &mut State, paths: &[PathBuf]) {
                 error = Some(format!("{name} is larger than 25 MB. Attach a smaller one."));
             }
             _ => match std::fs::read(path) {
-                Ok(bytes) => files.push(Upload {
-                    mime: mime(&name).into(),
-                    name,
-                    bytes,
-                }),
+                Ok(bytes) => match link::files::mime(&name, &bytes) {
+                    Some(mime) => files.push(Upload {
+                        mime: mime.into(),
+                        name,
+                        bytes,
+                    }),
+                    None => {
+                        error = Some(format!("{name} can't be sent. A bot takes {}.", link::files::TAKES));
+                    }
+                },
                 Err(_) => error = Some(format!("{name} can't be read. Check that it is still there.")),
             },
         }
@@ -130,25 +135,6 @@ pub(super) fn read(s: &mut State, paths: &[PathBuf]) {
     if let Some(with) = with(s) {
         with.files.extend(files);
         with.error = error;
-    }
-}
-
-fn mime(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "csv" => "text/csv",
-        "json" => "application/json",
-        "zip" => "application/zip",
-        "md" => "text/markdown",
-        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "py" | "sh" | "toml" | "yaml" | "yml"
-        | "css" => "text/plain",
-        "html" => "text/html",
-        _ => "application/octet-stream",
     }
 }
 
