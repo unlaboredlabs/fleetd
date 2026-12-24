@@ -311,10 +311,14 @@ void app.whenReady().then(() => {
     hubService = service;
     const connect: Parameters<typeof realPairingDeps>[1] = (url, key, target) => service.connect({ url, key }, target);
     const firstRun = () => service.firstRun();
+    const listed = (url: string) => {
+      const at = service.heldAt(url);
+      return at === null ? null : { id: at.id, label: at.label, refused: at.service.state().phase === "refused" };
+    };
     pairing = new PairingService(
       chosen.fixtureFile === null
-        ? realPairingDeps(FLEETD_DIR, connect, firstRun, chosen.keyStore)
-        : fixturePairingDeps(chosen.fixtureFile, connect, firstRun),
+        ? realPairingDeps(FLEETD_DIR, connect, listed, firstRun, chosen.keyStore)
+        : fixturePairingDeps(chosen.fixtureFile, connect, listed, firstRun),
     );
     cloud =
       chosen.fixtureFile === null

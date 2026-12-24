@@ -8,7 +8,7 @@ import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, Billin
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
-import type { KeyStore, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { KeyStore, PairLook, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { UpdatesState } from "../shared/updates";
 import type { FleetdApi } from "./api";
 
@@ -190,6 +190,7 @@ const api: FleetdApi = {
     start: () => ipcRenderer.invoke(IPC.pairStart) as Promise<PairStart>,
     probe: (hub) => ipcRenderer.invoke(IPC.pairProbe, hub) as Promise<Probe>,
     redeem: (request) => ipcRenderer.invoke(IPC.pairRedeem, request) as Promise<PairOutcome>,
+    look: (request) => ipcRenderer.invoke(IPC.pairLook, request) as Promise<PairLook>,
     auto: () => ipcRenderer.invoke(IPC.pairAuto) as Promise<PairOutcome>,
     store: () => ipcRenderer.invoke(IPC.pairStore) as Promise<KeyStore>,
     setup: () => ipcRenderer.invoke(IPC.pairSetup) as Promise<SetupOutcome>,

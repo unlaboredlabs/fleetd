@@ -271,6 +271,7 @@ export const registerIpc = (
   handle(IPC.pairStart, () => pairing.start());
   handle(IPC.pairProbe, (_event, address) => pairing.probe(address));
   handle(IPC.pairRedeem, (_event, request) => pairing.redeem(request));
+  handle(IPC.pairLook, (_event, request) => pairing.look(request));
   handle(IPC.pairAuto, () => pairing.auto());
   handle(IPC.pairStore, () => pairing.store());
   handle(IPC.pairSetup, () => pairing.setup());

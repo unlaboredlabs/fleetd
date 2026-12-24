@@ -494,6 +494,7 @@ export const REQUESTS = {
   [IPC.pairStart]: none,
   [IPC.pairProbe]: z.tuple([ProbeRequest]),
   [IPC.pairRedeem]: z.tuple([PairRequest]),
+  [IPC.pairLook]: z.tuple([PairRequest]),
   [IPC.pairAuto]: none,
   [IPC.pairStore]: none,
   [IPC.pairSetup]: none,

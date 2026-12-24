@@ -1,7 +1,7 @@
 // The connect form's state: what it shows and when it pairs by itself. Pure, so the decisions are tested.
 import type { LinkHandlerStatus } from "../../../shared/app";
 import type { HubState } from "../../../shared/hub";
-import { hubOrigin, LOCAL_HUB, protocolFit, type PairFailure, type PairStart } from "../../../shared/pairing";
+import { hubOrigin, LOCAL_HUB, protocolFit, readPairLink, type PairFailure, type PairStart } from "../../../shared/pairing";
 // What the running app shows of a connection, in a module of its own so the first chat loads it without the form.
 export { needsOnboarding, reaching, sentence, type Reaching } from "./reach";
 
@@ -37,6 +37,7 @@ export interface Form {
 export type Action =
   | { type: "started"; start: PairStart }
   | { type: "edit"; field: "hub" | "code" | "key"; value: string }
+  | { type: "moved"; to: "hub" | "code"; value: string }
   | { type: "toggleKey" }
   | { type: "submitting" }
   | { type: "failed"; failure: PairFailure }
@@ -129,6 +130,10 @@ export const reduce = (form: Form, action: Action): Form => {
         hubTyped: form.hubTyped || action.field === "hub",
         linkCode: action.field === "code" ? null : form.linkCode,
       };
+    case "moved": {
+      const to = reduce(form, { type: "edit", field: action.to, value: action.value });
+      return action.to === "hub" ? { ...to, code: "" } : { ...to, hub: "" };
+    }
     case "toggleKey": {
       const useKey = !form.useKey;
       // A key is a long-lived secret: never send it to an address a link chose; the person types it.
@@ -172,6 +177,19 @@ export const missingField = (form: Pick<Form, "hub" | "code" | "key" | "useKey">
  * included.
  */
 export const formatCode = (input: string): string => (input.replace(/[\s-]/gu, "").toUpperCase().match(/.{1,4}/gu) ?? []).join("-");
+
+/**
+ * What was typed or pasted into one field but belongs elsewhere: a whole invite link in either, an address in the code
+ * field (a code has no dot, colon or slash), a code in the address field. Null when it is where it belongs.
+ */
+export const misplaced = (field: "hub" | "code", value: string): { readonly link: { readonly hub: string; readonly code: string } } | { readonly to: "hub" | "code"; readonly value: string } | null => {
+  const link = readPairLink(value);
+  if (link !== null) return { link };
+  // A link still being typed, or a damaged one, stays put until it can be read.
+  if (/^\s*fleetd:/iu.test(value)) return null;
+  if (field === "code") return /[.:/]/u.test(value) ? { to: "hub", value: value.trim().replace(/^[A-Z]+(?=:?\/?\/?$)/u, (typed) => typed.toLowerCase()) } : null;
+  return /^\s*[0-9A-Z]{4}(?:-[0-9A-Z]{4}){1,7}\s*$/u.test(value) ? { to: "code", value } : null;
+};
 
 /** Where the caret goes after `formatCode`: after the same number of code characters as before it was typed. */
 export const formatCodeAt = (input: string, caret: number): { readonly value: string; readonly caret: number } => {

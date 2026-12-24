@@ -6108,6 +6108,8 @@ export type InviteCreateInput = {
   name?: string;
   personId?: PersonId;
   role?: HubRole;
+  /** What the inviter's app calls this workspace: the opened invite says it before the person joins. */
+  workspace?: string;
 };
 
 export type InviteCreateOutput = {

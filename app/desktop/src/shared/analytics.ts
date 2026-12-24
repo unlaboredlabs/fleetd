@@ -87,7 +87,7 @@ role rolldown-runtime route routes rust scene screens search secret sessions.mod
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
 tsx typescript ui under undo-2 useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
-wake web when whoMergesModel windows words workspaces yaml
+wake web when whoMergesModel windows words workspaces yaml yourWork
 `.trim().split(/\s+/u).map((name) => `${name}.js`));
 export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
 const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });

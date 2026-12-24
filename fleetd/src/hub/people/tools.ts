@@ -91,7 +91,7 @@ export function register(tools: Registry): void {
       person = all.create(name, role);
       fresh = true;
     }
-    const { minted, invite } = pairCodes(hub).createInvite(person, by.personId);
+    const { minted, invite } = pairCodes(hub).createInvite(person, by.personId, input.workspace === undefined ? undefined : cleanName(input.workspace));
     const hubUrl = hub.url();
     const summary = fresh
       ? `${by.name} invited ${person.name} as ${person.role}`

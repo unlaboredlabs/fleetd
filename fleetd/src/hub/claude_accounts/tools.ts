@@ -150,8 +150,8 @@ export function register(tools: Registry): void {
     return {
       ok: true,
       next:
-        "Leads and work nobody started run on the workspace owner's subscription from their next start, else each " +
-        "machine's own login; people who used the workspace's API connect their own subscription.",
+        "Each person's work runs on their own subscription from its next start, and waits until they have one; work " +
+        "nobody asked for runs on the workspace owner's, else each machine's own login.",
     };
   });
 

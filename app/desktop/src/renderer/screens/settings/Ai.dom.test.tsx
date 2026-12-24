@@ -27,6 +27,12 @@ let xai: OpenaiStatusOutput;
 let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
 let noCredits: boolean;
+/** How many people the workspace has, as hub_info says; undefined on one from before it did. */
+let people: number | undefined;
+/** This person's work on Google and OpenAI, when it can't run there. */
+let refusedElsewhere: { signedIn: boolean } | undefined;
+/** The companies connected in the workspace. */
+let connected: string[];
 /** Whether Google takes the key `gemini_key_test` checks. */
 let geminiWorks: boolean;
 /** What the page handed main to seal. */
@@ -43,6 +49,9 @@ const dom = domRoot({
     xai = { keyIn: [] };
     openaiPlan = undefined;
     noCredits = false;
+    people = undefined;
+    refusedElsewhere = undefined;
+    connected = [];
     geminiWorks = false;
     sealed = [];
     refuseToken = null;
@@ -81,9 +90,18 @@ const answer = (tool: string, input: unknown) => {
       accounts: [{ account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn: [], plan: openaiPlan, room: 81 }],
     } : {}) },
   });
+  const refused = (provider: string) => ({
+    ...plan(provider),
+    me: {
+      person: SAM,
+      mayUseHubApi: false,
+      runsOn: { kind: "refused", message: "Your work on it waits.", fix: "Sign in." },
+      ...(refusedElsewhere?.signedIn === true ? { subscription: { connectedAt: AT, sealedOn: [] } } : {}),
+    },
+  });
   switch (tool) {
     case "hub_info":
-      return ok({ version: "0.9.0", protocol: 1, busy: [], admin: role === "owner", me: { ...SAM, role, createdAt: AT } });
+      return ok({ version: "0.9.0", protocol: 1, busy: [], admin: role === "owner", people, me: { ...SAM, role, createdAt: AT } });
     case "claude_accounts_get":
       return ok(claude);
     case "antigravity_status":
@@ -91,7 +109,7 @@ const answer = (tool: string, input: unknown) => {
     case "xai_status":
       return ok(xai);
     case "ai_models_get":
-      return ok({ companies: [{ company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
+      return ok({ companies: [...connected.map((company) => ({ company, connected: true, models: [] })), { company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
     case "ai_presets_get":
       return ok({ presets: [] });
     case "ai_chip_catalog":
@@ -106,7 +124,9 @@ const answer = (tool: string, input: unknown) => {
     case "openai_status":
       return ok(openai);
     case "model_accounts_get":
-      return ok(plan((input as { provider: string }).provider));
+      return ok((refusedElsewhere === undefined ? plan : refused)((input as { provider: string }).provider));
+    case "ai_picks_get":
+      return ok({ leads: { auto: true }, agents: { auto: true }, autoLead: { model: "claude-opus-5-6" }, models: [{ id: "claude-opus-5-6", company: "claude", name: "Opus 5.6", efforts: ["high"], defaultEffort: "high" }] });
     case "usage_status":
       return ok({ machines: [] });
     case "profiles_list":
@@ -437,4 +457,46 @@ it("lists a person's Claude accounts with the room each has left, and removes ju
   await click(buttonIn(line(1), "Remove"));
   await click(buttonIn(document.querySelector<HTMLElement>("[role='alertdialog'], [role='dialog']") ?? document, "Remove"));
   expect(calls.filter((c) => c.tool === "claude_subscription_remove").at(-1)?.input).toEqual({ accountId: SAM.personId });
+});
+
+const topLine = () => dom.host.querySelector("[data-your-work]")?.textContent;
+const KEYED = { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT };
+
+it("tells a member the workspace's key pays for their work, with no warning on companies nobody connected", async () => {
+  role = "member";
+  people = 3;
+  connected = ["claude"];
+  refusedElsewhere = { signedIn: false };
+  claude = { ...claude, leadsRunOn: { kind: "account", account: { kind: "hub" } }, hubApi: KEYED, me: { person: SAM, mayUseHubApi: true, runsOn: { kind: "account", account: { kind: "hub" } } } };
+  await render();
+  expect(topLine()).toBe("Your work runs on the workspace's Claude API key, so the workspace pays for it.");
+  expect(dom.host.textContent).not.toContain("Your work on it waits.");
+});
+
+it("warns once, at the top, when the bots run on a company they have no way in to", async () => {
+  role = "member";
+  people = 3;
+  connected = ["claude"];
+  refusedElsewhere = { signedIn: false };
+  claude = { ...claude, me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "refused", message: "Your work on it waits.", fix: "Sign in." } } };
+  await render();
+  expect(topLine()).toBe("Your work is waiting: sign in to Claude below.");
+  expect(dom.host.textContent).not.toContain("Your work on it waits.");
+});
+
+it("keeps a row's warning when their own sign-in there stopped working", async () => {
+  role = "member";
+  people = 3;
+  connected = ["claude"];
+  refusedElsewhere = { signedIn: true };
+  await render();
+  expect(row("openai").textContent).toContain("Your work on it waits.");
+});
+
+it("says each person's work waits for their own sign-in before the workspace's Claude key goes", async () => {
+  people = 3;
+  claude = { ...claude, hubApi: KEYED, me: { person: SAM, mayUseHubApi: true, runsOn: { kind: "account", account: { kind: "hub" } } } };
+  await render();
+  await pick(row("claude").querySelector<HTMLElement>("[aria-haspopup='menu']") as HTMLElement, "Remove the API key");
+  expect(document.body.textContent).toContain("Each person's work on Claude then runs on their own Claude sign-in, and waits until they have one.");
 });

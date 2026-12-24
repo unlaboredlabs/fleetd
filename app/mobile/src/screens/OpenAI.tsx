@@ -6,8 +6,9 @@ import { getRandomBytes } from "expo-crypto";
 import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { OpenaiStatusOutput } from "../../../desktop/src/shared/contracts";
+import { keyRemoved } from "../../../desktop/src/shared/team";
 import { boxesOf, endpointOk, keyOf, keyWords, sealEach } from "../claude";
-import { useHubSelect, useSession } from "../hubContext";
+import { useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -24,6 +25,8 @@ export function OpenAI() {
   const t = useTheme();
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const solo = useHubSelect((s) => s.people) === 1;
+  const cloud = useHubMeta().paired.cloud === true;
   const status = useRead(() => session.call("openai_status", {}), [session]);
   const key = status.value?.ok === true ? (status.value.output as OpenaiStatusOutput).teamKey : undefined;
   const [endpoint, setEndpoint] = useState<string | null>(null);
@@ -74,7 +77,7 @@ export function OpenAI() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's OpenAI key?",
-      message: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT subscription from their next start.",
+      message: keyRemoved("openai", { cloud, solo }),
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

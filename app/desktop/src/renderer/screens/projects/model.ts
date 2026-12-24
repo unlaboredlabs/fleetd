@@ -36,10 +36,10 @@ export const nameProblem = (name: string): string | undefined => {
 
 /**
  * A project's delete (D287), the same for every project and word for word on the desktop's dialog and the phone's
- * sheet: what is erased, and the tickbox, off by default, that deletes its folder too.
+ * sheet: what is erased, and the tickbox, off by default, that deletes its folder too. `everyone`: who loses it, in a workspace of more than one person (shared/team.ts).
  */
-export const deleteWords = (title: string, _machine: string, folder: string) => ({
-  message: `${title}'s chats, agents and settings are deleted, with everything else fleetd keeps for it. Its folder stays unless you tick below. This can't be undone.`,
+export const deleteWords = (title: string, _machine: string, folder: string, everyone?: string) => ({
+  message: `${everyone === undefined ? `${title}'s` : `${everyone} loses it: its`} chats, agents and settings are deleted, with everything else fleetd keeps for it. Its folder stays unless you tick below. This can't be undone.`,
   folder: `Also delete its folder, ${folder}`,
   folderNote: "Every file in it goes, uncommitted work included.",
 });

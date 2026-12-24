@@ -11,7 +11,8 @@ Everyone on a workspace has a name, a role and their own devices. What each pers
 2. Under **Invite someone**, enter their name and pick a role.
 3. Copy the link and send it to them.
 
-They open the link in the fleetd app to join. It works once, within 7 days.
+The link opens the fleetd app, which says who invited them, to what and as what, with one button: **Join**. It works
+once, within 7 days.
 
 From a terminal on the workspace machine:
 
@@ -109,10 +110,23 @@ Owners and admins add it in **Settings › AI & models**: **Use an API key** on 
 
 ### Whose account runs what {#who-pays}
 
-- **Agents** run on the account of the person who started the work.
-- **Leads and automations** run on the workspace's API key, or else the owner's subscription.
-- **One person's subscription never runs anyone else's work.**
-- Usage limits are per account. When one hits its limit, only that person's work waits.
+What you ask for, in a bot's chat or from its agents, runs on:
+
+1. **Your own sign-in**, when you have one.
+2. **The workspace's API key**, without one or once your plan hits its limit. A member needs **Members can use workspace
+   keys** on.
+
+With neither, your work waits, and **Settings › AI & models** says so. The top of that page always says what your work
+runs on.
+
+- **Work nobody asked for**, such as an automation's, runs on the workspace's API key, or else the owner's sign-in.
+- **One person's sign-in never runs anyone else's work.**
+- **On a workspace you run yourself**, a machine's own Claude or Google sign-in runs the owner's work and work nobody
+  asked for, when there is nothing else.
+- **On fleetd cloud**, the workspace's plan and credits pay for fleetd's computers, never for a model.
+
+The same goes for every company in **AI & models**. A model from an endpoint you added runs on that endpoint's key for
+everyone.
 
 A change applies to agents started after it. See [Security](/docs/security#claude) for how keys are kept.
 

@@ -15,7 +15,7 @@ import { mcp } from "../mcp/http.ts";
 import { googleCallback } from "../google/callback.ts";
 import { oauthCallback } from "../mcp_oauth/callback.ts";
 import { dialRoute } from "../tailnet/route.ts";
-import { macPair, pair } from "../pair/http.ts";
+import { macPair, pair, pairLook } from "../pair/http.ts";
 import { loginApprove, loginPoll, loginStart, logout } from "../login/http.ts";
 import { app } from "../app_ws/socket.ts";
 import { serveFile } from "../intake/file_links.ts";
@@ -34,6 +34,7 @@ export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route
   ["GET", "/app", app],
   ["GET", "/files/{token}", serveFile],
   ["POST", "/pair", pair],
+  ["POST", "/pair/look", pairLook],
   ["POST", "/pair/mac", macPair],
   ["POST", "/login/start", loginStart],
   ["POST", "/login/poll", loginPoll],

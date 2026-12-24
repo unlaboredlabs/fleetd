@@ -16,7 +16,7 @@ import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, 
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { useHubRole } from "../admin/role";
+import { useEveryone, useHubRole } from "../admin/role";
 import { listWords } from "../github/words";
 import { useHostRepos } from "../gitHosts/useHostApps";
 import { useBotLocked } from "../settings/botAdmin";
@@ -195,6 +195,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const nothing = block === NOTHING_RUNS;
   const cloud = useCloudTeam();
   const role = useHubRole();
+  const everyone = useEveryone();
   const hub = useHub();
   /** A folder that is a bot already: adding it would take that bot's place, so it isn't added. */
   const botAt = (path: string, machineId?: string): string | undefined => botAtFolder(projects, machineId ?? to?.machineId, path)?.title;
@@ -322,7 +323,9 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           </div>
         ) : null}
         <div className={s.actions}>
-          <span className={s.spacer} />
+          <Text size="sm" tone="quiet" className={cx(s.spacer)}>
+            {everyone === undefined ? null : `${everyone} can use this bot.`}
+          </Text>
           <Button onClick={closeAddProject}>Cancel</Button>
           <Button variant="primary" disabled={nothing || looking} onClick={go}>
             Create

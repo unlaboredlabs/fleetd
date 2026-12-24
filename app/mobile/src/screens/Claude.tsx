@@ -6,8 +6,9 @@ import { getRandomBytes } from "expo-crypto";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
+import { keyRemoved } from "../../../desktop/src/shared/team";
 import { boxesOf, endpointOk, endpointShown, endpointToSave, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
-import { useHubSelect, useSession } from "../hubContext";
+import { useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
 import { CONNECT_WAIT_MS, tailnetWaiting } from "../machines";
 import { shape, space, type, useTheme } from "../theme";
@@ -25,6 +26,8 @@ export function Claude() {
   const t = useTheme();
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const solo = useHubSelect((s) => s.people) === 1;
+  const cloud = useHubMeta().paired.cloud === true;
   const accounts = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const tailnet = useRead(() => session.call("tailnet_get", {}), [session]);
   const api = accounts.value?.ok === true ? (accounts.value.output as ClaudeAccountsGetOutput).hubApi : undefined;
@@ -104,7 +107,7 @@ export function Claude() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's API key?",
-      message: "It's removed from every machine. From their next start, leads and automations use the workspace owner's Claude subscription, or else each machine's own Claude sign-in.",
+      message: keyRemoved("claude", { cloud, solo }),
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

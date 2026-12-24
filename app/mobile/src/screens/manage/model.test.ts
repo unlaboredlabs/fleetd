@@ -45,6 +45,11 @@ describe("Delete", () => {
     expect(deleteWords(project(), settings(), "devbox").unsaved).toEqual([]);
   });
 
+  it("says that everyone in the workspace loses it, once there is more than one person", () => {
+    expect(deleteWords(project(), settings(), "devbox", "Everyone in Lantern Workshop").message).toMatch(/^Everyone in Lantern Workshop loses it: its chats, agents and settings are deleted/u);
+    expect(deleteWords(project(), settings(), "devbox").message).not.toContain("Everyone");
+  });
+
   it("enables the delete only once its name is typed exactly", () => {
     expect(deleteConfirmed("", "storefront")).toBe(false);
     expect(deleteConfirmed("store", "storefront")).toBe(false);

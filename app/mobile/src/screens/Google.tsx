@@ -5,6 +5,7 @@ import { getRandomBytes } from "expo-crypto";
 import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { AntigravityStatusOutput, GeminiKey } from "../../../desktop/src/shared/contracts";
+import { keyRemoved } from "../../../desktop/src/shared/team";
 import { boxesOf, endpointOk, geminiKeyWords, keyOf as keyOfTyped, sealEach } from "../claude";
 import { shallowEqual, useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { keyOf } from "../store";
@@ -78,6 +79,8 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const t = useTheme();
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const solo = useHubSelect((s) => s.people) === 1;
+  const cloud = useHubMeta().paired.cloud === true;
   const [key, setKey] = useState("");
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
@@ -109,7 +112,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's Gemini key?",
-      message: "It's removed from every machine. From their next start, agents on Google use a person's or the machine's Google sign-in.",
+      message: keyRemoved("google", { cloud, solo }),
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

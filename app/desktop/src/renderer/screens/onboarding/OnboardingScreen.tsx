@@ -6,8 +6,9 @@ import { keyStoreLine, LOCAL_HUB, protocolFit, type PairFailure, type PairOutcom
 import { Button, Field, Input, Text } from "../../ui";
 import { useHub, useSeveralHubs } from "../../src/data/react";
 import { ColorPick } from "../shell/ColorPick";
-import { formatCodeAt, initialForm, KEY_CREATE, mismatchFailure, missingField, needsOnboarding, reduce, type Reaching } from "./form";
+import { formatCodeAt, initialForm, KEY_CREATE, misplaced, mismatchFailure, missingField, needsOnboarding, reduce, type Reaching } from "./form";
 import { useHubState, useKeyStore, useReaching, useSecondsUntil } from "./hooks";
+import { InviteLink } from "./InviteLink";
 import { Mark } from "./Mark";
 import { CommandLine, Failure, Prose } from "./Prose";
 import { TAGLINE } from "./setup";
@@ -55,6 +56,13 @@ export function OnboardingScreen(props: OnboardingProps) {
   const useKey = props.useKey ?? query.has("key");
   const another = props.another ?? query.has("another");
   const add = props.add ?? (query.has("add") || (code !== undefined && !needsOnboarding(state)));
+  if (hub !== undefined && code !== undefined) {
+    return (
+      <InviteLink key={`${hub} ${code}`} hub={hub} code={code} onLeave={() => (window.location.hash = needsOnboarding(state) ? "#/onboarding" : "#/")}>
+        <ConnectForm state={state} link={{ hub, code, useKey, another: another || add, add }} />
+      </InviteLink>
+    );
+  }
   // A link to pair with a hub, or pairing with another one, shows the form whatever the connection is doing.
   if (code === undefined && !another && !add) {
     if (state.phase === "live") {
@@ -144,6 +152,8 @@ function SetupHere() {
 /** A request main refused before it reached the hub: nothing was sent, so trying again is safe. */
 const UNSENT: PairFailure = { code: "", message: "This app couldn't send that request.", fix: "Check the address and code, then connect again." };
 
+const isPaste = (e: { nativeEvent: Event }): boolean => /^insertFrom/u.test((e.nativeEvent as InputEvent).inputType);
+
 function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }) {
   const [form, dispatch] = useReducer(reduce, undefined, () => initialForm(state, link));
   const self = useHub();
@@ -213,6 +223,20 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
     if (form.autoPending) void pair(() => window.fleetd.pair.auto());
   }, [form.autoPending, pair]);
 
+  /** An edit of the address or the code; what belongs in the other field goes there, and a whole link opens. */
+  const typed = (field: "hub" | "code", value: string, pasted: boolean): boolean => {
+    const found = misplaced(field, value);
+    if (found === null) return false;
+    if ("link" in found) window.location.hash = `#/onboarding?hub=${encodeURIComponent(found.link.hub)}&code=${found.link.code}`;
+    else {
+      dispatch({ type: "moved", to: found.to, value: found.value });
+      // Pasted whole, the field it was meant for is still to fill; typed, the typing goes on where it went.
+      const next = pasted ? field : found.to;
+      requestAnimationFrame(() => (next === "hub" ? hubField : codeField).current?.focus());
+    }
+    return true;
+  };
+
   const fail = (failure: PairFailure, field: HTMLInputElement | null) => {
     dispatch({ type: "failed", failure });
     field?.focus();
@@ -266,12 +290,14 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
             <ColorPick value={color} onChange={setColor} />
           </>
         ) : null}
-        <Field label="Workspace address">
+        <Field label="Workspace address or invite link">
           <Input
             ref={hubField}
             mono
             value={form.hub}
-            onChange={(e) => dispatch({ type: "edit", field: "hub", value: e.target.value })}
+            onChange={(e) => {
+              if (!typed("hub", e.target.value, isPaste(e))) dispatch({ type: "edit", field: "hub", value: e.target.value });
+            }}
             placeholder={form.setupHere ? "http://your-workspace:4790" : LOCAL_HUB}
             autoComplete="off"
           />
@@ -296,6 +322,7 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
               mono
               value={form.code}
               onChange={(e) => {
+                if (typed("code", e.target.value, isPaste(e))) return;
                 const next = formatCodeAt(e.target.value, e.target.selectionStart ?? e.target.value.length);
                 caret.current = next.caret;
                 dispatch({ type: "edit", field: "code", value: next.value });

@@ -12,7 +12,7 @@ import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRe
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
-import type { KeyStore, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { KeyStore, PairLook, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { UpdatesState } from "../shared/updates";
 
 /** An artifact's version, as artifact_get names it. */
@@ -219,6 +219,8 @@ export interface FleetdApi {
     probe(hub: string): Promise<Probe>;
     /** Trades a code for a key, then saves it and connects. Never rejects: failures carry the hub's fix. */
     redeem(request: PairRequest): Promise<PairOutcome>;
+    /** What an opened link leads to: an invite, or only a code. It joins nothing. Never rejects. */
+    look(request: PairRequest): Promise<PairLook>;
     /** Pairs from app-pair.json in main, only while no key is saved; the code never comes here. */
     auto(): Promise<PairOutcome>;
     /** Where the hub key is kept: encrypted by the OS, or a private file (and why, and how to change that). */

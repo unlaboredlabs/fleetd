@@ -45,6 +45,8 @@ export const IPC = {
   pairProbe: "pair:probe",
   /** invoke(PairRequest) → PairOutcome. POST <hub>/pair with a typed code, then saves the key and connects. */
   pairRedeem: "pair:redeem",
+  /** invoke(PairRequest) → PairLook. POST <hub>/pair/look: what an opened link leads to. It joins nothing. */
+  pairLook: "pair:look",
   /** invoke() → PairOutcome. Main pairs from app-pair.json itself (its code never reaches the page), then deletes it. */
   pairAuto: "pair:auto",
   /** invoke() → KeyStore. Where the hub key is kept (the OS store, or a 0600 file and why). */
