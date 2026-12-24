@@ -120,6 +120,7 @@ impl Item {
             None => "Chat with the lead".into(),
         };
         let run = there(at.clone(), |s, bot, tx| {
+            tx.instant();
             s.open_chat(bot, None);
             tx.focus_when_shown(chat::composer::FIELD, false);
         });

@@ -247,6 +247,13 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     ) {
         crate::screens::settings::close(s);
     }
+    // Another chat stands there at once.
+    if matches!(
+        command,
+        Command::PreviousBot | Command::NextBot | Command::NextNeedsYou | Command::OpenBot(_)
+    ) {
+        tx.instant();
+    }
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),
