@@ -120,6 +120,14 @@ place for the same files, never another key. A machine its workspace sends to a 
 also keep the `serial` of the newest rollout they have read: an older rollout, or none where there was one, changes
 nothing, and a workspace reads again at its next check.
 
+The installer (`curl -fsSL https://fleetd.sh | sh`) reads the release the same way: the build and every checksum come
+out of `release.signed`, checked with `openssl` against the certificates listed in the script. A release of fleetd's
+without the file, with one another key signed, or of a build older than the script's `min_build` installs nothing,
+and `release.json` and `SHA256SUMS` are not read in its place. Only a directory of your own, named with
+`FLEETD_BASE_URL`, may hold no `release.signed`: its plain files are read then, and a `release.signed` it does hold
+is checked like any other.
+
 A fork that publishes its own builds sets the `UPDATES_PRIVATE_KEY_PEM` secret and lists its own certificate in
 `release-certs.pem` and in `site/install.sh`. Without the key, its releases hold no signed files: such a fork empties
-`release-certs.pem`, and its builds then read the plain `release.json`, `rollout.json` and `SHA256SUMS`.
+`release-certs.pem` and the script's list, and its builds and its installer then read the plain `release.json`,
+`rollout.json` and `SHA256SUMS`.
