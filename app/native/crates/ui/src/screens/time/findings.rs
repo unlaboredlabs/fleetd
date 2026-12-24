@@ -81,7 +81,7 @@ fn one(cx: &Cx<App>, i: usize, f: &Finding, wide: f32) -> El {
         cx,
         format!("time.finding/{i}"),
         label,
-        Kind::Quiet,
+        Kind::Ghost,
         move |s: &mut App| {
             super::light(s, steps.clone());
         },
