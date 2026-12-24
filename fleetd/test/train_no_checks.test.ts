@@ -1165,6 +1165,7 @@ for (const [what, got, r] of [
   ["this PR, the older one, was marked ready half an hour after the other's push", "gone", { build: { tip: 1 }, mine: { on: { now: 10 } }, prs: [{ on: { a: 12 } }], acts: acts({ 0: [["ready_for_review", 12.5]] }) }],
   ["this PR was pushed minutes after the other, and marked ready half an hour later", "gone", { build: { tip: 1 }, prs: [{ on: { a: 11.9 } }], acts: acts({ 0: [["ready_for_review", 12.5]] }) }],
   ["the other PR was pushed minutes after this one, and marked ready half an hour later", "gone", { build: { a: 1 }, mine: { on: { now: 11.9 } }, prs: [{ on: { a: 1, b: 12 } }], acts: acts({ 1: [["ready_for_review", 12.5]] }) }],
+  ["a closed PR's head is a second PR's too, marked ready minutes after this PR's push", "gone", { build: { tip: 1 }, prs: [{ on: { a: 10 }, closed: 10.5 }, { on: { a: 11 } }], acts: acts({ 2: [["ready_for_review", 12.1]] }) }],
   ["both were marked ready within minutes of each other", "tip", { build: { tip: 1 }, mine: { on: { now: 10 } }, prs: [{ on: { a: 11 } }], acts: acts({ 0: [["ready_for_review", 12.5]], 1: [["ready_for_review", 12.6]] }) }],
   // Closed at 10.05 and pushed to while closed: its earlier heads were an open PR's for three minutes.
   ["this PR was reopened after two of its three pushes", "tip", { build: { tip: 2 }, mine: { on: { a: 10, b: 11, now: 12 } }, acts: acts({ 0: [["closed", 10.05], ["reopened", 12.5]] }) }],
@@ -1203,6 +1204,75 @@ for (const [what, got, r] of [
   ["nothing ever reported", "gone", { build: {} }],
 ] as [string, string, Repo][]) test(`a provider is ${got === "gone" ? "not waited for" : "waited for"}: ${what}`, async () => {
   expect(await waited(r)).toBe(got);
+});
+
+/** Whole numbers below `n`, the same on every run. */
+const rolls = (seed: number) => (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 16) % n;
+test("over made-up orders of pushes, openings, closings, drafts and readies, a provider is gone by the plain rule, and never while it reports", async () => {
+  type Act = [tick: number, act: string, sha?: string];
+  // A tick is five minutes, so a head's wait is three. The provider's first report is main's, at tick 0.
+  const [at, roll] = [(tick: number) => 10 * HOUR + tick * 5 * MINUTE, rolls(7)];
+  let gone = 0;
+  for (let world = 0; world < 4000; world++) {
+    const prs: Act[][] = [[], [], [], []];
+    let now = 1;
+    for (let i = 6 + roll(10); i > 0; i--, now += 1 + roll(4)) {
+      const pr = prs[roll(4)]!;
+      const last = (...of: string[]) => pr.findLast(([, act]) => of.includes(act));
+      const [head, open, draft] = [last("push")?.[2], last("opened", "closed", "reopened"), last("converted_to_draft", "ready_for_review")?.[1] === "converted_to_draft"];
+      const act = ["push", "push", "open", "draft"][head ? roll(4) : 0]!;
+      const sha = "abcd"[roll(4)]!;
+      if (act === "push" && sha !== head) pr.push([now, "push", sha]);
+      if (act === "open") pr.push([now, !open ? "opened" : open[1] === "closed" ? "reopened" : "closed"]);
+      if (act === "draft") pr.push([now, draft ? "ready_for_review" : "converted_to_draft"]);
+    }
+    /** At each tick of a PR: its head and that one's push while it is open, whether it's a draft, and its last start. */
+    const lives = prs.map((acts) => {
+      let [sha, pushed, open, draft, start] = ["", 0, false, false, 0];
+      return Array.from({ length: now + 1 }, (_, tick) => {
+        for (const [when, act, to] of acts) if (when === tick) {
+          if (act === "push") [sha, pushed] = [to!, tick];
+          if (act === "opened" || act === "closed" || act === "reopened") open = act !== "closed";
+          if (act === "converted_to_draft" || act === "ready_for_review") draft = act === "converted_to_draft";
+          if (act === "opened" || act === "reopened" || act === "ready_for_review") start = tick;
+        }
+        return { sha, pushed, open, draft, start };
+      });
+    });
+    const mine = lives[0]![now]!;
+    if (!mine.open) continue;
+    const rows = prs.map((acts, n) => ({ acts, n, opened: acts.find(([, act]) => act === "opened")?.[0], pushes: acts.filter(([, act]) => act === "push").map(([tick, , sha]) => ({ sha: sha!, at: at(tick), branch: `pr${n}` })).reverse() }));
+    const waits = async (build: Record<string, number>) => {
+      const pulls = rows.filter((r) => r.opened !== undefined).map(({ acts, n, opened, pushes }) => ({
+        number: n, draft: lives[n]![now]!.draft, head: { ref: `pr${n}`, sha: pushes[0]!.sha, repo: { full_name: "acme/app" } }, created_at: new Date(at(opened!)).toISOString(),
+        updated_at: new Date(at(acts.at(-1)![0])).toISOString(), closed_at: lives[n]![now]!.open ? null : new Date(at(acts.findLast(([, act]) => act === "closed")![0])).toISOString(),
+      }));
+      const pushes = rows.flatMap((r) => r.pushes).sort((a, b) => b.at - a.at);
+      const h = repo({
+        build: Object.fromEntries(Object.entries({ tip: 0, ...build }).map(([sha, tick]) => [sha, at(tick) / HOUR])), heads: [mine.sha], pr: async () => ({ pull: pulls.find((p) => p.number === 0)!, pushes: rows[0]!.pushes }),
+        pulls: async () => ({ pulls, more: false }), pushes: async () => ({ pushes, more: false }), acts: async (n) => prs[n]!.map(([tick, act]) => [act, at(tick)]),
+      });
+      return (await otherCi(h, at(now))).waits !== undefined;
+    };
+    // It stopped after main's report, or after one on some PR's head.
+    const reportedAt = 1 + roll(now);
+    const seen = roll(2) === 0 ? undefined : lives[roll(4)]![reportedAt];
+    const build = seen?.open ? { [seen.sha]: reportedAt } : {};
+    const silent = lives.flatMap((life) => life.flatMap((x, tick) => {
+      const [end, before] = [life[now]!, life[tick - 1]];
+      const starts = tick === end.start || (tick > end.start && x.pushed !== before?.pushed);
+      const stays = tick + 3 <= now && [0, 1, 2].every((k) => life[tick + k]!.open && life[tick + k]!.pushed === x.pushed);
+      return starts && stays && !end.draft && !(x.sha in build) && x.pushed > (seen?.open ? reportedAt : 0) ? [{ sha: x.sha, tick }] : [];
+    }));
+    const isGone = !(mine.sha in build) && now - Math.max(mine.pushed, mine.start) >= 3 && silent.some((a) => silent.some((b) => a.sha !== b.sha && b.tick - a.tick >= 3));
+    expect([world, await waits(build)]).toEqual([world, !isGone]);
+    gone += Number(isGone);
+    // One that still reports, within ten minutes on each head of a ready PR, but is late on one commit.
+    const [late, healthy] = ["abcd"[roll(4)]!, {} as Record<string, number>];
+    for (const life of lives) for (const [tick, x] of life.entries()) if (x.open && !x.draft && x.sha !== late && (x.pushed === tick || x.start === tick) && tick + 2 <= now) healthy[x.sha] = Math.max(healthy[x.sha] ?? 0, tick + 1 + roll(2));
+    expect([world, await waits(healthy)]).toEqual([world, true]);
+  }
+  expect(gone).toBeGreaterThan(100);
 });
 
 test("a report with no time never makes a provider gone, nor does a read that fails", async () => {
