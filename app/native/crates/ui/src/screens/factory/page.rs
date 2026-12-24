@@ -34,17 +34,44 @@ impl Page {
         let known = data.tiles.merged.was_per_day.is_some();
         let compare = data.compare.as_ref().filter(|_| known);
         let before = compare.map(|c| model::columns(&c.days, weekly));
-        let was = data.tiles.to_merged.was_trend.as_ref().filter(|_| compare.is_some());
+        let was = data
+            .tiles
+            .to_merged
+            .was_trend
+            .as_ref()
+            .filter(|_| compare.is_some());
         let prior = was.and_then(|t| t.iter().map(Times::of).collect());
         let cut = columns
             .iter()
-            .map(|c| trend::bounds(c.from, c.to, data.since.0, data.until.0).2 || (weekly && c.days < 7))
+            .map(|c| {
+                trend::bounds(c.from, c.to, data.since.0, data.until.0).2 || (weekly && c.days < 7)
+            })
             .collect();
-        let days = data.merges.iter().map(|m| words::day(m.merged_at.0)).collect();
-        let named = data.requests.iter().flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
-        let orders = named.filter_map(|r| Some((r.order.clone(), r.title.clone()?))).collect();
+        let days = data
+            .merges
+            .iter()
+            .map(|m| words::day(m.merged_at.0))
+            .collect();
+        let named = data
+            .requests
+            .iter()
+            .flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
+        let orders = named
+            .filter_map(|r| Some((r.order.clone(), r.title.clone()?)))
+            .collect();
         let trend = trend::trend(&data, &columns);
-        Page { want, weekly, columns, before, trend, prior, cut, days, orders, data }
+        Page {
+            want,
+            weekly,
+            columns,
+            before,
+            trend,
+            prior,
+            cut,
+            days,
+            orders,
+            data,
+        }
     }
 
     pub fn order(&self, id: &str) -> Option<String> {
@@ -60,7 +87,9 @@ impl Page {
     }
 
     pub fn total(&self, picked: Option<usize>) -> u32 {
-        picked.and_then(|i| self.columns.get(i)).map_or(self.data.tiles.merged.n, Column::total)
+        picked
+            .and_then(|i| self.columns.get(i))
+            .map_or(self.data.tiles.merged.n, Column::total)
     }
 
     /// What has to be read by itself to list a column whose merges the answer leaves out.
@@ -70,7 +99,12 @@ impl Page {
             return None;
         }
         let (since, until, _) = trend::bounds(c.from, c.to, self.data.since.0, self.data.until.0);
-        Some(Want { since, until: Some(until), compare: false, bot: self.want.bot.clone() })
+        Some(Want {
+            since,
+            until: Some(until),
+            compare: false,
+            bot: self.want.bot.clone(),
+        })
     }
 }
 
@@ -91,7 +125,10 @@ impl Rows {
         let keep = |i: usize| column.is_none_or(|c| page.days.get(i).is_some_and(|d| c.holds(*d)));
         let title = |id: &str| page.order(id);
         let all = model::sorted(&from.merges, keep, by, &title);
-        let slowest = Sort { key: model::Key::ToMerged, down: true };
+        let slowest = Sort {
+            key: model::Key::ToMerged,
+            down: true,
+        };
         let timed = |i: usize| keep(i) && from.merges[i].to_merged.is_some();
         let slow = model::sorted(&from.merges, timed, slowest, &title);
         Rows { from, all, slow }

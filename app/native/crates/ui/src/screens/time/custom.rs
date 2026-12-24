@@ -39,7 +39,11 @@ impl Custom {
     pub fn of(was: Option<Span>, now: i64) -> Custom {
         let (since, until) = was.unwrap_or((now - 7 * DAY, None));
         let until = until.map(field_when).unwrap_or_default();
-        Custom { since: TextEdit::new(&field_when(since)), until: TextEdit::new(&until), tried: false }
+        Custom {
+            since: TextEdit::new(field_when(since)),
+            until: TextEdit::new(&until),
+            tried: false,
+        }
     }
 
     /// What it says, or what is wrong in each of its fields.
@@ -51,7 +55,10 @@ impl Custom {
             (Some(since), None) if !written => Ok((since, None)),
             (Some(since), Some(until)) if until > since => Ok((since, Some(until))),
             (Some(_), Some(_)) => Err([None, Some("The end is before the start.")]),
-            _ => Err([since.is_none().then_some(UNREAD), (written && until.is_none()).then_some(UNREAD)]),
+            _ => Err([
+                since.is_none().then_some(UNREAD),
+                (written && until.is_none()).then_some(UNREAD),
+            ]),
         }
     }
 }
@@ -80,8 +87,20 @@ pub fn view(c: &Custom, now: i64, p: Place, cx: &Cx<App>) -> El {
         .describe("Empty means now.")
         .error(wrong[1])
         .on_submit(move |s, tx| apply(s, p, tx));
-    let cancel = button(cx, format!("{key}.cancel"), "Cancel", Kind::Secondary, move |s: &mut App| (p.close)(s));
-    let done = button(cx, format!("{key}.apply"), "Apply", Kind::Primary, move |s: &mut App, tx: &mut Tx| apply(s, p, tx));
+    let cancel = button(
+        cx,
+        format!("{key}.cancel"),
+        "Cancel",
+        Kind::Secondary,
+        move |s: &mut App| (p.close)(s),
+    );
+    let done = button(
+        cx,
+        format!("{key}.apply"),
+        "Apply",
+        Kind::Primary,
+        move |s: &mut App, tx: &mut Tx| apply(s, p, tx),
+    );
     let all = Dialog {
         title: "Custom range".into(),
         words: Some("Your local time: 2026-10-12, or 2026-10-12 09:30.".into()),
@@ -99,12 +118,23 @@ mod tests {
     #[test]
     fn a_range_says_what_is_wrong_with_it() {
         let read = |since: &str, until: &str| {
-            Custom { since: TextEdit::new(since), until: TextEdit::new(until), tried: true }.read()
+            Custom {
+                since: TextEdit::new(since),
+                until: TextEdit::new(until),
+                tried: true,
+            }
+            .read()
         };
         let at = |s: &str| parse_when(s).unwrap();
         assert_eq!(read("2026-10-12", ""), Ok((at("2026-10-12"), None)));
-        assert_eq!(read("2026-10-12", "2026-10-13 09:30"), Ok((at("2026-10-12"), Some(at("2026-10-13 09:30")))));
-        assert_eq!(read("2026-10-12", "2026-10-12"), Err([None, Some("The end is before the start.")]));
+        assert_eq!(
+            read("2026-10-12", "2026-10-13 09:30"),
+            Ok((at("2026-10-12"), Some(at("2026-10-13 09:30"))))
+        );
+        assert_eq!(
+            read("2026-10-12", "2026-10-12"),
+            Err([None, Some("The end is before the start.")])
+        );
         assert_eq!(read("soon", "later"), Err([Some(UNREAD); 2]));
     }
 }

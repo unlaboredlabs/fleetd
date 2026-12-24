@@ -1,6 +1,9 @@
 //! What Factory's sections are made of.
 
-use rune::{Align, Color, Cursor, Cx, El, LineCap, Shape, Side, Span, TextStyle, Tx, col, el, rich, row, text};
+use rune::{
+    Align, Color, Cursor, Cx, El, LineCap, Shape, Side, Span, TextStyle, Tx, col, el, rich, row,
+    text,
+};
 
 use super::Over;
 use crate::State as App;
@@ -23,7 +26,10 @@ pub fn xs() -> TextStyle {
 }
 
 pub fn display() -> TextStyle {
-    TextStyle::new(28.0, 400.0).lh(34.0).strong().features("'tnum' 1")
+    TextStyle::new(28.0, 400.0)
+        .lh(34.0)
+        .strong()
+        .features("'tnum' 1")
 }
 
 pub fn quiet(t: &Theme, words: impl Into<String>) -> El {
@@ -38,28 +44,48 @@ pub fn head(p: &Paper, key: &'static str, name: &str, about: String, more: super
         .flex_wrap()
         .items_center()
         .gap(8.0)
-        .child(text(name.to_string()).font(theme::lg().strong()).color(t.text).role("heading").level(2).nowrap())
-        .child(quiet(t, about))
-        .child(el().grow(1.0))
-        .child(linkish(t, key, "How it’s measured", move |s: &mut App, _: &mut Tx| {
-            s.screens.factory.dialog = Some(more);
-        }))
+        .child(
+            text(name.to_string())
+                .font(theme::lg().strong())
+                .color(t.text)
+                .role("heading")
+                .level(2)
+                .nowrap(),
+        )
+        // The words take what is left, so the link sits at the right, also on a line of its own.
+        .child(quiet(t, about).grow(1.0))
+        .child(linkish(
+            t,
+            key,
+            "How it’s measured",
+            move |s: &mut App, _: &mut Tx| {
+                s.screens.factory.dialog = Some(more);
+            },
+        ))
 }
 
 /// Quiet words that do something, told by the line under them.
-pub fn linkish(t: &Theme, key: impl Into<String>, words: &str, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    rich(words.to_string(), vec![Span::new(0, words.len()).underline(t.border)])
-        .font(theme::xs())
-        .color(t.quiet)
-        .nowrap()
-        .key(key.into())
-        .role("button")
-        .label(words.to_string())
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .group_color(t.text)
-        .on_press(press)
+pub fn linkish(
+    t: &Theme,
+    key: impl Into<String>,
+    words: &str,
+    press: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    rich(
+        words.to_string(),
+        vec![Span::new(0, words.len()).underline(t.border)],
+    )
+    .font(theme::xs())
+    .color(t.quiet)
+    .nowrap()
+    .key(key.into())
+    .role("button")
+    .label(words.to_string())
+    .focusable(true)
+    .cursor(Cursor::Pointer)
+    .hover_group()
+    .group_color(t.text)
+    .on_press(press)
 }
 
 pub struct Figure {
@@ -75,25 +101,49 @@ pub struct Figure {
 pub fn summary(p: &Paper, figures: [Figure; 3]) -> El {
     let t = p.t;
     let narrow = p.wide <= 560.0;
-    let part = if narrow { (p.wide - 16.0) / 2.0 } else { (p.wide - 32.0) / 3.6 };
-    let shares = if narrow { [p.wide, part, part] } else { [part * 1.4, part * 1.2, part] };
+    let part = if narrow {
+        (p.wide - 16.0) / 2.0
+    } else {
+        (p.wide - 32.0) / 3.6
+    };
+    let shares = if narrow {
+        [p.wide, part, part]
+    } else {
+        [part * 1.4, part * 1.2, part]
+    };
     let one = |(f, wide): (Figure, f32)| {
-        let style = if f.big { display() } else { theme::xl().strong().features("'tnum' 1") };
+        let style = if f.big {
+            display()
+        } else {
+            theme::xl().strong().features("'tnum' 1")
+        };
         col()
             .w(wide)
             .min_w(0.0)
             .child(
-                row().items_center().gap(5.0).children(f.mark).child(
-                    text(f.name).font(theme::xs()).color(t.quiet).nowrap(),
-                ),
+                row()
+                    .items_center()
+                    .gap(5.0)
+                    .children(f.mark)
+                    .child(text(f.name).font(theme::xs()).color(t.quiet).nowrap()),
             )
-            .child(row().h(36.0).items_center().child(text(f.value).font(style).color(t.text).nowrap()))
+            .child(
+                row()
+                    .h(36.0)
+                    .items_center()
+                    .child(text(f.value).font(style).color(t.text).nowrap()),
+            )
             .child(quiet(t, f.note))
     };
     let mut parts = figures.into_iter().zip(shares).map(one);
     let line = || row().w_full().items_start().gap(16.0);
     let first = narrow.then(|| line().children(parts.next()));
-    col().w_full().py(4.0).gap(16.0).children(first).child(line().children(parts))
+    col()
+        .w_full()
+        .py(4.0)
+        .gap(16.0)
+        .children(first)
+        .child(line().children(parts))
 }
 
 /// Words that read across the page, in a dialog too.
@@ -103,7 +153,12 @@ pub fn say(t: &Theme, words: impl Into<String>) -> El {
 
 /// A heading of rows inside a section.
 pub fn title(t: &Theme, words: impl Into<String>) -> El {
-    text(words.into()).font(theme::md().strong()).color(t.text).role("heading").level(2).wrap()
+    text(words.into())
+        .font(theme::md().strong())
+        .color(t.text)
+        .role("heading")
+        .level(2)
+        .wrap()
 }
 
 /// A chevron that turns as what it stands for opens, drawn rather than an icon so that it is as light as the text.
@@ -173,10 +228,17 @@ pub enum Tone {
 
 impl Line {
     pub fn plain(words: String) -> Line {
-        Line { ink: None, words, tone: Tone::Plain }
+        Line {
+            ink: None,
+            words,
+            tone: Tone::Plain,
+        }
     }
     pub fn quiet(words: String) -> Line {
-        Line { tone: Tone::Quiet, ..Line::plain(words) }
+        Line {
+            tone: Tone::Quiet,
+            ..Line::plain(words)
+        }
     }
 }
 
@@ -191,7 +253,11 @@ pub fn card(cx: &mut Cx<App>, over: &Over, name: String, lines: Vec<Line>) -> Op
             Tone::Warning => t.warning,
         };
         let ink = l.ink.map(|ink| el().size(10.0, 2.0).radius(1.0).fill(ink));
-        row().items_center().gap(8.0).children(ink).child(text(l.words).font(xs()).color(color).wrap().min_w(0.0))
+        row()
+            .items_center()
+            .gap(8.0)
+            .children(ink)
+            .child(text(l.words).font(xs()).color(color).wrap().min_w(0.0))
     };
     let card = col()
         .key("factory.card")
@@ -206,7 +272,10 @@ pub fn card(cx: &mut Cx<App>, over: &Over, name: String, lines: Vec<Line>) -> Op
         .child(text(name).font(theme::md().strong()).color(t.text).wrap())
         .children(lines.into_iter().map(row_of));
     let at = [x + over.x, y + over.y + 16.0, 0.0, 0.0];
-    Some(t.menu_lift(card).anchored_rect(at, Side::Right, Align::Start, 12.0))
+    Some(
+        t.menu_lift(card)
+            .anchored_rect(at, Side::Right, Align::Start, 12.0),
+    )
 }
 
 /// A few choices side by side, the one that is on raised.
@@ -220,7 +289,11 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
 ) -> El {
     let one = |(value, name): &(T, &'static str)| {
         let (value, pressed) = (*value, *value == on);
-        let (ink, fill) = if pressed { (t.text, t.raised) } else { (t.quiet, Color::TRANSPARENT) };
+        let (ink, fill) = if pressed {
+            (t.text, t.raised)
+        } else {
+            (t.quiet, Color::TRANSPARENT)
+        };
         let mut one = row()
             .key(format!("{key}/{name}"))
             .role("button")
@@ -235,9 +308,20 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .radius(radius::SM)
             .fill(fill)
             .hover_group()
-            .child(text(*name).font(theme::sm().medium()).color(ink).group_color(t.text).nowrap());
+            .child(
+                text(*name)
+                    .font(theme::sm().medium())
+                    .color(ink)
+                    .group_color(t.text)
+                    .nowrap(),
+            );
         if pressed {
-            one = one.border(1.0, t.hairline).box_shadow(theme::drop(1.0, 2.0, 0.0, t.shadow.alpha(0.05)));
+            one = one.border(1.0, t.hairline).box_shadow(theme::drop(
+                1.0,
+                2.0,
+                0.0,
+                t.shadow.alpha(0.05),
+            ));
         }
         one
     };
@@ -245,7 +329,8 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .role("group")
         .label(label.to_string())
         .gap(2.0)
-        .px(2.0).py(2.0)
+        .px(2.0)
+        .py(2.0)
         .radius(radius::MD)
         .fill(t.inset)
         .border(1.0, t.hairline)

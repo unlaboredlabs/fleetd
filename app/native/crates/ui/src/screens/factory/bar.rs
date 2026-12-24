@@ -16,18 +16,46 @@ use crate::theme::{self, Theme, Weight};
 /// A page's row at the window's top edge: its name, a word about it, and what it has at the end.
 pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El>) -> El {
     let t = theme::of(cx);
-    let mut bar = crate::shell::moves(row()).w_full().h(48.0).px(12.0).gap(8.0).items_center();
+    let mut bar = crate::shell::moves(row())
+        .w_full()
+        .h(48.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center();
     if s.shell.closed {
         let left = cx.chrome_insets().leading;
-        let show = icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, |s: &mut App, _: &mut Tx| {
-            s.shell.closed = false
-        });
+        let show = icon_button(
+            cx,
+            "sidebar.show",
+            &icons::PANEL_LEFT,
+            "Show the sidebar",
+            32.0,
+            |s: &mut App, _: &mut Tx| s.shell.closed = false,
+        );
         bar = bar.pl(left.max(12.0)).child(show.help("Show the sidebar"));
     }
-    bar.child(text(title).font(theme::body().strong()).color(t.text).role("heading").level(1).truncate().pl(12.0))
-        .child(text(about.to_string()).font(theme::xs()).color(t.quiet).truncate().min_w(0.0))
-        .child(el().grow(1.0))
-        .children(end)
+    // A page's own name keeps its room and the quiet words give way; an order's title may be cut.
+    let short = title.chars().count() <= 24;
+    let name = text(title)
+        .font(theme::body().strong())
+        .color(t.text)
+        .role("heading")
+        .level(1)
+        .pl(12.0);
+    bar.child(if short {
+        name.nowrap()
+    } else {
+        name.truncate()
+    })
+    .child(
+        text(about.to_string())
+            .font(theme::xs())
+            .color(t.quiet)
+            .truncate()
+            .min_w(0.0),
+    )
+    .child(el().grow(1.0))
+    .children(end)
 }
 
 /// Output and Agent time; none in a workspace from before the figures, which has the second only.
@@ -36,12 +64,24 @@ pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
         return None;
     }
     let turn = |s: &mut App, to: Screen, _: &mut Tx| s.turn(to);
-    Some(super::parts::segmented(theme::of(cx), "factory.tabs", "Factory", &TABS, on, turn))
+    Some(super::parts::segmented(
+        theme::of(cx),
+        "factory.tabs",
+        "Factory",
+        &TABS,
+        on,
+        turn,
+    ))
 }
 
 /// That it isn't connected, beside figures that are still there.
 pub(crate) fn offline(t: &Theme) -> El {
-    text(OFFLINE).font(theme::xs()).color(t.warning).role("status").truncate().min_w(0.0)
+    text(OFFLINE)
+        .font(theme::xs())
+        .color(t.warning)
+        .role("status")
+        .truncate()
+        .min_w(0.0)
 }
 
 fn set(s: &mut App, change: impl FnOnce(&mut Filters)) {
@@ -62,7 +102,11 @@ pub fn custom(s: &mut App, span: (i64, Option<i64>), _: &mut Tx) {
 fn ranges(s: &App) -> Vec<Item> {
     let on = s.screens.factory.filters.range;
     let one = |r: Range| {
-        let label = if r == Range::Custom { "Custom…" } else { r.label() };
+        let label = if r == Range::Custom {
+            "Custom…"
+        } else {
+            r.label()
+        };
         let run = move |s: &mut App, _: &mut Tx| {
             if r != Range::Custom {
                 return set(s, |f| f.range = r);
@@ -85,7 +129,9 @@ fn bots(s: &App) -> Vec<Item> {
     out.extend(bots.into_iter().map(|b| {
         let id = b.id.clone();
         let run = move |s: &mut App, _: &mut Tx| super::of_bot(s, Some(id.clone()));
-        item(b.title.clone(), run).checked(on.as_ref() == Some(&b.id)).into()
+        item(b.title.clone(), run)
+            .checked(on.as_ref() == Some(&b.id))
+            .into()
     }));
     out
 }
@@ -100,7 +146,10 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
     let page = &s.screens.factory;
     let f = page.filters;
     let open = |key: &str| s.menu.as_ref().is_some_and(|m| m.is_at(key));
-    let bot = page.bot.as_ref().map_or("All bots".into(), |b| super::bot_title(s, b));
+    let bot = page
+        .bot
+        .as_ref()
+        .map_or("All bots".into(), |b| super::bot_title(s, b));
     let (since, until) = f.period(page.now);
     let words = format!("{} to {}", stamp(since), until.map_or("now".into(), stamp));
     let (kind, label) = if f.compare {
@@ -108,10 +157,16 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
     } else {
         (Kind::Quiet, "Compare with the period before")
     };
-    let range = kit::chip(t, "factory.range", f.range.label(), open("factory.range"), |s: &mut App| {
-        opens(s, "factory.range", "Range", ranges)
+    let range = kit::chip(
+        t,
+        "factory.range",
+        f.range.label(),
+        open("factory.range"),
+        |s: &mut App| opens(s, "factory.range", "Range", ranges),
+    );
+    let bot = kit::chip(t, "factory.bot", bot, open("factory.bot"), |s: &mut App| {
+        opens(s, "factory.bot", "Bot", bots)
     });
-    let bot = kit::chip(t, "factory.bot", bot, open("factory.bot"), |s: &mut App| opens(s, "factory.bot", "Bot", bots));
     let press = |s: &mut App| compare(s);
     let bar = row()
         .role("toolbar")
@@ -124,8 +179,15 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
         .px(16.0)
         .child(range)
         .child(bot)
-        .child(button(cx, "factory.compare", label, kind, press).build().checked(f.compare))
+        .child(
+            button(cx, "factory.compare", label, kind, press)
+                .build()
+                .checked(f.compare),
+        )
         .child(el().grow(1.0))
         .child(quiet(t, words).font(xs()));
-    col().w_full().child(bar).child(el().w_full().h(1.0).fill(t.hairline))
+    col()
+        .w_full()
+        .child(bar)
+        .child(el().w_full().h(1.0).fill(t.hairline))
 }

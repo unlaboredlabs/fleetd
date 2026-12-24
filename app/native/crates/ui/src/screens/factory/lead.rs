@@ -35,9 +35,17 @@ pub fn before(data: &Figures) -> Option<String> {
         return Some("Not enough history to compare the previous period.".into());
     }
     let lead = &data.tiles.to_merged;
-    let merged: u32 = was.days.iter().map(|d| d.merged.train + d.merged.by_hand + d.merged.outside + d.merged.direct).sum();
+    let merged: u32 = was
+        .days
+        .iter()
+        .map(|d| d.merged.train + d.merged.by_hand + d.merged.outside + d.merged.direct)
+        .sum();
     let mut out = vec![
-        format!("Previous period: {} to {}", stamp_year(was.since.0), stamp_year(was.until.0)),
+        format!(
+            "Previous period: {} to {}",
+            stamp_year(was.since.0),
+            stamp_year(was.until.0)
+        ),
         format!("{} median", took(lead.was_median)),
     ];
     out.extend(lead.was_p90.map(|p| format!("{} p90", ms(p))));
@@ -66,7 +74,10 @@ fn top(p: &Paper) -> Vec<El> {
         None => "No timed changes",
         Some(_) => "90% merged within this time",
     };
-    let was = merged.was_per_day.map(|was| format!(" · {} before", rate(was))).unwrap_or_default();
+    let was = merged
+        .was_per_day
+        .map(|was| format!(" · {} before", rate(was)))
+        .unwrap_or_default();
     let figures = [
         Figure {
             mark: Some(el().size(20.0, 3.0).fill(t.series_1)),
@@ -90,7 +101,16 @@ fn top(p: &Paper) -> Vec<El> {
             note: format!("{} per day{was}", rate(merged.per_day)),
         },
     ];
-    let mut out = vec![head(p, "factory.lead.about", "Order to merge", about, Dialog::Lead), summary(p, figures)];
+    let mut out = vec![
+        head(
+            p,
+            "factory.lead.about",
+            "Order to merge",
+            about,
+            Dialog::Lead,
+        ),
+        summary(p, figures),
+    ];
     out.extend(before(data).map(|words| quiet(t, words)));
     out
 }
@@ -107,13 +127,32 @@ fn geometry(p: &Paper) -> Geometry {
     let page = p.page;
     let lead = &page.data.tiles.to_merged;
     let slots = Slots::columns(LEFT, (p.wide - LEFT - RIGHT).max(0.0), page.columns.len());
-    let slowest = page.trend.iter().flatten().filter_map(|t| t.p90).max().unwrap_or(0);
+    let slowest = page
+        .trend
+        .iter()
+        .flatten()
+        .filter_map(|t| t.p90)
+        .max()
+        .unwrap_or(0);
     let (ticks, root) = trend::time_ticks(slowest as f64, lead.median.unwrap_or(0) as f64);
     let timed = page.trend.is_some() && lead.n > 0;
     let base = if timed { TOP + TALL } else { 0.0 };
-    let plot = Plot { x: LEFT, y: TOP, w: slots.long, h: TALL };
-    let axis = Axis { root, ..Axis::up(plot, ticks) };
-    Geometry { slots, axis, timed, foot: base + BARS + 34.0 }
+    let plot = Plot {
+        x: LEFT,
+        y: TOP,
+        w: slots.long,
+        h: TALL,
+    };
+    let axis = Axis {
+        root,
+        ..Axis::up(plot, ticks)
+    };
+    Geometry {
+        slots,
+        axis,
+        timed,
+        foot: base + BARS + 34.0,
+    }
 }
 
 fn draw(p: &Paper, g: &Geometry, picked: Option<usize>, over: Option<usize>) -> Shape {
@@ -130,7 +169,11 @@ fn draw(p: &Paper, g: &Geometry, picked: Option<usize>, over: Option<usize>) -> 
     }
     for i in 0..slots.n {
         if picked == Some(i) || over == Some(i) {
-            let ink = if picked == Some(i) { t.selected } else { t.hover };
+            let ink = if picked == Some(i) {
+                t.selected
+            } else {
+                t.hover
+            };
             shape = shape.rect([slots.start(i), 0.0, step, foot], ink);
         }
     }
@@ -139,21 +182,41 @@ fn draw(p: &Paper, g: &Geometry, picked: Option<usize>, over: Option<usize>) -> 
             shape = shape.rect([LEFT, g.axis.at(*v).round(), slots.long, 1.0], t.hairline);
         }
     }
-    let peak = page.columns.iter().map(|c| c.total()).max().unwrap_or(0).max(1) as f32;
+    let peak = page
+        .columns
+        .iter()
+        .map(|c| c.total())
+        .max()
+        .unwrap_or(0)
+        .max(1) as f32;
     let wide = (step * 0.6).min(24.0);
     for (i, c) in page.columns.iter().enumerate() {
         let tall = c.total() as f32 * BARS / peak;
-        let ink = if picked == Some(i) { t.series_1 } else { t.control_border };
+        let ink = if picked == Some(i) {
+            t.series_1
+        } else {
+            t.control_border
+        };
         if tall > 0.0 {
-            shape = shape.rounded_rect([slots.at(i) - wide / 2.0, foot - tall, wide, tall], 2f32.min(tall / 2.0), ink);
+            shape = shape.rounded_rect(
+                [slots.at(i) - wide / 2.0, foot - tall, wide, tall],
+                2f32.min(tall / 2.0),
+                ink,
+            );
         }
     }
-    let Some(trend) = page.trend.as_deref().filter(|_| g.timed) else { return shape };
+    let Some(trend) = page.trend.as_deref().filter(|_| g.timed) else {
+        return shape;
+    };
     let y = |v: f64| g.axis.at(v);
     // One change isn't a trend, nor a column that isn't whole, and under ten the slow end is only the slowest: they get
     // their mark, but no line goes through them.
     let joined = |of: fn(&Times) -> Option<i64>, least: u32| -> Vec<Option<f64>> {
-        let one = |(i, t): (usize, &Times)| of(t).filter(|_| t.n >= least && !page.cut[i]).map(|v| v as f64);
+        let one = |(i, t): (usize, &Times)| {
+            of(t)
+                .filter(|_| t.n >= least && !page.cut[i])
+                .map(|v| v as f64)
+        };
         trend.iter().enumerate().map(one).collect()
     };
     for run in plot::runs(&joined(|t| t.p90, 10), |i| slots.at(i), y) {
@@ -167,7 +230,12 @@ fn draw(p: &Paper, g: &Geometry, picked: Option<usize>, over: Option<usize>) -> 
         let (x, y) = (slots.at(i), y(p90 as f64));
         if b.n >= 10 {
             let r = if strong(i) { 4.5 } else { 3.0 };
-            shape = dot(dot(shape, [x, y], r + 0.75, t.quiet), [x, y], r - 0.75, t.bg);
+            shape = dot(
+                dot(shape, [x, y], r + 0.75, t.quiet),
+                [x, y],
+                r - 0.75,
+                t.bg,
+            );
         } else if b.p90 != b.median {
             let half = (step * 0.35).min(if strong(i) { 7.0 } else { 4.0 });
             shape = shape.rect([x - half, y - 0.75, 2.0 * half, 1.5], t.quiet);
@@ -191,26 +259,48 @@ fn times(b: &Times) -> String {
     if b.n == 0 {
         return "No recorded order times".into();
     }
-    format!("{} median · {} p90{}", took(b.median), took(b.p90), if b.n < 10 { " (max)" } else { "" })
+    format!(
+        "{} median · {} p90{}",
+        took(b.median),
+        took(b.p90),
+        if b.n < 10 { " (max)" } else { "" }
+    )
 }
 
 /// A column's card: its days, how many merged, its times, and those of the same days before.
 pub fn said(p: &super::page::Page, i: usize) -> (String, Vec<Line>) {
-    let Some(c) = p.columns.get(i) else { return Default::default() };
+    let Some(c) = p.columns.get(i) else {
+        return Default::default();
+    };
     let cut = if p.cut[i] { " (partial)" } else { "" };
     let mut lines = Vec::new();
     if let Some(b) = p.trend.as_ref().and_then(|t| t.get(i)) {
-        let opened = if b.from_opened > 0 { format!(" · {} from order opening", b.from_opened) } else { String::new() };
+        let opened = if b.from_opened > 0 {
+            format!(" · {} from order opening", b.from_opened)
+        } else {
+            String::new()
+        };
         lines.extend([format!("{} timed{opened}", b.n), times(b)]);
     }
     if let (Some(b), Some(was)) = (p.prior.as_ref().and_then(|t| t.get(i)), &p.data.compare) {
-        let days = if b.from == b.to { day_label(b.from) } else { format!("{} to {}", day_label(b.from), day_label(b.to)) };
+        let days = if b.from == b.to {
+            day_label(b.from)
+        } else {
+            format!("{} to {}", day_label(b.from), day_label(b.to))
+        };
         let short = p.weekly && was.days.len() < 7 * (i + 1);
         let cut = trend::bounds(b.from, b.to, was.since.0, was.until.0).2 || short;
-        lines.push(format!("Previous · {days}{} · {} timed", if cut { " (partial)" } else { "" }, b.n));
+        lines.push(format!(
+            "Previous · {days}{} · {} timed",
+            if cut { " (partial)" } else { "" },
+            b.n
+        ));
         lines.push(times(b));
     }
-    (format!("{}{cut} · {} merged", c.label, c.total()), lines.into_iter().map(Line::plain).collect())
+    (
+        format!("{}{cut} · {} merged", c.label, c.total()),
+        lines.into_iter().map(Line::plain).collect(),
+    )
 }
 
 pub fn view(p: &Paper) -> El {
@@ -223,34 +313,81 @@ pub fn view(p: &Paper) -> El {
     let mut body = el().w(p.wide).h(high).shape(draw(p, &g, picked, over));
     if g.timed {
         for v in &g.axis.ticks {
-            body = body.child(tick(t, ms(*v as i64), Tick::Before(LEFT - 10.0), g.axis.at(*v)));
+            body = body.child(tick(
+                t,
+                ms(*v as i64),
+                Tick::Before(LEFT - 10.0),
+                g.axis.at(*v),
+            ));
         }
     }
-    let peak = page.columns.iter().map(|c| c.total()).max().unwrap_or(0).max(1);
+    let peak = page
+        .columns
+        .iter()
+        .map(|c| c.total())
+        .max()
+        .unwrap_or(0)
+        .max(1);
     body = body
-        .child(tick(t, peak.to_string(), Tick::Before(LEFT - 10.0), foot - BARS))
+        .child(tick(
+            t,
+            peak.to_string(),
+            Tick::Before(LEFT - 10.0),
+            foot - BARS,
+        ))
         .child(tick(t, "0".into(), Tick::Before(LEFT - 10.0), foot - 4.5));
-    let years = page.columns.first().zip(page.columns.last()).is_some_and(|(a, b)| year(a.from) != year(b.to));
+    let years = page
+        .columns
+        .first()
+        .zip(page.columns.last())
+        .is_some_and(|(a, b)| year(a.from) != year(b.to));
     for i in slots.labelled(76.0, true) {
         let from = page.columns[i].from;
-        let year = if years { format!(" ’{:02}", year(from) % 100) } else { String::new() };
-        body = body.child(tick(t, format!("{}{year}", day_label(from)), Tick::Over(slots.at(i)), foot + 15.5));
+        let year = if years {
+            format!(" ’{:02}", year(from) % 100)
+        } else {
+            String::new()
+        };
+        body = body.child(tick(
+            t,
+            format!("{}{year}", day_label(from)),
+            Tick::Over(slots.at(i)),
+            foot + 15.5,
+        ));
     }
-    let point = move |i: usize| Over { chart: KEY, at: i, x: slots.at(i), y: TOP - 16.0 };
-    let hovering = move |x: f32, y: f32| (x >= LEFT && x < LEFT + slots.long && y < foot).then(|| slots.under(x)).flatten();
+    let point = move |i: usize| Over {
+        chart: KEY,
+        at: i,
+        x: slots.at(i),
+        y: TOP - 16.0,
+    };
+    let hovering = move |x: f32, y: f32| {
+        (x >= LEFT && x < LEFT + slots.long && y < foot)
+            .then(|| slots.under(x))
+            .flatten()
+    };
     let spoken = over.or(picked).map(|i| {
         let (name, lines) = said(page, i);
-        std::iter::once(name).chain(lines.into_iter().map(|l| l.words)).collect::<Vec<_>>().join(". ")
+        std::iter::once(name)
+            .chain(lines.into_iter().map(|l| l.words))
+            .collect::<Vec<_>>()
+            .join(". ")
     });
     let each = if page.weekly { "week" } else { "day" };
     let body = body
         .key(KEY)
         .role("group")
-        .label(spoken.unwrap_or_else(|| format!("Order to merge by {each}. Arrow keys go through them, Enter lists one.")))
+        .label(spoken.unwrap_or_else(|| {
+            format!("Order to merge by {each}. Arrow keys go through them, Enter lists one.")
+        }))
         .focusable(true)
         .focus_ring(2.0, 2.0, t.focus)
         .radius(radius::XS)
-        .cursor(if over.is_some() { Cursor::Pointer } else { Cursor::Default })
+        .cursor(if over.is_some() {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .on_pointer_move_local(move |s: &mut App, e: PointerEvent, _: &mut Tx| {
             s.screens.factory.point(KEY, hovering(e.x, e.y).map(point));
         })
@@ -265,13 +402,25 @@ pub fn view(p: &Paper) -> El {
             }
         })
         .on_press(|s: &mut App, tx: &mut Tx| {
-            let over = s.screens.factory.over.as_ref().filter(|o| o.chart == KEY).map(|o| o.at);
+            let over = s
+                .screens
+                .factory
+                .over
+                .as_ref()
+                .filter(|o| o.chart == KEY)
+                .map(|o| o.at);
             if let Some(i) = over {
                 super::pick(s, i, tx);
             }
         })
         .on_key(move |s: &mut App, e: &KeyEvent, tx: &mut Tx| {
-            let at = s.screens.factory.over.as_ref().filter(|o| o.chart == KEY).map(|o| o.at);
+            let at = s
+                .screens
+                .factory
+                .over
+                .as_ref()
+                .filter(|o| o.chart == KEY)
+                .map(|o| o.at);
             let from = at.or(s.screens.factory.picked);
             let to = match e.key {
                 Key::Escape if at.is_some() || s.screens.factory.picked.is_some() => {
@@ -307,7 +456,11 @@ pub fn view(p: &Paper) -> El {
 
 fn note(p: &Paper, root: bool, each: &str) -> El {
     let (t, page) = (p.t, p.page);
-    let scale = if root { " · Square-root time scale" } else { "" };
+    let scale = if root {
+        " · Square-root time scale"
+    } else {
+        ""
+    };
     let line = row().w_full().flex_wrap().items_center().gap(8.0);
     if let Some(i) = p.s.picked {
         let mut words = page.columns[i].label.clone();
@@ -317,12 +470,14 @@ fn note(p: &Paper, root: bool, each: &str) -> El {
         if let Some(b) = page.trend.as_ref().and_then(|t| t.get(i)) {
             words.push_str(&format!(" · {} · {} timed", times(b), b.n));
         }
-        return line.child(text(words + scale).font(xs()).color(t.text).wrap()).child(linkish(
-            t,
-            "factory.lead.clear",
-            "Clear selection",
-            move |s: &mut App, tx: &mut Tx| super::pick(s, i, tx),
-        ));
+        return line
+            .child(text(words + scale).font(xs()).color(t.text).wrap())
+            .child(linkish(
+                t,
+                "factory.lead.clear",
+                "Clear selection",
+                move |s: &mut App, tx: &mut Tx| super::pick(s, i, tx),
+            ));
     }
     let cut = page.columns.iter().zip(&page.cut).filter(|(_, cut)| **cut);
     let cut: Vec<&str> = cut.map(|(c, _)| c.label.as_str()).collect();
@@ -349,9 +504,15 @@ pub fn about(page: &super::page::Page) -> Vec<String> {
         to.no_order
     )];
     if let Some(was) = to.was_from_opened.filter(|_| page.before.is_some()) {
-        out.push(format!("In the previous period, {was} were timed from order opening."));
+        out.push(format!(
+            "In the previous period, {was} were timed from order opening."
+        ));
     }
-    let each = if page.weekly { "week (seven days from the start of the range)" } else { "day" };
+    let each = if page.weekly {
+        "week (seven days from the start of the range)"
+    } else {
+        "day"
+    };
     out.push(format!(
         "Grouped by local merge {each}. Gaps mean no recorded time. Shading marks partial intervals. Partial intervals \
          and single observations stand alone. The median is the middle time. The 90th percentile (p90) is the slowest \
@@ -363,7 +524,10 @@ pub fn about(page: &super::page::Page) -> Vec<String> {
             .into(),
     );
     if let Some(open) = to.pr_open {
-        out.push(format!("Across all routes, the median from PR opening to merge was {}.", ms(open)));
+        out.push(format!(
+            "Across all routes, the median from PR opening to merge was {}.",
+            ms(open)
+        ));
     }
     out
 }
@@ -374,6 +538,9 @@ mod tests {
 
     #[test]
     fn a_rate_has_one_place_at_most() {
-        assert_eq!(["0", "<0.1", "0.1", "2", "2.4"].map(String::from), [0.0, 0.04, 0.05, 2.0, 2.44].map(rate));
+        assert_eq!(
+            ["0", "<0.1", "0.1", "2", "2.4"].map(String::from),
+            [0.0, 0.04, 0.05, 2.0, 2.44].map(rate)
+        );
     }
 }

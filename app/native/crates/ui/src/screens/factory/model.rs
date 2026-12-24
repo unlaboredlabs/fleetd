@@ -4,7 +4,9 @@
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
-use link::calls::factory::{Basis, Covered, Day, Merge, Pipeline, Route, SentBack, Skip, Source, Stages};
+use link::calls::factory::{
+    Basis, Covered, Day, Merge, Pipeline, Route, SentBack, Skip, Source, Stages,
+};
 
 use crate::screens::time::format::{day_label, parse_day, start_of, year};
 use crate::words;
@@ -29,7 +31,13 @@ pub fn route(r: &Route) -> Option<usize> {
 }
 
 /// Where the person's minutes went, bottom up.
-pub const SOURCES: [&str; 5] = ["Chat and approvals", "Reviews", "The app", "Your sessions", "Other"];
+pub const SOURCES: [&str; 5] = [
+    "Chat and approvals",
+    "Reviews",
+    "The app",
+    "Your sessions",
+    "Other",
+];
 /// Reviews are a floor for each act: a host keeps when one was sent, not how long it took.
 pub const ESTIMATED: usize = 1;
 
@@ -45,9 +53,18 @@ fn source(s: &Source) -> usize {
 
 /// The train's stages in the order a change goes through them, and what each holds.
 pub const STAGES: [(&str, &str); 5] = [
-    ("Review & revisions", "review, and the fixes its findings asked for"),
-    ("Blocked for fixes", "back with the agent that wrote it, for a conflict or failed CI"),
-    ("Queue & rebases", "waiting for the merge train, and updates to the latest changes"),
+    (
+        "Review & revisions",
+        "review, and the fixes its findings asked for",
+    ),
+    (
+        "Blocked for fixes",
+        "back with the agent that wrote it, for a conflict or failed CI",
+    ),
+    (
+        "Queue & rebases",
+        "waiting for the merge train, and updates to the latest changes",
+    ),
     ("Checks", "the merge train's CI runs, failed ones too"),
     ("Merge", "the merge itself"),
 ];
@@ -108,8 +125,12 @@ pub fn weekly(days: usize) -> bool {
 
 /// One column a day, or one for every seven from the first.
 pub fn columns(days: &[Day], weekly: bool) -> Vec<Column> {
-    let days: Vec<(i64, &Day)> = days.iter().filter_map(|d| Some((parse_day(&d.day)?, d))).collect();
-    let across = matches!((days.first(), days.last()), (Some(a), Some(b)) if year(a.0) != year(b.0));
+    let days: Vec<(i64, &Day)> = days
+        .iter()
+        .filter_map(|d| Some((parse_day(&d.day)?, d)))
+        .collect();
+    let across =
+        matches!((days.first(), days.last()), (Some(a), Some(b)) if year(a.0) != year(b.0));
     let name = |day: i64| match across {
         true => format!("{}, {}", day_label(day), year(day)),
         false => day_label(day),
@@ -121,10 +142,20 @@ pub fn columns(days: &[Day], weekly: bool) -> Vec<Column> {
                 1 => name(from),
                 _ => format!("{} to {}", name(from), name(to)),
             };
-            let mut c = Column { from, to, days: chunk.len(), label, ..Column::default() };
+            let mut c = Column {
+                from,
+                to,
+                days: chunk.len(),
+                label,
+                ..Column::default()
+            };
             for (_, d) in chunk {
                 let m = &d.merged;
-                for (sum, n) in c.merged.iter_mut().zip([m.train, m.by_hand, m.outside, m.direct]) {
+                for (sum, n) in c
+                    .merged
+                    .iter_mut()
+                    .zip([m.train, m.by_hand, m.outside, m.direct])
+                {
                     *sum += n;
                 }
                 for s in &d.not_counted {
@@ -173,7 +204,10 @@ pub fn nice(max: f64, unit: f64) -> Vec<f64> {
     let top = max.max(unit);
     let raw = top / 4.0;
     let ten = 10f64.powf((raw / unit).log10().floor()) * unit;
-    let step = [1.0, 2.0, 5.0, 10.0].map(|k| k * ten).into_iter().find(|s| *s >= raw);
+    let step = [1.0, 2.0, 5.0, 10.0]
+        .map(|k| k * ten)
+        .into_iter()
+        .find(|s| *s >= raw);
     // Never finer than the unit: there is no half a merge.
     let step = step.unwrap_or(10.0 * ten).max(unit);
     let n = ((top - 1e-9) / step).ceil().max(1.0) as usize;
@@ -182,7 +216,14 @@ pub fn nice(max: f64, unit: f64) -> Vec<f64> {
 
 /// Whole minutes, hours past three.
 pub fn minutes(max: f64) -> Vec<f64> {
-    nice(max, if max > 10_800_000.0 { 3_600_000.0 } else { 60_000.0 })
+    nice(
+        max,
+        if max > 10_800_000.0 {
+            3_600_000.0
+        } else {
+            60_000.0
+        },
+    )
 }
 
 /// How far into the range a moment is, in days: a day of 23 or 25 hours is as wide as any other.
@@ -202,25 +243,43 @@ pub fn along(at: i64, first: i64, days: usize) -> f32 {
 /// What lies between a change's milestones. A time that is missing, or runs backwards, is left out.
 pub fn milestones(m: &Merge) -> [(&'static str, Option<i64>); 4] {
     let opened = m.first_pr_at.or(m.pr_created_at);
-    let gap = |a: Option<link::wire::Time>, b: Option<link::wire::Time>| Some(b?.0 - a?.0).filter(|ms| *ms >= 0);
+    let gap = |a: Option<link::wire::Time>, b: Option<link::wire::Time>| {
+        Some(b?.0 - a?.0).filter(|ms| *ms >= 0)
+    };
     let merged = Some(m.merged_at);
     [
         ("Before PR opened", gap(m.requested_at, opened)),
         (
-            if opened.is_some() { "PR to review pass" } else { "Order to review pass" },
+            if opened.is_some() {
+                "PR to review pass"
+            } else {
+                "Order to review pass"
+            },
             gap(opened.or(m.requested_at), m.passed_at),
         ),
         ("Pass to merge", gap(m.passed_at, merged)),
-        ("PR to merge", if m.passed_at.is_some() { None } else { gap(opened, merged) }),
+        (
+            "PR to merge",
+            if m.passed_at.is_some() {
+                None
+            } else {
+                gap(opened, merged)
+            },
+        ),
     ]
 }
 
-const HOSTS: [(&str, &str); 3] =
-    [("github.com", "GitHub"), ("git.cafe", "GitCafe"), ("origin.cursor.com", "Origin")];
+const HOSTS: [(&str, &str); 3] = [
+    ("github.com", "GitHub"),
+    ("git.cafe", "GitCafe"),
+    ("origin.cursor.com", "Origin"),
+];
 
 /// `owner/name` as the hosts allow it.
 fn plain(path: &str) -> bool {
-    let Some((owner, name)) = path.split_once('/') else { return false };
+    let Some((owner, name)) = path.split_once('/') else {
+        return false;
+    };
     let word = |c: char, more: &str| c.is_ascii_alphanumeric() || more.contains(c);
     (1..=39).contains(&owner.len())
         && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -251,8 +310,15 @@ pub fn change(m: &Merge, repos: &[Covered]) -> String {
     if let Some(n) = m.number {
         return named(&m.repo, &format!("#{n}"));
     }
-    let branch = repos.iter().find(|c| c.repo == m.repo).and_then(|c| c.branch.as_deref());
-    format!("{}, pushed to {}", repo(&m.repo), branch.unwrap_or("the default branch"))
+    let branch = repos
+        .iter()
+        .find(|c| c.repo == m.repo)
+        .and_then(|c| c.branch.as_deref());
+    format!(
+        "{}, pushed to {}",
+        repo(&m.repo),
+        branch.unwrap_or("the default branch")
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,7 +347,10 @@ impl Default for Sort {
     }
 }
 
-pub const NEWEST: Sort = Sort { key: Key::Date, down: true };
+pub const NEWEST: Sort = Sort {
+    key: Key::Date,
+    down: true,
+};
 
 /// What a column sorts by, `order` giving an order's title. What is missing goes last either way.
 fn value(m: &Merge, key: Key, order: &dyn Fn(&str) -> Option<String>) -> Option<(String, i64)> {
@@ -290,7 +359,10 @@ fn value(m: &Merge, key: Key, order: &dyn Fn(&str) -> Option<String>) -> Option<
         Key::Date => n(Some(m.merged_at.0)),
         Key::Change => Some((m.repo.clone(), i64::from(m.number.unwrap_or(0)))),
         Key::Route => n(route(&m.route).map(|i| i as i64)),
-        Key::Order => m.order.as_deref().map(|id| (order(id).unwrap_or_default().to_lowercase(), 0)),
+        Key::Order => m
+            .order
+            .as_deref()
+            .map(|id| (order(id).unwrap_or_default().to_lowercase(), 0)),
         Key::ToMerged => n(m.to_merged),
         Key::PrOpen => n(m.pr_open),
         Key::Ci => n(m.pipeline.as_ref().and_then(|p| p.wall)),
@@ -303,9 +375,16 @@ fn value(m: &Merge, key: Key, order: &dyn Fn(&str) -> Option<String>) -> Option<
 }
 
 /// The places of `all` in their order; equal ones newest first.
-pub fn sorted(all: &[Merge], keep: impl Fn(usize) -> bool, by: Sort, order: &dyn Fn(&str) -> Option<String>) -> Vec<usize> {
-    let mut rows: Vec<(usize, Option<(String, i64)>)> =
-        (0..all.len()).filter(|i| keep(*i)).map(|i| (i, value(&all[i], by.key, order))).collect();
+pub fn sorted(
+    all: &[Merge],
+    keep: impl Fn(usize) -> bool,
+    by: Sort,
+    order: &dyn Fn(&str) -> Option<String>,
+) -> Vec<usize> {
+    let mut rows: Vec<(usize, Option<(String, i64)>)> = (0..all.len())
+        .filter(|i| keep(*i))
+        .map(|i| (i, value(&all[i], by.key, order)))
+        .collect();
     rows.sort_by(|(i, a), (j, b)| {
         let it = match (a, b) {
             (Some(a), Some(b)) if by.down => b.cmp(a),
@@ -321,7 +400,9 @@ pub fn sorted(all: &[Merge], keep: impl Fn(usize) -> bool, by: Sort, order: &dyn
 
 /// "#1, #2, … (5) +n more".
 pub fn numbers<'a>(merges: impl Iterator<Item = &'a Merge>) -> String {
-    let all: Vec<_> = merges.map(|m| m.number.map_or("a push".into(), |n| format!("#{n}"))).collect();
+    let all: Vec<_> = merges
+        .map(|m| m.number.map_or("a push".into(), |n| format!("#{n}")))
+        .collect();
     let mut out = all[..all.len().min(5)].join(", ");
     if all.len() > 5 {
         let _ = write!(out, " +{} more", all.len() - 5);
@@ -330,16 +411,31 @@ pub fn numbers<'a>(merges: impl Iterator<Item = &'a Merge>) -> String {
 }
 
 /// The rows as a sheet reads them. A cell that would start a formula there is kept as text.
-pub fn csv<'a>(rows: impl Iterator<Item = &'a Merge>, order: &dyn Fn(&str) -> Option<String>) -> String {
+pub fn csv<'a>(
+    rows: impl Iterator<Item = &'a Merge>,
+    order: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let mut out = String::from(
         "merged_at,repo,pr,title,route,order,order_to_merged_min,pr_open_to_merged_min,ci_wall_min,ci_runner_min,\
          ci_runs,review_rounds,blocking_findings,sent_back,additions,deletions,touches\n",
     );
     let cell = |s: String| {
-        let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s };
-        if s.contains(['"', ',', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+        let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            format!("'{s}")
+        } else {
+            s
+        };
+        if s.contains(['"', ',', '\n', '\r']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s
+        }
     };
-    let min = |ms: Option<i64>| ms.map_or(String::new(), |ms| ((ms + 30_000).div_euclid(60_000)).to_string());
+    let min = |ms: Option<i64>| {
+        ms.map_or(String::new(), |ms| {
+            ((ms + 30_000).div_euclid(60_000)).to_string()
+        })
+    };
     let n = |n: Option<u32>| n.map_or(String::new(), |n| n.to_string());
     for m in rows {
         let p = m.pipeline.as_ref();
@@ -372,7 +468,12 @@ pub fn csv<'a>(rows: impl Iterator<Item = &'a Merge>, order: &dyn Fn(&str) -> Op
 fn iso(ms: i64) -> String {
     let (y, m, d) = crate::screens::time::format::date(ms.div_euclid(86_400_000));
     let s = ms.rem_euclid(86_400_000) / 1000;
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 /// Whether the clock of this change started when the lead opened its order.
@@ -391,15 +492,40 @@ pub mod tests {
         Day {
             day: day.into(),
             human: vec![
-                SourceTime { source: Source::Chat, ms, touches: 2 },
-                SourceTime { source: Source::Other("watch".into()), ms: 5, touches: 1 },
+                SourceTime {
+                    source: Source::Chat,
+                    ms,
+                    touches: 2,
+                },
+                SourceTime {
+                    source: Source::Other("watch".into()),
+                    ms: 5,
+                    touches: 1,
+                },
             ],
-            merged: Routes { train, by_hand: 1, outside: 0, direct: 0 },
-            not_counted: vec![Skipped { why: Skip::Bot, n: 1 }],
+            merged: Routes {
+                train,
+                by_hand: 1,
+                outside: 0,
+                direct: 0,
+            },
+            not_counted: vec![Skipped {
+                why: Skip::Bot,
+                n: 1,
+            }],
             pipeline: Some(Pipeline {
                 n: train,
-                stages: Stages { review: 60_000, back: 0, queue: 0, ci: 120_000, merge: 1 },
-                sent_back: SentBack { conflicts: 1, red: 0 },
+                stages: Stages {
+                    review: 60_000,
+                    back: 0,
+                    queue: 0,
+                    ci: 120_000,
+                    merge: 1,
+                },
+                sent_back: SentBack {
+                    conflicts: 1,
+                    red: 0,
+                },
                 ci_median: None,
                 runner_median: None,
             }),
@@ -432,15 +558,26 @@ pub mod tests {
 
     #[test]
     fn days_fold_into_weeks_and_lose_nothing() {
-        let days: Vec<Day> = (1..=9).map(|d| day(&format!("2026-10-{d:02}"), d, 1000)).collect();
+        let days: Vec<Day> = (1..=9)
+            .map(|d| day(&format!("2026-10-{d:02}"), d, 1000))
+            .collect();
         let one = columns(&days, false);
-        assert_eq!((one.len(), one[8].label.as_str(), one[8].merged), (9, "Oct 9", [9, 1, 0, 0]));
+        assert_eq!(
+            (one.len(), one[8].label.as_str(), one[8].merged),
+            (9, "Oct 9", [9, 1, 0, 0])
+        );
         let weeks = columns(&days, true);
-        assert_eq!((weeks.len(), weeks[0].label.as_str(), weeks[1].days), (2, "Oct 1 to Oct 7", 2));
+        assert_eq!(
+            (weeks.len(), weeks[0].label.as_str(), weeks[1].days),
+            (2, "Oct 1 to Oct 7", 2)
+        );
         assert_eq!(weeks.iter().map(Column::total).sum::<u32>(), 45 + 9);
         assert_eq!(weeks[0].skipped, [(Skip::Bot, 7)]);
         // What this app has no name for is still counted, as Other.
-        assert_eq!((weeks[0].human[0], weeks[0].human[4]), ((7000, 14), (35, 7)));
+        assert_eq!(
+            (weeks[0].human[0], weeks[0].human[4]),
+            ((7000, 14), (35, 7))
+        );
         assert_eq!(weeks[0].stage(0), Some(7.0 * 60_000.0 / 28.0));
         let across = columns(&[day("2025-12-31", 1, 0), day("2026-01-01", 1, 0)], false);
         assert_eq!(across[0].label, "Dec 31, 2025");
@@ -452,25 +589,39 @@ pub mod tests {
         assert_eq!(nice(0.0, 1.0), [0.0, 1.0]);
         assert_eq!(nice(7.0, 1.0), [0.0, 2.0, 4.0, 6.0, 8.0]);
         assert_eq!(nice(40.0, 1.0), [0.0, 10.0, 20.0, 30.0, 40.0]);
-        assert_eq!(minutes(4.0 * 3_600_000.0).last(), Some(&(4.0 * 3_600_000.0)));
+        assert_eq!(
+            minutes(4.0 * 3_600_000.0).last(),
+            Some(&(4.0 * 3_600_000.0))
+        );
     }
 
     #[test]
     fn a_change_is_named_as_its_host_does() {
         assert_eq!(repo("github.com/acme/web"), "acme/web");
         assert_eq!(repo("git.cafe/acme/web"), "acme/web on GitCafe");
-        assert_eq!(repo("gitlab.example.com/team/sub/api"), "team/sub/api on gitlab.example.com");
+        assert_eq!(
+            repo("gitlab.example.com/team/sub/api"),
+            "team/sub/api on gitlab.example.com"
+        );
         let mut m = merge(0, 249, None);
         assert_eq!(change(&m, &[]), "acme/web#249");
         m.repo = "git.cafe/acme/web".into();
         assert_eq!(change(&m, &[]), "acme/web#249 on GitCafe");
         m.number = None;
-        assert_eq!(change(&m, &[]), "acme/web on GitCafe, pushed to the default branch");
+        assert_eq!(
+            change(&m, &[]),
+            "acme/web on GitCafe, pushed to the default branch"
+        );
     }
 
     #[test]
     fn what_is_missing_sorts_last_either_way() {
-        let all = [merge(1, 1, Some(50)), merge(2, 2, None), merge(3, 3, Some(70)), merge(4, 4, Some(50))];
+        let all = [
+            merge(1, 1, Some(50)),
+            merge(2, 2, None),
+            merge(3, 3, Some(70)),
+            merge(4, 4, Some(50)),
+        ];
         let titles = |id: &str| Some(if id == "o3" { "Alpha" } else { "beta" }.to_string());
         let by = |key, down| sorted(&all, |_| true, Sort { key, down }, &titles);
         assert_eq!(by(Key::Date, true), [3, 2, 1, 0]);
@@ -478,7 +629,10 @@ pub mod tests {
         assert_eq!(by(Key::ToMerged, false), [3, 0, 2, 1]);
         // By the title on show, not by an id nobody sees.
         assert_eq!(by(Key::Order, false), [2, 3, 0, 1]);
-        assert_eq!(numbers(all.iter().cycle().take(7)), "#1, #2, #3, #4, #1 +2 more");
+        assert_eq!(
+            numbers(all.iter().cycle().take(7)),
+            "#1, #2, #3, #4, #1 +2 more"
+        );
     }
 
     #[test]
@@ -487,7 +641,10 @@ pub mod tests {
         m.title = Some("=SUM(\"a\", 1)".into());
         let out = csv([m].iter(), &|_| None);
         let line = out.lines().nth(1).unwrap();
-        assert_eq!(line, "2026-10-19T00:00:00Z,acme/web,7,\"'=SUM(\"\"a\"\", 1)\",Through fleetd,,2,,,,,,,,,,0");
+        assert_eq!(
+            line,
+            "2026-10-19T00:00:00Z,acme/web,7,\"'=SUM(\"\"a\"\", 1)\",Through fleetd,,2,,,,,,,,,,0"
+        );
         assert!(out.ends_with('\n'));
     }
 
@@ -497,7 +654,10 @@ pub mod tests {
         m.first_pr_at = Some(Time(400));
         m.passed_at = Some(Time(300));
         let [before, review, pass, open] = milestones(&m).map(|(_, ms)| ms);
-        assert_eq!((before, review, pass, open), (Some(300), None, Some(700), None));
+        assert_eq!(
+            (before, review, pass, open),
+            (Some(300), None, Some(700), None)
+        );
         m.passed_at = None;
         assert_eq!(milestones(&m)[3], ("PR to merge", Some(600)));
     }
@@ -507,6 +667,9 @@ pub mod tests {
         let first = parse_day("2026-10-12").unwrap();
         let noon = start_of(first + 2) + 43_200_000;
         assert!((along(noon, first, 7) - 2.5).abs() < 0.03);
-        assert_eq!((along(0, first, 7), along(start_of(first + 9), first, 7)), (0.0, 7.0));
+        assert_eq!(
+            (along(0, first, 7), along(start_of(first + 9), first, 7)),
+            (0.0, 7.0)
+        );
     }
 }

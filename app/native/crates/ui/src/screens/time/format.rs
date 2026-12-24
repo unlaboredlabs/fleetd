@@ -102,7 +102,11 @@ pub(crate) fn date(day: i64) -> (i64, i64, i64) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+    (
+        yoe + era * 400 + i64::from(month <= 2),
+        month,
+        doy - (153 * mp + 2) / 5 + 1,
+    )
 }
 
 /// "2026-10-12", as the hub names a day.
@@ -180,10 +184,17 @@ pub(crate) fn parse_when(s: &str) -> Option<i64> {
     }
     let b = rest.as_bytes();
     let digit = |i: usize| b[i].is_ascii_digit();
-    if b.len() != 6 || !matches!(b[0], b' ' | b'T') || b[3] != b':' || ![1, 2, 4, 5].into_iter().all(digit) {
+    if b.len() != 6
+        || !matches!(b[0], b' ' | b'T')
+        || b[3] != b':'
+        || ![1, 2, 4, 5].into_iter().all(digit)
+    {
         return None;
     }
-    let (h, m) = (rest[1..3].parse::<i64>().ok()?, rest[4..].parse::<i64>().ok()?);
+    let (h, m) = (
+        rest[1..3].parse::<i64>().ok()?,
+        rest[4..].parse::<i64>().ok()?,
+    );
     let at = local(day, h * HOUR + m * MINUTE);
     // A clock that jumps ahead leaves out an hour: a time in it is no time.
     (h < 24 && m < 60 && field_when(at)[11..] == rest[1..]).then_some(at)
@@ -204,7 +215,12 @@ pub(crate) enum Unit {
     Count,
 }
 
-pub(crate) fn delta(now: Option<f64>, before: Option<f64>, up_is_good: bool, unit: Unit) -> Option<Delta> {
+pub(crate) fn delta(
+    now: Option<f64>,
+    before: Option<f64>,
+    up_is_good: bool,
+    unit: Unit,
+) -> Option<Delta> {
     let by = now? - before?;
     let size = by.abs();
     let (least, said) = match unit {
@@ -216,11 +232,17 @@ pub(crate) fn delta(now: Option<f64>, before: Option<f64>, up_is_good: bool, uni
         Unit::Count => (0.05, count(size)),
     };
     if size < least {
-        return Some(Delta { text: "→ no change".into(), good: None });
+        return Some(Delta {
+            text: "→ no change".into(),
+            good: None,
+        });
     }
     let up = by > 0.0;
     let text = format!("{} {said}", if up { "↑" } else { "↓" });
-    Some(Delta { text, good: Some(up == up_is_good) })
+    Some(Delta {
+        text,
+        good: Some(up == up_is_good),
+    })
 }
 
 #[cfg(test)]
@@ -229,21 +251,55 @@ mod tests {
 
     #[test]
     fn times_read_as_todays_app_says_them() {
-        let said = [0, 840, 1400, 9999, 42_900, 125_000, 540_000, 1_080_000, 3_960_000].map(dur);
-        assert_eq!(said, ["0 ms", "840 ms", "1.4s", "10s", "42s", "2m05s", "9m", "18m", "1h06m"]);
-        let said = [0, 5000, 125_000, 3_570_000, 11_520_000, 7_200_000, 90_000_000, 172_800_000].map(ms);
-        assert_eq!(said, ["0s", "5s", "2m 5s", "1h", "3h 12m", "2h", "1d 1h", "2d"]);
+        let said = [
+            0, 840, 1400, 9999, 42_900, 125_000, 540_000, 1_080_000, 3_960_000,
+        ]
+        .map(dur);
+        assert_eq!(
+            said,
+            [
+                "0 ms", "840 ms", "1.4s", "10s", "42s", "2m05s", "9m", "18m", "1h06m"
+            ]
+        );
+        let said = [
+            0,
+            5000,
+            125_000,
+            3_570_000,
+            11_520_000,
+            7_200_000,
+            90_000_000,
+            172_800_000,
+        ]
+        .map(ms);
+        assert_eq!(
+            said,
+            ["0s", "5s", "2m 5s", "1h", "3h 12m", "2h", "1d 1h", "2d"]
+        );
         let said = [0.0, 7.0, 7.42, 12.6, 1300.0, 2000.0, 12_400.0, f64::NAN].map(count);
         assert_eq!(said, ["0", "7", "7.4", "13", "1.3K", "2K", "12K", "—"]);
     }
 
     #[test]
     fn a_day_has_one_number() {
-        for (y, m, d) in [(1970, 1, 1), (2024, 2, 29), (2026, 10, 12), (2000, 3, 1), (1969, 12, 31)] {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (2024, 2, 29),
+            (2026, 10, 12),
+            (2000, 3, 1),
+            (1969, 12, 31),
+        ] {
             assert_eq!(date(civil(y, m, d)), (y, m, d));
         }
         assert_eq!(parse_day("2026-10-12"), Some(civil(2026, 10, 12)));
-        assert_eq!((parse_day("2026-02-30"), parse_day("2026-1-02"), parse_day("+026-01-02")), (None, None, None));
+        assert_eq!(
+            (
+                parse_day("2026-02-30"),
+                parse_day("2026-1-02"),
+                parse_day("+026-01-02")
+            ),
+            (None, None, None)
+        );
         for day in civil(2026, 1, 1)..civil(2027, 1, 1) {
             assert_eq!(crate::words::day(start_of(day)), day);
             assert_eq!(crate::words::day(start_of(day) - 1), day - 1);
@@ -255,19 +311,44 @@ mod tests {
         let at = parse_when(" 2026-10-12 09:30 ").unwrap();
         assert_eq!(field_when(at), "2026-10-12 09:30");
         assert_eq!(parse_when("2026-10-12T09:30"), Some(at));
-        assert_eq!(parse_when("2026-10-12"), Some(start_of(civil(2026, 10, 12))));
-        for no in ["", "yesterday", "2026-10-12 24:00", "2026-10-12 9:30", "2026-10-12 09:3é", "2026-13-01", "2026-10-1é 09:30"] {
+        assert_eq!(
+            parse_when("2026-10-12"),
+            Some(start_of(civil(2026, 10, 12)))
+        );
+        for no in [
+            "",
+            "yesterday",
+            "2026-10-12 24:00",
+            "2026-10-12 9:30",
+            "2026-10-12 09:3é",
+            "2026-13-01",
+            "2026-10-1é 09:30",
+        ] {
             assert_eq!(parse_when(no), None, "{no}");
         }
     }
 
     #[test]
     fn a_change_says_its_way_and_whether_it_is_good() {
-        let said = |now, before, up, unit| delta(Some(now), Some(before), up, unit).map(|d| (d.text, d.good));
-        assert_eq!(said(120_000.0, 300_000.0, false, Unit::Ms), Some(("↓ 3m".into(), Some(true))));
-        assert_eq!(said(120_000.0, 130_000.0, false, Unit::Ms), Some(("→ no change".into(), None)));
-        assert_eq!(said(51.0, 50.0, true, Unit::Pct), Some(("↑ 1 pt".into(), Some(true))));
-        assert_eq!(said(2.0, 1.5, false, Unit::Count), Some(("↑ 0.5".into(), Some(false))));
+        let said = |now, before, up, unit| {
+            delta(Some(now), Some(before), up, unit).map(|d| (d.text, d.good))
+        };
+        assert_eq!(
+            said(120_000.0, 300_000.0, false, Unit::Ms),
+            Some(("↓ 3m".into(), Some(true)))
+        );
+        assert_eq!(
+            said(120_000.0, 130_000.0, false, Unit::Ms),
+            Some(("→ no change".into(), None))
+        );
+        assert_eq!(
+            said(51.0, 50.0, true, Unit::Pct),
+            Some(("↑ 1 pt".into(), Some(true)))
+        );
+        assert_eq!(
+            said(2.0, 1.5, false, Unit::Count),
+            Some(("↑ 0.5".into(), Some(false)))
+        );
         assert_eq!(delta(None, Some(1.0), true, Unit::Count), None);
     }
 }
