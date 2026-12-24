@@ -81,7 +81,7 @@ fn one(cx: &Cx<App>, i: usize, f: &Finding, wide: f32) -> El {
         cx,
         format!("time.finding/{i}"),
         label,
-        Kind::Quiet,
+        Kind::Ghost,
         move |s: &mut App| {
             super::light(s, steps.clone());
         },
@@ -136,6 +136,7 @@ fn loading(t: &Theme, wide: f32) -> El {
         row().h(40.0).pl(40.0).items_center().child(bone)
     });
     col()
+        .key("time.asking")
         .role("status")
         .w_full()
         .gap(8.0)

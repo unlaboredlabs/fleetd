@@ -10,6 +10,7 @@ use super::Own;
 use super::say::Say;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
+use crate::kit::Selects;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::{State, kit};
 
@@ -65,6 +66,81 @@ impl Sign {
     }
 }
 
+/// The bot that asks.
+fn who(s: &State) -> &str {
+    s.asking().map_or("The lead", |bot| &bot.title)
+}
+
+/// Who asks, and for what.
+pub fn head(s: &State, t: &'static Theme, cx: &Cx<State>, wants: impl FnOnce(&mut Say)) -> El {
+    let mut say = Say::new(t, theme::md(), t.quiet, false);
+    say.strong(|say| {
+        say.marks(who(s), false);
+    });
+    say.own(" ");
+    wants(&mut say);
+    let face = s.asking().map(|bot| {
+        let look = face::Look::new(&bot.id.project, &bot.color, &bot.shape);
+        // A bot's face sits high in its box: down to the middle of the words.
+        rune::el()
+            .size(20.0, 20.0)
+            .child(face::bot(cx, &look, Mood::Idle, 20.0).absolute(0.0, 1.0))
+    });
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .children(face)
+        .child(say.build().grow(1.0).min_w(0.0))
+}
+
+/// A sheet with nothing on it.
+pub fn paper(t: &Theme) -> El {
+    row()
+        .w_full()
+        .items_stretch()
+        .radius(radius::CARD)
+        .clip_rounded(radius::CARD)
+        .fill(t.raised)
+        .border(1.0, t.border)
+        .padding(1.0)
+}
+
+/// The bot's own words, as the bot's. A long one reads as a page does, its first sentence over the rest. `done`: it was
+/// answered, and is as quiet as the rest of its card.
+pub fn said(t: &'static Theme, done: bool, words: &str, code: bool) -> Vec<El> {
+    const TITLE: usize = 150;
+    let all = unquoted(words.trim());
+    let long = all.chars().count();
+    let say = |style| Say::new(t, style, t.text, done);
+    let draw = |say: &mut Say, text: &str| {
+        if code {
+            say.prose(text);
+        } else {
+            say.marks(text, false);
+        }
+    };
+    let end = (long > TITLE).then(|| first_sentence(&all)).flatten();
+    let Some(end) = end else {
+        let mut say = say(if long > TITLE * 2 {
+            theme::body().strong()
+        } else {
+            title()
+        });
+        say.own("“");
+        draw(&mut say, &all);
+        say.own("”");
+        return vec![say.even().build().role("heading")];
+    };
+    let mut head = say(title());
+    head.own("“");
+    draw(&mut head, &all[..end]);
+    let mut rest = say(theme::body());
+    draw(&mut rest, all[end..].trim());
+    rest.own("”");
+    vec![head.even().build().role("heading"), rest.build()]
+}
+
 /// What every part of one card is drawn with.
 pub struct Paper<'a> {
     pub t: &'static Theme,
@@ -101,11 +177,6 @@ impl Paper<'_> {
     /// Nothing is on its way, and an answer can go.
     pub fn free(&self) -> bool {
         self.open && self.live && self.own.acting.is_none() && self.own.sent.is_none()
-    }
-
-    /// The bot that asks.
-    pub fn who(&self) -> &str {
-        self.s.asking().map_or("The lead", |bot| &bot.title)
     }
 
     /// The whole card. It holds the focus while an answer is on its way; `keys` takes Enter and Escape.
@@ -148,28 +219,8 @@ impl Paper<'_> {
         say.long(self.whole(place), self.place(place), text, lines);
     }
 
-    /// Who asks, and for what.
     pub fn head(&self, cx: &Cx<State>, wants: impl FnOnce(&mut Say)) -> El {
-        let t = self.t;
-        let mut say = Say::new(t, theme::md(), t.quiet, false);
-        say.strong(|s| {
-            s.marks(self.who(), false);
-        });
-        say.own(" ");
-        wants(&mut say);
-        let face = self.s.asking().map(|bot| {
-            let look = face::Look::new(&bot.id.project, &bot.color, &bot.shape);
-            // A bot's face sits high in its box: down to the middle of the words.
-            rune::el()
-                .size(20.0, 20.0)
-                .child(face::bot(cx, &look, Mood::Idle, 20.0).absolute(0.0, 1.0))
-        });
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .children(face)
-            .child(say.build().grow(1.0).min_w(0.0))
+        head(self.s, self.t, cx, wants)
     }
 
     /// Left of the sheet's words: what a yes leads to.
@@ -233,48 +284,11 @@ impl Paper<'_> {
 
     /// The sheet with nothing on it.
     pub fn paper(&self) -> El {
-        let t = self.t;
-        row()
-            .w_full()
-            .items_stretch()
-            .radius(radius::CARD)
-            .clip_rounded(radius::CARD)
-            .fill(t.raised)
-            .border(1.0, t.border)
-            .padding(1.0)
+        paper(self.t)
     }
 
-    /// The bot's own words, as the bot's. A long one reads as a page does, its first sentence over the rest.
     pub fn said(&self, words: &str, code: bool) -> Vec<El> {
-        const TITLE: usize = 150;
-        let all = unquoted(words.trim());
-        let long = all.chars().count();
-        let draw = |say: &mut Say, text: &str| {
-            if code {
-                say.prose(text);
-            } else {
-                say.marks(text, false);
-            }
-        };
-        let end = (long > TITLE).then(|| first_sentence(&all)).flatten();
-        let Some(end) = end else {
-            let mut say = self.say(if long > TITLE * 2 {
-                theme::body().strong()
-            } else {
-                title()
-            });
-            say.own("“");
-            draw(&mut say, &all);
-            say.own("”");
-            return vec![say.even().build().role("heading")];
-        };
-        let mut head = self.say(title());
-        head.own("“");
-        draw(&mut head, &all[..end]);
-        let mut rest = self.say(theme::body());
-        draw(&mut rest, all[end..].trim());
-        rest.own("”");
-        vec![head.even().build().role("heading"), rest.build()]
+        said(self.t, self.done, words, code)
     }
 
     /// What the card is about, by name: a site, a file, a sum.
@@ -377,10 +391,19 @@ impl Paper<'_> {
         if alone {
             more = more.map(|m| row().w_full().justify_end().child(m));
         }
+        let gap = if narrow { 4.0 } else { 12.0 };
+        // Only what stands last goes to the line's end: the rest stays beside the answers.
+        let (left, aside) = match aside {
+            Some(aside) if long.is_none() && more.is_some() => {
+                let both = row().flex_wrap().items_center().gaps(4.0, gap);
+                (both.child(left).child(aside), None)
+            }
+            aside => (left, aside),
+        };
         let mut foot = row()
             .w_full()
             .justify_between()
-            .gaps(4.0, if narrow { 4.0 } else { 12.0 })
+            .gaps(4.0, gap)
             .child(left)
             .children(aside)
             .children(more);
@@ -474,7 +497,7 @@ impl Paper<'_> {
             .border(1.0, t.hairline)
             .px(12.0)
             .py(8.0)
-            .child(say.build().selectable(true))
+            .child(say.build().selects(t))
     }
 
     pub fn button<M>(

@@ -4,6 +4,7 @@
 mod automations;
 mod blocks;
 mod cards;
+mod connections;
 mod factory;
 mod files;
 mod find;
@@ -11,6 +12,7 @@ mod fixture;
 mod getting_in;
 mod models;
 mod newbot;
+mod pages;
 mod panel;
 mod parts;
 mod plan;
@@ -24,6 +26,7 @@ mod vault;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
+use ui::commands;
 use ui::screens::updates::Step;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -69,10 +72,15 @@ const PARTS: &[Scene] = &[
 
 fn main() {
     rune::text::set_pretty_wrap(true);
-    App::new(AppSpec {
+    let app = App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
+        // As the app does it.
+        on_key: Some(|s, event, tx| {
+            commands::pressed(event, tx.physical_key())
+                .is_some_and(|entry| commands::run(s, entry.command, tx))
+        }),
         scenes: [
             PARTS,
             getting_in::ALL,
@@ -90,14 +98,17 @@ fn main() {
             settings::ALL,
             start::ALL,
             models::ALL,
+            connections::ALL,
             factory::ALL,
             time::ALL,
             vault::ALL,
+            pages::ALL,
             screens::ALL,
         ]
         .concat()
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
-    })
-    .run();
+    });
+    pages::WINDOW.set(app.handle()).ok();
+    app.run();
 }

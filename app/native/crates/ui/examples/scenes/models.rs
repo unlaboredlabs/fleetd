@@ -127,10 +127,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let (_, tag) = desk.later.remove(at);
             area.back(desk, tag);
         }
-        let fixture = Json::parse(fixture).expect("JSON");
-        while !desk.calls.is_empty() {
-            let (tool, input, tag) = desk.calls.remove(0);
-            area.answer(desk, tag, answer(fixture, &tool, &input));
+        // Read only when something is asked: this runs before every frame, and the file is long.
+        if !desk.calls.is_empty() {
+            let fixture = Json::parse(fixture).expect("JSON");
+            while !desk.calls.is_empty() {
+                let (tool, input, tag) = desk.calls.remove(0);
+                area.answer(desk, tag, answer(fixture, &tool, &input));
+            }
         }
         let next = desk.later.iter().map(|(due, _)| due - now).reduce(f64::min);
         if let Some(wait) = next {

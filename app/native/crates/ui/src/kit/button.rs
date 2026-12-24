@@ -8,6 +8,8 @@ pub enum Kind {
     /// The one thing to do here.
     Primary,
     Secondary,
+    /// No plate, in the text's own colour: today's `ghost`.
+    Ghost,
     /// A row's and a toolbar's own.
     Quiet,
     /// Only inside a confirmation.
@@ -107,6 +109,7 @@ impl Button {
         let (fill, color, over) = match self.kind {
             Kind::Primary => (Some(t.accent_fill), t.on_accent, None),
             Kind::Secondary => (Some(t.raised), t.text, Some(t.hover)),
+            Kind::Ghost => (None, t.text, Some(t.hover)),
             Kind::Quiet => (None, t.quiet, Some(t.hover)),
             Kind::Danger => (Some(t.danger), t.bg, None),
             Kind::Link => (None, t.link, None),
@@ -116,7 +119,7 @@ impl Button {
         let style = match self.kind {
             Kind::Primary | Kind::Secondary => style.medium(),
             Kind::Danger => style.strong(),
-            Kind::Quiet | Kind::Link => style,
+            Kind::Ghost | Kind::Quiet | Kind::Link => style,
         };
         let mut label = text(self.label.clone()).font(style).color(color).truncate();
         if self.kind == Kind::Quiet && !off {
@@ -124,7 +127,12 @@ impl Button {
         }
         let mut el = row().center().gap(8.0);
         if let Some(i) = self.icon {
-            el = el.child(icon(i, 14.0, color));
+            let mark = icon(i, 14.0, color);
+            el = el.child(if self.kind == Kind::Quiet && !off {
+                mark.group_color(t.text)
+            } else {
+                mark
+            });
         }
         el = el
             .child(label)
@@ -154,7 +162,7 @@ impl Button {
         if self.disabled {
             return el.disabled(true).border(
                 1.0,
-                if self.kind == Kind::Quiet {
+                if matches!(self.kind, Kind::Ghost | Kind::Quiet) {
                     t.hairline.alpha(0.0)
                 } else {
                     t.hairline
@@ -179,7 +187,7 @@ impl Button {
                     t.shadow.alpha(t.shadow.a * 0.45),
                 ));
             }
-            Kind::Quiet | Kind::Link => {}
+            Kind::Ghost | Kind::Quiet | Kind::Link => {}
         }
         if let Some(over) = over {
             el = el.hover(over);

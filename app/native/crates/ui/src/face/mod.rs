@@ -15,6 +15,7 @@ use rune::{Color, Cx, El, LiveShape, Tx, canvas_live};
 pub use rig::Mood;
 use rig::{CROP, Random, Rig};
 
+use crate::kit::cover;
 use crate::theme::{self, Theme};
 
 /// What a bot looks like, and who it is, so that it doesn't breathe in step with its neighbour.
@@ -129,7 +130,7 @@ pub fn bot<S>(cx: &Cx<S>, look: &Look, mood: Mood, size: f32) -> El {
 
 /// The same, for a closure that builds a row and has only the theme.
 pub fn worn(t: &Theme, look: &Look, mood: Mood, size: f32) -> El {
-    let key = (hash(&look.id), size.to_bits());
+    let key = (hash(&look.id), size.to_bits(), cover::is_front());
     let shape = STAGE.with_borrow_mut(|stage| stage.wear(key, look, mood, size, t.dark));
     canvas_live(&shape)
         .size(size, size)
@@ -160,7 +161,8 @@ const HORIZON: f64 = 1.0;
 const HOLD: f64 = 1.2;
 const KEPT: usize = 256;
 
-type Key = (u64, u32);
+/// Whose, how large, and whether it stands over the page.
+type Key = (u64, u32, bool);
 
 struct Member {
     rig: Rig,
@@ -265,6 +267,7 @@ impl Stage {
 
     fn tick(&mut self, now: f64) -> Option<f64> {
         let calm = self.calm;
+        let under = cover::page();
         if now < self.held_until {
             self.members.values_mut().for_each(|m| m.at = None);
             return Some(self.held_until);
@@ -273,7 +276,7 @@ impl Stage {
         let mut near = Vec::new();
         let mut drew = false;
         for (key, m) in &mut self.members {
-            if m.seen == 0 || !m.rig.awake(calm) {
+            if m.seen == 0 || (under && !key.2) || !m.rig.awake(calm) {
                 m.at = None;
                 continue;
             }
@@ -314,14 +317,14 @@ impl Stage {
         let waiting: Vec<Key> = self
             .members
             .iter()
-            .filter(|(_, m)| idle(m))
+            .filter(|(k, m)| idle(m) && (k.2 || !cover::page()))
             .map(|(k, _)| *k)
             .collect();
         let first = *waiting.first()?;
         let turn = self.turn.get_or_insert(Turn {
             random: Random(first.0 as u32),
             at: now + 1.6,
-            last: (0, 0),
+            last: (0, 0, false),
         });
         if now >= turn.at {
             let others: Vec<Key> = waiting

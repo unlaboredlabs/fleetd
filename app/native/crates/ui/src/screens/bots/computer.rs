@@ -11,7 +11,7 @@ use super::repos::own;
 use super::words::{ago, COMPUTERS, size};
 use super::{act, computer_of, doing, failed, kept};
 use crate::State as App;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::theme::{self, radius};
 
 #[derive(Default)]
@@ -144,7 +144,7 @@ fn one(s: &App, cx: &Cx<App>, bot: &BotId, repo: Option<&str>, title: String) ->
 
 fn page_of(cx: &Cx<App>, key: String, log: &str) -> El {
     let t = theme::of(cx);
-    let words = text(log.to_string()).font(theme::xs().mono()).color(t.text).wrap().selectable(true);
+    let words = text(log.to_string()).font(theme::xs().mono()).color(t.text).wrap().selects(t);
     el().key(key)
         .w_full()
         .max_h(320.0)

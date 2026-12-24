@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use link::model::{Author, Bot, Command, Message, Quote, Say, Upload};
-use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{ClipboardContent, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 use super::{Look, PAD, With, blocks, latest, names, waiting};
 use crate::State;
@@ -190,6 +190,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .h_full()
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
+    let live = crate::screens::sessions::live(s, cx);
     let waiting = waiting::pill(s, cx, l);
     let agents = if bot.simple { None } else { panel::pill(s, cx, l.wide, waiting.is_some()) };
     let band = row()
@@ -201,6 +202,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .gap(8.0)
         .pb(8.0)
         .children(agents)
+        .children(live)
         .children(waiting)
         .children(latest(s, t));
     col()
@@ -240,7 +242,6 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .spellcheck(true)
         .w_full()
         .min_h(20.0)
-        .max_h(240.0)
         .on_edit(|s: &mut State| &mut s.screens.chat.edit)
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             crate::face::hold(tx.clock());
@@ -278,7 +279,14 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             }
             false
         });
-    let line = names::tell(s, line);
+    // A field with a greatest height of its own draws its further lines over what is below: a box that scrolls holds it.
+    let line = col()
+        .key("composer.lines")
+        .w_full()
+        .shrink()
+        .max_h(240.0)
+        .scroll(ScrollSpec::default())
+        .child(names::tell(s, line));
     let attach = icon_button(cx, "attach", &icons::PAPERCLIP, "Attach a file", 32.0, pick)
         .radius(radius::SM)
         .help("Attach a file")

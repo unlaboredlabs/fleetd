@@ -9,7 +9,7 @@ use super::words;
 use super::{Chosen, Kept, Look};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Button, Kind, dot};
+use crate::kit::{Button, Kind, Selects, dot};
 use crate::screens::chat::prose;
 use crate::screens::{Place, go, has};
 use crate::theme::{self, Theme, Weight, radius};
@@ -262,7 +262,7 @@ fn finding(s: &App, bucket: &str, i: usize, f: &Finding, look: Look) -> El {
                         .font(theme::sm())
                         .color(if fixed { t.quiet } else { t.text })
                         .wrap()
-                        .selectable(true),
+                        .selects(t),
                 )
                 .children(meta),
         )

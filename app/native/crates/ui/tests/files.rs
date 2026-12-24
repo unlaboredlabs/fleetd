@@ -188,6 +188,14 @@ fn what_the_window_cant_show_goes_to_its_own_app_once() {
 }
 
 #[test]
+fn a_file_is_saved_from_the_right_end_of_its_row() {
+    let (rt, _asked) = window();
+    let [x, _, w, _] = rt.presented("f.id.stock.csv").expect("a row").0;
+    let [bx, _, bw, _] = rt.presented("save.id.stock.csv").expect("its button").0;
+    assert_eq!(bx + bw + 6.0, x + w);
+}
+
+#[test]
 fn a_table_is_picked_as_in_a_spreadsheet() {
     let (mut rt, from) = window();
     press(&mut rt, "f.id.stock.csv");

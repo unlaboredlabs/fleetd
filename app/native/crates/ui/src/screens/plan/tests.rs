@@ -466,3 +466,28 @@ fn a_message_looked_for_waits_while_other_things_are_on_show() {
     pass(&mut rt, 5.0, 6.0);
     assert!(told(&sent).contains(&r#"LettersBefore("M90")"#.to_string()));
 }
+
+#[test]
+fn the_palette_opens_what_happened_and_the_decisions_each_for_itself() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
+    let mut now = 2.0;
+    let mut pick = |words: &str| {
+        rt.update(|s, tx| {
+            crate::commands::run(s, crate::commands::Command::Palette, tx);
+        });
+        ticks(&mut rt, now);
+        for key in words.chars().map(|c| rune::Key::Text(c.to_string())).chain([rune::Key::Enter]) {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            now += 0.1;
+            rt.frame(now);
+        }
+        now += 1.0;
+        ticks(&mut rt, now);
+        now += 1.0;
+        assert_eq!(rt.state.screens.plan.tab, Some(Tab::History));
+        rt.presented("decided.merge.style@project").is_some()
+    };
+    assert!(pick("decisions"));
+    assert!(!pick("history"));
+    assert!(pick("decisions"));
+}

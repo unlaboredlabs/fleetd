@@ -31,7 +31,7 @@ fn picture(j: Json<'_>, watched: bool) -> Option<Picture> {
 }
 
 /// A fixture's chats and list of bots, and all its screens with their pictures.
-fn load(name: &str) -> State {
+pub fn load(name: &str) -> State {
     let mut s = super::fixture::load(name, "storefront");
     let bytes = super::fixture::read(name);
     let all = Json::parse(&bytes).expect("JSON");
@@ -215,6 +215,13 @@ fn performance(s: &mut State, lost: u64) {
     sessions::measured(s, &perf, seconds);
 }
 
+/// A chat with two screens that wait and one that ended before anybody came, its strip open or not.
+fn asked(s: &mut State, strip: bool) {
+    *s = load("inline-asks");
+    s.screen = Screen::Chat;
+    sessions::met(s, strip);
+}
+
 /// A scene's name begins with its part's: "screens-…".
 pub const ALL: &[crate::Scene] = &[
     ("screens-wall", |s| *s = load("sessions-page")),
@@ -247,5 +254,7 @@ pub const ALL: &[crate::Scene] = &[
     ("screens-new-mac", |s| new(s, Kind::Mac)),
     ("screens-performance", |s| performance(s, 0)),
     ("screens-performance-slow", |s| performance(s, 9)),
+    ("screens-chat", |s| asked(s, false)),
+    ("screens-strip", |s| asked(s, true)),
     ("screens-lost", |s| open(s, "B4e364", 0)),
 ];

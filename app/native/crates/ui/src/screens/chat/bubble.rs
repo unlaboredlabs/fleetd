@@ -9,7 +9,7 @@ use super::{Look, blocks, picture, reply, rows};
 use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Menu, item};
+use crate::kit::{self, Item, Menu, Selects, item};
 use crate::screens::files;
 use crate::screens::panel::pins;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
@@ -348,7 +348,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
             text(part.text.trim().to_string())
                 .font(rune::TextStyle::new(size, 400.0).lh(size * 1.25))
                 .color(t.text)
-                .selectable(true),
+                .selects(t),
         );
     }
     let flips = &s.screens.chat.flips;
@@ -510,7 +510,7 @@ pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
 }
 
 /// The words as they read, without their Markdown.
-fn plain(words: &str) -> String {
+pub(crate) fn plain(words: &str) -> String {
     use markdown::Block;
     fn put(out: &mut String, blocks: &[Block], lead: &str) {
         for (i, b) in blocks.iter().enumerate() {
@@ -630,11 +630,7 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 /// A line of the hub's own, centred and quiet.
 pub fn event(s: &State, m: &Message, l: &Look) -> El {
     let t = l.t;
-    let words = match m.text.trim() {
-        "" => "A request this app can't show yet. Answer it in today's fleetd app.",
-        words => words,
-    };
-    let mut read = markdown::said(words);
+    let mut read = markdown::said(m.text.trim());
     ids::name(s, &mut read);
     let ink = Ink { text: t.quiet, ..Ink::page(t, &s.screens.chat.flips) };
     let style = rune::TextStyle::new(12.0, 400.0).lh(18.0);

@@ -247,6 +247,13 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     ) {
         crate::screens::settings::close(s);
     }
+    // Another chat stands there at once.
+    if matches!(
+        command,
+        Command::PreviousBot | Command::NextBot | Command::NextNeedsYou | Command::OpenBot(_)
+    ) {
+        tx.instant();
+    }
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),
@@ -257,7 +264,7 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
                 s.open_chat(bot, None);
             }
         }
-        Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
+        Command::ToggleSidebar => s.shell.close(!s.shell.closed()),
         Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
         Command::Attach => crate::screens::chat::composer::pick(s, tx),
         Command::Palette => crate::screens::palette::toggle(s, tx),

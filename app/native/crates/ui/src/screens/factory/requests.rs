@@ -269,7 +269,7 @@ fn table(p: &Paper, s: &App, orders: &[Request], open: bool, first: usize) -> Ve
             if open { " open" } else { "" }
         );
         let press = move |s: &mut App| s.screens.factory.toggle(key);
-        row().child(Button::new(t, p.still, key, label, Kind::Quiet, press).build())
+        row().child(Button::new(t, p.still, key, label, Kind::Ghost, press).build())
     });
     std::iter::once(table).chain(rest).collect()
 }

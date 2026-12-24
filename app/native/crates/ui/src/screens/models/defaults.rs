@@ -16,7 +16,7 @@ use crate::State as App;
 use crate::icons::{self, icon};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
-const LEAD_NOTE: &str = "The lead works best on Opus 5.6 right now. Big models like Fable or Astra are great as agents, \
+pub const LEAD_NOTE: &str = "The lead works best on Opus 5.6 right now. Big models like Fable or Astra are great as agents, \
                          but as lead they can miss requests and run slower.";
 const LEADS: &str = "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A \
                      running lead switches at once and keeps its chat.";

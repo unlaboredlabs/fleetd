@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Icon, IntoPressHandler, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::super::settings::parts::{Tone, choice, words_button};
+use super::super::settings::parts::{Tone, words_button};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item};
+use crate::kit::{self, Item, Selects};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A field that narrows the list under it. Escape empties it; Return runs `enter`.
@@ -69,10 +69,12 @@ pub fn area(
     lines: usize,
     at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
 ) -> El {
-    labeled(cx, label, grow(cx, key, label, edit, (lines, lines), written(), at))
+    labeled(cx, label, grow(cx, key, label, edit, (lines, lines), written(), at, |field| field))
 }
 
-/// A field that is as high as its text, from `lines.0` to `lines.1` lines; what is longer scrolls in it.
+/// A field as tall as its words, from `lines.0` lines to `lines.1`; what is longer scrolls in it. `with` adds to the
+/// field itself: what stands in it while empty, what its keys do.
+#[allow(clippy::too_many_arguments, reason = "a field's parts; a struct for them would be named once per use")]
 pub fn grow(
     cx: &Cx<App>,
     key: impl Into<String>,
@@ -81,18 +83,38 @@ pub fn grow(
     lines: (usize, usize),
     style: rune::TextStyle,
     at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+    with: impl FnOnce(El) -> El,
 ) -> El {
     let t = theme::of(cx);
-    let high = |n: usize| n as f32 * style.line_height + 18.0;
+    let high = |n: usize| n as f32 * style.line_height + 16.0;
+    let key = key.into();
     let field = text_input(edit, style)
-        .key(key.into())
+        .key(key.clone())
         .label(label.into())
         .color(t.text)
         .caret(t.text, t.link.alpha(0.28))
         .on_edit(at)
+        .return_inserts_newline(true)
+        .w_full()
+        .min_h(high(lines.0))
         .px(12.0)
-        .py(8.0);
-    boxed(cx, field).min_h(high(lines.0)).max_h(high(lines.1))
+        .py(8.0)
+        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT);
+    // A field doesn't scroll by itself: words past its height would stand over what comes under it.
+    let scrolls = rune::auto_grow(with(field), lines.0, lines.1)
+        .min_h(high(lines.0))
+        .max_h(high(lines.1))
+        .radius(radius::MD - 1.0)
+        .focus_within_ring(1.0, 0.0, t.field_border_focus);
+    col()
+        .key(format!("{key}.box"))
+        .w_full()
+        .radius(radius::MD)
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_within_ring(3.0, 0.0, t.field_border_focus.alpha(if t.dark { 0.3 } else { 0.22 }))
+        .child(scrolls)
 }
 
 /// The type of a file that is edited as it is written.
@@ -189,7 +211,7 @@ impl Told {
         let said = kit::said(t, &self.words, theme::md(), color);
         let (flip, again) = (self.flip.clone(), self.flip);
         let said = if self.open {
-            said.wrap().selectable(true)
+            said.wrap().selects(t)
         } else {
             let said = if self.lines == 1 { said.truncate() } else { said.wrap().max_lines(self.lines) };
             said.key(format!("{}.words", self.key)).on_press(move |s: &mut App| flip(s))
@@ -227,38 +249,6 @@ pub fn rest(cx: &Cx<App>, key: impl Into<String>, more: String, out: bool, flip:
     let words = if out { "Show fewer".into() } else { more };
     let button = words_button(cx, key, words, Tone::Quiet, true, move |s: &mut App| flip(s));
     row().py(4.0).child(button.expanded(out).ml(-10.0))
-}
-
-/// `choice`, which shows without taking a press while it isn't `enabled`.
-pub fn pick<T: Copy + PartialEq + 'static>(
-    cx: &Cx<App>,
-    key: &str,
-    label: &str,
-    all: &[(T, &str)],
-    chosen: T,
-    enabled: bool,
-    run: impl Fn(&mut App, T) + Clone + 'static,
-) -> El {
-    if enabled {
-        return choice(cx, key, label, all, chosen, run);
-    }
-    let t = theme::of(cx);
-    let one = |(it, words): &(T, &str)| {
-        let on = *it == chosen;
-        let style = theme::md().medium();
-        let name = text(words.to_string()).font(style).color(if on { t.quiet } else { t.faint });
-        let out = row().center().h(28.0).px(12.0).radius(radius::SM);
-        let out = out.fill(if on { t.sheet } else { t.sheet.alpha(0.0) });
-        out.key(format!("{key}.{words}"))
-            .role("radio")
-            .label(words.to_string())
-            .checked(on)
-            .disabled(true)
-            .child(name)
-    };
-    let out = row().gap(2.0).padding(2.0).radius(radius::MD);
-    let out = out.fill(t.settings_fill).role("radiogroup").label(label.to_string());
-    out.key(key.to_string()).children(all.iter().map(one))
 }
 
 /// A few small pictures, one of them chosen: the arrows walk them, and choose.
