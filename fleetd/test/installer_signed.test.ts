@@ -167,15 +167,16 @@ test("without openssl the installer stops and names it, before anything is read"
   expect(Bun.file(join(sh.dir, "out.json")).size).toBe(0);
 });
 
-test("the installer holds no build older than its own floor: numbers compared one by one, anything else refused", () => {
+test("the installer holds no build older than its own floor: three numbers compared one by one, anything else refused", () => {
   // The script's own floor is a build number.
   expect(/^min_build=(\d+\.\d+\.\d+)$/m.exec(INSTALLER)?.[1]).toBeDefined();
   const sh = installer({ floor: "0.9.805" });
-  const asked = ["0.9.805", "0.9.806", "0.9.1000", "0.10.0", "1.0.0", "0.9.805.1", "1", "0.9.804", "0.9.99", "0.8.9000", "0.9", "0", "", "0.9.805+20261224.cd23e9c", "0.9.x", "-1.0.0", "0.9.99999999999999999999", "9".repeat(10)];
+  // The day-numbered builds from before 0.9 (a rollout still lists them) are older than any numbered one.
+  const asked = ["0.9.805", "0.9.806", "0.9.1000", "0.10.0", "1.0.0", "2026.11.23.11", "2026.11.23.1", "0.9.805.1", "1", "1.0", "0.9.804", "0.9.99", "0.8.9000", "0.9", "0", "", "0.9.805+20261224.cd23e9c", "0.9.x", "-1.0.0", "0.9.99999999999999999999", "9".repeat(10), "1..0", ".1.0.0", "1.0.0."];
   const ran = sh.call(["at_least", ...asked]);
   expect([ran.status, ran.err]).toEqual([0, ""]);
   const yes = ran.out.split("\n").filter((line) => line.endsWith(" yes")).map((line) => line.slice(0, -4));
-  expect(yes).toEqual(["0.9.805", "0.9.806", "0.9.1000", "0.10.0", "1.0.0", "0.9.805.1", "1"]);
+  expect(yes).toEqual(["0.9.805", "0.9.806", "0.9.1000", "0.10.0", "1.0.0"]);
   expect(ran.out.split("\n")).toHaveLength(asked.length);
   // What a caller stops with for a build below it: the build, the floor, and that nothing was changed.
   const stopped = sh.call(["too_old", "0.9.804"]);

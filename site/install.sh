@@ -518,8 +518,14 @@ Install it with this machine's package manager (sudo apt install openssl, say), 
   return 1
 }
 
-# at_least <build>: <build> (as 0.9.805) is min_build or a newer one, its numbers compared one by one.
+# at_least <build>: <build> is min_build or a newer one: three numbers (0.9.805), compared one by one. A build numbered
+# any other way (the day-numbered ones from before 0.9, as 2026.11.23.11) is older than any of those.
 at_least() {
+  case "$1" in
+    *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
   al_build="$1"
   al_floor="$min_build"
   while [ -n "$al_build$al_floor" ]; do
