@@ -46,10 +46,11 @@ fn main() {
     let app = desktop::add(app);
     let handle = app.handle();
     app.on_ready(move |window| {
+        desktop::ready(window);
+        // The link and the updates start with the first window only.
         let Some(commands) = commands.take() else {
             return;
         };
-        desktop::ready(window);
         let events = handle.clone();
         link::start(dirs::data(), commands, move |event| {
             events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
