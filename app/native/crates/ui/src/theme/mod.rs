@@ -87,6 +87,14 @@ impl Theme {
     }
 }
 
+/// `share` of the way from one colour to another as CSS's `color-mix(in srgb)` goes: Rune's own `mix` is in linear light,
+/// where a little white on black is a lot. Both solid.
+pub fn toward(from: Color, to: Color, share: f32) -> Color {
+    let ([r, g, b, _], [r2, g2, b2, _]) = (from.premul_srgb(1.0), to.premul_srgb(1.0));
+    let part = |a: f32, b: f32| ((a + (b - a) * share) * 255.0).round() as u8;
+    Color::srgb_u8(part(r, r2), part(g, g2), part(b, b2))
+}
+
 /// A line just outside an edge, as a CSS `0 0 0 1px`.
 pub fn ring(color: Color) -> Shadow {
     Shadow {
@@ -163,7 +171,7 @@ pub const ENTER: Curve = Curve::tween(0.1, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 /// What travels: a row to its new place, a fold.
 pub const TRAVEL: Spring = Spring::from_response(0.36, 1.0);
 
-/// How a menu, a popover or a dialog comes and goes: from a hair smaller, and away with a short fade.
+/// How a menu, a popover or a dialog comes: from a hair smaller. It is gone at once.
 pub fn pop(still: bool) -> Transition {
     Transition {
         insertion: Effect {
@@ -172,10 +180,7 @@ pub fn pop(still: bool) -> Transition {
             ..Effect::IDENTITY
         },
         removal: Effect::opacity(0.0),
-        springs: SpringPair::new(
-            Spring::from_response(0.14, 1.0),
-            Spring::from_response(0.1, 1.0),
-        ),
+        springs: SpringPair::new(Spring::from_response(0.14, 1.0), Spring::NONE),
         ..Transition::identity()
     }
 }

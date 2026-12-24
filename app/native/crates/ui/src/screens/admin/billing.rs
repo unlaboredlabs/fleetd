@@ -4,7 +4,7 @@
 use link::calls::admin::{Act, Billing, Buy, Offer, Role, Size, Warnings};
 use rune::{Cx, El, TextEdit, Tx, col, row, text};
 
-use super::{Over, act, again, busy, fail_line, failed, in_front, limits, money, over, people, shut, wrong};
+use super::{Over, act, again, busy, fail_line, failed, limits, money, over, people, shut, wrong};
 use crate::State as App;
 use crate::kit::menu::{At, Item, Menu, item};
 use crate::kit::{self, Dialog, Kind};
@@ -38,7 +38,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     let now = cx.unix_ms();
     page = page
         .children(top(s, cx, b))
-        .child(in_front(plan(s, cx, b, now)))
+        .child(plan(s, cx, b, now))
         .child(usage(cx, b, now))
         .child(cap(s, cx, b))
         .children(limits::set(s, cx).map(El::from))
@@ -78,7 +78,7 @@ fn top(s: &App, cx: &Cx<App>, b: &Billing) -> Option<El> {
     Some(notice(cx, tone, words, fix))
 }
 
-fn stands(b: &Billing) -> Option<(Tone, String, Option<&str>)> {
+pub(crate) fn stands(b: &Billing) -> Option<(Tone, String, Option<&str>)> {
     if !money::on(b) {
         return None;
     }

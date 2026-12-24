@@ -188,10 +188,8 @@ wire! {
         note "lastError": Option<String>,
     }
     Changes = "ChangesListOutput" { changes "changes": Vec<Change> }
-    Agent = "AgentRow" { id "laneId": String, title "title": String, role "role": String, status "status": String, model "modelName": Option<String>, pr "pr": Option<Pull> }
     /// Which one: its repo as the hub names it, and its number there.
     Pull = "PrRef" { repo "repo": String, number "number": u32 }
-    Agents = "AgentsListOutput" { agents "agents": Vec<Agent> }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +276,6 @@ pub enum Read {
     Train(BotId),
     One(Pull),
     /// The agents of a bot at work on it.
-    Agents(BotId, Pull),
     /// Its files from this one on.
     Files(Pull, u32),
     /// A page of a file's diff, from this line on.
@@ -323,7 +320,6 @@ pub enum Heard {
     List(BotId, Option<String>, Answer<List>),
     Train(BotId, Answer<Vec<Change>>),
     One(Pull, Answer<Box<One>>),
-    Agents(Pull, Answer<Vec<Agent>>),
     Files(Pull, u32, Answer<Files>),
     Diff(Pull, String, u32, Answer<Diff>),
     /// The person's act went through, or why it didn't.
@@ -351,9 +347,9 @@ struct Moved {
     cards: bool,
 }
 
-/// The train while it is read: how many of its states are still to come, and what the others said.
-#[derive(Default)]
+/// A bot's train while it is read: how many of its states are still to come, and what the others said.
 struct Train {
+    bot: BotId,
     left: usize,
     have: Vec<Change>,
     failed: Option<String>,
@@ -369,7 +365,8 @@ pub struct Area {
     resting: bool,
     /// On their way, and whether each was wanted again meanwhile.
     flying: Vec<(Read, bool)>,
-    train: Train,
+    /// One of each bot: the person may go on to another while the first is on its way.
+    trains: Vec<Train>,
     /// The link was down when something was asked: what is on show is to be read once it is up.
     lost: bool,
 }
@@ -390,10 +387,12 @@ impl Area {
                 )
             }
             Read::Train(bot) => {
-                self.train = Train {
+                self.trains.push(Train {
+                    bot: bot.clone(),
                     left: MOVING.len(),
-                    ..Train::default()
-                };
+                    have: Vec::new(),
+                    failed: None,
+                });
                 self.flying.push((read.clone(), false));
                 // Each state is a read of its own, so that what moves is never cut by how many wait.
                 for state in MOVING {
@@ -412,10 +411,6 @@ impl Area {
                 return;
             }
             Read::One(pull) => ("pr_get", of(pull)),
-            Read::Agents(bot, _) => (
-                "agents_list",
-                Obj::new().raw("projectRef", &id_json(bot)),
-            ),
             Read::Files(pull, from) => {
                 let from = (*from > 0).then_some(*from);
                 (
@@ -450,9 +445,8 @@ impl Area {
                 self.read(desk, Read::Train(bot), again);
             }
         }
-        if let Some((bot, pull)) = self.open.clone().filter(|_| moved.one) {
+        if let Some((_, pull)) = self.open.clone().filter(|_| moved.one) {
             self.read(desk, Read::One(pull.clone()), again);
-            self.read(desk, Read::Agents(bot, pull.clone()), again);
             if self.changes && moved.changes {
                 self.read(desk, Read::Files(pull, 0), again);
             }
@@ -555,16 +549,6 @@ impl super::Area for Area {
                 let heard = match read.clone() {
                     Read::List(bot, next) => Heard::List(bot, next, take(answer)),
                     Read::One(pull) => Heard::One(pull, take(answer).map(Box::new)),
-                    Read::Agents(_, pull) => {
-                        let mut out = take::<Agents>(answer).map(|all| all.agents);
-                        if let Ok(all) = &mut out {
-                            let over = |a: &Agent| {
-                                matches!(a.status.as_str(), "done" | "failed" | "cancelled")
-                            };
-                            all.retain(|a| a.pr.as_ref() == Some(&pull) && !over(a));
-                        }
-                        Heard::Agents(pull, out)
-                    }
                     Read::Files(pull, from) => Heard::Files(pull, from, take(answer)),
                     Read::Diff(pull, path, from) => Heard::Diff(pull, path, from, take(answer)),
                     // Each of its states has a tag of its own.
@@ -574,17 +558,21 @@ impl super::Area for Area {
                 self.came(desk, &read);
             }
             Tag::Train(bot) => {
+                let Some(i) = self.trains.iter().position(|t| t.bot == bot) else {
+                    return;
+                };
+                let train = &mut self.trains[i];
                 match take::<Changes>(answer) {
                     Ok(more) => {
-                        let have = &mut self.train.have;
+                        let have = &mut train.have;
                         more.changes.into_iter().for_each(|c| newer(have, c));
                     }
-                    Err(why) => self.train.failed = Some(why),
+                    Err(why) => train.failed = Some(why),
                 }
-                self.train.left = self.train.left.saturating_sub(1);
-                if self.train.left == 0 {
+                train.left -= 1;
+                if train.left == 0 {
                     // One read that failed fails them all: half a train says nothing true.
-                    let all = std::mem::take(&mut self.train);
+                    let all = self.trains.swap_remove(i);
                     let all = all.failed.map_or(Ok(all.have), Err);
                     desk.say(Heard::Train(bot.clone(), all));
                     self.came(desk, &Read::Train(bot));
@@ -679,7 +667,6 @@ fn words(e: &CallError) -> String {
 
 /// The hub's calls made here; tests/schema.rs knows them.
 pub const CALLS: &[&str] = &[
-    "agents_list",
     "changes_list",
     "pr_diff",
     "pr_files",
@@ -698,7 +685,6 @@ pub fn shapes() -> Vec<Shape> {
         Files::shape(),
         Diff::shape(),
         Changes::shape(),
-        Agents::shape(),
     ]
 }
 

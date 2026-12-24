@@ -10,7 +10,7 @@ use rune::{Cx, El, Tx, col, row, text};
 use super::look::Look;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Button, Dialog, Kind};
+use crate::kit::{self, Button, Dialog, Kind, Selects};
 use crate::screens::chat::markdown::{self, Block};
 use crate::screens::chat::prose::{self, Ink};
 use crate::theme::{self, QUICK, Weight, radius};
@@ -284,12 +284,16 @@ fn whole(s: &App, look: &Look, open: &Open, told: &Told) -> Vec<El> {
     let says = if open.raw { "Exactly as sent." } else { "Raw shows it exactly as sent." };
     let head = section(look, "First message").child(quiet(says.into()).grow(1.0)).child(turn);
     let first = if open.raw {
-        kit::block(t, "told.first", None, &told.of.text)
+        // A paragraph is one line of it, so its lines wrap, unlike code's.
+        let words = text(told.of.text.clone()).font(theme::sm().mono()).color(t.text).wrap().selects(t);
+        let ground = col().key("told.first").w_full().px(12.0).py(8.0).radius(radius::MD);
+        ground.fill(t.inset).border(1.0, t.hairline).child(words)
     } else {
         prose::blocks(Ink::page(t, s.screens.chat.flips()), "told.", &open.first, theme::md())
     };
     let first = col().w_full().gap(4.0).child(head).child(first);
-    [Some(top), Some(pins), tools, Some(first)].into_iter().flatten().collect()
+    let parts = [("told.head", Some(top)), ("told.pins", Some(pins)), ("told.tools", tools), ("told.words", Some(first))];
+    parts.into_iter().filter_map(|(key, part)| Some(part?.key(key))).collect()
 }
 
 pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
@@ -298,7 +302,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let t = look.t;
     let quiet = |words: &str| text(words.to_string()).font(theme::sm()).color(t.quiet).wrap();
     let body = match &open.got {
-        None => vec![quiet("Loading what it was sent…").role("status")],
+        None => vec![quiet("Loading what it was sent…").key("told.wait").role("status")],
         Some(Err(e)) => {
             let (bot, thread) = (open.bot.clone(), open.thread.clone());
             let again = Button::new(t, look.still, "told.again", "Retry", Kind::Quiet, move |s: &mut App, _: &mut Tx| {
@@ -309,7 +313,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             let line = row().items_center().gap(4.0).child(quiet("Couldn’t load what it was sent.").mr(8.0));
             let mut out = vec![line.role("alert").child(again.build()).child(why.build())];
             if open.why {
-                out.push(quiet(&e.message).selectable(true));
+                out.push(quiet(&e.message).selects(t));
             }
             out
         }

@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { write } from "./setup-data.mts";
+import { answered, asked, write } from "./setup-data.mts";
 
 const [dir, theme = "light", width = "wide", ...only] = process.argv.slice(2);
 if (!dir) throw new Error("setup-today.mts <out> [light|dark] [wide|narrow] [step…]");
@@ -62,6 +62,27 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("bot-deleted");
     },
   ],
+  first: [
+    "first-start",
+    async (page, snap) => {
+      await go(page, "#/start");
+      const repo = page.getByRole("button", { name: /checkout/ }).first();
+      await repo.waitFor();
+      await snap("first-repo");
+      await repo.click();
+      const start = page.getByRole("button", { name: "Start", exact: true });
+      await start.waitFor();
+      await snap("first-start");
+      await start.click();
+      const field = page.getByRole("textbox", { name: /Message/ });
+      await field.waitFor();
+      await snap("first-chat");
+      await field.fill(asked);
+      await page.keyboard.press("Enter");
+      await page.getByRole("list").getByText(answered).waitFor();
+      await snap("first-answer");
+    },
+  ],
   making: [
     "projects-cloning",
     async (page, snap) => {
@@ -78,6 +99,110 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("newbot-making");
     },
   ],
+  automations: [
+    "typical",
+    async (page, snap) => {
+      await go(page, "#/settings/automations?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+      const more = page.getByRole("button", { name: "Weekday dependency check: more" });
+      await more.waitFor();
+      await snap("automations-list");
+      await more.click();
+      await page.getByRole("menuitem", { name: "Edit" }).waitFor();
+      await snap("automations-menu");
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      await page.getByRole("textbox", { name: "Prompt" }).waitFor();
+      await snap("automations-edit");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.locator('[data-automation="au_fixtureDeps1"]').getByRole("button", { name: "Runs" }).click();
+      await page.getByRole("list", { name: "Runs" }).waitFor();
+      await snap("automations-runs");
+      await page.getByRole("button", { name: "Back to Automations" }).click();
+      await more.click();
+      await page.getByRole("menuitem", { name: "Delete" }).click();
+      await page.getByRole("button", { name: "Keep it" }).waitFor();
+      await snap("automations-delete");
+      await page.getByRole("button", { name: "Keep it" }).click();
+      await page.getByRole("button", { name: "New watcher" }).click();
+      await page.getByLabel("How often").first().waitFor();
+      await snap("automations-watch");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "New automation" }).click();
+      const own = page.getByRole("menuitem", { name: "Your own…" });
+      await own.click();
+      await page.getByRole("textbox", { name: "Name" }).fill("Weekly digest");
+      await snap("automations-new");
+      await page.getByText("Once", { exact: true }).click();
+      await snap("automations-once");
+      await page.getByText("Repeats", { exact: true }).click();
+      await snap("automations-cron");
+    },
+  ],
+  skills: [
+    "skills",
+    async (page, snap) => {
+      await go(page, "#/settings/bot-memory?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+      const add = page.getByRole("button", { name: "Add a skill" });
+      await add.waitFor();
+      await add.scrollIntoViewIfNeeded();
+      await page.getByText("checkout-qa", { exact: true }).first().scrollIntoViewIfNeeded();
+      await snap("skills-list");
+      await add.click();
+      await page.getByRole("menuitem", { name: "New skill…" }).click();
+      await page.getByRole("dialog").getByRole("textbox").fill("Release notes");
+      await snap("skills-new");
+      await page.keyboard.press("Escape");
+      await add.click();
+      await page.getByRole("menuitem", { name: "Install from a source…" }).click();
+      await page.getByRole("dialog").getByRole("textbox").first().waitFor();
+      await snap("skills-install");
+      await page.keyboard.press("Escape");
+      await page.getByText("checkout-qa", { exact: true }).first().click();
+      const inPanel = page.getByRole("button", { name: "History, restore or turn off" });
+      await inPanel.waitFor();
+      await inPanel.scrollIntoViewIfNeeded();
+      await snap("skills-unfolded");
+      await inPanel.click();
+      await page.getByRole("button", { name: "Edit", exact: true }).waitFor();
+      await snap("skills-one");
+      await page.getByText("History", { exact: false }).last().click();
+      await page.getByText("Version 3", { exact: false }).first().waitFor();
+      await snap("skills-history");
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.getByRole("textbox", { name: "SKILL.md" }).waitFor();
+      await snap("skills-edit");
+    },
+  ],
+  // Get started's steps are today's own samples, named as the native app's scenes (examples/scenes/start.rs).
+  start: [
+    "typical",
+    async (page, snap) => {
+      for (const [scene, sample] of Object.entries(started)) {
+        await go(page, `#/start?sample=${sample}`);
+        await page.getByRole("heading", { level: 1 }).waitFor();
+        await snap(`start-${scene}`);
+      }
+    },
+  ],
+};
+const started: Record<string, string> = {
+  repo: "repo",
+  "repo-pick": "repo-pick",
+  "repo-none": "repo-none",
+  model: "model",
+  start: "start",
+  "without-repo": "start-without-repo",
+  member: "start-member",
+  held: "start-held",
+  paying: "start-checkout",
+  paid: "start-paid-already",
+  failed: "start-failed",
+  adding: "start-adding",
+  own: "start-own",
+  "own-offline": "start-own-offline",
+  "own-ready": "start-own-ready",
+  "self-model": "self-model",
+  "self-start": "self-start",
+  team: "teammate-open",
 };
 
 const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));

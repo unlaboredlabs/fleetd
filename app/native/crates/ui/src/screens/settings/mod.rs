@@ -4,7 +4,7 @@
 //! To write a page:
 //!
 //! 1. Its function is there already, in its own folder: `screens/vault/mod.rs` has `page(s, cx) -> Leaf`. Its line in
-//!    `pages.rs` says where it stands, who has it and what finds it. Take `.unwritten()` off that line: from then on the
+//!    `pages.rs` says where it stands, who has it and what finds it: the
 //!    search and the palette offer the page and its `finds`.
 //! 2. What it shows comes from its own area of the link, `link/src/calls/<area>.rs`, kept in the folder's `State`.
 //!    A `Kept<T>` draws what was read last, the loading, the failure with "Try again" and being offline.
@@ -15,7 +15,8 @@
 //!    `leaf().title(name).back("Machines", row_key, |s, _| …)`. Never a dialog, never unfolded in the list; a dialog is
 //!    for what must be confirmed or typed.
 //! 5. Every `find` in `pages.rs` names the `reveal` of a card or a row (or an `entry`'s key): opened from the search it
-//!    scrolls into sight and gives the keyboard to its first control. A test holds each of them to its page.
+//!    scrolls into sight and gives the keyboard to its first control, of a `choice` to the one chosen. One that is
+//!    off until the page has read it gets it then, if no key was pressed since. A test holds each of them to its page.
 //! 6. For a bot's page `settings::bot_id(s)` says whose, `settings::bot(s)` what the sidebar knows of it (nothing of an
 //!    archived one); `settings::open_bot(s, id, page)` opens one on a bot.
 //!    `settings::about(s)` has what the workspace says of itself: `admin`, and `serves("a_call")`.
@@ -30,7 +31,7 @@ pub mod parts;
 mod qr;
 #[cfg(test)]
 mod tests;
-mod version;
+pub(crate) mod version;
 mod workspaces;
 
 use link::calls::settings::{About, Ask, Heard};
@@ -113,6 +114,9 @@ pub fn open_bot(s: &mut App, bot: BotId, page: Page) {
 
 /// Shows a page, the sheet with it. One this person has no part in is General.
 pub fn show(s: &mut App, page: Page) {
+    if page != Page::Account {
+        leave(s);
+    }
     let may = (pages::entry(page).shows)(s);
     let mine = &mut s.screens.settings;
     mine.typed.clear();
@@ -124,6 +128,9 @@ pub fn show(s: &mut App, page: Page) {
     }
     if s.screens.settings.page == Page::Account {
         account::opened(s);
+    }
+    if s.screens.settings.page == Page::Models {
+        crate::screens::models::shown(s);
     }
 }
 
@@ -138,7 +145,10 @@ pub fn show_at(s: &mut App, page: Page, key: &'static str, tx: &mut Tx) {
 fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     if hit.entry.at == At::Elsewhere {
         close(s);
-        return super::go(s, Place::Connections, tx);
+        return match hit.entry.page {
+            Page::Setup => super::start::open(s),
+            _ => super::go(s, Place::Connections, tx),
+        };
     }
     match hit.find {
         Some(find) => show_at(s, hit.entry.page, find.key, tx),
@@ -146,7 +156,15 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     }
 }
 
+/// What a page began that nobody would see go on.
+fn leave(s: &mut App) {
+    if s.screens.settings.open && s.screens.settings.page == Page::Account {
+        super::signin::account::left(s);
+    }
+}
+
 pub fn close(s: &mut App) {
+    leave(s);
     s.screens.settings.open = false;
     s.screens.settings.typed.clear();
 }
@@ -183,7 +201,7 @@ impl Part for State {
         }
     }
     fn offers(s: &App) -> Vec<Offer> {
-        let told = |hit: &Hit| !hit.entry.to_come && !hit.about().is_empty();
+        let told = |hit: &Hit| !hit.about().is_empty();
         let offer = |hit: Hit| Offer {
             id: format!("settings:{}", hit.key()),
             title: hit.label().into(),

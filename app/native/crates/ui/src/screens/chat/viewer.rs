@@ -290,7 +290,7 @@ pub fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let shut = icon_button(cx, "viewer.close", &icons::X, "Close", 32.0, |s: &mut State, _: &mut Tx| close(s))
         .autofocus();
     let press = |s: &mut State, _: &mut Tx| close(s);
-    Some(
+    Some(crate::kit::covers(
         col()
             .key("viewer")
             .absolute(0.0, 0.0)
@@ -323,7 +323,7 @@ pub fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .child(tools(s, cx, &bot, v, room))
             .children(before)
             .children(after),
-    )
+    ))
 }
 
 /// The picture itself, as it stands.

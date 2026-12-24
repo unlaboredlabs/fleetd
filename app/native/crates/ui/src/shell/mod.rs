@@ -20,8 +20,11 @@ use crate::theme;
 pub(crate) use list::{bot_menu_under, mood};
 
 pub struct Shell {
-    /// Put away, by ⌘B.
-    pub closed: bool,
+    /// Put away in a wide window, by ⌘B.
+    away: bool,
+    /// Whether the window is narrow, and whether the list was asked for since it became so.
+    narrow: Cell<bool>,
+    asked: Cell<bool>,
     pub width: f32,
     pub by_name: bool,
     /// One line a bot.
@@ -52,13 +55,17 @@ pub struct Shell {
 }
 
 pub const WIDTH: f32 = 256.0;
+/// Below this the list is out of the way until it is asked for.
+const NARROW: f32 = 1000.0;
 const NARROWEST: f32 = 208.0;
 const WIDEST: f32 = 400.0;
 
 impl Default for Shell {
     fn default() -> Self {
         Shell {
-            closed: false,
+            away: false,
+            narrow: Cell::new(false),
+            asked: Cell::new(false),
             width: WIDTH,
             by_name: false,
             compact: false,
@@ -79,6 +86,35 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// Whether the list is put away now.
+    pub fn closed(&self) -> bool {
+        if self.narrow.get() {
+            !self.asked.get()
+        } else {
+            self.away
+        }
+    }
+
+    pub fn close(&mut self, closed: bool) {
+        if self.narrow.get() {
+            self.asked.set(!closed);
+        } else {
+            self.away = closed;
+        }
+    }
+
+    /// How much of the window's width the list takes.
+    pub fn room(&self) -> f32 {
+        if self.closed() { 0.0 } else { self.width }
+    }
+
+    /// Before anything is drawn: a window that becomes narrow puts the list away, a wide one has it as it was left.
+    pub(crate) fn sized(&self, window: f32) {
+        if self.narrow.replace(window < NARROW) != (window < NARROW) {
+            self.asked.set(false);
+        }
+    }
+
     /// What `keep` was given under this name, here or before a restart.
     pub fn kept(&self, name: &str) -> Option<&str> {
         self.kept.get(name).map(String::as_str)
@@ -113,7 +149,7 @@ impl Shell {
         });
         Obj::new()
             .num("width", self.width as u64)
-            .bool("closed", self.closed)
+            .bool("closed", self.away)
             .bool("byName", self.by_name)
             .bool("compact", self.compact)
             .str(
@@ -151,7 +187,7 @@ impl Shell {
         if let Some(width) = saved.get("width").and_then(Json::f64) {
             self.width = (width as f32).clamp(NARROWEST, WIDEST);
         }
-        self.closed = yes("closed");
+        self.away = yes("closed");
         self.by_name = yes("byName");
         self.compact = yes("compact");
         self.look = match saved.get("look").and_then(Json::str).as_deref() {
@@ -193,9 +229,11 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
     s.shell.jump = mods.cmd && !mods.shift && !mods.alt;
 }
 
-/// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
+/// The window: signing in and getting started have it whole, any other screen shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
+    if screens::trouble::missing(s).is_some()
+        || matches!(screens::shown(s), Screen::SignIn | Screen::Start)
+    {
         let page = col().w_full().h_full().children(top());
         return page.child(screens::view(s, cx));
     }
@@ -207,12 +245,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t.bg)
         .children(top())
+        .children(screens::machines::moved_banner(s, cx))
         .child(screens::view(s, cx));
     let panel = (screens::shown(s) == Screen::Chat).then(|| screens::panel::beside(s, cx));
     let panel = panel.flatten();
     let frame = row().w_full().h_full().fill(t.frame).items_stretch();
     let naming = section::dialog(s, cx);
-    if s.shell.closed {
+    if s.shell.closed() {
         return frame.child(main).children(panel).children(naming);
     }
     frame

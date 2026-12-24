@@ -9,6 +9,7 @@ use rune::{El, Key, KeyEvent, Shortcut, TextEdit, TextStyle, Tx, col, el, row, t
 use super::look::Look;
 use crate::State as App;
 use crate::icons::{self, icon};
+use crate::kit::Selects;
 use crate::theme::{self, QUICK, radius};
 
 pub const FIELD: &str = "steer.field";
@@ -68,12 +69,12 @@ fn receipt(s: &agents::Steer) -> (String, Tone) {
     let detail = s.detail.as_deref().unwrap_or_default();
     let quiet = |words: &str| (words.to_string(), Tone::Quiet);
     match &s.stage {
-        Stage::Queued if detail.starts_with("queued until") => quiet("Queued: it gets this when it starts"),
+        Stage::Queued if detail.starts_with("queued until") => quiet("Queued until it starts"),
         Stage::Queued if detail.starts_with("waiting for") => {
-            quiet("Queued: its computer is offline; this goes when it’s back")
+            quiet("Queued until its computer is back")
         }
         Stage::Queued if s.mode == Mode::Now => quiet("Stopping its current step…"),
-        Stage::Queued => quiet("Queued: it reads this at its next step"),
+        Stage::Queued => quiet("Queued until its next step"),
         Stage::Delivered => quiet(match s.how {
             Some(How::Stopped) => "Delivered: it stopped its step to read this",
             Some(How::Boundary) => "Delivered after its running step",
@@ -205,9 +206,10 @@ fn line(look: &Look, st: &Steer, one: &agents::Steer) -> El {
         Tone::Bad => t.danger,
     };
     let says = |words: String, ink| text(words).font(theme::xs()).color(ink);
+    let full = words.clone();
     let words = says(words, ink);
     // The agent's own words give way, not how far this one came.
-    let words = if one.quote.is_some() { words.nowrap() } else { words.truncate().shrink() };
+    let words = if one.quote.is_some() { words.nowrap() } else { words.truncate().min_w(0.0).shrink().help_when_truncated(full) };
     let mut stage = row().w_full().min_w(0.0).gap(8.0).child(words);
     if let Some(quote) = &one.quote {
         let quote = quote.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -259,7 +261,7 @@ fn line(look: &Look, st: &Steer, one: &agents::Steer) -> El {
                 .help_when_truncated(one.text.clone()),
         )
         .child(stage)
-        .children(reason.filter(|_| open).map(|why| says(why.clone(), t.quiet).wrap().selectable(true)))
+        .children(reason.filter(|_| open).map(|why| says(why.clone(), t.quiet).wrap().selects(t)))
         .children(lost.then(|| says("Couldn’t take it back; it may be delivered already.".into(), t.danger).wrap()))
 }
 
@@ -331,14 +333,15 @@ pub fn dock(s: &App, look: &Look, task: &str, listed: &[agents::Steer]) -> El {
         .border(1.0, t.text.alpha(0.13));
     if !receipts.is_empty() {
         let receipts = receipts.into_iter().map(|r| line(look, st, r));
-        box_ = box_.child(col().role("list").label("Your steers").gap(6.0).px(8.0).pt(6.0).children(receipts));
+        box_ = box_.child(col().key("steer.list").role("list").label("Your steers").gap(6.0).px(8.0).pt(6.0).children(receipts));
     }
     if let Some(error) = &st.error {
         let error = text(error.clone()).font(theme::xs()).color(t.danger).wrap();
-        box_ = box_.child(error.px(8.0).pt(4.0).role("alert"));
+        box_ = box_.child(error.key("steer.error").px(8.0).pt(4.0).role("alert"));
     }
     let box_ = box_.child(
         row()
+            .key("steer.write")
             .w_full()
             .items_end()
             .gap(4.0)

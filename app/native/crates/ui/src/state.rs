@@ -58,7 +58,7 @@ impl State {
     /// Shows a bot's chat, at a message when one is named.
     pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
         self.turn(Screen::Chat);
-        self.screens.chat.goto = message;
+        self.screens.chat.seek(message);
         self.shell.unfold(&self.sections, &bot);
         if self.open.as_ref() == Some(&bot) {
             return;
@@ -84,6 +84,7 @@ impl State {
             Event::Conn(conn) => {
                 self.conn = conn;
                 crate::screens::chat::refresh(self);
+                crate::screens::chat::between(self);
             }
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
@@ -92,6 +93,7 @@ impl State {
                     self.open = None;
                     self.messages.clear();
                     self.turns.clear();
+                    self.toast.take_if(|t| t.waits());
                 }
                 self.me = me;
                 self.meet(self.me.picture.clone());
@@ -121,7 +123,10 @@ impl State {
                 let first = first.map(|b| b.id.clone());
                 let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
                 if let Some(bot) = first.filter(|_| !listed) {
+                    // In the place of one that is gone, nobody asked for it.
+                    let hail = self.open.is_none();
                     self.show(bot.clone());
+                    self.screens.chat.hail = hail;
                     self.send(Command::Open(bot));
                 }
             }
@@ -140,12 +145,24 @@ impl State {
                 }
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
-                if self.screens.chat.page(&messages, unread) {
+                let first = self.messages.is_empty();
+                if self.screens.chat.page(&messages, unread, first) {
                     let why = "The older messages didn’t load.";
                     self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
                 }
+                let came = !messages.is_empty();
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
+                if came {
+                    crate::screens::chat::between(self);
+                }
+            }
+            Event::Gaps { bot, after } if self.open.as_ref() == Some(&bot) => {
+                self.screens.chat.gaps = after;
+                crate::screens::chat::refresh(self);
+            }
+            Event::NotFound { bot, message, why } if self.open.as_ref() == Some(&bot) => {
+                crate::screens::chat::not_found(self, &message, why);
             }
             Event::Message { bot, message } if self.open.as_ref() == Some(&bot) => {
                 self.put(*message);
@@ -171,11 +188,13 @@ impl State {
             Event::Heard(heard) => crate::screens::heard(self, heard),
             Event::Machines(all) => {
                 self.machines.clone_from(&all);
+                crate::screens::panel::machines(self);
                 crate::screens::chat::refresh(self);
                 self.cards.machines(all);
             }
             Event::Features(all) => {
                 self.features.clone_from(&all);
+                crate::screens::chat::served(self);
                 self.cards.features(all);
             }
             Event::Clone {
@@ -226,7 +245,9 @@ impl State {
         match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
             Err(i) => {
-                self.screens.chat.arrived |= i == sent;
+                if i == sent {
+                    self.screens.chat.came(message.mine);
+                }
                 self.messages.insert(i, message);
             }
         }

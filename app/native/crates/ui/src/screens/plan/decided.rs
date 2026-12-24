@@ -8,6 +8,7 @@ use link::calls::plan::{Ask, Got};
 use link::model::BotId;
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 
+use super::super::panel::Tab;
 use super::parts::{self, Look};
 use super::{Read, held};
 use crate::State as App;
@@ -195,7 +196,8 @@ fn holds(t: &Thread, id: &str) -> bool {
 }
 
 /// Shows the bot's decisions, at one when it is named.
-pub fn open(s: &mut App, bot: &BotId, id: Option<&str>) {
+pub fn open(s: &mut App, bot: &BotId, id: Option<&str>, tx: &mut Tx) {
+    keys(tx);
     s.screens.plan.settled = true;
     if let Some(id) = id {
         s.screens.plan.decided(bot, |h| {
@@ -232,8 +234,23 @@ const NARROW: &str = "Who decided, and where it applies";
 const VALUE: &str = "decided.value";
 const WHY: &str = "decided.why";
 
-fn back(s: &mut App, _: &mut Tx) {
+fn back(s: &mut App, tx: &mut Tx) {
     s.screens.plan.settled = false;
+    keys(tx);
+}
+
+/// What had the keyboard went with its page or its form: the panel has it, so that Escape is the panel's still.
+fn keys(tx: &mut Tx) {
+    tx.focus(format!("panel.{:?}", Tab::History), false);
+}
+
+/// Escape closes what is being changed, and then the decisions.
+pub fn escape(s: &mut App, tx: &mut Tx) {
+    if this(s).is_some_and(|h| h.form.is_some()) {
+        cancel(s, tx);
+    } else {
+        back(s, tx);
+    }
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
@@ -241,7 +258,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     let this = this(s).unwrap_or(&none);
     let some = !this.threads().is_empty();
     let body = if some {
-        parts::list("decided.list", "Decisions", look, s, rows, draw).on_key(folds)
+        parts::list("decided.list", "Decisions", look, s, rows, draw)
     } else if this.read.got.is_some() {
         let line = "What the lead decides with you shows here.";
         parts::empty(&look, "Nothing decided yet", line)
@@ -282,15 +299,18 @@ fn bar(s: &App, look: &Look, this: &Held, some: bool) -> El {
         .on_input_change(|s: &mut App, _: &mut Tx| {
             change(s, |h| h.filter.query = h.search.text.clone());
         })
-        .on_input_key(|s: &mut App, e: &KeyEvent, _: &mut Tx| {
-            let clear = e.key == Key::Escape && !mine(s).search.text.is_empty();
-            if clear {
+        .on_input_key(|s: &mut App, e: &KeyEvent, tx: &mut Tx| {
+            let out = e.key == Key::Escape;
+            if out && mine(s).search.text.is_empty() {
+                // A field would keep the key to itself.
+                escape(s, tx);
+            } else if out {
                 change(s, |h| {
                     h.search = TextEdit::default();
                     h.filter.query.clear();
                 });
             }
-            clear
+            out
         });
     let filter = parts::tool(
         look,
@@ -493,8 +513,8 @@ fn details(s: &App, look: &Look, key: &str, bot: &BotId, one: &Thread, form: Opt
                 row()
                     .justify_end()
                     .gap(8.0)
-                    .child(one_of("Revoke…", Kind::Quiet, false))
-                    .child(one_of("Change…", Kind::Secondary, true)),
+                    .child(one_of("Change…", Kind::Secondary, true))
+                    .child(one_of("Revoke…", Kind::Quiet, false)),
             );
         }
         None => {}
@@ -541,7 +561,7 @@ fn fields(look: &Look, one: &Thread, form: &Form) -> El {
             .child(
                 parts::typing(look, edit, key, label)
                     .fill(t.bg)
-                    .min_h(56.0)
+                    .min_h(36.0)
                     .max_h(180.0)
                     .px(12.0)
                     .py(8.0)
@@ -591,7 +611,7 @@ fn fields(look: &Look, one: &Thread, form: &Form) -> El {
                 .justify_end()
                 .gap(8.0)
                 .child(
-                    button("decided.cancel", "Cancel", Kind::Quiet, |s, _| cancel(s))
+                    button("decided.cancel", "Cancel", Kind::Quiet, cancel)
                         .disabled(form.busy)
                         .build(),
                 )
@@ -603,14 +623,16 @@ fn fields(look: &Look, one: &Thread, form: &Form) -> El {
         )
 }
 
-fn cancel(s: &mut App) {
-    change(s, |h| h.form.take_if(|f| !f.busy).is_some());
+fn cancel(s: &mut App, tx: &mut Tx) {
+    if change(s, |h| h.form.take_if(|f| !f.busy).is_some()) {
+        keys(tx);
+    }
 }
 
 /// Enter begins a new line; with Ctrl or Cmd it sends. Escape closes the form.
-fn typed(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
+fn typed(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     match e.key {
-        Key::Escape => cancel(s),
+        Key::Escape => cancel(s, tx),
         Key::Enter if e.mods.ctrl || e.mods.cmd => send_it(s),
         _ => return false,
     }
@@ -637,13 +659,4 @@ fn send_it(s: &mut App) {
     if let Some(ask) = ask {
         super::ask(s, ask);
     }
-}
-
-/// Escape on a row closes the decisions.
-fn folds(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
-    let go = e.key == Key::Escape;
-    if go {
-        s.screens.plan.settled = false;
-    }
-    go
 }

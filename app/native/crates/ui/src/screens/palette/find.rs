@@ -96,13 +96,16 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
         s.send(Ask::People.into());
     }
     tx.focus_when_shown(FIELD, false);
-    tx.select_all_text(FIELD);
+    // Open already, its words are ready to be typed over.
+    let typed = &mut s.palette.find.typed;
+    (typed.anchor, typed.focus) = (0, typed.text.len());
 }
 
 /// Opens on these words.
 pub fn look_for(s: &mut State, words: &str, tx: &mut Tx) {
     open(s, tx);
     s.palette.find.typed = TextEdit::new(words);
+    s.palette.find.list = true;
     look(s, tx);
 }
 
@@ -363,7 +366,7 @@ pub fn field(s: &State, cx: &mut Cx<State>) -> Option<El> {
         return None;
     }
     let t = theme::of(cx);
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let pane = cx.window_size().0 - side - panel::width(s, cx);
     let wide = (pane - 24.0 - 220.0).clamp(260.0, 420.0).min(pane - 24.0);
     let offered = find.offers(&s.me.id);
@@ -468,7 +471,7 @@ fn capsule(s: &State, cx: &mut Cx<State>, t: &'static Theme, open: bool, offered
             .border(1.0, t.glass_edge_open)
             .hit(),
     )
-    .child(icon(&icons::SEARCH, 14.0, t.faint))
+    .child(icon(&icons::SEARCH, 14.0, t.faint).key("find.sign"))
     .children(chips)
     .child(input)
     .children(count)

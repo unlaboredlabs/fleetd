@@ -103,6 +103,9 @@ pub trait Part: Default {
     fn layer(_: &State, _: &mut Cx<State>) -> Option<El> {
         None
     }
+    /// The window came to the front, or went from it. Only the window's root hears this from Rune: a handler of an
+    /// element's own stays silent.
+    fn front(_: &mut State, _on: bool, _: &mut Tx) {}
     /// The commands it runs, and whether they do something now.
     fn on(_: &State, _: Command) -> On {
         On::Hidden
@@ -126,6 +129,7 @@ impl State {
         if from != to {
             super::left(self, from);
             super::came(self, to);
+            self.screens.chat.hail |= to == Screen::Chat;
         }
     }
 }

@@ -1,9 +1,13 @@
 //! Settings, its pages one by one. A scene's name begins with its part's: "settings-…".
 
-mod admin;
+pub mod admin;
 
+use link::calls::admin::What;
 use link::calls::settings::{About, Code, Device, Heard};
-use link::model::{Cause, Conn, Event, Person, Trouble, Why, Workspace};
+use link::model::{
+    AccountTakes, Cause, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Why,
+    Workspace,
+};
 use link::wire::Time;
 use rune::{Env, Runtime};
 use ui::State;
@@ -13,7 +17,7 @@ use ui::screens::updates::Step;
 use crate::fixture;
 
 /// The sheet over the made-up workspace, its asker an admin there.
-fn on(s: &mut State, page: Page) {
+pub fn on(s: &mut State, page: Page) {
     *s = fixture::load("typical", "storefront");
     let about = About {
         version: "0.9.4+20261123.5877c50".into(),
@@ -94,6 +98,29 @@ fn both(s: &mut State) {
     s.apply(me);
 }
 
+/// A workspace of fleetd cloud where an admin set a spend limit for this person.
+fn limited(s: &mut State, spent: u32) {
+    devices(s);
+    let mut all = s.workspaces.clone();
+    (all[0].name, all[0].cloud) = ("Acme".into(), true);
+    let me = sam(s, all);
+    s.apply(me);
+    let billing = format!(
+        r#"{{"setUp":true,"providedOn":true,"currency":"eur","canBuy":false,"customer":true,"plans":[],"topUps":[],"rates":[],
+        "credits":{{"leftCents":4218}},"usage":{{"from":"2026-09-01T00:00:00.000Z","to":"2026-10-01T00:00:00.000Z","seconds":0,"cents":0,"bySize":[]}},
+        "limits":{{"members":[{{"personId":"{}","name":"Sam","limitCents":2500,"spentCents":{spent},"stopped":{}}}],"bots":[]}}}}"#,
+        s.me.id,
+        spent >= 2500,
+    );
+    let told = link::calls::admin::told(
+        What::Billing,
+        link::json::Json::parse_str(&billing).ok_or_else(Trouble::default),
+    );
+    s.apply(Event::Heard(link::calls::Heard::Admin(
+        told.expect("billing"),
+    )));
+}
+
 fn trouble(message: &str, fix: &str) -> Trouble {
     Trouble {
         code: "internal".into(),
@@ -102,7 +129,7 @@ fn trouble(message: &str, fix: &str) -> Trouble {
     }
 }
 
-fn offline(s: &mut State) {
+pub fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
         cloud: false,
@@ -113,6 +140,53 @@ fn offline(s: &mut State) {
         },
         retry_at: s.shell.now.unwrap_or_default() + 8_000,
     }));
+}
+
+/// In fleetd cloud, or in a build that could be: Sam's workspace came with the account.
+fn fleetd(s: &mut State, signed: bool) {
+    devices(s);
+    s.workspaces[0].name = "Acme".into();
+    s.workspaces[0].cloud = signed;
+    s.apply(Event::Cloud {
+        available: true,
+        email: signed.then(|| "sam@example.com".into()),
+    });
+}
+
+fn signing(s: &mut State, step: SignInStep) {
+    fleetd(s, false);
+    press(s, &["hubs.account.in"]);
+    s.apply(Event::SignIn(step));
+}
+
+fn arrived(invited: bool) -> SignInStep {
+    let one = Invitation {
+        name: "Northwind".into(),
+        invited_by: Some("ada@example.com".into()),
+        role: "member".into(),
+    };
+    SignInStep::Arrived {
+        email: "sam@example.com".into(),
+        invitations: invited.then_some(one).into_iter().collect(),
+        can_make: !invited,
+    }
+}
+
+fn deleting(s: &mut State, blocked: &[&str]) {
+    fleetd(s, true);
+    press(s, &["hubs.account.delete.ask"]);
+    let acme = Taken {
+        name: "Acme".into(),
+        plan: Some("solo".into()),
+        credits: 1_250,
+        refundable: true,
+        paid: Some(true),
+    };
+    s.apply(Event::AccountTakes(Ok(AccountTakes {
+        deletes: vec![acme],
+        leaves: vec!["Northwind".into()],
+        blocked: blocked.iter().map(|n| (*n).into()).collect(),
+    })));
 }
 
 /// A person's own presses, one after the other.
@@ -142,10 +216,21 @@ pub const ALL: &[crate::Scene] = &[
         on(s, Page::General);
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
+    ("settings-setup", |s| {
+        on(s, Page::General);
+        s.apply(Event::Bots(Vec::new()));
+        s.toast = Some(ui::kit::Toast::new("Archived “Shop”", "").action("Undo", |_, _| ()));
+    }),
     ("settings-bot", |s| on(s, Page::Bot)),
     ("settings-people", |s| admin::on(s, Page::People)),
     ("settings-signin", |s| admin::on(s, Page::SignIn)),
     ("settings-billing", |s| admin::on(s, Page::Billing)),
+    ("settings-machines", |s| admin::on(s, Page::Machines)),
+    ("settings-browser", |s| admin::on(s, Page::Browser)),
+    ("settings-share", |s| admin::on(s, Page::Share)),
+    ("settings-audit", |s| admin::on(s, Page::Audit)),
+    ("settings-usage", |s| admin::on(s, Page::Usage)),
+    ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {
@@ -181,6 +266,8 @@ pub const ALL: &[crate::Scene] = &[
         settings::heard(s, Heard::Devices(Ok(all)));
     }),
     ("settings-account-two", both),
+    ("settings-account-limit", |s| limited(s, 1240)),
+    ("settings-account-stopped", |s| limited(s, 2500)),
     ("settings-account-name", |s| {
         devices(s);
         press(s, &["hubs.devbox.more", "menu-0"]);
@@ -200,4 +287,25 @@ pub const ALL: &[crate::Scene] = &[
         devices(s);
         press(s, &["device.fld_sambbb.out"]);
     }),
+    ("settings-fleetd", |s| fleetd(s, true)),
+    ("settings-fleetd-in", |s| fleetd(s, false)),
+    ("settings-fleetd-waiting", |s| {
+        let url = "https://accounts.example.com".into();
+        signing(s, SignInStep::Waiting { url });
+    }),
+    ("settings-fleetd-failed", |s| {
+        let why = trouble(
+            "fleetd cloud didn't answer.",
+            "Check your connection, then sign in again.",
+        );
+        signing(s, SignInStep::Failed(why));
+    }),
+    ("settings-fleetd-invited", |s| signing(s, arrived(true))),
+    ("settings-fleetd-none", |s| signing(s, arrived(false))),
+    ("settings-fleetd-out", |s| {
+        fleetd(s, true);
+        press(s, &["hubs.account.out"]);
+    }),
+    ("settings-fleetd-delete", |s| deleting(s, &[])),
+    ("settings-fleetd-blocked", |s| deleting(s, &["Acme"])),
 ];

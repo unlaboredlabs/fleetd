@@ -21,6 +21,7 @@ pub struct Field {
     describe: Option<String>,
     error: Option<String>,
     disabled: bool,
+    rows: Option<(f32, f32)>,
 }
 
 /// `key` names the field in the window (`tx.focus(key, true)`); `at` is where its text lives in the state. A secret's
@@ -40,13 +41,13 @@ pub fn field(
         input: text_input(edit, theme::md())
             .key(key)
             .label(label)
-            .single_line()
             .color(t.text)
             .caret(t.text, t.link.alpha(0.28))
             .on_edit(at),
         describe: None,
         error: None,
         disabled: false,
+        rows: None,
     }
 }
 
@@ -57,8 +58,14 @@ impl Field {
         self
     }
 
+    /// Takes several lines: as high as what is in it, between these many, and scrolls beyond them.
+    pub fn rows(mut self, least: u8, most: u8) -> Self {
+        self.rows = Some((f32::from(least), f32::from(most)));
+        self
+    }
+
     pub fn placeholder(mut self, words: &str) -> Self {
-        self.input = self.input.placeholder(words, self.t.faint);
+        self.input = self.input.placeholder(words, self.t.quiet);
         self
     }
 
@@ -108,10 +115,15 @@ impl Field {
         } else {
             (t.field_border, t.field_border_focus)
         };
-        let mut input = self
-            .input
+        let input = match self.rows {
+            Some((least, most)) => self
+                .input
+                .min_h(16.0 + 20.0 * least)
+                .max_h(16.0 + 20.0 * most),
+            None => self.input.single_line().h(36.0),
+        };
+        let mut input = input
             .w_full()
-            .h(36.0)
             .px(12.0)
             // A line of 20 in the middle of the 36.
             .py(8.0)

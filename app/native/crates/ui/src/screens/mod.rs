@@ -2,11 +2,10 @@
 //! folder. What a folder can take part in is `Part`; what the link tells it comes through `heard`.
 
 use link::calls::Heard;
-use rune::{Cx, El, Tx, col, text};
+use rune::{Cx, El, Tx};
 
 use crate::State;
 use crate::commands::{Command, On};
-use crate::theme;
 
 pub mod cards;
 pub mod palette;
@@ -96,6 +95,10 @@ macro_rules! screens {
             out
         }
 
+        pub(crate) fn front(s: &mut State, on: bool, tx: &mut Tx) {
+            $(<$all as Part>::front(s, on, tx);)*
+        }
+
         pub(crate) fn on(s: &State, command: Command) -> On {
             $(match <$all as Part>::on(s, command) {
                 On::Hidden => {}
@@ -148,8 +151,9 @@ screens! {
         files,
         blocks,
         newbot,
-        automations,
         settings,
+        // Its dialogs open over Settings.
+        automations,
         connections,
         machines,
         bots,
@@ -171,6 +175,7 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
         Heard::Files(heard) => files::heard(s, heard),
         Heard::Find(heard) => palette::find::heard(s, heard),
         Heard::Projects(heard) => newbot::heard(s, heard),
+        Heard::Start(heard) => start::heard(s, heard),
         Heard::Automations(heard) => automations::heard(s, heard),
         Heard::Skills(heard) => automations::learned(s, heard),
         Heard::Settings(heard) => settings::heard(s, heard),
@@ -183,6 +188,7 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
         Heard::Factory(heard) => factory::heard(s, heard),
         Heard::Time(heard) => time::heard(s, heard),
         Heard::Screens(heard) => sessions::heard(s, heard),
+        Heard::Names(heard) => chat::named(s, heard),
         Heard::Blocks(heard) => blocks::heard(s, heard),
     }
 }
@@ -190,12 +196,4 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
 /// The screen on show. Without a workspace to show, or one this app can't talk to, that comes first.
 pub fn shown(s: &State) -> Screen {
     trouble::gate(s).unwrap_or(s.screen)
-}
-
-/// What isn't built yet says so.
-pub(crate) fn missing(cx: &Cx<State>, name: &str) -> El {
-    let t = theme::of(cx);
-    let says = format!("{name} isn't in this app yet. Open it in fleetd.");
-    let says = text(says).font(theme::md()).color(t.quiet);
-    col().w_full().h_full().center().child(says)
 }

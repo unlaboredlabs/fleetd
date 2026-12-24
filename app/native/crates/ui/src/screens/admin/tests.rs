@@ -34,6 +34,10 @@ const BILLING: &str = r#"{"setUp":true,"providedOn":true,"currency":"eur","plan"
 "bots":[{"projectId":"shop","name":"Shop","limitCents":2500,"spentCents":2104,"stopped":false}]}}"#;
 const SIGN_IN: &str = r#"{"domains":[{"domain":"acme.example","state":"verified"}],"require":null,"domainJoin":false}"#;
 
+mod audit;
+mod net;
+mod usage;
+
 struct Window {
     rt: Runtime<App>,
     sent: Receiver<Command>,
@@ -47,6 +51,10 @@ fn hear(s: &mut App, what: What, json: &str) {
 
 /// Settings open on `page` as this person sees it: in the cloud, or on a workspace of one's own.
 fn window(page: Page, me: &str, cloud: bool) -> Window {
+    sized(page, me, cloud, (1180.0, 820.0))
+}
+
+fn sized(page: Page, me: &str, cloud: bool, size: (f32, f32)) -> Window {
     let (link, sent) = channel();
     let bot = Bot {
         id: BotId { machine: "devbox".into(), project: "shop".into() },
@@ -70,7 +78,7 @@ fn window(page: Page, me: &str, cloud: bool) -> Window {
         hear(&mut s, What::Billing, &BILLING.replace("MAY", may));
         hear(&mut s, What::SignIn, SIGN_IN);
     }
-    let rt = Runtime::new(s, crate::view, (1180.0, 820.0), Env::new(false, 1.0));
+    let rt = Runtime::new(s, crate::view, size, Env::new(false, 1.0));
     let mut w = Window { rt, sent, at: 0.0 };
     settings::show(&mut w.rt.state, page);
     w.frames();
@@ -132,9 +140,16 @@ impl Window {
     }
     /// The changes asked for since last time.
     fn acts(&mut self) -> Vec<Act> {
+        let acts = self.asked().into_iter().filter_map(|a| match a {
+            Ask::Do(act) => Some(act),
+            _ => None,
+        });
+        acts.collect()
+    }
+    fn asked(&mut self) -> Vec<Ask> {
         let all = self.sent.try_iter();
         all.filter_map(|c| match c {
-            Command::Ask(calls::Ask::Admin(Ask::Do(act))) => Some(act),
+            Command::Ask(calls::Ask::Admin(ask)) => Some(ask),
             _ => None,
         })
         .collect()
@@ -387,8 +402,13 @@ fn a_workspace_is_deleted_only_once_its_name_is_typed() {
     assert_eq!(w.acts(), std::slice::from_ref(&delete));
     w.press(Key::Escape);
     assert!(w.there("admin.yes"), "it can't be taken back now");
-    w.done(delete, Some("Type its name as it is."));
+    w.done(delete.clone(), Some("Type its name as it is."));
     assert!(w.shown().contains("Type its name as it is."));
+    assert!(!w.sent.try_iter().any(|c| matches!(c, Command::Remove(_))), "it is still there");
+    // Gone from the cloud: this app forgets it too, with its key.
+    w.done(delete, None);
+    assert!(!w.there("admin.yes") && w.shown().contains("acme deleted"));
+    assert!(w.sent.try_iter().any(|c| matches!(c, Command::Remove(id) if id == "w1")));
 }
 
 /// What the search promises of Billing is there; the frame's own test has no workspace with a Billing.
@@ -418,5 +438,42 @@ fn a_bots_limit_is_an_admins_and_only_in_the_cloud() {
     for (me, cloud, there) in [("p2", true, true), ("p3", true, false), ("p1", false, false)] {
         let w = window(Page::General, me, cloud);
         assert_eq!(limits::has(&w.rt.state, &bot).is_some(), there, "{me}");
+    }
+}
+
+#[test]
+fn account_says_the_persons_own_limit_once_one_is_set_for_them() {
+    let line = |w: &mut Window, me: &str| {
+        w.rt.state.me.id = me.into();
+        limits::mine(&w.rt.state)
+    };
+    let mut w = window(Page::Account, "p3", true);
+    let (words, stopped) = line(&mut w, "p3").expect("a limit");
+    assert!(stopped && words.starts_with("You reached your spend limit: EUR 5 of EUR 5 this month. Your"), "{words}");
+    w.frames();
+    assert!(w.shown().contains("You reached your spend limit: EUR 5"), "on the workspace's row");
+    assert_eq!(line(&mut w, "p1"), None);
+    hear(&mut w.rt.state, What::Billing, &BILLING.replace("MAY", "false").replace("true}],", "false}],"));
+    assert_eq!(line(&mut w, "p3"), Some(("Your spend limit: EUR 5 of EUR 5 this month.".into(), false)));
+    // Read as the page opens, by nobody's asking.
+    let asked = w.sent.try_iter().any(|c| format!("{c:?}").contains("Show([Billing])"));
+    assert!(asked);
+    let mut own = window(Page::Account, "p3", false);
+    assert_eq!(line(&mut own, "p3"), None);
+}
+
+#[test]
+fn what_the_browser_changed_is_read_when_the_window_is_back_in_front() {
+    for page in [Page::Billing, Page::SignIn] {
+        let mut w = window(page, "p1", true);
+        w.rt.window_focus(true);
+        w.frames();
+        w.asked();
+        w.rt.window_focus(false);
+        w.frames();
+        assert!(w.asked().is_empty(), "{page:?}: nothing to read behind another window");
+        w.rt.window_focus(true);
+        w.frames();
+        assert!(matches!(w.asked()[..], [Ask::Show(_)]), "{page:?}: once");
     }
 }

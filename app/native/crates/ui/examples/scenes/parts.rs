@@ -7,7 +7,9 @@ use ui::glyph::{Glyph, glyph};
 use ui::icons::{self, icon};
 use ui::kit::{
     Dialog, Item, Kind, Menu, block, button, check, dialog, icon_button, item, said, submenu,
+    switch,
 };
+use ui::screens::settings::parts::{Tone, choice_if, setting};
 use ui::theme::{self, Weight};
 
 thread_local!(pub static ON: Cell<&'static str> = const { Cell::new("") });
@@ -173,6 +175,7 @@ pub fn view(part: &str, _: &State, cx: &mut Cx<State>) -> El {
         .child(buttons("a", |b| b))
         .child(buttons("b", |b| b.tall().icon(&icons::CHECK)))
         .child(buttons("c", |b| b.disabled(true)))
+        .child(turned(cx))
         .child(
             all.iter()
                 .fold(row().gap(12.0).items_center(), |r, i| r.child(icon(i, 16.0, t.quiet)))
@@ -182,4 +185,32 @@ pub fn view(part: &str, _: &State, cx: &mut Cx<State>) -> El {
         .child(say(theme::md().medium(), "Medium 14/20 Ship the storefront before Friday"))
         .child(say(theme::xl().strong(), "Strong 20/28 Storefront"))
         .child(say(theme::md().mono(), "mono let x = 0.5; // != =>"))
+}
+
+/// Switches and a choice, each as it can be turned and as it can't.
+fn turned(cx: &Cx<State>) -> El {
+    let kinds = [
+        ("on", true, false),
+        ("off", false, false),
+        ("held.on", true, true),
+        ("held.off", false, true),
+    ];
+    let all = [(0, "System"), (1, "Light"), (2, "Dark")];
+    row()
+        .gap(16.0)
+        .items_center()
+        .children(kinds.map(|(key, on, held)| switch(cx, key, key, on, held, |_: &mut State| {})))
+        .children([("pick", true), ("held", false)].map(|(key, enabled)| {
+            choice_if(cx, key, "Look", &all, 1, enabled, |_: &mut State, _| {})
+        }))
+        .children(
+            [
+                ("Connected", Some(Tone::Quiet)),
+                ("Expired", Some(Tone::Warning)),
+                ("Not yet", None),
+            ]
+            .map(|(title, tone)| {
+                El::from(setting(cx, title).mark(tone).line("A line about it.")).w(140.0)
+            }),
+        )
 }

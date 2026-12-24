@@ -8,13 +8,20 @@ use super::{Dialog, OFFLINE, TABS};
 use crate::State as App;
 use crate::icons;
 use crate::kit::{self, Item, Kind, Menu, button, icon_button, item};
-use crate::screens::Screen;
+use crate::screens::{Place, Screen};
 use crate::screens::time::custom::Custom;
 use crate::screens::time::format::stamp;
 use crate::theme::{self, Theme, Weight};
 
-/// A page's row at the window's top edge: its name, a word about it, and what it has at the end.
-pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El>) -> El {
+/// A page's row at the window's top edge: the way back, its name, a word about it, and what it has at the end.
+pub(crate) fn top(
+    s: &App,
+    cx: &Cx<App>,
+    back: Vec<El>,
+    title: String,
+    about: &str,
+    end: Vec<El>,
+) -> El {
     let t = theme::of(cx);
     let mut bar = crate::shell::moves(row())
         .w_full()
@@ -22,7 +29,7 @@ pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El
         .px(12.0)
         .gap(8.0)
         .items_center();
-    if s.shell.closed {
+    if s.shell.closed() {
         let left = cx.chrome_insets().leading;
         let show = icon_button(
             cx,
@@ -30,7 +37,7 @@ pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El
             &icons::PANEL_LEFT,
             "Show the sidebar",
             32.0,
-            |s: &mut App, _: &mut Tx| s.shell.closed = false,
+            |s: &mut App, _: &mut Tx| s.shell.close(false),
         );
         bar = bar.pl(left.max(12.0)).child(show.help("Show the sidebar"));
     }
@@ -42,34 +49,47 @@ pub(crate) fn top(s: &App, cx: &Cx<App>, title: String, about: &str, end: Vec<El
         .role("heading")
         .level(1)
         .pl(12.0);
-    bar.child(if short {
-        name.nowrap()
-    } else {
-        name.truncate()
-    })
-    .child(
-        text(about.to_string())
-            .font(theme::xs())
-            .color(t.quiet)
-            .truncate()
-            .min_w(0.0),
-    )
-    .child(el().grow(1.0))
-    .children(end)
+    // Cut to a letter or two they say nothing, so a narrow page goes without.
+    let page = cx.window_size().0 - s.shell.room();
+    let about = (page >= 680.0).then(|| about.to_string());
+    bar.children(back)
+        .child(if short {
+            name.nowrap()
+        } else {
+            name.truncate()
+        })
+        .children(about.map(|words| {
+            text(words)
+                .font(theme::xs())
+                .color(t.quiet)
+                .truncate()
+                .min_w(0.0)
+        }))
+        .child(el().grow(1.0))
+        .children(end)
 }
 
-/// Output and Agent time; none in a workspace from before the figures, which has the second only.
+/// Output and Agent time; none where there is only one of them: in a workspace from before the figures, or an app whose
+/// Agent time isn't built.
 pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
-    if s.screens.factory.has == Some(false) {
+    if s.screens.factory.has == Some(false) || !crate::screens::has(&Place::Time(None)) {
         return None;
     }
-    let turn = |s: &mut App, to: Screen, _: &mut Tx| s.turn(to);
-    Some(super::parts::segmented(
-        theme::of(cx),
+    let at = |screen| TABS.iter().find(|(s, ..)| *s == screen).map_or("", |t| t.1);
+    let turn = |s: &mut App, to: &str, tx: &mut Tx| {
+        tx.instant();
+        if let Some((to, ..)) = TABS.iter().find(|(_, name)| *name == to) {
+            s.turn(*to);
+        }
+    };
+    let names = TABS.map(|(_, name)| (name, name));
+    let t = theme::of(cx);
+    Some(kit::segmented(
+        t,
         "factory.tabs",
         "Factory",
-        &TABS,
-        on,
+        &names,
+        at(on),
         turn,
     ))
 }
@@ -155,7 +175,7 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
     let (kind, label) = if f.compare {
         (Kind::Secondary, "Comparing with the period before")
     } else {
-        (Kind::Quiet, "Compare with the period before")
+        (Kind::Ghost, "Compare with the period before")
     };
     let range = kit::chip(
         t,

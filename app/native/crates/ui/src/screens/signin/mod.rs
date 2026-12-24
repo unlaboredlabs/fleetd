@@ -1,6 +1,7 @@
 //! Getting in: sign in to fleetd cloud through the browser, or connect to a workspace of one's own with a pairing code
 //! or a key. The link does it; here is what a person sees and chooses.
 
+pub mod account;
 mod form;
 #[cfg(test)]
 mod tests;
@@ -86,11 +87,20 @@ pub struct State {
     /// The Copy button pressed last, and when.
     copied: Option<(&'static str, i64)>,
     /// Workspaces the last sign-in couldn't connect, for the account's row in Settings.
-    pub missed: Vec<(String, Trouble)>,
+    missed: Vec<(String, Trouble)>,
+    account: account::State,
 }
 
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
+
+    /// Asked again each time the window comes to the front: on a first run that is usually from the terminal where
+    /// `fleetd init` just finished, and the code it left connects with nothing to type.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && super::shown(s) == Screen::SignIn {
+            s.send(Command::PairLook);
+        }
+    }
 }
 
 impl Default for State {
@@ -107,6 +117,7 @@ impl Default for State {
             setup: Setup::Not,
             copied: None,
             missed: Vec::new(),
+            account: account::State::default(),
         }
     }
 }
@@ -159,6 +170,40 @@ fn stop(s: &mut App) {
     }
 }
 
+/// Opens the browser on the sign-in page.
+fn begin(s: &mut App) {
+    s.screens.signin.step = Step::Waiting(String::new());
+    s.send(Command::SignIn);
+}
+
+/// A sign-in shows here or on Settings' Account page.
+fn seen(s: &App) -> bool {
+    let settings = &s.screens.settings;
+    super::shown(s) == Screen::SignIn || (settings.open && settings.page == super::settings::Page::Account)
+}
+
+/// A page left to run out, or every invitation passed on, is no error.
+fn no_error(why: &Trouble) -> bool {
+    matches!(why.code.as_str(), "timeout" | "none_joined")
+}
+
+fn invitation_title(it: &Invitation) -> String {
+    match &it.invited_by {
+        Some(by) => format!("{by} invited you to {}", it.name),
+        None => format!("You're invited to {}", it.name),
+    }
+}
+
+fn invitation_line(it: &Invitation) -> String {
+    let role = &it.role;
+    let article = if matches!(role.as_str(), "admin" | "owner") { "an" } else { "a" };
+    format!("You'd join as {article} {role}. Join only if you know who sent it.")
+}
+
+fn no_team_line(email: &str) -> String {
+    format!("Make one of your own for {email}, or ask a teammate to invite this email.")
+}
+
 fn finish(s: &mut App, join: Vec<usize>, make: bool) {
     s.screens.signin.step = Step::Finishing;
     s.send(Command::SignInFinish { join, make });
@@ -166,6 +211,7 @@ fn finish(s: &mut App, join: Vec<usize>, make: bool) {
 
 /// What the link says, before `State::apply` changes the rest.
 pub fn heard(s: &mut App, event: &Event) {
+    account::heard(s, event);
     let mine = &mut s.screens.signin;
     match event {
         Event::Conn(Conn::SignedOut { note }) if !matches!(s.conn, Conn::SignedOut { .. }) => {
@@ -217,12 +263,18 @@ pub fn heard(s: &mut App, event: &Event) {
 }
 
 fn signed(s: &mut App, step: &SignInStep) {
+    let seen = seen(s);
     let mine = &mut s.screens.signin;
     match step {
         SignInStep::Waiting { url } => mine.step = Step::Waiting(url.clone()),
         // Stopped here just as the browser came back.
         SignInStep::Arrived { .. } if !matches!(mine.step, Step::Waiting(_)) => {
             s.send(Command::SignInDrop)
+        }
+        // Nobody would see what it asks.
+        SignInStep::Arrived { .. } if !seen => {
+            mine.step = Step::Start;
+            s.send(Command::SignInDrop);
         }
         SignInStep::Arrived {
             email,
@@ -332,13 +384,7 @@ fn copied(s: &App, cx: &Cx<App>, key: &str) -> bool {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = |s: &mut App, _: &mut Tx| s.send(Command::PairLook);
-    // Asked again each time the window comes to the front: on a first run that is usually from the terminal where
-    // `fleetd init` just finished, and the code it left connects with nothing to type.
-    screen(s, cx).on_mount(look).on_window_focus(move |s, on, tx| {
-        if on {
-            look(s, tx)
-        }
-    })
+    screen(s, cx).on_mount(look)
 }
 
 fn screen(s: &App, cx: &mut Cx<App>) -> El {
@@ -429,9 +475,8 @@ fn choices(children: Vec<El>) -> El {
 
 fn ways(mine: &State, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
-    // A page left to run out, or every invitation passed on, is no error.
     let ended = match &mine.step {
-        Step::Ended(why) => Some((why, matches!(why.code.as_str(), "timeout" | "none_joined"))),
+        Step::Ended(why) => Some((why, no_error(why))),
         _ => None,
     };
     let note = ended.map(|(why, quiet)| {
@@ -453,10 +498,8 @@ fn ways(mine: &State, cx: &Cx<App>) -> El {
         .children(note)
         .child(
             kit::button(cx, "signin.cloud", again, Kind::Primary, |s: &mut App| {
-                let mine = &mut s.screens.signin;
-                mine.step = Step::Waiting(String::new());
-                mine.way = Some(Way::Both);
-                s.send(Command::SignIn);
+                s.screens.signin.way = Some(Way::Both);
+                begin(s);
             })
             .tall()
             .build()
@@ -593,19 +636,13 @@ fn waiting(s: &App, cx: &Cx<App>, url: &str) -> El {
 }
 
 fn invited(cx: &Cx<App>, invitation: &Invitation) -> El {
-    let title = match &invitation.invited_by {
-        Some(by) => format!("{by} invited you to {}", invitation.name),
-        None => format!("You're invited to {}", invitation.name),
-    };
-    let role = &invitation.role;
-    let article = if matches!(role.as_str(), "admin" | "owner") { "an" } else { "a" };
     staged(
         cx,
         "signin.invited",
         false,
-        &title,
+        &invitation_title(invitation),
         vec![
-            lede(cx, &format!("You'd join as {article} {role}. Join only if you know who sent it.")),
+            lede(cx, &invitation_line(invitation)),
             choices(vec![
                 kit::button(cx, "signin.join", "Join", Kind::Primary, |s: &mut App| answer(s, true)).tall().build(),
                 kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| answer(s, false)).tall().build(),
@@ -621,7 +658,7 @@ fn no_team(cx: &Cx<App>, email: &str) -> El {
         false,
         "No workspace yet",
         vec![
-            lede(cx, &format!("Make one of your own for {email}, or ask a teammate to invite this email.")),
+            lede(cx, &no_team_line(email)),
             choices(vec![
                 kit::button(cx, "signin.make", "Make a workspace", Kind::Primary, |s: &mut App| {
                     finish(s, Vec::new(), true)

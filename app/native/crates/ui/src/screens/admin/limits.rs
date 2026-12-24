@@ -14,6 +14,7 @@ use crate::theme::{self, radius};
 pub(super) const BAD: &str = "A dollar amount, like 50 or 12.50.";
 const STOPPED: &str =
     "Its work on fleetd's computers is stopped until next month, or until the limit is raised.";
+const MINE_STOPPED: &str = "Your work on fleetd's computers is stopped until next month, or until an admin raises it.";
 
 /// The workspace's, where it has any: one on fleetd's computers.
 fn all(s: &App) -> Option<&Limits> {
@@ -28,6 +29,23 @@ pub(super) fn currency(s: &App) -> &str {
 
 pub(super) fn of_person<'a>(s: &'a App, id: &str) -> Option<&'a PersonLimit> {
     all(s)?.people.iter().find(|p| p.id == id)
+}
+
+/// The person's own, in words, and whether their work there is stopped; none while none is set for them.
+pub(super) fn mine(s: &App) -> Option<(String, bool)> {
+    let limit = of_person(s, &s.me.id).filter(|l| l.limit.is_some())?;
+    let spent = money::against(limit.spent, limit.limit, currency(s));
+    Some(match limit.stopped {
+        true => (format!("You reached your spend limit: {spent}. {MINE_STOPPED}"), true),
+        false => (format!("Your spend limit: {spent}."), false),
+    })
+}
+
+pub(super) fn of_mine(s: &App, cx: &Cx<App>) -> Option<El> {
+    let t = theme::of(cx);
+    let (words, stopped) = mine(s)?;
+    let color = if stopped { t.warning } else { t.quiet };
+    Some(text(words).font(theme::sm()).color(color).wrap())
 }
 
 /// What was just set, in what was read before.
@@ -139,10 +157,10 @@ pub(super) fn dialog(s: &App, cx: &Cx<App>, id: &str) -> Option<El> {
     if limit.limit.is_some() {
         let none = set(None);
         let press = move |s: &mut App| act(s, none.clone());
-        let remove = kit::button(cx, "admin.unlimit", "Remove limit", Kind::Quiet, press);
+        let remove = kit::button(cx, "admin.unlimit", "Remove limit", Kind::Ghost, press);
         foot.push(remove.disabled(!able).build());
     }
-    foot.push(kit::button(cx, "admin.cancel", "Cancel", Kind::Quiet, shut).build());
+    foot.push(kit::button(cx, "admin.cancel", "Cancel", Kind::Secondary, shut).build());
     let label = if going { "Saving…" } else { "Save" };
     let yes = kit::button(cx, "admin.save", label, Kind::Primary, move |s: &mut App| {
         if let Some(save) = pressed.clone() {

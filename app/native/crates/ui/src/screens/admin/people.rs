@@ -1,7 +1,7 @@
 //! Who is in the workspace: their role, their devices and what their work runs on, and the invites on their way.
 
 use link::calls::admin::{Act, EmailInvite, Github, Invite, Link, People, Person, PersonLimit, Role};
-use link::calls::admin::{Runs, Whose};
+use link::calls::admin::{Pause, Runs, Whose};
 use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
 use crate::State as App;
 use crate::icons;
 use crate::kit::menu::{Item, item};
-use crate::kit::{self, Dialog, Kind};
+use crate::kit::{self, Dialog, Kind, Selects};
 use crate::screens::settings::{self, Page, cloud};
 use crate::screens::settings::parts::{
     Leaf, Tone, card, choice, entry, leaf, list, live, more_button, note, notice, plain_card,
@@ -241,8 +241,26 @@ fn member(
 }
 
 /// Work of theirs that waits for a usage limit, and the way to have it go on now.
-fn paused(s: &App, cx: &Cx<App>, pause: &link::calls::admin::Pause) -> El {
-    let words = format!("Paused on {}{}.", place(s, &pause.machine), until(cx, pause));
+fn paused(s: &App, cx: &Cx<App>, pause: &Pause) -> El {
+    resumes(s, cx, pause, format!("Paused on {}{}.", place(s, &pause.machine), until(cx, pause)))
+}
+
+/// Why a machine's agents wait, on its own page: its own pause before one of a person's sign-in there.
+pub(crate) fn paused_on(s: &App, cx: &Cx<App>, machine: &str) -> Option<El> {
+    let mut all: Vec<_> = s.screens.admin.pauses.iter().filter(|p| p.machine == machine).collect();
+    all.sort_by_key(|p| p.whose != Whose::Machine);
+    let first = *all.first()?;
+    let why = if first.why.is_none() { ": Claude usage limit" } else { "" };
+    let more = match all.len() - 1 {
+        0 => String::new(),
+        1 => " 1 more login is paused here too.".into(),
+        n => format!(" {n} more logins are paused here too."),
+    };
+    let words = format!("Agents here are paused{}{why}.{more}", until(cx, first));
+    Some(resumes(s, cx, first, words))
+}
+
+fn resumes(s: &App, cx: &Cx<App>, pause: &Pause, words: String) -> El {
     let resume = Act::Resume(pause.machine.clone());
     let going = busy(s, |a| *a == resume);
     let key = format!("resume.{}", pause.machine);
@@ -263,7 +281,7 @@ pub(crate) fn place(s: &App, machine: &str) -> String {
 }
 
 /// " until 3:00 PM: usage limit reached", as much of it as is known.
-pub(crate) fn until(cx: &Cx<App>, pause: &link::calls::admin::Pause) -> String {
+pub(crate) fn until(cx: &Cx<App>, pause: &Pause) -> String {
     let (now, h24) = (cx.unix_ms(), cx.uses_24_hour_time());
     let until = pause.until.map(|at| {
         let day = crate::words::day(at) != crate::words::day(now);
@@ -421,7 +439,7 @@ fn accounts(s: &App, id: &str) -> Option<String> {
 // ---- Dialogs ----
 
 fn cancel(cx: &Cx<App>) -> El {
-    kit::button(cx, "admin.cancel", "Cancel", Kind::Quiet, shut).build()
+    kit::button(cx, "admin.cancel", "Cancel", Kind::Ghost, shut).build()
 }
 
 /// Someone the open dialog is about; none once they are gone, and the dialog with them.
@@ -570,13 +588,13 @@ pub(super) fn made(s: &App, cx: &Cx<App>, link: &Link) -> El {
         .radius(theme::radius::MD)
         .fill(t.inset)
         .border(1.0, t.hairline)
-        .child(shown.truncate().selectable(true).grow(1.0).min_w(0.0))
+        .child(shown.truncate().selects(t).grow(1.0).min_w(0.0))
         .child(copy_button(s, cx, "admin.copy-link", "Copy link", &link.link.0));
     let words = format!(
         "Send it to {name}; their fleetd app opens it and joins the workspace. Without the link, they enter {} and the code {}.",
         link.hub, link.code.0
     );
-    let mut body = vec![shown, text(words).font(theme::sm()).color(t.quiet).wrap().selectable(true)];
+    let mut body = vec![shown, text(words).font(theme::sm()).color(t.quiet).wrap().selects(t)];
     if local(&link.hub) {
         let words = format!(
             "{name} can't open it yet: the workspace's address is {}, which only its own computer can reach. Give it an address other computers reach (on your Tailscale or local network) with fleetd init --listen on the workspace's computer (Settings › Machines shows its address now), then make the invite again.",
@@ -641,7 +659,7 @@ pub(super) fn emailing(s: &App, cx: &Cx<App>, admin: bool, sent: Option<&str>) -
     let yes = kit::button(cx, "admin.send", label, Kind::Primary, send);
     let words = "fleetd emails them an invite. They join by signing in with that address; it works for 7 days.";
     let close = match sent {
-        Some(_) => kit::button(cx, "admin.cancel", "Done", Kind::Quiet, shut).build(),
+        Some(_) => kit::button(cx, "admin.cancel", "Done", Kind::Ghost, shut).build(),
         None => cancel(cx),
     };
     let d = Dialog {

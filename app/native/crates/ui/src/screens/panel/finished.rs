@@ -11,7 +11,7 @@ use super::page::{self, Page};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Button, Kind};
+use crate::kit::{Button, Kind, Selects};
 use crate::screens::chat::{self, blocks};
 use crate::screens::chat::markdown;
 use crate::screens::chat::prose::{self, Ink};
@@ -191,7 +191,7 @@ fn report(s: &App, cx: &mut Cx<App>, look: &Look, page: &Page, task: &Task) -> E
         return page::note(look, "It left no report.");
     }
     let wide = (super::width(s, cx) - 32.0).max(1.0);
-    let l = chat::Look { t: look.t, now: look.now, h24: look.h24, wide, still: look.still, sent: false };
+    let l = chat::Look { t: look.t, now: look.now, h24: look.h24, wide, still: look.still, sent: false, simple: false };
     let ink = Ink::page(look.t, s.screens.chat.flips());
     let parts = m.parts.iter().enumerate().map(|(i, part)| {
         let id = format!("{}.{i}", m.id);
@@ -308,7 +308,7 @@ fn commits(look: &Look, task: &Task) -> Option<El> {
         return None;
     }
     let rows = all.iter().map(|c| {
-        let sha = text(c.sha.clone()).font(theme::xs().mono()).color(t.faint).nowrap().selectable(true);
+        let sha = text(c.sha.clone()).font(theme::xs().mono()).color(t.faint).nowrap().selects(t);
         let subject = text(c.subject.clone()).font(theme::sm()).color(t.text).truncate().min_w(0.0);
         let subject = subject.grow(1.0).help_when_truncated(c.subject.clone());
         row().w_full().role("listitem").items_baseline().gap(12.0).py(3.0).child(sha).child(subject)
@@ -323,7 +323,7 @@ fn steps(s: &App, look: Look, page: &Page) -> El {
         feed::rows(s, look)
     } else if feed.failed {
         page::note(&look, "Its steps can’t be read now.")
-    } else if feed.read {
+    } else if feed.known() {
         page::note(&look, "No steps kept.")
     } else {
         el().h(20.0).busy(true).label("Loading its steps")

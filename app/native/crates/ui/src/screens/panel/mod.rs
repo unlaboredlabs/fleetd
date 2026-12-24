@@ -3,10 +3,14 @@
 mod feed;
 mod finished;
 mod frame;
+mod lanes;
 mod list;
 mod look;
 mod order;
 mod page;
+mod phone;
+pub mod pins;
+pub(crate) mod simple;
 mod steer;
 pub mod steps;
 #[cfg(test)]
@@ -24,10 +28,10 @@ use rune::{Cx, El, Tx};
 use super::{Part, Place, Screen};
 use crate::State as App;
 use crate::commands::{Command, On};
-use crate::wake::PANEL;
+use crate::wake::{PANEL, PHONE};
 pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
-pub(crate) use list::{agent_row, agent_seen, line};
+pub(crate) use list::{agent_row, agent_seen, line, mine};
 pub(crate) use look::Look;
 pub use words::activity;
 
@@ -41,6 +45,8 @@ pub struct State {
     also: bool,
     /// The tab the others were last told is seen.
     told: Option<Tab>,
+    /// For what a wake was asked, to tell them.
+    woke: Cell<Option<Option<Tab>>>,
     /// What the hub said since the last look at the agents' lines.
     fresh: bool,
     /// When the next line may take its place.
@@ -56,10 +62,24 @@ pub struct State {
     stopped: HashSet<String>,
     /// What orders are called.
     orders: HashMap<String, String>,
+    /// The pull requests on the board of the bot on show.
+    prs: Option<(BotId, Vec<agents::Pr>)>,
+    /// How many messages a bot's agents wrote to each other, and whether the link was told to count them.
+    letters: Option<(BotId, u64)>,
+    counts: bool,
+    pins: pins::Pins,
+    /// The link was told to read them.
+    pinned: bool,
+    simple: simple::Simple,
+    phones: phone::Phones,
+    /// The card with the agents, over the composer.
+    card: bool,
     /// What an agent was told, over the window.
     told_open: Option<told::Open>,
     /// How wide the window is. The view knows, and the view can't change the state.
     window: Cell<f32>,
+    /// And the composer.
+    composer: Cell<f32>,
     /// It was asked for in a window that has no room for it.
     asked: Cell<bool>,
     /// How wide it was as its edge was taken hold of.
@@ -89,12 +109,16 @@ pub enum Tab {
     Artifacts,
     /// Pinned messages (here).
     Pinned,
+    /// The real iPhone that a Mac lends (here), and the screen of who borrows it (`sessions::pane`).
+    Phone,
 }
 
 impl Part for State {
     fn bot(s: &mut App) {
         s.screens.panel.page = None;
+        s.screens.panel.card = false;
         s.screens.panel.agents.open.clear();
+        simple::left(s);
     }
 
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -108,7 +132,10 @@ impl Part for State {
             super::tab(s, tab);
         }
         // What the lead does shows in the chat too, so its bot is read with the panel closed as well.
-        let list = tab == Some(Tab::Agents);
+        let page = tab == Some(Tab::Agents);
+        let simple = simple::is(s);
+        let list = page && !simple;
+        simple::tick(s, page && simple);
         let chat = super::shown(s) == Screen::Chat;
         let show = s.open.clone().filter(|_| chat).map(|bot| (bot, list));
         if s.screens.panel.shown != show {
@@ -119,7 +146,24 @@ impl Part for State {
             s.screens.panel.also = list;
             s.send(Ask::Also(list).into());
         }
+        // An older hub doesn't count them.
+        let counts = s.screens.panel.shown.is_some() && super::plan::has_letters(s);
+        if s.screens.panel.counts != counts {
+            s.screens.panel.counts = counts;
+            s.send(Ask::Letters(counts).into());
+        }
+        let pinned = s.screens.panel.shown.is_some() && pins::has(s);
+        if s.screens.panel.pinned != pinned {
+            s.screens.panel.pinned = pinned;
+            s.send(Ask::Pins(pinned).into());
+        }
+        if s.screens.panel.card && !lanes::any(s) {
+            s.screens.panel.card = false;
+        }
         let draw = page::tick(s, list);
+        if let Some(due) = phone::tick(s, now) {
+            tx.wake_at_key(PHONE, due);
+        }
         let mine = &mut s.screens.panel;
         if !std::mem::take(&mut mine.fresh) && mine.due.is_none_or(|due| now < due) {
             return draw;
@@ -135,7 +179,7 @@ impl Part for State {
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        told::layer(s, cx)
+        told::layer(s, cx).or_else(|| lanes::card(s, cx))
     }
 
     fn on(s: &App, command: Command) -> On {
@@ -168,13 +212,23 @@ impl Part for State {
                 super::back(s, Tab::Agents, tx);
                 let page = s.screens.panel.page.take();
                 frame::show(s, Tab::Agents);
+                if simple::is(s) {
+                    // Its panel has no agents to open.
+                    return;
+                }
                 s.screens.panel.page = page;
                 page::open(s, id, order);
-                tx.animated();
+                // One page's words fading through the other's can't be read.
+                tx.instant();
             }
             _ => {}
         }
     }
+}
+
+/// A machine went or came back: its agents' lines are said anew.
+pub(crate) fn machines(s: &mut App) {
+    s.screens.panel.fresh = true;
 }
 
 /// What the link says.
@@ -194,7 +248,20 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             mine.agents.also.insert(bot, items);
         }
         Heard::Also(_, Err(_)) => {}
-        Heard::Orders(_, orders) => mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title))),
+        Heard::Orders(bot, mut orders) => {
+            simple::orders(s, bot.clone(), Some(&orders));
+            let mine = &mut s.screens.panel;
+            let prs = orders.iter_mut().flat_map(|o| std::mem::take(&mut o.prs)).collect();
+            mine.prs = Some((bot, prs));
+            mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title)));
+        }
+        Heard::NoOrders(bot) => simple::orders(s, bot, None),
+        Heard::Waiting(bot, got) => simple::waits(s, bot, got),
+        Heard::Coming(bot, got) => simple::coming(s, bot, got),
+        Heard::NotDismissed(why) => simple::not_dismissed(s, why),
+        Heard::Letters(bot, count) => mine.letters = Some((bot, count)),
+        Heard::Pins(bot, got) => pins::heard(s, bot, got),
+        Heard::NotPinned { pinned, why } => pins::not_set(s, pinned, why),
         Heard::Order(id, got) => page::heard_order(s, &id, got),
         Heard::Task(id, got) => page::heard_task(s, &id, got),
         Heard::Work { thread, before, work } => {
@@ -209,6 +276,15 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Told(thread, got) => told::heard(s, &thread, got),
     }
 }
+
+/// The tab a live screen or a recording opens in: that of a real phone has its own.
+pub(super) fn home(s: &App, phone: bool) -> Tab {
+    // A simple bot's panel is one page.
+    if phone && !simple::is(s) { Tab::Phone } else { Tab::Agents }
+}
+
+/// What came of what a person did with a Mac's phone.
+pub(super) use phone::heard as lent;
 
 /// The run of the agent whose page is open.
 pub fn agent(s: &App) -> Option<&str> {
@@ -234,7 +310,7 @@ pub(crate) fn of_thread<'a>(s: &'a App, thread: &str) -> Option<&'a str> {
 }
 
 /// What an agent or an order is called.
-fn name(s: &App, id: &str) -> Option<String> {
+pub(super) fn name(s: &App, id: &str) -> Option<String> {
     let mine = &s.screens.panel;
     let listed = || {
         let all = mine.agents.by.values().flatten().map(|a| &a.lane);
@@ -271,9 +347,13 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
     if !frame::open(s) {
         return None;
     }
-    let body = match frame::Frame::of(s).tab {
-        Tab::Agents => match super::sessions::pane(s, cx) {
+    let body = match frame::tab(s) {
+        Tab::Agents => match super::sessions::pane(s, cx, Tab::Agents) {
             Some(screen) => screen,
+            None if simple::is(s) => {
+                let width = frame::width(s, cx);
+                simple::view(s, cx, look, width)
+            }
             None if s.screens.panel.page.is_some() => page::view(s, cx, look),
             None => list::view(s, cx, look),
         },
@@ -281,7 +361,11 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         Tab::Plan => super::plan::tab(s, cx),
         Tab::History => super::plan::history(s, cx),
         Tab::Artifacts => super::files::tab(s, cx),
-        Tab::Pinned => super::missing(cx, "The list of pinned messages"),
+        Tab::Pinned => pins::tab(s, cx, look),
+        Tab::Phone => match super::sessions::pane(s, cx, Tab::Phone) {
+            Some(screen) => screen,
+            None => phone::tab(s, cx, look),
+        },
     };
     Some(frame::view(s, cx, look, body))
 }
@@ -291,7 +375,5 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
     frame::width(s, cx)
 }
 
-/// The rows of work under way that stand over the composer; without them the chat counts the agents there.
-pub fn lanes(_: &App, _: &mut Cx<App>) -> Option<El> {
-    None
-}
+/// The capsule that stands over the composer while the bot has agents in play, and the row's key that its card stands on.
+pub use lanes::{BAND, pill};

@@ -221,12 +221,33 @@ fn ctrl_n_and_p_step_and_the_last_row_looks_in_the_chat() {
 }
 
 #[test]
+fn looking_in_the_chat_from_over_settings_leaves_settings() {
+    let mut w = Window::new();
+    w.press(Key::Escape);
+    w.frames();
+    let look = |w: &mut Window| {
+        w.rt.update(|s, tx| {
+            ui::commands::run(s, ui::commands::Command::Settings, tx);
+        });
+        w.frames();
+        assert!(w.shows("settings"));
+        w.toggle();
+        w.typed("xyzzy");
+        w.press(Key::Enter);
+        w.frames();
+        assert!(w.shows("find") && !w.shows("settings"));
+    };
+    look(&mut w);
+    look(&mut w);
+}
+
+#[test]
 fn a_shortcut_over_the_palette_closes_it_and_works_once_and_one_that_is_off_leaves_it() {
     use ui::commands::{Command as Key, On, on, run};
     let mut w = Window::new();
     let press = |w: &mut Window, key: Key| {
         let mut out = (On::Grey, false, false);
-        w.rt.update(|s, tx| out = (on(s, key), run(s, key, tx), s.shell.closed));
+        w.rt.update(|s, tx| out = (on(s, key), run(s, key, tx), s.shell.closed()));
         w.frames();
         out
     };

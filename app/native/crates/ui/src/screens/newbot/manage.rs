@@ -57,8 +57,11 @@ fn asks(s: &mut App, bot: &BotId, what: What) -> bool {
     true
 }
 
-fn known(s: &App, bot: &BotId) -> Option<String> {
-    Some(s.bots.iter().find(|b| b.id == *bot)?.title.clone())
+/// Its name, of an archived one too: those stand in Settings alone.
+pub(super) fn known(s: &App, bot: &BotId) -> Option<String> {
+    let here = s.bots.iter().find(|b| b.id == *bot);
+    here.map(|b| b.title.clone())
+        .or_else(|| crate::screens::bots::title(s, bot))
 }
 
 /// Asks for another name.

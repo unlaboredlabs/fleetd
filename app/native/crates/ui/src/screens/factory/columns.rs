@@ -6,7 +6,7 @@ use rune::{Color, El, LineCap, Shape, col, el, row, text};
 use super::model::{self, Column, ESTIMATED, ROUTES, SOURCES, STAGES};
 use super::page::Page;
 use super::parts::{Line, Paper, Reads, Tick, quiet, reads, tick, title, xs};
-use super::plot::{self, Axis, Bars, Plot, Slots};
+use crate::screens::blocks::plot::{self, Axis, Bars, Plot, Slots};
 use crate::screens::time::format::{ms, plural};
 use crate::theme::Theme;
 
@@ -352,7 +352,7 @@ fn body(p: &Paper, chart: &'static str, name: String) -> El {
     reads(
         body,
         t,
-        over,
+        p.s.aimed(chart),
         how,
         move |x, y| {
             ((LEFT..LEFT + long).contains(&x) && (TOP..foot).contains(&y))

@@ -3,7 +3,7 @@
 use link::calls::admin::{Act, SignIn};
 use rune::{Cx, El, Tx};
 
-use super::{act, again, busy, fail_line, failed, in_front, select};
+use super::{act, again, busy, fail_line, failed, boxed};
 use crate::State as App;
 use crate::kit::menu::item;
 use crate::kit::{self, Kind};
@@ -18,7 +18,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         return leaf().child(card(cx, "Sign-in").children(rows));
     }
     let rows = mine.signin.view(s, cx, "how people sign in", again, |it| vec![with(s, cx, it)]);
-    let mut page = leaf().child(in_front(card(cx, "Sign-in").children(rows)));
+    let mut page = leaf().child(card(cx, "Sign-in").children(rows));
     if let Some(it) = &mine.signin.last {
         page = page.child(domains(s, cx, it));
     }
@@ -41,7 +41,7 @@ fn with(s: &App, cx: &Cx<App>, it: &SignIn) -> El {
     };
     let of = |a: &Act| matches!(a, Act::Require(_));
     let able = live(s) && !busy(s, of);
-    let pick = select(cx, "signin.with", "Sign in with", word(google), able, move |_| {
+    let pick = boxed(cx, "signin.with", "Sign in with", word(google), able, move |_| {
         let one = |to: bool| {
             let set = move |s: &mut App, _: &mut Tx| {
                 if to != google {

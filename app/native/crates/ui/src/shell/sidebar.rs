@@ -267,6 +267,10 @@ fn you(s: &State) -> Vec<Item> {
     if out.len() > before {
         out.push(Item::Line);
     }
+    if screens::start::offered(s) {
+        let on = item("Finish setting up", |s, _| screens::start::open(s));
+        out.push(on.icon(&icons::LIST_CHECKS).into());
+    }
     out.extend(at(Command::Settings, "Settings", &icons::SETTINGS));
     let look = |label: &str, scheme: ColorScheme, i: &'static rune::Icon| {
         item(label.to_string(), move |s, tx| {

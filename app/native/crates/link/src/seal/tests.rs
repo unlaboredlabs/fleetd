@@ -17,6 +17,11 @@ fn machine() -> SecretKey {
     SecretKey::from(bytes)
 }
 
+/// What that machine reads in a box, for the areas' tests that seal to its key.
+pub(crate) fn opened(sealed: &str) -> Vec<u8> {
+    machine().unseal(&b64::decode(sealed).unwrap()).unwrap()
+}
+
 #[test]
 fn the_machine_opens_what_the_app_seals() {
     let sealed = seal(known("publicKey"), &Secret::new(known("message"))).unwrap();

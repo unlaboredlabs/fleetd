@@ -91,7 +91,7 @@ pub fn load(name: &str, open: &str) -> State {
         }
     }
 
-    let mut people = Vec::new();
+    let (mut people, mut warnings) = (Vec::new(), Vec::new());
     let mut histories: Vec<(BotId, Vec<MessageIn>, bool)> = Vec::new();
     for call in list(at(json, "calls")) {
         let call = Json::parse_str(&call).unwrap();
@@ -104,6 +104,9 @@ pub fn load(name: &str, open: &str) -> State {
             "people_list" => people = all::<PersonIn>(list(at(output, "people"))),
             "status_get" => {
                 for status in all::<StatusRow>(list(at(output, "rows"))) {
+                    if status.warning.is_some() {
+                        warnings.push((status.bot.clone(), status.warning));
+                    }
                     if let Some(row) = rows.iter_mut().find(|r| r.bot == status.bot) {
                         row.running = status.running;
                         row.blocked =
@@ -215,6 +218,9 @@ pub fn load(name: &str, open: &str) -> State {
     let mut s = State::default();
     s.shell.now = at(json, "now").and_then(|now| Some(Time::parse(now.trim_matches('"'))?.0));
     events.into_iter().for_each(|e| s.apply(e));
+    for (bot, warning) in warnings {
+        s.turns.entry(bot).or_default().warning = warning;
+    }
     s
 }
 

@@ -12,9 +12,9 @@ use super::Group;
 use crate::State;
 use crate::commands::{self, Command, On};
 use crate::screens::panel::Tab;
-use crate::screens::settings::{self, Page, pages};
+use crate::screens::settings::{self, Page};
 use crate::screens::updates::{Ask, Step};
-use crate::screens::{Act, Place, Screen, chat, go, has};
+use crate::screens::{Act, Place, Screen, chat, go, has, plan};
 use crate::shell::order::{BOTS, section_of};
 use crate::shell::place;
 
@@ -120,6 +120,7 @@ impl Item {
             None => "Chat with the lead".into(),
         };
         let run = there(at.clone(), |s, bot, tx| {
+            tx.instant();
             s.open_chat(bot, None);
             tx.focus_when_shown(chat::composer::FIELD, false);
         });
@@ -187,11 +188,9 @@ pub fn actions(s: &State, item: &Item) -> Vec<Action> {
         ("Settings for this bot", Page::Bot),
         ("Memory for this bot", Page::BotMemory),
     ] {
-        if !pages::entry(page).to_come {
-            let run = move |s: &mut State, bot, _: &mut Tx| settings::open_bot(s, bot, page);
-            let run = there(at.clone(), run);
-            out.push(Action { title, run });
-        }
+        let run = move |s: &mut State, bot, _: &mut Tx| settings::open_bot(s, bot, page);
+        let run = there(at.clone(), run);
+        out.push(Action { title, run });
     }
     // What its menu in the sidebar has, for hands that stay on the keys.
     if let Some(bot) = s
@@ -298,7 +297,11 @@ pub const WORDS: &str = "chat.find.words";
 
 pub(super) fn words(typed: &str) -> Item {
     let words = typed.to_string();
-    let run = act(move |s, tx| super::find::look_for(s, &words, tx));
+    let run = act(move |s, tx| {
+        // Its place is in the chat under Settings.
+        settings::close(s);
+        super::find::look_for(s, &words, tx);
+    });
     Item::new(WORDS, Group::Chat, format!("Find “{typed}”"), run)
 }
 
@@ -363,25 +366,31 @@ fn places(s: &State, out: &mut Vec<Item>) {
         for (id, tab, title, detail, _, also) in tabs {
             let place = Place::Tab(bot.clone(), *tab);
             if has(&place) {
-                let run = act(move |s, tx| go(s, place.clone(), tx));
+                let run = act(move |s, tx| {
+                    go(s, place.clone(), tx);
+                    // The History tab holds both.
+                    match *id {
+                        "activity" => plan::activity(s),
+                        "decisions" => plan::decisions(s),
+                        _ => {}
+                    }
+                });
                 let item = Item::new(format!("go:{id}"), GoTo, *title, run);
                 out.push(item.detail(*detail).also(also));
             }
         }
-        if !pages::entry(Page::Bot).to_come {
-            let bot = bot.clone();
-            let run = act(move |s, _| settings::open_bot(s, bot.clone(), Page::Bot));
-            out.push(
-                Item::new(
-                    "chat.projectSettings",
-                    Actions,
-                    "Settings for this bot",
-                    run,
-                )
-                .detail("Its connections, sign-ins, approvals and memory")
-                .also(&["preferences", "configure"]),
-            );
-        }
+        let bot = bot.clone();
+        let run = act(move |s, _| settings::open_bot(s, bot.clone(), Page::Bot));
+        out.push(
+            Item::new(
+                "chat.projectSettings",
+                Actions,
+                "Settings for this bot",
+                run,
+            )
+            .detail("Its connections, sign-ins, approvals and memory")
+            .also(&["preferences", "configure"]),
+        );
     }
     if let Some(bot) = chat::stoppable(s) {
         let title = format!("Stop {} and its agents", bot.title);
@@ -442,15 +451,13 @@ fn places(s: &State, out: &mut Vec<Item>) {
             out.push(item.also(&[also, "appearance"]).typed_only());
         }
     }
-    if !pages::entry(Page::Machines).to_come {
-        for m in &s.machines {
-            let run = act(|s, tx| go(s, Place::Settings(Page::Machines), tx));
-            let item = Item::new(format!("machine:{}", m.id), Group::Machines, &*m.name, run);
-            out.push(
-                item.detail(capital(&m.status))
-                    .also(&["machine", "computer"]),
-            );
-        }
+    for m in &s.machines {
+        let run = act(|s, tx| go(s, Place::Settings(Page::Machines), tx));
+        let item = Item::new(format!("machine:{}", m.id), Group::Machines, &*m.name, run);
+        out.push(
+            item.detail(capital(&m.status))
+                .also(&["machine", "computer"]),
+        );
     }
 }
 

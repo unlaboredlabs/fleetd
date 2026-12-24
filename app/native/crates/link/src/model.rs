@@ -83,6 +83,8 @@ pub struct Bot {
     pub color: String,
     pub shape: String,
     pub picture: Option<String>,
+    /// Made for a person who wants no agents, orders or pull requests to look at.
+    pub simple: bool,
     /// Its place among the person's pins.
     pub pin: Option<u32>,
     /// Its lead writes or thinks now.
@@ -119,6 +121,8 @@ pub struct Turn {
     pub held: Option<(String, String)>,
     /// Why it can't start now, as the hub's status has it.
     pub blocked: Option<String>,
+    /// What stops nothing but is worth knowing: a check red on main.
+    pub warning: Option<String>,
     /// It runs on fleetd's computers while its own machine is away.
     pub moved: bool,
 }
@@ -148,7 +152,9 @@ pub enum Author {
     #[default]
     Lead,
     Human,
-    /// Any other the hub names: `system`, `agent`, or one newer than this build.
+    /// An agent, or another bot: `by` says which.
+    Agent,
+    /// Any other the hub names: `system`, or one newer than this build.
     Other(String),
 }
 
@@ -188,6 +194,31 @@ pub struct Message {
     /// Why its bot can't have it yet: a machine to come back, or the team's billing.
     pub waits: Option<String>,
     pub payer: Option<String>,
+    /// The bots and people it names with `@`.
+    pub mentions: Vec<Mention>,
+    /// The other bot's chat it was written in, for one that came here by naming this bot.
+    pub from: Option<Box<Origin>>,
+}
+
+/// Who a message names with `@`, by the name they had then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub who: Named,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    Bot(BotId),
+    /// By their id.
+    Person(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub bot: BotId,
+    pub title: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -212,6 +243,19 @@ pub enum Relay {
     From,
     /// "Lead to <by>": this bot's lead sent it.
     To,
+}
+
+/// What a person sends.
+#[derive(Clone, Debug, Default)]
+pub struct Say {
+    pub text: String,
+    pub reply_to: Option<Quote>,
+    pub files: Vec<Upload>,
+    pub mentions: Vec<Mention>,
+    /// The bot's skills its words name with `$`.
+    pub skills: Vec<String>,
+    /// Stops the step the bot is at, so that it reads this at once.
+    pub now: bool,
 }
 
 /// A message quoted by another: its id, the bubble, and its first line.
@@ -501,6 +545,18 @@ pub enum Event {
         messages: Vec<Message>,
         more: bool,
     },
+    /// Where messages of `bot` are missing among those held: after each of these seqs. Whole each time, and told before
+    /// the page that changes it.
+    Gaps {
+        bot: BotId,
+        after: Vec<u64>,
+    },
+    /// `Command::Around` found no such message, or no way to it.
+    NotFound {
+        bot: BotId,
+        message: String,
+        why: Trouble,
+    },
     /// These are no longer in the chat.
     Gone {
         bot: BotId,
@@ -573,6 +629,15 @@ pub enum Command {
     },
     /// Not me: end the sign-in that has arrived.
     SignInDrop,
+    /// Sign in to fleetd cloud for a page of the workspace on show, which stays: the account's workspaces are only added.
+    /// Its end comes as `calls::machines::Heard::Signed`.
+    CloudHere,
+    CloudHereCancel,
+    /// Make a workspace of the account, asked of the one of its at `from`, once; its end comes as `calls::machines::Heard::Made`.
+    CloudMake {
+        from: String,
+        name: String,
+    },
     /// Out of the workspace on show: its key given back, its store wiped. For one of the cloud account's, out of the
     /// account, and so out of all of its workspaces.
     SignOut,
@@ -594,12 +659,12 @@ pub enum Command {
     NetworkChanged,
     /// Show this workspace instead.
     Switch(String),
-    /// What this workspace is called, and its colour (`COLORS`; empty: none). One of the cloud's is renamed there, for
-    /// everyone in it. `Event::Labelled` answers.
+    /// What this workspace is called, or its colour (`COLORS`; empty: none); what isn't named stays. One of the cloud's
+    /// is renamed there, for everyone in it. `Event::Labelled` answers.
     Label {
         id: String,
-        name: String,
-        color: String,
+        name: Option<String>,
+        color: Option<String>,
     },
     /// The person's pins and sections, whole, as they now are.
     Pins(Vec<BotId>),
@@ -622,13 +687,21 @@ pub enum Command {
         bot: BotId,
         before: u64,
     },
+    /// The page after `seq`, where a gap begins.
+    Newer {
+        bot: BotId,
+        after: u64,
+    },
+    /// The page around a message of the open chat, however far back: what is between it and the rest is a gap.
+    Around {
+        bot: BotId,
+        message: String,
+    },
     /// `client_id` is made by the app, once per message; the same one again is a retry, and never sends twice.
     Send {
         bot: BotId,
         client_id: String,
-        text: String,
-        reply_to: Option<Quote>,
-        files: Vec<Upload>,
+        say: Say,
     },
     /// Not to be sent after all: a message that has not reached the hub.
     Discard {

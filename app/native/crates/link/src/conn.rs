@@ -53,7 +53,7 @@ pub struct CallError {
 }
 
 impl CallError {
-    fn new(code: &str, message: String) -> Self {
+    pub(crate) fn new(code: &str, message: String) -> Self {
         CallError {
             code: code.into(),
             message,
@@ -317,7 +317,7 @@ pub fn run<O: Owner>(target: &Target<'_>, wait: &Wait, io: &mut Io<O::Tag>, owne
         }
         link.resume = link.cursor.take().or(link.resume);
         match &lost {
-            Lost::Refused(message) => io.drop_link("forbidden", message),
+            Lost::Refused(message) => io.drop_link("refused", message),
             _ => io.drop_link(
                 "disconnected",
                 "The connection to the workspace dropped before it answered.",

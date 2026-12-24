@@ -8,10 +8,10 @@ use super::Dialog;
 use super::parts::{
     Figure, Line, Paper, Reads, Tick, dot, head, linkish, quiet, reads, say, summary, tick, xs,
 };
-use super::plot::{self, Axis, Plot, Slots};
 use super::requests::took;
 use super::trend::{self, Times};
 use crate::State as App;
+use crate::screens::blocks::plot::{self, Axis, Plot, Slots};
 use crate::screens::time::format::{day_label, ms, stamp_year, year};
 
 pub const KEY: &str = "factory.lead";
@@ -377,7 +377,7 @@ pub fn view(p: &Paper) -> El {
         }),
         picks: true,
     };
-    let body = reads(body, t, over, how, hovering, move |i| {
+    let body = reads(body, t, p.s.aimed(KEY), how, hovering, move |i| {
         [slots.at(i), TOP - 16.0]
     });
 

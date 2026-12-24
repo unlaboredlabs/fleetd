@@ -3,21 +3,27 @@
 //! What a page shows is read while it is on show (`State::tick` tells the link which), and a change is an [`Act`]: on its
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
-mod billing;
+mod audit;
+pub(crate) mod billing;
+mod browser;
 mod limits;
 pub(crate) mod money;
-mod people;
+pub(crate) mod people;
+mod share;
 mod signin;
 #[cfg(test)]
 mod tests;
+mod usage;
 
-use link::calls::admin::{Act, Ask, Heard, Of, What};
+pub(crate) use self::usage::model::ago;
+
+use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
-use link::model::{BotId, Trouble};
-use rune::{Cx, El, TextEdit, Tx, row, text};
+use link::model::{BotId, Command, Trouble};
+use rune::{Cx, El, TextEdit, Tx, row, text, text_input};
 
 use super::Part;
-use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said, to_come};
+use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said};
 use super::settings::{self, Page, admin, cloud};
 use crate::State as App;
 use crate::icons::{self, icon};
@@ -36,6 +42,10 @@ pub struct State {
     invites: Kept<Vec<EmailInvite>>,
     billing: Kept<Billing>,
     signin: Kept<SignIn>,
+    browser: browser::Mine,
+    share: share::Mine,
+    usage: usage::Mine,
+    audit: audit::Mine,
     /// On their way.
     busy: Vec<Act>,
     failed: Vec<(Act, Trouble)>,
@@ -55,7 +65,7 @@ pub struct State {
     /// Whether this workspace has a Billing at all was asked, by its id.
     asked: Option<String>,
     /// For the browser, which only a frame can open.
-    opens: Option<String>,
+    opens: Option<Once>,
 }
 
 /// The dialog over Settings.
@@ -97,6 +107,14 @@ fn shows(s: &App) -> &'static [What] {
         Page::SignIn => &[What::SignIn],
         // Who may delete the workspace, at its foot.
         Page::Billing => &[What::Billing, What::People],
+        // The people, for what Billing's foot has where there is no Billing.
+        Page::Usage => &[What::Usage, What::Slow, What::People],
+        // The people and the bots are what it is narrowed to.
+        Page::Audit => &[What::Audit, What::Ran, What::People],
+        Page::Browser => &[What::Browser],
+        Page::Share => &[What::Shares],
+        // On a machine's own page.
+        Page::Machines => &[What::Pauses],
         // A bot's own limit, and the person's.
         Page::Rules | Page::Account if cloud(s) => &[What::Billing],
         _ => &[],
@@ -120,22 +138,44 @@ impl Part for State {
         let now = shows(s);
         let mine = &mut s.screens.admin;
         if let Some(url) = mine.opens.take() {
-            let _ = tx.open_url(&url);
+            let _ = tx.open_url(&url.0);
         }
-        if mine.shows != now {
+        let turned = mine.shows != now;
+        if turned {
             mine.shows = now;
             (mine.over, mine.cap, mine.limit) = (None, None, None);
+            mine.browser.clear();
+            mine.share.clear();
+            mine.usage.clear();
+            mine.audit.clear();
             mine.failed.clear();
+            if now.contains(&What::Usage) {
+                s.send(Ask::Period(usage::days(s)).into());
+            }
+            if now.contains(&What::Audit) {
+                audit::opens(s);
+            }
             s.send(Ask::Show(now).into());
         }
-        false
+        let other = now.contains(&What::Audit) && audit::tick(s);
+        turned || other
+    }
+
+    /// Reads it again when the window is back in front: what these two show is also changed in the browser.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        let settings = &s.screens.settings;
+        if on && settings.open && matches!(settings.page, Page::SignIn | Page::Billing) {
+            again(s);
+        }
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        let over = s.screens.admin.over.as_ref()?;
         if !s.screens.settings.open {
             return None;
         }
+        let Some(over) = s.screens.admin.over.as_ref() else {
+            return usage::layer(s, cx);
+        };
         match over {
             Over::Invite { admin } => Some(people::inviting(s, cx, *admin)),
             Over::Made(link) => Some(people::made(s, cx, link)),
@@ -161,7 +201,22 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::SignIn(got) => mine.signin.heard(got),
         // Closed meanwhile: it opens all the same, as this is the only time the link is shown.
         Heard::Invited(link) => mine.over = Some(Over::Made(link)),
+        Heard::Browser(got) => mine.browser.kept.heard(*got),
+        Heard::Shares(got) => mine.share.kept.heard(got),
+        Heard::Usage(got) => mine.usage.heard(*got),
+        Heard::Slow(slow) => mine.usage.slow(slow),
+        Heard::Audit(got) => mine.audit.heard(got),
+        Heard::Exported(got) => audit::exported(s, got),
+        Heard::Ran(got) => mine.audit.ran(got),
+        Heard::Older(got) => mine.audit.older(got),
         Heard::Page(url) => mine.opens = Some(url),
+        Heard::Stopped { again } => {
+            let more = match again {
+                true => "Nothing answers on its port. Restart it from its card in the chat.",
+                false => "Nothing answers on its port. Ask the agent to share it again.",
+            };
+            s.toast = Some(Toast::new("Preview stopped", more).bad());
+        }
         Heard::Done(act, why) => done(s, act, why),
     }
 }
@@ -169,8 +224,13 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
 fn done(s: &mut App, act: Act, why: Option<Trouble>) {
     let mine = &mut s.screens.admin;
     mine.busy.retain(|a| *a != act);
+    if browser::routes(&act) {
+        browser::done(&mut mine.browser, &act, why.is_none());
+    }
     if let Some(why) = why {
-        if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
+        if let Act::Open(_) = act {
+            s.toast = Some(Toast::new("The preview didn't open", said(&why)).bad());
+        } else if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
             let fix = why.fix.unwrap_or_default();
             s.toast = Some(Toast::new(why.message, fix).bad());
         } else {
@@ -204,7 +264,7 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
                 _ => {}
             }
         }
-        _ => {}
+        _ => share::done(&mut mine.share, &act),
     }
     match (&act, &mine.over) {
         (Act::Email { to, .. }, Some(Over::Email { admin, .. })) => {
@@ -213,8 +273,14 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
             type_in(mine, "");
         }
         (Act::Remove(id), Some(Over::Remove(on))) if id == on => mine.over = None,
-        (Act::Limit { .. }, Some(Over::Limit(_))) | (Act::Delete(_), Some(Over::Delete)) => {
+        (Act::Limit { .. }, Some(Over::Limit(_))) => mine.over = None,
+        // Its key opens nothing now: this app forgets it, as leaving it does.
+        (Act::Delete(_), _) => {
             mine.over = None;
+            let id = s.workspace.clone();
+            let name = s.workspaces.iter().find(|w| w.id == id).map_or("The workspace", |w| &w.name);
+            s.toast = Some(Toast::new(format!("{name} deleted"), ""));
+            s.send(Command::Remove(id));
         }
         (Act::Resume(_), _) => {
             s.toast = Some(Toast::new("Work goes on there", "").good());
@@ -225,14 +291,20 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
 
 /// Asks for a change, once.
 fn act(s: &mut App, act: Act) {
-    let mine = &mut s.screens.admin;
-    if mine.busy.contains(&act) {
-        return;
+    if begin(&mut s.screens.admin, &act) {
+        s.send(Ask::Do(act).into());
     }
-    let kind = std::mem::discriminant(&act);
+}
+
+/// It is on its way from now on; false when it was already.
+fn begin(mine: &mut State, act: &Act) -> bool {
+    if mine.busy.contains(act) {
+        return false;
+    }
+    let kind = std::mem::discriminant(act);
     mine.failed.retain(|(a, _)| std::mem::discriminant(a) != kind);
     mine.busy.push(act.clone());
-    s.send(Ask::Do(act).into());
+    true
 }
 
 /// Reads what is on show once more.
@@ -298,12 +370,26 @@ fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &st
     kit::button(cx, key, label, Kind::Secondary, press).build()
 }
 
-/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
-fn in_front(card: impl Into<El>) -> El {
-    card.into().on_window_focus(|s: &mut App, on: bool, _: &mut Tx| {
-        if on {
-            again(s);
-        }
+/// One of several in a setting's own box, as a page's rows have it.
+pub(crate) fn boxed(
+    cx: &Cx<App>,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: impl Into<String>,
+    enabled: bool,
+    items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
+) -> El {
+    let t = theme::of(cx);
+    let (key, label) = (key.into(), label.into());
+    let out = opener(cx, key.clone(), label.clone(), chosen, enabled);
+    let out = out.h(30.0).gap(8.0).pr(8.0).mr(0.0).fill(t.field_bg);
+    let out = out.border(1.0, t.field_border);
+    if !enabled {
+        return out;
+    }
+    let out = out.hover_border(t.field_border_hover);
+    out.on_press(move |s: &mut App| {
+        s.menu = Some(Menu::new(At::Under(key.clone()), label.clone(), items.clone()));
     })
 }
 
@@ -316,24 +402,56 @@ pub(crate) fn select(
     enabled: bool,
     items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
 ) -> El {
+    let (key, label) = (key.into(), label.into());
+    let out = opener(cx, key.clone(), label.clone(), chosen, enabled);
+    if !enabled {
+        return out;
+    }
+    out.on_press(move |s: &mut App| {
+        s.menu = Some(Menu::new(At::UnderEnd(key.clone()), label.clone(), items.clone()));
+    })
+}
+
+fn opener(cx: &Cx<App>, key: String, label: String, chosen: impl Into<String>, enabled: bool) -> El {
     let t = theme::of(cx);
-    let (key, label, chosen) = (key.into(), label.into(), chosen.into());
+    let chosen = chosen.into();
     let color = if enabled { t.text } else { t.faint };
     let out = row().center().h(28.0).pl(10.0).pr(6.0).gap(4.0).radius(radius::SM);
-    let out = out.key(key.clone()).role("combobox").label(label.clone());
+    let out = out.key(key).role("combobox").label(label);
     let out = out.a11y_value(chosen.clone()).focusable(true).mr(-6.0);
     let out = out
-        .child(text(chosen).font(theme::md()).color(color))
+        .child(text(chosen).font(theme::md()).color(color).truncate().min_w(0.0).shrink())
         .child(icon(&icons::CHEVRON_DOWN, 14.0, if enabled { t.quiet } else { t.faint }));
     if !enabled {
         return out.disabled(true);
     }
-    out.hover(t.hover)
-        .hover_motion(QUICK, QUICK)
-        .on_press(move |s: &mut App| {
-            let at = At::UnderEnd(key.clone());
-            s.menu = Some(Menu::new(at, label.clone(), items.clone()));
-        })
+    out.hover(t.hover).hover_motion(QUICK, QUICK)
+}
+
+/// A field of one line for a row's end or under it, with no label of its own beside it.
+pub(crate) fn line_input(
+    cx: &Cx<App>,
+    key: &'static str,
+    label: &str,
+    edit: &TextEdit,
+    at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+) -> El {
+    let t = theme::of(cx);
+    text_input(edit, theme::md())
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(t.text)
+        .caret(t.text, t.link.alpha(0.28))
+        .on_edit(at)
+        .h(30.0)
+        .px(10.0)
+        .py(5.0)
+        .radius(radius::SM)
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_border(t.field_border_focus)
 }
 
 /// Who is in the workspace.
@@ -346,19 +464,19 @@ pub fn signin(s: &App, cx: &mut Cx<App>) -> Leaf {
     signin::page(s, cx)
 }
 
-/// Which way the agents’ browsers go out, in the cloud.
-pub fn browser(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+/// Which way the agents' browsers go out, in the cloud.
+pub fn browser(s: &App, cx: &mut Cx<App>) -> Leaf {
+    browser::page(s, cx)
 }
 
 /// Dev servers shared as links.
-pub fn share(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn share(s: &App, cx: &mut Cx<App>) -> Leaf {
+    share::page(s, cx)
 }
 
 /// Time and spend.
-pub fn usage(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn usage(s: &App, cx: &mut Cx<App>) -> Leaf {
+    usage::page(s, cx)
 }
 
 /// The plan, credits and invoices, in the cloud.
@@ -367,8 +485,8 @@ pub fn billing(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// Who did what.
-pub fn audit(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn audit(s: &App, cx: &mut Cx<App>) -> Leaf {
+    audit::page(s, cx)
 }
 
 /// Whether this person has a Billing here: fleetd's computers are on for the workspace, and they run it. Not until it has
@@ -378,7 +496,12 @@ pub(crate) fn sells(s: &App) -> bool {
 }
 
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
-#[allow(dead_code)] // the bot's own pages take it next
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
+}
+
+/// The person's own spend limit in the workspace on show, a line for Account; nothing while none is set for them. What it
+/// says is read while Account is on show, as the rest here is.
+pub fn account_limit(s: &App, cx: &Cx<App>) -> Option<El> {
+    limits::of_mine(s, cx)
 }

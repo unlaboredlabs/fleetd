@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/link", "crates/pages", "crates/ui", "crates/app", "bench/window", "bench/probe"]
 # `cargo build` and `cargo check` mean the app; the bench is named: -p bench-window.
 default-members = ["crates/link", "crates/pages", "crates/ui", "crates/app"]
+exclude = [".rune"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,13 +15,15 @@ publish = false
 link = { path = "crates/link" }
 pages = { path = "crates/pages" }
 ui = { path = "crates/ui" }
-# One commit of Rune's `dev`, everywhere. Features are named one by one: each costs size (bench/README.md).
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
-  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "gif", "icons", "jpeg", "metal-backend", "png", "retained-paint",
+# One commit of Rune's `dev` with our changes on it: ./rune.sh names the commit and puts it there. Run it first.
+# Features are named one by one: each costs size (bench/README.md).
+rune = { path = ".rune/crates/rune", default-features = false, features = [
+  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "gif", "icons", "jpeg", "macos-media", "media", "metal-backend", "png", "retained-paint",
   "partial-damage", "text-edit", "text-full", "text-selection", "uber-shaders", "virtual-list", "webp", "x11",
 ] }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-notify = { path = ".rune/crates/rune-notify" }
+rune-objc = { path = ".rune/crates/rune-objc" }
+rune-markdown = { path = ".rune/crates/rune-markdown" }
 libc = "0.2"
 
 [profile.dev]
@@ -37,3 +40,19 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Pictures decode with these five: built for speed, a 48-megapixel photo shows in 2.3 s, not 3.0, for 0.3 MB more.
+[profile.release.package.rune-image]
+opt-level = 3
+
+[profile.release.package.rune-codecs]
+opt-level = 3
+
+[profile.release.package.rune-jpeg]
+opt-level = 3
+
+[profile.release.package.rune-deflate]
+opt-level = 3
+
+[profile.release.package.rune-webp]
+opt-level = 3

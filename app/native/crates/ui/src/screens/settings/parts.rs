@@ -15,7 +15,7 @@ use rune::{
 
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Kind, Menu};
+use crate::kit::{self, Item, Kind, Menu, Selects};
 use crate::screens::Act;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
@@ -29,15 +29,18 @@ pub(super) fn tight(mut style: TextStyle, em: f32) -> TextStyle {
 pub enum Tone {
     #[default]
     Quiet,
+    /// Under way.
+    Accent,
     Success,
     Warning,
     Danger,
 }
 
 impl Tone {
-    pub(super) fn color(self, t: &Theme) -> Color {
+    pub(crate) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
+            Tone::Accent => t.accent,
             Tone::Success => t.success,
             Tone::Warning => t.warning,
             Tone::Danger => t.danger,
@@ -134,12 +137,6 @@ impl From<El> for Leaf {
     fn from(el: El) -> Leaf {
         leaf().child(el)
     }
-}
-
-/// The empty place of a page nobody has written yet.
-pub fn to_come<S>(cx: &Cx<S>) -> Leaf {
-    let says = "This page isn’t in this app yet. Open it in fleetd.";
-    leaf().child(plain_card(cx).child(note(cx, says)))
 }
 
 pub struct Card {
@@ -245,6 +242,7 @@ impl From<Card> for El {
 pub struct Row {
     t: &'static Theme,
     title: String,
+    mark: Option<Option<Tone>>,
     reveal: Option<String>,
     hint: Option<String>,
     line: Option<El>,
@@ -257,6 +255,7 @@ pub fn setting<S>(cx: &Cx<S>, title: impl Into<String>) -> Row {
     Row {
         t: theme::of(cx),
         title: title.into(),
+        mark: None,
         reveal: None,
         hint: None,
         line: None,
@@ -266,6 +265,11 @@ pub fn setting<S>(cx: &Cx<S>, title: impl Into<String>) -> Row {
 }
 
 impl Row {
+    /// How what it is about stands, as a dot before its title: quiet is ready, none is not there yet.
+    pub fn mark(mut self, tone: Option<Tone>) -> Self {
+        self.mark = Some(tone);
+        self
+    }
     pub fn reveal(mut self, name: impl Into<String>) -> Self {
         self.reveal = Some(name.into());
         self
@@ -283,7 +287,7 @@ impl Row {
         let line = kit::said(self.t, words.as_ref(), theme::sm(), tone.color(self.t));
         let line = line.wrap();
         self.line = Some(match tone {
-            Tone::Quiet => line,
+            Tone::Quiet | Tone::Accent => line,
             Tone::Success | Tone::Warning => line.role("status"),
             Tone::Danger => line.role("alert"),
         });
@@ -309,7 +313,14 @@ impl From<Row> for El {
     fn from(it: Row) -> El {
         let t = it.t;
         let title = text(it.title.clone()).font(theme::md()).color(t.text).wrap();
-        let title = hinted(t, title, it.hint, it.controls.is_empty());
+        let mut title = hinted(t, title, it.hint, it.controls.is_empty());
+        if let Some(tone) = it.mark {
+            let dot = el().size(8.0, 8.0).radius(4.0).absolute(-20.0, 6.0);
+            title = el().child(title).child(match tone {
+                Some(tone) => dot.fill(tone.color(t)),
+                None => dot.border(1.5, t.faint),
+            });
+        }
         let words = col().grow(1.0).min_w(0.0).items_start().gap(2.0).child(title);
         let mut head = row()
             .w_full()
@@ -322,6 +333,9 @@ impl From<Row> for El {
             head = head.child(row().items_center().gap(8.0).children(it.controls));
         }
         let mut out = col().w_full().role("group").label(it.title).child(head);
+        if it.mark.is_some() {
+            out = out.pl(20.0);
+        }
         if let Some(name) = it.reveal {
             out = out.key(name);
         }
@@ -549,7 +563,7 @@ pub fn notice<S>(cx: &Cx<S>, tone: Tone, words: impl Into<String>, action: Optio
         Tone::Danger => (&icons::CIRCLE_ALERT, 0.08, "alert"),
         _ => (&icons::TRIANGLE_ALERT, 0.09, "status"),
     };
-    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selectable(true);
+    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selects(t);
     let mark = icon(glyph, 14.0, color);
     let out = row().w_full().gap(8.0).px(10.0).py(6.0).radius(radius::SM);
     let out = out.fill(color.alpha(tint)).role(role);
@@ -706,7 +720,8 @@ pub(super) fn glyph_in<S, M>(
     }
 }
 
-/// One of a few, all in sight. `pick` gets the one pressed.
+/// One of a few, all in sight. Tab stops at the chosen one; the arrows, Home and End go to another and choose it.
+/// `pick` gets the one chosen.
 pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     cx: &Cx<S>,
     key: &str,
@@ -715,26 +730,61 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     chosen: T,
     pick: impl Fn(&mut S, T) + Clone + 'static,
 ) -> El {
+    choice_if(cx, key, label, all, chosen, true, pick)
+}
+
+/// A `choice` that is only shown while not `enabled`: which one is chosen still reads.
+pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
+    cx: &Cx<S>,
+    key: &str,
+    label: &str,
+    all: &[(T, &str)],
+    chosen: T,
+    enabled: bool,
+    pick: impl Fn(&mut S, T) + Clone + 'static,
+) -> El {
     let t = theme::of(cx);
     let one = |(it, words): &(T, &str)| {
         let (it, on, pick) = (*it, *it == chosen, pick.clone());
-        let words = String::from(*words);
-        let style = theme::md().medium();
-        let label = text(words.clone()).font(style).color(if on { t.text } else { t.quiet });
-        let out = row().center().h(28.0).px(12.0).radius(radius::SM).hover_group();
-        out.key(format!("{key}.{words}"))
+        let color = match (on, enabled) {
+            (true, true) => t.text,
+            (false, false) => t.faint,
+            _ => t.quiet,
+        };
+        let label = text(words.to_string()).font(theme::md().medium()).color(color);
+        let out = row().center().h(28.0).px(12.0).radius(radius::SM);
+        let out = out
+            .key(format!("{key}.{words}"))
             .role("radio")
-            .label(words)
+            .label(words.to_string())
             .checked(on)
-            .focusable(true)
-            .fill(if on { t.sheet } else { t.sheet.alpha(0.0) })
+            .fill(if on { t.sheet } else { t.sheet.alpha(0.0) });
+        if !enabled {
+            return out.disabled(true).child(label);
+        }
+        out.focusable(true)
+            .hover_group()
             .hover_motion(QUICK, QUICK)
             .child(label.group_color(t.text))
-            .on_press(move |s: &mut S| pick(s, it))
+            .on_press(move |s: &mut S| {
+                if !on {
+                    pick(s, it);
+                }
+            })
     };
     let out = row().gap(2.0).padding(2.0).radius(radius::MD);
     let out = out.fill(t.settings_fill).role("radiogroup").label(label);
-    out.key(key.to_string()).children(all.iter().map(one))
+    let out = out.key(key.to_string()).children(all.iter().map(one));
+    let seat = all.iter().find(|(it, _)| *it == chosen);
+    let seat = seat.map(|(_, words)| format!("{key}.{words}")).unwrap_or_default();
+    // An arrow presses the one it goes to. Found by the search, the first has the keyboard: it belongs to the one chosen.
+    out.focus_group()
+        .focus_group_active(seat.clone())
+        .on_focus_within_change_any(move |came, tx: &mut Tx| {
+            if came && tx.focus_visible() && !seat.is_empty() && tx.focused() != Some(&seat) {
+                tx.focus(seat.clone(), true);
+            }
+        })
 }
 
 /// What a page has read from the workspace. It stays when a later read fails or the link goes.

@@ -116,7 +116,20 @@ const diff = TEST.map((l) => l.startsWith("hunk") ? { kind: "hunk", old: o, new:
 const pull = "https://github.com/acme/storefront/pull/214";
 const lanes = [...orderOf.order.lanes, ...orderOf.doneLanes] as { taskId: string; title: string }[];
 const names = [...lanes.map((l) => ({ id: l.taskId, title: l.title })), { id: "W1", title: orderOf.order.title }];
+// What is pinned in the chat, newest first: the lead's words, the person's own, and somebody else's from last year.
+const pin = (messageId: string, author: string, ago: number, text: string, by: object, more = {}) => ({
+  messageId, seq: Number(messageId.slice(1)), author, text, createdAt: iso(ago), pinnedAt: iso(ago - 2 * MIN), pinnedBy: by, ...more,
+});
+const DAY = 24 * 60 * MIN;
+const ada = { personId: "ada", name: "Ada Okafor" };
+const pins = [
+  pin("m1", "lead", 15 * MIN, "Share card is built. Two calls before I ship it: 1. Copy link: publish a frozen PNG at a public URL? 2. Headline: how literal should it be, and who signs it off", ada),
+  pin("m7", "human", 5 * MIN, "actually nvm the second email, it's being deleted", ada, { by: "laptop" }),
+  pin("m3", "lead", 12 * DAY, "Releases go out on Tuesdays and Thursdays before noon, never on a Friday.", ada),
+  pin("m2", "human", 400 * DAY, "The brand colours, the logo and the fonts are in the shared folder.", ada, { person: ada }),
+];
 const mine = [
+  answer("chat_message_pins", { projectRef }, { pins }),
   answer("names_get", undefined, { names }),
   answer("task_get", { taskId: first.taskId }, { task: task(first, { pr: pull, result: { at: first.endedAt, status: "done", tail: report, parts: [{ kind: "text", text: report }], prUrl: pull, files, commits } }) }),
   answer("task_get", { taskId: second.taskId }, { task: task(second, { kind: "read", state: "failed", size: undefined, result: { at: second.endedAt, status: "failed", tail: "" } }) }),
@@ -127,10 +140,10 @@ const mine = [
   answer("session_prompt_get", { machineId: "devbox", threadId: thread1 }, session(thread1)),
   answer("session_prompt_get", ref(first), session(ref(first).threadId)),
   answer("browser_sessions", { projectRef }, {
-    retention: { days: 14 }, waits: [],
+    retention: { maxGbPerProject: 5, retentionDays: 14 }, waits: [],
     sessions: [{ sessionId: "Bda813e7bb3877f4fca5494357cb97cbf", projectRef, threadId: ref(first).threadId, taskId: first.taskId, purpose: "Open a receipt of the live shop", state: "recorded", control: "agent", startedAt: iso(25 * MIN), endedAt: iso(20 * MIN), machineId: "devbox", files: [{ file: "actions", bytes: 2506 }, { file: "video", bytes: 129334 }] }],
   }),
 ];
 fixture.calls = [...mine, ...calls];
-fixture.state.features = [...fixture.state.features, "browser_sessions", "names"];
+fixture.state.features = [...fixture.state.features, "browser_sessions", "names", "chat_find_pins"];
 writeFileSync(out, JSON.stringify(fixture));

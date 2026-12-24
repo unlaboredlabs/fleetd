@@ -9,7 +9,7 @@ use super::{Look, capsule};
 use crate::State;
 use crate::icons;
 use crate::kit::icon_button;
-use crate::screens::Offer;
+use crate::screens::{Offer, Screen};
 use crate::screens::palette::Group;
 use crate::theme::{self, QUICK, Weight};
 use crate::words;
@@ -63,7 +63,7 @@ fn approvals(items: &[&Item]) -> String {
 }
 
 /// The questions in a bubble's words: its list's items that ask, else one for a line that ends in a question.
-fn questions(words: &str, asks: bool) -> usize {
+pub(crate) fn questions(words: &str, asks: bool) -> usize {
     let mark = |line: &str| {
         line.split_whitespace()
             .any(|w| w.trim_end_matches(['*', '_', '`', ')', '"']).ends_with('?'))
@@ -121,7 +121,10 @@ fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     if !super::open_bot(s).is_some_and(|b| b.needs_you) {
         return None;
     }
-    for m in s.messages.iter().rev() {
+    // No further back than messages are missing: one of them may have answered.
+    let whole = s.screens.chat.gaps.last().copied().unwrap_or(0);
+    let known = s.messages.iter().rev().take_while(|m| m.seq == 0 || m.seq > whole);
+    for m in known {
         match m.author {
             Author::Human if m.mine => return None,
             Author::Lead if m.relay.is_none() => {}
@@ -160,7 +163,10 @@ pub(super) fn offer(s: &State) -> Option<Offer> {
         detail: String::new(),
         group: Group::Actions,
         also: &["question", "approve", "answer"],
-        run: std::rc::Rc::new(move |s, tx| next(s, &at, tx)),
+        run: std::rc::Rc::new(move |s, tx| {
+            s.turn(Screen::Chat);
+            next(s, &at, tx);
+        }),
     })
 }
 
@@ -191,11 +197,13 @@ pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> 
             .h(28.0)
             .px(12.0)
             .gap(8.0)
+            .shrink()
             .min_w(0.0)
             .role("status")
             .label(label)
             .child(
                 row()
+                    .shrink()
                     .min_w(0.0)
                     .gap(4.0)
                     .child(

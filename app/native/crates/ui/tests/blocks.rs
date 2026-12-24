@@ -543,3 +543,52 @@ fn a_pull_requests_card_says_where_it_stands() {
         "what waits for you leads: {needs:#?}"
     );
 }
+
+#[test]
+fn a_question_is_put_away_once_and_comes_back_when_that_failed() {
+    let (mut rt, sent) = asked(
+        r#"[{"v":1,"kind":"ask","question":"Which one?","options":["The first","The second"]}]"#,
+    );
+    let told = || {
+        let all = sent.try_iter().filter_map(|c| match c {
+            Command::Ask(link::calls::Ask::Agents(agents::Ask::Dismiss {
+                message, part, ..
+            })) => Some(format!("away {message} {part}")),
+            Command::Send { say, .. } => Some(say.text),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    press(&mut rt, "m.0.off");
+    press(&mut rt, "m.0.off");
+    press(&mut rt, "m.0.1");
+    assert_eq!(told(), ["away m 0"], "and no answer to one on its way out");
+    let why = link::conn::CallError {
+        code: "offline".into(),
+        message: "No connection".into(),
+        fix: None,
+        reason: None,
+    };
+    let heard = link::calls::Heard::Agents(agents::Heard::NotDismissed(why));
+    rt.update(move |s, _| s.apply(Event::Heard(heard.clone())));
+    settle(&mut rt);
+    press(&mut rt, "m.0.1");
+    assert_eq!(told(), ["The second"]);
+}
+
+/// A table of words wraps them and stays in the page; one of many columns keeps them whole and scrolls to its last.
+#[test]
+fn a_table_too_wide_for_the_page_scrolls_and_one_of_words_wraps() {
+    fn view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        let row = |cell: &str, n| format!("|{}\n", format!(" {cell} |").repeat(n));
+        let table = |cell: &str, n| row("Memory", n) + &row("---", n) + &row(cell, n);
+        let long =
+            "A sentence that alone is longer than half of this page is wide, twice over and more.";
+        let words = table(long, 2) + "\n" + &table("1,024.5 MB", 12);
+        blocks::document(s, cx, "t", &words.into(), 500.0)
+    }
+    let mut rt = Runtime::new(State::default(), view, (500.0, 600.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    let most = ["t.0.", "t.1."].map(|key| rt.scroll_max_f64(key).expect(key).0);
+    assert!(most[0] == 0.0 && most[1] > 100.0, "{most:?}");
+}

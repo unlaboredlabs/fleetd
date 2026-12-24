@@ -4,7 +4,7 @@ use link::calls::Ask as Any;
 use link::json::Json;
 use link::model::{Bot, Command};
 use link::wire::Wire;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 
 use super::*;
 
@@ -94,6 +94,18 @@ fn list() -> Heard {
         ]}"#,
     );
     Heard::List(bot(), Ok(list))
+}
+
+/// Geist has no thin space: one beside a name showed as a box until the system's fonts were read.
+#[test]
+fn a_name_keeps_its_distance_with_a_space_the_apps_type_has() {
+    let list = read(r#"{"items":[{"id":1,"text":"Ask T7 and T8 to ship","state":"doing"}]}"#);
+    let names = [("T7", "Shop"), ("T8", "Till")].map(|(id, name)| (id.into(), name.into()));
+    let heard = vec![Heard::List(bot(), Ok(list)), Heard::Names(names.into())];
+    let (rt, _sent) = window(Tab::Plan, heard);
+    let words = "Ask \u{a0}Shop\u{a0} and \u{a0}Till\u{a0} to ship";
+    let all: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(all.iter().any(|t| t == words), "{all:?}");
 }
 
 #[test]
@@ -311,6 +323,65 @@ fn an_id_opens_the_decision_it_names() {
     assert!(rt.presented("decided.api.path@project").is_some());
 }
 
+/// The whole window, its panel beside the chat, with nothing but the app's own tick moving it.
+fn whole(tab: Tab, bots: &[BotId], heard: Vec<Heard>) -> Runtime<App> {
+    let one = |id: &BotId| Bot { id: id.clone(), ..Bot::default() };
+    let mut s = App {
+        bots: bots.iter().map(one).collect(),
+        known: true,
+        open: Some(bot()),
+        ..App::default()
+    };
+    heard.into_iter().for_each(|h| super::heard(&mut s, h));
+    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+    rt.window_focus(true);
+    ticks(&mut rt, 0.0);
+    rt.update(|s, tx| go(s, Place::Tab(bot(), tab), tx));
+    ticks(&mut rt, 1.0);
+    rt
+}
+
+fn ticks(rt: &mut Runtime<App>, from: f64) {
+    for i in 0..4 {
+        let now = from + f64::from(i) * 0.2;
+        rt.update_if(|s, tx| crate::poll(s, now, tx));
+        rt.frame(now);
+    }
+}
+
+#[test]
+fn a_decision_named_in_the_plan_opens_among_the_decisions() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
+    assert!(rt.presented("plan.todo.1").is_some());
+    rt.update(|s, tx| show_decision(s, &bot(), "D1", tx));
+    ticks(&mut rt, 2.0);
+    assert!(rt.presented("decided.api.path@project").is_some());
+    // Gone back to later, History begins with what happened.
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::Plan), tx));
+    ticks(&mut rt, 3.0);
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::History), tx));
+    ticks(&mut rt, 4.0);
+    assert!(rt.presented("decided.api.path@project").is_none());
+}
+
+#[test]
+fn another_bot_shows_its_own_rows() {
+    let other = BotId { project: "billing".into(), ..bot() };
+    let theirs = read(r#"{"items":[{"id":1,"text":"Send the invoices","state":"doing"}]}"#);
+    let ours = read(r#"{"items":[{"id":1,"text":"Ship the shop","state":"doing"}]}"#);
+    let heard = vec![Heard::List(bot(), Ok(ours)), Heard::List(other.clone(), Ok(theirs))];
+    let mut rt = whole(Tab::Plan, &[bot(), other.clone()], heard);
+    let shows = |rt: &Runtime<App>, words: &str| {
+        let all = rt.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words))
+    };
+    assert!(shows(&rt, "Ship the shop"));
+    rt.update(|s, _| s.open_chat(other.clone(), None));
+    ticks(&mut rt, 2.0);
+    assert!(shows(&rt, "Send the invoices"));
+    assert!(!shows(&rt, "Ship the shop"));
+}
+
 #[test]
 fn a_line_of_history_opens_its_message_further_back() {
     let letters = |from: u64, n: u64, more: bool| -> link::calls::plan::Letters {
@@ -344,4 +415,129 @@ fn a_line_of_history_opens_its_message_further_back() {
     assert_eq!(told(&sent), [r#"LettersBefore("M40")"#]);
     page(&mut rt, Some("M40"), letters(40, 39, false), 5.0);
     assert!(rt.presented("letters.M12").is_some());
+}
+
+#[test]
+fn a_decision_the_plan_names_is_read_without_history() {
+    let list = read(r#"{"items":[{"id":1,"text":"Merge as D2 says","state":"doing"}]}"#);
+    let (mut rt, sent) = window(Tab::Plan, vec![Heard::List(bot(), Ok(list))]);
+    assert_eq!(told(&sent), ["show Some((true, true, false, None))"]);
+    // An item that names none asks for none.
+    rt.update(|s, _| super::heard(s, self::list()));
+    pass(&mut rt, 2.0, 2.5);
+    assert_eq!(told(&sent), ["show Some((true, false, false, None))"]);
+}
+
+fn escape(rt: &mut Runtime<App>, now: f64) {
+    rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+    ticks(rt, now);
+}
+
+#[test]
+fn escape_goes_from_the_decisions_to_what_happened_and_then_closes_the_panel() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![page(None, 1..3, false), decided()]);
+    rt.update(|s, tx| show_decision(s, &bot(), "D2", tx));
+    ticks(&mut rt, 2.0);
+    let row = "decided.merge.style@project";
+    press(&mut rt, &format!("{row}/Change…"), 3.0);
+    assert!(rt.presented("decided.why").is_some());
+    let [x, y, w, h] = rt.presented("decided.list").unwrap().0;
+    let mut back = |now| {
+        // A press under the last row, where nothing takes keys.
+        rt.pointer_down(x + w / 2.0, y + h - 8.0);
+        rt.pointer_up(x + w / 2.0, y + h - 8.0);
+        escape(&mut rt, now);
+        ["decided.why", row, "history.decisions"].map(|key| rt.presented(key).is_some())
+    };
+    assert_eq!(back(5.0), [false, true, false]);
+    assert_eq!(back(6.0), [false, false, true]);
+    assert_eq!(back(7.0), [false, false, false]);
+}
+
+#[test]
+fn escape_leaves_the_decisions_from_the_search_and_when_there_are_none() {
+    let empty = Heard::Decisions(bot(), Ok((Vec::new(), false)));
+    for heard in [vec![decided()], vec![empty], Vec::new()] {
+        let mut all = vec![page(None, 1..3, false)];
+        all.extend(heard);
+        let mut rt = whole(Tab::History, &[bot()], all);
+        press(&mut rt, "history.decisions", 2.0);
+        assert!(rt.presented("history.decisions").is_none());
+        if rt.presented("decided.search").is_some() {
+            press(&mut rt, "decided.search", 3.0);
+        }
+        escape(&mut rt, 4.0);
+        assert!(rt.presented("history.decisions").is_some());
+    }
+}
+
+#[test]
+fn an_undo_never_reaches_another_workspace() {
+    let (mut rt, sent) = window(Tab::Plan, vec![list()]);
+    press(&mut rt, "plan.todo.2/delete", 2.0);
+    assert!(rt.state.toast.is_some());
+    told(&sent);
+    let there = link::model::Event::Workspaces {
+        all: Vec::new(),
+        current: "two".into(),
+        me: Default::default(),
+    };
+    rt.update(|s, _| s.apply(there));
+    pass(&mut rt, 3.0, 4.0);
+    assert!(rt.state.toast.is_none());
+    let asked = told(&sent);
+    assert!(asked.iter().all(|a| !a.starts_with("remove") && !a.starts_with("keep")), "{asked:?}");
+}
+
+#[test]
+fn a_message_looked_for_waits_while_other_things_are_on_show() {
+    let dm = r#"{"id":"M90","from":{"taskId":"T1"},"text":"hi","sentAt":"2026-12-20T08:00:00Z","to":[{"taskId":"T2","outcome":"queued"}]}"#;
+    let newest = Heard::Letters {
+        bot: bot(),
+        of: None,
+        before: None,
+        got: Ok(read(&format!(r#"{{"messages":[{dm}],"more":true,"total":99}}"#))),
+    };
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 1..3, false)]);
+    let look_for = |s: &mut App, id: &str| {
+        s.screens.plan.letters(&bot(), |h| h.goto(Some(id.into())));
+        feed::pick(s, Some(Kind::Messages));
+    };
+    rt.update(|s, _| look_for(s, "M12"));
+    pass(&mut rt, 2.0, 2.5);
+    // Back at everything before the page came: the link has no messages on show to read more of.
+    rt.update(|s, _| feed::pick(s, None));
+    pass(&mut rt, 3.0, 3.5);
+    told(&sent);
+    rt.update(|s, _| super::heard(s, newest));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(told(&sent).iter().all(|a| !a.starts_with("LettersBefore")));
+    rt.update(|s, _| feed::pick(s, Some(Kind::Messages)));
+    pass(&mut rt, 5.0, 6.0);
+    assert!(told(&sent).contains(&r#"LettersBefore("M90")"#.to_string()));
+}
+
+#[test]
+fn the_palette_opens_what_happened_and_the_decisions_each_for_itself() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
+    let mut now = 2.0;
+    let mut pick = |words: &str| {
+        rt.update(|s, tx| {
+            crate::commands::run(s, crate::commands::Command::Palette, tx);
+        });
+        ticks(&mut rt, now);
+        for key in words.chars().map(|c| rune::Key::Text(c.to_string())).chain([rune::Key::Enter]) {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            now += 0.1;
+            rt.frame(now);
+        }
+        now += 1.0;
+        ticks(&mut rt, now);
+        now += 1.0;
+        assert_eq!(rt.state.screens.plan.tab, Some(Tab::History));
+        rt.presented("decided.merge.style@project").is_some()
+    };
+    assert!(pick("decisions"));
+    assert!(!pick("history"));
+    assert!(pick("decisions"));
 }

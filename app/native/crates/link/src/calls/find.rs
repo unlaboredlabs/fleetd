@@ -378,7 +378,8 @@ fn read<T: Wire>(answer: Result<Json<'_>, CallError>) -> Option<T> {
     answer.ok().and_then(T::wire)
 }
 
-fn files(out: FilesOut) -> Vec<File> {
+/// What the hub lists of a bot's files, both kinds in one.
+pub fn files(out: FilesOut) -> Vec<File> {
     let written = out.artifacts.into_iter().map(|a| File {
         id: a.name,
         title: a.newest.title,

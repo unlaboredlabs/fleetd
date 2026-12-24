@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::book::{Book, label, named_after};
 use crate::calls::approvals::{Approvals, Calls, Done};
+use crate::calls::machines::Heard;
 use crate::calls::{self, Areas};
 use crate::cloud::{self, Account, Cancel, Config, Joined, SignedIn};
 use crate::conn::{self, CallError, Io, Owner, Target, Turn};
@@ -17,7 +18,7 @@ use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{self, tries};
 use crate::model::{
-    AccountTakes, COLORS, Command, Conn, Event, PairStart, Person, SignInStep, Trouble,
+    AccountTakes, COLORS, Command, Conn, Event, KeyStore, PairStart, Person, SignInStep, Trouble,
 };
 use crate::net::{Wait, Waker};
 use crate::pair::{self, trouble};
@@ -49,7 +50,7 @@ enum Job {
 
 /// What a thread of its own came back with.
 enum Did {
-    Key(String, Result<Option<Secret>, String>),
+    Key(String, Result<Option<Secret>, String>, KeyStore),
     Look(PairStart),
     Paired(Result<Joined, Trouble>),
     Setup(Result<String, Trouble>),
@@ -59,7 +60,7 @@ enum Did {
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
     Finished(Result<Account, Trouble>),
     /// A workspace's new name and colour, taken or not where it is named.
-    Label(String, String, String, Result<(), Trouble>),
+    Label(String, Option<String>, Option<String>, Result<(), Trouble>),
     Takes(Result<AccountTakes, Trouble>),
     /// The cloud has deleted the account, or why it hasn't.
     Deleted(Result<(), Trouble>),
@@ -67,6 +68,8 @@ enum Did {
     Name(String, String),
     /// The keyring asks the person for its password, or is done asking.
     Asks(bool),
+    /// A new workspace of the account.
+    Made(Result<Joined, Trouble>),
 }
 
 struct Queue {
@@ -150,6 +153,9 @@ struct App {
     signing: Option<SignIn>,
     /// Counts sign-ins: what an earlier one still says is nobody's.
     sign_in: u64,
+    /// It is a page's own (`Command::CloudHere`), not the sign-in screen's.
+    here: bool,
+    making: bool,
 }
 
 fn cloud(book: &Book, config: &Option<Config>) -> Event {
@@ -157,6 +163,10 @@ fn cloud(book: &Book, config: &Option<Config>) -> Event {
         available: config.is_some(),
         email: book.email.clone(),
     }
+}
+
+fn not_set_up() -> Trouble {
+    trouble("", "This app isn't set up to sign in to fleetd.", "")
 }
 
 fn no_account() -> Trouble {
@@ -254,6 +264,8 @@ impl App {
             go: None,
             signing: None,
             sign_in: 0,
+            here: false,
+            making: false,
         }
     }
 
@@ -302,7 +314,8 @@ impl App {
         let keys = self.keys.clone();
         self.handle.aside("key", move || {
             let key = keys.get(&id);
-            Did::Key(id, key)
+            let store = keys.kept(&id);
+            Did::Key(id, key, store)
         });
     }
 
@@ -365,9 +378,7 @@ impl App {
             return;
         }
         self.drop(&ids, tell);
-        if let Some(space) = &mut self.space {
-            space.news = true;
-        }
+        self.renew();
     }
 
     /// The account's workspaces.
@@ -460,7 +471,7 @@ impl App {
                     self.go = Some(Go::Dial);
                 }
             }
-            Command::Label { id, name, color } => self.label(id, &name, color),
+            Command::Label { id, name, color } => self.label(id, name, color),
             Command::SignOut => match self.book.now() {
                 Some(entry) if entry.cloud => self.leave(self.brought(), true),
                 Some(entry) => self.leave(vec![entry.id.clone()], true),
@@ -523,19 +534,22 @@ impl App {
                 Ok((hub, key, name))
             }),
 
-            Command::SignIn => self.sign_in(),
-            Command::SignInCancel => match &self.signing {
-                Some(SignIn::Browser { cancel, .. }) => cancel.cancel(),
-                _ => self.not_me(),
-            },
+            Command::SignIn => self.sign_in(false),
+            Command::CloudHere => self.sign_in(true),
+            Command::SignInCancel if !self.here => self.cancel(),
+            Command::CloudHereCancel if self.here => self.cancel(),
             Command::SignInReopen => {
                 if let Some(SignIn::Browser { url, .. }) = &self.signing
                     && !url.is_empty()
+                    && !self.here
                 {
                     cloud::browse(url);
                 }
             }
-            Command::SignInDrop => self.not_me(),
+            Command::SignInDrop if !self.here => self.not_me(),
+            // The other's sign-in is none of theirs.
+            Command::SignInCancel | Command::CloudHereCancel | Command::SignInDrop => {}
+            Command::CloudMake { from, name } => self.make(from, name),
             Command::SignInFinish { join, make } => self.finish(join, make),
 
             command => {
@@ -548,23 +562,26 @@ impl App {
     }
 
     /// The cloud names its workspaces for everyone in them, so it is asked first; refused, nothing changes here.
-    fn label(&mut self, id: String, name: &str, color: String) {
+    fn label(&mut self, id: String, name: Option<String>, color: Option<String>) {
         let Some(entry) = self.book.all.iter().find(|e| e.id == id) else {
             return;
         };
-        let Some(name) = label(name).filter(|_| color.is_empty() || COLORS.contains(&&*color))
-        else {
+        let known = |c: &String| c.is_empty() || COLORS.contains(&&**c);
+        let fine = color.as_ref().is_none_or(known);
+        let named = name.as_deref().map(label);
+        if !fine || named == Some(None) {
             let why = trouble("", "Use a name of 1 to 40 characters.", "");
             return self.say(Event::Labelled(id, Some(why)));
-        };
-        if !entry.cloud || entry.name == name {
-            return self.did(Did::Label(id, name, color, Ok(())));
         }
+        let name = match named.flatten() {
+            Some(name) if entry.cloud && entry.name != name => name,
+            name => return self.did(Did::Label(id, name, color, Ok(()))),
+        };
         let (dir, hub) = (self.dir.clone(), entry.hub.clone());
         self.handle.aside("rename", move || {
             let body = Obj::new().str("name", &name).end();
             let got = cloud::team(&dir, &hub, TEAM, Some(&body));
-            Did::Label(id, name, color, got.map(drop))
+            Did::Label(id, Some(name), color, got.map(drop))
         });
     }
 
@@ -583,14 +600,17 @@ impl App {
     }
 
     /// Changes a workspace's line in the book, and tells the window.
-    fn relabel(&mut self, id: &str, name: &str, color: Option<Option<String>>) {
-        let entry = self.book.all.iter_mut().find(|e| e.id == id);
-        let (Some(entry), Some(name)) = (entry, label(name)) else {
+    fn relabel(&mut self, id: &str, name: Option<&str>, color: Option<String>) {
+        let Some(entry) = self.book.all.iter_mut().find(|e| e.id == id) else {
             return;
         };
         let was = entry.clone();
-        entry.name = name;
-        entry.color = color.unwrap_or(entry.color.take());
+        if let Some(name) = name.and_then(label) {
+            entry.name = name;
+        }
+        if let Some(color) = color {
+            entry.color = (!color.is_empty()).then_some(color);
+        }
         if *entry != was {
             self.book.save(&self.dir);
             if let Some(space) = &mut self.space {
@@ -621,22 +641,42 @@ impl App {
         });
     }
 
-    fn sign_in(&mut self) {
+    /// Tells whoever asked for a sign-in how it goes; a page is told only its end.
+    fn step(&self, here: bool, step: SignInStep) {
+        let end = match step {
+            step if !here => return self.say(Event::SignIn(step)),
+            SignInStep::Waiting { .. } | SignInStep::Arrived { .. } => return,
+            SignInStep::Done { .. } => Ok(()),
+            SignInStep::Cancelled => Err(None),
+            SignInStep::Failed(why) => Err(Some(why)),
+        };
+        self.say(Event::Heard(calls::Heard::Machines(Heard::Signed(end))));
+    }
+
+    fn sign_in(&mut self, here: bool) {
         let Some(config) = self.config.clone() else {
-            let why = trouble("", "This app isn't set up to sign in to fleetd.", "");
-            return self.say(Event::SignIn(SignInStep::Failed(why)));
+            return self.step(here, SignInStep::Failed(not_set_up()));
         };
         if matches!(self.signing, Some(SignIn::Finishing)) {
+            if here != self.here {
+                let why = trouble("", "Another sign-in is just being finished.", "Try again.");
+                self.step(here, SignInStep::Failed(why));
+            }
             return;
         }
+        // One at a time: the other's ends.
+        if self.signing.is_some() && here != self.here {
+            self.step(self.here, SignInStep::Cancelled);
+        }
         self.not_me();
+        self.here = here;
         self.sign_in += 1;
         let run = self.sign_in;
         let wait = match Wait::new() {
             Ok(wait) => wait,
             Err(e) => {
                 let why = trouble("", format!("fleetd couldn't start the sign-in: {e}."), "");
-                return self.say(Event::SignIn(SignInStep::Failed(why)));
+                return self.step(here, SignInStep::Failed(why));
             }
         };
         let cancel = Cancel::new(&wait);
@@ -653,6 +693,18 @@ impl App {
             let page = |url| handle.push(Job::Did(Did::Page(run, url)));
             Did::Arrived(run, cloud::sign_in(&config, &wait, &cancel, page))
         });
+    }
+
+    fn cancel(&mut self) {
+        match &self.signing {
+            Some(SignIn::Browser { cancel, .. }) => cancel.cancel(),
+            _ => self.not_me(),
+        }
+    }
+
+    /// Cancelled while its answer was already on its way here.
+    fn cancelled(&self) -> bool {
+        matches!(&self.signing, Some(SignIn::Browser { cancel, .. }) if cancel.is())
     }
 
     /// Ends a sign-in wherever it stands; one that is already connecting its workspaces goes on.
@@ -679,7 +731,7 @@ impl App {
             _ => {
                 let message = "That sign-in isn't waiting any more.";
                 let why = trouble("", message, "Sign in again.");
-                return self.say(Event::SignIn(SignInStep::Failed(why)));
+                return self.step(self.here, SignInStep::Failed(why));
             }
         };
         let Some(config) = self.config.clone() else {
@@ -692,11 +744,29 @@ impl App {
         });
     }
 
+    /// Asks for a new workspace once: whether to ask again is the person's to say.
+    fn make(&mut self, from: String, name: String) {
+        if self.making {
+            return;
+        }
+        let Some(config) = self.config.clone() else {
+            return self.did(Did::Made(Err(not_set_up())));
+        };
+        self.making = true;
+        let (dir, book, keys) = (self.dir.clone(), self.book.clone(), self.keys.clone());
+        self.handle.aside("make", move || {
+            Did::Made(cloud::make(&config, &dir, &from, &name, &book, &keys))
+        });
+    }
+
     // ---- What came back ----
 
     fn did(&mut self, did: Did) {
         match did {
-            Did::Key(id, key) if id == self.book.current && self.key.is_none() => {
+            Did::Key(id, key, store) if id == self.book.current && self.key.is_none() => {
+                if matches!(key, Ok(Some(_))) {
+                    self.say(Event::Keys(store));
+                }
                 let name = self.book.now().map_or("", |e| &e.name);
                 let unread = key.is_err();
                 self.key = Some(match key {
@@ -730,16 +800,26 @@ impl App {
                 if let Some(SignIn::Browser { url, .. }) = &mut self.signing {
                     url.clone_from(&page);
                     cloud::browse(&page);
-                    self.say(Event::SignIn(SignInStep::Waiting { url: page }));
+                    self.step(self.here, SignInStep::Waiting { url: page });
                 }
             }
             Did::Page(..) => {}
-            Did::Arrived(run, Ok(answer)) if run != self.sign_in => {
+            Did::Arrived(run, Ok(answer)) if run != self.sign_in || self.cancelled() => {
+                if run == self.sign_in {
+                    self.signing = None;
+                    self.step(self.here, SignInStep::Cancelled);
+                }
                 if let Some(config) = &self.config {
                     cloud::end_behind(config, answer.session.into());
                 }
             }
             Did::Arrived(run, _) if run != self.sign_in => {}
+            // The page wants the account's workspaces, and one to move into when there is none yet.
+            Did::Arrived(_, Ok(answer)) if self.here => {
+                let make = answer.teams.is_empty() && answer.make.is_some();
+                self.signing = Some(SignIn::Asked(answer));
+                self.finish(Vec::new(), make);
+            }
             Did::Arrived(_, Ok(answer)) => {
                 self.say(Event::SignIn(SignInStep::Arrived {
                     email: answer.email.clone(),
@@ -750,17 +830,15 @@ impl App {
             }
             Did::Arrived(_, Err(why)) => {
                 self.signing = None;
-                self.say(Event::SignIn(match why {
-                    Some(why) => SignInStep::Failed(why),
-                    None => SignInStep::Cancelled,
-                }));
+                let step = why.map_or(SignInStep::Cancelled, SignInStep::Failed);
+                self.step(self.here, step);
             }
             Did::Label(id, name, color, Ok(())) => {
-                self.relabel(&id, &name, Some((!color.is_empty()).then_some(color)));
+                self.relabel(&id, name.as_deref(), color);
                 self.say(Event::Labelled(id, None));
             }
             Did::Label(id, _, _, Err(why)) => self.say(Event::Labelled(id, Some(why))),
-            Did::Name(id, name) => self.relabel(&id, &name, None),
+            Did::Name(id, name) => self.relabel(&id, Some(&name), None),
             Did::Takes(it) => self.say(Event::AccountTakes(it)),
             Did::Deleted(Err(why)) => self.say(Event::AccountDeleted(Some(why))),
             Did::Deleted(Ok(())) => {
@@ -773,8 +851,25 @@ impl App {
                 self.signing = None;
                 match result {
                     Ok(account) => self.signed_in(account),
-                    Err(why) => self.say(Event::SignIn(SignInStep::Failed(why))),
+                    Err(why) => self.step(self.here, SignInStep::Failed(why)),
                 }
+            }
+            Did::Made(result) => {
+                self.making = false;
+                let made = result.map(|joined| {
+                    let it = &joined.entry;
+                    let made = cloud::Target {
+                        id: it.id.clone(),
+                        hub: it.hub.clone(),
+                        name: it.name.clone(),
+                        ..Default::default()
+                    };
+                    self.say(Event::Keys(joined.store));
+                    self.join(vec![joined]);
+                    self.renew();
+                    made
+                });
+                self.say(Event::Heard(calls::Heard::Machines(Heard::Made(made))));
             }
         }
     }
@@ -812,26 +907,38 @@ impl App {
             .or_else(|| ids.first().cloned())
             .unwrap_or_default();
         self.say(cloud(&self.book, &self.config));
-        self.say(Event::SignIn(SignInStep::Done {
-            email: account.email.clone(),
-            teams: told,
-            picked: Some(picked.clone()),
-        }));
         // Another account's workspaces leave, as they would at its sign-out.
-        if before.is_some_and(|b| b != account.email) {
-            let theirs = |e: &&crate::book::Entry| e.cloud && !ids.contains(&e.id);
-            let gone: Vec<String> = self
-                .book
-                .all
-                .iter()
-                .filter(theirs)
-                .map(|e| e.id.clone())
-                .collect();
-            // The one on show leaves through `show`, once its connection has ended.
-            self.show(&picked);
+        let gone: Vec<String> = match before {
+            Some(before) if before != account.email => {
+                let theirs = self.brought().into_iter();
+                theirs.filter(|id| !ids.contains(id)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let shown = picked.clone();
+        self.step(
+            self.here,
+            SignInStep::Done {
+                email: account.email,
+                teams: told,
+                picked: Some(picked),
+            },
+        );
+        if self.here {
+            // The one on show stays, unless it is one of theirs.
+            return self.leave(gone, true);
+        }
+        // The one on show leaves through `show`, once its connection has ended.
+        self.show(&shown);
+        if !gone.is_empty() {
             self.drop(&gone, true);
-        } else {
-            self.show(&picked);
+        }
+    }
+
+    /// The window is told the workspaces anew.
+    fn renew(&mut self) {
+        if let Some(space) = &mut self.space {
+            space.news = true;
         }
     }
 
@@ -858,8 +965,8 @@ impl App {
             self.book.current = id.into();
             self.book.save(&self.dir);
             self.go = Some(Go::Dial);
-        } else if let Some(space) = &mut self.space {
-            space.news = true;
+        } else {
+            self.renew();
         }
     }
 

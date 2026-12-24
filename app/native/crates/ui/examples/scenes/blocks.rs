@@ -1,5 +1,6 @@
 //! A conversation with one of everything a message can hold, none of which today's fixtures have.
 
+use link::calls;
 use link::json::Json;
 use link::model::*;
 use link::wire::Wire;
@@ -62,6 +63,128 @@ fn chat(messages: impl Fn(&State) -> Vec<Message>) -> State {
         more: false,
     });
     s
+}
+
+/// Messages that name others, and what the composer can name.
+fn names(s: &mut State) {
+    let bots = s
+        .bots
+        .iter()
+        .filter(|b| s.open.as_ref() != Some(&b.id))
+        .map(|b| Mention {
+            who: Named::Bot(b.id.clone()),
+            name: b.title.clone(),
+        });
+    let bots: Vec<Mention> = bots.collect();
+    let person = |id: &str, name: &str| Mention {
+        who: Named::Person(id.into()),
+        name: name.into(),
+    };
+    let me = person("noor", "Noor");
+    let (first, second) = (bots[0].clone(), bots[1].clone());
+    *s = chat(|s| {
+        let human = |before, text: &str| Message {
+            author: Author::Human,
+            person: Some(Person {
+                id: "mira".into(),
+                name: "Mira Sol".into(),
+                picture: None,
+            }),
+            ..says(s, before, text)
+        };
+        let named = |all: &[&Mention], m: Message| Message {
+            mentions: all.iter().map(|m| (*m).clone()).collect(),
+            ..m
+        };
+        let words = format!(
+            "@{} and @{}: the receipts change today. @Mira Sol knows why.",
+            first.name, second.name
+        );
+        let Named::Bot(from) = &first.who else {
+            return Vec::new();
+        };
+        let origin = Origin {
+            bot: from.clone(),
+            title: first.name.clone(),
+            message: "m1".into(),
+        };
+        vec![
+            named(
+                &[&first, &second, &person("mira", "Mira Sol")],
+                mine(s, 9, &words),
+            ),
+            named(
+                &[&me],
+                human(
+                    8,
+                    &format!("@{} can you look at the totals before we ship?", me.name),
+                ),
+            ),
+            named(
+                &[&first],
+                human(
+                    7,
+                    &format!(
+                        "I asked @{} as well, `@{}` in code stays words.",
+                        first.name, first.name
+                    ),
+                ),
+            ),
+            says(
+                s,
+                6,
+                "T5 finished and `T9` reviews it now. **W8** has one agent left, T41 waits for the totals.",
+            ),
+            Message {
+                from: Some(Box::new(origin.clone())),
+                ..human(2, "Is the new date format live for receipts?")
+            },
+            Message {
+                from: Some(Box::new(origin)),
+                by: Some(format!("Lead of {}", first.name)),
+                author: Author::Agent,
+                ..says(s, 1, "It is on the order page too.")
+            },
+        ]
+    });
+    s.me.id = "noor".into();
+    s.features.push("chat_mentions".into());
+    let titles = [
+        ("T5", "Write the share route and its tests"),
+        ("T9", "Review the share route"),
+        ("W8", "Receipts in the new date format"),
+        ("T41", "Recount the totals of orders in two currencies"),
+    ];
+    let titles = titles.map(|(id, title)| (id.into(), title.into())).to_vec();
+    s.apply(Event::Heard(calls::Heard::Plan(calls::plan::Heard::Names(
+        titles,
+    ))));
+    let bot = s.open.clone().unwrap();
+    let one = |is: Mention| calls::names::One { is, picture: None };
+    let people = ["Ada Lovelace", "Bao Nguyen", "Mira Sol"].map(|n| person(n, n));
+    let all = bots.into_iter().chain(people).map(one).collect();
+    s.apply(Event::Heard(calls::Heard::Names(
+        calls::names::Heard::Names(bot.clone(), all),
+    )));
+    let skill = |(name, about): (&str, &str)| calls::names::Skill {
+        name: name.into(),
+        about: about.into(),
+    };
+    let skills = [
+        (
+            "release-notes",
+            "Turns merged pull requests into notes a customer can read",
+        ),
+        (
+            "receipts",
+            "How receipts are numbered, dated and sent, with the rules for refunds and for orders in two currencies",
+        ),
+        ("tone", "How we write"),
+    ];
+    let skills = skills.map(skill).to_vec();
+    s.apply(Event::Heard(calls::Heard::Names(
+        calls::names::Heard::Skills(bot, skills),
+    )));
 }
 
 const WORDS: &str = "## What changed\nThe **receipt** job now reads `STORE_TZ` and *falls back* to UTC, \
@@ -287,6 +410,28 @@ fn charts(s: &State) -> Vec<Message> {
             ],
         ),
     ]
+}
+
+/// Pictures one after the other, from the bot and from the person.
+fn strips(s: &State) -> Vec<Message> {
+    let picture = |i: u8| Image {
+        attachment: format!("p{i}"),
+        name: format!("receipt-{i}.png"),
+        width: 900,
+        height: 600,
+    };
+    let blocks = |of: std::ops::Range<u8>| {
+        let one = |i| Block::Image {
+            image: picture(i),
+            caption: format!("Receipt {i}"),
+        };
+        of.map(one).collect()
+    };
+    let mut mine = says(s, 4, "These two look off on my phone");
+    mine.mine = true;
+    mine.author = Author::Human;
+    mine.images = (0..2).map(picture).collect();
+    vec![mine, sends(s, 3, blocks(2..4)), sends(s, 2, blocks(4..10))]
 }
 
 /// The blocks both apps are pictured with: as the hub sends them, a message of them to a line.
@@ -581,6 +726,40 @@ fn viewer(s: &mut State, at: &str) {
     ui::screens::files::picture::wait(s);
 }
 
+fn simple(s: &mut State) {
+    let mut bots = s.bots.clone();
+    bots.iter_mut().for_each(|b| b.simple = true);
+    s.apply(Event::Bots(bots));
+}
+
+/// The bot's newest message is pinned, and one more.
+fn pinned(s: &mut State) {
+    use link::calls::agents::{Heard, Pin};
+    use link::{json::Json, wire::Wire};
+    s.features.push("chat_find_pins".into());
+    let bot = s.open.clone().expect("a bot");
+    let newest = s
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.seq > 0 && !m.mine)
+        .take(2);
+    let pins = newest.map(|m| {
+        let words = m.parts.first().map_or(&m.text, |p| &p.text);
+        let raw = format!(
+            r#"{{"messageId":{:?},"author":"lead","text":{words:?},"createdAt":"2026-10-19T08:00:00Z",
+            "pinnedAt":"2026-10-19T09:00:00Z","pinnedBy":{{"personId":"sam","name":"Sam Reed"}}}}"#,
+            m.id,
+        );
+        Pin::wire(Json::parse(raw.as_bytes()).expect("JSON")).expect("a pin")
+    });
+    let pins = pins.collect();
+    s.apply(Event::Heard(link::calls::Heard::Agents(Heard::Pins(
+        bot,
+        Ok(pins),
+    ))));
+}
+
 /// One of every block, as today's app draws them in the same report.
 const REPORT: &str = include_str!("report.md");
 
@@ -598,9 +777,25 @@ pub const ALL: &[crate::Scene] = &[
     ("report", |_| crate::parts::ON.set("report")),
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
+    ("names", |s| {
+        *s = fixture::load("typical", "storefront");
+        names(s);
+    }),
     ("cards", |s| {
         *s = chat(cards);
         answered(s);
+    }),
+    ("pinned", |s| {
+        *s = fixture::load("typical", "storefront");
+        pinned(s);
+    }),
+    ("simple", |s| {
+        *s = chat(blocks);
+        simple(s);
+    }),
+    ("simple-empty", |s| {
+        *s = chat(|_| Vec::new());
+        simple(s);
     }),
     ("blocks", |s| *s = chat(blocks)),
     ("elsewhere", |s| {
@@ -614,6 +809,16 @@ pub const ALL: &[crate::Scene] = &[
             s.apply(Event::Image {
                 attachment: format!("p{i}"),
                 bytes: png(i),
+            });
+        }
+        s.screens.chat.pictures.wait();
+    }),
+    ("strips", |s| {
+        *s = chat(strips);
+        for i in 0..10 {
+            s.apply(Event::Image {
+                attachment: format!("p{i}"),
+                bytes: png(i % 3),
             });
         }
         s.screens.chat.pictures.wait();

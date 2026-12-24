@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Desk, Reading};
+use super::{Desk, Reading, admin, pulls};
 use crate::b64;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
@@ -44,8 +44,10 @@ names! {
         Appearance "appearance", TextSize "text_size", Screenshot "screenshot", Location "location", Fold "fold", Back "back",
     }
     File = "RecordingFile" { Actions "actions", Dom "dom", Video "video", Mp4 "video_mp4" }
+    Role = "MachineRole" { Agents "agents", Sessions "sessions" }
     Stage = "ScreenStage" { Waiting "waiting", Starting "starting", Installing "installing", Failed "failed" }
     Off = "HostOff" { Off "off", Unsupported "unsupported", Missing "missing", Installing "installing", Failed "failed" }
+    Lend = "PhoneAct" { Use "use", HandBack "hand_back", End "end" }
     Cap = "ScreenCap" { Link "link", Busy "busy", Asked "asked" }
 }
 
@@ -150,11 +152,17 @@ wire! {
         id "machineId": String,
         name "name": String,
         online "online": bool,
+        roles "roles": Vec<Role>,
+        /// Whether it hosts screens for others than its own agents, and why not.
+        lends "hostsOthers": bool,
+        lends_not "hostsOthersNote": Option<String>,
         /// Whether this person may run things on it; none from a hub that doesn't say.
         operates "operates": Option<bool>,
         kinds "hosts": Vec<HostKind>,
         mac "mac": Option<MacTool>,
         phone "phone": Option<Phone>,
+        /// Of a Mac that lends simulators.
+        sims "sims": Option<Raw>,
         most "maxSessions": u32,
         live "sessionsLive": u32,
     }
@@ -164,14 +172,43 @@ wire! {
         detail "detail": String,
         fix "fix": Option<String>,
         off "off": Option<Off>,
+        /// Minutes without anyone at it before a screen of this kind ends.
+        idle "idleMinutes": Option<u32>,
         sims "sims": Option<Sims>,
     }
     MacTool = "MacTool" { on "on": bool, ready "ready": bool, note "note": Option<String> }
+    /// The real iPhone plugged into a Mac, which agents borrow one at a time.
     Phone = "MachinePhone" {
         on "on": bool,
+        /// None while none is plugged in.
         name "name": Option<String>,
+        model "model": Option<String>,
+        os "os": Option<String>,
+        /// "usb", "wifi" or "none".
+        connection "connection": Option<String>,
+        locked "locked": Option<bool>,
+        /// Why it can't be lent now.
         problem "problem": Option<String>,
+        checks "checks": Vec<PhoneCheck>,
+        holder "holder": Option<Borrower>,
+        /// Who waits, the next one first.
+        line "line": Vec<Borrower>,
     }
+    PhoneCheck = "PhoneCheck" { id "id": String, label "label": String, ok "ok": bool, fix "fix": Option<String> }
+    Borrower = "PhoneHolder" {
+        title "title": String,
+        you "you": Option<bool>,
+        /// A person's own use, not an agent's.
+        person "person": Option<bool>,
+        /// A person has control of the agent's lend.
+        paused "paused": Option<bool>,
+        since "since": Option<Time>,
+        /// The app the agent tests.
+        app "app": Option<String>,
+        /// Its screen, when this person may watch it.
+        session "sessionId": Option<String>,
+    }
+    Lent = "PhoneSetOutput" { next "next": String, phone "phone": Option<Phone> }
     Sims = "SimModels" { live "live": u32, most "max": u32, models "models": Vec<SimModel> }
     SimModel = "SimModel" { id "id": String, name "name": String, family "family": String, runtimes "runtimes": Vec<SimRuntime> }
     SimRuntime = "SimRuntime" { id "id": String, name "name": String }
@@ -219,6 +256,16 @@ pub struct Picture {
     /// Of the screen that is watched, else a small one.
     pub watched: bool,
     pub jpeg: Vec<u8>,
+    pub count: Count,
+}
+
+/// Which of the watched screen's frames this is, and what was measured as it left, if anything was just then.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Count {
+    pub seq: u64,
+    /// The connection to its computer these numbers are of: another counts from the start again.
+    pub link: u64,
+    pub perf: Option<Box<Perf>>,
 }
 
 /// What a person does with a screen that the hub answers.
@@ -252,6 +299,8 @@ pub struct New {
     pub sim: Option<(String, Option<String>)>,
     /// A pull request whose build goes into it.
     pub pr: Option<(String, u64)>,
+    /// It is full: wait for the next place.
+    pub waits: bool,
 }
 
 #[derive(Debug)]
@@ -267,6 +316,10 @@ pub enum Ask {
     Do(Act),
     /// What computers can host.
     Hosts,
+    /// What a person does with the iPhone of that Mac.
+    Phone(String, Lend),
+    Builds(BotId),
+    Admins,
     /// A file of a recording, from byte `from`: to its end, or only its next piece.
     Read {
         session: String,
@@ -288,13 +341,18 @@ pub enum Heard {
     Wait(Box<Wait>),
     /// The watched screen has another shape, is in other hands or shows another page.
     Live(Live),
-    Perf(String, Box<Perf>),
     /// The watched screen's computer isn't linked just now: no pictures until it is.
     Away { session: String, machine: String },
     /// How something a person did went.
     Did(Box<Act>, Result<(), CallError>),
     Shot { session: String, mime: String, bytes: Vec<u8> },
     Hosts(Result<Vec<Host>, CallError>),
+    /// What came of it, in the hub's words, and the phone as it is now.
+    Phone(String, Result<Lent, CallError>),
+    /// A bot's pull requests, the open ones first.
+    Builds(BotId, Result<pulls::List, CallError>),
+    /// Who runs the workspace, by name.
+    Admins(Vec<String>),
     /// Bytes of a recording from `at`; `total` is the file's size.
     Piece {
         session: String,
@@ -335,6 +393,9 @@ pub enum Tag {
     Steps(u32),
     Act(Act),
     Hosts,
+    Phone(String),
+    Builds(BotId),
+    Admins,
     Piece(recording::Piece),
 }
 
@@ -435,14 +496,16 @@ impl Area {
             watch.live = Some(live.clone());
             desk.say(Heard::Live(live));
         }
-        if let Some(perf) = frame.get("perf").and_then(Perf::wire) {
-            desk.say(Heard::Perf(watch.session.clone(), Box::new(perf)));
-        }
         if let Some(jpeg) = word("jpegB64").and_then(|b| b64::decode(&b)) {
             (watch.to.0)(Picture {
                 session: watch.session.clone(),
                 watched: true,
                 jpeg,
+                count: Count {
+                    seq,
+                    link,
+                    perf: frame.get("perf").and_then(Perf::wire).map(Box::new),
+                },
             });
         }
     }
@@ -476,7 +539,7 @@ impl Area {
                     .raw("projectRef", &project(&new.bot))
                     .str("machineId", &new.machine)
                     .str("kind", new.kind.as_str())
-                    .bool("wait", true)
+                    .bool("wait", new.waits)
                     .maybe(new.pr.as_ref(), |o, (repo, number)| {
                         let pr = Obj::new().str("repo", repo).num("number", *number);
                         o.raw("pr", &pr.end())
@@ -592,6 +655,15 @@ impl super::Area for Area {
             }
             Ask::Do(act) => Self::act(desk, act),
             Ask::Hosts => desk.call("machine_roles", "{}", CALL_TIMEOUT, Tag::Hosts),
+            Ask::Phone(mac, act) => {
+                let input = Obj::new().str("machineId", &mac).str("act", act.as_str()).end();
+                desk.call("phone_set", &input, CALL_TIMEOUT, Tag::Phone(mac));
+            }
+            Ask::Builds(bot) => {
+                let input = Obj::new().raw("projectRef", &project(&bot)).end();
+                desk.call("pr_list", &input, CALL_TIMEOUT, Tag::Builds(bot));
+            }
+            Ask::Admins => desk.call("people_list", "{}", CALL_TIMEOUT, Tag::Admins),
             Ask::Read {
                 session,
                 file,
@@ -647,6 +719,21 @@ impl super::Area for Area {
             Tag::Hosts => {
                 let hosts = answer.and_then(|j| Hosts::wire(j).ok_or_else(unreadable));
                 desk.say(Heard::Hosts(hosts.map(|h| h.machines)));
+            }
+            Tag::Phone(mac) => {
+                let lent = answer.and_then(|j| Lent::wire(j).ok_or_else(unreadable));
+                desk.say(Heard::Phone(mac, lent));
+            }
+            Tag::Builds(bot) => {
+                let list = answer.and_then(|j| pulls::List::wire(j).ok_or_else(unreadable));
+                desk.say(Heard::Builds(bot, list));
+            }
+            Tag::Admins => {
+                if let Some(all) = answer.ok().and_then(admin::People::wire) {
+                    let runs = |p: &admin::Person| !matches!(p.role, admin::Role::Member) && p.removed.is_none();
+                    let names = all.people.into_iter().filter(runs).map(|p| p.name);
+                    desk.say(Heard::Admins(names.collect()));
+                }
             }
             Tag::Piece(piece) => self.piece(desk, piece, answer),
             Tag::Steps(_) => {}
@@ -713,6 +800,7 @@ impl super::Area for Area {
                         session: session.into(),
                         watched: false,
                         jpeg,
+                        count: Count::default(),
                     });
                 }
             }
@@ -774,6 +862,9 @@ pub const CALLS: &[&str] = &[
     "browser_recording_get",
     "browser_sessions",
     "machine_roles",
+    "people_list",
+    "phone_set",
+    "pr_list",
     "screen_control",
     "screen_end",
     "screen_open",
@@ -809,6 +900,7 @@ pub fn shapes() -> Vec<Shape> {
         Pressed::shape(),
         Opened::shape(),
         Hosts::shape(),
+        Lent::shape(),
         recording::Got::shape(),
     ]
 }

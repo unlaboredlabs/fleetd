@@ -98,8 +98,11 @@ fn one_screen_is_watched_and_every_picture_of_it_said_to_have_come() {
     t.frame(&frame("B1", 8, 2, r#","perf":{"sent":1766570000000,"seq":2,"madeFps":30,"madeKbps":900,"encoder":"jpeg"}"#));
     assert!(matches!(
         &t.table.said[1..],
-        [Heard::Away { .. }, Heard::Live(_), Heard::Perf(_, _)]
+        [Heard::Away { .. }, Heard::Live(_)]
     ));
+    // Its numbers and what was measured go with the picture they were taken at.
+    let last = had.lock().unwrap().last().unwrap().count.clone();
+    assert_eq!((last.link, last.seq, last.perf.map(|p| p.fps)), (8, 2, Some(30)));
     // After a drop it is asked for again, and what comes is new whatever its number.
     t.connected(true);
     assert_eq!(t.table.sent.len(), 2);
@@ -183,6 +186,7 @@ fn what_a_person_does_is_answered_with_how_it_went() {
         kind: Kind::Ios,
         sim: Some(("iPhone-17".into(), None)),
         pr: Some(("acme/shop".into(), 7)),
+        waits: true,
     };
     t.ask(Ask::Do(Act::Open(new)));
     assert_eq!(
@@ -267,4 +271,73 @@ fn a_start_without_the_hub_shows_what_was_there_last() {
         panic!("{:?}", later.table.said)
     };
     assert_eq!((of, list.sessions[0].id.as_str(), list.waits.len()), (&bot("shop"), "B1", 1));
+}
+
+#[test]
+fn a_new_screens_choices_are_read_of_the_bot_and_the_workspace() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Hosts);
+    t.answer(
+        "machine_roles",
+        r#"{"machines":[{"machineId":"devbox","name":"devbox","online":true,"roles":["sessions"],"hostsOthers":true,
+            "maxSessions":3,"sessionsLive":1,"hosts":[{"host":"browser","ready":true,"detail":"","idleMinutes":30},
+            {"host":"visor","ready":true,"detail":""}]}]}"#,
+    );
+    let Some(Heard::Hosts(Ok(hosts))) = t.table.said.last() else {
+        panic!("{:?}", t.table.said)
+    };
+    assert_eq!((hosts[0].most, hosts[0].kinds[0].idle, hosts[0].kinds.len()), (3, Some(30), 2));
+    t.ask(Ask::Builds(bot("shop")));
+    let input = t.answer("pr_list", r#"{"at":"2026-12-24T10:00:00Z","prs":[]}"#);
+    assert_eq!(input, r#"{"projectRef":{"machineId":"devbox","projectId":"shop"}}"#);
+    assert!(matches!(t.table.said.last(), Some(Heard::Builds(of, Ok(_))) if *of == bot("shop")));
+    t.ask(Ask::Builds(bot("shop")));
+    t.refuse("pr_list", CallError::offline());
+    assert!(matches!(t.table.said.last(), Some(Heard::Builds(_, Err(_)))));
+    // Those who can set a computer up, by name; without an answer nothing is said.
+    t.ask(Ask::Admins);
+    let person = |id: &str, role: &str| {
+        format!(r#"{{"personId":"{id}","name":"{id}","role":"{role}"}}"#)
+    };
+    let all = [person("Ada", "owner"), person("Ben", "member"), person("Cleo", "admin")].join(",");
+    t.answer("people_list", &format!(r#"{{"people":[{all}],"devices":[],"invites":[]}}"#));
+    assert!(matches!(t.table.said.last(), Some(Heard::Admins(names)) if *names == ["Ada", "Cleo"]));
+    let said = t.table.said.len();
+    t.ask(Ask::Admins);
+    t.refuse("people_list", CallError::offline());
+    assert_eq!(t.table.said.len(), said);
+}
+
+#[test]
+fn a_macs_phone_is_read_whole_and_taken_by_its_mac() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Hosts);
+    t.answer(
+        "machine_roles",
+        r#"{"machines":[{"machineId":"den","name":"Den","online":true,"roles":[],"hostsOthers":false,"maxSessions":1,
+            "sessionsLive":0,"hosts":[],"phone":{"on":true,"name":"Ada's iPhone","connection":"satellite","checks":[
+            {"id":"signing","label":"Signs apps","ok":false,"fix":"Add an account."}],"holder":{"title":"Pay",
+            "since":"2026-10-19T09:00:00Z","sessionId":"B1"},"line":[{"title":"Ada","you":true,"person":true}]}}]}"#,
+    );
+    let Some(Heard::Hosts(Ok(hosts))) = t.table.said.last() else {
+        panic!("{:?}", t.table.said)
+    };
+    let phone = hosts[0].phone.as_ref().unwrap();
+    // A connection that this build doesn't know is still one.
+    assert_eq!(phone.connection.as_deref(), Some("satellite"));
+    assert_eq!(phone.checks[0].fix.as_deref(), Some("Add an account."));
+    assert_eq!(phone.holder.as_ref().unwrap().session.as_deref(), Some("B1"));
+    assert_eq!(phone.line[0].you, Some(true));
+
+    t.ask(Ask::Phone("den".into(), Lend::HandBack));
+    let input = t.answer("phone_set", r#"{"next":"Handed back.","phone":{"on":true,"checks":[],"line":[]}}"#);
+    assert_eq!(input, r#"{"machineId":"den","act":"hand_back"}"#);
+    let Some(Heard::Phone(mac, Ok(lent))) = t.table.said.last() else {
+        panic!("{:?}", t.table.said)
+    };
+    assert_eq!((&**mac, &*lent.next), ("den", "Handed back."));
+    assert!(lent.phone.as_ref().is_some_and(|p| p.holder.is_none()));
+    t.ask(Ask::Phone("den".into(), Lend::End));
+    t.refuse("phone_set", CallError::offline());
+    assert!(matches!(t.table.said.last(), Some(Heard::Phone(_, Err(_)))));
 }
