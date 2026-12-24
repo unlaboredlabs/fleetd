@@ -256,11 +256,11 @@ pub fn main() -> Res<()> {
             return Err(HOW.into());
         };
         let area = Area(x as i16, y as i16, wide, high);
-        let (open, first, stand) = w
+        let (shows, open, first, stand) = w
             .search(letter, words.as_bytes(), area)
             .inspect_err(|_| drop(w.shot()))?;
         out.push(format!(
-            "\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
+            "\"showsMs\":{shows:.1},\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
             at(&first, 0.5),
             at(&first, 0.95),
             at(&stand, 0.5),
@@ -433,14 +433,14 @@ impl Win {
     }
 
     /// Opens a search with Ctrl and this letter, and types the words with 400 ms after each letter, four times over:
-    /// how long until it is open, and from each press to its letter and to the last change of what was found.
-    fn search(&self, open: u8, words: &[u8], area: Area) -> Res<(f64, Vec<f64>, Vec<f64>)> {
+    /// how long until it shows and until it stands, and from each press to its letter and to the last change of what was found.
+    fn search(&self, open: u8, words: &[u8], area: Area) -> Res<(f64, f64, Vec<f64>, Vec<f64>)> {
         const ESCAPE: u32 = 0xff1b;
         self.x
             .set_input_focus(InputFocus::PARENT, self.id, x11rb::CURRENT_TIME)?;
         let key = self.keyboard()?;
         let code = |sym: u32| key(sym).ok_or("no such key");
-        let (mut opened, mut first, mut stand) = (Vec::new(), Vec::new(), Vec::new());
+        let [mut shows, mut opened, mut first, mut stand] = [const { Vec::new() }; 4];
         for round in 0..5 {
             self.x
                 .xtest_fake_input(2, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
@@ -448,6 +448,7 @@ impl Win {
             self.x
                 .xtest_fake_input(3, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
             self.x.flush()?;
+            shows.push(open.0.ok_or("the search never showed")?);
             opened.push(open.1);
             for letter in words {
                 let (at, last) =
@@ -466,10 +467,10 @@ impl Win {
                 sleep(Duration::from_millis(400));
             }
         }
-        for all in [&mut opened, &mut first, &mut stand] {
+        for all in [&mut shows, &mut opened, &mut first, &mut stand] {
             all.sort_by(f64::total_cmp);
         }
-        Ok((at(&opened, 0.5), first, stand))
+        Ok((at(&shows, 0.5), at(&opened, 0.5), first, stand))
     }
 
     /// Presses `<x>,<y>` or `ctrl+<letter>`, and says when something moved and when the page stood as it stays: ms from

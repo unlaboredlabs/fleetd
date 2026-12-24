@@ -6,7 +6,8 @@
 use link::calls::find::{Ask, Heard, Hit};
 use link::model::{Conn, Trouble};
 use rune::{
-    Cx, El, Key, KeyEvent, PointerPress, Span, TextEdit, Tx, col, rich, row, text, text_input,
+    Cx, El, GrowthSpec, Key, KeyEvent, PointerPress, Span, TextEdit, Tx, col, el, rich, row, text,
+    text_input,
 };
 
 use super::filter::{self, Chip, People};
@@ -136,6 +137,7 @@ fn look(s: &mut State, tx: &mut Tx) {
     (find.at, find.then, find.picked) = (None, None, 0);
     (find.count, find.more, find.paging) = (None, false, false);
     (find.trouble, find.indexing) = (None, false);
+    tx.scroll_to_y(LIST, 0.0);
     find.waiting = !(words.is_empty() && find.chips.is_empty());
     if !find.waiting {
         find.hits.clear();
@@ -549,10 +551,23 @@ fn list(s: &State, cx: &mut Cx<State>, t: &'static Theme, offered: &[Chip]) -> O
             }
         });
     if offered.is_empty() {
-        let hits = find.hits.iter().enumerate();
+        let says = find
+            .hits
+            .iter()
+            .map(|h| (&h.id, h.at, &h.text, &h.marks, who(s, h)));
+        let looks = (find.picked, find.old, t.dark, h24, now / 60_000);
+        let version = (says.collect::<Vec<_>>(), looks);
+        // Only those in sight are built.
+        let build = move |s: &State, i: usize| match s.palette.find.hits.get(i) {
+            Some(h) => result(s, t, h, i, now, h24),
+            None => el(),
+        };
         let mut hits = col()
+            .key("find.rows")
             .w_full()
-            .children(hits.map(|(i, h)| result(s, t, h, i, now, h24)));
+            .growth(GrowthSpec::default())
+            .virtual_rows(find.hits.len(), 48.0, |_, i| row_key(i).into(), build)
+            .virtual_rows_version(version);
         if find.old {
             hits = hits.opacity(0.5);
         }
