@@ -12,7 +12,7 @@ import { navigate } from "../shell/navigation";
 import { useHubCall, useRefetch } from "./hub";
 import { chooseKind, keptChoices, pastedVars, type EnvKind, type KindChoices } from "./projectModel";
 import { VAULT_READS, vaultError } from "./vaultParts";
-import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, secretLine, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
+import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, reachLine, reachSent, secretLine, shareable, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
 import { onWeb } from "../../src/web";
@@ -98,6 +98,8 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
       : undefined;
   const f = (k: string) => draft.fields[k] ?? "";
   const words = kindWords(kind);
+  // Given to: a bot's own secret variable has one, set as it is added or edited.
+  const reaches = kind === "env" && (item === undefined ? whose.kind === "project" : shareable(item));
 
   const save = () => {
     const checked = check(draft, editing, new Date());
@@ -106,6 +108,7 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
     setBusy(true);
     setProblem(null);
     const c = checked.value;
+    const reach = reachSent(draft, item);
     void window.fleetd.vault
       .save(hub, {
         // A token is a login with no website, so nothing fills it on a site.
@@ -114,6 +117,7 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
         ...(kind === "login" || kind === "address" || kind === "token" ? { sites: [...c.sites] } : {}),
         ...(c.envName === undefined ? {} : { envName: c.envName }),
         ...(c.secret === undefined ? {} : { secret: c.secret }),
+        ...(reaches && reach !== undefined ? { reach } : {}),
         ...(Object.keys(c.fields).length === 0 ? {} : { fields: c.fields }),
       })
       .then((out) => {
@@ -175,6 +179,15 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
                 onCheckedChange={(secret) => setDraft((d) => ({ ...d, secret }))}
               />
             )}
+            {reaches && draft.secret ? (
+              <Switch
+                label="Only for orders that name it"
+                data-vault-reach-switch=""
+                description={reachLine(draft.reach)}
+                checked={draft.reach === "orders"}
+                onCheckedChange={(on) => setDraft((d) => ({ ...d, reach: on ? "orders" : "all" }))}
+              />
+            ) : null}
           </>
         ) : kind === "token" ? (
           <>

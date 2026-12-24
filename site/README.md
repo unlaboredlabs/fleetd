@@ -355,12 +355,15 @@ $ fleetd doctor
 
 `site/cloudflare/worker.mjs` serves fleetd.sh and redirects www to the apex. Cloudflare routes `fleetd.sh/*` and
 `www.fleetd.sh/*` to `fleetd-site` in the zone, not in Wrangler. Leave the wildcard alone and keep the push relay DNS-only.
-The `Cloudflare site` workflow builds on changes in `site/` or `docs/site/`. It needs the Actions secrets
-`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit). Main deploys production; a same-repo PR uploads an undeployed version
-with an alias linked in the job summary. Forks build without publishing. Configure Cloudflare Access on this Worker
-for **Previews only**, with the team's existing allow policy. The job checks for the login redirect on the current
-version before uploading, then again on the alias. Only the publishing runner receives the Worker token; it uses the
-base branch's Wrangler configuration, not the PR's, and uploads an already bundled Worker and assets.
+The `Cloudflare site` workflow builds on changes in `site/` or `docs/site/`, and main deploys production. A same-repo
+PR only builds there: when its run ends, the `Site preview` workflow, which always runs main's own file, uploads the
+built artifact as an undeployed version with an alias, linked from the PR's `site preview` status and the run's
+summary. Forks build without publishing. Both need the secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+(Workers Scripts Edit), kept in the environments `site-production` and `site-preview`, which take jobs from main only.
+Configure Cloudflare Access on this Worker for **Previews only**, with the team's existing allow policy. The preview
+job checks for the login redirect on the current version before uploading, then again on the alias. Only the
+publishing runner receives the Worker token; it runs main's scripts and Wrangler configuration, not the PR's, and
+uploads an already bundled Worker and assets, taken from the artifact as data.
 
 From the repo root, with Node 24:
 
@@ -399,14 +402,14 @@ new recording gets new names and no cache serves a stale clip. Each page names t
 The build (`build.mjs`) rewrites poster paths on all pages and fills `fleetdMedia`, the clips' map,
 with the R2 URL of each file that `BASE` already answers for, and keeps the rest in the Worker's static assets.
 
-On main the Cloudflare site workflow runs `node site/media.mjs upload` before building. It uploads only missing
-objects over R2's S3 API with the runner's `aws`. The upload skips until the repository has:
+On main the Cloudflare site workflow runs `node site/media.mjs upload` before building, in a job of its own. It
+uploads only missing objects over R2's S3 API with the runner's `aws`. The upload skips until it has:
 
 | name | kind | value |
 |---|---|---|
 | `R2_ACCOUNT_ID` | Actions variable | the Cloudflare account ID |
-| `R2_ACCESS_KEY_ID` | Actions secret | an R2 API token's access key ID, Object Read & Write on `fleetd-media` |
-| `R2_SECRET_ACCESS_KEY` | Actions secret | that token's secret access key |
+| `R2_ACCESS_KEY_ID` | secret of the `release` environment | an R2 API token's access key ID, Object Read & Write on `fleetd-media` |
+| `R2_SECRET_ACCESS_KEY` | secret of the `release` environment | that token's secret access key |
 
 The bucket needs `media.unlabored.net` as its custom domain (R2 › the bucket › Settings › Custom Domains). The page
 loads the media without `crossorigin`, so the bucket needs no CORS rule. Run the workflow by hand (Actions › Cloudflare site

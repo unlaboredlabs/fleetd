@@ -108,9 +108,13 @@ export const secretTarget = (machines: Readonly<Record<string, Machine>>, item: 
 export const shellLine = (argv: readonly string[]): string => argv.map(shellWord).join(" ");
 export { shellWord };
 
+/** The stored secret an entry reads, as a card names it: the bot's Vault variable by its own name, else the secret's key. */
+export const secretSource = (e: { secretKey: string; envName?: string }): string =>
+  e.secretKey === "vault.env" && e.envName !== undefined ? e.envName : e.secretKey;
+
 /** The secrets a command is started with, by name: the variable and the stored secret it comes from, never a value. */
 export const secretEnvLines = (gated: GatedRunSpec): string[] =>
-  (gated.secretEnv ?? []).map((e) => `\`${e.name}\` gets the secret \`${e.secretKey}\``);
+  (gated.secretEnv ?? []).map((e) => `\`${e.name}\` gets the secret \`${secretSource(e)}\``);
 
 /** The class in plain words; every gated command raises the stakes, so it always has one. */
 export const classWords = (c: GatedClass): string =>

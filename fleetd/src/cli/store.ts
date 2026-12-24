@@ -337,10 +337,16 @@ export function removePerson(db: HubDb, id: string): [Person, number] | undefine
   });
 }
 
-export function owners(db: HubDb): number {
+/** The owners beside `id` who can get in: still on the hub, with a device that still works. */
+export function otherOwners(db: HubDb, id: string): number {
   return db.conn
-    .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM people WHERE role = 'owner' AND removed_ms IS NULL")
-    .get()!.n;
+    .query<{ n: number }, [string]>(
+      `SELECT COUNT(*) AS n FROM people p
+       WHERE p.role = 'owner' AND p.removed_ms IS NULL AND p.person_id != ?1
+         AND EXISTS (SELECT 1 FROM agent_keys k WHERE k.person_id = p.person_id AND k.kind = 'human'
+                     AND k.revoked_ms IS NULL)`,
+    )
+    .get(id)!.n;
 }
 
 // ---- pairing codes and invites (hub/pair) ----

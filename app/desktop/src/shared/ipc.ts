@@ -369,6 +369,7 @@ export const VaultSaveRequest = z.strictObject({
   sites: z.array(z.string().min(1).max(253)).max(20).optional(),
   envName: EnvName.optional(),
   secret: z.boolean().optional(),
+  reach: z.enum(["all", "orders"]).optional(),
   billingAddress: VaultId.optional(),
   // ENV_VALUE_MAX_BYTES UTF-8 bytes at most for a variable's value; the hub checks each kind's bytes.
   fields: z.record(VaultField, z.string().max(ENV_VALUE_MAX_BYTES)).optional(),

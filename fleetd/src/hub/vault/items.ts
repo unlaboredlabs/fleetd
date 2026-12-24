@@ -18,7 +18,7 @@ import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, met
 import { type ItemRow, type Viewer, vault } from "./index.ts";
 import { answerVar, isAnswer, orderFromAnswer, orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
 import { sinkHeld } from "./sink_delivery.ts";
-import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
+import { cleanUsedBy, namedOnly, narrowable, ordersOf, type Reach, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
 
 export { type SaveSpec, sinkEnvName } from "./item.ts";
@@ -194,6 +194,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   if (s.sites !== undefined) s.sites = cleanSites(s.sites);
   const sharing = s.usedBy !== undefined && (s.usedBy === "all" || s.usedBy.length > 0);
   const notShareable = () => new ToolError("invalid", "Only a bot's own variables are shared with other bots.", "Leave Used by at this bot.");
+  if (s.reach !== undefined && s.reach !== "all" && s.reach !== "orders") throw new ToolError("invalid", "reach: all or orders.");
   if (s.itemId !== undefined) {
     const row = vt.visible(v, s.itemId);
     if (sharing && !shareable(row)) throw notShareable();
@@ -222,6 +223,8 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
       source: row.meta.source,
       ...(row.meta.sink ? { sink: row.meta.sink } : {}),
       ...(row.meta.usedBy !== undefined ? { usedBy: row.meta.usedBy } : {}),
+      // Kept for the orders that name it, as it was, unless this save says who gets it.
+      ...(s.reach === "orders" ? { orders: ordersOf(row.meta) } : s.reach === undefined && namedOnly(row) ? { orders: ordersOf(row.meta) } : {}),
     } as Partial<Meta>);
     const draft: ItemDraft = {
       kind: row.kind,
@@ -235,7 +238,9 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
       meta,
     };
     if (row.kind === "env") checkEnvLimits(hub, draft, meta.bytes ?? 0, row.itemId);
+    if ((s.reach === "orders" || (s.reach === undefined && namedOnly(row))) && !narrowable({ ...row, meta })) throw notNarrowable(s.reach === undefined);
     const saved = vt.store.update(row, draft, secret, by(v), now);
+    if (namedOnly(saved) !== namedOnly(row)) reachChanged(hub, saved, { viewer: v });
     if (envName !== row.envName && row.kind === "env") mirrorProjectRow(hub, row, undefined, true);
     after(hub, v, saved, secret, action, s.held, s.agent);
     return s.usedBy !== undefined ? setUsedBy(hub, saved, s.usedBy, { viewer: v }).row : saved;
@@ -244,6 +249,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   if (kind === undefined) throw new ToolError("invalid", "A new item names its kind.");
   const scope = scopeOf(hub, v, s, kind);
   if (sharing && (kind !== "env" || scope.scope !== "project" || s.sink !== undefined)) throw notShareable();
+  if (s.reach === "orders" && (kind !== "env" || scope.scope !== "project" || s.sink !== undefined || s.secret === false)) throw notNarrowable(false);
   const secret = cleanSecret(kind, s.fields);
   if (kind === "env") {
     if (s.sink) s.envName = sinkEnvName(s.sink);
@@ -260,6 +266,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
     ...(s.billingAddress !== undefined ? { billingAddress: s.billingAddress } : {}),
     ...(s.source !== undefined ? { source: s.source } : {}),
     ...(s.sink !== undefined ? { sink: s.sink } : {}),
+    ...(s.reach === "orders" ? { orders: [] } : {}),
   });
   const label = s.sink ? checkLabel(s.sink.envName ?? s.sink.secretKey ?? s.sink.path) : kind === "env" ? s.envName! : checkLabel(s.label);
   const draft: ItemDraft = { kind, ...scope, ...(kind === "env" ? { envName: s.envName! } : {}), label, meta };
@@ -268,8 +275,15 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   if (cap >= ITEMS_MAX) throw new ToolError("invalid", `At most ${ITEMS_MAX} items fit here.`, "Delete some first.");
   const saved = vt.store.insert(draft, secret, by(v), now);
   after(hub, v, saved, secret, action, s.held, s.agent);
+  if (namedOnly(saved)) reachChanged(hub, saved, { viewer: v });
   return sharing ? setUsedBy(hub, saved, s.usedBy!, { viewer: v }).row : saved;
 }
+
+/** Why a variable can't be kept for the orders that name it; `plain` when a save would make one that is so plain. */
+const notNarrowable = (plain: boolean) =>
+  plain
+    ? new ToolError("invalid", "A variable kept for the orders that name it stays secret: a plain one's value shows in every list.", "Give it to every agent first, or leave it secret.")
+    : new ToolError("invalid", "Only a bot's own secret variable is kept for the orders that name it.", "Leave it for every agent, or make it secret.");
 
 /** What every write does after it: the audit row, the event, the Rust mirror and the variables' delivery. */
 function after(
@@ -476,4 +490,57 @@ export function setUsedBy(hub: Hub, row: ItemRow, next: UsedBy, who: ShareBy): {
   vt.changed(saved);
   redeliver(hub, saved, was);
   return { row: saved, was };
+}
+
+/** The audit row of a variable's change of reach, or of an order naming it. Never a value. */
+function reachChanged(hub: Hub, row: ItemRow, who: ShareBy, order?: string): void {
+  const vt = vault(hub);
+  const personId = who.viewer?.person ?? who.personId;
+  vt.used({
+    atMs: hub.clock.now(),
+    itemId: row.itemId,
+    action: order !== undefined ? "named_for_order" : namedOnly(row) ? "kept_for_orders" : "for_every_agent",
+    outcome: "ok",
+    ...(personId !== undefined ? { personId } : {}),
+    ...(who.viewer?.human ? { deviceId: who.viewer.caller.keyId } : {}),
+    machineId: row.machineId!,
+    projectId: row.projectId!,
+    ...(who.taskId !== undefined ? { taskId: who.taskId } : {}),
+    ...(order !== undefined ? { workstreamId: order } : {}),
+    data: { label: row.label, kind: row.kind, names: [row.envName!], ...(who.via !== undefined ? { via: who.via } : {}) },
+  });
+}
+
+/**
+ * Sets who gets a bot's own secret variable (share.ts): every agent ("all"), or only the agents of the orders that name
+ * it ("orders"). Writes the metadata alone (the value stays sealed as it was) and one audit row, and delivers: kept
+ * for named orders, the variable leaves its bots' files at the next pass. Returns the row as saved.
+ */
+export function setReach(hub: Hub, row: ItemRow, reach: Reach, who: ShareBy): ItemRow {
+  const vt = vault(hub);
+  if (reach !== "all" && reach !== "orders") throw new ToolError("invalid", "reach: all or orders.");
+  if ((reach === "orders") === namedOnly(row)) return row;
+  if (reach === "orders" && !narrowable(row)) throw notNarrowable(false);
+  const { orders: _, ...rest } = row.meta;
+  const meta: Meta = reach === "orders" ? { ...rest, orders: [] } : rest;
+  const saved = vt.store.setMeta(row, meta, who.viewer ? by(who.viewer) : (who.by ?? "system"), hub.clock.now());
+  reachChanged(hub, saved, who);
+  vt.changed(saved);
+  redeliver(hub, saved);
+  return saved;
+}
+
+/**
+ * An open order names a variable kept for named orders: its agents get it, in the order's file, until it closes.
+ * `order` is checked by the caller. Returns the row as saved; unchanged when the order names it already.
+ */
+export function nameOrder(hub: Hub, row: ItemRow, order: string, who: ShareBy): ItemRow {
+  const vt = vault(hub);
+  const orders = ordersOf(row.meta);
+  if (!namedOnly(row) || orders.includes(order)) return row;
+  const saved = vt.store.setMeta(row, { ...row.meta, orders: [...orders, order] }, who.viewer ? by(who.viewer) : (who.by ?? "system"), hub.clock.now());
+  reachChanged(hub, saved, who, order);
+  vt.changed(saved);
+  redeliver(hub, saved);
+  return saved;
 }

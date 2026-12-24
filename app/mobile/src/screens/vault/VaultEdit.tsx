@@ -14,7 +14,7 @@ import { haptics } from "../../ui/haptics";
 import { ListSection } from "../../ui/List";
 import { errorWords, Problem, sheetOptions } from "../manage/parts";
 import { saveItem, vaultErrorWords, vaultHub } from "./api";
-import { brandOf, check, CLEARABLE, emptyDraft, envNameProblem, groupNumber, isSecretEnv, KIND_WORDS, sitesMeta, titleOf, toggleCleared, typeExpiry, type Draft } from "./model";
+import { brandOf, check, CLEARABLE, emptyDraft, envNameProblem, groupNumber, isSecretEnv, KIND_WORDS, reachLine, reachOf, reachSent, shareable, sitesMeta, titleOf, toggleCleared, typeExpiry, type Draft } from "./model";
 import { useVaultNav, useVaultRoute } from "./parts";
 
 export function VaultEdit() {
@@ -28,7 +28,7 @@ export function VaultEdit() {
   const [draft, setDraft] = useState<Draft>(() =>
     item === undefined
       ? emptyDraft(kind)
-      : { ...emptyDraft(kind), label: item.label, sites: sitesMeta(item).join("\n"), envName: titleOf(item), secret: isSecretEnv(item) },
+      : { ...emptyDraft(kind), label: item.label, sites: sitesMeta(item).join("\n"), envName: titleOf(item), secret: isSecretEnv(item), reach: reachOf(item) },
   );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
@@ -36,6 +36,8 @@ export function VaultEdit() {
   const set = (k: string) => (v: string) => setDraft((d) => ({ ...d, fields: { ...d.fields, [k]: v }, cleared: d.cleared.filter((c) => c !== k) }));
   const field = (k: string) => draft.fields[k] ?? "";
   const unchanged = editing ? "Unchanged" : undefined;
+  // Who gets it is a bot's own variable's to say: a new one of a bot, or one that is.
+  const reaches = kind === "env" && (item === undefined ? project !== undefined : shareable(item));
 
   const save = async () => {
     if (busy) return;
@@ -48,6 +50,7 @@ export function VaultEdit() {
     }
     setBusy(true);
     setProblem(undefined);
+    const reach = reaches ? reachSent(draft, item) : undefined;
     const r = await saveItem(vaultHub(session), {
       ...(item === undefined ? {} : { itemId: item.itemId }),
       kind,
@@ -57,6 +60,7 @@ export function VaultEdit() {
       // A variable keeps its name: only a new one sends it.
       ...(editing || c.value.envName === undefined || c.value.envName === "" ? {} : { envName: c.value.envName }),
       ...(c.value.secretEnv === undefined ? {} : { secret: c.value.secretEnv }),
+      ...(reach === undefined ? {} : { reach }),
       fields: c.value.secret,
     });
     setBusy(false);
@@ -227,6 +231,19 @@ export function VaultEdit() {
               <Switch value={draft.secret} onValueChange={(secret) => setDraft((d) => ({ ...d, secret }))} disabled={busy} />
             </View>
           </ListSection>
+          {reaches && draft.secret ? (
+            <ListSection footer={reachLine(draft.reach)}>
+              <View style={styles.switchRow}>
+                <Text style={[type.body, styles.grow, { color: t.label }]}>Only for orders that name it</Text>
+                <Switch
+                  value={draft.reach === "orders"}
+                  onValueChange={(on) => setDraft((d) => ({ ...d, reach: on ? "orders" : "all" }))}
+                  disabled={busy}
+                  accessibilityLabel="Only for orders that name it"
+                />
+              </View>
+            </ListSection>
+          ) : null}
         </>
       )}
 

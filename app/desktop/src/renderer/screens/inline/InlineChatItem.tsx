@@ -35,6 +35,7 @@ import {
   needsConfirm,
   offlineLine,
   secretOutcome,
+  secretSource,
   secretTarget,
   secretTitle,
   shellLine,
@@ -885,7 +886,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
               {secrets.map((e, i) => (
                 <Fragment key={e.name}>
                   {i === 0 ? " with the secret " : " and "}
-                  <Mono text={e.secretKey} /> as <Mono text={e.name} />
+                  <Mono text={secretSource(e)} /> as <Mono text={e.name} />
                 </Fragment>
               ))}
             </>
