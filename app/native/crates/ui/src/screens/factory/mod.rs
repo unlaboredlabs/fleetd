@@ -1,5 +1,7 @@
 //! Every bot's work at a glance.
 
+pub mod plot;
+
 use link::calls::factory::Heard;
 use rune::{Cx, El};
 
