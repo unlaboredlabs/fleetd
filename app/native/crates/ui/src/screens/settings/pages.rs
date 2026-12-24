@@ -238,8 +238,11 @@ pub static PAGES: [Entry; 24] = [
         .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
-        .also(&["every bot", "all bots", "defaults", "workspace-wide", "skills", "prompts"])
-        .unwritten(),
+        .also(&["every bot", "all bots", "defaults", "workspace-wide"])
+        .finds(&[
+            find("hub.tools", "Skills of every bot", &["skill", "SKILL.md", "skills.sh", "workspace-wide", "global"]),
+            find("builtin-prompts", "Built-in prompts of every bot", &["prompt", "templates", "system prompt", "workspace-wide", "global"]),
+        ]),
     page(Page::Models, "AI & models", At::Index(Section::Bots), all, models::page)
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
@@ -354,8 +357,7 @@ pub static PAGES: [Entry; 24] = [
         ]),
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
-        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"])
-        .unwritten(),
+        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
     page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, |s, cx| automations::skills(s, cx).into())
         .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"])
         .unwritten(),
