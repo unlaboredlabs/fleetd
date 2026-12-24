@@ -24,6 +24,7 @@ import { KIND_ICON, useMoveSetAside, useProjectName, VAULT_READS, vaultError } f
 import { ImportDialog, PasteEnvDialog, VaultEditor } from "./VaultForms";
 import {
   FILTERS,
+  hasReach,
   isSetAside,
   kindOf,
   kindWords,
@@ -31,6 +32,8 @@ import {
   onPage,
   orderTag,
   pageKinds,
+  reachOf,
+  reachWords,
   rowLine,
   sharedFrom,
   shownItems,
@@ -313,7 +316,7 @@ const Row = memo(function Row({
       data={index === undefined ? { "data-vault-row": item.itemId } : { "data-vault-row": item.itemId, "data-index": String(index) }}
     >
       <Text size="sm" tone="quiet">
-        {[rowLine(item) || "Empty", unused ? "Not used here" : undefined].filter(Boolean).join(" · ")}
+        {[rowLine(item) || "Empty", hasReach(item) ? reachWords(reachOf(item)) : undefined, unused ? "Not used here" : undefined].filter(Boolean).join(" · ")}
       </Text>
     </SettingsListRow>
   );

@@ -98,6 +98,8 @@ export interface SaveItem {
   readonly envName?: string;
   /** A variable's: masked and revealed behind Face ID (true), or shown as it is. */
   readonly secret?: boolean;
+  /** A bot's secret variable's, when it changes: every agent of the bot gets it, or only the agents of orders that name it. */
+  readonly reach?: "all" | "orders";
   /** The fields typed: all of a new item's, only the changed ones of an edit (the hub merges them). None: label only. */
   readonly fields?: Readonly<Record<string, string>>;
 }
@@ -125,6 +127,7 @@ export const saveItem = async (hub: VaultHub, s: SaveItem): Promise<Result<Vault
     ...(s.sites === undefined ? {} : { sites: s.sites }),
     ...(s.envName === undefined ? {} : { envName: s.envName }),
     ...(s.secret === undefined ? {} : { secret: s.secret }),
+    ...(s.reach === undefined ? {} : { reach: s.reach }),
     ...(sealed === undefined ? {} : { sealed }),
   });
   return r.ok ? { ok: true, value: (r.output as { item: VaultItemSummary }).item } : r;

@@ -8,6 +8,7 @@ import { requireOrderAccount } from "../leads/order_account.ts";
 import { store } from "../store/hub_store.ts";
 import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
+import { namedInstead } from "../vault/share_call.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
 import { reusedNext } from "./outcome.ts";
 import { resolveTask } from "./task_target.ts";
@@ -95,11 +96,16 @@ export function registerLeadCalls(hub: Hub): void {
     const others = () => (name !== undefined && call.anyway !== true ? elsewhereFor(hub, caller.projectRef, name) : []);
     let elsewhere = toOrder ? [] : others();
     const shared = new Error("another bot has it");
+    // An order's variable the bot's Vault keeps for the orders that name it: this order names it, nobody is asked.
+    let named: Record<string, unknown> | undefined;
+    const order = toOrder ? parseSecretSink(secret.sink)?.order : undefined;
     const r =
       elsewhere.length > 0
         ? undefined
         : await approvals(hub)
             .requestSecret(caller.projectRef, secret, () => {
+              if (name !== undefined && order !== undefined && call.anyway !== true) named = namedInstead(hub, caller, name, order);
+              if (named) throw shared;
               if (toOrder) elsewhere = others();
               if (elsewhere.length > 0) throw shared;
             })
@@ -107,6 +113,7 @@ export function registerLeadCalls(hub: Hub): void {
               if (e !== shared) throw e;
               return undefined;
             });
+    if (named) return named;
     if (!r) return { elsewhere, next: holdersHint(name ?? "", elsewhere.map((b) => b.title)) };
     if (r.state === "stored" && r.evidence?.includes("; moved to ") === true) return resultOf(r, `Moved the kept answer to ${secret.sink}. Delivery is queued; no new entry is needed.`);
     if (r.state === "stored") return resultOf(r, reusedNext(secret.sink));

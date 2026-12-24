@@ -11,6 +11,7 @@ import { found } from "../executor/sessions.ts";
 import { nodePort } from "../link/node_port.ts";
 import { events } from "../store/events.ts";
 import { hubSealTo, takeSecret, undeliveredSecret } from "./aliases.ts";
+import { keptHint, sentWithRun } from "./approved.ts";
 import { sweep } from "../sweep/index.ts";
 import { registerLeadCalls as registerFills } from "./calls.ts";
 import { deliveries, orderSet, projectSet } from "./deliver.ts";
@@ -19,6 +20,7 @@ import { start as startSignIn } from "./sign_in.ts";
 import { type ItemRow, vault } from "./index.ts";
 import { isAnswer } from "./item.ts";
 import { moveSecret, reuseSecret } from "./items.ts";
+import { ordersOf } from "./share.ts";
 import { adopt, copyTeamVars, migrateCards, migratePlain, SYSTEM_ORDER_VARS } from "./migrate.ts";
 
 /** How long a machine that came online waits for its link to go live before the sweep takes its move-in over. */
@@ -168,6 +170,12 @@ export function dropClosed(hub: Hub): void {
     return answers.get(key)!.some((answer) => isAnswer(answer, row));
   };
   for (const { item_id } of closed) if (!kept(v.store.get(item_id))) v.store.purge(item_id);
+  // A closed order no longer names a variable kept for named orders: opened again, it doesn't get it back by itself.
+  for (const row of v.store.select("kind = 'env' AND scope = 'project' AND json_array_length(meta, '$.orders') > 0", [])) {
+    const orders = ordersOf(row.meta);
+    const open = orders.filter((o) => hub.db.conn.query("SELECT 1 FROM workstreams WHERE n = ? AND state = 'open'").get(Number(o.slice(1))) !== null);
+    if (open.length !== (row.meta.orders ?? []).length) v.store.setMeta(row, { ...row.meta, orders: open }, row.updatedBy, row.updatedMs);
+  }
   hub.db.conn.query(
     `DELETE FROM vault_deliveries WHERE target LIKE 'order:%' AND NOT EXISTS
        (SELECT 1 FROM workstreams w WHERE 'W' || w.n = substr(vault_deliveries.target, instr(vault_deliveries.target, '/') + 1) AND w.state = 'open')`,
@@ -185,6 +193,8 @@ export function start(hub: Hub): void {
   hooks.vaultSecret = (r, sealed, by) => takeSecret(hub, r, sealed, by);
   hooks.undeliveredSecret = (m, secretKey) => undeliveredSecret(hub, m, secretKey);
   hooks.vaultTakeIn = (m) => takeIn(hub, m);
+  hooks.sentWithRun = (run, env) => sentWithRun(hub, run, env);
+  hooks.sentHint = (r, env, error) => keptHint(hub, r, env, error);
   found.injected = (r, order, threadId, run) => injected(hub, r, order, threadId, run);
   found.beforeLaunch = (r) => beforeLaunch(hub, r.machineId);
   const v = vault(hub);

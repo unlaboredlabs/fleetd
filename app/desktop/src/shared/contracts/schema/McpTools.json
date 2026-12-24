@@ -28496,6 +28496,14 @@
         "last4": {
           "$ref": "defs.json#/$defs/CardLast4"
         },
+        "orders": {
+          "description": "A bot's secret variable kept for the orders that name it: the open orders that name it, [] while none does. Only\nthose orders' agents get it. Absent: every agent of its bots gets it.",
+          "items": {
+            "$ref": "defs.json#/$defs/WorkstreamId"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
         "secret": {
           "description": "An env variable that is never shown in a list (it may be revealed).",
           "type": "boolean"
@@ -28767,6 +28775,14 @@
         "scope": {
           "$ref": "defs.json#/$defs/VaultScope",
           "description": "A new variable's: `project` or `order`. A new login, card or address names none: it goes in the team\nvault (`person` or `hub` there is an older app's, refused with `vault_update_app`)."
+        },
+        "reach": {
+          "description": "A bot's secret variable: which of its agents get it. `all`: every agent. `orders`: only the agents of the orders\nthat name it (a lead names them, `vault_share`). Absent: unchanged, and every agent for a new one.",
+          "enum": [
+            "all",
+            "orders"
+          ],
+          "type": "string"
         },
         "sealed": {
           "$ref": "#/$defs/SealedSecret",
