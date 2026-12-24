@@ -9,10 +9,15 @@
 // the newest build before it that they may run. Each build's files are in a release of its own, `build-<number>`,
 // under names that never change, so a reader never gets half a build. A hub reads it and decides alone; it never tells
 // anyone what it runs. A release without rollout.json (a fork's) is followed as before: its newest build.
+//
+// A hub and `fleetd update` read it out of rollout.signed (signed.ts), and keep the serial of the newest one they
+// read: an older rollout than that, or none where there was one, changes nothing, and a hub looks again at its next
+// check. A node looks up there the build its hub names (node/update), and keeps no serial.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Failure, type Feed, HttpFeed, release, REPO, replaceFile, type Sums, sums as releaseSums, UNREACHED } from "./index.ts";
+import { Failure, type Feed, HttpFeed, notThere, release, REPO, replaceFile, signedJson, signersOf, type Sums, sums as releaseSums, UNREACHED } from "./index.ts";
+import { signedName } from "./signed.ts";
 import { versionCmp } from "./version.ts";
 
 export type Speed = "fast" | "steady";
@@ -90,7 +95,7 @@ export function percentAt(b: RolloutBuild, now: number): number {
 export const bucketOf = (id: string): number => createHash("sha256").update(id).digest().readUInt32BE(0) % 100;
 
 /** Who picks: its ring, its bucket and its speed. */
-export type Picker = { ring: Ring; bucket: number; speed: Speed };
+export type Picker = { ring: Ring; bucket: number; speed: Speed; /** Where it keeps the serial of the newest rollout it read (readRollout). */ serialAt?: string };
 
 /** `b` may reach `who` at `now`. */
 export function reaches(b: RolloutBuild, who: Picker, now: number): boolean {
@@ -156,21 +161,56 @@ export const buildUrl = (build: string) =>
 
 export const buildFeed = (build: string): Feed => new HttpFeed(buildUrl(build));
 
-/** The release's rollout.json; undefined when it has none (a fork's release, or one from before rollouts). */
-export async function readRollout(feed: Feed): Promise<Rollout | undefined> {
+/** The serial kept at `path`: the newest rollout this machine read; 0 for none yet. */
+function keptSerial(path: string): number {
+  try {
+    const n = Number(readFileSync(path, "utf8").trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The release's rollout.json, out of its rollout.signed; undefined when it has none (a fork's release, or one from
+ * before rollouts). `kept` is where the machine keeps the serial of the newest rollout it read: an older one than
+ * that is refused, and so is a release that held a rollout and holds none now. Both pass by themselves (GitHub's
+ * downloads serve an older copy for a while, and a file is away for a moment while it is replaced), so the machine
+ * stays on its build and reads again at its next check.
+ */
+export async function readRollout(feed: Feed, kept?: string): Promise<Rollout | undefined> {
+  const signs = signersOf(feed).length > 0;
+  const name = signs ? signedName("rollout") : "rollout.json";
+  const before = signs && kept !== undefined ? keptSerial(kept) : 0;
   let bytes: Uint8Array;
   try {
-    bytes = await feed.get("rollout.json");
+    bytes = await signedJson(feed, "rollout");
   } catch (e) {
-    if (/\b404\b/.test((e as Error).message)) return undefined;
+    if (e instanceof Failure) throw e;
+    if (notThere(e)) {
+      if (before > 0) throw new Failure("download", `the release has no ${name} right now, and had one before: nothing was changed, try again in a few minutes (a workspace reads it again by itself)`);
+      return undefined;
+    }
     const said = (e as Error).message;
-    throw new Failure("download", said.startsWith(UNREACHED) ? said : `couldn't read the release's rollout.json: ${said}`);
+    throw new Failure("download", said.startsWith(UNREACHED) ? said : `couldn't read the release's ${name}: ${said}`);
   }
+  let r: Rollout;
   try {
-    return parseRollout(new TextDecoder().decode(bytes));
+    r = parseRollout(new TextDecoder().decode(bytes));
   } catch (e) {
-    throw new Failure("download", `the release's rollout.json is not valid: ${(e as Error).message}`);
+    throw new Failure("download", `the release's ${name} is not valid: ${(e as Error).message}`);
   }
+  if (signs && kept !== undefined) {
+    const serial = r.serial ?? 0;
+    if (serial < before) throw new Failure("download", `the release's ${name} is an older one than this machine has read: nothing was changed, try again in a few minutes (a workspace reads it again by itself)`);
+    if (serial > before) {
+      try {
+        mkdirSync(dirname(kept), { recursive: true });
+        replaceFile(kept, `${serial}\n`);
+      } catch {}
+    }
+  }
+  return r;
 }
 
 /** The build to move to, with where its files are and their checksums (read only when asked: a release from before
@@ -184,13 +224,13 @@ export type Choice =
  * release's newest build when it is newer.
  */
 export async function choose(feed: Feed, who: Picker, running: string, now: number, files: (build: string) => Feed = buildFeed): Promise<Choice> {
-  const r = await readRollout(feed);
+  const r = await readRollout(feed, who.serialAt);
   if (r === undefined) {
     const b = await release(feed);
     if (b.cliVersion === undefined) return { kind: "stay", why: "the release has no fleetd build yet" };
     if (b.cliVersion === running || versionCmp(b.cliVersion, running) === -1) return { kind: "stay", why: "it runs the newest build", newest: b.cliVersion };
     const pinned = b.sums;
-    return { kind: "move", to: b.cliVersion, sums: async () => pinned ?? (await releaseSums(feed)), feed, back: false };
+    return { kind: "move", to: b.cliVersion, sums: async () => pinned ?? (await releaseSums(feed, b)), feed, back: false };
   }
   const p = pick(r, who, running, now);
   if (p.kind === "stay") return { kind: "stay", why: p.why, ...(r.builds[0] ? { newest: r.builds[0].version } : {}) };

@@ -19,7 +19,10 @@
 // and the screens whose registry entries changed, unless those alone are more than --most=<n> tests (a registry-wide
 // edit): then none of them.
 //
-// Prints nothing when no screen is picked; with --count, the number of tests (screen × fixture) instead.
+// --few=<n> keeps at most n of the tests picked, a screen's first before any screen's second.
+//
+// Prints nothing when no screen is picked; with --count, the number of tests (screen × fixture) instead, and with
+// --fixtures, the names of the fixtures they load, for fixtures/build.ts to build no others.
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -134,8 +137,13 @@ if (changed.includes(REGISTRY) || helped.size > 0) {
 const byId = (id: string) => [...prefixes].some((p) => id === p || id.startsWith(`${p}.`));
 const byFixture = (f: string) => [...groups].some((g) => f === g || f.startsWith(`${g}-`));
 /** Each picked test's title: screens.spec.ts names it "<label> · <fixture>". */
-const tests = screens.flatMap((s) => s.fixtures.filter((f) => labels.has(label(s)) || byId(s.id) || byFixture(f)).map((f) => `${label(s)} · ${f}`));
+const all = screens.flatMap((s) =>
+  s.fixtures.filter((f) => labels.has(label(s)) || byId(s.id) || byFixture(f)).map((fixture, nth) => ({ title: `${label(s)} · ${fixture}`, fixture, nth })),
+);
+const picked = all.toSorted((a, b) => a.nth - b.nth).slice(0, Number(option("few") ?? Infinity));
+const tests = picked.map((t) => t.title);
 const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 if (count) console.log(tests.length);
+else if (args.includes("--fixtures")) console.log([...new Set(picked.map((t) => t.fixture))].join(" "));
 // A --grep for exactly those tests: Playwright matches it against the file and the title, space-separated.
 else if (tests.length > 0) console.log(` (?:${[...new Set(tests)].map(escape).join("|")})$`);

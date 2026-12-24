@@ -1,5 +1,5 @@
 // fleetd updating itself, shared by `fleetd update`, the hub's `hub_update` and a
-// node its hub asks to: the release channel, the channel's files and a download checked against its SHA256SUMS, the
+// node its hub asks to: the release channel, the channel's files and a download checked against its signed checksums, the
 // swap that keeps the binary it replaces, the services `fleetd init` made (service.ts), and the watcher that restarts
 // one and puts the previous build back if it doesn't come up (finish.ts).
 //
@@ -11,7 +11,13 @@
 // older SHA256SUMS from a cache and the next build's binary to the same reader (a hub on Nov 9 failed its update so). So
 // an update reads one file, release.json, for both the build and its checksums (`sha256`), and downloads each CLI build
 // under its pinned name, `<asset>-<first 16 hex digits of its SHA-256>`, which never changes once uploaded
-// (publish.sh). A release from before those pins has neither: its checksums come from SHA256SUMS and its plain names.
+// (publish.sh).
+//
+// That file is read out of release.signed, which holds its bytes under a signature of fleetd's updates key
+// (signed.ts): a release without one, or with one no listed certificate signed, installs nothing, and the same goes
+// for the rollout (rollout.ts, rollout.signed). `FLEETD_BASE_URL` moves the place, never who signs. Only a program
+// built with an empty release-certs.pem (a fork that signs nothing) reads the plain release.json, and for a release
+// without pins its SHA256SUMS and plain names.
 //
 // The Rust build downloads a release's packed `<asset>.lzma` when its SHA256SUMS lists one; Bun has no LZMA decoder,
 // so this port always takes the plain asset, which every release has beside it, checked against the same line.
@@ -19,6 +25,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { basename, dirname, join } from "node:path";
 import type { UpdateStage } from "../shared/contracts.ts";
 import { VERSION } from "../shared/version.ts";
+import { RELEASE_CERTS, type SignedKind, signedName, verifySigned } from "./signed.ts";
 import { edgeStamp } from "./version.ts";
 
 export const REPO = "unlaboredlabs/fleetd";
@@ -58,6 +65,32 @@ export interface Feed {
   get(name: string): Promise<Uint8Array>;
   /** The asset's chunks to `sink` as they arrive. */
   stream?(name: string, sink: (chunk: Uint8Array) => void): Promise<void>;
+  /** Who signs this feed's files, in place of fleetd's own list: a test's stand-in release names its test key here.
+   * A real feed (HttpFeed) never names its own, and nothing outside the program (a variable, a file) sets it. */
+  readonly signers?: readonly string[];
+}
+
+/** The certificates and public keys whose signature `feed`'s release files need; none for a program built without
+ * any. */
+export const signersOf = (feed: Feed): readonly string[] => feed.signers ?? RELEASE_CERTS;
+
+/** A feed's answer that the file isn't in the release. */
+export const notThere = (e: unknown): boolean => /: 404\b/.test(e instanceof Error ? e.message : String(e));
+
+/**
+ * The release's JSON of `kind` (release.json, rollout.json): out of its signed file, once one of the feed's signers
+ * signed it; the plain file for a program built with no certificate. Throws the feed's own error when the file can't
+ * be read (`notThere` for one the release doesn't hold), and a Failure for one that isn't signed by them.
+ */
+export async function signedJson(feed: Feed, kind: SignedKind): Promise<Uint8Array> {
+  const certs = signersOf(feed);
+  if (certs.length === 0) return feed.get(`${kind}.json`);
+  const file = await feed.get(signedName(kind));
+  try {
+    return verifySigned(kind, file, certs);
+  } catch (e) {
+    throw new Failure("download", `the release's ${(e as Error).message}: nothing was installed`);
+  }
 }
 
 export const GITHUB_FAILING = "GitHub's downloads are failing right now, try again later";
@@ -260,12 +293,15 @@ export const pinnedName = (asset: string, sha256: string) => `${asset}-${sha256.
 /** The file `asset` downloads as: its pinned name when the sums pin it. */
 const fileOf = (s: Sums, asset: string) => (s.pinned ? pinnedName(asset, s.get(asset)!) : asset);
 
-/** The channel's release.json: its newest CLI's version, and that build's checksums when it pins them. */
+/** The channel's release.json, out of its release.signed: its newest CLI's version, and that build's checksums when
+ * it pins them. */
 export async function release(feed: Feed): Promise<{ cliVersion?: string; sums?: Sums }> {
   let bytes: Uint8Array;
   try {
-    bytes = await feed.get("release.json");
+    bytes = await signedJson(feed, "release");
   } catch (e) {
+    if (e instanceof Failure) throw e;
+    if (notThere(e) && signersOf(feed).length > 0) throw new Failure("download", `the release has no ${signedName("release")}, the file fleetd signs a release with: nothing was installed`);
     throw downloadFailure("couldn't read the release", why(e));
   }
   try {
@@ -287,14 +323,19 @@ export async function release(feed: Feed): Promise<{ cliVersion?: string; sums?:
 }
 
 /** The channel's newest build, its version and its checksums from the same release.json; a release from before pins
- * reads its SHA256SUMS too. */
+ * reads its SHA256SUMS too, where no signature is asked for. */
 export async function build(feed: Feed): Promise<{ cliVersion?: string; sums: Sums }> {
   const r = await release(feed);
-  return { ...r, sums: r.sums ?? (await sums(feed)) };
+  return { ...r, sums: r.sums ?? (await sums(feed, r)) };
 }
 
-/** The release's SHA256SUMS. */
-export async function sums(feed: Feed): Promise<Sums> {
+/** The release's checksums: the signed release.json's; its SHA256SUMS only where no signature is asked for. */
+export async function sums(feed: Feed, read?: { sums?: Sums }): Promise<Sums> {
+  if (signersOf(feed).length > 0) {
+    const pinned = (read ?? (await release(feed))).sums;
+    if (pinned === undefined) throw new Failure("download", `the release's ${signedName("release")} lists no checksums: nothing was installed`);
+    return pinned;
+  }
   let bytes: Uint8Array;
   try {
     bytes = await feed.get("SHA256SUMS");

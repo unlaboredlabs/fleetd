@@ -179,12 +179,20 @@ export class People {
     });
   }
 
-  /** Owners still on the hub. */
-  owners(): number {
+  /**
+   * The owners beside `id` who can get in: still on the hub, with a device that still works. An owner who hasn't
+   * paired one, or whose devices are all signed out, isn't counted. The workspace's only owner has none.
+   */
+  otherOwners(id: PersonId): number {
     return (
       this.db.conn
-        .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM people WHERE role = 'owner' AND removed_ms IS NULL")
-        .get()?.n ?? 0
+        .query<{ n: number }, [string]>(
+          `SELECT COUNT(*) AS n FROM people p
+           WHERE p.role = 'owner' AND p.removed_ms IS NULL AND p.person_id != ?1
+             AND EXISTS (SELECT 1 FROM agent_keys k WHERE k.person_id = p.person_id AND k.kind = 'human'
+                         AND k.revoked_ms IS NULL)`,
+        )
+        .get(id)?.n ?? 0
     );
   }
 

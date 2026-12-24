@@ -5,6 +5,10 @@
 //   1. its order's variables, 2. its own, 3. those of the bots it is a repo checkout of (W79), 4. those shared to it.
 // Two shared variables of one name: the one made first wins (then the lower item id), so a later share never takes a
 // name over. The vault lists every one that lost, with the item that won (`shadowedBy`).
+//
+// A secret variable that reaches a bot (2 to 4) goes to every agent of it, or only to the agents of the orders that
+// name it (`meta.orders`): then it is in no bot's file, and travels in the file of each open order that names it, after
+// that order's own variables.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Meta } from "./fields.ts";
 import type { ItemRow } from "./item.ts";
@@ -44,6 +48,33 @@ export function reaches(row: Pick<ItemRow, "kind" | "scope" | "meta" | "deletedM
   if (!shareable(row) || (row.machineId === r.machineId && row.projectId === r.projectId)) return false;
   const u = usedByOf(row.meta);
   return u === "all" || u.some((x) => same(x, r));
+}
+
+/** Who gets a bot's secret variable: every agent of the bots it reaches, or only the agents of orders that name it. */
+export type Reach = "all" | "orders";
+
+/**
+ * Whether `row` is kept for the orders that name it (`meta.orders`, even empty) rather than for every agent. Such a
+ * variable keeps its name where it reaches: a bot whose own variable is kept so gets no other bot's of that name.
+ */
+export const namedOnly = (row: Pick<ItemRow, "meta">): boolean => Array.isArray(row.meta.orders);
+
+/** Whether `row` may be kept for the orders that name it: a bot's own secret variable. A plain one shows in lists. */
+export const narrowable = (row: Pick<ItemRow, "kind" | "scope" | "meta" | "deletedMs">): boolean => shareable(row) && row.meta.secret === true;
+
+/** `meta.orders`, cleaned: the orders that name the variable, each once; [] for one every agent gets. */
+export function ordersOf(meta: Pick<Meta, "orders">): string[] {
+  return Array.isArray(meta.orders) ? [...new Set(meta.orders.filter((o): o is string => typeof o === "string" && /^W[1-9][0-9]{0,9}$/.test(o)))] : [];
+}
+
+/** Of the variables that reach a bot by name (`winners`), those every agent of it gets: what its file holds. */
+export function forEveryAgent(winners: Map<string, ItemRow>): Map<string, ItemRow> {
+  return new Map([...winners].filter(([, row]) => !namedOnly(row)));
+}
+
+/** Of the variables that reach a bot by name, those kept for named orders that `order` names: they go in its file. */
+export function namedFor(winners: Map<string, ItemRow>, order: string): ItemRow[] {
+  return [...winners.values()].filter((row) => namedOnly(row) && ordersOf(row.meta).includes(order));
 }
 
 /** The order shared variables win in: made first, then the lower item id. */

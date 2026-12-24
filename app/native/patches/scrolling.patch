@@ -1,0 +1,149 @@
+A list that scrolls repaints what it shows, at the display's rate, when the window is drawn without a graphics card.
+
+- Each tile's hash held the places of every scrolled list, so one step painted all of a window again.
+- A frame paced by a timer was timed from the end of the last one, so its own work came on top of the wait.
+
+diff --git a/crates/rune-cpu-boot/src/damage.rs b/crates/rune-cpu-boot/src/damage.rs
+index 6c50b876e..95de12872 100644
+--- a/crates/rune-cpu-boot/src/damage.rs
++++ b/crates/rune-cpu-boot/src/damage.rs
+@@ -62,7 +62,7 @@ fn base_hash(scene: &Scene<'_>) -> u64 {
+     let h = mix(mix(0, u64::from(clear[0]) | u64::from(clear[1]) << 32), u64::from(clear[2]) | u64::from(clear[3]) << 32);
+     let h = mix(h, u64::from(stops[0]) | u64::from(stops[1]) << 32);
+     let h = mix(h, u64::from(scene.lcd) | (u64::from(scene.srgb_blend) << 1));
+-    mix(h, crate::hash_spatial_nodes(scene.spatial_nodes))
++    h
+ }
+ 
+ /// Each tile's hash into `out`, from each instance's hash, made once into `each`.
+@@ -209,6 +209,7 @@ fn instance_base(scene: &Scene<'_>, bins: &Bins, n: usize) -> u64 {
+     let words: &[u32; INSTANCE_WORDS] = bytemuck::cast_ref(i);
+     let mut h = 0;
+     for w in words.as_chunks::<2>().0 { h = mix(h, u64::from(w[0]) | u64::from(w[1]) << 32); }
++    if i.spatial_id() != 0 { h = mix(h, scene.spatial_hash_of(i.spatial_id())); }
+     let b = bins.bounds[n];
+     h = mix(mix(h, (b[0] as u32 as u64) | (b[1] as u32 as u64) << 32), (b[2] as u32 as u64) | (b[3] as u32 as u64) << 32);
+     match i.kind() {
+diff --git a/crates/rune-cpu-boot/src/lib.rs b/crates/rune-cpu-boot/src/lib.rs
+index cd72d6bb9..a5474bf6b 100644
+--- a/crates/rune-cpu-boot/src/lib.rs
++++ b/crates/rune-cpu-boot/src/lib.rs
+@@ -296,6 +296,18 @@ impl<'a> Scene<'a> {
+         spatial_node_at(self.spatial_nodes, sid)
+     }
+ 
++    /// What `sid` stands for: its node, and the ancestors whose fade it couldn't take in.
++    pub(crate) fn spatial_hash_of(&self, mut sid: u16) -> u64 {
++        let mut nodes = [SpatialNode::IDENTITY; 4];
++        for node in &mut nodes[1..] {
++            *node = self.spatial_node(sid);
++            sid = ((node.meta >> 8) & 0xff) as u16;
++            if sid == 0 { return hash_spatial_nodes(&nodes); }
++        }
++        // Deeper than that: any node that moved counts.
++        hash_spatial_nodes(self.spatial_nodes)
++    }
++
+     /// Non-identity 5×4 sRGB colour matrices attached to `Kind::BackdropBlur` records.
+     pub fn backdrop_filters(mut self, filters: &'a [BackdropFilterDraw]) -> Self {
+         self.backdrop_filters = filters;
+diff --git a/crates/rune-cpu-boot/src/painter.rs b/crates/rune-cpu-boot/src/painter.rs
+index facdc4c2e..8e91a09f3 100644
+--- a/crates/rune-cpu-boot/src/painter.rs
++++ b/crates/rune-cpu-boot/src/painter.rs
+@@ -406,7 +406,10 @@ impl CpuPainter {
+             return Ok(p);
+         }
+         if let Some(why) = scene.blocking_needs_gpu() { return Err(why); }
+-        let render_flags_changed = self.flags.is_some_and(|f| !same_render_flags(f, scene_flags));
++        let render_flags_changed = self.flags.is_some_and(|f| {
++            // Not the scrolled lists' places: each tile's hash holds those of what it shows.
++            !same_render_flags(super::Flags { spatial_hash: scene_flags.spatial_hash, ..f }, scene_flags)
++        });
+         self.flags = Some(scene_flags);
+         let wide = Threads { pool: &self.pool, extra: self.pool.threads() - 1 };
+         self.spare_bins.refill_with_cache(scene, &mut self.bins_scratch, Some((&mut self.layer_cache, &mut self.image_stamps, &wide)));
+diff --git a/crates/rune-host/src/window/cpu_first/frame_host.rs b/crates/rune-host/src/window/cpu_first/frame_host.rs
+index 2d18c4a39..986f763e8 100644
+--- a/crates/rune-host/src/window/cpu_first/frame_host.rs
++++ b/crates/rune-host/src/window/cpu_first/frame_host.rs
+@@ -753,7 +753,7 @@ fn resolve_cpu_needs_gpu(why: NeedsGpu, scene: &Scene<'_>) -> (NeedsGpu, Option<
+ #[doc(hidden)] pub fn backoff_to_refresh(win: &mut Win) {
+     let mon = win.window.current_monitor();
+     let mhz = mon.and_then(|m| m.refresh_rate_millihertz());
+-    let next = crate::time::now() + super::monitor_frame_interval(mhz);
++    let next = win.backoff.next_frame(crate::time::now(), super::monitor_frame_interval(mhz));
+     win.backoff_step(BackoffEvent::At(next));
+ }
+ 
+diff --git a/crates/rune-host/src/window/surface/backoff.rs b/crates/rune-host/src/window/surface/backoff.rs
+index 55b395f19..438b13d42 100644
+--- a/crates/rune-host/src/window/surface/backoff.rs
++++ b/crates/rune-host/src/window/surface/backoff.rs
+@@ -40,10 +40,12 @@ use crate::time::Instant;
+     occluded: Duration,
+     /// The wait a hidden launcher's refresh takes after no drawable, doubling likewise.
+     hidden: Duration,
++    /// When the last frame a timer paced was due.
++    due: Option<Instant>,
+ }
+ 
+ impl Default for Backoff {
+-    fn default() -> Self { Backoff { at: None, occluded: OCCLUDED_RETRY, hidden: TIMEOUT_RETRY } }
++    fn default() -> Self { Backoff { at: None, occluded: OCCLUDED_RETRY, hidden: TIMEOUT_RETRY, due: None } }
+ }
+ 
+ /// What happened to the window's next frame.
+@@ -84,6 +86,20 @@ impl Default for Backoff {
+ }
+ 
+ impl Backoff {
++    /// When the next frame of a motion paced by a timer is due: `every` after this one was, not
++    /// after it was done, so its own work is part of the wait. A frame that ran over is followed
++    /// at once, and one after a rest starts anew. A frame out of turn (an expose, a live resize)
++    /// counts from itself, so the next is never more than `every` away.
++    #[doc(hidden)] pub fn next_frame(&mut self, now: Instant, every: Duration) -> Instant {
++        let next = match self.due {
++            Some(due) if due + every > now => due.min(now) + every,
++            Some(due) if due + every * 2 > now => now,
++            _ => now + every,
++        };
++        self.due = Some(next);
++        next
++    }
++
+     #[doc(hidden)] pub fn step(&mut self, event: BackoffEvent) -> Effects<BackoffEffect> {
+         match event {
+             BackoffEvent::Missed { missed, paced, now } => {
+@@ -150,5 +166,5 @@ impl Backoff {
+     /// A window whose occluded and hidden waits start at `occluded` and `hidden`, as a long
+     /// occluded spell or a test leaves them.
+     #[cfg(any(test, feature = "test-hooks"))]
+-    #[doc(hidden)] pub fn seeded(occluded: Duration, hidden: Duration) -> Self { Backoff { at: None, occluded, hidden } }
++    #[doc(hidden)] pub fn seeded(occluded: Duration, hidden: Duration) -> Self { Backoff { at: None, occluded, hidden, due: None } }
+ }
+diff --git a/crates/rune/src/window/surface/backoff_tests.rs b/crates/rune/src/window/surface/backoff_tests.rs
+index 9d7f5f976..5bfc07a22 100644
+--- a/crates/rune/src/window/surface/backoff_tests.rs
++++ b/crates/rune/src/window/surface/backoff_tests.rs
+@@ -382,3 +382,20 @@ fn every_order_of_events_leaves_the_same_deadline_and_waits() {
+         Step::QuietCleared, Step::TakeQuiet];
+     every_sequence(&common, 6, holds_up);
+ }
++
++/// An expose or a live resize draws before the timer does. However many come, the timer's next
++/// frame is never more than one interval away, or the window would stand still after them.
++#[test]
++fn frames_drawn_before_their_turn_never_push_the_next_one_away() {
++    let start = crate::time::now();
++    let every = Duration::from_micros(16_667);
++    let mut b = Backoff::default();
++    assert_eq!(b.next_frame(start, every), start + every);
++    for early in 1..=60u32 {
++        let now = start + Duration::from_millis(4) * early;
++        assert!(b.next_frame(now, every) <= now + every, "early frame {early}");
++    }
++    // Back in turn, a frame's own work is part of the wait again.
++    let due = b.next_frame(start + Duration::from_millis(240), every);
++    assert_eq!(b.next_frame(due + Duration::from_millis(5), every), due + every);
++}
