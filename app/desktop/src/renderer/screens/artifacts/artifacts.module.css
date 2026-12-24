@@ -67,12 +67,16 @@
   top: 50%;
   right: var(--space-1);
   transform: translateY(-50%);
-  opacity: 0;
+  opacity: var(--at-rest);
   transition: opacity var(--dur-quick) var(--ease-snap);
 }
 .fileItem:hover .acts,
 .acts:focus-within {
   opacity: 1;
+}
+/* Where they always show, the time stands beside both. */
+:root[data-touch] .fileItem .when {
+  margin-right: calc(2 * var(--control));
 }
 .fileItem:hover .when,
 .fileItem:focus-within .when {

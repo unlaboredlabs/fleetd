@@ -54,6 +54,12 @@
   background: linear-gradient(to bottom, var(--bg) var(--space-2), 65%, transparent);
   pointer-events: none;
 }
+/* On a phone the bar's capsules lie over the words themselves: nothing reads behind or beside them. */
+:root[data-phone] .screen[data-under] .log::after {
+  right: 0;
+  height: calc(var(--top-bar-height) + var(--space-4));
+  background: linear-gradient(to bottom, var(--bg) calc(var(--top-bar-height) - var(--space-1)), transparent);
+}
 /* With no island to hold it (ChatList's latestSlot), over the conversation's end. */
 .latest {
   position: fixed;
@@ -116,6 +122,7 @@
  * (ChatScreen measures it into --island-inset), so the last message scrolls clear of it.
  */
 .stage {
+  --gutter: 10px;
   --island-h: 88px;
   --island-inset: calc(var(--island-gap) + var(--island-h) + var(--island-band-h) + var(--space-2));
   position: relative;
@@ -124,8 +131,11 @@
   flex-direction: column;
   min-height: 0;
 }
+/* A phone's scrollbars take no room (touch.css). */
+:root[data-phone] .stage {
+  --gutter: 0px;
+}
 .island {
-  --gutter: 10px;
   position: absolute;
   z-index: 2;
   left: 0;
@@ -140,6 +150,10 @@
 }
 .island > * {
   pointer-events: auto;
+}
+/* Over a phone's keyboard there is room for one box to type in: a card's, while that is the one. */
+:root[data-phone][data-keyboard] .stage:has(.scroller :focus) .island {
+  visibility: hidden;
 }
 /* Over the pill: a band as tall as a capsule and its gaps, empty or not, where the island (Island.tsx) and what needs
    you float, together in its middle. The capsules sit on its bottom, a gap over the pill; the island's card opens
@@ -166,11 +180,15 @@
   position: absolute;
   z-index: 1;
   left: 0;
-  right: 10px;
+  right: var(--gutter);
   bottom: 0;
   height: calc(var(--island-gap) + var(--space-4));
   background: linear-gradient(to top, color-mix(in srgb, var(--bg) 92%, transparent), color-mix(in srgb, var(--bg) 50%, transparent) 50%, transparent);
   pointer-events: none;
+}
+/* Nor does anything read in the strip between the box and a phone's keyboard or toolbar. */
+:root[data-phone] .fade {
+  background: linear-gradient(to top, var(--bg) var(--island-gap), transparent);
 }
 
 /* Rows: the reading measure, centred, with the window's inset on narrow widths. */
@@ -470,6 +488,22 @@ a.head:hover .fromName {
 .line:hover > .aside,
 .line:focus-within > .aside {
   opacity: 1;
+}
+/* A finger holds the bubble for its menu, which has them; what a turn did opens from its stamp, which shows. */
+:root[data-touch] :is(.line:not(:has(> .workedSlot)) > .aside, .aside > button, .workedSlot) {
+  display: none;
+}
+:root[data-touch] .line > .aside {
+  opacity: 1;
+}
+/* A phone has no room beside the bubble: under it. */
+:root[data-phone] .line:has(> .workedSlot) {
+  flex-wrap: wrap;
+}
+:root[data-phone] .line:has(> .workedSlot) > .aside {
+  flex-basis: 100%;
+  min-height: 0;
+  padding: 0 0 0 var(--space-2);
 }
 /* Under a captioned picture, the foot is the caption's one line (its 20 px, no bubble under it): the strip's middle on
    it. */
@@ -932,6 +966,11 @@ a.sentToBot:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bubble);
+}
+/* A phone's column can be narrower than that box: the image narrows with it, keeping its shape. */
+:root[data-phone] :is(.attachmentImage, .attachmentWait) {
+  max-width: min(360px, calc(100vw - 2 * var(--pad)));
+  height: auto !important;
 }
 /* An image you can open large: the image itself is the button. */
 .attachmentOpen {

@@ -1,10 +1,10 @@
-import { ArrowLeft, ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
+import { ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { Button } from "../../ui";
+import { Button, onPhone } from "../../ui";
 import { useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
 import { ConnectButton, DismissAsk } from "../chat/blocks/Ask";
@@ -68,9 +68,6 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const loaded = live && waiting.data && (!screensOn || sessions.data) && !pending;
   return (
     <div className={styles.page} data-simple="">
-      <div className={styles.mobile}>
-        <Button variant="quiet" icon={<ArrowLeft />} onClick={panel?.toggle}>Back to chat</Button>
-      </div>
       <Button className={styles.settings} variant="quiet" iconOnly aria-label="Bot settings" onClick={() => navigate({ id: "settings", tab: "projects", for: key })}><Settings /></Button>
       {failed ? <p role="alert">Some requests couldn’t load. Check the chat.</p> : null}
       {count ? (
@@ -86,7 +83,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                   {request.connect ? <ConnectButton service={request.connect} disabled={!live || !ready || pending} /> : request.options?.map((text, index) => (
                     <Button key={index} wrap variant="secondary" disabled={!live || !ready || pending} onClick={() => {
                       void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
-                      if (window.matchMedia("(max-width: 700px)").matches) panel?.toggle();
+                      if (onPhone()) panel?.toggle();
                     }}>{text}</Button>
                   ))}
                   <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={!live || !ready || pending} onDismiss={() => void waiting.refetch()} />

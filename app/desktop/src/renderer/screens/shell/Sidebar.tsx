@@ -33,7 +33,6 @@
 // drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
 // a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
-import { RUNNER_ID } from "../../../shared/providers";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -44,9 +43,8 @@ import type { HubView } from "../../src/data/hubs";
 import { AddProjectScreen } from "../projects/addScreen";
 import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
-import { isArchived } from "../projects/model";
 import { useBotLocked } from "../settings/botAdmin";
-import { Arriving, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
@@ -61,8 +59,8 @@ import type { Routed } from "./navigation";
 import { useOfflineAsOf } from "./offline";
 import { changePins, inOrder, pinnedAt, PINS_MAX, unpinned } from "./pins";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
-import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
-import { addSection, changeSections, hideChat, isHidden, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
+import { SectionLabel, type Naming } from "./SectionLabel";
+import { addSection, changeSections, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
 import { holdRows } from "./sidebarState";
 import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
@@ -73,14 +71,15 @@ import { ConnectionsButton, useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
-/** The dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
+/** A bot's menu and the dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
  * on the web once the app is idle, on the desktop at once. */
+const BotMenu = preloadable(() => import("./BotMenu").then((m) => m.BotMenu));
 const NewWorkspaceDialog = preloadable(() => import("./NewWorkspace").then((m) => m.NewWorkspaceDialog));
 const RenameProjectDialog = preloadable(() => import("../projects/actions").then((m) => m.RenameProjectDialog));
 const RemoveProjectDialog = preloadable(() => import("../projects/RemoveProjectDialog").then((m) => m.RemoveProjectDialog));
 const SectionNameDialog = preloadable(() => import("./SectionName").then((m) => m.SectionNameDialog));
-if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
-else for (const d of [NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
+if (onWeb()) preloadWhenIdle(BotMenu, NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
+else for (const d of [BotMenu, NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
 
 /** A chat's picture in its row: big enough to read its face, the row a 50 px rounded box around it. */
 const AVATAR = 34;
@@ -657,7 +656,6 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
     if (t !== null) setAsked(true);
     setDeletingNow(t);
   };
-  // Only an admin deletes a bot (D760): a member's menu has no Delete.
   const locked = useBotLocked();
   const setNaming = (n: Naming | null) => {
     if (n !== null) setAsked(true);
@@ -680,54 +678,23 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
   const openRow = (p: SidebarProject) => go({ id: "project", project: routeOf(p), message: null, ...at });
   // A row pointed at or pressed reads its chat's latest page, so the chat has its messages as it opens.
   const prefetch = useChatPrefetch();
-  const menu = (p: Placed) => () => {
-    const { machineId, projectId, title, workspaceRoot } = p.project;
-    return (
-      <>
-        <ContextMenuItem onSelect={() => openRow(p)}>Open</ContextMenuItem>
-        <ContextMenuItem
-          onSelect={() => {
-            if (p.pinned) return pin(layer, rows, (keys) => unpinned(keys, p.key));
-            pinOn(p.key, pinned.length);
-          }}
-        >
-          {p.pinned ? "Unpin" : "Pin to top"}
-        </ContextMenuItem>
-        <MoveToSection sections={sections} chat={routeOf(p)} title={title} onMove={(to) => change((now) => moveChat(now, routeOf(p), to))} onNew={setNaming} />
-        {isHidden(sections, routeOf(p)) ? (
-          <ContextMenuItem onSelect={() => change((now) => moveChat(now, routeOf(p), null))}>Unhide</ContextMenuItem>
-        ) : (
-          <ContextMenuItem
-            onSelect={() => {
-              // Out of sight: a pin would keep it on top.
-              if (p.pinned) pin(layer, rows, (keys) => unpinned(keys, p.key));
-              change((now) => hideChat(now, routeOf(p)));
-            }}
-          >
-            Hide
-          </ContextMenuItem>
-        )}
-        <ContextMenuItem onSelect={() => setRenaming({ machineId, projectId, title })}>Rename…</ContextMenuItem>
-        {/* Its connections, sign-ins, approvals and the rest are in its settings. */}
-        <ContextMenuItem onSelect={() => go({ id: "settings", tab: "projects", for: `${machineId}/${projectId}`, ...at })}>Open settings</ContextMenuItem>
-        {/* A folder on fleetd's computers is no path a person can open. */}
-        {machineId === RUNNER_ID ? null : <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>}
-        <ContextMenuSeparator />
-        {/* Archive keeps everything and shows an Undo; Delete, last and set apart, can't be undone. */}
-        <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }, !isArchived(p.project)))}>
-          {isArchived(p.project) ? "Bring back" : "Archive"}
-        </ContextMenuItem>
-        {locked ? null : (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem danger onSelect={() => setDeleting({ machineId, projectId, title, path: workspaceRoot })}>
-              Delete…
-            </ContextMenuItem>
-          </>
-        )}
-      </>
-    );
-  };
+  const menu = (p: Placed) => () => (
+    <Arriving fallback={null}>
+      <BotMenu
+        p={p}
+        sections={sections}
+        locked={locked}
+        change={change}
+        onOpen={() => openRow(p)}
+        onPin={() => pinOn(p.key, pinned.length)}
+        onUnpin={() => pin(layer, rows, (keys) => unpinned(keys, p.key))}
+        onNaming={setNaming}
+        onRename={setRenaming}
+        onSettings={() => go({ id: "settings", tab: "projects", for: `${p.project.machineId}/${p.project.projectId}`, ...at })}
+        onDelete={setDeleting}
+      />
+    </Arriving>
+  );
   const dialogs = !asked ? null : (
     <Arriving fallback={null}>
       <RenameProjectDialog project={renaming} onClose={() => setRenaming(null)} />

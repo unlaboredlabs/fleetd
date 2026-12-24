@@ -6,7 +6,7 @@ import { display } from "../../../shared/shortcuts";
 import { REPORT_PROBLEM } from "../../../shared/support";
 import { reportProblem } from "../../src/report";
 import { onWeb } from "../../src/web";
-import { Avatar, MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, preloadOnReach, THEME_MODES, type ThemeMode, useTheme } from "../../ui";
+import { Avatar, MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, preloadOnReach, THEME_MODES, type ThemeMode, usePhone, useTheme } from "../../ui";
 import { openShortcuts } from "../palette/state";
 import { reachable } from "./screens";
 import { setListView, SORTS, useSidebarView, type SidebarSort } from "./sidebarLayout";
@@ -27,6 +27,9 @@ export interface YouRowsProps extends YouProps {
 }
 
 export function YouRows({ name, picture, role, screens, screen, factory, go, onPhone }: YouRowsProps) {
+  // On a phone neither a key nor a way onto a phone says anything.
+  const onAPhone = usePhone();
+  const keys = (id: Parameters<typeof display>[0]) => (onAPhone ? undefined : display(id, platform));
   return (
     <>
       <MenuLabel className={s.youHead}>
@@ -50,7 +53,7 @@ export function YouRows({ name, picture, role, screens, screen, factory, go, onP
       </MenuItem>
       <MenuItem
         icon={<Factory aria-hidden />}
-        hint={factory ? display("factory.open", platform) : undefined}
+        hint={factory ? keys("factory.open") : undefined}
         {...(screen.id === "factory" || screen.id === "time" ? { "aria-current": "page" as const } : {})}
         {...preloadOnReach(factory ? reachable.factory : reachable.time)}
         onSelect={() => go(factory ? { id: "factory", project: null } : { id: "time", orderId: null })}
@@ -58,17 +61,21 @@ export function YouRows({ name, picture, role, screens, screen, factory, go, onP
         Factory
       </MenuItem>
       <MenuSeparator />
-      <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={onPhone}>
-        Open on your phone
-      </MenuItem>
-      <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" {...preloadOnReach(reachable.settings)} onSelect={() => go({ id: "settings", tab: "general" })}>
+      {onAPhone ? null : (
+        <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={onPhone}>
+          Open on your phone
+        </MenuItem>
+      )}
+      <MenuItem icon={<Settings aria-hidden />} hint={keys("settings.open")} data-opens="settings" {...preloadOnReach(reachable.settings)} onSelect={() => go({ id: "settings", tab: "general" })}>
         Settings
       </MenuItem>
       <AppearanceSub />
       <SidebarSub go={go} />
-      <MenuItem icon={<Keyboard aria-hidden />} hint={display("shortcuts.show", platform)} onSelect={openShortcuts}>
-        Keyboard shortcuts
-      </MenuItem>
+      {onAPhone ? null : (
+        <MenuItem icon={<Keyboard aria-hidden />} hint={keys("shortcuts.show")} onSelect={openShortcuts}>
+          Keyboard shortcuts
+        </MenuItem>
+      )}
       <MenuItem icon={<LifeBuoy aria-hidden />} hint={<ArrowUpRight className={s.youOut} aria-hidden />} onSelect={() => void window.fleetd.openExternal(DOCS)}>
         Help & docs
       </MenuItem>

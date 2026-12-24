@@ -63,7 +63,7 @@ const app: Fields = {
 // build hash), plus the main process and phone. Unknown filenames never leave the app.
 const bundles = new Set(`
 AddProjectScreen AdminGithub AgentCard AgentRows Agents AgentsPane Ai Approvals Ask AuditLog Billing BotItem
-BotMemory BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
+BotMemory BotMenu BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
 ColorPick ConnectionsSheet ContextMenuPanel DeleteAccountDialog DeleteTeam Devices DialogPanel Diff DiffBlock
 EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate Geist-Medium-basic Geist-Medium-latin
 Geist-Medium-more Geist-Regular-basic Geist-Regular-latin Geist-Regular-more Geist-SemiBold-basic

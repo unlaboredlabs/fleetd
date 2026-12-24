@@ -138,7 +138,7 @@
 /* On the item's first line: a control taller than the 20 px line, hanging over it evenly. */
 .delete {
   margin: calc((var(--leading-md) - var(--control)) / 2) -4px calc((var(--leading-md) - var(--control)) / 2) 0;
-  opacity: 0;
+  opacity: var(--at-rest);
   transition: opacity var(--dur-quick) var(--ease-snap);
 }
 .row:hover .delete,
