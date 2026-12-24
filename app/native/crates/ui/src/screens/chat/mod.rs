@@ -197,7 +197,7 @@ impl State {
     }
 
     /// The message says something else now: its row is built again.
-    pub(super) fn redraw(&mut self, message: &Message) {
+    pub(crate) fn redraw(&mut self, message: &Message) {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
     }
 
