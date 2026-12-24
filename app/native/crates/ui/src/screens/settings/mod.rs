@@ -4,7 +4,7 @@
 //! To write a page:
 //!
 //! 1. Its function is there already, in its own folder: `screens/vault/mod.rs` has `page(s, cx) -> Leaf`. Its line in
-//!    `pages.rs` says where it stands, who has it and what finds it. Take `.unwritten()` off that line: from then on the
+//!    `pages.rs` says where it stands, who has it and what finds it: the
 //!    search and the palette offer the page and its `finds`.
 //! 2. What it shows comes from its own area of the link, `link/src/calls/<area>.rs`, kept in the folder's `State`.
 //!    A `Kept<T>` draws what was read last, the loading, the failure with "Try again" and being offline.
@@ -201,7 +201,7 @@ impl Part for State {
         }
     }
     fn offers(s: &App) -> Vec<Offer> {
-        let told = |hit: &Hit| !hit.entry.to_come && !hit.about().is_empty();
+        let told = |hit: &Hit| !hit.about().is_empty();
         let offer = |hit: Hit| Offer {
             id: format!("settings:{}", hit.key()),
             title: hit.label().into(),

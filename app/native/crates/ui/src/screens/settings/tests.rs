@@ -238,7 +238,7 @@ fn every_page_draws_at_the_smallest_window_and_says_its_name_once() {
 /// What the search and the palette promise is on the page: `key` is what they scroll to.
 #[test]
 fn every_setting_the_search_offers_is_on_its_page() {
-    for entry in PAGES.iter().filter(|e| !e.to_come && e.at != At::Elsewhere) {
+    for entry in PAGES.iter().filter(|e| e.at != At::Elsewhere) {
         let w = window(entry.page, of(true));
         // One this workspace doesn't have is looked at where there is one.
         if w.mine().page != entry.page {
@@ -307,6 +307,23 @@ fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
     w.types("appearance");
     w.press(&[Key::Enter]);
     assert_eq!(w.focused().as_deref(), Some("look.Light"));
+}
+
+#[test]
+fn with_less_motion_it_opens_and_closes_in_one_picture() {
+    let mut w = window(Page::General, of(true));
+    // Anything may move here, as after a press.
+    w.rt.set_system_reduced_motion(true);
+    w.rt.update(|s, _| close(s));
+    w.frames();
+    for there in [true, false] {
+        w.rt.update(|s, _| if there { show(s, Page::General) } else { close(s) });
+        w.rt.frame(0.016);
+        let first = w.drawn();
+        assert_eq!(w.there("page.General"), there);
+        w.frames();
+        assert_eq!(first, w.drawn(), "open: {there}");
+    }
 }
 
 #[test]

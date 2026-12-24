@@ -2,6 +2,7 @@
 
 pub mod admin;
 
+use link::calls::admin::What;
 use link::calls::settings::{About, Code, Device, Heard};
 use link::model::{
     AccountTakes, Cause, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Why,
@@ -95,6 +96,29 @@ fn both(s: &mut State) {
     });
     let me = sam(s, all);
     s.apply(me);
+}
+
+/// A workspace of fleetd cloud where an admin set a spend limit for this person.
+fn limited(s: &mut State, spent: u32) {
+    devices(s);
+    let mut all = s.workspaces.clone();
+    (all[0].name, all[0].cloud) = ("Acme".into(), true);
+    let me = sam(s, all);
+    s.apply(me);
+    let billing = format!(
+        r#"{{"setUp":true,"providedOn":true,"currency":"eur","canBuy":false,"customer":true,"plans":[],"topUps":[],"rates":[],
+        "credits":{{"leftCents":4218}},"usage":{{"from":"2026-09-01T00:00:00.000Z","to":"2026-10-01T00:00:00.000Z","seconds":0,"cents":0,"bySize":[]}},
+        "limits":{{"members":[{{"personId":"{}","name":"Sam","limitCents":2500,"spentCents":{spent},"stopped":{}}}],"bots":[]}}}}"#,
+        s.me.id,
+        spent >= 2500,
+    );
+    let told = link::calls::admin::told(
+        What::Billing,
+        link::json::Json::parse_str(&billing).ok_or_else(Trouble::default),
+    );
+    s.apply(Event::Heard(link::calls::Heard::Admin(
+        told.expect("billing"),
+    )));
 }
 
 fn trouble(message: &str, fix: &str) -> Trouble {
@@ -244,6 +268,8 @@ pub const ALL: &[crate::Scene] = &[
         settings::heard(s, Heard::Devices(Ok(all)));
     }),
     ("settings-account-two", both),
+    ("settings-account-limit", |s| limited(s, 1240)),
+    ("settings-account-stopped", |s| limited(s, 2500)),
     ("settings-account-name", |s| {
         devices(s);
         press(s, &["hubs.devbox.more", "menu-0"]);
