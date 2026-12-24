@@ -310,11 +310,11 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       let broke = false;
       let whole = !/event-stream/iu.test(type);
       const read = (line: string): void => {
-        whole ||= WHOLE.test(line);
         if (line.startsWith("data:") && Date.now() - toldMs >= ALIVE_MS) {
           toldMs = Date.now();
           writing?.(usageOf(calls));
         }
+        whole ||= WHOLE.test(line);
         if (!call.answered && /"delta"/u.test(line) && says(json(line.replace(/^data:/u, "")))) call.answered = true;
         if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
         const d = json(line.replace(/^data:/u, ""));

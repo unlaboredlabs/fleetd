@@ -318,6 +318,11 @@ test("a lead that stalls on every run is started again twice for the same messag
     FROZEN_LINE,
     stuckLine("devbox"),
   ]);
+  // The chat keeps what fleetd cut off, once each, where the person reads it after a reload.
+  expect(chat(n.hub).page(r, undefined, undefined, 50).messages.filter((m) => m.stop).map((m) => m.text)).toEqual([
+    "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
+    stuckLine("devbox"),
+  ]);
   // Started again twice, never a third time.
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
   n.end();
