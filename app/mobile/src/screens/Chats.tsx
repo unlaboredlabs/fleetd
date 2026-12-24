@@ -8,7 +8,7 @@
 // and the filters in the header (Android: a row of chips over the list). Swipe a row right to mark it read or unread or to pin it, left to mute
 // it, as a chat swipes in Messages (ui/SwipeRow.tsx); hold it or a pinned avatar for the same in iOS's own menu
 // (ui/HoldMenu.tsx). A filter or a search shows the pinned chats as rows. Pins are kept per person on the hub
-// (pins.ts), and so is how far each chat was read (reads.ts); mute and a chat marked unread live on this phone (prefs.ts). Search finds chats by name and messages by their words (search.ts). Pulling down reads
+// (pins.ts), and so is how far each chat was read (reads.ts); mute and a chat marked unread live on this phone (prefs.ts). Search finds chats by name, messages by their words (search.ts), and what the hub finds: reports, files and older messages (Found.tsx). Pulling down reads
 // the hub again. Under the pins, the chats in none of the person's sections come first, then each section under its
 // quiet label (Sections.tsx), which folds it at a tap; a chat's hold menu moves it to one. A filter or a search is a
 // flat list, with no labels. Beside the chat (src/split.ts), a row opens its chat in the other pane, marked while it's open.
@@ -31,6 +31,7 @@ import { chatList, chatsState, rowLine, sameChatRow, type ChatRow, type Filter }
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
+import { allHits, findShown, type FoundItem } from "../found";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
 import { splitOf, type Strip } from "../split";
@@ -59,6 +60,7 @@ import { unreachable } from "../link";
 import { BesideBottom, BesideTop } from "./BesideBars";
 import { ConnectComputer } from "./Cloud";
 import { FirstRun } from "./FirstRun";
+import { FoundRow, Marked, useFound } from "./Found";
 import { useHubWord, useLinkDown } from "./linkHeader";
 import { newChatItem } from "./manage";
 import { setArchived } from "./manage/api";
@@ -96,6 +98,7 @@ type Line =
   | { readonly t: "head"; readonly key: string; readonly title: string }
   | { readonly t: "chat"; readonly key: string; readonly row: ChatRow }
   | { readonly t: "hit"; readonly key: string; readonly hit: MessageHit }
+  | { readonly t: "found"; readonly key: string; readonly item: FoundItem }
   | (Extract<SectionLine, { t: "section" }> & { readonly key: string });
 
 /** Keys the list held when it was last drawn: one that turns up later rises in (ui/motion.ts rowIn), once. */
@@ -124,6 +127,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       // One of its screens over it: the first run's Billing and Anthropic.
       settingsAt: beside?.settingsAt ?? ((screen: SettingsAt) => own.navigate("Settings", { screen, initial: screen === "ConnectModel" })),
       newChat: beside?.newChat ?? (() => own.navigate("NewProject")),
+      report: beside?.report ?? ((key: Key, name: string) => own.navigate("ChatInfo", { screen: "Artifact", params: { key, name } })),
     }),
     [beside, own],
   );
@@ -136,6 +140,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const shownQuery = useDeferredValue(query);
   // Narrow subscription: Chats ignores leadActivity, orders, screens, messagePins, turnSince, turnWorked, and chatActivity.
   const state = useHubSelect((store) => chatsState(store, query !== "" || shownQuery !== ""), shallowEqual) ?? chatsState(session.state, query !== "" || shownQuery !== "");
+  const { found, asking, failed: findFailed } = useFound(session, query, findShown(state.hub));
   const noBots = state.projects !== undefined && Object.keys(state.projects).length === 0;
   // A link's filter (Open Approvals: Needs You), each time it's opened.
   const asked = beside === null ? route.params : beside.asked;
@@ -317,12 +322,19 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     if (!searching && filter === "all") return sectionLines(split.rows, sections, folded).map((l) => (l.t === "chat" ? { t: "chat", key: l.row.key, row: l.row } : { ...l, key: `s:${l.section.id}` }));
     if (!searching) return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
     const chats = all.filter((r) => matchesName(r.project.title, shownQuery));
-    const hits = searchSources === undefined ? [] : searchMessages(searchSources, shownQuery).filter((h) => state.projects?.[h.key] !== undefined);
+    const held = searchSources === undefined ? [] : searchMessages(searchSources, shownQuery).filter((h) => state.projects?.[h.key] !== undefined);
+    const hits = allHits(found?.messages ?? [], held);
+    const group = (title: string, items: readonly FoundItem[]): Line[] =>
+      items.length === 0
+        ? []
+        : [{ t: "head", key: `h:${title}`, title }, ...items.map((item): Line => ({ t: "found", key: `${item.t}:${item.key}/${item.t === "report" ? item.name : item.file.attachmentId}`, item }))];
     return [
       ...(chats.length === 0 ? [] : [{ t: "head" as const, key: "h:chats", title: "Chats" }, ...chats.map((row) => ({ t: "chat" as const, key: `c:${row.key}`, row }))]),
+      ...group("Reports", found?.reports ?? []),
+      ...group("Files", found?.files ?? []),
       ...(hits.length === 0 ? [] : [{ t: "head" as const, key: "h:messages", title: "Messages" }, ...hits.map((hit) => ({ t: "hit" as const, key: `m:${hit.messageId}`, hit }))]),
     ];
-  }, [shown, all, split, searching, shownQuery, filter, sections, folded, searchSources, state.projects]);
+  }, [shown, all, split, searching, shownQuery, filter, sections, folded, searchSources, state.projects, found]);
   // Only animate newly-arrived rows on the normal "all" list: filter switches and search replace the whole dataset and
   // running entering/exiting/layout animations on 50+ swapped rows stalls the UI thread.
   const animateList = !reduce && !searching && filter === "all";
@@ -469,8 +481,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
           <SkeletonRow key={i} wide={w} />
         ))}
       </View>
+    ) : query !== "" && asking ? (
+      <ActivityIndicator style={styles.asking} color={t.secondary} accessibilityLabel="Searching" />
     ) : query !== "" ? (
-      <EmptyState icon="search" title="No Results" body={`Nothing in your chats says “${query}”.`} />
+      <EmptyState icon="search" title="No Results" body={findFailed ? "Couldn’t search older messages, reports and files. Try again in a moment." : `Nothing in your chats, reports or files says “${query}”.`} />
     ) : filter === "unread" ? (
       <EmptyState icon="doneAll" title="All Caught Up" body="Nothing you haven't read." />
     ) : filter === "needsYou" ? (
@@ -512,13 +526,15 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
           <SectionLabel line={line} items={sectionLabelRef.current(line.section)} hub={paired.hub} />
         ) : line.t === "hit" ? (
           <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} acts={rowActs} />
+        ) : line.t === "found" ? (
+          <FoundRow item={line.item} bot={state.projects?.[line.item.key]?.title ?? ""} onReport={root.report} />
         ) : (
           <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
         );
       if (!animateList || !arrived.has(line.key)) return inner;
       return <Animated.View entering={rowIn(reduce)}>{inner}</Animated.View>;
     },
-    [t.secondary, paired.hub, state.projects, beside?.openKey, animateList, arrived, reduce],
+    [t.secondary, paired.hub, state.projects, beside?.openKey, animateList, arrived, reduce, root],
   );
   const list = (
     <Animated.FlatList
@@ -577,6 +593,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             </Text>
           )}
           {Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
+          {searching && lines.length > 0 && (findFailed || found?.indexing === true) ? (
+            <Text style={[type.footnote, styles.slow, { color: t.secondary }]} accessibilityLiveRegion="polite">
+              {findFailed ? "Couldn’t search older messages, reports and files. Try again in a moment." : "Older messages, reports and files are still being made searchable."}
+            </Text>
+          ) : null}
           {split.grid.length === 0 ? null : <PinnedGrid rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
         </>
       }
@@ -1037,8 +1058,7 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
 const HitRow = memo(function HitRow({ hit, picture, title, acts }: { hit: MessageHit; picture: Pictured | undefined; title: string; acts: { readonly current: RowActs } }) {
   const t = useTheme();
   const now = useNow();
-  const [from, to] = hit.match;
-  const who = hit.author === "human" ? "You: " : "";
+  const who = hit.who !== undefined ? `${hit.who}: ` : hit.author === "human" ? "You: " : "";
   const big = useFontScale() >= STACKED_SCALE;
   return (
     <Pressable onPress={() => acts.current.open(hit.key, hit.messageId)} accessibilityRole="button" accessibilityLabel={`${title}, ${who}${hit.snippet}`}>
@@ -1047,16 +1067,14 @@ const HitRow = memo(function HitRow({ hit, picture, title, acts }: { hit: Messag
           <Avatar name={title} size={44} picture={picture} />
           <View style={[styles.body, styles.hitBody]}>
             <View style={[styles.top, big && styles.topStacked]}>
-              <Text style={[type.headline, styles.nameText, { color: t.label }]} numberOfLines={big ? 2 : 1}>
+              <Text style={[type.headline, styles.nameText, !big && styles.fill, { color: t.label }]} numberOfLines={big ? 2 : 1}>
                 {title}
               </Text>
               <Text style={[type.footnote, { color: t.secondary }]}>{listTime(hit.at, now)}</Text>
             </View>
             <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={2}>
               {who === "" ? null : <Text style={{ color: t.label }}>{who}</Text>}
-              {hit.snippet.slice(0, from)}
-              <Text style={[styles.match, { color: t.label }]}>{hit.snippet.slice(from, to)}</Text>
-              {hit.snippet.slice(to)}
+              <Marked text={hit.snippet} marks={hit.marks} />
             </Text>
           </View>
         </View>
@@ -1073,6 +1091,7 @@ const lineKey = (l: Line): string => l.key;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  asking: { marginTop: 64 },
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
   wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   ring: { position: "absolute", width: RING, height: RING },
@@ -1121,7 +1140,6 @@ const styles = StyleSheet.create({
   lineLead: { fontWeight: "600" },
   /** The row's one mark, centred on the preview's first line. */
   marks: { flexDirection: "row", alignItems: "center", gap: 4, height: 20 },
-  match: { fontWeight: "600" },
   open: { position: "absolute", left: space.sm, right: space.sm, top: 2, bottom: 2, borderRadius: shape.highlight, borderCurve: "continuous" },
   me: { width: ME_BOX, height: ME_BOX },
   meFace: { position: "absolute", left: (ME_BOX - ME) / 2, top: (ME_BOX - ME) / 2, width: ME, height: ME },

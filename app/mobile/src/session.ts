@@ -16,6 +16,7 @@ import { memoryReads, Reads, type ReadCall, type ReadStore } from "./reads";
 import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
+import { FOUND_LIMIT } from "./found";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
 import { PartReads } from "./partReads";
@@ -520,6 +521,11 @@ export class Session {
       this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
     }
     return r;
+  }
+
+  /** What holds the words in every bot the person may read (workspace_find, found.ts). */
+  findEverywhere(words: string): Promise<Typed<"workspace_find">> {
+    return this.#client.call("workspace_find", { words, limit: FOUND_LIMIT });
   }
 
   /** One page of a chat's search (chat_find, chatFind.ts): its hits, newest first, older than `before`'s. */

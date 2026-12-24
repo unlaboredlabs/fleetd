@@ -738,7 +738,7 @@ function Root() {
       setAsked(undefined);
     };
   }, [wide]);
-  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), openKey, asked } : null), [wide, openKey, asked]);
+  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), report: (key, name) => nav.navigate("ChatInfo", { screen: "Artifact", params: { key, name } }), openKey, asked } : null), [wide, openKey, asked]);
   return (
     <BesideContext.Provider value={beside}>
       <View style={styles.panes}>
