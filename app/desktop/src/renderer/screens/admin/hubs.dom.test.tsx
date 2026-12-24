@@ -197,6 +197,7 @@ afterEach(() => {
   host.remove();
 });
 
+// The file's first test loads the whole app: 3 to 4 s of the usual 5 on an idle machine, so it gets longer.
 it("creates the invite on the hub it names, saying which, never on another", async () => {
   await mount(THREE);
   // Another hub's screen was open last: a link to Acme's People still acts on Acme.
@@ -222,7 +223,7 @@ it("creates the invite on the hub it names, saying which, never on another", asy
   expect(calls("a1b2", "invite_create").map((c) => c.input)).toEqual([{ name: "Eve Park", role: "member", workspace: "Acme" }]);
   expect(calls("hub", "invite_create")).toEqual([]);
   expect(calls("c3d4", "invite_create")).toEqual([]);
-});
+}, 20_000);
 
 it("settles with hubs from before hub_info: the Hub group shows once, and nobody asks hub_info in a loop", async () => {
   fake.old.add("hub").add("a1b2");

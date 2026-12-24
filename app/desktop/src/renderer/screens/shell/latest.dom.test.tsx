@@ -170,8 +170,7 @@ describe("the sidebar's line for a proposed bot", () => {
       return null;
     }
     await render(<Kept />);
-    await settle();
-    expect(kept.linesOf("old")[KEY]?.text).toBe("Not created: Garden");
+    await vi.waitFor(() => expect(kept.linesOf("old")[KEY]?.text).toBe("Not created: Garden"));
   });
 
   it("never goes back to an older copy that a slow read brings after the news", async () => {

@@ -197,6 +197,7 @@ afterEach(() => {
   host.remove();
 });
 
+// The file's first test loads the whole app: 3 to 4 s of the usual 5 on an idle machine, so it gets longer.
 it("opens a bot on its own hub, and that hub alone gets its calls", async () => {
   await mount([
     { id: "hub", label: "Personal" },
@@ -240,7 +241,7 @@ it("opens a bot on its own hub, and that hub alone gets its calls", async () => 
   });
   await settle();
   expect(currentRoute()).toMatchObject({ id: "factory", at: "a1b2" });
-});
+}, 20_000);
 
 it("the Dock badge adds up both hubs' chats with something new, and is gone once each is read, its questions unanswered", async () => {
   for (const [id, bot] of [
