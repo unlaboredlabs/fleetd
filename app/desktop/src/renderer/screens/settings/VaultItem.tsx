@@ -1,5 +1,5 @@
 // One vault item, as its own page in place of the list (ListDetail.tsx): its title and line on top; then its fields, each as dots until the person
-// asks. Show asks for Touch ID (or a confirm where there is none, main/vault.ts) and shows every field for 30 seconds;
+// asks. Show asks the computer's own check (main/vault.ts proveHere) and shows every field for 30 seconds;
 // the window losing focus, another item or leaving the page hides them at once. Copy never brings a value here: main
 // copies it and empties the clipboard a minute later. A plain variable shows as it is. Then the sites it fills on, its
 // last 20 uses (vault_get's activity) with All activity, and Edit and Delete for whoever may change it (a team item's
@@ -14,11 +14,12 @@ import { when } from "../live/when";
 import { useHubCall, useLive, useRefetch } from "./hub";
 import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { ListDetail } from "./ListDetail";
-import { useProjectName, VAULT_READS, vaultError } from "./vaultParts";
+import { useVaultNames, VAULT_READS, vaultError } from "./vaultParts";
 import { VaultEditor } from "./VaultForms";
 import {
   auditLine,
   fieldsOf,
+  goneLine,
   isSecretEnv,
   kindOf,
   orderTag,
@@ -32,12 +33,14 @@ import {
   reachOf,
   shownFields,
   sitesMeta,
+  SOME_BOT,
   titleOf,
   usedByAfter,
   usedByOf,
   usedByWords,
   vaultErrorWords,
   type FieldSpec,
+  type VaultNames,
 } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
@@ -84,7 +87,7 @@ export function VaultItemPanel({
   const { hub } = useDataLayer();
   const read = useToolQuery("vault_get", { itemId: listed.itemId }, { enabled: live });
   const item = read.data?.item ?? listed;
-  const projectName = useProjectName();
+  const names = useVaultNames();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [allActivity, setAllActivity] = useState(false);
@@ -102,7 +105,7 @@ export function VaultItemPanel({
   useEffect(() => hide, [hide]);
 
   const plain = item.kind === "env" && !isSecretEnv(item);
-  // A value is shown or copied only behind Touch ID or Face ID: in the desktop and phone apps, not in a browser.
+  // A value is shown or copied only after the device's own check: in the desktop and phone apps, not in a browser.
   const reveals = item.canReveal && !onWeb();
   const trashed = item.deletedMs !== undefined;
   const fields = presentFields(item);
@@ -136,8 +139,7 @@ export function VaultItemPanel({
   };
 
   const valueOf = (f: FieldSpec) => (plain ? (item.value ?? "") : shown?.[f.key]);
-  const order = orderTag(item);
-  const line = [item.kind === "env" ? (isSecretEnv(item) ? "Secret variable" : "Plain variable") : rowLine(item), order === undefined ? undefined : `Order ${order}`].filter(Boolean).join(" · ");
+  const line = [item.kind === "env" ? (isSecretEnv(item) ? "Secret variable" : "Plain variable") : rowLine(item), orderTag(item, names.order)?.line].filter(Boolean).join(" · ");
   const sink = item.kind === "env" ? item.meta.sink : undefined;
   // Its own page in place of the list, which keeps its search, filter and scroll for the way back.
   return (
@@ -220,7 +222,7 @@ export function VaultItemPanel({
         />
       )}
       <SourceRow item={item} />
-      <ActivityRow entries={read.data?.activity} projectName={projectName} onAll={() => setAllActivity(true)} />
+      <ActivityRow entries={read.data?.activity} names={names} onAll={() => setAllActivity(true)} />
       {from !== undefined ? null : item.canEdit && !trashed ? (
         <SettingsRow
           title="Delete"
@@ -257,7 +259,7 @@ function UsedByRow({ item, notUsed }: { item: VaultItemSummary; notUsed?: string
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const now = usedByOf(item);
-  const name = (r: ProjectRef) => projects?.find((p) => p.machineId === r.machineId && p.projectId === r.projectId)?.title ?? r.projectId;
+  const name = (r: ProjectRef) => projects?.find((p) => p.machineId === r.machineId && p.projectId === r.projectId)?.title ?? SOME_BOT;
   const others = (projects ?? []).filter((p) => !(p.machineId === item.machineId && p.projectId === item.projectId) && p.archivedAt === undefined);
   const picked = (r: ProjectRef) => now === "all" || (now !== "bot" && now.some((x) => x.machineId === r.machineId && x.projectId === r.projectId));
   const pick = (p: "bot" | "all" | ProjectRef) => {
@@ -350,11 +352,12 @@ function SourceRow({ item }: { item: VaultItemSummary }) {
 }
 
 /** One use, as a row of a list: what happened, where and by whom, and when. Never a value. */
-function UseRow({ entry, projectName, now }: { entry: VaultAuditEntry; projectName: (m: string, p: string) => string | undefined; now: number }) {
-  const line = auditLine(entry, projectName);
-  const bad = entry.outcome === "refused" || entry.outcome === "failed";
+function UseRow({ entry, names, now }: { entry: VaultAuditEntry; names: VaultNames; now: number }) {
+  const line = auditLine(entry, names);
+  // The outcome is said once, as the row's coloured word: the title is what was tried.
+  const label = line.outcome === undefined ? line.title : `${line.title} ${line.outcome}`;
   return (
-    <SettingsListRow name={line.title} label={line.title} {...(bad ? { state: { word: entry.outcome, tone: "danger" as const } } : {})} controls={<Text size="sm" tone="quiet" tabular>{when(new Date(entry.atMs).toISOString(), now)}</Text>}>
+    <SettingsListRow name={line.title} label={label} {...(line.outcome === undefined ? {} : { state: { word: line.outcome, tone: "danger" as const } })} controls={<Text size="sm" tone="quiet" tabular>{when(new Date(entry.atMs).toISOString(), now)}</Text>}>
       {line.detail === undefined ? null : (
         <Text size="sm" tone="quiet">
           {line.detail}
@@ -364,7 +367,7 @@ function UseRow({ entry, projectName, now }: { entry: VaultAuditEntry; projectNa
   );
 }
 
-function ActivityRow({ entries, projectName, onAll }: { entries: readonly VaultAuditEntry[] | undefined; projectName: (m: string, p: string) => string | undefined; onAll: () => void }) {
+function ActivityRow({ entries, names, onAll }: { entries: readonly VaultAuditEntry[] | undefined; names: VaultNames; onAll: () => void }) {
   const [now] = useState(() => Date.now());
   return (
     <SettingsRow
@@ -381,7 +384,7 @@ function ActivityRow({ entries, projectName, onAll }: { entries: readonly VaultA
       {entries === undefined || entries.length === 0 ? null : (
         <SettingsList label="Recent uses">
           {entries.map((e) => (
-            <UseRow key={e.n} entry={e} projectName={projectName} now={now} />
+            <UseRow key={e.n} entry={e} names={names} now={now} />
           ))}
         </SettingsList>
       )}
@@ -391,7 +394,7 @@ function ActivityRow({ entries, projectName, onAll }: { entries: readonly VaultA
 
 /** Every use, newest first, a page at a time. */
 function ActivityDialog({ item, onClose }: { item: VaultItemSummary; onClose: () => void }) {
-  const projectName = useProjectName();
+  const names = useVaultNames();
   const [before, setBefore] = useState<number[]>([]);
   const page = useToolQuery("vault_audit", { itemId: item.itemId, limit: 100, ...(before.length === 0 ? {} : { before: before[before.length - 1] }) });
   const [now] = useState(() => Date.now());
@@ -406,7 +409,7 @@ function ActivityDialog({ item, onClose }: { item: VaultItemSummary; onClose: ()
       ) : (
         <SettingsList label="Every use">
           {entries.map((e) => (
-            <UseRow key={e.n} entry={e} projectName={projectName} now={now} />
+            <UseRow key={e.n} entry={e} names={names} now={now} />
           ))}
         </SettingsList>
       )}
@@ -481,7 +484,6 @@ function TrashPart({ item, onGone }: { item: VaultItemSummary; onGone: () => voi
   const refetch = useRefetch();
   const [problem, setProblem] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
-  const gone = (item.deletedMs ?? now) + 30 * 86_400_000;
   const act = (what: "restore" | "purge") => {
     setProblem(null);
     (what === "restore" ? call("vault_restore", { itemId: item.itemId }) : call("vault_delete", { itemId: item.itemId, purge: true })).then(
@@ -497,7 +499,7 @@ function TrashPart({ item, onGone }: { item: VaultItemSummary; onGone: () => voi
     <SettingsRow
       title="In the trash"
       hint="Agents can't use it while it's here."
-      line={`Gone for good on ${when(new Date(gone).toISOString(), now)}.`}
+      line={goneLine(item.deletedMs ?? now, now)}
       control={
         item.canEdit ? (
           <>

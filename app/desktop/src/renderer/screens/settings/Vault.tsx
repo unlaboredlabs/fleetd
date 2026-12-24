@@ -20,7 +20,7 @@ import { AddButton, GroupNote, Notice, PageHead, RowMenu, SettingsList, Settings
 import { useReveal } from "./reveal";
 import { Part } from "./Frames";
 import { DeleteDialog, VaultItemPanel } from "./VaultItem";
-import { KIND_ICON, useMoveSetAside, useProjectName, VAULT_READS, vaultError } from "./vaultParts";
+import { KIND_ICON, useMoveSetAside, useVaultNames, VAULT_READS, vaultError } from "./vaultParts";
 import { ImportDialog, PasteEnvDialog, VaultEditor } from "./VaultForms";
 import {
   FILTERS,
@@ -37,6 +37,7 @@ import {
   rowLine,
   sharedFrom,
   shownItems,
+  SOME_BOT,
   teamServed,
   titleOf,
   vaultErrorWords,
@@ -88,28 +89,25 @@ function VaultList({ whose }: { whose: Whose }) {
   // The vault key, at the foot of the workspace's vault: its owners' and admins' alone.
   const admin = useAdministers();
   const listed = list.data?.items ?? EMPTY_ITEMS;
-  const items = useMemo(
-    () =>
-      shownItems(
-        listed.filter((i) => onPage(whose, i, team)),
-        filter,
-        query,
-      ),
-    [listed, whose, team, filter, query],
-  );
+  const paged = useMemo(() => listed.filter((i) => onPage(whose, i, team)), [listed, whose, team]);
+  const items = useMemo(() => shownItems(paged, filter, query), [paged, filter, query]);
   const setAside = useMemo(() => (whose.kind === "team" && !trash ? listed.filter((i) => isSetAside(i, team)) : []), [whose, trash, listed, team]);
-  const opened = items.find((i) => i.itemId === open) ?? null;
+  // The item's page takes the list's place, so it opens whatever the search and the filter show of the list: an item
+  // just added that they hide still opens.
+  const opened = open === null ? null : (paged.find((i) => i.itemId === open) ?? null);
   const ref = useReveal<HTMLDivElement>("vault.import");
   const scrollRef = useRef<HTMLDivElement>(null);
-  const projectName = useProjectName();
+  const names = useVaultNames();
+  const projectName = names.project;
   // A variable another bot shares with this bot's page: that bot's name.
   const fromName = useCallback(
     (item: VaultItemSummary) => {
       const r = sharedFrom(whose, item);
-      return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? r.projectId);
+      return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? SOME_BOT);
     },
     [whose, projectName],
   );
+  const tagOf = (item: VaultItemSummary) => orderTag(item, names.order)?.tag ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`);
   const toggleTrash = useCallback(() => {
     setTrash((t) => !t);
     setOpen(null);
@@ -124,7 +122,8 @@ function VaultList({ whose }: { whose: Whose }) {
           <div className={v.bar} ref={ref}>
             <Input className={v.search} type="search" aria-label="Search the vault" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} />
             {whose.kind === "team" ? <Segmented label="Kind" options={FILTERS} value={filter} onChange={setFilter} /> : null}
-            <AddMenu whose={whose} live={live} onPick={setAdding} />
+            {/* The trash only restores and deletes: nothing is added to it. */}
+            {trash ? null : <AddMenu whose={whose} live={live} onPick={setAdding} />}
           </div>
           {opened === null ? null : (
             <VaultItemPanel
@@ -160,7 +159,7 @@ function VaultList({ whose }: { whose: Whose }) {
                   items={items}
                   scrollRef={scrollRef}
                   open={open}
-                  fromName={fromName}
+                  tagOf={tagOf}
                   onOpen={setOpen}
                   layoutKey={`${opened === null ? 0 : 1}:${status.data === undefined ? 0 : 1}:${status.data?.locked ? 1 : 0}:${status.data?.keyMissing ? 1 : 0}:${trash ? 1 : 0}`}
                 />
@@ -169,7 +168,7 @@ function VaultList({ whose }: { whose: Whose }) {
                   <Row
                     key={item.itemId}
                     item={item}
-                    tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
+                    tag={tagOf(item)}
                     unused={item.shadowedBy !== undefined}
                     current={item.itemId === open}
                     onOpen={setOpen}
@@ -227,14 +226,14 @@ function VirtualVaultRows({
   items,
   scrollRef,
   open,
-  fromName,
+  tagOf,
   onOpen,
   layoutKey,
 }: {
   items: readonly VaultItemSummary[];
   scrollRef: RefObject<HTMLDivElement | null>;
   open: string | null;
-  fromName: (item: VaultItemSummary) => string | undefined;
+  tagOf: (item: VaultItemSummary) => string | undefined;
   onOpen: (id: string) => void;
   layoutKey: string;
 }) {
@@ -273,7 +272,7 @@ function VirtualVaultRows({
           <Row
             key={item.itemId}
             item={item}
-            tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
+            tag={tagOf(item)}
             unused={item.shadowedBy !== undefined}
             current={item.itemId === open}
             onOpen={onOpen}

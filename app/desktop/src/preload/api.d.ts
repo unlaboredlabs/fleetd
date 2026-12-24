@@ -101,13 +101,13 @@ export interface FleetdApi {
      */
     onePassword(hub: HubId, request: OnePasswordRequest): Promise<CallOutcome>;
   };
-  /** The vault's values (main/vault.ts): sealed on the way in, shown only after Touch ID or a confirm. */
+  /** The vault's values (main/vault.ts): sealed on the way in, shown only after the computer's own check (main/vault.ts proveHere). */
   readonly vault: {
     /** Main seals the typed fields to the hub's own key and calls vault_save. The output is the item's metadata. */
     save(hub: HubId, request: VaultSaveRequest): Promise<CallOutcome>;
-    /** After Touch ID or a confirm, the fields asked for, opened in main. Show them briefly; never keep them. */
+    /** After that check, the fields asked for, opened in main. Show them briefly; never keep them. */
     reveal(hub: HubId, request: VaultRevealRequest): Promise<VaultRevealOutcome>;
-    /** After Touch ID or a confirm, main copies the field and empties the clipboard a minute later; the page never sees it. */
+    /** After that check, main copies the field and empties the clipboard a minute later; the page never sees it. */
     copy(hub: HubId, request: VaultCopyRequest): Promise<{ ok: true } | { ok: false; error: HubError }>;
     /** A passphrase-mode vault after a restart: main seals the passphrase to the hub's own key and calls vault_unlock. */
     unlock(hub: HubId, request: VaultUnlockRequest): Promise<CallOutcome>;

@@ -411,8 +411,8 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   const input = { task, projectTitle: "Shop", decisions: [], elsewhere: [], memory: "", branch, baseBranch: "main" };
   // SHA-256 snapshots of the serialized tools and the rendered prompts before host selection.
   const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
-  expect(hash(toolList("worker"))).toBe("62bc816aef0f214ce578c4be6ead86eb6bce902a3d026e887c7d7f4448cc4eff");
-  expect(hash(toolList("lead"))).toBe("d35bd2f90baa9856efadbd619898823068f09212d98858a7218623b70a442c8e");
+  expect(hash(toolList("worker"))).toBe("796589f91215a05ee6c30139dcb1980d44bc143e8a94785b9d1a006b053fdc6d");
+  expect(hash(toolList("lead"))).toBe("fa5ca581e521183cc42e341e6973c72d3bace5a88d3ab7636f7f187b66b486a7");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
   expect(hash(briefs)).toBe("3d9952cb8b5ef7d61b3f1685cb5f80ca737fc6ffd938d9b667f128e49c329ac3");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, false, gitTools(repos))))

@@ -229,7 +229,7 @@ export const IPC = {
   onePasswordSubmit: "onepassword:submit",
   /** invoke(VaultSaveRequest) → CallOutcome. Main seals the typed fields to the hub's own key, then calls vault_save. */
   vaultSave: "vault:save",
-  /** invoke(VaultRevealRequest) → VaultRevealOutcome. Main asks for Touch ID (or a confirm), then opens vault_reveal's fields. */
+  /** invoke(VaultRevealRequest) → VaultRevealOutcome. Main asks the computer's own check (main/vault.ts proveHere), then opens vault_reveal's fields. */
   vaultReveal: "vault:reveal",
   /** invoke(VaultCopyRequest) → { ok } | { ok: false, error }. The same, then main copies the field; the page never sees it. */
   vaultCopy: "vault:copy",

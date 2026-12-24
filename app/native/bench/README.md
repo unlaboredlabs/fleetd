@@ -7,7 +7,7 @@ What is measured here, on one machine and with the same made-up data as today's 
   features off one by one) and prints its bytes, plain and packed with xz and zstd. A full run takes about an hour.
 - `bun bench/run.ts [--electron] [--rounds N] [--only <scene>]`: start (cold and warm), memory, work at rest, keys,
   scrolling, and a long chat while its bot works and while whole answers come (neither app shows words before that).
-  On Linux run it under X11, or headless with `xvfb-run -a -s "-screen 0 1920x1200x24"`, with nothing else busy on the
+  On Linux run it under X11, or headless with `xvfb-run -a -s "-screen 0 1920x1200x24 -noreset"`, with nothing else busy on the
   machine. `--electron` needs `app/desktop` built with `pnpm build:test`.
 - `window/`: the smallest window with fleetd's list and the long chat (1,550 messages), and the almost empty windows
   that show the floor. Its Rune features can be turned off one by one.
