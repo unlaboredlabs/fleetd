@@ -147,6 +147,57 @@ unsafe fn place(context: *mut c_void) -> (usize, usize, usize) {
     }
 }
 
+/// On Apple's chips a function that calls no other keeps its caller only here.
+#[cfg(target_os = "macos")]
+#[allow(unused_variables)]
+unsafe fn caller(context: *mut c_void) -> usize {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: as in `place`.
+    return unsafe {
+        (*(*context.cast::<libc::ucontext_t>()).uc_mcontext)
+            .__ss
+            .__lr as usize
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    0
+}
+
+/// macOS's own walk refuses a handler that runs on a spare stack. Every frame there starts with where the one before
+/// it is, and with the address it returns to.
+#[cfg(target_os = "macos")]
+unsafe fn climb(caller: usize, sp: usize, mut fp: usize, into: &mut [usize]) -> usize {
+    // A system library signs its return addresses, in the bits no address has.
+    let plain = |address: usize| address & 0x7fff_ffff_ffff;
+    // SAFETY: a thread's bounds are its own, and nothing outside what it uses of them is read.
+    unsafe {
+        let me = libc::pthread_self();
+        let top = libc::pthread_get_stackaddr_np(me) as usize;
+        if sp < top.saturating_sub(libc::pthread_get_stacksize_np(me)) {
+            fp = 0;
+        }
+        let mut count = 0;
+        if caller != 0 {
+            into[0] = plain(caller);
+            count = 1;
+        }
+        let mut last = sp;
+        while count < into.len() && fp >= last && fp < top - 16 && fp.is_multiple_of(8) {
+            let [before, back] = *(fp as *const [usize; 2]);
+            if back == 0 {
+                break;
+            }
+            // The caller again, when it had made calls of its own.
+            if count != 1 || into[0] != plain(back) {
+                into[count] = plain(back);
+                count += 1;
+            }
+            last = fp + 16;
+            fp = before;
+        }
+        count
+    }
+}
+
 extern "C" fn handler(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     if BUSY.swap(true, Ordering::SeqCst) {
         // Another thread broke too: the first one's record is the one that says why, and it ends the process.
@@ -231,11 +282,7 @@ unsafe fn record(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void
         frame(pc);
         let stack = &mut *STACK.0.get();
         #[cfg(target_os = "macos")]
-        let count = libc::backtrace_from_fp(
-            fp as *mut c_void,
-            stack.as_mut_ptr().cast(),
-            FRAMES as c_int,
-        ) as usize;
+        let count = climb(caller(context), sp, fp, stack);
         #[cfg(target_os = "linux")]
         let count = {
             let _ = fp;
