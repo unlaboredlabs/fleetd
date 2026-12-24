@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 import { workingLine } from "./desktop";
 import { APART, BEAM, EVERY_MS, pass, SPEED, thickness, typed, typing, veil } from "./shimmer";
 
-it("says only what the bot does in the working row, never a time", () => {
-  expect(workingLine({ phase: "thinking" }, undefined)).toEqual({ words: "Thinking" });
-  expect(workingLine({ phase: "working" }, "Editing `index.html`")).toEqual({ words: "Editing `index.html`" });
-  expect(workingLine({ phase: "writing", words: 120 }, "Editing `index.html`")).toEqual({ words: "Writing… 120 words" });
+it("says only what the bot does in the working row, and no time before a long thought", () => {
+  expect(workingLine({ phase: "thinking" }, undefined, 0)).toEqual({ words: "Thinking" });
+  expect(workingLine({ phase: "working" }, "Editing `index.html`", 0)).toEqual({ words: "Editing `index.html`" });
+  expect(workingLine({ phase: "writing", words: 120 }, "Editing `index.html`", 0)).toEqual({ words: "Writing… 120 words" });
 });
 
 it("keeps every light on one clock, so new words find it where it is", () => {
