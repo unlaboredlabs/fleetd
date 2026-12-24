@@ -16,6 +16,7 @@ use rune::{
 use crate::State;
 use crate::commands::{self, Command, On};
 use crate::kit::{self, Kind, button};
+use crate::screens::chat;
 use crate::theme::{self, Theme, radius};
 pub use rank::Uses;
 
@@ -25,10 +26,12 @@ const WIDTH: f32 = 640.0;
 
 /// Listed in this order when nothing is typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Bots,
     GoTo,
     Actions,
+    Settings,
+    Machines,
 }
 
 impl Group {
@@ -37,6 +40,8 @@ impl Group {
             Group::Bots => "Bots",
             Group::GoTo => "Go to",
             Group::Actions => "Actions",
+            Group::Settings => "Settings",
+            Group::Machines => "Machines",
         }
     }
 }
@@ -46,8 +51,9 @@ enum Do {
     Open(BotId),
     Run(Command),
     Workspace(String),
+    Stop,
     Look(ColorScheme),
-    Offer(fn(&mut State, &mut Tx)),
+    Offer(super::Act),
 }
 
 /// One thing the palette reaches.
@@ -200,6 +206,17 @@ fn items(s: &State) -> Vec<Item> {
     command(C::Licences, Actions, "", &["license"], true);
     command(C::About, Actions, "", &["version"], true);
     command(C::Quit, Actions, "", &["exit"], true);
+    if let Some(bot) = chat::stoppable(s) {
+        out.push(Item {
+            id: "lead.stop".into(),
+            title: format!("Stop {} and its agents", bot.title),
+            detail: "Ends the bot’s turn and stops its agents".into(),
+            group: Actions,
+            also: Vec::new(),
+            typed_only: false,
+            does: Do::Stop,
+        });
+    }
     // As the sidebar has them, then those a folded section holds.
     let shown = crate::shell::order::shown(s);
     let folded = s.bots.iter().filter(|b| shown.iter().all(|o| o.id != b.id));
@@ -249,10 +266,10 @@ fn items(s: &State) -> Vec<Item> {
         does: Do::Look(look),
     }));
     out.extend(super::offers(s).into_iter().map(|o| Item {
-        id: o.id.into(),
+        id: o.id,
         title: o.title,
-        detail: String::new(),
-        group: Actions,
+        detail: o.detail,
+        group: o.group,
         also: o.also.iter().map(|w| w.to_string()).collect(),
         typed_only: false,
         does: Do::Offer(o.run),
@@ -330,6 +347,7 @@ fn run(s: &mut State, item: Option<(String, Do)>, tx: &mut Tx) {
             commands::run(s, command, tx);
         }
         Do::Workspace(id) => s.send(link::model::Command::Switch(id)),
+        Do::Stop => chat::stop(s),
         Do::Look(look) => s.shell.look = look,
         Do::Offer(run) => run(s, tx),
     }
