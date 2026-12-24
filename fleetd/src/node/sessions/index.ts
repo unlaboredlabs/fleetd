@@ -69,7 +69,7 @@ import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
 import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -137,16 +137,22 @@ import {
   type FailureClass,
 } from "./types.ts";
 import { GIT_TOKEN_ENV, isGithubToken, isGitToken } from "../repos/github.ts";
+import { keptName } from "../../shared/repo_access.ts";
 
 /** The order's GH_TOKEN (hub/github_app/sessions.ts) when it is one GitHub takes, not a placeholder: what the node's
  * own fetches and pushes for the order's sessions go with, so a joined machine needs no GitHub login of its own. */
-function orderGithubToken(home: string, projectId: string, orderId: string): string | undefined {
-  const token = orderVar(home, projectId, orderId, "GH_TOKEN");
+function orderGithubToken(home: string, projectId: string, orderId: string, read: boolean): string | undefined {
+  // For a session that only reads or reviews, the order's read token (shared/repo_access.ts), never its writer's.
+  const access = read ? "read" : "write";
+  const token = orderVar(home, projectId, orderId, keptName("GH_TOKEN", access));
   if (isGithubToken(token)) return token;
   // An order on GitCafe or Origin holds that host's token instead (shared/git_login.ts).
-  const other = orderVar(home, projectId, orderId, GIT_TOKEN_ENV);
+  const other = orderVar(home, projectId, orderId, keptName(GIT_TOKEN_ENV, access));
   return isGitToken(other) ? other : undefined;
 }
+
+/** Whether the session reads its order's variables as one that only reads or reviews (`SessionLaunch.repoAccess`). */
+const readsOnly = (row: SessionRow): boolean => row.local.repoAccess === "read";
 
 const SNAPSHOT_WINDOW = 200;
 const DELTA_EVERY_MS = 100;
@@ -1092,7 +1098,7 @@ export class SessionService {
 
   #secrets(row: SessionRow, project = this.#projectEnv(row.summary.projectId).secrets): [string, string][] {
     const out = [...project];
-    if (row.local.orderId) out.push(...orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars);
+    if (row.local.orderId) out.push(...orderValues(this.home, row.summary.projectId, row.local.orderId));
     out.push(...mcp.sessionSecrets(this.home, join(this.home, "sessions", row.summary.sessionId)));
     const account = row.local.claudeAccount as ClaudeAccount | undefined;
     if (account) {
@@ -1159,7 +1165,7 @@ export class SessionService {
   #refreshEnv(row: SessionRow, env: { project: [string, string][]; secretNames: ReadonlySet<string> }): void {
     const envFile = join(this.home, "sessions", row.summary.sessionId, "env.sh");
     if (!existsSync(envFile)) return;
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     try {
       // Project updates also refresh stopped sessions. Claiming their homes again would recreate them
       // and reset the owner's worktree retention clock. A new host prepares its home at launch.
@@ -2030,7 +2036,7 @@ export class SessionService {
     // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
     // a private repo's base is fresh on a machine with no GitHub login of its own.
     const offline = !!this.#bench?.offlineSocket;
-    const githubToken = !offline && launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId) : undefined;
+    const githubToken = !offline && launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId, launch.repoAccess === "read") : undefined;
     // A review reads its PR's head when the remote publishes it, else the base; its prompt has it check. The head the
     // hub named needs no remote when this machine has its commit (its writer pushed from here); else the remote is
     // asked while the base fetches.
@@ -2156,6 +2162,7 @@ export class SessionService {
         role: launch.role ?? "plain",
         ...(launch.usageBotId ? { usageBotId: launch.usageBotId } : {}),
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
+        ...(launch.orderId && launch.repoAccess === "read" ? { repoAccess: "read" as const } : {}),
         profile,
         ...(launch.fast ? { fast: true } : {}),
         ...(launch.ultrafast ? { ultrafast: true } : {}),
@@ -3237,10 +3244,10 @@ exec /bin/sh "$@"
     // Bot and order variables go to shell commands only (through `env.sh`), never into the harness's process env,
     // so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can never hijack the harness's model login.
     // Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)).vars : [];
     const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     const envFile = join(dir, "env.sh");
     writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
@@ -3350,7 +3357,7 @@ exec /bin/sh "$@"
     addToPath(this.home, selfArgv(), env);
     bunCopies.addToPath(this.home, env, row.local.hosted ? undefined : row.local.cwd);
     // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them.
-    const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
     try {
       heavySlots.install(this.home, selfArgv());
@@ -4224,7 +4231,7 @@ exec /bin/sh "$@"
     if (this.#bench?.offlineSocket && !existsSync(cwd)) throw invalid("Offline Bench checkout is missing");
     if (baseRef && clone.onVolume(this.home, cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${cwd}`);
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
-    return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
+    return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId, readsOnly(row)) : undefined);
   }
 
   /** Brings back a session's worktree that is gone, at the same path, so the session still resumes from what is left
@@ -4329,7 +4336,7 @@ exec /bin/sh "$@"
     const masker = new Masker(secrets);
     const timeoutSec = setup.timeoutOf(plan);
     const env: Env = { ...gitCommandEnv() };
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)).vars : [];
     const vars = [...projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n)), ...order];
     for (const [k, v] of vars) if (exportable(k) && !(k in env)) env[k] = v;
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
@@ -5382,7 +5389,7 @@ exec /bin/sh "$@"
         await checkpoint(id);
         if (!box || box !== hostedBox(id) || !(await boxReadyToPush(id, branch))) return;
       }
-      const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined;
+      const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
       const stopAutoPush = this.store.session(id)?.local.stopAutoPush;
       const outcome = await pushTaskBranch(cwd, branch, token, row.local.gitTools, { stopAutoPush, box });
       if (opts?.fromTurnEnd || outcome === "pushed") await this.#rememberPush(id, row.local.workspaceRoot, cwd, branch);

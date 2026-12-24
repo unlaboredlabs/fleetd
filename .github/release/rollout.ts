@@ -4,6 +4,13 @@
 // its own release). Run with bun from the repo root, with gh logged in to the repo (GH_TOKEN); every write reads
 // rollout.json back and tries again if another write crossed it.
 //
+// Each rollout.json written goes up signed too, as rollout.signed (sign.sh, with UPDATES_PRIVATE_KEY_PEM; a fork
+// without the key writes none): the file machines take the rollout from (fleetd/src/update/signed.ts), which goes up
+// first, and which the read back must find holding the same rollout. Each write also gives the rollout a higher
+// `serial`, so a machine can tell a rollout older than one it has read. Once edge has a rollout.signed, every run
+// reads the rollout from it, checked (sign.sh verify), and stops when it doesn't check: what a run signs is what an
+// earlier run signed, changed by this script's rules. A rollout.json that holds anything else is written again from it.
+//
 //   rollout.ts add              publish.sh, in dist/, once the build's release is up: lists the build (BUILD, VERSION,
 //                               RELEASE_SHA; release.json and changes.json beside it) with its plain-words what's new
 //   rollout.ts pass <build>     <build> passed the self-check on a throwaway workspace (rollout.yml, which first-ring.yml
@@ -67,6 +74,8 @@ export const CLOUD_STALE_MS = 6 * HOUR;
 export const CLOUD_WAIT_MS = 2 * HOUR;
 /** The CLI's builds hubs and nodes download, each under its pinned name in the build's release. */
 const CLI = /^fleetd-bun-(linux|darwin)-[a-z0-9]+$/;
+/** The desktop app's Linux packages. */
+const LINUX_APP = /^fleetd-desktop-linux-[a-z0-9_]+\.AppImage$/;
 const REPO = process.env.GITHUB_REPOSITORY ?? "unlaboredlabs/fleetd";
 /** A drill: edge read as it is, nothing written (the header). */
 const DRY = process.env.ROLLOUT_DRY_RUN === "1";
@@ -390,6 +399,13 @@ async function readJsonAsync<T>(name: string, parse: (text: string) => T, none: 
   return parse(readFileSync(join(dir, name), "utf8"));
 }
 
+const ROLLOUT_SIGNED = "rollout.signed";
+/** The updates key, for sign.sh alone: nothing else this run starts (gh, tar, the phone's upload) gets it. */
+const KEY = process.env.UPDATES_PRIVATE_KEY_PEM ?? "";
+if (import.meta.main) delete process.env.UPDATES_PRIVATE_KEY_PEM;
+/** This run signs what it writes: sign.sh stops a write of fleetd's own repo without the key, and a fork's goes unsigned. */
+const SIGNS = !DRY && KEY !== "";
+
 function writeJson(name: string, value: unknown): void {
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   const path = join(dir, name);
@@ -400,7 +416,41 @@ function writeJson(name: string, value: unknown): void {
     return;
   }
   writeFileSync(path, text);
+  // The signed file first: a machine that reads between the two finds the newer rollout signed, never an unsigned one.
+  if (name === "rollout.json") {
+    const signed = join(dir, ROLLOUT_SIGNED);
+    const made = spawnSync(join(import.meta.dir, "sign.sh"), ["rollout", path, signed], { stdio: "inherit", env: { ...process.env, UPDATES_PRIVATE_KEY_PEM: KEY } });
+    if (made.status !== 0) throw new Error(`sign.sh rollout: exited ${made.status ?? made.signal}`);
+    if (existsSync(signed)) gh(["release", "upload", TAG, signed, "--clobber"]);
+  }
   gh(["release", "upload", TAG, path, "--clobber"]);
+}
+
+/** What a downloaded rollout.signed holds, once sign.sh's check took it; undefined when edge has none yet. One that
+ * doesn't check stops the run: nothing is signed in its place. */
+function signedRollout(dir: string, got: { status: number | null; stderr: string }): Rollout | undefined {
+  const file = join(dir, ROLLOUT_SIGNED);
+  if (got.status !== 0 || !existsSync(file)) {
+    if (/no assets match|not found/i.test(got.stderr)) return undefined;
+    throw new Error(`couldn't read ${ROLLOUT_SIGNED}: ${got.stderr.trim()}`);
+  }
+  const json = join(dir, "signed.json");
+  const checked = spawnSync(join(import.meta.dir, "sign.sh"), ["verify", "rollout", file, json], { stdio: ["ignore", "inherit", "inherit"] });
+  if (checked.status !== 0) throw new Error(`edge's ${ROLLOUT_SIGNED} doesn't check against fleetd's release certificates: it is not read, and nothing is written from it`);
+  return parseRollout(readFileSync(json, "utf8"));
+}
+
+/** Edge's two files both hold `r`: rollout.signed, checked, and the rollout.json beside it. */
+function bothHold(r: Rollout): boolean {
+  if (!SIGNS) return true;
+  const want = JSON.stringify(r);
+  const signed = readSigned();
+  if (signed === undefined || JSON.stringify(signed) !== want) return false;
+  try {
+    return JSON.stringify(readJson("rollout.json", parseRollout, { builds: [] })) === want;
+  } catch {
+    return false;
+  }
 }
 
 /** How long a write waits before it reads back what it wrote: 3 s, or ROLLOUT_SETTLE_MS (a test's stand-in `gh` sets it
@@ -429,10 +479,58 @@ function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, h
   }
 }
 
-const readRollout = (): Rollout => readJson("rollout.json", parseRollout, { builds: [] });
-const readRolloutAsync = (): Promise<Rollout> => readJsonAsync("rollout.json", parseRollout, { builds: [] });
+function readSigned(): Rollout | undefined {
+  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
+  return signedRollout(dir, runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+}
+/** Edge's rollout: what its rollout.signed holds, checked, so a run signs only what an earlier one signed, changed by
+ * its own rules. rollout.json is read only while the release has no signed file: before the first, and on a fork. */
+const readRollout = (): Rollout => (dryWritten.has("rollout.json") ? undefined : readSigned()) ?? readJson("rollout.json", parseRollout, { builds: [] });
+async function readRolloutAsync(): Promise<Rollout> {
+  if (!dryWritten.has("rollout.json")) {
+    const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
+    const signed = signedRollout(dir, await runGhAsync(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+    if (signed !== undefined) return signed;
+  }
+  return readJsonAsync("rollout.json", parseRollout, { builds: [] });
+}
+/** Edge's rollout as it is now, when its two files don't both hold it: what rollout.signed holds, checked, or
+ * rollout.json's builds while there is no signed file yet. Undefined when both hold the same, or nothing is listed. */
+function apart(): Rollout | undefined {
+  if (!SIGNS) return undefined;
+  const signed = readSigned();
+  if (signed === undefined) {
+    const plain = readJson("rollout.json", parseRollout, { builds: [] });
+    return plain.builds.length > 0 ? plain : undefined;
+  }
+  try {
+    if (JSON.stringify(readJson("rollout.json", parseRollout, { builds: [] })) === JSON.stringify(signed)) return undefined;
+  } catch {
+    // A rollout.json that doesn't read is one that doesn't hold it.
+  }
+  return signed;
+}
+/** A changed rollout goes up under a higher serial than any before it: the time, so one made anew never goes lower.
+ * With nothing to change, edge's two files are still written again when they don't both hold its rollout (a write cut
+ * short or crossed, a rollout.json that isn't the signed one, no signed file yet): from what edge holds at that moment
+ * (apart), never from what this run read earlier, so a build or a flag another run wrote meanwhile stays. */
 const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
-  updateJson(readRollout, "rollout.json", change, holds, initial);
+  updateJson(
+    readRollout,
+    "rollout.json",
+    (r) => {
+      if (!change(r)) {
+        const now = apart();
+        if (now === undefined) return false;
+        for (const key of Object.keys(r)) delete (r as Record<string, unknown>)[key];
+        Object.assign(r, now);
+      }
+      r.serial = Math.max(Date.now(), (r.serial ?? 0) + 1);
+      return true;
+    },
+    (back) => holds(back) && bothHold(back),
+    initial,
+  );
 const readPhone = (): PhoneRollout => readJson("phone.json", parsePhoneRollout, { updates: [] });
 const readPhoneAsync = (): Promise<PhoneRollout> => readJsonAsync("phone.json", parsePhoneRollout, { updates: [] });
 const updatePhone = (change: (r: PhoneRollout) => boolean, holds: (r: PhoneRollout) => boolean, initial?: PhoneRollout): PhoneRollout =>
@@ -651,6 +749,7 @@ async function add(): Promise<void> {
   if (!BUILD_NUMBER.test(build) || version === "" || commit === "") throw new Error("add needs BUILD, VERSION and RELEASE_SHA");
   const release = JSON.parse(readFileSync("release.json", "utf8")) as { sha256?: Record<string, string>; appVersion?: string };
   const sha256 = Object.fromEntries(Object.entries(release.sha256 ?? {}).filter(([name]) => CLI.test(name)));
+  const appSha256 = Object.fromEntries(Object.entries(release.sha256 ?? {}).filter(([name]) => LINUX_APP.test(name)));
   if (Object.keys(sha256).length === 0) {
     console.log("this build has no pinned CLI builds; rollout.json stays as it is");
     return;
@@ -677,6 +776,7 @@ async function add(): Promise<void> {
         publishedAt: iso(now),
         sha256,
         ...(release.appVersion !== undefined ? { appVersion: release.appVersion } : {}),
+        ...(Object.keys(appSha256).length > 0 ? { appSha256 } : {}),
         notes: plainNotes(fresh.map((c) => c.subject)).slice(0, 100),
         ...(app.length > 0 ? { appCommits: app } : {}),
       };

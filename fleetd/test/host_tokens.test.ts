@@ -13,7 +13,7 @@ import { cloneToken as projectCloneToken } from "../src/hub/projects/discover.ts
 import { SYSTEM_ORDER_VARS } from "../src/hub/vault/migrate.ts";
 import { HOSTS } from "../src/shared/git_host.ts";
 import { GIT_TOKEN_ENV } from "../src/shared/git_login.ts";
-import { CAP_GIT_HOSTS } from "../src/shared/node_link.ts";
+import { CAP_GIT_HOSTS, CAP_REPO_ACCESS } from "../src/shared/node_link.ts";
 import { openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import { kit } from "./work-kit.ts";
 
@@ -52,10 +52,13 @@ function lab(machines: string[] = ["devbox"]) {
   const drops: Record<string, unknown>[] = [];
   const online = new Set(machines);
   const old = new Set<string>();
+  /** Machines whose fleetd is from before read tokens. */
+  const older = new Set<string>();
   const up = (m: string) => online.has(m) && boxes.has(m);
+  const without = (m: string, cap: string) => (old.has(m) && cap === CAP_GIT_HOSTS) || (older.has(m) && cap === CAP_REPO_ACCESS);
   k.hub.area("link", () => ({
-    can: (m: string, cap: string) => up(m) && !(old.has(m) && cap === CAP_GIT_HOSTS),
-    lacks: (m: string, cap: string) => up(m) && old.has(m) && cap === CAP_GIT_HOSTS,
+    can: (m: string, cap: string) => up(m) && !without(m, cap),
+    lacks: (m: string, cap: string) => up(m) && without(m, cap),
     linkId: (m: string) => (up(m) ? 1 : undefined),
     request: async (m: string, frame: { call?: Record<string, unknown> }) => {
       if (!up(m)) throw new Error(`${m} is offline`);
@@ -111,7 +114,7 @@ function lab(machines: string[] = ["devbox"]) {
     const n = Number(w.slice(1));
     k.hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = ?").run(n);
   };
-  return { ...k, holds, frames, drops, online, old, told, asks, minted, source, order, close };
+  return { ...k, holds, frames, drops, online, old, older, told, asks, minted, source, order, close };
 }
 
 const said = async (p: Promise<unknown>): Promise<string> => p.then(() => "", (e: unknown) => (e as Error).message);
@@ -146,7 +149,7 @@ test("an order on GitCafe gets that host's token alone: the bot's repos of that 
   expect(SYSTEM_ORDER_VARS[GIT_TOKEN_ENV]).toBe("git-host");
   // host_order_tokens knows when it ends, never the token; GitHub's table knows nothing of it.
   const k = kept(l.hub);
-  expect(k).toEqual([{ r, order: w, checkout: r, host: "gitcafe", expiresMs: l.clock.now() + 15 * MIN, marginMs: 7.5 * MIN, blocked: false }]);
+  expect(k).toEqual([{ r, order: w, checkout: r, access: "write", host: "gitcafe", expiresMs: l.clock.now() + 15 * MIN, marginMs: 7.5 * MIN, blocked: false }]);
   expect(githubKept(l.hub)).toEqual([]);
   expect(JSON.stringify(l.hub.db.conn.query("SELECT * FROM host_order_tokens").all())).not.toContain(l.minted[0]!);
   nowhere(l);
@@ -162,6 +165,52 @@ test("an order on Origin gets Origin's, with its own scope; one on GitHub gets n
   expect(await deliverAtLaunch(l.hub, b.r, b.w, undefined, b.r)).toBeUndefined();
   expect(l.asks).toHaveLength(1);
   expect(l.frames).toHaveLength(1);
+});
+
+test("an agent that only reads or reviews gets a token of its own with contents read, kept, renewed and cut by itself", async () => {
+  const l = lab(["devbox", "worker"]);
+  const a = l.order("devbox", "p1", ["git.cafe/acme/shop"]);
+  expect(await deliverAtLaunch(l.hub, a.r, a.w, undefined, a.r, "read")).toBeUndefined();
+  expect(l.asks).toEqual([{ host: "gitcafe", repos: ["git.cafe/acme/shop"], scopes: ["repo:contents:read"] }]);
+  // Under a name of its own in the order's place: never where the order's writer keeps its token.
+  expect([l.frames[0]!.sink, l.frames[0]!.envName]).toEqual(["order:devbox:W1", "FLEETD_READ_GIT_TOKEN"]);
+  expect(await deliverAtLaunch(l.hub, a.r, a.w, undefined, a.r, "write")).toBeUndefined();
+  expect(l.asks[1]).toEqual({ host: "gitcafe", repos: ["git.cafe/acme/shop"], scopes: ["repo:contents:write"] });
+  expect([l.frames[1]!.sink, l.frames[1]!.envName]).toEqual(["order:devbox:W1", GIT_TOKEN_ENV]);
+  expect(l.minted[1]).not.toBe(l.minted[0]);
+  const b = l.order("devbox", "p2", ["origin.cursor.com/acme/shop"]);
+  await deliverOn(l.hub, b.r, b.w, undefined, undefined, "read");
+  expect(l.asks[2]).toEqual({ host: "origin", repos: ["origin.cursor.com/acme/shop"], scopes: ["r:contents:read"] });
+  expect(kept(l.hub).map((k) => [k.order, k.access])).toEqual([["W1", "write"], ["W1", "read"], ["W2", "read"]]);
+  expect(l.hub.db.conn.query<{ name: string; request_id: string }, []>("SELECT name, request_id FROM order_env ORDER BY workstream_id, name").all()).toEqual([
+    { name: GIT_TOKEN_ENV, request_id: "git-host" },
+    { name: "FLEETD_READ_GIT_TOKEN", request_id: "git-host" },
+    { name: "FLEETD_READ_GIT_TOKEN", request_id: "git-host" },
+  ]);
+  expect(SYSTEM_ORDER_VARS.FLEETD_READ_GIT_TOKEN).toBe("git-host");
+  // Each is renewed as what it is.
+  l.clock.ms += 8 * MIN;
+  await renew(l.hub);
+  expect(l.asks.slice(3).map((x) => x.scopes[0]).sort()).toEqual(["r:contents:read", "repo:contents:read", "repo:contents:write"]);
+  expect(l.frames.slice(3).map((f) => f.envName).sort()).toEqual([GIT_TOKEN_ENV, "FLEETD_READ_GIT_TOKEN", "FLEETD_READ_GIT_TOKEN"].sort());
+  // Both end while the host is away: the order's lead hears it once.
+  l.source.fails = "HTTP 502 from git.cafe";
+  l.clock.ms += 16 * MIN;
+  await renew(l.hub);
+  await renew(l.hub);
+  expect(l.told.filter((t) => t.startsWith("W1:"))).toHaveLength(1);
+  l.source.fails = undefined;
+  // A machine whose fleetd is from before read tokens is sent none: its sessions would all read it.
+  l.older.add("worker");
+  const c = l.order("worker", "p3", ["git.cafe/acme/shop"]);
+  expect(await said(deliverOn(l.hub, c.r, c.w, undefined, undefined, "read"))).toBe("fleetd on worker is too old to work on GitCafe repos. Update fleetd on that machine");
+  expect(l.frames.every((f) => f.machine === "devbox")).toBe(true);
+  // A cut takes out both.
+  l.source.connected = false;
+  expect(await cut(l.hub)).toEqual([]);
+  expect(l.drops.map((d) => [d.orderId, d.name]).sort()).toEqual([["W1", GIT_TOKEN_ENV], ["W1", "FLEETD_READ_GIT_TOKEN"], ["W2", "FLEETD_READ_GIT_TOKEN"]].sort());
+  expect(kept(l.hub)).toEqual([]);
+  nowhere(l);
 });
 
 test("an empty list of repos or scopes is refused before the host is asked, as it would mean everything", async () => {
@@ -358,7 +407,7 @@ test("a clone's token reaches its one repo, and the node's own git gets the bot'
   const l = lab(["devbox", "worker"]);
   const { r } = l.order("devbox", "p1", ["git.cafe/acme/shop", "git.cafe/acme/api"]);
   const sealed = await projectCloneToken(l.hub, "worker", "https://git.cafe/acme/shop");
-  expect(l.asks).toEqual([{ host: "gitcafe", repos: ["git.cafe/acme/shop"], scopes: ["repo:contents:write"] }]);
+  expect(l.asks).toEqual([{ host: "gitcafe", repos: ["git.cafe/acme/shop"], scopes: ["repo:contents:read"] }]);
   expect(sealed).toBeDefined();
   expect(sealed).not.toContain(l.minted[0]!);
   // Only at the host's own HTTPS address.
