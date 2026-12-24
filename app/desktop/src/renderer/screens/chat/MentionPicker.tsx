@@ -124,7 +124,7 @@ export function MentionPicker({ project, text, caret, mentions, pendingMentions,
     if (!open) return;
     const measure = () => {
       const r = anchor.current?.getBoundingClientRect();
-      if (r) setPlace({ left: r.left + 8, width: Math.min(Math.max(r.width - 16, 0), 260), bottom: window.innerHeight - r.top + 6 });
+      if (r) setPlace({ left: r.left + 8, width: Math.min(Math.max(r.width - 16, 0), 260), bottom: document.body.clientHeight - r.top + 6 });
     };
     measure();
     window.addEventListener("resize", measure);

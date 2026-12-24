@@ -129,7 +129,7 @@
 }
 .idCopy {
   flex: none;
-  opacity: 0;
+  opacity: var(--at-rest);
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 .idChip:hover .idCopy,

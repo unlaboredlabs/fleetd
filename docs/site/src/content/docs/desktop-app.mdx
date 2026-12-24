@@ -75,7 +75,37 @@ Reports and files shared in the chat. The tab shows once there are some.
 ## When the workspace is out of reach {#offline}
 
 Your bots and recent chats stay on screen, marked **Offline**. You can keep writing: messages send by themselves once
-the app reconnects. Approvals, secrets and Stop wait until the workspace is back.
+the app reconnects. Approvals and secrets wait until the workspace is back. Turning off **Let bots use this computer**
+and clicking **Stop** on a running command here work immediately without a connection.
+
+## Let bots use this computer {#this-computer}
+
+Open **Settings › Personal › General** in the desktop app on macOS or Linux and turn on **Let bots use this computer**.
+It is off by default and does not appear in the web app or on the phone. On fleetd cloud, turning it on requires signing
+in with your own account (members connected only with a pairing code must sign in with an account first).
+
+- **What it allows**: the leads of your bots can run commands as your user in your real home directory with your tools,
+  and read or change your files.
+- **Who can trigger it**: only a lead, and only while answering your own message in chat. Teammates' messages in a
+  shared bot, and every order, automation, webhook and agent, yours included, are refused.
+- **When it stops**: it runs only while the fleetd desktop app is running (no background service). On macOS it stops
+  when fleetd quits; on Linux closing the window quits fleetd and stops access. Turning the switch off revokes access at
+  once, even offline. Signing out of the workspace or connecting it again, as you or someone else, turns the switch off
+  too.
+- **Seeing and stopping activity**: while a bot uses this computer, a quiet line appears in the app window and an item
+  appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. Clicking
+  **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
+  `cron`, `tmux`) outlives Stop. What a bot ran is recorded in the workspace's Activity only, on a self-hosted workspace
+  for 30 days.
+- **Separate from Machines**: this computer does not run agents or host screens and does not count as a
+  [machine](/docs/machines). It works alongside a computer that already runs a workspace or is joined as a machine.
+
+**Risks**: once on, leads run commands with no per-command approval prompt and with everything your user account can
+reach. People who share a bot with you can steer what it does here and read what it finds, a bot misled by a web page
+or a mail could do harm, and whoever runs the workspace's server can run commands here while the switch is on. On a
+self-hosted workspace, an admin (who usually runs the server) can pair a device in your name and so reach this computer
+while the switch is on; redeeming an admin's invite for someone who already has a computer switched on turns their
+computers off.
 
 ## Where time went {#time}
 

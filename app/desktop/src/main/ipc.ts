@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { AppMetrics } from "../shared/appMetrics";
+import { AppReplay } from "../shared/appReplay";
 import { liveGrant } from "../shared/metricsGrant";
 import { IPC, type InvokeChannel } from "../shared/channels";
 import type { AppLog } from "./applog";
@@ -31,6 +32,7 @@ import type { JoinHere } from "../shared/joinHere";
 import { hubOrigin, MacSetup, realMacPorts, signedInPorts } from "./macSetup";
 import { MAC_PERSONAL_PANE_URLS, readMacPersonalPermissions, requestMacPersonalPermission } from "./macPersonalTcc";
 import type { MenuBar } from "./menuBar";
+import type { PersonalComputerController } from "./personalComputer";
 import { fixtureMacPorts } from "./macSetupFixture";
 import { softwareCompositing } from "./compositing";
 import { isOwnPage } from "./security";
@@ -77,6 +79,8 @@ export const registerIpc = (
     macSetupWindow: { show(): void; exit(): void };
     /** The agents' Mac's menu bar icon and its popover. */
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
+    /** "Let bots use this computer" (main/personalComputer.ts). */
+    personalComputer: PersonalComputerController;
     /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
     reportProblem: (details?: string) => void;
     /** Renderer hot updates (renderer-hot.ts), in a release build that takes them. */
@@ -270,6 +274,17 @@ export const registerIpc = (
   handle(IPC.menuBarFit, (_event, height) => frame.menuBar.fit(height));
   handle(IPC.menuBarHide, () => frame.menuBar.hide());
   handle(IPC.menuBarMenu, () => frame.menuBar.showMenu());
+  handle(IPC.personalComputerState, (_event, id) => frame.personalComputer.snapshot(id));
+  handle(IPC.personalComputerEnable, (_event, id) => frame.personalComputer.enable(id));
+  handle(IPC.personalComputerDisable, (_event, id) => frame.personalComputer.disable(id));
+  handle(IPC.personalComputerStop, (_event, id, runId) => frame.personalComputer.stop(id, runId));
+  handle(IPC.personalComputerActive, () => frame.personalComputer.active());
+  frame.personalComputer.onChange((id, snapshot) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerChanged, id, snapshot);
+  });
+  frame.personalComputer.onActiveChange((active) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerActiveChanged, active);
+  });
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
   handle(IPC.softwareCompositing, compositesInSoftware);
@@ -375,10 +390,27 @@ export const registerIpc = (
     nativeTheme.themeSource = mode;
   });
   handle(IPC.appLinkHandler, (_event, claim) => (claim === null ? linkHandlerStatus() : claimLinkHandler(claim)));
-  const metrics = new AppMetrics("desktop", () => frame.renderer?.version() ?? app.getVersion(), (id) =>
-    liveGrant(hubs.list().some((entry) => entry.id === id && entry.cloud === true), hubs.get(id)?.state()),
-  );
-  handle(IPC.appMetrics, (_event, id, action) => metrics.update(id, action));
+  const granted = (id: string) => liveGrant(hubs.list().some((entry) => entry.id === id && entry.cloud === true), hubs.get(id)?.state());
+  const metrics = new AppMetrics("desktop", () => frame.renderer?.version() ?? app.getVersion(), granted);
+  const replays = new AppReplay("desktop", granted);
+  const endReplay = () => {
+    replays.stop();
+    metrics.session = undefined;
+  };
+  handle(IPC.appMetrics, (_event, id, action) => {
+    if (action === null) endReplay();
+    metrics.update(id, action);
+  });
+  handle(IPC.appReplay, async (_event, id, action) => {
+    if (action === null) {
+      endReplay();
+      return false;
+    }
+    // An end while it was on its way answers false too, so a session that is over is never named again.
+    const sent = await replays.send(id, action);
+    if (!sent || action.events.length > 0) metrics.session = sent ? action.session : undefined;
+    return sent;
+  });
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
   handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));

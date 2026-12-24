@@ -23,6 +23,8 @@ export class AppMetrics {
   #batch: object[] = [];
   #timer: ReturnType<typeof setTimeout> | undefined;
   #active: { hub: string; key: string; screen: string } | undefined;
+  /** The replay running now, which its events name. */
+  session: string | undefined;
 
   constructor(surface: "web" | "desktop" | "phone", build: () => string, grant: (hub: string) => AppAnalytics | undefined) {
     this.#surface = surface;
@@ -72,6 +74,7 @@ export class AppMetrics {
     if (grant === undefined || analyticsKey(grant) !== active.key) return;
     const properties = {
       ...fields, release, surface: this.#surface, workspace_id: grant.workspaceId,
+      ...(this.session === undefined ? {} : { $session_id: this.session }),
       ...(grant.test === true ? { test: true } : {}), ...(grant.internal === true ? { internal: true } : {}),
     };
     if (!allowedEvent(event, properties)) return;

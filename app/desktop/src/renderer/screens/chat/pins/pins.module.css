@@ -144,12 +144,16 @@
   position: absolute;
   top: 6px;
   right: 6px;
-  opacity: 0;
+  opacity: var(--at-rest);
   transition: opacity var(--dur-quick) var(--ease-snap);
 }
 .row:hover .unpin,
 .row:focus-within .unpin {
   opacity: 1;
+}
+/* Where it always shows, the time stands beside it. */
+:root[data-touch] .when {
+  margin-right: var(--control);
 }
 .row:hover .when,
 .row:focus-within .when {

@@ -58,7 +58,7 @@ impl State {
     /// Shows a bot's chat, at a message when one is named.
     pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
         self.turn(Screen::Chat);
-        self.screens.chat.goto = message;
+        self.screens.chat.seek(message);
         self.shell.unfold(&self.sections, &bot);
         if self.open.as_ref() == Some(&bot) {
             return;
@@ -91,6 +91,7 @@ impl State {
                     self.open = None;
                     self.messages.clear();
                     self.turns.clear();
+                    self.toast.take_if(|t| t.waits());
                 }
                 self.me = me;
                 self.meet(self.me.picture.clone());
