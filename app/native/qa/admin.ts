@@ -157,6 +157,8 @@ function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const admin = me.role !== "member";
   answer(f, "people_list", { ...people, me: me.personId });
   answer(f, "hub_info", { ...said(f, "hub_info"), admin, me, ...(cloud && { leftOut: LEFT_OUT }) });
+  // The two answers that say how many agents fit agree, as a workspace's own do.
+  answer(f, "fleetd_status", { ...said(f, "fleetd_status"), slots: f.frames[0].snapshot.slots });
   ran(f);
   if (cloud) answer(f, "browser_egress_get", { ...ways[person], machines: through, hubBoxKey: f.frames[0].snapshot.machines[0].boxPubKey });
   if (cloud) f.cloud = { email: `${person.toLowerCase()}@example.com`, hub: true, invites, signin, billing: admin ? billing : { ...billing, canBuy: false, limits: { members: [limits.members[2]], bots: [] } } };
