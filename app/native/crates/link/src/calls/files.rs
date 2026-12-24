@@ -539,6 +539,8 @@ impl Transfer {
         let part = self.part()?;
         let (send, pieces) = channel();
         self.pieces = Some(send);
+        // The first piece says how many more there are, also after a link had.
+        self.size = 0;
         let shared = self.shared.clone();
         self.run(desk, move || part.pieces(&pieces, &shared));
         self.fetch = Fetch::default();

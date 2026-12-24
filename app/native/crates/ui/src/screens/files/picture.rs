@@ -29,6 +29,8 @@ pub(super) struct Original {
     /// The viewer has it on show.
     seen: bool,
     copies: bool,
+    /// Its file didn't come: whoever wants it next asks again.
+    lost: bool,
 }
 
 fn ready(image: Option<&rune::Image>) -> Option<&rune::Image> {
@@ -80,9 +82,10 @@ fn sent(image: &Image) -> Sent {
     }
 }
 
-/// The picture's original, asked for unless it is here.
+/// The picture's original, asked for unless it is here or on its way.
 fn wanted<'a>(s: &'a mut App, bot: &BotId, image: &Image) -> &'a mut Original {
     let id = &image.attachment;
+    let seen = s.screens.files.originals.extract_if(.., |o| o.id == *id && o.lost).any(|o| o.seen);
     let at = s.screens.files.originals.iter().position(|o| o.id == *id);
     let at = at.unwrap_or_else(|| {
         let side = image.width.max(image.height);
@@ -103,8 +106,9 @@ fn wanted<'a>(s: &'a mut App, bot: &BotId, image: &Image) -> &'a mut Original {
             bytes: itself,
             fit,
             all: None,
-            seen: false,
+            seen,
             copies: false,
+            lost: false,
         };
         s.screens.files.originals.push(original);
         s.screens.files.originals.len() - 1
@@ -183,6 +187,7 @@ pub(super) fn came(s: &mut App, file: &str, got: &Result<Looked, Trouble>) {
         Ok(Looked {
             doc: Doc::Bytes(bytes), ..
         }) => {
+            o.lost = false;
             o.bytes = Some(bytes.clone());
             o.fit = Some(decoded(&cache, bytes.clone(), WINDOW));
             return;
@@ -191,6 +196,7 @@ pub(super) fn came(s: &mut App, file: &str, got: &Result<Looked, Trouble>) {
         Err(Trouble::Offline) => "This app isn’t connected.".into(),
         Err(Trouble::Forbidden(why) | Trouble::Says(why)) => why.clone(),
     };
+    o.lost = true;
     // The viewer keeps the preview.
     if std::mem::take(&mut o.copies) {
         let name = said(&o.name);
