@@ -156,12 +156,7 @@ fn quiet(_: Instant, event: &Event) {
 fn say(from: Instant, event: &Event) {
     let one = |m: &Message| {
         let text: usize = m.text.len() + m.parts.iter().map(|p| p.text.len()).sum::<usize>();
-        format!(
-            "#{} {} {text} bytes{}",
-            m.seq,
-            m.id,
-            if m.streaming { " …" } else { "" }
-        )
+        format!("#{} {} {text} bytes", m.seq, m.id)
     };
     let words = match event {
         Event::Bots(all) => {
@@ -200,7 +195,6 @@ fn json(_: Instant, event: &Event) {
             .str("id", &m.id)
             .str("text", &text)
             .bool("whole", m.parts.is_empty())
-            .bool("streaming", m.streaming)
             .maybe(m.client_id.as_deref(), |o, id| o.str("clientId", id))
             .maybe(m.failed.as_deref(), |o, why| o.str("failed", why))
             .end()
@@ -226,10 +220,6 @@ fn json(_: Instant, event: &Event) {
         Event::Message { bot, message } => {
             let line = line("message").str("bot", &bot.to_string());
             line.raw("message", &one(message))
-        }
-        Event::Delta { bot, id, append } => {
-            let line = line("delta").str("bot", &bot.to_string());
-            line.str("id", id).str("append", append)
         }
         Event::Bots(all) => line("bots").num("count", all.len() as u64),
         _ => return,

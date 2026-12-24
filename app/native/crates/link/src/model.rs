@@ -1,7 +1,7 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
 use crate::calls::alerts::Alert;
-use crate::calls::approvals;
+use crate::calls::{self, approvals};
 
 /// A bot, as the hub names it: `machineId` and `projectId`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,8 +102,6 @@ pub struct Message {
     pub took: i64,
     /// The bubble a person's message answers.
     pub reply_to: Option<Quote>,
-    /// The lead is still writing it, all of it in `text`: `Event::Delta` appends to `text` until a `Message` with `false` replaces it.
-    pub streaming: bool,
     /// It was stopped before its end.
     pub stopped: bool,
     pub images: Vec<Image>,
@@ -489,6 +487,8 @@ pub enum Event {
     Bots(Vec<Bot>),
     /// The chat to show at start: the one that was open. Its `Page` follows.
     Opened(BotId),
+    /// The workspace's own list is in, and no bot of it is open: the app opens one.
+    NoChat,
     /// Messages of `bot`, oldest first, to merge by `seq`; one already there may be left out, so it can be empty.
     /// `more`: older ones exist before the first that is held.
     Page {
@@ -507,12 +507,6 @@ pub enum Event {
         bot: BotId,
         message: Box<Message>,
     },
-    /// Words to append to a streaming message, already checked against its length.
-    Delta {
-        bot: BotId,
-        id: String,
-        append: String,
-    },
     /// What a bot works on, the answer to `Command::Work`.
     Work {
         bot: BotId,
@@ -530,6 +524,10 @@ pub enum Event {
         bytes: Vec<u8>,
     },
     Card(approvals::Heard),
+    /// What an area of the hub's calls has to say to its screen.
+    Heard(calls::Heard),
+    /// The bot's turn goes on: it couldn't be asked to stop, in words to show.
+    NotStopped(BotId, String),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -625,6 +623,8 @@ pub enum Command {
         to: std::path::PathBuf,
     },
     Card(approvals::Act),
+    /// What a screen asks of its area of the hub's calls.
+    Ask(calls::Ask),
     /// A picture to draw: an attachment of the open chat, or a bot's or person's `picture`.
     Image {
         attachment: String,

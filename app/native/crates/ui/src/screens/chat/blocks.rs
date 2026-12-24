@@ -285,7 +285,7 @@ fn answer(s: &mut State, id: &str, quote: &Quote, said: &str, tx: &mut Tx) {
         && let Some(Block::Ask { answered, .. }) = &mut part.block
     {
         *answered = Some(said.to_string());
-        s.screens.chat.touched(m, true);
+        s.screens.chat.redraw(m);
     }
     super::composer::go(s, said.to_string(), Some(quote.clone()), Vec::new(), tx);
 }

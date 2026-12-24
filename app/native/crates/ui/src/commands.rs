@@ -269,12 +269,12 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
                 program(s, command, tx);
             }
         }
-        _ => return false,
+        _ => crate::screens::run(s, command, tx),
     }
     true
 }
 
-/// A command whose screen isn't in this app yet is hidden; its screen's writer gives it a line here and in `run`.
+/// A screen's own commands are answered in its folder (`Part::on`, `Part::run`); one without a screen yet is hidden.
 pub fn on(s: &State, command: Command) -> On {
     let when = |yes: bool| if yes { On::Yes } else { On::Grey };
     match command {
@@ -301,7 +301,7 @@ pub fn on(s: &State, command: Command) -> On {
         | Command::RevealLogs
         | Command::CopyDiagnostics
         | Command::Licences => On::Yes,
-        _ => On::Hidden,
+        _ => crate::screens::on(s, command),
     }
 }
 

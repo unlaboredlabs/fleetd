@@ -1,11 +1,22 @@
 //! Every state of the interface with made-up data, for pictures and scripts without a window:
 //! `cargo run -p ui --example scenes -- --scene parts --size 1000x700 --scale 2 --snap parts.png [--theme dark]`
 
+mod automations;
 mod blocks;
 mod cards;
+mod factory;
+mod files;
+mod find;
 mod fixture;
 mod getting_in;
+mod newbot;
+mod panel;
 mod parts;
+mod plan;
+mod pulls;
+mod screens;
+mod settings;
+mod time;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
@@ -60,6 +71,17 @@ fn main() {
             fixture::ALL,
             blocks::ALL,
             cards::ALL,
+            panel::ALL,
+            pulls::ALL,
+            plan::ALL,
+            files::ALL,
+            find::ALL,
+            newbot::ALL,
+            automations::ALL,
+            settings::ALL,
+            factory::ALL,
+            time::ALL,
+            screens::ALL,
         ]
         .concat()
         .leak(),

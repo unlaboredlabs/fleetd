@@ -48,7 +48,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .child(page)
         .children(screens::cards::layer(s, cx))
         .children(screens::chat::viewer::layer(s, cx))
-        .children(screens::palette::layer(s, cx))
+        .children(screens::layers(s, cx))
         .children(kit::menu::layer(s, cx))
         .children(kit::toast::layer(s, cx))
 }
@@ -59,7 +59,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     glyph::tick(now, tx);
     let chat = s.screens.chat.tick(now);
     screens::chat::goto(s, tx);
-    kit::toast::tick(s, now, tx) || chat
+    let parts = screens::tick(s, now, tx);
+    kit::toast::tick(s, now, tx) || chat || parts
 }
 
 /// The time now, in ms since 1970.

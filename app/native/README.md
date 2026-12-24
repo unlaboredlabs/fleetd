@@ -4,8 +4,12 @@ An experimental fleetd desktop app in Rust on [Rune](https://github.com/anomalyc
 `app/desktop`. Rust stays in this folder. Its workflow is `.github/workflows/native.yml`, which no merge waits for.
 
 - `crates/link`: the connection to a workspace, sign-in, keys, the local store. No Rune.
+  The hub's calls for a screen are one file in `src/calls` and one line in `src/calls/mod.rs`: it keeps what it read,
+  takes an `Ask` from the window and answers with a `Heard`. `calls::trial` tests it without a hub.
 - `crates/ui`: theme, components, screens. State in, elements out. No network, no files.
-  A screen is one folder in `src/screens` and one line in `src/screens/mod.rs`.
+  A screen, or a part of one, is one folder in `src/screens` and one line in `src/screens/mod.rs`. It takes part in the
+  window through `impl Part for State` (`src/screens/part.rs`): its commands, the places it opens, a sheet over the
+  window, what it offers the palette, a wake of its own. To open what another part shows, use `screens::go`.
   `src/screens/cards` is what a message carries besides words: approvals, asks, secrets.
 - `crates/app`: the program: windows and wiring; `desktop` (menus, shortcuts, notifications, links), `update`, `crash`.
 - `release/`: installers, and [how a release is made](release/README.md).
