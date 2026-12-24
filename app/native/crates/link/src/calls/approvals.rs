@@ -4,6 +4,15 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {}
 
+impl crate::wire::Wire for Item {
+    fn wire(_: crate::json::Json<'_>) -> Option<Self> {
+        None
+    }
+    fn shape() -> crate::wire::Shape {
+        crate::wire::Shape::Any
+    }
+}
+
 /// What the person did with a card.
 #[derive(Debug)]
 pub enum Act {}
