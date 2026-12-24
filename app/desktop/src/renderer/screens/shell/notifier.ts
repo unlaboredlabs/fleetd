@@ -62,7 +62,7 @@ export interface AttentionEvent {
 /** The kinds Settings → General → Notifications turns on and off. */
 export type NotifyKind = "reply" | "approval" | "done" | "machine" | "other";
 
-/** The synthetic event type of "the lead finished what you asked" (Requests). */
+/** The synthetic event type of "finished what you asked" (Requests). */
 const FINISHED = "chat.finished";
 
 const MACHINE_TYPES = ["machine.", "doctor.", "usage."];
@@ -133,7 +133,7 @@ const cardsOf = (data: Readonly<Record<string, unknown>> | null, me: string | un
   return cards;
 };
 
-const cardWords = (kind: string | undefined): string => (kind === "secret_request" ? "The lead asks for a secret" : "The lead asks for your approval");
+const cardWords = (kind: string | undefined): string => (kind === "secret_request" ? "Asks for a secret" : "Asks for your approval");
 
 /**
  * What a bot's chat has for you (`me`, hub_info's; not known: everything is), fed every hub event.
@@ -141,7 +141,7 @@ const cardWords = (kind: string | undefined): string => (kind === "secret_reques
  * What waits on you: a card or a question of yours, said when it starts to wait (`now`), and again, within the window,
  * when the chat changes while it still does.
  *
- * "The lead finished what you asked": per project, a message of yours, then the lead at work, then the lead idle
+ * "Finished what you asked": per project, a message of yours, then the lead at work, then the lead idle
  * without asking you anything (asking is the reply kind's notification). Someone else's message is theirs to hear
  * about, and the lead's own wakes (an agent done, a PR merged) start no request. `working` is the lead's state as the
  * app knew it when you wrote, so a message sent mid-turn (a steer) counts that turn.
@@ -175,7 +175,7 @@ export class Requests {
     const urgent = this.#urgent.delete(key);
     if (asks) return this.#asking(key, project, cardsOf(data, me), urgent);
     this.#waits.delete(key);
-    return finished ? { type: FINISHED, summary: "The lead finished what you asked", attention: "loud", project, messageId: null } : null;
+    return finished ? { type: FINISHED, summary: "Finished what you asked", attention: "loud", project, messageId: null } : null;
   }
 
   #finished(key: string, working: boolean, asks: boolean): boolean {
@@ -195,7 +195,7 @@ export class Requests {
     const before = this.#waits.get(key);
     this.#waits.set(key, cards);
     const card = [...cards].find(([id]) => before?.has(id) !== true);
-    if (card === undefined) return { type: "chat.waiting", summary: "The lead is waiting for your reply", attention: "loud", project, messageId: null, now: before === undefined };
+    if (card === undefined) return { type: "chat.waiting", summary: "Waits for your reply", attention: "loud", project, messageId: null, now: before === undefined };
     return { type: "request.opened", summary: cardWords(card[1]), attention: urgent ? "urgent" : "loud", project, messageId: card[0], now: true };
   }
 }
@@ -228,6 +228,9 @@ export interface DueContext {
   readonly enabled?: (kind: NotifyKind) => boolean;
   /** The project's name, for the title of a notification about one project. */
   readonly nameOf?: (project: ProjectKey) => string | undefined;
+  /** The bot's own words for it: how its answer begins, its question, what its card is for. Left out or not known:
+   * the event's summary. */
+  readonly wordsOf?: (project: ProjectKey, kind: NotifyKind) => string | undefined;
 }
 
 const oneLine = (text: string, max: number): string => {
@@ -280,7 +283,9 @@ export class Notifier {
     this.#lastSent = now;
     const [first, ...rest] = send;
     if (first === undefined) return null;
-    const body = rest.length === 0 ? first.line : `${first.line} (+${rest.length} more)`;
+    const words = first.project === null ? undefined : ctx.wordsOf?.(first.project, first.kind);
+    const line = words === undefined ? first.line : oneLine(words, 140);
+    const body = rest.length === 0 ? line : `${line} (+${rest.length} more)`;
     const one = first.project !== null && send.every((p) => sameKey(p.project, first.project)) ? first.project : null;
     const machine = first.kind === "machine";
     // Several projects: the first that needs you; the sidebar marks the rest.

@@ -19,6 +19,7 @@ vi.mock("electron", () => ({
   shell: { showItemInFolder: (path: string) => void shown.push(path) },
 }));
 const { saveReport } = await import("./report");
+const { showSaved } = await import("./files");
 
 const dir = mkdtempSync(join(tmpdir(), "fleetd-report-test-"));
 const sender = {} as WebContents;
@@ -31,15 +32,18 @@ beforeEach(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-it("saves a report as a PDF under its title, and shows it in its folder", async () => {
-  expect(await saveReport({ title: "Autumn payments: who owes / what", html: "<p>£40</p>", kind: "document" }, sender, print)).toEqual({ ok: true });
-  expect(asked).toEqual(["Autumn payments who owes what.pdf"]);
+it("saves a report as a PDF under its title, and says where, without opening its folder over the app", async () => {
+  const name = "Autumn payments who owes what.pdf";
+  expect(await saveReport({ title: "Autumn payments: who owes / what", html: "<p>£40</p>", kind: "document" }, sender, print)).toEqual({ ok: true, path: join(dir, name), name });
+  expect(asked).toEqual([name]);
   expect(readFileSync(join(dir, asked[0] ?? ""), "utf8")).toBe("%PDF <p>£40</p>");
-  expect(shown).toEqual([join(dir, asked[0] ?? "")]);
+  expect(shown).toEqual([]);
+  expect(showSaved(join(dir, name))).toEqual({ ok: true });
+  expect(shown).toEqual([join(dir, name)]);
 });
 
 it("saves an HTML report as the page it is", async () => {
-  expect(await saveReport({ title: "Build times", html: "<!doctype html>x", kind: "page" }, sender, print)).toEqual({ ok: true });
+  expect(await saveReport({ title: "Build times", html: "<!doctype html>x", kind: "page" }, sender, print)).toMatchObject({ ok: true, name: "Build times.html" });
   expect(readFileSync(join(dir, "Build times.html"), "utf8")).toBe("<!doctype html>x");
   expect(print).not.toHaveBeenCalled();
 });

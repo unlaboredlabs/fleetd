@@ -1,5 +1,5 @@
 // A bot's Ask me before it acts (its Bot page, Rules; W239): whether its lead asks you before its risky actions (sends,
-// shares, a site it opens on its own for the first time, a final confirm on a site): When unsure, Always or Never, each
+// shares, a site it opens on its own for the first time, a final confirm on a site): When unsure, Every send or Never, each
 // one's meaning in its hover. What ran without asking (RanWithoutAsking) is on Workspace › Audit log, a bot at a time,
 // each row linking to its line in the bot's chat: the newest few, repeats folded, and Show all for the rest in a bounded
 // list that reads older pages as it scrolls (W601). The checker runs on the workspace's default model (W467). Reads

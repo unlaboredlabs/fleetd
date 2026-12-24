@@ -3,12 +3,13 @@ import "./debug-guard";
 import { existsSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray } from "electron";
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
 import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
 import { offerMoveToApplications } from "./moveToApplications";
+import { dialogUp, showMessageBox } from "./dialogs";
 import { macDeps, tidyDuplicate } from "./duplicateApp";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
@@ -44,15 +45,15 @@ import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
 import { onHotPage, rendererHot } from "./renderer-hot-app";
 import { OwnUse } from "./in-use";
-import { isQuiet, markRestart, restartFailed, takeRestart, windowsOf, type Restart } from "./quiet";
+import { isQuiet, markRestart, othersShown, restartFailed, takeRestart, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
 
 
-// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/Shell.tsx), so a 900 px window still gives the
-// chat its full width.
-const LIMITS = { width: 1400, height: 900, minWidth: 900, minHeight: 600 };
+// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/sidebarState.ts), so half a laptop's screen (640
+// of 1280) still gives the chat its full width.
+const LIMITS = { width: 1400, height: 900, minWidth: 640, minHeight: 600 };
 
 /**
  * The fleetd dir, shared with the CLI (app-pair.json) and the GPUI app (hub.json): `<appData>/fleetd`, i.e.
@@ -196,6 +197,14 @@ const pageHolds = (win: BrowserWindow): Promise<boolean> =>
     new Promise<boolean>((resolve) => setTimeout(() => resolve(true), HELD_ASK_MS).unref()),
   ]).catch(() => true);
 
+/** Back from a restart of its own, without the focus and behind the window the person is in: shown inactive, a window
+ * still comes up over the others. */
+const comeBack = (win: BrowserWindow, minimized: boolean): void => {
+  win.showInactive();
+  if (minimized) win.minimize();
+  else win.blur();
+};
+
 /** `back`: the app restarted itself into an update, and the window comes back as it was: in front if it was, else
  * without the focus. */
 const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
@@ -227,10 +236,7 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
     if (placement.fullScreen) win.setFullScreen(true);
     // Back from a quiet restart in front if it was in front, else without the focus.
     if (back === null || back.focused === true) win.show();
-    else {
-      win.showInactive();
-      if (back.window === "minimized") win.minimize();
-    }
+    else comeBack(win, back.window === "minimized");
     // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
     // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
     if (!moveAsked) {
@@ -255,17 +261,15 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
     log: appLog,
     load: (url) => void win.loadURL(url ?? pageUrl()),
     ask: () =>
-      dialog
-        .showMessageBox(win, {
-          type: "error",
-          message: "fleetd’s window keeps failing",
-          detail: `It failed ${String(FAILURES_IN_A_ROW)} times in a row. Reload to try again, or copy the diagnostics for a bug report.`,
-          buttons: ["Reload", "Copy Diagnostics", "Quit"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        })
-        .then((r) => r.response),
+      showMessageBox(win, {
+        type: "error",
+        message: "fleetd’s window keeps failing",
+        detail: `It failed ${String(FAILURES_IN_A_ROW)} times in a row. Reload to try again, or copy the diagnostics for a bug report.`,
+        buttons: ["Reload", "Copy Diagnostics", "Quit"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }).then((r) => r.response),
     copyDiagnostics: help.copyDiagnostics,
     quit: () => app.quit(),
     quitting: () => quitting,
@@ -290,6 +294,13 @@ void app.whenReady().then(() => {
   app.on("browser-window-created", (_event, win) => {
     win.on("focus", touched).on("blur", touched);
     win.webContents.on("input-event", touched);
+    // On Linux the menu bar is up only while Alt has it: always there, it is a second bar over the app's own, white on
+    // a dark one.
+    if (process.platform === "linux") {
+      win.autoHideMenuBar = true;
+      // The window came with the bar up: hiding by itself starts only once it is down.
+      win.setMenuBarVisibility(false);
+    }
   });
   const inUse = () => ({ focused: BrowserWindow.getFocusedWindow() !== null, idleSeconds: ownUse.idleSeconds(Date.now()) });
   // A newer page the app took on its own (renderer-hot.ts), served before the built-in one; none in dev and test builds.
@@ -340,15 +351,13 @@ void app.whenReady().then(() => {
   const updater = updates(fixtureFile, {
     now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
-      const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-      const use = inUse();
-      const windows = windowsOf(main, sessionWindows.windows(), all, use.focused);
-      const idle = use.idleSeconds;
-      // The pages are asked only once the rest is quiet.
-      if (!isQuiet({ ...windows, held: false }, idle)) return false;
-      // A session window's page too: it holds only as any page does (a screen taken over, words typed), as it comes back.
       const pages = [...main, ...sessionWindows.windows()];
-      return isQuiet({ ...windows, held: (await Promise.all(pages.map(pageHolds))).some((h) => h) }, idle);
+      const others = othersShown(pages, BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()));
+      const idle = ownUse.idleSeconds(Date.now());
+      // The pages are asked only once the rest is quiet. A session window's page too: it holds only as any page does (a
+      // screen taken over, words typed), as it comes back.
+      if (!isQuiet({ others, held: dialogUp() }, idle)) return false;
+      return isQuiet({ others, held: (await Promise.all(pages.map(pageHolds))).some((h) => h) }, idle);
     },
     restarting: (version) => {
       const main = [appWindow, macWindow].find((w) => w !== undefined && !w.isDestroyed());
@@ -379,11 +388,7 @@ void app.whenReady().then(() => {
     });
     revealWhenReady(win, () => {
       if (back === undefined) win.show();
-      else {
-        // Back from a quiet restart, as it was, without the focus.
-        win.showInactive();
-        if (back === "minimized") win.minimize();
-      }
+      else comeBack(win, back === "minimized");
     });
     void win.loadURL(`${pageUrl()}${hash}`);
     return win;
@@ -431,8 +436,7 @@ void app.whenReady().then(() => {
       });
       win.once("ready-to-show", () => {
         if (b === null || b.focused === true) return win.show();
-        win.showInactive();
-        if (b.window === "minimized") win.minimize();
+        comeBack(win, b.window === "minimized");
       });
       win.once("closed", () => {
         if (macWindow === win) macWindow = undefined;
@@ -554,9 +558,9 @@ void app.whenReady().then(() => {
         ask: async (message, detail) => {
           const shown = { type: "question" as const, message, detail, buttons: ["Allow", "Don't allow"], defaultId: 1, cancelId: 1, noLink: true };
           const win = BrowserWindow.getFocusedWindow();
-          return (await (win === null ? dialog.showMessageBox(shown) : dialog.showMessageBox(win, shown))).response === 0;
+          return (await showMessageBox(win, shown)).response === 0;
         },
-        tell: (message, detail) => void dialog.showMessageBox({ type: "info", message, detail, buttons: ["OK"] }),
+        tell: (message, detail) => void showMessageBox(null, { type: "info", message, detail, buttons: ["OK"] }),
       }),
   });
   // The hubs dial as the window opens: the hub answers while the page loads (its renderer is a process of its own

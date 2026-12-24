@@ -13,7 +13,7 @@ import { onWeb } from "../../src/web";
 import { Arriving, preloadable, useShownYet } from "../../ui";
 import { navigate } from "./navigation";
 import { ResizeEdge } from "./ResizeEdge";
-import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode } from "./panelWidth";
+import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode, type SavedWidths } from "./panelWidth";
 import { backView, listView, panelRoute, type PanelView, type ProjectKey, type Screen } from "./routes";
 import { usePanel } from "./sidebarState";
 import s from "./shell.module.css";
@@ -41,6 +41,11 @@ export interface ProjectPanelState {
   readonly open: boolean;
   readonly view: PanelView;
   readonly toggle: () => void;
+  /** Wide while what is in it needs the room (a page, a PR's changes), and its two widths (panelWidth.ts). */
+  readonly mode: PanelMode;
+  readonly onWide: (wide: boolean) => void;
+  readonly widths: SavedWidths;
+  readonly setWidth: (mode: PanelMode, width: number | null) => void;
 }
 
 /** The shell's panel, for the chat's pill, which opens and closes it. */
@@ -76,7 +81,11 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
   const view = useMemo(() => routed ?? listView(simple ? "agents" : panel.tab), [routed, simple, panel.tab]);
   const open = !panel.hidden;
   const { toggle } = panel;
-  return useMemo(() => ({ project, shown, open, view, toggle }), [project, shown, open, view, toggle]);
+  // Here rather than in the panel: the frame folds the sidebar by them (Shell.tsx), and the panel loads later.
+  const [wide, onWide] = useState(false);
+  const mode: PanelMode = wide ? "wide" : "normal";
+  const [widths, setWidth] = usePanelWidths();
+  return useMemo(() => ({ project, shown, open, view, toggle, mode, onWide, widths, setWidth }), [project, shown, open, view, toggle, mode, widths, setWidth]);
 }
 
 /**
@@ -85,12 +94,9 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
  * returns focus to the chat's pill; menus and dialogs in it take their own Esc first.
  */
 export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; sidebarPx: number }) {
-  const { project, view, shown } = panel;
+  const { project, view, shown, mode, onWide, widths, setWidth } = panel;
   const simple = useData((store) => project !== null && store.projects[projectKey(project)]?.simpleMode);
   const aside = useRef<HTMLElement>(null);
-  const [wide, setWide] = useState(false);
-  const mode: PanelMode = wide ? "wide" : "normal";
-  const [widths, setWidth] = usePanelWidths();
   const windowWidth = useWindowWidth();
   const overlay = simple && windowWidth <= 700;
   useLayoutEffect(() => {
@@ -131,7 +137,7 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
     >
       <Boundary key="panel" part="the panel">
         <Arriving fallback={<div className={s.panelLoading} aria-busy="true" />}>
-          {load ? <ProjectPanel project={project} view={view} onWide={setWide} /> : <div className={s.panelLoading} aria-busy="true" />}
+          {load ? <ProjectPanel project={project} view={view} onWide={onWide} /> : <div className={s.panelLoading} aria-busy="true" />}
         </Arriving>
       </Boundary>
       {/* After the panel: its tab row is a drag box, and Electron takes app-region boxes in document order, so an edge

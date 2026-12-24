@@ -7,6 +7,7 @@ import { Download } from "lucide-react";
 import { useState, type ReactElement, type ReactNode } from "react";
 import { useDataLayer } from "../../src/data/react";
 import { ContextMenu, ContextMenuItem, cx, toast, Tooltip } from "../../ui";
+import { saySaved } from "../files/saved";
 import type { ProjectRef } from "./slots";
 import p from "./picture.module.css";
 import { onWeb } from "../../src/web";
@@ -28,25 +29,20 @@ export function usePicture(project: ProjectRef | undefined, file: PictureFile) {
     setBusy(false);
     return out;
   };
-  const show = async (path: string) => {
-    const out = await window.fleetd.files.show(path).catch(failed);
-    if (!out.ok) toast({ tone: "danger", title: "Couldn’t show the file", description: out.message });
-  };
   return {
     busy,
     /** Straight to the Downloads folder, under its own name. */
     download: async () => {
       const out = await run((request) => window.fleetd.files.download(hub, request).catch(failed));
       if (out === undefined) return;
-      if (!out.ok) toast({ tone: "danger", title: `Couldn’t save ${name}`, description: out.message });
       // The browser keeps where it saved it; only the desktop app can show the file in its folder.
-      else if (onWeb()) toast({ tone: "success", title: `Downloaded ${out.name}` });
-      else toast({ tone: "success", title: `Saved ${out.name} to Downloads`, action: { label: window.fleetd.platform === "darwin" ? "Show in Finder" : "Show in folder", onClick: () => void show(out.path) } });
+      if (out.ok && onWeb()) toast({ tone: "success", title: `Downloaded ${out.name}` });
+      else saySaved(out, name, "Downloads");
     },
     /** Where the person picks, as a file card's Save does. */
     save: async () => {
       const out = await run((request) => window.fleetd.files.save(hub, request).catch(failed));
-      if (out?.ok === false) toast({ tone: "danger", title: `Couldn’t save ${name}`, description: out.message });
+      if (out !== undefined) saySaved(out, name);
     },
     copy: async () => {
       const out = await run((request) => window.fleetd.files.copyImage(hub, request).catch(failed));

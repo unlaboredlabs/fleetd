@@ -7,8 +7,8 @@
 // sent yet); past START_STALE_MS with no reported start, what to do if it's stuck.
 // A cloud bot whose computer is asleep wakes there: asleep before you write (ProjectChatState.leadAsleep), it stirs
 // and keeps heavy lids while its computer starts, opens its eyes for its files, then takes the lead's looks. One quiet
-// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; once its quick tries failed (startFailed) it slumps, with one plain
-// reason and a Try again that counts down to the start's own retry.
+// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; once its quick tries failed
+// (startFailed) it slumps, with the whole reason, the clock time of the start's own retry and a Try again.
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
 import type { Activity, ChatMessage, StartFailed, StartStep } from "./contracts";
@@ -326,7 +326,7 @@ export const retryWords = (reason: string, at?: number, timeZone?: string): stri
 };
 
 /** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting" past
- * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead,
+ * SLOW_MS (with `count`, the time so far), the reason after a failed try (with when it tries again) or while something holds the lead,
  * that there's still no word past START_STALE_MS, that Claude isn't serving
  * it past RETRY_SAID_MS of retries; nothing once it thinks. */
 export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly words: string; readonly count?: string } | undefined => {
@@ -339,7 +339,9 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
       const reason = w.reason.trim().replace(/[.\s]+$/u, "");
       // fleetd's own name keeps its lower case at a sentence's start, as everywhere.
       const said = reason.startsWith("fleetd") ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-      return { words: reason === "" ? "Couldn’t start." : `Couldn’t start. ${said}${startsAgain(w.freeAt, timeZone)}.` };
+      // One time, on the clock: when the computers are free again, else when the start tries again by itself.
+      const again = w.freeAt !== undefined || w.retryAt === undefined ? "" : w.retryAt - nowMs > 60_000 ? ` It tries again by itself at ${clockAt(w.retryAt, timeZone)}.` : " It tries again by itself in a moment.";
+      return { words: `Couldn’t start.${reason === "" ? "" : ` ${said}${startsAgain(w.freeAt, timeZone)}.`}${again}` };
     }
     case "held":
       return { words: w.reason === `${CONNECT_MODEL_LINE}.` ? `${w.reason} Your message will send automatically.` : w.reason };
@@ -353,13 +355,6 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
     default:
       return undefined;
   }
-};
-
-/** Try again's label: with how long until the start tries again by itself, while it waits for that: minutes from two up. */
-export const tryAgainLabel = (w: Extract<Wake, { phase: "failed" }>, nowMs: number): string => {
-  const left = w.retryAt === undefined ? 0 : Math.ceil((w.retryAt - nowMs) / 1000);
-  if (left <= 0) return "Try again";
-  return `Try again · ${left < 120 ? `${String(left)}s` : `${String(Math.ceil(left / 60))} min`}`;
 };
 
 /**

@@ -10,6 +10,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { AT, live } from "../../src/data/fixtures.test-util";
+import { heldOnReload } from "../../src/held";
 import { UiProvider } from "../../ui";
 import { forgetViews } from "../panel/Sections";
 import { ArtifactsTabView } from "./ArtifactsPane";
@@ -243,4 +244,27 @@ it("offers neither on a hub that keeps no versions", async () => {
   await mount(view(null));
   expect(button("Save itinerary.pdf")).toBeDefined();
   expect(button("Remove itinerary.pdf")).toBeUndefined();
+});
+
+it("holds an update's restart while an HTML report is read, and once something is entered in it, until it closes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await mount(view("build-times"));
+    const source = host.querySelector("iframe")?.contentWindow as Window;
+    const tell = (fleetdArtifactUsed: string, key = "k1") => act(() => void window.dispatchEvent(new MessageEvent("message", { data: { fleetdArtifactUsed, key }, source })));
+    tell("entered", "the page's guess");
+    expect(heldOnReload(), "another key").toBe(false);
+    tell("read");
+    expect(heldOnReload(), "read just now").toBe(true);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect(heldOnReload(), "not used for 11 minutes").toBe(false);
+    tell("entered");
+    tell("read");
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    expect(heldOnReload(), "a form filled in").toBe(true);
+    await mount(view("dependency-sweep"));
+    expect(heldOnReload(), "closed").toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

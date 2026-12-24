@@ -24,6 +24,7 @@ import { kindWord } from "./cardKind";
 import { MAX_ROWS, READ_CAP, showOf, type FileShow } from "./kind";
 import { PdfView } from "./PdfView";
 import { RemoveFile, useFileVersions } from "./RemoveFile";
+import { saySaved } from "./saved";
 import { fileSource, type FileSource } from "./source";
 import { Table } from "./Table";
 import { TextView } from "./TextView";
@@ -129,7 +130,8 @@ export function FileView({ project, attachmentId }: { project: ProjectKey; attac
     const request = { projectRef: ref, attachmentId };
     const out = await (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
     setBusy(false);
-    if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${head.name}` : `Couldn’t save ${head.name}`, description: out.message });
+    if (what === "save") saySaved(out, head.name);
+    else if (!out.ok) toast({ tone: "danger", title: `Couldn’t open ${head.name}`, description: out.message });
   };
 
   // The file as the Artifacts tab lists it: its newest version, with the earlier ones. A card may open an earlier one.

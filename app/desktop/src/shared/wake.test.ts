@@ -38,8 +38,8 @@ it("keeps a start going through its first tries, in the chat and the list alike"
 });
 
 it("says a start couldn't, in the chat and the list alike, once its quick tries are used up", () => {
-  const over = { phase: "failed", chat: "Couldn’t start. Its computer couldn’t be reached.", list: "Couldn’t start" };
-  expect(said(failedTry(240), 125)).toEqual(over);
+  const over = { phase: "failed", chat: "Couldn’t start. Its computer couldn’t be reached. It tries again by itself in a moment.", list: "Couldn’t start" };
+  expect(said(failedTry(240), 185)).toEqual(over);
   // One fleetd's computers refused until a time says so at once, as does one whose hub doesn't say when it began.
   expect(said(failedTry(12, { startedAt: iso(0), freeAt: iso(3600) }), 2)).toMatchObject({ phase: "failed", list: "Couldn’t start" });
   expect(said(failedTry(12, {}), 2)).toEqual(over);
@@ -71,4 +71,13 @@ it("says Blocked in the list for what holds a start, but never for a model still
   expect(blockedStatus(held("devbox is offline"))).toBe("Blocked");
   expect(blockedStatus(held(CONNECT_MODEL_LINE))).toBeUndefined();
   expect(blockedStatus(undefined)).toBeUndefined();
+});
+
+it("says a failed start's whole reason and when it tries again, on the clock, never in seconds", () => {
+  const now = Date.parse("2026-12-24T18:22:00Z");
+  const failed = { phase: "failed", reason: "this workspace had 25 new computers in the last hour" } as const;
+  const said = (more: object) => wakeWords({ ...failed, retryAt: undefined, ...more }, now, "UTC")?.words;
+  expect(said({ retryAt: now + 1_103_000 })).toMatch(/^Couldn’t start\. This workspace had 25 new computers in the last hour\. It tries again by itself at (18:40|6:40\sPM)\.$/u);
+  expect(said({ retryAt: now + 9_000 })).toBe("Couldn’t start. This workspace had 25 new computers in the last hour. It tries again by itself in a moment.");
+  expect(said({})).toBe("Couldn’t start. This workspace had 25 new computers in the last hour.");
 });

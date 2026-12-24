@@ -20,6 +20,7 @@ import { panelRoute, type ProjectKey } from "../shell/routes";
 import { FileView } from "../files/FileView";
 import { openChatFile } from "../files/open";
 import { RemoveFile, useFileVersions } from "../files/RemoveFile";
+import { saySaved } from "../files/saved";
 import { FormatIcon } from "./FormatIcon";
 import { HtmlFrame } from "./HtmlFrame";
 import { fileDetail, rowDetail, versionLabel } from "./model";
@@ -185,7 +186,8 @@ const FileRow = memo(function FileRow({ project, file, now, as = "li" }: { proje
     const request = { projectRef: project, attachmentId: file.attachmentId };
     const out = await (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
     setBusy(false);
-    if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
+    if (what === "save") saySaved(out, file.name);
+    else if (!out.ok) toast({ tone: "danger", title: `Couldn’t open ${file.name}`, description: out.message });
   };
   const Wrap = as;
   return (
@@ -236,9 +238,9 @@ function Report({ project, name, got, now }: { project: ProjectKey; name: string
       const file = await import("./reportPage");
       const html = artifact.format === "html" ? file.htmlReportFile(got.content) : await file.reportPage(drawn ?? document.createElement("div"), artifact.title, new Date(artifact.at));
       const out = await window.fleetd.files.saveReport({ title: artifact.title, html, kind: artifact.format === "html" ? "page" : "document" });
-      if (!out.ok) toast({ tone: "danger", title: `Couldn’t download ${artifact.title}`, description: out.message });
+      saySaved(out, artifact.title);
     } catch (e) {
-      toast({ tone: "danger", title: `Couldn’t download ${artifact.title}`, description: errorText(e) });
+      toast({ tone: "danger", title: `Couldn’t save ${artifact.title}`, description: errorText(e) });
     }
     setBusy(false);
   };

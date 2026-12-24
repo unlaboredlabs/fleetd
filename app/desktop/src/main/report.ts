@@ -4,11 +4,13 @@
 // as the page it is.
 import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
-import { app, BrowserWindow, dialog, session, shell, WebContentsView, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, session, WebContentsView, type Session, type WebContents } from "electron";
 import { reportFileName } from "../shared/files";
-import type { OpenOutcome } from "../shared/hub";
+import type { SaveOutcome } from "../shared/hub";
 import type { ReportRequest } from "../shared/ipc";
 import { ARTIFACT_SCHEME } from "./artifactFrames";
+import { showSaveDialog } from "./dialogs";
+import { savedAt } from "./files";
 
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
@@ -54,16 +56,15 @@ export const printReport = async (html: string): Promise<Buffer> => {
   }
 };
 
-/** Asks where to save the report, under its title; cancelled is `{ ok: true }` too: nothing to say. */
-export const saveReport = async ({ title, html, kind }: ReportRequest, sender: WebContents, print = printReport): Promise<OpenOutcome> => {
+/** Asks where to save the report, under its title; cancelled is a bare `{ ok: true }`: nothing to say. */
+export const saveReport = async ({ title, html, kind }: ReportRequest, sender: WebContents, print = printReport): Promise<SaveOutcome> => {
   const win = BrowserWindow.fromWebContents(sender);
   const options = { title: "Save report", defaultPath: reportFileName(title, kind === "document" ? "pdf" : "html") };
-  const picked = win === null ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(win, options);
+  const picked = await showSaveDialog(win, options);
   if (picked.canceled || picked.filePath === "") return { ok: true };
   try {
     await writeFile(picked.filePath, kind === "document" ? await print(html) : html);
-    shell.showItemInFolder(picked.filePath);
-    return { ok: true };
+    return savedAt(picked.filePath);
   } catch (error) {
     return { ok: false, message: `The report couldn't be saved: ${error instanceof Error ? error.message : String(error)}` };
   }

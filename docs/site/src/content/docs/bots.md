@@ -64,7 +64,7 @@ On **Rules & access**:
 
 - **Who merges:** **You** (the default) or **fleetd**. See [Merge train](/docs/merge-train#who-merges).
 - **How it merges:** while fleetd merges, **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
-- **Ask me before it acts:** **When unsure**, **Always** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
+- **Ask me before it acts:** **When unsure**, **Every send** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
 - **Payments:** the card it pays with. See [Payments and sign-ins](/docs/payments-and-sign-ins).
 - **It can use:** its connections and browser sign-ins. See [MCP servers](/docs/mcp-servers) and [Payments and sign-ins](/docs/payments-and-sign-ins). Its [skills](/docs/skills) are under **Memory**.
 

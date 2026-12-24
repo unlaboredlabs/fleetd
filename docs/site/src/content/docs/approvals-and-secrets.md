@@ -19,9 +19,10 @@ Each bot has an approval mode, under **Settings › Bots** › *your bot* › Ru
 |---|---|
 | Never | Nothing asks. A new bot starts here. |
 | When unsure | A separate model checks each action. What you asked for runs; it asks you when unsure, and blocks what looks like an attack. |
-| Always | Every such action waits for you. |
+| Every send | Every such action waits for you. |
 
-Hover the row to see what each answer does. Shell commands never ask in any mode. A browser command that opens a site counts as opening it, even inside a longer
+Hover the row to see what each answer does. This is about the lead: the agents it starts open sites without asking, in
+every mode, and shell commands never ask. A browser command of the lead's that opens a site counts as opening it, even inside a longer
 command: the card names the site once, and **Allow this site** lets the lead open it from then on. **Ran without asking**, in **Settings › Administration › Audit log**, lists every action of a bot that ran without a card.
 
 The lead can make the mode stricter when you ask in the chat ("ask me before every send"), never looser. See [Ask the lead to change it](/docs/bots#lead-changes).

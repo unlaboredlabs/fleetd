@@ -53,8 +53,8 @@ can't enable Screen Sharing on macOS 12.1 or later.
 
 1. On your main computer, open **Settings › Workspace › Machines**, click **+**, then **A Mac for agents**. It shows a
    6-digit code.
-2. On the Mac, open the [fleetd app](/docs/desktop-app) and choose **Set up this Mac for agents** (on its first
-   screen, or in the **fleetd** menu).
+2. On the Mac, open the [fleetd app](/docs/desktop-app) and choose **Set up this Mac for agents…** in the
+   **fleetd** menu.
 3. Type the code. The app finds your workspace, installs fleetd and joins.
 4. Click **Allow** for **Accessibility**, then **Screen Recording**, and turn on **fleetd** in each System Settings
    pane that opens. Then click **Allow** in macOS's screen capture prompt.

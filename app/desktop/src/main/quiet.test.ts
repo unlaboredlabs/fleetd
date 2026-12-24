@@ -8,8 +8,16 @@ const file = () => join(mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "qui
 
 describe("isQuiet", () => {
   it("is never quiet while a page holds what a restart would lose: a dialog, a field typed into, a draft's files", () => {
-    // Minimized, nobody near for an hour: still held.
-    expect(isQuiet({ focused: false, shown: 0, others: 0, held: true }, 3600)).toBe(false);
+    // Nobody near for an hour: still held.
+    expect(isQuiet({ others: 0, held: true }, 3600)).toBe(false);
+  });
+
+  it("waits until fleetd hasn't been used for 10 minutes, so a glance at another window never finds it closed", () => {
+    const free = { others: 0, held: false };
+    expect(isQuiet(free, 30), "the person looked something up").toBe(false);
+    expect(isQuiet(free, 599)).toBe(false);
+    expect(isQuiet(free, 600)).toBe(true);
+    expect(isQuiet({ others: 1, held: false }, 3600), "another window of its own is open").toBe(false);
   });
 });
 

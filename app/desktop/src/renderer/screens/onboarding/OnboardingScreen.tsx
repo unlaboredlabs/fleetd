@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { CLOUD_TEAM_LINK, inDomain } from "../../../shared/accounts";
 import { ASK_OWNER, notInWorkspace, type HubState } from "../../../shared/hub";
 import { cleanLabel, LABEL_MAX, type HubColor, type PairTarget } from "../../../shared/hubs";
 import { keyStoreLine, LOCAL_HUB, protocolFit, type PairFailure, type PairOutcome, type SetupOutcome } from "../../../shared/pairing";
 import { Button, Field, Input, Text } from "../../ui";
-import { useHub, useSeveralHubs } from "../../src/data/react";
+import { useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { ColorPick } from "../shell/ColorPick";
+import { askedOn } from "../shell/workspaceAsk";
 import { formatCodeAt, initialForm, KEY_CREATE, misplaced, mismatchFailure, missingField, needsOnboarding, reduce, type Reaching } from "./form";
 import { useHubState, useKeyStore, useReaching, useSecondsUntil } from "./hooks";
 import { InviteLink } from "./InviteLink";
@@ -13,7 +14,7 @@ import { Mark } from "./Mark";
 import { CommandLine, Failure, Prose } from "./Prose";
 import { TAGLINE } from "./setup";
 import { useCloud } from "./cloud";
-import { AfterBrowser, AgentsMacWay, BackToWays, useSignIn, Waiting, Ways } from "./SignIn";
+import { AfterBrowser, BackToWays, useSignIn, Waiting, Ways } from "./SignIn";
 import s from "./onboarding.module.css";
 
 export interface OnboardingProps {
@@ -25,8 +26,9 @@ export interface OnboardingProps {
   /** Pair the hub on screen again (`#/onboarding?another`, from Settings): the form stays up while it is connected. */
   readonly another?: boolean | undefined;
   /**
-   * Add a hub beside the ones paired (`#/onboarding?add`, from Settings › Hubs & devices), under a name and colour the person
-   * picks; a pairing link that comes while a hub is in use adds one too.
+   * Add a hub beside the ones paired (`#/onboarding?add`, from the workspaces' menu and Settings › Hubs & devices): the
+   * first screen's two ways in while none of fleetd cloud's is here, else the form, under a name and colour the person
+   * picks. Back and Escape return to where they were. A pairing link that comes while a hub is in use adds one too.
    */
   readonly add?: boolean | undefined;
 }
@@ -82,10 +84,17 @@ export function OnboardingScreen(props: OnboardingProps) {
   );
 }
 
-function Page({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+/** Out of adding a workspace: the page before this one, the chat or Settings; the home where there is none. */
+const leave = (): void => {
+  if (window.history.length > 1) window.history.back();
+  else window.location.hash = "#/";
+};
+
+function Page({ id, title, back, children }: { id: string; title: string; back?: ReactNode; children: ReactNode }) {
   return (
     <div className={s.screen} data-screen={id}>
       <div className={s.column}>
+        {back}
         <Text as="h1" size="xl" strong>
           {title}
         </Text>
@@ -179,6 +188,7 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
   const adding = link.add === true;
   // fleetd cloud, where this build has it: the first screen offers Sign in, and Use your own hub opens this form.
   const cloud = useCloud();
+  const cloudHere = askedOn(useHubs(), self.id) !== null;
   const signIn = useSignIn();
   const [way, setWay] = useState<"own" | "ways" | null>(null);
   // A new hub's name and colour, when adding one.
@@ -200,6 +210,22 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
     codeField.current?.setSelectionRange(caret.current, caret.current);
     caret.current = null;
   });
+
+  // Adding a workspace is a step aside: Back and Escape go one step back, in the end to the chat or page they came from.
+  const waiting = signIn.step.at === "waiting";
+  const offersWays = adding && link.code === undefined && cloud.state.available && !cloudHere;
+  const back = offersWays && way === "own" ? () => setWay("ways") : leave;
+  const cancelSignIn = signIn.cancel;
+  const escape = !adding || (signIn.step.at !== "start" && !waiting) ? undefined : waiting ? cancelSignIn : back;
+  const onEscape = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || escape === undefined) return;
+    e.preventDefault();
+    escape();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, []);
 
   const done = useCallback(() => {
     // Drop a link's code from the route, so the screen follows the connection from here; a hub added goes to the list.
@@ -375,20 +401,16 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
   );
   const id = form.useKey ? "onboarding.key" : "onboarding";
   if (adding) {
+    if (!cloud.known) return null;
+    if (offersWays) {
+      if (signIn.step.at === "waiting") return <Waiting onCancel={signIn.cancel} />;
+      if (signIn.step.at !== "start") return <AfterBrowser signIn={signIn} />;
+      if (way !== "own") return <Ways note={signIn.step.note} onSignIn={signIn.start} onOwn={() => setWay("own")} onBack={leave} />;
+    }
     return (
-      <Page id={id} title="Add a workspace">
+      <Page id={id} title="Add a workspace" back={<BackToWays onBack={back} />}>
         <Prose text="Pair this app with one more workspace. The workspaces you have stay connected, each under its own name." tone="quiet" />
         {connect}
-        <div>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              window.location.hash = "#/settings/hubs";
-            }}
-          >
-            Back to settings
-          </Button>
-        </div>
       </Page>
     );
   }
@@ -437,8 +459,6 @@ function ConnectForm({ state, link }: { state: HubState; link: OnboardingProps }
         </Text>
         {connect}
       </section>
-      {/* Where there is no first screen of ways (no fleetd cloud in this build), the Mac's way in is here. */}
-      {window.fleetd.platform === "darwin" && !cloud.state.available ? <AgentsMacWay /> : null}
     </Welcome>
   );
 }

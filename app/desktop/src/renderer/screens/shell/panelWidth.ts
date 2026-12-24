@@ -3,7 +3,7 @@
 // while you read a PR's changes) are set apart and kept across launches in this window's storage. Whatever was saved,
 // it stays within bounds that leave the sidebar and the chat their room, so a narrowed window never squeezes the
 // chat out.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 export type PanelMode = "normal" | "wide";
 
@@ -16,6 +16,9 @@ export interface WidthBounds {
 
 /** What the chat keeps beside a panel at its widest, past the sidebar. */
 export const CHAT_MIN_PX = 360;
+/** What the chat has beside the panel before the sidebar folds to give it room. The panel's lists, as they open, never
+ *  fold it from NARROW_PX (sidebarState.ts) up; a page or a PR's changes do until both read well. */
+export const CHAT_ROOM_PX: Readonly<Record<PanelMode, number>> = { normal: 420, wide: 560 };
 /** An arrow key's step; with Shift, four of them. */
 export const STEP_PX = 16;
 
@@ -25,13 +28,19 @@ const clamp = (n: number, lo: number, hi: number): number => Math.min(Math.max(n
  *  (sidebarWidth.ts; 0 while hidden) and the chat its room. */
 export const widthBounds = (mode: PanelMode, windowPx: number, sidebarPx: number): WidthBounds => {
   const room = windowPx - sidebarPx - CHAT_MIN_PX;
-  const [min, cap, share, initialCap] = mode === "normal" ? [320, 800, 0.3, 520] : [480, 1400, 0.55, 1040];
+  // A page narrows down to a list's width before the chat gives up its own.
+  const [min, cap, share, initialCap] = mode === "normal" ? [320, 800, 0.3, 520] : [clamp(room, 320, 480), 1400, 0.55, 1040];
   const max = Math.max(min, Math.min(cap, room));
   return { min, max, initial: Math.round(clamp(Math.min(windowPx * share, initialCap), min, max)) };
 };
 
 /** The width it shows: the one you set, within bounds, else its default. */
 export const shownWidth = (set: number | null, bounds: WidthBounds): number => Math.round(set === null ? bounds.initial : clamp(set, bounds.min, bounds.max));
+
+/** Whether the panel, as wide as you set it or as it opens, leaves the chat too little beside the sidebar: the sidebar
+ *  folds then, rather than the chat. Judged as if the sidebar showed, so folding it never brings it back. */
+export const crowds = (set: number | null, mode: PanelMode, windowPx: number, sidebarPx: number): boolean =>
+  windowPx - sidebarPx - shownWidth(set, widthBounds(mode, windowPx, 0)) < CHAT_ROOM_PX[mode];
 
 /** An arrow key, Home or End on an edge: the width it moves to, or null for a key it doesn't take. The panel's edge is
  *  on its left, so Left widens it; the sidebar's is on its right, where Right does. */
@@ -88,6 +97,15 @@ export function useWindowWidth(): number {
   }, []);
   return width;
 }
+
+/** `crowds` in this window: a resize renders again only as it changes. */
+export const useCrowds = (shown: boolean, set: number | null, mode: PanelMode, sidebarPx: number): boolean =>
+  useSyncExternalStore(onResize, () => shown && crowds(set, mode, window.innerWidth, sidebarPx));
+
+const onResize = (change: () => void) => {
+  window.addEventListener("resize", change);
+  return () => window.removeEventListener("resize", change);
+};
 
 /** The widths you set, and setting one (null resets it). Saved as each change lands, not on every drag frame. */
 export function usePanelWidths(): [SavedWidths, (mode: PanelMode, width: number | null) => void] {

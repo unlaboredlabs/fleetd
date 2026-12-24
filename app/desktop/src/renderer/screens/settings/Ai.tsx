@@ -924,16 +924,14 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
 function GrokRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const live = useLive();
   const status = useToolQuery("xai_status", noInput, { enabled: live }).data;
-  const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies.find((item) => item.company === "xai")?.models;
-  return <ProviderRow provider="xai" status={status} plan={usePlan("xai")} planLater={planLater} models={models?.map((model) => model.name).join(", ")} />;
+  return <ProviderRow provider="xai" status={status} plan={usePlan("xai")} planLater={planLater} />;
 }
 
-function ProviderRow({ provider, status, plan, planLater, models }: {
+function ProviderRow({ provider, status, plan, planLater }: {
   provider: "openai" | "xai";
   status: OpenaiStatusOutput | undefined;
   plan: ReturnType<typeof usePlan>;
   planLater?: ((company: Company) => void) | undefined;
-  models?: string | undefined;
 }) {
   const { members, setMembers, problem, botNames } = useShared();
   const solo = usePeopleCount() === 1;
@@ -994,7 +992,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
       room={mostRoom(plan.me, nowMs)}
       company={provider}
       ready={status !== undefined || plan.answered}
-      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words ?? models}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
       works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint || (provider === "xai" ? "An owner or admin can add an API key from the xAI Console." : "")}
       connected={connected}

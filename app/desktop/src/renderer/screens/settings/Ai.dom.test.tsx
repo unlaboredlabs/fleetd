@@ -236,10 +236,10 @@ const type = (el: HTMLInputElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("shows Grok Build models and connects, tests and removes a workspace key", async () => {
+it("offers Grok Build without a list of its models, and connects, tests and removes a workspace key", async () => {
   const calls: Call[] = [];
   await render(calls);
-  expect(shown("xai")).toContain("Grok 4.7, Grok 4.6");
+  expect(shown("xai")).toBe("Grok BuildUse an API keySign in with your Grok subscription");
   await click(buttonIn(row("xai"), "Use an API key"));
   const field = row("xai").querySelector<HTMLInputElement>("input[aria-label='Grok Build API key']");
   if (field === null) throw new Error("no key field");

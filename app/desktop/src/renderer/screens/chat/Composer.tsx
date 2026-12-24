@@ -478,6 +478,13 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   useLayoutEffect(() => {
     latest.current = { send, stop };
   });
+  // The file window closed without a file: the words go on where they were, as they do after picking one.
+  useEffect(() => {
+    const input = fileInput.current;
+    const back = () => box.current?.focus();
+    input?.addEventListener("cancel", back);
+    return () => input?.removeEventListener("cancel", back);
+  }, []);
   const attachTool = useMemo(
     () => (
       <Tooltip content="Attach a file">
@@ -578,6 +585,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
               a.thumb !== undefined ? (
                 <Suspense key={a.local} fallback={null}>
                   <PictureChipView
+                    project={project}
                     a={{ ...a, thumb: a.thumb }}
                     onRetry={a.upload && !a.upload.ok && a.file !== undefined ? () => drafts.retry(projectKey, a.local) : undefined}
                     onRemove={() => setDraft((d) => ({ ...d, attached: d.attached.filter((x) => x.local !== a.local) }))}
@@ -616,6 +624,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             onChange={(e) => {
               attach([...(e.target.files ?? [])]);
               e.target.value = "";
+              box.current?.focus();
             }}
           />
         </div>

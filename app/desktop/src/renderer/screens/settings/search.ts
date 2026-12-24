@@ -111,7 +111,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "projects.merges", label: "Who merges", tab: "rules", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "rules", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
   { key: "projects.proof", label: "Check changes on screens before merge", tab: "rules", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
-  { key: "projects.approvals", label: ASK_TITLE, tab: "rules", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
+  { key: "projects.approvals", label: ASK_TITLE, tab: "rules", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "every send", "always", "never", "yolo", "auto"] },
   { key: "projects.mcp", label: "Bot connections", tab: "rules", keywords: ["what this bot uses", "this bot's connections"] },
   { key: "projects.payments", label: "Payments", tab: "rules", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
   { key: "projects.signins", label: "Sign-ins", tab: "rules", keywords: ["browser", "sign in", "login", "logged in", "cookies", "forget", "sign out"] },

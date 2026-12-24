@@ -18,7 +18,7 @@ export function approvals(c: Database, r: ProjectRef): ProjectApprovals {
   } as ProjectApprovals;
 }
 
-/** Whether the project's "Ask me before it acts" is one that asks: Always or When unsure, not Never. */
+/** Whether the project's "Ask me before it acts" is one that asks: Every send or When unsure, not Never. */
 export const asks = (c: Database, r: ProjectRef): boolean => approvals(c, r).mode !== "yolo";
 
 export function setApprovals(c: Database, r: ProjectRef, mode: ApprovalMode): void {

@@ -16,12 +16,16 @@ import { useHubEvents } from "./hubFeed";
 import { useHubRole } from "../admin/role";
 import { currentRoute, navigate } from "./navigation";
 import { attentionEvent, FALLBACK_POLICY, forOthers, Notifier, policyFrom, policyStale, Requests, type DueContext, type Policy } from "./notifier";
+import { linesOf, noticeWords } from "./latest";
 import { notificationPrefs } from "./notificationPrefs";
 import { projectId } from "./model";
 import { openPreview, toastStopped } from "../chat/blocks/PreviewCard";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 
 const platform = window.fleetd.platform;
+
+/** How long a notification waits for the words of an answer too long to come with its event. */
+const WORDS_MS = 1_000;
 
 /** A notification's target on the hub that posted it, the first's too: clicked while another hub is on screen, it opens on its own. */
 export const onItsHub = (target: NotifyTarget, hub: HubId): NotifyTarget => (target.kind === "notifications" ? target : { ...target, at: hub });
@@ -137,6 +141,7 @@ export const useNotifications = (live: boolean): void => {
       looking: (p) => lookingAt(hub.id, p),
       enabled: (kind) => prefs.kinds[kind],
       nameOf: (p) => store.getState().projects[projectId(p)]?.title,
+      wordsOf: (p, kind) => noticeWords(linesOf(hub.id)[projectId(p)], kind),
     };
     const due = notifier.due(now, policy.current, context);
     if (due === null) return;
@@ -159,7 +164,8 @@ export const useNotifications = (live: boolean): void => {
     const attention = mine ?? attentionEvent(event);
     if (attention === null) return;
     notifier.push(attention);
-    check();
+    // A long answer doesn't come with its event: a moment for its words to be read (latest.ts).
+    setTimeout(check, WORDS_MS);
   });
   useHubEvents(onEvent);
 

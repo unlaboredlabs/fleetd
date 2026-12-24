@@ -32,7 +32,7 @@ const minute = 60_000;
 describe("the lead finished what you asked", () => {
   for (const how of ["whole", "beside"] as const)
     it(`is told to the person who asked, and to nobody else (the message ${how === "whole" ? "in its event" : "too long for its event"})`, () => {
-      for (const [me, told] of [[MAX, "The lead finished what you asked"], [ADA, undefined]] as const) {
+      for (const [me, told] of [[MAX, "Finished what you asked"], [ADA, undefined]] as const) {
         const see = app(me);
         see(wrote(MAX, how), 0);
         see(state({ leadWorking: true }), 1);
@@ -44,18 +44,18 @@ describe("the lead finished what you asked", () => {
     const see = app(MAX);
     see(wrote(MAX), 0);
     see(state({ leadWorking: true }), 1);
-    expect(see(state({ needsYou: true, needsYouFor: [ADA] }), 2)).toBe("The lead finished what you asked");
+    expect(see(state({ needsYou: true, needsYouFor: [ADA] }), 2)).toBe("Finished what you asked");
   });
 });
 
 describe("what waits on you", () => {
   it("gets through right after another notification, to the person it waits on alone", () => {
     const waits = state({ leadWorking: true, needsYou: true, needsYouFor: [MAX], openItems: [card("m3", MAX)] });
-    for (const [me, told] of [[MAX, "The lead asks for your approval"], [ADA, undefined]] as const) {
+    for (const [me, told] of [[MAX, "Asks for your approval"], [ADA, undefined]] as const) {
       const see = app(me);
       see(wrote(me), 0);
       see(state({ leadWorking: true }), 1);
-      expect(see(state({}), 2)).toBe("The lead finished what you asked");
+      expect(see(state({}), 2)).toBe("Finished what you asked");
       see(opened("loud"), 4 * minute);
       expect(see(waits, 4 * minute)).toBe(told);
     }
@@ -64,9 +64,9 @@ describe("what waits on you", () => {
   it("is said once, and again for the next card, not for each change of the chat", () => {
     const see = app(MAX);
     const waits = (...ids: string[]) => state({ needsYou: true, needsYouFor: [MAX], openItems: ids.map((id) => card(id, MAX, id === "m4" ? "secret_request" : undefined)) });
-    expect(see(waits("m3"), 0)).toBe("The lead asks for your approval");
+    expect(see(waits("m3"), 0)).toBe("Asks for your approval");
     expect(see({ ...waits("m3"), data: { ...waits("m3").data, status: { at: "", line: "Checking prices" } } }, minute)).toBeUndefined();
-    expect(see(waits("m3", "m4"), 2 * minute)).toBe("The lead asks for a secret");
+    expect(see(waits("m3", "m4"), 2 * minute)).toBe("Asks for a secret");
   });
 
   it("a question of yours gets through too", () => {
@@ -74,13 +74,13 @@ describe("what waits on you", () => {
     see(wrote(MAX), 0);
     see(state({ leadWorking: true }), 1);
     see(state({}), 2);
-    expect(see(state({ needsYou: true, needsYouFor: [MAX] }), minute)).toBe("The lead is waiting for your reply");
+    expect(see(state({ needsYou: true, needsYouFor: [MAX] }), minute)).toBe("Waits for your reply");
   });
 
   it("in quiet hours only for money or what can't be undone, and only to that person", () => {
     const quiet = { coalesceMs: 20 * minute, quiet: [[0, 1000 * minute]] as const };
     const waits = state({ needsYou: true, needsYouFor: [MAX], openItems: [card("m3", MAX)] });
-    for (const [me, attention, told] of [[MAX, "loud", undefined], [MAX, "urgent", "The lead asks for your approval"], [ADA, "urgent", undefined]] as const) {
+    for (const [me, attention, told] of [[MAX, "loud", undefined], [MAX, "urgent", "Asks for your approval"], [ADA, "urgent", undefined]] as const) {
       const see = app(me, {}, quiet);
       see(opened(attention), 1);
       expect(see(waits, 2)).toBe(told);

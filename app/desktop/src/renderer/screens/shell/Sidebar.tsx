@@ -67,7 +67,6 @@ import { holdRows } from "./sidebarState";
 import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
 import { HubLines, useHubUpdate } from "./sidebarPlatform";
 import { onWeb } from "../../src/web";
-import { useCloud } from "../onboarding/cloud";
 import { askedOn } from "./workspaceAsk";
 import { ConnectionsButton, useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
@@ -163,13 +162,12 @@ export function HubMark({ hub, size = 20 }: { hub: Pick<HubView, "label" | "colo
  * by each where a bot wants you, and under each what is off with it (can't reach it, a machine to look at, setup left)
  * with the one thing to do (HubStatus.tsx HubLines). A pick switches at once: each keeps its own data layer, so its
  * chats and screens are as it left them. Workspaces live here, not in the menu under your name. At its foot New
- * workspace (NewWorkspace.tsx), an empty cloud one of your own; with no cloud workspace yet, the desktop's sign-in, which
- * makes a first; and on the desktop, Connect a self-hosted workspace.
+ * workspace (NewWorkspace.tsx), an empty cloud one of your own, and on the desktop Connect a self-hosted workspace; with
+ * no cloud workspace yet, the desktop's one line for both, Add a workspace, opens the first screen's two ways in.
  */
 function HubSwitcher({ hub: id }: { hub: string }) {
   const hubs = useHubs();
   const rows = useHubRows();
-  const cloud = useCloud().state.available || onWeb();
   const [making, setMaking] = useState(false);
   // The dialog mounts once first asked for, and stays, so it closes as it opened.
   const [asked, setAsked] = useState(false);
@@ -206,15 +204,21 @@ function HubSwitcher({ hub: id }: { hub: string }) {
             </HubScope>
           ))}
           <MenuSeparator />
-          {cloud ? (
-            <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={() => (from === null ? connect() : (setAsked(true), setMaking(true)))}>
-              New workspace…
+          {from === null ? (
+            <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={connect}>
+              Add a workspace…
             </MenuItem>
-          ) : null}
-          {onWeb() ? null : (
-            <MenuItem icon={<Server aria-hidden />} onSelect={connect}>
-              Connect a self-hosted workspace…
-            </MenuItem>
+          ) : (
+            <>
+              <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={() => (setAsked(true), setMaking(true))}>
+                New workspace…
+              </MenuItem>
+              {onWeb() ? null : (
+                <MenuItem icon={<Server aria-hidden />} onSelect={connect}>
+                  Connect a self-hosted workspace…
+                </MenuItem>
+              )}
+            </>
           )}
         </MenuContent>
       </Menu>
