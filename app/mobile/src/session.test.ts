@@ -116,6 +116,9 @@ describe("Session", () => {
     expect(shown()).toEqual(["Couldn’t start", true, "working", "error", "failed"]);
     expect(header(over)).toEqual({ text: "Couldn’t start", busy: false });
     await status(false);
+    // No model connected: its own chat asks for one, so its row and title don't call it blocked.
+    live({ kind: "starting", text: "Starting", failed: { reason: "Connect a model to start." } });
+    expect(shown()[0]).not.toBe("Blocked");
     live({ kind: "starting", text: "Starting", failed: { reason: blocked.blockedReason } });
     expect(shown()).toEqual(held);
     session.leaveChat(KEY);

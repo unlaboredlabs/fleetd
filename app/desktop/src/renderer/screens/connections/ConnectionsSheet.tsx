@@ -23,7 +23,7 @@ import { SettingsSection } from "../settings/parts";
 import { revealNext } from "../settings/reveal";
 import { useTailnet } from "../settings/Tailscale";
 import { navigate } from "../shell/navigation";
-import { AddPage, MESSAGES, More, USES, useAddables } from "./Add";
+import { AddPage, DEVELOPERS, MESSAGES, More, USES, useAddables } from "./Add";
 import { AgentStep, AppDialogs, appMark, AppPage, AppRow, AppsStep, connectorShown, useConnector, type AppDialog } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
 import { AnotherAccount, Disconnect, TailscaleOff } from "./dialogs";
@@ -403,7 +403,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
             </Section>
           );
         })}
-        {typed !== "" ? <More title="Add" items={toAdd} problem={addables.problem} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true).slice(0, 6)} problem={addables.problem} />}
+        {typed !== "" ? <More title="Add" items={toAdd} problem={addables.problem} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS).slice(0, 6)} problem={addables.problem} />}
         {returns}
       </div>
     );

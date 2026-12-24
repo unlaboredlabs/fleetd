@@ -5,7 +5,7 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -277,7 +277,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
       const chat = s.chatStates[key];
-      const blocked = chat?.leadWorking === true && s.billingHeld?.[leadLaneId(project)] !== undefined;
+      const held = s.billingHeld?.[leadLaneId(project)];
+      const blocked = chat?.leadWorking === true && held !== undefined;
       const bucket = openByKey.get(key);
       const needsMe = waitsOnMe(chat, s.me);
       return {
@@ -286,7 +287,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         archived: isArchived(project),
         want: wantFromBucket(bucket, needsMe, s.machines),
         waiting: waitingFromBucket(bucket, needsMe, s.machines),
-        status: blocked ? "Blocked" : chat?.status?.line,
+        status: (blocked ? blockedStatus(held) : undefined) ?? chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
         start: !blocked && chat?.leadWorking === true ? s.starts?.[leadLaneId(project)] : undefined,
         notSent: notSent(s.sends?.[key]),

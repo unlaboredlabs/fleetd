@@ -3,7 +3,7 @@
 // the next and the line says which ("1 of 2"). The palette reaches the same
 // Show through the chat.showWaiting command. Otherwise, while the project is blocked, why: the hub's reason, so you
 // know before sending into it, Resume when its machine's usage pause is the reason, Open machine (the words too) when
-// its machine is offline or degraded, Connect when no model is connected, and Billing and Add a machine for an admin when billing stops fleetd's computers. Otherwise what there is to
+// its machine is offline or degraded, and Billing and Add a machine for an admin when billing stops fleetd's computers. With no model connected it says that and Connect, and nothing is "Blocked". Otherwise what there is to
 // look at, which the lead flagged (a showcase, something to try, a risk) or an agent suggested trying: how many, the
 // oldest one's reason, Show, which goes to it and counts as seeing it, and Dismiss. A red main, which stops nothing,
 // is the island's (Island.tsx). One row with no dot: the words truncate, and Show, Dismiss or Resume stays.
@@ -91,9 +91,11 @@ export function AttentionLine({
         {/* The words open the machine as Open machine does (the keyboard's way): the pill is what people press. */}
         <span className={cx(s.attentionWords, onOpenMachine !== undefined && s.attentionOpens)} onClick={onOpenMachine}>
           <Text size="xs" tone="quiet">
-            <Text size="xs" strong tone="danger">
-              {blocked === "" ? "Blocked" : "Blocked:"}
-            </Text>
+            {connect === true ? null : (
+              <Text size="xs" strong tone="danger">
+                {blocked === "" ? "Blocked" : "Blocked:"}
+              </Text>
+            )}
             {/* AI & models beside it says where, so its first sentence is enough. */}
             {blocked === "" ? null : ` ${onModels === undefined ? blocked : blocked.replace(/\. .*$/u, "")}`}
           </Text>

@@ -324,7 +324,7 @@ function CompanyRow(props: {
   );
   // In Providers' list, a connected one is one line that opens its page; what it needs still says so under it.
   if (place?.kind === "list" && props.ready && props.connected && !props.panelOpen)
-    return <SettingsListRow name={co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
+    return <SettingsListRow name={co.listed ?? co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
   const paged = place?.kind === "page";
   // Not connected as yours, but the workspace has it (a machine's own sign-in, someone else's plan): its sign-in stays
   // here, and the row opens its page for its models.
@@ -346,7 +346,7 @@ function CompanyRow(props: {
   return (
     // While a form is open under it, no hover hint: it would cover the rows below while the person types.
     <SettingsListRow
-      name={paged ? (words ?? "Not connected") : co.name}
+      name={paged ? (words ?? "Not connected") : (co.listed ?? co.name)}
       label={co.name}
       meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}

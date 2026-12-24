@@ -279,7 +279,7 @@ function hydrateProject(
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
   if (held.some((x) => githubRepoOfKey(x.repoKey) !== undefined)) out.issueOrders = k.issueOrdersOff !== true;
   out.proofByUse = k.proofByUse === true;
-  out.simpleMode = k.simpleMode === true;
+  out.simpleMode = projectSettings.simpleOn(k, stored, held);
   // A project with no row of its own is new: people merge its PRs.
   out.merges = k.merges ?? "people";
   if (k.mergeMode !== undefined) out.mergeMode = k.mergeMode;

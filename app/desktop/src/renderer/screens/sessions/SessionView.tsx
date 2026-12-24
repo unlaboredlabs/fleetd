@@ -11,10 +11,11 @@
 // its moment and a way into the page's snapshot at that step. A login filled from 1Password is a step in words; its
 // value is never on the hub to show, nor in a snapshot.
 import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, Hand, KeyRound, ListOrdered, ListTree, Pause, Play, RotateCcw, RotateCw, Square } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { clockFormat } from "../../../shared/clock";
 import { useData, useDataLayer } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
 import { display } from "../../../shared/shortcuts";
 import { ProfilePill } from "../agents/parts";
 import { useCommands } from "../palette";
@@ -49,7 +50,7 @@ import {
 import { structureOf, targetName } from "./dom";
 import { ScreenDownloads } from "./Downloads";
 import { useRecording, useSessions } from "./hub";
-import { addressOf, NAVIGATE, pageNav, pictureOf, setControl, useAskAgain, useFrameInput, useLiveFrame, useWatchAgain, type PageNav } from "./live";
+import { addressOf, NAVIGATE, keepLast, pageNav, pictureOf, setControl, useAskAgain, useFrameInput, useLastPicture, useLiveFrame, useWatchAgain, type LastPicture, type PageNav } from "./live";
 import { useVideo } from "./video";
 import { useVideoRead, type VideoRead } from "./stream";
 import { type Surface } from "./player";
@@ -144,6 +145,7 @@ function PhoneWindow({ session, windowed }: { session: BrowserSession; windowed:
  */
 function Head({ session: x, windowed, back, controls }: { session: BrowserSession; windowed: boolean; back: (() => void) | undefined; controls?: ReactNode }) {
   const now = useNow(isLive(x));
+  const simple = useData((d) => d.projects[projectKey(x.projectRef)]?.simpleMode === true);
   const agent = toHash(panelRoute(x.projectRef, { tab: "agents", agent: x.agent.laneId }));
   const filled = x.credentialsFilled === undefined ? "" : ` · ${String(x.credentialsFilled)} ${x.credentialsFilled === 1 ? "login" : "logins"} filled from 1Password`;
   const who =
@@ -173,7 +175,8 @@ function Head({ session: x, windowed, back, controls }: { session: BrowserSessio
           {STATE_WORD[x.state]}
         </Truncate>
       </span>
-      {x.openedBy !== undefined ? null : windowed ? (
+      {/* Simple view has no agents: what the screen is for says enough. */}
+      {x.openedBy !== undefined || simple ? null : windowed ? (
         <Tooltip content={x.agent.title}>
           <span className={s.agentLink}>{who}</span>
         </Tooltip>
@@ -222,6 +225,23 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
     d.browserWaiting?.sessionId === x.id && d.browserRtc !== x.id ? `Waiting for ${d.machines[d.browserWaiting.machineId]?.name ?? d.browserWaiting.machineId}…` : undefined,
   );
   const phone = x.kind === "ios" || x.kind === "android";
+  // The picture on screen now, kept as this view goes: an ended screen stays on it.
+  const onScreen = useRef<(() => LastPicture | undefined) | undefined>(undefined);
+  useEffect(() => {
+    onScreen.current = () => {
+      if (away || phone || frame === undefined) return undefined;
+      const url = frame.url ?? picture?.url;
+      if (videoOn && videoSurface.width > 0) return { src: videoSurface.element.toDataURL("image/jpeg", 0.9), width: videoSurface.width, height: videoSurface.height, url };
+      return picture?.jpegB64 === undefined ? undefined : { src: `data:image/jpeg;base64,${picture.jpegB64}`, width: frame.width, height: frame.height, url };
+    };
+  });
+  useLayoutEffect(
+    () => () => {
+      const last = onScreen.current?.();
+      if (last !== undefined) keepLast(x.id, last);
+    },
+    [x.id],
+  );
   const takes = yours && !away && (!phone || waiting === undefined);
   // A press on the 3D device's display, as a point of the picture (DeviceStage sets it while 3D shows).
   const place = useRef<Place | null>(null);
@@ -448,8 +468,11 @@ function Frame({
   device,
   picture,
   replaySurface,
+  still,
   onDrawn,
 }: {
+  /** An ended screen's last picture, over what plays there until it does. */
+  still?: LastPicture | undefined;
   /** A JPEG drawn as the page (not under the H.264 canvas), of its own size: the performance panel counts it. */
   onDrawn?: (seq: number, width: number, height: number) => void;
   /** Where the live screen's H.264 is drawn (video.ts), over `image` while `videoOn` (it has a newer picture). */
@@ -489,11 +512,11 @@ function Frame({
   replaySurface?: Surface;
 }) {
   const takes = input !== undefined;
-  const url = image?.url ?? given;
+  const url = image?.url ?? still?.url ?? given;
   const phone = kind === "ios" || kind === "android";
   const size = frameSize(
     image,
-    picture,
+    still ?? picture,
     videoSurface === undefined ? undefined : { on: videoOn, width: videoSurface.width, height: videoSurface.height },
   );
   const aspect = size === undefined ? 16 / 10 : size.width / size.height;
@@ -532,6 +555,7 @@ function Frame({
           />
         ))}
       {media === undefined && videoSurface !== undefined ? <SurfaceHost surface={videoSurface} className={s.video} on={videoOn} /> : null}
+      {still === undefined ? null : <img src={still.src} alt="" draggable={false} className={s.video} data-on="" data-last="" />}
       {/* After the H.264 canvas, which fills the frame: the line is over the picture whichever shows it. */}
       {phone || waiting === undefined || image === undefined ? null : (
         <span className={s.waiting} role="status">
@@ -699,8 +723,25 @@ const SPEEDS = [1, 2, 4] as const;
  * found it, what it acted on highlighted there and outlined on the page. Play, the scrubber, Back or Escape close it.
  */
 function Replay({ session: x }: { session: BrowserSession }) {
-  if (x.state === "saving" || x.state === "lost" || x.state === "expired") return <NoRecording session={x} />;
-  return x.recording === undefined ? <NoRecording session={x} /> : <Recorded session={x} />;
+  const last = useLastPicture(x.id);
+  if (x.state === "saving" || x.state === "lost" || x.state === "expired" || x.recording === undefined) return <NoRecording session={x} last={last} />;
+  return <Recorded session={x} last={last} />;
+}
+
+/** An ended screen on its last picture, laid out as its player is, so the recording takes its place without a move. */
+function Still({ session: x, last, children }: { session: BrowserSession; last: LastPicture; children?: ReactNode }) {
+  return (
+    <div className={cx(s.fill, s.replay)} aria-busy={children === undefined || undefined}>
+      <div className={s.stage}>
+        <div className={s.player}>
+          <div className={cx(s.stageFit, s.stageTop)} style={{ "--below": "40px" } as CSSProperties}>
+            <Frame kind={x.kind} still={last} />
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** A screen that ended while it asked you to take it over, before you did: so, with Ask again until you asked. */
@@ -725,7 +766,7 @@ function EndedAsking({ session: x }: { session: BrowserSession }) {
 }
 
 /** Why there is nothing to play: the recording is on its way, was lost, or retention deleted it. */
-function NoRecording({ session: x }: { session: BrowserSession }) {
+function NoRecording({ session: x, last }: { session: BrowserSession; last: LastPicture | undefined }) {
   const words =
     x.state === "ended"
       ? "It has no recording."
@@ -734,11 +775,15 @@ function NoRecording({ session: x }: { session: BrowserSession }) {
       : x.state === "lost"
         ? `Its recording was lost${x.note === undefined ? "." : `: ${x.note}.`}`
         : "Its recording expired: the workspace keeps recordings for a while, then deletes them.";
+  const said = (
+    <Text size="sm" tone={x.state === "lost" ? "danger" : "quiet"}>
+      {words}
+    </Text>
+  );
+  if (last !== undefined) return <Still session={x} last={last}>{said}</Still>;
   return (
     <div className={cx(s.body, s.note)} data-state={x.state}>
-      <Text size="sm" tone={x.state === "lost" ? "danger" : "quiet"}>
-        {words}
-      </Text>
+      {said}
     </div>
   );
 }
@@ -746,7 +791,7 @@ function NoRecording({ session: x }: { session: BrowserSession }) {
 const NO_STEPS: readonly SessionAction[] = [];
 
 /** A recorded session's files from the hub: its steps read once, its video played as it comes, both asked at once. */
-function Recorded({ session: x }: { session: BrowserSession }) {
+function Recorded({ session: x, last }: { session: BrowserSession; last: LastPicture | undefined }) {
   const { data, error } = useRecording(x);
   const video = useVideoRead(x, true);
   if (error) {
@@ -762,10 +807,11 @@ function Recorded({ session: x }: { session: BrowserSession }) {
   // what came playing: the player says so under it.)
   if (video?.failed !== undefined && video.file.length === 0) return <ReadFailed video={video} className={cx(s.body, s.note)} />;
   // With a video, its frame shows at once and its first picture as soon as that is here; the steps join it as they come.
+  if (data === undefined && video === undefined && last !== undefined) return <Still session={x} last={last} />;
   if (data === undefined && video === undefined) return <div className={s.body} aria-busy="true" aria-label="Reading its recording" />;
   // A phone's model as its recording names it where the session's row no longer does.
   const session = x.model === undefined && data?.model !== undefined ? { ...x, model: data.model } : x;
-  return <Player session={session} actions={data?.actions ?? NO_STEPS} {...(video === undefined ? {} : { video })} />;
+  return <Player session={session} actions={data?.actions ?? NO_STEPS} last={last} {...(video === undefined ? {} : { video })} />;
 }
 
 /** A recording's video that couldn't be read from the workspace, after a few tries: why, and Try again. */
@@ -789,13 +835,16 @@ function ReadFailed({ video, className }: { video: VideoRead; className?: string
  * Plays a recording: its video when it has one (the video's clock leads), else a clock of its own over its steps.
  * Steps, at the end of its controls, opens them beside it (under it in a narrow panel) and closes them again.
  */
-function Player({ session: x, actions, video }: { session: BrowserSession; actions: readonly SessionAction[]; video?: VideoRead }) {
+function Player({ session: x, actions, last, video }: { session: BrowserSession; actions: readonly SessionAction[]; last: LastPicture | undefined; video?: VideoRead }) {
   const phone = x.kind === "ios" || x.kind === "android";
   const resume = useRef(false);
   const duration = x.recording?.durationMs ?? actions.at(-1)?.at ?? 0;
   const media = useRef<HTMLVideoElement>(null);
   const [at, setAt] = useState(0);
   const [playing, setPlaying] = useState(false);
+  // Until it is played or moved in, a screen that just ended stays on its last picture.
+  const [begun, setBegun] = useState(false);
+  const still = begun ? undefined : last;
   // An MP4 plays in the screen player (replay.ts): every frame, on the canvas the live view's frame takes too.
   const { state: replay, fallback, failed, loadedMs } = useReplay(
     video,
@@ -871,11 +920,13 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
   // A step's page, as structure: given (the preview), or made from the HTML the node read, only once it is opened.
   const page = useMemo(() => shown?.snapshot ?? (shown?.page === undefined ? undefined : structureOf(shown.page.html, shown.selector)), [shown]);
   const to = (t: number) => {
+    setBegun(true);
     setAt(t);
     if (media.current !== null) media.current.currentTime = t / 1000;
     replay?.replay.seek(t);
   };
   const play = () => {
+    setBegun(true);
     setOpen(null);
     const r = replay?.replay;
     if (r !== undefined) {
@@ -927,6 +978,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
               caption={video === undefined ? (x.note ?? "This recording has no video. Its steps and pages are under Steps.") : undefined}
               url={actions.slice(0, step + 1).findLast((a) => a.page !== undefined)?.page?.url}
               mark={shown?.box}
+              still={still}
               {...(picture === undefined ? {} : { picture })}
               {...(replay === undefined ? {} : { replaySurface: replay.surface })}
               {...(x.model === undefined ? {} : { model: x.model })}

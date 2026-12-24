@@ -218,3 +218,10 @@ it("has no section for other bots when nothing there is open, at its own link to
   expect(section()).toBeNull();
   expect(rows()).toHaveLength(4);
 });
+
+it("fills its bar by what is done alone, so one item just started leaves it empty", async () => {
+  await mount([todo(1, "doing", "Report")]);
+  const bar = host.querySelector("[role='progressbar']");
+  expect(bar?.getAttribute("aria-valuetext")).toBe("0 of 1 done");
+  expect([...(bar?.children ?? [])].map((x) => (x as HTMLElement).style.width)).toEqual(["0%"]);
+});

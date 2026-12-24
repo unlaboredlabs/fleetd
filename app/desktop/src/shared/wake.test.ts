@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { rowLine } from "./rowLine";
-import { chatWake, checkModelHold, heldWords, leadRun, leadStart, needsModel, wakeOf, wakeWords, workingLine, type WakeIn } from "./wake";
+import { blockedStatus, chatWake, checkModelHold, CONNECT_MODEL_LINE, heldWords, leadRun, leadStart, needsModel, wakeOf, wakeWords, workingLine, type WakeIn } from "./wake";
 
 it("recovers Connect from provider state when a reload lost the send reason and billing also blocks the bot", () => {
   const blocked = "This workspace has no plan or credits";
@@ -64,4 +64,11 @@ it("says for how long the bot has done nothing but think, once that is over a mi
   // The phone holds the word itself between two steps.
   expect(line(65_000, "Thinking")).toEqual({ words: "Thinking", count: "1m 05s" });
   expect(line(65_000, "Editing `index.html`")).toEqual({ words: "Editing `index.html`" });
+});
+
+it("says Blocked in the list for what holds a start, but never for a model still to connect: the chat says that, once", () => {
+  const held = (reason: string) => ({ kind: "starting" as const, text: "", failed: { reason } });
+  expect(blockedStatus(held("devbox is offline"))).toBe("Blocked");
+  expect(blockedStatus(held(CONNECT_MODEL_LINE))).toBeUndefined();
+  expect(blockedStatus(undefined)).toBeUndefined();
 });

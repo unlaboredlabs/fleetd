@@ -8,7 +8,7 @@ import { useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState } from "../../src/data/store";
 import { toast } from "../../ui";
 import type { Machine } from "./contracts";
-import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
+import { botName, busy, createStep, hubMessages, failedLine, initialCreate, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -91,19 +91,15 @@ const dispatch = (msg: CreateMsg) => {
   const [next, calls] = createStep(ui.add, msg);
   set({ ...ui, add: next });
   for (const c of calls) run(c);
-  if (before.phase.kind === "creating" && next.phase.kind === "made") {
-    // Made: its chat opens behind the dialog at once, which stays to show its repos coming in, if it has any.
+  if (before.phase.kind !== "made" && next.phase.kind === "made") {
+    // Made: the dialog gives way to its chat at once. Its repos go on coming in, and one that fails is told in a toast.
     if (layer !== undefined) openWhenListed(next.phase.bot.project, layer);
     if (ui.merges === "fleetd" && layer !== undefined) letFleetdMerge(next.phase.bot, layer);
-    if (next.jobs.every((j) => j.state.t === "added")) {
-      // Nothing more to show, open or hidden: one toast, and the next New bot starts fresh.
-      const done = next.phase.bot.title;
-      set(fresh());
-      toast({ title: `${done} is ready`, tone: "success" });
-      return;
-    }
+    set({ ...ui, open: false });
   }
   if (!ui.open) announce(before);
+  // All in: nothing is left to show, open or not, and the next New bot starts fresh.
+  if (ui.add.phase.kind === "made" && ui.add.jobs.every((j) => j.state.t === "added")) set(fresh());
 };
 
 /**
@@ -134,14 +130,11 @@ const run = (c: Call) => {
   void out.then((outcome) => dispatch({ t: "answer", call: c, outcome }));
 };
 
-/** The dialog is hidden while the repos finish: say how they ended, in a toast that brings back what failed. */
+/** The dialog is hidden: a repo that failed, or a bot that wasn't made, says so in a toast that brings it back. */
 const announce = (before: CreateState) => {
-  if (outcomeLine(before) !== null) return;
-  const line = outcomeLine(ui.add);
+  const line = failedLine(ui.add);
   if (line !== null) {
-    toast({ title: line.title, tone: line.problem ? "danger" : "success", ...(line.problem ? { action: { label: "Show", onClick: showAddProject } } : {}) });
-    // All in: nothing is left to show, so the next New bot starts fresh.
-    if (!line.problem) set(fresh());
+    if (failedLine(before) === null) toast({ title: line, tone: "danger", action: { label: "Show", onClick: showAddProject } });
     return;
   }
   const p = ui.add.phase;

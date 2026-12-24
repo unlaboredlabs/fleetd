@@ -582,8 +582,8 @@ export const siteScreens: readonly Screen[] = [
   },
   // An inline item in a longer conversation.
   { id: "chat", route: CHAT, fixtures: ["chat-secret", "chat-gated"], variant: "inline-chat" },
-  // Made: the bot's chat opens behind, and the dialog shows each repo coming in: a clone at git's 42%, and one whose
-  // folder already holds that repo, offering to use that copy or make a separate one.
+  // Made: the dialog gives way to the bot's chat. New bot pressed again shows each repo coming in: a clone at git's 42%,
+  // and one whose folder already holds that repo, offering to use that copy or make a separate one.
   {
     id: "projects.add.cloning",
     route: "#/projects/add",
@@ -593,6 +593,8 @@ export const siteScreens: readonly Screen[] = [
       await addRepo(page, "acme/checkout-v2");
       await addRepo(page, "acme/ledger-ui");
       await page.getByRole("button", { name: "Create", exact: true }).click();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.evaluate(() => (location.hash = "#/projects/add"));
       await page.getByRole("button", { name: "Use the same copy" }).waitFor();
       // The fixture's progress events are timed; shoot once the bar shows git's 42%.
       await page.locator('[role="progressbar"][aria-valuenow="42"]').waitFor();

@@ -592,9 +592,10 @@ export function register(tools: Registry): void {
     // An older app's onlyMe is dropped as the call is decoded: every project is everyone's on the hub (D491).
     if (input.avatarColor !== undefined) setColor(hub, project, input.avatarColor);
     if (input.avatarShape !== undefined) setShape(hub, store(hub).projectGet(r) ?? project, input.avatarShape);
-    if (input.simpleMode !== undefined && input.simpleMode !== project.simpleMode) {
+    if (input.simpleMode !== undefined) {
+      // Kept even when it already shows this way: from now on it is the person's pick, whatever repo comes.
       setSimpleMode(hub.db.conn, r, input.simpleMode);
-      announce(hub, r, `${project.title}: Simple mode ${input.simpleMode ? "on" : "off"}`, { simpleMode: input.simpleMode });
+      if (input.simpleMode !== project.simpleMode) announce(hub, r, `${project.title}: Simple mode ${input.simpleMode ? "on" : "off"}`, { simpleMode: input.simpleMode });
     }
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.

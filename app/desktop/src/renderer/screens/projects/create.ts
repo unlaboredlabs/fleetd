@@ -363,14 +363,11 @@ export const createStep = (s: CreateState, msg: CreateMsg): Step_ => {
   }
 };
 
-/** The repos' state in one line, for a toast when the dialog is hidden: null while any is still being added. */
-export const outcomeLine = (s: CreateState): { readonly title: string; readonly problem: boolean } | null => {
+/** The repos that couldn't be added, in one line for a toast: null while any is still being added, and when all are in. */
+export const failedLine = (s: CreateState): string | null => {
   if (s.phase.kind !== "made" || s.jobs.some((j) => !settled(j))) return null;
   const bad = s.jobs.filter((j) => j.state.t === "failed");
-  const name = s.phase.bot.title;
-  if (bad.length === 0) return { title: s.jobs.length === 1 ? `${name} has its repo` : `${name} has its ${String(s.jobs.length)} repos`, problem: false };
-  const which = bad.map((j) => baseName(repoLabel(j.draft))).join(", ");
-  return { title: `Couldn't add ${which} to ${name}`, problem: true };
+  return bad.length === 0 ? null : `Couldn't add ${bad.map((j) => baseName(repoLabel(j.draft))).join(", ")} to ${s.phase.bot.title}`;
 };
 
 /** The hub's events this flow follows, newest after `lastSeq`, and whether the link is up: from the data layer's store. */

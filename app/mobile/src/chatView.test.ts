@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { bubbles, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
+import { chatStarters, bubbles, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -64,4 +64,12 @@ it("shows an ask for a service as its Connect button until it is connected, and 
   const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
   expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);
   expect(source("screens/manage/SimpleInfo.tsx")).not.toContain("numberOfLines");
+});
+
+it("offers a coder's questions only for a bot with a remote repo out of Simple view", () => {
+  const shop = { repoId: "shop", name: "shop", path: "/home/l/shop", checkout: { machineId: "devbox", projectId: "shop" }, repoKey: "github.com/acme/shop" };
+  const { repoKey: _, ...folder } = shop;
+  expect(chatStarters({ repos: [shop] })).toContain("What failed in CI?");
+  for (const bot of [undefined, { repos: [] }, { repos: [folder] }, { repos: [shop], simpleMode: true }])
+    expect(chatStarters(bot)).toEqual(["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"]);
 });

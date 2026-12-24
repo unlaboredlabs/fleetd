@@ -130,7 +130,7 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
       <div className={s.scroll}>
         {items === undefined ? unread : truncated ? (
           <ListNote>{list.data?.next ?? "All open items are shown. Older completions are kept."}</ListNote>
-        ) : items.length === 0 ? <ListNote>No checklist yet.</ListNote> : <Summary done={progress.done} doing={progress.doing} total={progress.total} />}
+        ) : items.length === 0 ? <ListNote>No checklist yet.</ListNote> : <Summary done={progress.done} total={progress.total} />}
         {groupItems(items ?? [])
           .filter((g) => g.items.length > 0)
           .map((g) => (
@@ -182,13 +182,11 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
 }
 
 /** How far along it is: a thin meter and its figures on one line. */
-function Summary({ done, doing, total }: { done: number; doing: number; total: number }) {
-  const pct = (n: number) => `${String(total === 0 ? 0 : (n / total) * 100)}%`;
+function Summary({ done, total }: { done: number; total: number }) {
   return (
     <div className={s.summary}>
       <div className={s.meter} role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${String(done)} of ${String(total)} done`}>
-        <span className={s.meterDone} style={{ width: pct(done) }} />
-        <span className={s.meterDoing} style={{ width: pct(doing) }} />
+        <span className={s.meterDone} style={{ width: `${String(total === 0 ? 0 : (done / total) * 100)}%` }} />
       </div>
       <Text size="xs" tone="quiet" tabular>
         {done} of {total} done
