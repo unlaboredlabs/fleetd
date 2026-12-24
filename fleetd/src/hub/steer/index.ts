@@ -2,7 +2,7 @@
 // its thread as one short message, never through the wake debounce or with the digest. `queue` lands at the agent's
 // next tool boundary as its own turn; `now` stops its current step. Every steer has a receipt the node decides from
 // claude's own frames, stored here and emitted as `steer.*` events.
-import type { HubEventType, ProjectRef, Steer, SteerBy, SteerMode, SteerStage, SteerTarget, Task, ThreadRef } from "../../shared/contracts.ts";
+import type { KnownHubEventType, ProjectRef, Steer, SteerBy, SteerMode, SteerStage, SteerTarget, Task, ThreadRef } from "../../shared/contracts.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { SteerReceipt } from "../../shared/sessions.ts";
 import { NotImplemented, ToolError } from "../../shared/errors.ts";
@@ -540,7 +540,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   emit(hub, steer, eventType(r.stage));
 }
 
-function eventType(stage: SteerStage): HubEventType {
+function eventType(stage: SteerStage): KnownHubEventType {
   switch (stage) {
     case "queued":
       return "steer.queued";
@@ -579,7 +579,7 @@ function summary(s: Steer): string {
   }
 }
 
-function emit(hub: Hub, steer: Steer, type: HubEventType): void {
+function emit(hub: Hub, steer: Steer, type: KnownHubEventType): void {
   const queued = type === "steer.queued";
   const data: Record<string, unknown> = { steerId: steer.id, workstreamId: steer.workstreamId };
   if ("taskId" in steer.target) data.taskId = steer.target.taskId;

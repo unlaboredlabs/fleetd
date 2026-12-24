@@ -5,6 +5,7 @@ import { mergesOf } from "../src/hub/project_lead/store.ts";
 import { decodeInput, decodeOutput } from "../src/hub/api/decode.ts";
 import { type PrPages, readDetail } from "../src/hub/prs/shapes.ts";
 import { ensureOwn } from "../src/hub/repos/store.ts";
+import { taskPrUrl } from "../src/hub/tasks/pr.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { AT, key, kit, project } from "./work-kit.ts";
 
@@ -79,4 +80,9 @@ test("PR calls accept only known repo names and GitHub's branch setting stays Gi
   }
   const input = { ...projectRef, upToDateOff: "acme/shop" };
   expect(decodeInput("project_settings_set", input)).toEqual(input);
+});
+
+test("a report's link to Origin's page is kept at the address the train stores", () => {
+  const report = ["Opened https://cursor.com/origin/acme/shop/pull/7."];
+  expect(taskPrUrl(new Error("not read"), "origin.cursor.com/acme/shop", report)).toBe("https://cursor.com/codebase/acme/shop/pull/7");
 });

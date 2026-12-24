@@ -12,6 +12,10 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { link } from "../src/hub/link/index.ts";
 import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { ToolError } from "../src/shared/errors.ts";
+import { callOf } from "../src/cli/agent_mcp/index.ts";
+import { decodeLeadCall } from "../src/hub/api/decode.ts";
+import { prUrl } from "../src/shared/git_host.ts";
+import { HostKit, type Other } from "./host_kit.ts";
 import { Kit, PROJECT } from "./train_kit.ts";
 
 let kits: Kit[] = [];
@@ -21,8 +25,7 @@ afterEach(() => {
 });
 
 /** A hub whose train runs over the kit's fake GitHub and host. */
-function lab() {
-  const k = new Kit();
+function lab<K extends Kit = Kit>(k = new Kit() as K) {
   kits.push(k);
   const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
   const reviews = withReviews(k.train, k.host);
@@ -193,3 +196,38 @@ test("review_verdict binds the current session, model and effort even when two h
     op: "review_verdict", summary: "late update on head1, sent after head2 was reviewed", findings: [],
   })).rejects.toThrow("Only the current reviewer");
 });
+
+for (const [host, page] of [
+  ["gitcafe", "git.cafe/acme/storefront"],
+  ["origin", "cursor.com/codebase/acme/storefront"],
+  ["origin", "cursor.com/origin/acme/storefront"],
+] as [Other, string][]) {
+  test(`a lead enqueues and reads a pull request by its address at ${page}, kept as one address`, async () => {
+    const { k, hub, task } = lab(new HostKit(host));
+    registerLeadCalls(hub);
+    k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+    k.pr(2, "fleetd/T2-b", { "b.md": "b\n" });
+    const at = (n: number) => `https://${page}/pull/${n}`;
+    const lead: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } };
+    // As the lead's own tool sends it, through the contract, to the train.
+    const call = (tool: string, input: Record<string, unknown>) => {
+      const sent = decodeLeadCall(callOf("lead", tool, input)) as { op: string };
+      return leadCalls(hub).handler(sent.op)!(lead, sent as never);
+    };
+    await call("change_enqueue", { prUrl: at(1), taskId: "T1" });
+    const { change } = (await call("change_enqueue", { prUrl: at(2), taskId: "T2", after: [at(1)] })) as { change: { changeId: string } };
+    const stored = [prUrl(k.repo, 1), prUrl(k.repo, 2)];
+    expect(k.train.records.get(change.changeId)).toMatchObject({ prUrl: stored[1], after: [stored[0]] });
+
+    // A Change whose reviewer was given the page's address, and one read by either.
+    k.pr(3, "fleetd/T3-c", { "c.md": "c\n" });
+    const third = prUrl(k.repo, 3);
+    k.train.records.create({ changeId: "C9", projectRef: PROJECT, workstreamId: "W1", repo: k.repo, prNumber: 3, prUrl: third, branch: "fleetd/T3-c", headSha: k.head(3), state: "reviewing", reviews: [], createdAt: "2026-10-17T10:00:00.000Z", updatedAt: "2026-10-17T10:00:00.000Z" });
+    task("T70", "review", at(3));
+    const reviewer: LeadCaller = { ...lead, agent: { kind: "task", taskId: "T70" } };
+    await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: k.head(3), summary: "Read c.md whole: its one line is wrong, which blocks.", findings: [{ severity: "blocking", path: "c.md", line: 1, claim: "Says c, not d." }] });
+    for (const pr of [at(3), third]) {
+      expect(await call("review_read", { pr })).toMatchObject({ prs: [{ pr: third, reviews: [{ taskId: "T70", blocking: 1 }] }] });
+    }
+  });
+}

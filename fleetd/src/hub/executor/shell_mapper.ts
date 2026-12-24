@@ -14,7 +14,7 @@ import type {
 } from "../../shared/sessions.ts";
 import { runActive } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
-import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
+import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { resultText } from "../tasks/render.ts";
 import { classifyLimit, type Limit, limitData } from "../usage/classify.ts";
@@ -167,7 +167,7 @@ export const newShellState = (): ShellState => ({ complete: false, projects: new
 
 export type EventType = "started" | "waiting" | "completed" | "failed" | "interrupted" | "usage_limited";
 
-const EVENT_TYPE: Record<EventType, string> = {
+const EVENT_TYPE: Record<EventType, KnownEvent["type"]> = {
   started: "thread.started",
   waiting: "thread.waiting",
   completed: "thread.completed",
@@ -565,7 +565,7 @@ function putPermission(data: Record<string, unknown>, pending: PendingPermission
 }
 
 /** The hub event for a transition, in plain language. The event log trims summary and data to their limits. */
-export function transitionEvent(t: Transition, thread: TrackedThread, machineId: string): NewEvent {
+export function transitionEvent(t: Transition, thread: TrackedThread, machineId: string): KnownEvent {
   const s = thread.summary;
   const limit = t.kind === "usage_limited" ? limitOfSummary(s) : undefined;
   let detail = "";

@@ -32,7 +32,10 @@ import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { separateLeadInputs } from "./lead_inputs.ts";
 import { decodeLine } from "./protocol.ts";
-import { AcpDriver, type AcpOut, type AcpSpec } from "./acp.ts";
+import { AcpDriver, type AcpOut, type AcpSpec, type Classify } from "./acp.ts";
+import { opencodeDriver, type OpencodeSession, writeSettings } from "./opencode.ts";
+import { fenceEnv } from "../opencode_spec.ts";
+import { opencodeRelay, type OpencodeRelay } from "./opencode_relay.ts";
 import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack, watchDetached } from "./reaper.ts";
@@ -44,6 +47,7 @@ import { SIGNIN_FILE, signinSecrets } from "../grok_spec.ts";
 import { Masker } from "../../mask.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { keyFileOf } from "../../actions/accounts.ts";
+import { connectionKey } from "../../actions/connections.ts";
 import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
 import { CodexDriver } from "./codex.ts";
 import { attachedImages } from "./attached_images.ts";
@@ -171,7 +175,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env): Driver {
+export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env, opencode?: OpencodeRelay): Driver {
   const mask = spec.authMethod === "cached_token" && env.GROK_HOME
     ? grokOutput(env.GROK_AUTH_PATH ?? join(env.GROK_HOME, SIGNIN_FILE)) : (line: string) => line;
   // Give fleetd's own agent-mcp the Monitor socket
@@ -190,17 +194,21 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string,
   try {
     lastPromptSha = readFileSync(promptShaFile, "utf8").trim() || undefined;
   } catch {}
-  const acp = new AcpDriver(
+  const make = (spec: AcpSpec, reads: Classify) => agentDriver(new AcpDriver(
     spec,
     resume,
-    classify,
+    reads,
     (id) => writeFileSync(spec.stateFile, id),
     warn,
     sessionId,
     lastPromptSha,
     (sha) => writeFileSync(promptShaFile, sha),
-  );
-  return separateLeadInputs({
+  ), mask);
+  return separateLeadInputs(opencode ? opencodeDriver(spec as OpencodeSession, opencode, make) : make(spec, classify));
+}
+
+function agentDriver(acp: AcpDriver, mask: (line: string) => string): Driver {
+  return {
     start: () => acp.start(),
     line: (raw, now) => acp.line(mask(raw), now),
     send: (runId, text, mode) => acp.send(runId, text, mode, systemNow()),
@@ -215,7 +223,7 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string,
     stderr: (line) => acp.stderr(mask(line)),
     stderrTail: () => acp.stderrTail(),
     exited: (exit, now) => acp.exited(exit, now),
-  });
+  };
 }
 
 function grokOutput(path: string) {
@@ -278,10 +286,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   const tags = usageBotId ? usageTags(usageBotId, sessionId) : undefined;
   const liveMask = !acpSpec && (codexSpec || maskOrder) && maskHome && maskProject && env.CLAUDE_ENV_FILE
     ? liveSessionMasker(maskHome, maskProject, maskOrder, env.CLAUDE_ENV_FILE) : undefined;
-  const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec || codexSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
+  // OpenCode's environment has no variables' file: only its commands get it, by the spec.
+  const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE ?? spec?.opencode?.commands.file) : undefined;
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const prompt = args.indexOf("--append-system-prompt-file");
@@ -307,11 +316,13 @@ export async function startSession(program: string, given: string[], sessionId: 
     } catch {}
     return undefined;
   } : undefined;
-  const relay = codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
+  const opencode = spec?.opencode ? opencodeRelay(spec.opencode, masker, maskHome ? () => connectionKey(maskHome, spec.opencode!.connection.id) : undefined) : undefined;
+  if (opencode) writeSettings(spec as OpencodeSession, opencode);
+  const relay = opencode ?? (codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
     : spec?.agent === "grok" && spec.authMethod === "cached_token" ? undefined
     : spec?.agent === "grok" ? grokRelay(spec, env, masker, tags, maskHome ? () => keyFileOf(maskHome, "xai") : undefined)
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
-      : claudeRelay(env, liveMask ?? masker, args, tags, record);
+      : claudeRelay(env, liveMask ?? masker, args, tags, record));
   let live: Live | undefined;
   const monitors = new HostMonitors({
     env,
@@ -326,10 +337,10 @@ export async function startSession(program: string, given: string[], sessionId: 
   const driver = codex
     ? codexDriver(sessionId, codex, monitors.sockPath, env[CODE_CHECKOUT], record)
     : spec
-      ? acpDriver(sessionId, spec, monitors.sockPath, env)
+      ? acpDriver(sessionId, spec, monitors.sockPath, env, opencode)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   const child = spawn(program, args, {
-    env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
+    env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath, ...(spec?.opencode ? fenceEnv(spec.opencode.home) : {}) },
     stdio: ["pipe", "pipe", "pipe"],
     // A group of its own, so the ladder signals the agent's whole group and never the host's.
     detached: true,

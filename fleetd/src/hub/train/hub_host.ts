@@ -4,7 +4,7 @@
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
 import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
-import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Change, KnownHubEventType, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import { CAP_COMMIT_DIFF } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "./bench.ts";
@@ -311,7 +311,7 @@ export class HubHost implements TrainHost {
     return busy(this.hub.db, projectRef, workstreamId, isoMs(this.hub.clock.now()));
   }
 
-  appendEvent(r: ProjectRef, eventType: string, summary: string, data: unknown): void {
+  appendEvent(r: ProjectRef, eventType: KnownHubEventType, summary: string, data: unknown): void {
     try {
       seams.emit(this.hub, r, eventType, summary, data);
     } catch (error) {

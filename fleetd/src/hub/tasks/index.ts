@@ -10,6 +10,7 @@ import type {
   HubEvent,
   HubEventType,
   KnownAiSpeed,
+  KnownHubEventType,
   MachineId,
   ModelChip,
   ProjectRef,
@@ -53,7 +54,7 @@ import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
 import { recentFor, unreadLines } from "../steer/dm.ts";
 import { cancelHeld, guardHandoff } from "../steer/index.ts";
-import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
+import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { OUTPUT_TAIL_MAX } from "../work/landing_rules.ts";
@@ -404,7 +405,7 @@ export class Tasks {
     TaskRecords.put(this.db, stored);
   }
 
-  private emit(task: Task, type: HubEventType, summary: string, extra: Record<string, unknown> = {}): void {
+  private emit(task: Task, type: KnownHubEventType, summary: string, extra: Record<string, unknown> = {}): void {
     const data: Record<string, unknown> = { taskId: task.taskId, workstreamId: task.workstreamId, createdAt: task.createdAt };
     if (task.branch !== undefined) data.branch = task.branch;
     Object.assign(data, extra);
@@ -416,7 +417,7 @@ export class Tasks {
       ...(task.threadRef ? { threadId: task.threadRef.threadId } : {}),
       summary,
       data,
-    } as NewEvent);
+    });
   }
 
   private releaseAll(task: Task, stillRunning = false): void {
@@ -1210,7 +1211,7 @@ export class Tasks {
       summary: message,
       data: { projectRef: r, taskId: task.taskId, base, message, ...(fix !== undefined ? { fix } : {}) },
       attention: "loud",
-    } as NewEvent);
+    });
   }
 
   /** The thread's last action, else its headline: what a dead run was doing. */
@@ -1369,7 +1370,7 @@ export class Tasks {
     if (filling !== undefined) spawnInBackground(`${task.taskId}'s whole result`, filling);
     spawnInBackground(`what ${task.taskId} did`, this.keep(next));
     // Last, so whoever waits on it sees the slot and the wake already settled.
-    const [type, verb]: [HubEventType, string] = status === "done" ? ["task.completed", "completed"] : ["task.failed", "failed"];
+    const [type, verb]: [KnownHubEventType, string] = status === "done" ? ["task.completed", "completed"] : ["task.failed", "failed"];
     this.emit(next, type, `${task.taskId} ${verb}: ${task.title}`, escalated !== undefined ? { escalated } : {});
     // A review's worktree holds no work, so it goes now. A reader's stays for the lead's next message; a writer's waits
     // for its PR to merge.
@@ -3470,7 +3471,7 @@ export class Tasks {
         summary: renderSummary(`${r.machineId} runs "${thread.title}", a Claude session that belongs to no agent or lead of this workspace`),
         data: { title: thread.title, since: isoMs(entry[1]) },
         attention: "loud",
-      } as NewEvent);
+      });
     }
     for (const key of this.unowned.keys()) if (!seen.has(key)) this.unowned.delete(key);
   }
@@ -3586,7 +3587,7 @@ export class Tasks {
       summary: renderSummary(summary),
       data,
       ...(data.paused ? { attention: "loud" } : {}),
-    } as NewEvent);
+    });
   }
 
   /** At hub start: each machine's breaker as its last `machine.recovery_paused` left it, holding its dead agents. */

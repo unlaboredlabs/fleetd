@@ -704,14 +704,14 @@
         "after": {
           "description": "PRs, in this repo or any other, that must merge first: the train holds this one until each has merged.\nEnqueuing a PR already on the train adds these to it, unless it is already being merged.",
           "items": {
-            "$ref": "defs.json#/$defs/GitHubPrUrl"
+            "$ref": "defs.json#/$defs/GitPrUrl"
           },
           "maxItems": 20,
           "type": "array",
           "uniqueItems": true
         },
         "prUrl": {
-          "$ref": "defs.json#/$defs/GitHubPrUrl"
+          "$ref": "defs.json#/$defs/GitPrUrl"
         },
         "taskId": {
           "$ref": "defs.json#/$defs/TaskId"
@@ -3895,7 +3895,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -5179,7 +5179,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "headSha": {
           "type": "string",

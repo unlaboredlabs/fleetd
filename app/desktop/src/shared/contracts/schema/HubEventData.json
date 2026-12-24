@@ -681,7 +681,13 @@
         "task.failed": {
           "$ref": "#/$defs/TaskEventData"
         },
+        "task.kept": {
+          "$ref": "#/$defs/TaskEventData"
+        },
         "task.queued": {
+          "$ref": "#/$defs/TaskEventData"
+        },
+        "task.running": {
           "$ref": "#/$defs/TaskEventData"
         },
         "task.started": {
@@ -794,7 +800,9 @@
         "task.cancelled",
         "task.completed",
         "task.failed",
+        "task.kept",
         "task.queued",
+        "task.running",
         "task.started",
         "thread.completed",
         "thread.failed",

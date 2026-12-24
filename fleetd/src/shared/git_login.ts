@@ -1,7 +1,6 @@
 // How git signs in to GitCafe and Origin with an installation token: the one place that says it. Both hosts document
 // that their git over HTTPS takes an installation token as the password of a Basic login named `x-access-token`, and
-// that pushing needs the contents write scope below. Neither was tried with a real push when this was written, so what
-// a live trial changes (the login's name, a scope, a token's look) changes here and nowhere else.
+// that pushing needs the contents write scope below. On Origin it was seen to work with real clones and pushes.
 //
 // The token is the order's variable `FLEETD_GIT_TOKEN`. git never gets it on its command line or in a repo's config:
 // a credential helper bound to the host's own address reads it from git's environment, after every other helper for

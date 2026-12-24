@@ -9,6 +9,10 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SHARED_DEFS, selfContained } from "../../app/desktop/src/shared/contracts/schema/defs.ts";
+import { events } from "../src/hub/store/events.ts";
+import { trainArea } from "../src/hub/train/index.ts";
+import { HELD } from "../src/hub/train/notes.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const DIR = join(import.meta.dir, "../../app/desktop/src/shared/contracts");
 const ts = readFileSync(join(DIR, "contracts.ts"), "utf8");
@@ -149,3 +153,30 @@ test("every schema file reads alone once joined: each $ref names a def it holds"
   expect(found).toEqual([]);
 });
 
+// The apps tolerate newer names, but the JSON Schema validator in tests/compare checks the published list.
+const publishedEventTypes = new Set(stringValues(joined("McpTools.json").$defs.HubEventType!)!);
+
+test("events_list covers a PR put on hold without a state change", () => {
+  const { hub, done } = testHub();
+  try {
+    const { train } = trainArea(hub);
+    const at = new Date(hub.clock.now()).toISOString();
+    const change = train.records.create({
+      changeId: "", repo: "org/shop", projectRef: PROJECT, workstreamId: "W1",
+      prUrl: "https://github.com/org/shop/pull/7", prNumber: 7, branch: "cart", headSha: "a".repeat(40),
+      state: "ready", reviews: [], createdAt: at, updatedAt: at,
+    });
+    train.update(change.changeId, ["ready"], (c) => ({ ...c, lastError: HELD }));
+    const page = events(hub).projectPage(PROJECT, undefined, undefined, false, 50);
+    const types = page.events.map((e) => e.type);
+    expect(types).toContain("change.held");
+    expect(types.filter((type) => !publishedEventTypes.has(type))).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("the published event types include the cloud's task, review, pairing and memory events", () => {
+  const cloud = ["task.running", "task.kept", "review.choice", "review.cause_sent", "pair.wrong_codes", "memory.private_session"];
+  expect(cloud.filter((type) => !publishedEventTypes.has(type))).toEqual([]);
+});

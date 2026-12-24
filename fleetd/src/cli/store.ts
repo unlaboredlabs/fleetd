@@ -2,7 +2,7 @@
 // (hub/auth), people and invites (hub/people, hub/pair), the events those changes announce (hub/store/event_log) and
 // the claims a revoked key releases (hub/work). Ported from those Rust modules as the CLI calls them, row for row.
 import type { Database } from "bun:sqlite";
-import type { Grant, Role } from "../shared/contracts.ts";
+import type { Grant, KnownHubEventType, Role } from "../shared/contracts.ts";
 import { dirname, join } from "node:path";
 import { databaseTrouble } from "../hub/backup/trouble.ts";
 import { NAMELESS } from "../hub/auth/node_rules.ts";
@@ -441,7 +441,7 @@ export function revokeInvite(db: HubDb, id: string): [Invite, boolean] | undefin
 /** Appends one event to the hub's log, as hub/store/event_log `append` stores it. */
 export function appendEvent(
   db: HubDb,
-  event: { type: string; machineId?: string; projectId?: string; summary: string; data?: unknown },
+  event: { type: KnownHubEventType; machineId?: string; projectId?: string; summary: string; data?: unknown },
 ) {
   writable(db, "Writing to the workspace's event log");
   const now = Date.now();
