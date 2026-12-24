@@ -34,6 +34,9 @@ const open = async (name: string, home = mkdtempSync(join(process.env.TMPDIR ?? 
       PATH: `${home}/bin:${process.env.PATH}`,
       FLEETD_NATIVE_HOME: join(home, "data"),
       FLEETD_NATIVE_ACCOUNTS: accounts,
+      // Its own session: beside another copy of the app, and never in this machine's keyring.
+      XDG_RUNTIME_DIR: home,
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${home}/no-bus`,
     },
     stdout: "ignore",
     stderr: Bun.file(join(home, "log")),
@@ -69,6 +72,13 @@ const open = async (name: string, home = mkdtempSync(join(process.env.TMPDIR ?? 
   return {
     home,
     see: (text: string, timeout = 8) => call("wait", { text, timeout }),
+    gone: async (text: string) => {
+      for (let i = 0; i < 100; i++) {
+        if (await call("wait", { text, timeout: 0.05 }).then(() => false, () => true)) return;
+        await nap(100);
+      }
+      throw new Error(`${name}: still says ${text}`);
+    },
     tap: async (key: string) => {
       await call("wait", { key, timeout: 8 });
       await call("input", { type: "tap", key });
@@ -97,7 +107,7 @@ type App = Awaited<ReturnType<typeof open>>;
 
 const signIn = async (app: App, as: string) => {
   await app.tap("signin.cloud");
-  await app.see("Finish signing in");
+  await app.see("Continue in your browser");
   await app.snap("waiting");
   await app.browser(as);
 };
@@ -111,10 +121,11 @@ const journeys: Record<string, (app: App) => Promise<unknown>> = {
     await app.type(own);
     await app.key("Tab");
     await app.type("ABCD-2345");
+    await app.key("Tab");
     await app.key("Enter");
     await app.see("already used");
     await app.snap("wrong-code");
-    await app.tap("signin.code");
+    // The caret is back in the code after the button, reached by keyboard, was pressed.
     await app.key("a", { cmd: true });
     await app.type(await qa("code"));
     await app.key("Enter");
@@ -124,21 +135,31 @@ const journeys: Record<string, (app: App) => Promise<unknown>> = {
     await app.see("Nothing is listening");
     await app.snap("down");
     await qa("up");
+    await app.gone("Offline");
     await app.snap("up");
     await qa("revoke");
-    await app.see("revoked", 15);
+    await app.see("The workspace refused the key", 15);
     await app.snap("revoked");
+    // The caret waits in the code, as in today's app.
+    await app.type(await qa("code"));
+    await app.key("Enter");
+    await app.see("Billing");
   },
   ada: async (app) => {
     await signIn(app, "ada");
     await app.see("Billing");
     await app.snap("in");
+    await app.close();
+    const again = await open("ada", app.home);
+    await again.see("Billing").finally(again.close);
   },
   robin: async (app) => {
     await signIn(app, "robin");
-    await app.see("Harbour");
+    await app.see("harbour");
     await app.snap("invited");
     await app.tap("signin.join");
+    await app.see("juniper");
+    await app.tap("signin.later");
     await app.see("Billing");
     await app.snap("in");
   },

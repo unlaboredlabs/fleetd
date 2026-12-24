@@ -78,9 +78,13 @@ impl Field {
         self
     }
 
-    /// Takes the caret when it first shows.
+    /// Takes the caret when it first shows: on a page as in a dialog, where Rune's own asks for it.
     pub fn autofocus(mut self) -> Self {
-        self.input = self.input.autofocus();
+        let key = self.key;
+        self.input = self
+            .input
+            .autofocus()
+            .on_mount(move |_: &mut State, tx: &mut Tx| tx.focus(key, true));
         self
     }
 
