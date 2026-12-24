@@ -29,6 +29,7 @@ use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
+use super::files;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -78,8 +79,6 @@ pub struct State {
     sent: u32,
     /// The files of what is on its way or didn't go, by its own id, to send them again.
     outbox: HashMap<String, Vec<Upload>>,
-    /// The names of the files being saved, by attachment.
-    saving: HashMap<String, String>,
     /// The rows in sight, with a good margin: only their cards are made.
     near: std::ops::Range<usize>,
     /// The rows in sight now, and whether the keyboard is in one of them.
@@ -267,6 +266,7 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+    files::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -405,30 +405,11 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// Asks where a file goes, and has it saved there.
-pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
-    let Some(bot) = s.open.clone() else { return };
-    let (attachment, name) = (file.attachment.clone(), file.name.clone());
-    let options = rune::FileDialogOptions {
-        file_name: name.rsplit(['/', '\\']).next().map(str::to_string),
-        ..Default::default()
-    };
-    tx.save_file(options, move |s: &mut App, to, _| match to {
-        Ok(Some(to)) => {
-            s.screens.chat.saving.insert(attachment.clone(), name);
-            s.send(Command::Save { bot, attachment, to });
-        }
-        Ok(None) => {}
-        Err(e) => s.toast = Some(crate::kit::Toast::new(format!("Couldn’t save {name}"), e.to_string())),
-    });
-}
-
-pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
-    let name = s.screens.chat.saving.remove(attachment);
-    let name = name.as_deref().unwrap_or("the file");
+/// The link's own way to save, which no press takes any more: `files::save_as` does.
+pub(crate) fn saved(s: &mut App, _: &str, result: Result<(), String>) {
     s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new(format!("Saved {name}"), ""),
-        Err(why) => crate::kit::Toast::new(format!("Couldn’t save {name}"), why),
+        Ok(()) => crate::kit::Toast::new("Saved the file", ""),
+        Err(why) => crate::kit::Toast::new("Couldn’t save the file", why),
     });
 }
 
@@ -529,7 +510,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
-                let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
+                let files = (files::moves(s, m), files::seen(s, m));
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, reading);
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })

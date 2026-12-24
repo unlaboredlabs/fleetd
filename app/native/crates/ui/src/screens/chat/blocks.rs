@@ -1,6 +1,6 @@
 //! What a bot sends besides words: tables, charts, diffs, pull requests, agents, checklists, pictures, files, questions.
 
-use link::model::{Block, File, Message, Part, Quote};
+use link::model::{Block, Message, Part, Quote};
 use rune::{El, Tx, col, el, row, text};
 
 use super::chart::{self, Chart};
@@ -10,6 +10,7 @@ use super::{Look, code, picture};
 use crate::State;
 use crate::icons::{self, icon};
 use crate::kit::{Button, Kind};
+use crate::screens::files;
 use crate::theme::{self, Theme, Weight, radius};
 
 /// These use the conversation's whole width; a picture and a file are as wide as they are.
@@ -231,11 +232,11 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
         Block::Image { image, caption } => col()
             .gap(4.0)
             .child(picture::alone(s, image, l, (420.0, 320.0), radius::CARD))
-            .children(caption_of(t, caption, "")),
+            .children(caption_of(t, caption)),
         Block::File { file, caption } => col()
             .gap(4.0)
-            .child(file_card(t, file, id))
-            .children(caption_of(t, caption, &file.name)),
+            .child(files::card(s, t, file, id, l.still))
+            .children(files::own_caption(caption, &file.name).and_then(|c| caption_of(t, c))),
         Block::Ask { question, options, answered } => {
             let mut out = card(t).child(
                 prose::blocks(ink, &format!("{id}.q"), &super::markdown::read(question), theme::md()),
@@ -290,8 +291,8 @@ fn answer(s: &mut State, id: &str, quote: &Quote, said: &str, tx: &mut Tx) {
     super::composer::go(s, said.to_string(), Some(quote.clone()), Vec::new(), tx);
 }
 
-fn caption_of(t: &Theme, words: &str, name: &str) -> Option<El> {
-    (!words.is_empty() && words != name).then(|| {
+fn caption_of(t: &Theme, words: &str) -> Option<El> {
+    (!words.is_empty()).then(|| {
         text(words.to_string())
             .font(theme::xs())
             .color(t.quiet)
@@ -301,87 +302,7 @@ fn caption_of(t: &Theme, words: &str, name: &str) -> Option<El> {
     })
 }
 
-/// "3 KB", "1.4 MB".
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} B"),
-        1000..1_000_000 => format!("{} KB", (bytes + 500) / 1000),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
-    }
-}
-
-fn file_card(t: &'static Theme, f: &File, id: &str) -> El {
-    let end = f.name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
-    let (kind, color) = match end.as_str() {
-        "pdf" => ("PDF", t.danger),
-        "doc" | "docx" | "md" | "txt" | "rtf" => ("Document", t.accent),
-        "xls" | "xlsx" | "csv" => ("Spreadsheet", t.success),
-        "ppt" | "pptx" => ("Slides", t.series_2),
-        "zip" | "gz" | "tar" => ("Archive", t.quiet),
-        _ => ("File", t.quiet),
-    };
-    let says = if f.bytes == 0 {
-        kind.into()
-    } else {
-        format!("{kind} · {}", size(f.bytes))
-    };
-    row()
-        .max_w(340.0)
-        .padding(8.0)
-        .gap(10.0)
-        .items_center()
-        .radius(radius::CARD)
-        .border(1.0, t.hairline)
-        .fill(t.raised)
-        .role("group")
-        .label(format!("{}, {says}", f.name))
-        .child(
-            row()
-                .center()
-                .size(40.0, 40.0)
-                .radius(radius::MD)
-                .fill(color.alpha(0.14))
-                .child(icon(&icons::FILE, 20.0, color)),
-        )
-        .child(
-            col()
-                .min_w(0.0)
-                .pr(8.0)
-                .child(
-                    text(f.name.clone())
-                        .font(rune::TextStyle::new(13.0, 400.0).lh(18.0).mono())
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(text(says).font(theme::xs()).color(t.quiet).nowrap()),
-        )
-        .children(save(t, f, id, 28.0))
-}
-
-/// Saves the file where the person says; none for one the workspace doesn't have yet.
-fn save(t: &'static Theme, f: &File, id: &str, size: f32) -> Option<El> {
-    (!f.attachment.is_empty()).then(|| {
-        let file = f.clone();
-        row()
-            .key(format!("save.{id}.{}", f.attachment))
-            .center()
-            .size(size, size)
-            .radius(radius::XS)
-            .hover_fill(t.row_on)
-            .cursor(rune::Cursor::Pointer)
-            .role("button")
-            .label(format!("Save {}", f.name))
-            .focusable(true)
-            .on_press(move |s: &mut State, tx: &mut Tx| super::save(s, &file, tx))
-            .child(icon(&icons::DOWNLOAD, (size / 2.0).max(12.0), t.quiet))
-    })
-}
-
-/// A file beside words, small.
-pub fn chip(t: &'static Theme, f: &File, id: &str) -> El {
-    file_chip(t, &f.name, f.bytes).children(save(t, f, id, 18.0))
-}
-
+/// A file waiting to be sent.
 pub fn file_chip(t: &Theme, name: &str, bytes: u64) -> El {
     let el = row()
         .h(22.0)
@@ -401,6 +322,6 @@ pub fn file_chip(t: &Theme, name: &str, bytes: u64) -> El {
                 .min_w(0.0),
         );
     el.children((bytes > 0).then(|| {
-        text(size(bytes)).font(theme::xs()).color(t.quiet).nowrap()
+        text(files::size(bytes)).font(theme::xs()).color(t.quiet).nowrap()
     }))
 }

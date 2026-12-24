@@ -238,9 +238,11 @@ fn span(events: &mut OffsetIter, tag: Tag, out: &mut Words) {
         Tag::Emphasis => out.marks.push((range, Mark::Italic)),
         Tag::Strikethrough => out.marks.push((range, Mark::Struck)),
         Tag::Link { dest_url, .. } => {
-            // A link's words may be shaped as code by themselves; a link reads as a link.
-            out.marks
-                .retain(|(r, m)| *m != Mark::Code || r.start < range.start);
+            // Words only shaped like code read as a link; words written as code stay code.
+            let text = &out.text;
+            out.marks.retain(|(r, m)| {
+                *m != Mark::Code || r.start < range.start || !is_machine(&text[r.clone()])
+            });
             out.links.push((range, dest_url.into_owned()));
         }
         _ => {}
@@ -424,6 +426,7 @@ mod tests {
         };
         assert_eq!(code("commit 3f9ab21c, see chat_history."), ["3f9ab21c", "chat_history"]);
         assert_eq!(code("run <id> now"), ["<id>"]);
+        assert_eq!(code("[`artifact:a`](artifact:a) [chat_history](https://x.dev)"), ["artifact:a"]);
         assert!(code("up-to-date, README.md, 1.2.3, e.g. e-mail, well-known 1234567").is_empty());
     }
 }
