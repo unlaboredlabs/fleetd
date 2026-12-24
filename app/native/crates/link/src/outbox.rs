@@ -34,6 +34,7 @@ wire! {
         by "by": Option<String>,
         mentions "mentions": Vec<MentionIn>,
         skills "skills": Vec<String>,
+        now "now": bool,
         files "files": Vec<Enclosed>,
         failed "failed": Option<String>,
     }
@@ -110,6 +111,7 @@ impl Out {
             .maybe(l.by.as_deref(), |o, q| o.str("by", q))
             .raw("mentions", &names(&l.mentions, true))
             .strs("skills", l.skills.iter().map(String::as_str))
+            .bool("now", l.now)
             .raw("files", &format!("[{}]", files.join(",")))
             .maybe(l.failed.as_deref(), |o, f| o.str("failed", f))
             .end();
@@ -183,6 +185,7 @@ impl Out {
                 .maybe((!l.skills.is_empty()).then_some(&l.skills), |o, all| {
                     o.strs("skills", all.iter().map(String::as_str))
                 })
+                .maybe(l.now.then_some(()), |o, _| o.bool("now", true))
                 .maybe(time_zone().as_deref(), |o, tz| o.str("tz", tz));
             return Step::Send(id, input.end());
         };
@@ -324,6 +327,7 @@ impl Outbox {
             by,
             mentions: say.mentions.into_iter().map(kept).collect(),
             skills: say.skills,
+            now: say.now,
             files,
             failed,
         });
@@ -459,7 +463,7 @@ mod tests {
     use super::*;
     use crate::store::tests::Temp;
 
-    /// Whom a message names outlives a restart, and the hub is told who by id alone.
+    /// Whom a message names, and that it can't wait, outlive a restart; the hub is told who by id alone.
     #[test]
     fn a_waiting_message_keeps_whom_it_names() {
         let dir = Temp::new("outbox-names");
@@ -481,6 +485,7 @@ mod tests {
                 },
             ],
             skills: vec!["tone".into()],
+            now: true,
             ..Say::default()
         };
         let told = say.mentions.clone();
@@ -491,7 +496,7 @@ mod tests {
         let [Step::Send(_, input)] = &steps[..] else {
             panic!("one call");
         };
-        let ids = r#""mentions":[{"kind":"bot","machineId":"devbox","projectId":"docs"},{"kind":"person","personId":"p1"}],"skills":["tone"]"#;
+        let ids = r#""mentions":[{"kind":"bot","machineId":"devbox","projectId":"docs"},{"kind":"person","personId":"p1"}],"skills":["tone"],"now":true"#;
         assert!(input.contains(ids), "{input}");
     }
 }

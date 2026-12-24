@@ -511,3 +511,107 @@ fn a_name_is_picked_from_the_list_and_sent() {
         (vec![ada], vec!["tone".to_string()])
     );
 }
+
+/// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.
+#[test]
+fn a_message_can_stop_the_step_the_bot_is_at() {
+    let sends = |working: bool, cmd: bool| {
+        let (mut rt, sent) = window(Message::default());
+        rt.state.bots[0].working = working;
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        rt.ime(rune::Ime::Commit("wait".into()));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.1);
+        let said = sent.try_iter().find_map(|c| match c {
+            Command::Send { say, .. } => Some((say.text, say.now)),
+            _ => None,
+        });
+        said.unwrap()
+    };
+    assert_eq!(sends(true, false), ("wait".into(), false));
+    assert_eq!(sends(true, true), ("wait".into(), true));
+    assert_eq!(sends(false, true), ("wait".into(), false));
+}
+
+/// "T5 finished" reads as what T5 is called, asked for once the workspace says it can name them, and leads to it.
+#[test]
+fn an_agent_is_read_by_its_name_and_opens() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        text: "T5".into(),
+        author: Author::Lead,
+        ..Message::default()
+    });
+    let hear = |rt: &mut Runtime<State>, event: Event| {
+        rt.update(move |s, tx| s.hear(event, tx));
+        rt.frame(1.1);
+        rt.presented("say.m1.0").expect("the bubble").0[2]
+    };
+    hear(&mut rt, Event::Features(vec!["names".into()]));
+    let asks = |c: Command| matches!(c, Command::Ask(calls::Ask::Plan(calls::plan::Ask::Name(ids))) if ids == ["T5"]);
+    assert!(sent.try_iter().any(asks));
+    let names = calls::plan::Heard::Names(vec![("T5".into(), "Write the share route".into())]);
+    let id = rt.presented("say.m1.0").expect("the bubble").0[2];
+    assert!(
+        hear(&mut rt, Event::Heard(calls::Heard::Plan(names))) > id + 80.0,
+        "its row is built again"
+    );
+    // Whether it is at work says how it is read.
+    let agents = calls::agents::Heard::Agents {
+        of: Some(bot()),
+        rows: Vec::new(),
+        old: false,
+        ahead: 0,
+    };
+    hear(&mut rt, Event::Heard(calls::Heard::Agents(agents)));
+    press(&mut rt, "say.m1.0");
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let asked: Vec<_> = sent.try_iter().collect();
+    let opens = |c: &Command| match c {
+        Command::Ask(calls::Ask::Agents(calls::agents::Ask::Open(Some(page)))) => {
+            format!("{page:?}").contains("T5")
+        }
+        _ => false,
+    };
+    assert!(asked.iter().any(opens), "{asked:?}");
+}
+
+/// Nobody presses the field first: what is typed once a chat has opened is a message to that bot.
+#[test]
+fn an_opened_chat_takes_the_keys() {
+    let (mut rt, _sent) = chat(Vec::new());
+    let typed = |rt: &mut Runtime<State>, words: &str| {
+        rt.update(|s, tx| {
+            ui::poll(s, 1.2, tx);
+        });
+        rt.frame(1.3);
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(1.4);
+    };
+    typed(&mut rt, "Ship it");
+    let other = BotId {
+        project: "site".into(),
+        ..bot()
+    };
+    rt.update(|s, _| {
+        assert_eq!(s.drafts.get(&bot()).map(String::as_str), Some("Ship it"));
+        let bots = [bot(), other.clone()].map(|id| Bot {
+            id,
+            ..Bot::default()
+        });
+        s.apply(Event::Bots(bots.to_vec()));
+        s.open_chat(other.clone(), None);
+    });
+    rt.frame(1.5);
+    typed(&mut rt, "And you");
+    rt.update(|s, _| assert_eq!(s.drafts.get(&other).map(String::as_str), Some("And you")));
+}

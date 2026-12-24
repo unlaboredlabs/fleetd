@@ -130,6 +130,11 @@ fn names(s: &mut State) {
                     ),
                 ),
             ),
+            says(
+                s,
+                6,
+                "T5 finished and `T9` reviews it now. **W8** has one agent left, T41 waits for the totals.",
+            ),
             Message {
                 from: Some(Box::new(origin.clone())),
                 ..human(2, "Is the new date format live for receipts?")
@@ -144,6 +149,16 @@ fn names(s: &mut State) {
     });
     s.me.id = "noor".into();
     s.features.push("chat_mentions".into());
+    let titles = [
+        ("T5", "Write the share route and its tests"),
+        ("T9", "Review the share route"),
+        ("W8", "Receipts in the new date format"),
+        ("T41", "Recount the totals of orders in two currencies"),
+    ];
+    let titles = titles.map(|(id, title)| (id.into(), title.into())).to_vec();
+    s.apply(Event::Heard(calls::Heard::Plan(calls::plan::Heard::Names(
+        titles,
+    ))));
     let bot = s.open.clone().unwrap();
     let one = |is: Mention| calls::names::One { is, picture: None };
     let people = ["Ada Lovelace", "Bao Nguyen", "Mira Sol"].map(|n| person(n, n));

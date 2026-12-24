@@ -250,6 +250,8 @@ pub struct Say {
     pub mentions: Vec<Mention>,
     /// The bot's skills its words name with `$`.
     pub skills: Vec<String>,
+    /// Stops the step the bot is at, so that it reads this at once.
+    pub now: bool,
 }
 
 /// A message quoted by another: its id, the bubble, and its first line.

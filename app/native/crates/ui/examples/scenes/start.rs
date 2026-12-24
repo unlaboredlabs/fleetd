@@ -22,6 +22,11 @@ pub const ALL: &[crate::Scene] = &[
         cloud(s, |_, _| {});
         hear(s, Heard::Repos(Ok(None)));
     }),
+    // Skipped for now: the chat's empty place leads back to it.
+    ("start-skipped", |s| {
+        cloud(s, |_, _| {});
+        s.turn(ui::screens::Screen::Chat);
+    }),
     ("start-repo-reading", |s| cloud(s, |_, _| {})),
     ("start-repo-pick", |s| {
         cloud(s, |_, _| {});

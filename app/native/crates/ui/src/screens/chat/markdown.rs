@@ -14,11 +14,11 @@ pub enum Mark {
     Italic,
     Struck,
     Code,
-    /// What an agent's or an order's id is called; its link opens it.
-    Name,
     /// Someone the message names, or me.
     Named,
     Me,
+    /// What an agent's or an order's id is called; its link opens it.
+    Name,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -33,9 +33,10 @@ impl Words {
     /// Each id that `name` knows, as its name.
     fn name(&mut self, name: &impl Fn(&str) -> Option<String>) {
         let all = &self.text;
+        // An id that is all of a code span is that id; within longer code it is code.
         let taken = |r: &Range<usize>| {
             let within = |o: &Range<usize>| o.start < r.end && r.start < o.end;
-            let code = self.marks.iter().any(|(o, m)| *m == Mark::Code && within(o));
+            let code = self.marks.iter().any(|(o, m)| *m == Mark::Code && o != r && within(o));
             code || self.links.iter().any(|(o, _)| within(o))
         };
         let found = refs::split(all).into_iter().filter_map(|part| match part {
@@ -50,6 +51,7 @@ impl Words {
         if found.is_empty() {
             return;
         }
+        self.marks.retain(|(o, m)| *m != Mark::Code || !found.iter().any(|(r, _)| r == o));
         let mut text = String::with_capacity(all.len() + 32 * found.len());
         let (mut from, mut put) = (0, Vec::with_capacity(found.len()));
         for (at, name) in &found {
@@ -80,17 +82,7 @@ impl Words {
 
 /// The agents and orders the words speak of by id, by their names, each a link to its page.
 pub fn name(blocks: &mut [Block], by: &impl Fn(&str) -> Option<String>) {
-    for block in blocks {
-        match block {
-            Block::Para(w) | Block::Head(w) => w.name(by),
-            Block::List { items, .. } => items.iter_mut().for_each(|i| name(&mut i.blocks, by)),
-            Block::Quote(inner) => name(inner, by),
-            Block::Table { head, rows, .. } => {
-                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(|w| w.name(by));
-            }
-            Block::Code { .. } | Block::Rule => {}
-        }
-    }
+    blocks.iter_mut().for_each(|b| b.each(&mut |w| w.name(by)));
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -532,18 +524,18 @@ mod tests {
     #[test]
     fn an_agents_name_stands_where_its_id_was() {
         let by = |id: &str| (id == "T5").then(|| "Write the share route".to_string());
-        let mut blocks = read("T5 has **all of** it, T9 not, and `T5` is code; T5 [ends](https://x.dev).");
+        let mut blocks = read("T5 has **all of** it, T9 not, and `T5 x` is code; `T5` [ends](https://x.dev).");
         name(&mut blocks, &by);
         let Block::Para(w) = &blocks[0] else { panic!("{blocks:?}") };
         assert_eq!(
             w.text,
-            "Write the share route has all of it, T9 not, and T5 is code; Write the share route ends."
+            "Write the share route has all of it, T9 not, and T5 x is code; Write the share route ends."
         );
         let names = w.marks.iter().filter(|(_, m)| *m == Mark::Name).map(|(r, _)| &w.text[r.clone()]);
         assert_eq!(names.collect::<Vec<_>>(), ["Write the share route"; 2]);
         // What stood after a name is still what it was.
         let of = |mark: Mark| w.marks.iter().find(|(_, m)| *m == mark).map(|(r, _)| &w.text[r.clone()]);
-        assert_eq!((of(Mark::Strong), of(Mark::Code)), (Some("all of"), Some("T5")));
+        assert_eq!((of(Mark::Strong), of(Mark::Code)), (Some("all of"), Some("T5 x")));
         let links: Vec<_> = w.links.iter().map(|(r, to)| (&w.text[r.clone()], to.as_str())).collect();
         assert!(links.contains(&("ends", "https://x.dev")) && links.contains(&("Write the share route", "T5")));
     }

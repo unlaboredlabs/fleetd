@@ -122,7 +122,10 @@ impl State {
                 let first = first.map(|b| b.id.clone());
                 let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
                 if let Some(bot) = first.filter(|_| !listed) {
+                    // In the place of one that is gone, nobody asked for it.
+                    let hail = self.open.is_none();
                     self.show(bot.clone());
+                    self.screens.chat.hail = hail;
                     self.send(Command::Open(bot));
                 }
             }
@@ -190,6 +193,7 @@ impl State {
             }
             Event::Features(all) => {
                 self.features.clone_from(&all);
+                crate::screens::chat::served(self);
                 self.cards.features(all);
             }
             Event::Clone {

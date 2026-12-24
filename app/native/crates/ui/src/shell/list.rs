@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 use link::model::{Bot, HIDDEN, Section};
-use rune::{Color, Cx, El, PointerPress, Span, Tx, col, el, memo, rich, row, text};
+use rune::{Color, Cx, El, Key, KeyEvent, PointerPress, Span, Tx, col, el, memo, rich, row, text};
 
 use super::order::{self, BOTS, Dot, Line};
 use super::place::{self, Lift, Over, Placed, Thing, What};
@@ -504,10 +504,40 @@ fn acts(el: El, b: &Bot, at: [f32; 2]) -> El {
     let el = grab(el, What::Bot(b.id.clone()), at, move |s, _| {
         s.open_chat(open.clone(), None);
     });
+    let el = match b.pin {
+        Some(_) => el.on_key(moves(b)),
+        None => el,
+    };
     el.on_secondary_press(move |s: &mut State, p: PointerPress, _| {
         let (id, name) = (id.clone(), title.clone());
         s.menu = Some(Menu::at(p, title.clone(), move |s| bot_menu(s, &id, &name)));
     })
+}
+
+/// Alt and an arrow move a pin among the others.
+fn moves(b: &Bot) -> impl Fn(&mut State, &KeyEvent, &mut Tx) -> bool + 'static {
+    let (id, title) = (b.id.clone(), b.title.clone());
+    move |s, e, tx| {
+        let line = order::columns(order::pins(s).len()) as isize;
+        let by = match e.key {
+            Key::Left => -1,
+            Key::Right => 1,
+            Key::Up => -line,
+            Key::Down => line,
+            _ => return false,
+        };
+        if !e.mods.alt || e.mods.cmd || e.mods.ctrl || e.mods.shift {
+            return false;
+        }
+        if !place::step(s, &id, by) {
+            let end = if by < 0 { "first" } else { "last" };
+            tx.announce(
+                format!("{title} is already {end}"),
+                rune::LiveRegion::Polite,
+            );
+        }
+        true
+    }
 }
 
 /// The same menu under the name over its chat.

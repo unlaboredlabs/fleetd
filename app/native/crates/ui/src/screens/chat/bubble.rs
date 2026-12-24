@@ -3,9 +3,9 @@
 use link::model::{Author, Block, Bot, Image, Mention, Message, Named, Part, Quote, Relay};
 use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 
-use super::markdown;
+use super::{ids, markdown};
 use super::prose::{self, Ink};
-use super::{Look, blocks, picture, reply};
+use super::{Look, blocks, picture, reply, rows};
 use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
@@ -358,6 +358,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     };
     let mut read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
     markdown::named(&mut read, &m.mentions, &s.me.id);
+    ids::name(s, &mut read);
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
     let out = col().max_w(most).px(14.0).py(9.0).corners(corners).fill(fill);
@@ -574,7 +575,8 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
     let body = open.then(|| {
         let mut list = col().w_full().max_w(560.0).mt(6.0).gap(6.0);
         for m in all {
-            let read = markdown::said(&m.text);
+            let mut read = markdown::said(&m.text);
+            ids::name(s, &mut read);
             let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
             let head = format!("{head} {}", words::clock(m.at, l.h24));
             list = list.child(
@@ -600,25 +602,22 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 }
 
 /// A line of the hub's own, centred and quiet.
-pub fn event(m: &Message, l: &Look) -> El {
+pub fn event(s: &State, m: &Message, l: &Look) -> El {
     let t = l.t;
     let words = match m.text.trim() {
         "" => "A request this app can't show yet. Answer it in today's fleetd app.",
         words => words,
     };
+    let mut read = markdown::said(words);
+    ids::name(s, &mut read);
+    let ink = Ink { text: t.quiet, ..Ink::page(t, &s.screens.chat.flips) };
+    let style = rune::TextStyle::new(12.0, 400.0).lh(18.0);
     row()
         .w_full()
         .pt(16.0)
         .justify_center()
         .gap(8.0)
-        .child(
-            text(words.to_string())
-                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
-                .color(t.quiet)
-                .wrap()
-                .selectable(true)
-                .max_w(480.0),
-        )
+        .child(col().max_w(480.0).child(prose::blocks(ink, &format!("{}.", rows::key(m)), &read, style)))
         .child(
             text(crate::words::clock(m.at, l.h24))
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))

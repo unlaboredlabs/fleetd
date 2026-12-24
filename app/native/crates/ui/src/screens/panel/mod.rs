@@ -234,7 +234,7 @@ pub(crate) fn at_work<'a>(s: &'a App, task: Option<&str>, thread: Option<&str>) 
 }
 
 /// What an agent or an order is called.
-fn name(s: &App, id: &str) -> Option<String> {
+pub(super) fn name(s: &App, id: &str) -> Option<String> {
     let mine = &s.screens.panel;
     let listed = || {
         let all = mine.agents.by.values().flatten().map(|a| &a.lane);

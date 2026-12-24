@@ -5,6 +5,7 @@ pub(crate) mod blocks;
 pub(crate) mod bubble;
 pub(crate) mod composer;
 mod keys;
+mod ids;
 pub(crate) mod markdown;
 mod names;
 pub mod picture;
@@ -29,7 +30,8 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, 
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{self, Kind, icon_button};
+use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
@@ -55,6 +57,10 @@ pub struct State {
     places: HashMap<String, String>,
     /// Counts each message's changes, so that a row is built again only when its own words changed.
     seen: HashMap<String, u32>,
+    /// The agents and orders the messages speak of.
+    ids: ids::Ids,
+    /// The chat has just come on show: what is typed now is for it.
+    pub(crate) hail: bool,
     /// The first page is here: an empty chat is empty then.
     heard: bool,
     /// The last message of mine.
@@ -155,6 +161,7 @@ impl State {
 
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
+        self.hail = true;
         self.heard = false;
         self.asked = false;
         self.sought = None;
@@ -173,6 +180,7 @@ impl State {
         self.sight = 0..0;
         self.inside = false;
         self.seen.clear();
+        self.ids = ids::Ids::default();
         self.places.clear();
         self.flips.clear();
         self.rows.clear();
@@ -196,6 +204,7 @@ impl State {
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);
+        self.ids.read(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
@@ -303,10 +312,15 @@ pub(crate) fn refresh(s: &mut App) {
         }
     }
     files::wanted(s);
+    ids::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
 pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if s.screens.chat.hail && s.menu.is_none() && screens::shown(s) == Screen::Chat {
+        s.screens.chat.hail = false;
+        tx.focus(composer::FIELD, false);
+    }
     beside::tick(s, now, tx)
 }
 
@@ -420,6 +434,7 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
             reply_to: m.reply_to,
             files,
             mentions: m.mentions,
+            now: false,
         },
     });
 }
@@ -533,6 +548,12 @@ pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
     names::heard(s, heard);
 }
 
+/// What the hub can do was said: there is a connection.
+pub(crate) fn served(s: &mut App) {
+    s.screens.chat.ids.again();
+    ids::wanted(s);
+}
+
 fn older(s: &mut App) {
     let chat = &mut s.screens.chat;
     if chat.asked || !s.more {
@@ -549,7 +570,7 @@ fn older(s: &mut App) {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let Some(bot) = open_bot(s) else {
-        return none(s, t);
+        return none(s, cx, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
     let side = side + super::panel::width(s, cx);
@@ -619,7 +640,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let blocks = super::blocks::seen(s, m, key, &look);
                 let files = (files::moves(s, m), files::seen(s, m));
-                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, blocks);
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -629,7 +650,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let all = &s.messages[from..to];
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open);
+                let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
@@ -638,9 +660,9 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let key = rows::key(&s.messages[at]);
                 let card = cards.borrow_mut().remove(key);
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
-                col().w_full().items_start().pt(16.0).children(card)
+                col().w_full().items_start().pt(3.0).children(card)
             }
-            Row::Event(at) => bubble::event(&s.messages[at], &look),
+            Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
@@ -759,7 +781,7 @@ fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
         _ => None,
     });
     let made = near.filter_map(|m| {
-        let card = crate::screens::cards::card(s, m, cx)?;
+        let card = screens::cards::card(s, m, cx)?;
         Some((rows::key(m).to_string(), card))
     });
     Rc::new(RefCell::new(made.collect()))
@@ -811,18 +833,22 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-fn none(s: &App, t: &'static Theme) -> El {
+fn none(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
     } else {
         ""
     };
+    let start = |s: &mut App, _: &mut Tx| screens::start::open(s);
+    let start = || kit::button(cx, "chat.start", "Get started", Kind::Primary, start).build();
     col()
         .key("chat")
         .w_full()
         .h_full()
         .center()
+        .gap(12.0)
         .child(text(says).font(theme::md()).color(t.quiet))
+        .children(screens::start::offered(s).then(start))
 }
 
 const STARTERS: [&str; 3] = [
