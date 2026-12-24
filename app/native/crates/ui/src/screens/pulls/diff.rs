@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use link::calls::pulls::{Ask, File, Kind, Line, One, Pull, Read};
+use link::calls::pulls::{Ask, File, Kind, One, Pull, Read};
 use link::model::Conn;
 use rune::{
     Align, Color, Cx, El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text,
@@ -14,7 +14,7 @@ use super::changes::{At, Changes, NONE, Open, Sheet, Want, head_key};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Button, Kind as Press};
+use crate::kit::{self, Button, Kind as Press, Selects};
 use crate::screens::chat::code;
 use crate::theme::{self, Theme};
 
@@ -336,10 +336,11 @@ fn one(of: &Rc<Of>, at: At, look: Look) -> El {
                     return half.fill(t.hover);
                 }
                 let l = &sheet.page.lines[i as usize];
-                half.fill(ground(t, l))
+                let (words, spans) = coloured(t, site, open, sheet, i as usize);
+                half.fill(ground(t, l.kind))
                     .child(number(t, if old { l.old } else { l.new }))
-                    .child(mark(t, l))
-                    .child(code(t, site, open, sheet, i as usize))
+                    .child(mark(t, l.kind))
+                    .child(code(t, words, spans))
             };
             row()
                 .w_full()
@@ -414,12 +415,16 @@ fn head(of: &Rc<Of>, i: usize, open: &Open, t: &'static Theme) -> El {
     col().w_full().fill(t.bg).sticky_top(0.0).child(bar)
 }
 
-/// Where a run of lines starts, with what stands around it: "Line 120 · fn main".
 fn hunk(t: &Theme, sheet: &Sheet, i: usize) -> El {
     let l = &sheet.page.lines[i];
-    let at = [l.new, l.old].into_iter().find(|n| *n > 0);
+    hunk_line(t, l.old, l.new, sheet.page.words(i))
+}
+
+/// Where a run of lines starts, with what stands around it: "Line 120 · fn main".
+pub(crate) fn hunk_line(t: &Theme, old: u32, new: u32, around: &str) -> El {
+    let at = [new, old].into_iter().find(|n| *n > 0);
     let at = at.map(|n| format!("Line {n}"));
-    let around = Some(sheet.page.words(i).trim().to_string()).filter(|w| !w.is_empty());
+    let around = Some(around.trim().to_string()).filter(|w| !w.is_empty());
     let says: Vec<String> = at.into_iter().chain(around).collect();
     row().w_full().py(2.0).px(12.0).fill(t.inset).child(
         text(says.join(" · "))
@@ -434,22 +439,28 @@ fn line(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> El {
     if l.kind == Kind::Hunk {
         return hunk(t, sheet, i);
     }
+    let (words, spans) = coloured(t, site, open, sheet, i);
+    code_line(t, l.kind, [l.old, l.new], words, spans)
+}
+
+/// A line of a diff in one column: its numbers in the old and the new file (0: none there), its mark and its words.
+pub(crate) fn code_line(t: &Theme, kind: Kind, [old, new]: [u32; 2], words: String, spans: Vec<Span>) -> El {
     row()
         .w_full()
         .min_h(LINE)
-        .fill(ground(t, l))
-        .child(number(t, l.old))
-        .child(number(t, l.new))
-        .child(mark(t, l))
-        .child(code(t, site, open, sheet, i))
+        .fill(ground(t, kind))
+        .child(number(t, old))
+        .child(number(t, new))
+        .child(mark(t, kind))
+        .child(code(t, words, spans))
 }
 
 fn style() -> TextStyle {
     theme::sm().mono()
 }
 
-fn ground(t: &Theme, l: &Line) -> Color {
-    match l.kind {
+fn ground(t: &Theme, kind: Kind) -> Color {
+    match kind {
         Kind::Added => t.diff_add,
         Kind::Removed => t.diff_del,
         _ => Color::TRANSPARENT,
@@ -467,8 +478,8 @@ fn number(t: &Theme, n: u32) -> El {
         .a11y_hidden()
 }
 
-fn mark(t: &Theme, l: &Line) -> El {
-    let (says, color) = match l.kind {
+fn mark(t: &Theme, kind: Kind) -> El {
+    let (says, color) = match kind {
         Kind::Added => ("+", t.success),
         Kind::Removed => ("−", t.danger),
         _ => ("", t.quiet),
@@ -480,8 +491,7 @@ fn mark(t: &Theme, l: &Line) -> El {
         .w(2.0 * CH)
 }
 
-/// A line's words. A long one goes on under itself, a little further in.
-fn code(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> El {
+fn coloured(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> (String, Vec<Span>) {
     let mut words = sheet.page.words(i).to_string();
     let mut spans = sheet.colours(t, code::of_file(&open.file.path), i);
     if sheet.page.lines[i].cut {
@@ -489,6 +499,11 @@ fn code(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> El {
         words.push_str(&format!(" … cut, open on {site} for the whole line"));
         spans.push(Span::new(from, words.len()).color(t.faint));
     }
+    (words, spans)
+}
+
+/// A line's words. A long one goes on under itself, a little further in.
+fn code(t: &Theme, words: String, spans: Vec<Span>) -> El {
     rich(words, spans)
         .font(style())
         .color(t.text)
@@ -499,8 +514,7 @@ fn code(t: &Theme, site: &str, open: &Open, sheet: &Sheet, i: usize) -> El {
         .min_w(0.0)
         .pl(4.0 * CH)
         .pr(12.0)
-        .selectable(true)
-        .selection_color(t.accent.alpha(0.28))
+        .selects(t)
         .copy_breaks(1, 1)
 }
 

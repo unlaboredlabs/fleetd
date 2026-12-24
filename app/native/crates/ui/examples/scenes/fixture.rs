@@ -218,6 +218,11 @@ pub fn load(name: &str, open: &str) -> State {
     s
 }
 
+/// The hub's answers to what the window asks for once it is up, each at its time in milliseconds.
+pub fn answers(events: Vec<(f64, Event)>) {
+    LATER.set((None, events));
+}
+
 /// Gives the window what has come due. The clock starts with the first call.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     LATER.with_borrow_mut(|(start, later)| {

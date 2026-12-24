@@ -395,7 +395,14 @@ fn it_shows_what_the_list_knows_then_the_rest_and_its_changes_without_a_wait() {
     for key in ["pd.0", "pd.1", "pd.1.1"] {
         assert!(rt.presented(key).is_some(), "no {key}");
     }
+    assert!(<super::State as screens::Part>::wide(&rt.state, Tab::Shipping));
     assert_eq!(asked(&sent), [Ask::Open(Some((bot(), pull())), true)]);
+    // Back goes a step at a time.
+    let mut back = || {
+        let went = <super::State as screens::Part>::back(&mut rt.state, Tab::Shipping, &mut Tx::default());
+        (went, <super::State as screens::Part>::wide(&rt.state, Tab::Shipping))
+    };
+    assert_eq!([back(), back(), back()], [(true, false), (true, false), (false, false)]);
 }
 
 #[test]
@@ -428,4 +435,47 @@ fn one_files_lines_show_in_a_page_of_somebody_elses() {
     assert!(rt.presented("diff.retry.src/pay.ts").is_none());
     assert!(rt.presented("diff.rows").is_some());
     assert_eq!(asked(&sent), []);
+}
+
+#[test]
+fn a_card_in_a_chat_reads_through_the_same_door() {
+    let (mut rt, sent) = window(&[]);
+    asked(&sent);
+    let s = &mut rt.state;
+    let repo = pull().repo;
+    super::want(s, &repo, 233);
+    super::want(s, &repo, 233);
+    assert_eq!(asked(&sent), [Ask::Cards(vec![pull()])]);
+    assert!(super::known(s, &repo, 233).is_none());
+    hear(s, Heard::One(pull(), Err("no".into())));
+    assert_eq!(super::known(s, &repo, 233).map(|k| k.is_err()), Some(true));
+    hear(s, Heard::One(pull(), Ok(Box::new(of(&one_json("", ""))))));
+    let title = super::known(s, &repo, 233).and_then(|k| Some(k.ok()?.row.title.as_str()));
+    assert_eq!(title, Some("Stop charging twice on retry"));
+    // As many as a chat shows at once are kept true, not each it ever showed.
+    (0..60).for_each(|n| super::want(s, &repo, n));
+    assert_eq!(s.screens.pulls.cards.len(), super::CARDS);
+    <super::State as screens::Part>::bot(s);
+    assert_eq!(asked(&sent).last(), Some(&Ask::Cards(Vec::new())));
+}
+
+#[test]
+fn cards_that_are_read_push_out_neither_each_other_nor_the_changes_on_show() {
+    let (mut rt, _sent) = window(&[]);
+    let s = &mut rt.state;
+    let repo = pull().repo;
+    s.screens.pulls.opened.0 = Some((bot(), pull()));
+    let files = r#"{"files":[{"path":"a.rs","status":"modified","additions":1,"deletions":0}],"total":1}"#;
+    hear(s, Heard::Files(pull(), 0, Ok(of::<Files>(files))));
+    let cards = super::CARDS as u32;
+    (0..cards).for_each(|n| super::want(s, &repo, n));
+    for number in (0..cards).chain(1000..1040) {
+        let repo = repo.clone();
+        hear(s, Heard::One(Pull { repo, number }, Err("no".into())));
+    }
+    assert!((0..cards).all(|n| super::known(s, &repo, n).is_some()));
+    let kept = &s.screens.pulls.kept;
+    assert_eq!(kept.len(), super::KEEP);
+    let open = kept.iter().find(|k| k.0 == pull()).expect("the open one");
+    assert_eq!(open.1.changes.files.len(), 1);
 }

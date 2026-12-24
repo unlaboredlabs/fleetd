@@ -35,16 +35,13 @@ pub enum Block {
         repo: String,
         number: u64,
         title: String,
-        /// open, merged, closed, draft; empty while unknown.
-        state: String,
         /// It stands for the changes themselves: they open there.
         changes: bool,
     },
+    /// By its task's id, or by its thread's.
     Agent {
         id: String,
-        title: String,
-        /// The hub's word: working, done, failed, waiting, queued…
-        state: String,
+        thread: bool,
     },
     Checklist {
         title: String,
@@ -170,13 +167,11 @@ pub fn read(b: Json<'_>) -> Option<Block> {
         "agent" => match (word(b, "taskId"), b.get("threadRef")) {
             (Some(id), None) => Block::Agent {
                 id: id.into_owned(),
-                title: String::new(),
-                state: String::new(),
+                thread: false,
             },
             (None, Some(thread)) => Block::Agent {
                 id: word(thread, "threadId")?.into_owned(),
-                title: String::new(),
-                state: String::new(),
+                thread: true,
             },
             _ => return None,
         },
@@ -246,7 +241,6 @@ fn pull(b: Json<'_>, changes: bool) -> Option<Block> {
         repo: word(b, "repo")?.into_owned(),
         number: b.get("number")?.u64()?,
         title: word(b, "title").unwrap_or_default().into_owned(),
-        state: String::new(),
         changes,
     })
 }
@@ -276,7 +270,6 @@ mod tests {
             repo: "a/b".into(),
             number: 4,
             title: String::new(),
-            state: String::new(),
             changes,
         };
         assert_eq!(
