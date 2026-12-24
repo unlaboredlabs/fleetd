@@ -218,6 +218,15 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 4))?;
         out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
     }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("scroll:")) {
+        let (at, long) = part.split_once(':').unwrap_or((part, "4"));
+        let (x, y) = at.split_once(',').ok_or("scroll:<x>,<y>:<for s>")?;
+        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("list", &drawn, took, cpu_ms(pid)? - before));
+        out.push(format!("\"listPssMb\":{:.1}", memory(pid).0));
+    }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part
             .split_once(':')

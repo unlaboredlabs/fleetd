@@ -306,7 +306,8 @@ fn one(s: &App, look: &Look, key: &str, m: &Letter, open: bool) -> El {
     let small = if state.strong { theme::xs().strong() } else { theme::xs() };
     let id = m.id.clone();
     let words = plain(s, m.text.lines().next().unwrap_or_default());
-    let glyph = if state.failed { &icons::BAN } else { &icons::MESSAGE_SQUARE };
+    let unread = |t: &Recipient| matches!(t.outcome, Outcome::NotWoken | Outcome::Refused);
+    let glyph = if m.to.iter().any(unread) { &icons::BAN } else { &icons::MESSAGE_SQUARE };
     let route = parts::route(&who, theme::sm().medium(), t.text).grow(1.0);
     let when = text(look.short(m.at.0))
         .font(parts::figures(theme::xs()))

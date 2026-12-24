@@ -159,10 +159,15 @@ pub fn said(s: &App, bot: &BotId, words: &str, style: TextStyle, color: Color) -
             Part::Id(of, id) => (of, id),
         };
         let (name, opens) = named(s, bot, of, id);
+        let chip = name.is_some() || opens;
+        // Its fill reaches past its letters: a thin space keeps it off the word before.
+        if chip && all.ends_with(' ') {
+            all.push('\u{2009}');
+        }
         let start = all.len();
         all.push_str(name.as_deref().unwrap_or(id));
         let mut link = Link::new(start..all.len(), id).help(format!("{} {id}", of.noun()));
-        if name.is_some() || opens {
+        if chip {
             spans.push(
                 Span::new(start, all.len())
                     .weight(500.0)

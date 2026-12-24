@@ -2,7 +2,7 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [rest] [keys] [scroll] [watch:<from s>:<for s>] -- <program> <args…>`, one JSON line out:
+//! `probe [start] [click:<x>,<y>] [rest] [keys] [scroll] [scroll:<x>,<y>:<for s>] [watch:<from s>:<for s>] -- <program> <args…>`, one JSON line out:
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
 //!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
 //! - click:<x>,<y>: opens a chat in the list before the parts below;
@@ -10,6 +10,7 @@
 //!   pictures drawn;
 //! - keys: 100 letters 60 ms apart into the box at the bottom, each from the press to the picture with the letter;
 //! - scroll: 4 s of wheel turns, 16 ms apart, back through the chat: pictures a second, the longest wait, processor time;
+//! - scroll:<x>,<y>:<for s>: the same down a list under that point, and the memory it has then;
 //! - watch: the same without touching anything, for a streaming answer.
 //!
 //! Linux with an X server only (Xvfb in CI). `BENCH_SHOT=<file>` keeps the last picture as a PPM; `BENCH_BOX` is
