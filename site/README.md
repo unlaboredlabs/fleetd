@@ -132,7 +132,7 @@ hold a private id; ours are `fleetd`, and a name that looks like an id or has an
 Home and pricing ask one question, in the page's flow and below what is on screen: may we replay the visit and know the
 browser again. Everyone is asked, wherever they are, so nobody's country has to be guessed. A no (or Global Privacy
 Control) leaves only the plain count. After a yes the events go to `/visit/event` under a random id kept in local storage
-and with `consented: true`, sign-up links take that id along as `vid`, and `replay.js` loads PostHog's recorder:
+and with `consented: true` (the yes itself is `replays_accepted`, not another `$pageview`), sign-up links take that id along as `vid`, and `replay.js` loads PostHog's recorder:
 `posthog-js`, pinned in `docs/site/package.json` and copied into `dist/posthog/` by the build. It sends replays and
 nothing else, through `/visit/s/`, with every text, input, picture and attribute that could say something masked in the
 browser. `/privacy` shows the answer and changes it. After a new version of `posthog-js`, run the check below: it unpacks

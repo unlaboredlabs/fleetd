@@ -99,6 +99,8 @@
   };
   const ALLOWED = {
     $pageview: {},
+    // A yes to replays: the visit goes on under an id from here. The page was counted when it opened.
+    replays_accepted: {},
     site_click: { target: oneOf("sign_up", "sign_in", "download", "copy_install", "pricing", "docs") },
     $exception: { $exception_list: Array.isArray },
   };
@@ -246,7 +248,7 @@
   if (document.prerendering) document.addEventListener("prerenderingchange", visit, { once: true });
   else visit();
   // Back or Forward to a page the browser kept as it was.
-  addEventListener("pageshow", (e) => e.persisted && visit());
+  addEventListener("pageshow", (e) => e.persisted && (settle(), visit()));
 
   // ---- Clicks ----------------------------------------------------------------------------------------------------------
 
@@ -368,15 +370,23 @@
     replays = undefined;
     if (kept(VISITOR)) localStorage.removeItem(VISITOR);
   }
-  // Said in another tab.
-  addEventListener("storage", (e) => e.key === ANSWER && (answer() === "yes" ? record() : stop()));
+  /** Shows the answer on this page's choice, when it has one. */
+  let show = () => {};
+  /** Brings this page in line with an answer given elsewhere: in another tab, or while the browser kept this page aside. */
+  function settle() {
+    if (answer() === "yes") record();
+    else stop();
+    show();
+  }
+  // Without a key: everything was cleared.
+  addEventListener("storage", (e) => (e.key === ANSWER || e.key === null) && settle());
 
   function say(yes) {
     const before = answer();
     localStorage.setItem(ANSWER, yes ? `yes:${new Date().toISOString().slice(0, 10)}` : "no");
     if (!yes) stop();
     else if (before !== "yes") {
-      visit(); // under the new id, so that the visit is there even if they leave right now
+      send("replays_accepted", {}); // now, so that the visit is there under its id even if they leave right away
       record();
     }
   }
@@ -410,7 +420,7 @@
   /** On /privacy: always there, showing the answer so far. */
   function change(row) {
     const buttons = ask(row);
-    const show = () => buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(answer() === (i ? "yes" : "no"))));
+    show = () => buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(answer() === (i ? "yes" : "no"))));
     buttons.forEach((b, i) => b.addEventListener("click", () => (say(i === 1), show())));
     if (never) {
       row.querySelector("p").innerHTML = "<b>Your browser says no for you.</b> It sends Global Privacy Control, so we don’t replay your visit or recognize this browser.";
@@ -425,6 +435,7 @@
     const row = document.createElement("aside");
     const buttons = ask(row);
     row.classList.add("w", "offer");
+    show = () => answer() !== undefined && row.remove();
     buttons.forEach((b, i) =>
       b.addEventListener("click", () => {
         say(i === 1);
@@ -452,5 +463,5 @@
   const row = document.querySelector("[data-replays]");
   const spots = { "/": ".fac, .fac + section, .foot", "/pricing": ".foot" }[page];
   if (works && row) change(row);
-  else if (works && spots && answer() === undefined) idle(() => offer(document.querySelectorAll(spots)));
+  else if (works && spots && answer() === undefined) idle(() => answer() === undefined && offer(document.querySelectorAll(spots)));
 })();

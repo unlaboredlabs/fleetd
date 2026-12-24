@@ -12,6 +12,7 @@
 //   - after a no to replays, or with Global Privacy Control, only the plain count is left, and the choice stays away;
 //   - after a yes, and not before, the recorder loads and the visit goes under a random id; a replay holds none of the
 //     page's words, and changing to no on /privacy ends it and removes the id;
+//   - an answer shows on every page already open, and one page opened is one view, a yes or not;
 //   - the choice appears below what is on screen, its two buttons the same;
 //   - a policy page opened inside the phone app (?app=1), a preview, and a robot send nothing;
 //   - with PostHog down or visit.js blocked, the page and its links work.
@@ -51,7 +52,8 @@ if (!fs.existsSync(path.join(SITE, "docs", "index.html"))) throw new Error("buil
 const name = process.env.CHROME ?? ["google-chrome", "chromium", "chromium-browser"].find((n) => spawnSync("sh", ["-c", `command -v ${n}`]).status === 0);
 if (!name) throw new Error("no Chrome: set $CHROME or put google-chrome or chromium on PATH");
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "site-visit-"));
-const chrome = spawn(name, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"], {
+// No name resolves: a request this check no longer holds, as when it is cut off, fails instead of reaching the real site.
+const chrome = spawn(name, ["--headless=new", "--host-resolver-rules=MAP * ~NOTFOUND", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"], {
   stdio: ["ignore", "ignore", "pipe"],
   detached: true,
 });
@@ -62,6 +64,7 @@ const kill = () => {
   } catch {}
 };
 process.on("exit", () => (kill(), fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })));
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
 const endpoint = await new Promise((resolve, reject) => {
   let err = "";
   const timer = setTimeout(() => reject(new Error(`Chrome didn't start in 120 s:\n${err}`)), 120_000);
@@ -116,9 +119,10 @@ const assets = (script) => ({
   },
 });
 
-/** A new visitor, in a browser profile of their own: `counted` is what PostHog got, `requests` every address asked for. */
-async function visitor({ agent = AGENT, posthog = () => new Response("{}"), blocked = [], before = "", script = "", size: [width, height] = [1280, 800] } = {}) {
-  const { browserContextId } = await cdp("Target.createBrowserContext");
+/** A new visitor, in a browser profile of their own, or another tab of the visitor `beside`: `counted` is what PostHog
+ * got, `requests` every address asked for. */
+async function visitor({ agent = AGENT, posthog = () => new Response("{}"), blocked = [], before = "", script = "", size: [width, height] = [1280, 800], beside } = {}) {
+  const { browserContextId } = beside ?? (await cdp("Target.createBrowserContext"));
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   const on = (method, params) => cdp(method, params, sessionId);
@@ -185,6 +189,7 @@ async function visitor({ agent = AGENT, posthog = () => new Response("{}"), bloc
   };
   const at = (test) => until(`the page at ${test}`, () => run("document.readyState === 'complete' && location.href").then((href) => href && test(href) && href, () => false));
   return {
+    browserContextId,
     counted,
     replayed,
     requests,
@@ -455,6 +460,39 @@ const checks = {
     assert.equal(await v.run("!!document.querySelector('.replays')"), false);
     await v.close();
   },
+  async "an answer given on another page or in another tab shows on the pages already open"() {
+    const offered = "!!document.querySelector('.replays')";
+    const pressed = "document.querySelector('.replays [aria-pressed=\"true\"]')?.textContent";
+    const v = await visitor();
+    await v.open("https://fleetd.sh/");
+    await until("the choice", () => v.run(offered));
+    await v.run("window.same = true; document.querySelector('.replays a').click()");
+    await v.at((href) => href.includes("/privacy"));
+    await say(v, "No");
+    await v.run("history.back()");
+    await v.at((href) => href === "https://fleetd.sh/");
+    assert.equal(await v.run("window.same"), true, "the browser kept the page");
+    await until("the answered choice to go", async () => !(await v.run(offered)));
+    await v.close();
+
+    const home = await visitor();
+    await home.open("https://fleetd.sh/");
+    await until("the choice", () => home.run(offered));
+    const privacy = await visitor({ beside: home });
+    await privacy.open("https://fleetd.sh/privacy");
+    const other = await visitor({ beside: home });
+    await other.open("https://fleetd.sh/pricing");
+    await until("the choice", () => other.run(offered));
+    await say(home, "Yes");
+    await until("Yes on /privacy", () => privacy.run(`${pressed} === "Yes"`));
+    await until("the other tab's choice to go", async () => !(await other.run(offered)));
+    await say(privacy, "No");
+    await until("No on /privacy", () => privacy.run(`${pressed} === "No"`));
+    await until("the id to go", () => home.run("!localStorage['fleetd-visitor']"));
+    await home.run("localStorage.clear()");
+    await until("no answer on /privacy", () => privacy.run(`!${pressed}`));
+    await home.close();
+  },
   async "Global Privacy Control is a no: no choice, nothing stored"() {
     const v = await visitor({ before: "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true })" });
     await v.open("https://fleetd.sh/");
@@ -476,6 +514,7 @@ const checks = {
     await say(v, "Yes");
     await v.counts(2);
     const [, { distinct_id: id, properties }] = v.counted;
+    assert.deepEqual(v.events(), ["$pageview /", "replays_accepted /"], "one page opened is one view");
     assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4/u);
     const { $raw_user_agent: agent, $cookieless_mode: cookieless, utm_medium: medium, utm_campaign: campaign, ...common } = FIELDS;
     assert.deepEqual(properties, { ...common, $referring_domain: "$direct", consented: true, $session_id: properties.$session_id });
@@ -545,7 +584,7 @@ const checks = {
     const href = await v.at((at) => at.includes("app.fleetd.dev"));
     await v.counts(3);
     const [, after, click] = v.counted;
-    assert.deepEqual([after.event, after.properties.consented, click.properties.target], ["$pageview", true, "sign_up"]);
+    assert.deepEqual([after.event, after.properties.consented, click.properties.target], ["replays_accepted", true, "sign_up"]);
     assert.equal(click.distinct_id, after.distinct_id);
     assert.equal(href, `https://app.fleetd.dev/?sign-up&utm_source=x&vid=${after.distinct_id}`);
     await v.close();
@@ -598,16 +637,20 @@ if (process.argv.includes("--pictures")) {
   process.exit(0);
 }
 
-// Side by side: each has visitors of its own, in browser profiles of their own.
+// Side by side, as many as there are cores: each has visitors of its own, in browser profiles of their own.
 let failures = 0;
+const left = Object.entries(checks);
 await Promise.all(
-  Object.entries(checks).map(async ([what, check]) => {
-    try {
-      await check();
-      console.log(`ok  ${what}`);
-    } catch (error) {
-      failures += 1;
-      console.error(`not ok  ${what}\n${error.stack}`);
+  Array.from({ length: os.availableParallelism() }, async () => {
+    for (let next = left.shift(); next; next = left.shift()) {
+      const [what, check] = next;
+      try {
+        await check();
+        console.log(`ok  ${what}`);
+      } catch (error) {
+        failures += 1;
+        console.error(`not ok  ${what}\n${error.stack}`);
+      }
     }
   }),
 );
