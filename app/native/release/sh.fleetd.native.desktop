@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=fleetd native
+Comment=An experimental fleetd desktop app
+Exec=fleetd-native %u
+Icon=sh.fleetd.native
+StartupWMClass=sh.fleetd.native
+MimeType=x-scheme-handler/fleetd-native;
+Categories=Development;
+Terminal=false
+StartupNotify=true
