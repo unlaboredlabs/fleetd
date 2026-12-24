@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use link::calls::screens::{Act, Ask, Input, Session};
+use link::calls::screens::{Act, Ask, File, Input, Session};
 use rune::{
     Align, Cx, El, Key, KeyEvent, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
 };
@@ -11,6 +11,7 @@ use rune::{
 use super::hands::{self, Hands, PAGE};
 use super::model::{self, Stands};
 use super::phone::{self, Zoom};
+use super::replay;
 use super::wall::{self, digits, kind_icon, said, state};
 use super::{act, now};
 use crate::State as App;
@@ -154,10 +155,12 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
                 tx.live_only();
             }
         })
-        .child(if model::is_phone(model::kind(x)) {
+        .child(if let Some(replay) = &me.replay {
+            replay::view(s, replay, cx, x, room)
+        } else if model::is_phone(model::kind(x)) {
             phone::view(s, cx, x, room)
         } else {
-            page_window(s, cx, x, room)
+            page_window(s, cx, x, room).0
         });
     let place = me.here.placing.then(|| phone::location(s, cx, x)).into_iter().flatten();
     page.child(body.child(stage)).children(place)
@@ -353,7 +356,10 @@ pub(super) fn caption(s: &App, x: &Session) -> Option<String> {
     let me = &s.screens.sessions;
     if !Stands::of(x).is_live() {
         return Some(match Stands::of(x) {
-            Stands::Ended => "It has ended. This app can’t play its recording yet; today’s app can.".into(),
+            _ if me.replay.is_some() && x.files.iter().any(|f| matches!(f.file, File::Video | File::Mp4)) => {
+                "This app can’t play its video yet; today’s app can.".into()
+            }
+            _ if me.replay.is_some() => x.note.clone().unwrap_or_else(|| "This recording has no video.".into()),
             _ => model::no_recording(x),
         });
     }
@@ -401,8 +407,8 @@ pub(super) fn picture(s: &App, t: &'static Theme, x: &Session, (w, h): (f32, f32
     el().size(w, h).child(shown.absolute(0.0, 0.0)).child(words.absolute(0.0, 0.0))
 }
 
-/// A browser's or a computer's picture under a bar with its address or its name.
-fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> El {
+/// A browser's or a computer's picture under a bar with its address or its name, and how wide it is.
+pub(super) fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> (El, f32) {
     let t = theme::of(cx);
     let (pw, ph) = size(s, x).unwrap_or((16, 10));
     let aspect = pw as f32 / ph.max(1) as f32;
@@ -421,7 +427,7 @@ fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> El {
         .box_shadow(theme::drop(16.0, 36.0, -18.0, t.shadow))
         .child(bar(s, cx, x))
         .child(el().size(size.0, size.1).clip_corners([0.0, 0.0, radius::MD, radius::MD]).child(shown));
-    col().w_full().items_center().child(window).children(under)
+    (col().w_full().items_center().child(window).children(under), w)
 }
 
 fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
@@ -458,12 +464,19 @@ fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
             if hands::takes(s) && x.kind.is_none() && super::has(s, "browser_navigate") {
                 return address(line, s, cx, x);
             }
-            let url = me.live.as_ref().filter(|l| l.session == x.id).and_then(|l| l.url.clone());
-            let url = url.filter(|u| u != "about:blank" && !u.is_empty());
+            let url = me.live.as_ref().filter(|l| l.session == x.id).and_then(|l| l.url.as_deref());
+            let url = match &me.replay {
+                Some(replay) => replay.url(),
+                None => url.filter(|u| *u != "about:blank" && !u.is_empty()),
+            };
+            let url = url.map(String::from);
+            let note = me.replay.as_ref().map(replay::Replay::note);
+            let note = note.map(|n| text(n).font(digits(theme::xs())).color(t.faint).nowrap().pr(4.0));
             line.child(match url {
                 Some(url) => row().grow(1.0).min_w(0.0).center().child(quiet(url).elide_middle().max_w(560.0)),
                 None => row().grow(1.0).center().child(icon(kind_icon(kind), 12.0, t.faint)),
             })
+            .children(note)
         }
     }
 }

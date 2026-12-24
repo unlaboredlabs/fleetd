@@ -153,6 +153,22 @@ fn open(s: &mut State, id: &str, nth: usize) {
     }
 }
 
+/// One that is over, its recording read as the workspace has it, at its `step`th page if any.
+fn recorded(s: &mut State, id: &str, step: Option<usize>) {
+    open(s, id, 0);
+    let bytes = super::fixture::read("sessions-preview");
+    let all = Json::parse(&bytes).expect("JSON");
+    let calls = || all.get("calls").and_then(Json::items).into_iter().flatten();
+    let file = |of: &str| {
+        let call = calls().filter(|c| word(*c, "tool") == "browser_recording_get").find(|c| {
+            let input = c.get("input").expect("an input");
+            word(input, "sessionId").starts_with(id) && word(input, "file") == of
+        })?;
+        link::b64::decode(&word(call.get("outcome")?.get("output")?, "dataB64"))
+    };
+    sessions::recorded(s, file, step);
+}
+
 /// A scene's name begins with its part's: "screens-…".
 pub const ALL: &[crate::Scene] = &[
     ("screens-wall", |s| *s = load("sessions-page")),
@@ -174,5 +190,10 @@ pub const ALL: &[crate::Scene] = &[
         sessions::place(s);
     }),
     ("screens-saving", |s| open(s, "Bf9fa4", 0)),
+    ("screens-replay", |s| recorded(s, "Bda813", None)),
+    ("screens-replay-page", |s| recorded(s, "Bda813", Some(5))),
+    ("screens-replay-login", |s| recorded(s, "B15686", Some(2))),
+    ("screens-replay-steps", |s| recorded(s, "B15686", None)),
+    ("screens-replay-phone", |s| recorded(s, "B6e8a0", None)),
     ("screens-lost", |s| open(s, "B4e364", 0)),
 ];

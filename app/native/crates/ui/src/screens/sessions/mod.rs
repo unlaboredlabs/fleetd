@@ -4,14 +4,17 @@
 //! or beside its bot's chat, in the place of the panel's list ([`pane`]).
 
 mod body;
+mod dom;
 mod feed;
 mod hands;
 mod live;
 mod model;
 mod phone;
+mod replay;
 mod rows;
 mod shot;
 mod step;
+mod tape;
 #[cfg(test)]
 mod tests;
 mod wall;
@@ -77,6 +80,8 @@ pub struct State {
     /// Only the open one's: a person's hands, how close they look, what they type.
     here: Here,
     feed: Feed,
+    /// Of the open one, once it is over and its recording is here.
+    replay: Option<replay::Replay>,
     shots: shot::Shots,
     /// The second the times on show were drawn at.
     drawn: i64,
@@ -216,6 +221,9 @@ fn sync(s: &mut App) {
         s.send(Ask::Watch(ask, has(s, "frame_acks")).into());
         s.screens.sessions.sent.watch = watch;
     }
+
+    let shows = s.screens.sessions.open.as_ref().is_some_and(|o| if o.beside { s.screens.sessions.tab } else { page });
+    replay::sync(s, shows);
 }
 
 impl Part for State {
@@ -224,9 +232,9 @@ impl Part for State {
         tab == Tab::Agents && open.as_ref().is_some_and(|o| o.beside)
     }
 
-    fn back(s: &mut App, tab: Tab, _: &mut Tx) -> bool {
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
         let open = Self::wide(s, tab);
-        if open {
+        if open && !replay::back(s, tx) {
             s.screens.sessions.open = None;
         }
         open
@@ -250,8 +258,9 @@ impl Part for State {
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         let chosen = live::tick(s, tx);
         sync(s);
-        let news = s.screens.sessions.feed.news() | shot::tick(s, tx) | chosen;
-        let soon = hands::tick(s);
+        let (moved, next) = replay::tick(s, tx);
+        let news = s.screens.sessions.feed.news() | shot::tick(s, tx) | chosen | moved;
+        let soon = hands::tick(s).into_iter().chain(next).min();
         // Its time runs while a live one shows; a held clock doesn't.
         let me = &s.screens.sessions;
         let shows = on_page(s) || me.tab;
@@ -350,7 +359,15 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
         }
         Heard::Shot { session, bytes, .. } => shot::came(s, &session, bytes),
-        Heard::Hosts(_) | Heard::Piece { .. } | Heard::Unread { .. } => {}
+        Heard::Piece {
+            session,
+            file,
+            at,
+            total,
+            bytes,
+        } => replay::came(s, &session, &file, at, total, bytes),
+        Heard::Unread { session, file, why } => replay::unread(s, &session, file, why),
+        Heard::Hosts(_) => {}
     }
 }
 
@@ -391,6 +408,25 @@ pub fn still(s: &App, picture: link::calls::screens::Picture) {
         s.screens.sessions.feed.watch(Some(&picture.session));
     }
     s.screens.sessions.feed.still(picture);
+}
+
+/// Has the open one's recording read, for a picture of the window: `file` gives what the workspace has of it.
+pub fn recorded(s: &mut App, file: impl Fn(&str) -> Option<Vec<u8>>, step: Option<usize>) {
+    use link::calls::screens::File;
+    sync(s);
+    let Some(id) = s.screens.sessions.shown().map(|x| x.id.clone()) else {
+        return;
+    };
+    for of in [File::Actions, File::Dom] {
+        if let Some(bytes) = file(of.as_str()) {
+            replay::came(s, &id, &of, 0, bytes.len() as u64, bytes);
+        }
+    }
+    replay::settle(s);
+    if let Some(step) = step {
+        replay::show(s, step);
+        replay::settle(s);
+    }
 }
 
 /// Opens the menu or the choice of places a phone has, for a picture of it.
