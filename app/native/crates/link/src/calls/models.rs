@@ -87,7 +87,7 @@ pub enum Read {
 
 #[derive(Debug)]
 pub enum Ask {
-    /// What is on show from now on, kept fresh until the next `Show`; again: read all of it anew.
+    /// What is on show from now on, kept fresh until the next `Show`: what wasn't on show before is read now.
     Show(Vec<Read>),
     Do(Act),
     /// What holds something typed that nobody may see again, and the sign-ins.
@@ -178,7 +178,7 @@ pub enum Edit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
-    Accounts(Company, Result<Accounts, Trouble>),
+    Accounts(Company, Result<Box<Accounts>, Trouble>),
     Status(Company, Result<Status, Trouble>),
     Usage(Result<Usage, Trouble>),
     Available(Result<Available, Trouble>),
@@ -755,7 +755,7 @@ impl Area {
                 if let Some(time) = got.as_ref().ok().and_then(next_reading) {
                     self.after(desk, time, what.clone());
                 }
-                Heard::Accounts(*c, got)
+                Heard::Accounts(*c, got.map(Box::new))
             }
             Read::Status(Company::Google) => {
                 let got = read(got, Google::wire).map(|g| Status {
@@ -855,13 +855,13 @@ impl super::Area for Area {
         match ask {
             Ask::Show(reads) => {
                 let was = std::mem::take(&mut self.shown);
-                let flying = |r: &Read| was.iter().find(|(w, _)| w == r).map(|(_, f)| *f);
+                let old = |r: &Read| was.iter().find(|(w, _)| w == r).map(|(_, f)| *f);
                 let with = |r| {
-                    let reading = flying(&r).unwrap_or_default();
+                    let reading = old(&r).unwrap_or_default();
                     (r, reading)
                 };
                 self.shown = reads.into_iter().map(with).collect();
-                self.again(desk, |_| true);
+                self.again(desk, |r| old(r).is_none());
             }
             Ask::Do(act) => Self::act(desk, act),
             Ask::Typed(ask) => self.typed(desk, ask),
