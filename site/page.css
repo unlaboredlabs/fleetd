@@ -1,0 +1,195 @@
+/* fleetd.sh's answer pages: one page per search (a guide, a comparison, a use case). home.html's type, colour, header and
+   footer, and one layout: the question, its answer set large, then sections with their heading on the left and the
+   detail on the right. How to write one: site/README.md, "A page that answers a search". */
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:400 700;font-display:swap}
+
+:root{
+  color-scheme:dark;
+  --paper:#121212;
+  --tone:#1c1c1c;
+  --ink:#ededeb;
+  --soft:#b9b9b9;
+  --grey:#a2a3a5;
+  --faint:#808285;
+  --rule:#2c2c2e;
+  --ring:rgba(255,255,255,.10);
+  --drop:0 24px 48px -28px rgba(0,0,0,.95);
+  --well:#1b1b1c;
+  --well-ring:rgba(255,255,255,.075);
+  --well-lift:inset 0 1px 0 rgba(255,255,255,.025);
+  --well-hover:rgba(255,255,255,.07);
+  --yes:#3fb972;
+  --sans:"Geist","Geist Fallback",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  --pad:clamp(20px,4.4vw,64px);
+  --max:1280px;
+  --snap:cubic-bezier(.2,0,0,1);
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --paper:#f4f4f1;
+  --tone:#e9e9e5;
+  --ink:#17181a;
+  --soft:#3d3f43;
+  --grey:#5b5d61;
+  --faint:#6e7074;
+  --rule:#d6d6d1;
+  --ring:rgba(0,0,0,.12);
+  --drop:0 24px 48px -30px rgba(0,0,0,.4);
+  --well:#fbfbf9;
+  --well-ring:rgba(0,0,0,.085);
+  --well-lift:0 1px 2px rgba(0,0,0,.04);
+  --well-hover:rgba(0,0,0,.055);
+  --yes:#1a7f46;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.5 var(--sans);letter-spacing:-.006em;font-kerning:normal;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.22em;text-decoration-color:var(--rule)}
+a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:2px}
+p,h1,h2,h3,figure,pre,ol,ul{margin:0}
+.w{max-width:var(--max);margin:0 auto;padding:0 var(--pad)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* header, as on home.html */
+.top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-top:24px;padding-bottom:24px}
+.mark{font-weight:600;font-size:19px;letter-spacing:-.035em;text-decoration:none}
+.nav{display:flex;align-items:center;gap:22px;font-size:14px;color:var(--grey)}
+.nav a{text-decoration:none}
+.nav a:hover{color:var(--ink)}
+.nav .up{font-size:13px;font-weight:500;line-height:20px;color:var(--paper);background:var(--ink);border-radius:5px;padding:3px 10px}
+.nav .up:hover{color:var(--paper);opacity:.88}
+
+/* The question, then its whole answer: someone who reads only this has what they came for. */
+.ask{padding-top:clamp(40px,6vw,96px);padding-bottom:clamp(28px,3.4vw,52px)}
+h1{font-weight:600;letter-spacing:-.045em;line-height:1;font-size:clamp(38px,5.1vw,74px);text-wrap:balance;max-width:13em}
+.ask .answer{margin-top:clamp(22px,2.6vw,38px);max-width:32em;color:var(--soft);font-size:clamp(20px,1.9vw,27px);line-height:1.28;letter-spacing:-.022em;text-wrap:pretty}
+.ask .answer+.answer{margin-top:.7em}
+.ask code{font-size:.88em;color:var(--ink)}
+.ask .when{margin-top:clamp(18px,1.8vw,26px);font-size:14px;color:var(--faint)}
+
+/* A section: its heading on the left, the detail on the right at a reading measure. */
+.sec{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:20px clamp(32px,4.4vw,72px);align-items:start;padding-top:clamp(36px,4vw,60px);padding-bottom:clamp(36px,4vw,60px)}
+.sec h2{font-weight:600;font-size:clamp(27px,2.5vw,35px);line-height:1.06;letter-spacing:-.034em;text-wrap:balance;max-width:11em;scroll-margin-top:24px}
+.sec>div>:first-child{margin-top:0}
+.sec>div>.first{margin-top:3px}
+.sec p,.sec li{color:var(--soft);text-wrap:pretty}
+.sec p{margin-top:16px;max-width:38em}
+.sec b,.sec strong{font-weight:600;color:var(--ink)}
+.sec .more{font-size:14px;color:var(--grey)}
+.sec h2+p{color:var(--grey);max-width:24em}
+.sec .more a,.sec a.more{color:var(--grey)}
+.sec a.more{display:inline-block;margin-top:14px}
+.sec .more a:hover,.sec a.more:hover{color:var(--ink)}
+.sec h3{font-weight:600;font-size:19px;line-height:1.25;letter-spacing:-.022em}
+.sec .small{font-size:14px;color:var(--grey)}
+.points{list-style:none;padding:0;margin-top:20px;display:grid;gap:18px}
+.points li{max-width:38em}
+code{font-family:var(--mono);font-variant-ligatures:none;letter-spacing:0}
+p code,li code,td code{font-size:.89em;color:var(--ink)}
+
+/* Commands and files to copy: home.html's install command, as a block. A copy button is added to each by page.js. */
+.code{position:relative;margin-top:18px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--well-ring),var(--well-lift)}
+.code pre{overflow-x:auto;padding:15px 52px 15px 18px;font:400 14px/1.7 var(--mono);font-variant-ligatures:none;letter-spacing:0;color:var(--ink);scrollbar-width:none}
+.code pre::-webkit-scrollbar{display:none}
+.code+.small{margin-top:10px}
+
+/* Where the work sits: folder by folder, each with what lies in it. */
+.tree{margin-top:18px;display:grid;gap:4px;font-size:15px}
+.tree>div{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:4px 20px;align-items:baseline;padding:11px 18px;border-radius:10px;background:var(--well);box-shadow:inset 0 0 0 1px var(--well-ring),var(--well-lift)}
+.tree code{font-size:14px;overflow-wrap:anywhere}
+.tree span{color:var(--grey)}
+
+/* A comparison: a row per question, a column per thing compared. The first column reads as the row's name; .us is fleetd's.
+   On a phone each row becomes a block, each cell beside its column's name (data-label). */
+.grid{width:100%;border-collapse:collapse;margin-top:0;font-size:15.5px;line-height:1.42}
+.grid th,.grid td{text-align:left;vertical-align:top;padding:12px 22px 12px 0}
+.grid tr>:last-child{padding-right:0}
+.grid thead th{font-weight:500;font-size:13px;color:var(--grey);padding-top:4px;padding-bottom:8px}
+.grid tbody th{font-weight:600;letter-spacing:-.012em;width:24%}
+.grid td{color:var(--grey)}
+.grid .us{color:var(--ink)}
+.wide .grid tbody th{width:17%}
+/* A section whose table needs the whole width: its heading sits above it. */
+.sec.wide{grid-template-columns:minmax(0,1fr)}
+.sec.wide{row-gap:28px}
+.sec.wide h2{max-width:18em}
+.sec.wide h2+p{margin-top:-14px;max-width:38em}
+
+/* Short questions, two abreast. */
+.qa{display:grid;grid-template-columns:1fr 1fr;gap:30px clamp(28px,3.4vw,48px)}
+.qa h3{font-size:17px;line-height:1.3;letter-spacing:-.016em}
+.qa p{margin-top:7px;font-size:16px;color:var(--grey)}
+
+/* A picture of the app: a real screen on sample data, from home.html's own set (showcase-*). */
+.shot{border-radius:8px;overflow:hidden;box-shadow:0 0 0 1px var(--ring),var(--drop);background:var(--tone)}
+.shot img{display:block;width:100%;height:auto}
+.shot+*{margin-top:28px}
+
+/* What the page's facts rest on, each with the day it was read. */
+.src{list-style:none;padding:0;display:grid;gap:7px}
+.src li{font-size:14px;color:var(--grey)}
+
+/* The end: what fleetd is in a line, and the two ways to get it. */
+.end{padding-top:clamp(56px,6.5vw,96px);padding-bottom:clamp(40px,5vw,72px)}
+.end h2{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1.02;letter-spacing:-.044em;text-wrap:balance;max-width:14em}
+.end>p{margin-top:clamp(18px,2vw,28px);max-width:32em;color:var(--soft);font-size:clamp(18px,1.55vw,22px);line-height:1.32;letter-spacing:-.018em;text-wrap:pretty}
+.get{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:clamp(24px,2.6vw,36px)}
+.dl{display:inline-flex;align-items:center;flex:none;height:42px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--paper);font-size:15px;font-weight:500;letter-spacing:-.012em;text-decoration:none;white-space:nowrap}
+.dl:hover{opacity:.88}
+.get .code{margin:0;max-width:100%}
+.get .code pre{padding:9px 50px 9px 16px}
+.end .facts{margin-top:12px;font-size:13px;line-height:1.5;letter-spacing:0;color:var(--grey);max-width:none}
+
+.copy{position:absolute;top:5px;right:5px;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:var(--well);color:var(--faint);cursor:pointer}
+.copy:hover{color:var(--ink);background:linear-gradient(var(--well-hover),var(--well-hover)),var(--well)}
+.copy svg{grid-area:1/1;width:16px;height:16px}
+.copy .i-done,.copy.done .i-copy{opacity:0}
+.copy.done{color:var(--ink)}
+.copy.done .i-done{opacity:1}
+
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;padding-top:clamp(40px,5vw,64px);padding-bottom:40px;font-size:13px;color:var(--faint)}
+.foot nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.foot .fine{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.foot a{text-decoration:none}
+.foot a:hover{color:var(--ink)}
+.theme{display:grid;place-items:center;width:24px;height:24px;margin:-4px -4px -4px 0;padding:0;border:0;border-radius:6px;background:none;color:var(--faint);cursor:pointer}
+.theme:hover{color:var(--ink);background:var(--well-hover)}
+.theme svg{width:14px;height:14px}
+.theme .i-moon,[data-theme="light"] .theme .i-sun{display:none}
+[data-theme="light"] .theme .i-moon{display:block}
+
+@media (max-width:1000px){
+  .sec{grid-template-columns:minmax(0,1fr)}
+  .sec h2{max-width:18em}
+}
+@media (max-width:640px){
+  .nav{gap:14px}
+  .nav .gh{display:none}
+  .ask .answer{line-height:1.34}
+  .shot{border-radius:5px}
+  .code pre{font-size:13px;padding-left:15px}
+  .tree>div{grid-template-columns:minmax(0,1fr);padding:11px 15px}
+  .tree code{font-size:13px}
+  .qa{grid-template-columns:minmax(0,1fr);gap:24px}
+  .grid thead{display:none}
+  .grid,.grid tbody,.grid tr,.grid th,.grid td{display:block}
+  .grid tr+tr{margin-top:26px}
+  .grid tbody th,.wide .grid tbody th{width:auto;padding:0;font-size:18px;letter-spacing:-.02em}
+  .grid td{display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:12px;padding:7px 0 0;font-size:15px}
+  .grid td::before{content:attr(data-label);font-size:13px;line-height:21px;color:var(--faint)}
+}
+/* The narrowest phones: Docs stays in the footer. */
+@media (max-width:400px){
+  .nav .docs{display:none}
+}
+@media (max-width:360px){
+  .get .code pre{font-size:12px}
+}
+@media (prefers-reduced-motion:no-preference){
+  a,.theme,.copy{transition:color .14s var(--snap),background-color .14s var(--snap),text-decoration-color .14s var(--snap)}
+  .copy svg{transition:opacity .14s var(--snap)}
+}
