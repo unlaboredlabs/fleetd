@@ -10,7 +10,8 @@ type Estimate = { independent: number; integration: number; probability: number;
 type Proposal = Estimate & Lane & { seam: string; partner: Partner & Lane };
 type Plan = { prompt: string; paths?: string[]; partner?: Partner; note?: string };
 
-export const DISPATCH = "For large changes with two equal independent lanes, give spawn_agent the integration owner's paths and prompt plus split as a JSON string: {independent,integration,probability,repair,seam,requires,accept,partner:{title,prompt,paths,requires,accept}}. Estimate independent total minutes, integration minutes, extra return probability (0–1) and repair minutes. Name the shared interface, prerequisites and acceptance tests. It starts one or two writers; only the owner submits.";
+export const DISPATCH =
+  "For large changes with two equal independent lanes, give `spawn_agent` the integration owner's `paths`/`prompt` plus `split` JSON: `{independent,integration,probability,repair,seam,requires,accept,partner:{title,prompt,paths,requires,accept}}` (minutes for independent/integration/repair, 0–1 extra-return probability, shared interface, prerequisites, acceptance tests). Starts 1–2 writers; only owner submits.";
 
 const text = (value: unknown) => typeof value === "string" && value.trim().length > 0;
 const validLane = (lane: Lane) => text(lane.requires) && text(lane.accept);

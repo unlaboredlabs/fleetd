@@ -126,8 +126,8 @@ test("an empty memory leaves a new lead the available models and guidance for pi
   expect(system).toContain("The models this workspace has connected, strongest first:");
   expect(system).toContain("`claude-sonnet-5-5`");
   expect(system).toContain("Use the strongest for design");
-  expect(system).toContain("model and review rules in memory take precedence");
-  expect(system).toContain("Use `replaces`");
+  expect(system).toContain("Model and review rules in memory take precedence");
+  expect(system).toContain("`replaces`");
 });
 
 const AT = MIGRATIONS.findIndex((m) => m.name.endsWith("_ai_picks"));
