@@ -1,7 +1,7 @@
 //! Who is in the workspace: their role, their devices and what their work runs on, and the invites on their way.
 
 use link::calls::admin::{Act, EmailInvite, Github, Invite, Link, People, Person, PersonLimit, Role};
-use link::calls::admin::{Runs, Whose};
+use link::calls::admin::{Pause, Runs, Whose};
 use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::{
@@ -241,8 +241,26 @@ fn member(
 }
 
 /// Work of theirs that waits for a usage limit, and the way to have it go on now.
-fn paused(s: &App, cx: &Cx<App>, pause: &link::calls::admin::Pause) -> El {
-    let words = format!("Paused on {}{}.", place(s, &pause.machine), until(cx, pause));
+fn paused(s: &App, cx: &Cx<App>, pause: &Pause) -> El {
+    resumes(s, cx, pause, format!("Paused on {}{}.", place(s, &pause.machine), until(cx, pause)))
+}
+
+/// Why a machine's agents wait, on its own page: its own pause before one of a person's sign-in there.
+pub(crate) fn paused_on(s: &App, cx: &Cx<App>, machine: &str) -> Option<El> {
+    let mut all: Vec<_> = s.screens.admin.pauses.iter().filter(|p| p.machine == machine).collect();
+    all.sort_by_key(|p| p.whose != Whose::Machine);
+    let first = *all.first()?;
+    let why = if first.why.is_none() { ": Claude usage limit" } else { "" };
+    let more = match all.len() - 1 {
+        0 => String::new(),
+        1 => " 1 more login is paused here too.".into(),
+        n => format!(" {n} more logins are paused here too."),
+    };
+    let words = format!("Agents here are paused{}{why}.{more}", until(cx, first));
+    Some(resumes(s, cx, first, words))
+}
+
+fn resumes(s: &App, cx: &Cx<App>, pause: &Pause, words: String) -> El {
     let resume = Act::Resume(pause.machine.clone());
     let going = busy(s, |a| *a == resume);
     let key = format!("resume.{}", pause.machine);
@@ -263,7 +281,7 @@ pub(crate) fn place(s: &App, machine: &str) -> String {
 }
 
 /// " until 3:00 PM: usage limit reached", as much of it as is known.
-pub(crate) fn until(cx: &Cx<App>, pause: &link::calls::admin::Pause) -> String {
+pub(crate) fn until(cx: &Cx<App>, pause: &Pause) -> String {
     let (now, h24) = (cx.unix_ms(), cx.uses_24_hour_time());
     let until = pause.until.map(|at| {
         let day = crate::words::day(at) != crate::words::day(now);

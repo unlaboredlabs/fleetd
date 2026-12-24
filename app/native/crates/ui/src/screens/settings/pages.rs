@@ -289,8 +289,7 @@ pub static PAGES: [Entry; 24] = [
             find("hub.recordings", "Screen recordings", &["retention", "keep", "days", "screens"]),
             find("hub.update_speed", "Update speed", &["fast", "steady", "stable", "edge", "channel", "rollout"]),
             find("hub.updates", "Updates", &["upgrade", "update automatically", "auto update", "update now", "fleetd update", "release", "version", "build"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Browser, "Route browser traffic", At::Under(Page::Machines), cloud_admin, admin::browser)
         .about("Machines: your agents' browser traffic through one of your computers or your own proxy")
         .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),

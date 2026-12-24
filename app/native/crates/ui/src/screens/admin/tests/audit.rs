@@ -140,7 +140,7 @@ fn the_file_is_of_the_filters_and_its_end_is_told() {
     heard(&mut w.rt.state, Heard::Exported(Err(Trouble { message: "No room.".into(), ..Trouble::default() })));
     w.frames();
     let words = w.shown();
-    assert!(words.contains("Export didn’t finish") && words.contains("No room."), "{words}");
+    assert!(words.contains("Export didn't finish") && words.contains("No room."), "{words}");
 }
 
 #[test]

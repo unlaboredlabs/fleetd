@@ -27,6 +27,8 @@ wire! {
         status "status": Standing,
         /// Why it needs attention.
         reason "degradedReason": Option<String>,
+        /// The same in the hub's word: `claude_login`, `starting`.
+        cause "degradedCause": Option<String>,
         seen "lastSeenAt": Time,
         version "nodeVersion": String,
         /// Not a computer of the team's: what starts agents on fleetd's computers.
@@ -157,6 +159,8 @@ wire! {
     Trouble = "ProviderTrouble" {
         /// `start` or `keep_alive`.
         what "what": String,
+        /// `limit`: its account runs as many as it may.
+        reason "reason": Option<String>,
         message "message": String,
         fix "fix": Option<String>,
         until "until": Option<Time>,
