@@ -19,6 +19,8 @@ export type Reply =
   | { text: string; pieces?: string[]; thought?: string; usage?: Usage; afterMs?: number }
   | { tool: string; input: Record<string, unknown>; usage?: Usage }
   | { status: number; body: unknown; headers?: Record<string, string> }
+  /** A stream of exactly these data lines. */
+  | { lines: string[] }
   /** Never answers. */
   | "hang"
   /** Starts its text, then goes quiet. */
@@ -121,6 +123,7 @@ export function fakeEndpoint(kind: EndpointKind, reply: (asked: Asked, n: number
       const how = await reply(one, n);
       if (how === "hang") return new Promise<Response>(() => {});
       if ("status" in how) return Response.json(how.body, { status: how.status, headers: how.headers });
+      if ("lines" in how) return new Response(how.lines.map((l) => `data: ${l}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
       const { head, end } = frames(kind, String(body.model), how, n);
       const encoder = new TextEncoder();
       return new Response(

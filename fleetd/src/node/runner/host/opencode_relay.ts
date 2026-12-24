@@ -8,7 +8,7 @@
 // wait, a dead address without end: here only a busy endpoint and a short limit are its to wait for. Any other failure
 // ends the turn at once (`giveUp`), and the turn ends in the words kept here (`failure`), not in OpenCode's.
 import { AddressRefused, callHeaders, refusal, silence } from "../../../shared/connection_probe.ts";
-import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS } from "../../../shared/connections.ts";
+import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS, saysDollars } from "../../../shared/connections.ts";
 import { LONG_COOLDOWN_MS, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
 import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
 import { connectionFetch } from "../../actions/connections.ts";
@@ -45,7 +45,7 @@ export type OpencodeRelay = {
   stop(): void;
 };
 
-/** `cost`: what the endpoint says it billed for the call, in US dollars, where its answers tell. */
+/** `cost`: what the endpoint says it billed for the call, in its own unit. */
 type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number; cost?: number };
 type Json = Record<string, any>;
 
@@ -71,6 +71,16 @@ function told(d: Json, was: Tokens | undefined): Tokens | undefined {
   const cacheRead = Math.min(all, count(details?.cached_tokens) ?? 0);
   const cacheWrite = Math.min(all - cacheRead, count(details?.cache_write_tokens) ?? 0);
   return { input: all - cacheRead - cacheWrite, output: count(u.completion_tokens, u.output_tokens) ?? 0, cacheRead, cacheWrite, cost: count(u.cost, was?.cost) };
+}
+
+/** One call the endpoint took. `answered`: some of its answer came, or it ended well, so it has a cost, told or not; one
+ * that failed before has none. `dollars`: the `cost` it tells is in US dollars. */
+type Call = { n: number; dollars: boolean; answered?: true; tokens?: Tokens };
+
+/** Whether a line of an answer has some of what the model said: chat's first one may only name its role. */
+function says(d: Json | undefined): boolean {
+  const delta = d?.choices?.[0]?.delta ?? d?.delta;
+  return typeof delta === "string" ? delta !== "" : Object.entries(delta ?? {}).some(([k, v]) => k !== "role" && v !== "" && v !== null);
 }
 
 /** The HTTP status an error inside an answer sent as 200 stands for: its own number, or what it calls itself. */
@@ -132,7 +142,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   let failure: RunFailure | undefined;
   /** An answer already on its way named a failure that ends the turn: a next call of the turn isn't made. */
   let over = false;
-  let calls: { n: number; tokens?: Tokens }[] = [];
+  let calls: Call[] = [];
   let made = 0;
   let shrinks = 0;
   let steps = 0;
@@ -282,11 +292,12 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         body = new Response(text).body;
       }
 
-      const call: { n: number; tokens?: Tokens } = { n };
+      const call: Call = { n, dollars: saysDollars(address) };
       calls.push(call);
       if (shrinking) summaries++;
       let broke = false;
       const read = (line: string): void => {
+        if (!call.answered && /"delta"/u.test(line) && says(json(line.replace(/^data:/u, "")))) call.answered = true;
         if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
         const d = json(line.replace(/^data:/u, ""));
         if (!d) return;
@@ -301,7 +312,10 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       };
       return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
         if (error) fail("network", `${name} dropped its answer halfway`);
-        else if (!broke) failure = undefined;
+        else if (!broke) {
+          failure = undefined;
+          call.answered = true;
+        }
         return clean.end();
       }), { status: answer.status, headers: back });
     },
@@ -322,10 +336,14 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       if (known.length === 0) return undefined;
       const sum = (of: Exclude<keyof Tokens, "cost">) => known.reduce((all, t) => all + t[of], 0);
       const usage: RunUsage = { inputTokens: sum("input"), outputTokens: sum("output"), cacheReadInputTokens: sum("cacheRead"), cacheCreationInputTokens: sum("cacheWrite") };
-      // An answer's own cost first: an endpoint that routes to several hosts, or asks more for a long prompt, bills
-      // another price than its list's. A call with neither leaves the turn without a cost, not with a part of it.
+      // An answer's own cost first, where it is in dollars: an endpoint that routes to several hosts, or asks more for a
+      // long prompt, bills another price than its list's. A call with neither, or one that told no tokens, leaves the turn
+      // without a cost, not with a part of it.
       const { price } = model;
-      const costs = known.map((t) => t.cost ?? (price && (t.input * price.input + t.output * price.output + t.cacheRead * (price.cacheRead ?? price.input) + t.cacheWrite * (price.cacheWrite ?? price.input)) / 1_000_000));
+      const costs = done.filter((c) => c.answered).map(({ tokens: t, dollars }) => {
+        if (t && dollars && t.cost !== undefined) return t.cost;
+        return t && price && (t.input * price.input + t.output * price.output + t.cacheRead * (price.cacheRead ?? price.input) + t.cacheWrite * (price.cacheWrite ?? price.input)) / 1_000_000;
+      });
       return costs.every((c) => c !== undefined) ? { ...usage, costUsd: costs.reduce((all, c) => all + c, 0) } : usage;
     },
     expect(text) {

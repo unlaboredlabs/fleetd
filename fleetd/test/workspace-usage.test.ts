@@ -9,7 +9,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
-import { estimateReviewCostUsd, period } from "../src/hub/workspace_usage/read.ts";
+import { estimateReviewCostUsd, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
@@ -299,6 +299,16 @@ test("a review on an added endpoint costs what the endpoint publishes, or says i
   expect(lanes.Acme).not.toHaveProperty("noPrice");
   expect(lanes.Bolt).toMatchObject({ company: "@bbbbbbbb", costUsd: 0, noPrice: true });
   expect(review.costUsd).toBe(0.15);
+});
+
+test("a run that reports it cost nothing has a price: only one with no cost at all marks its model as missing one", () => {
+  const run = (costUsd?: number) => ({ ms: 20, extra: JSON.stringify({ model: "@bbbbbbbb/m", inputTokens: 100, runOutputTokens: 20, ...(costUsd === undefined ? {} : { costUsd }) }) }) as Parameters<typeof reviewUsage>[0][number];
+  const lane = (...costs: (number | undefined)[]) => reviewUsage(costs.map(run), () => ({ company: "@bbbbbbbb", companyName: "Bolt", modelName: "m" }))!.lanes[0]!;
+  expect(lane(0)).toMatchObject({ costUsd: 0, runs: 1 });
+  expect(lane(0)).not.toHaveProperty("noPrice");
+  expect(lane(0, 0.25)).toMatchObject({ costUsd: 0.25, runs: 2 });
+  expect(lane(0, 0.25)).not.toHaveProperty("noPrice");
+  expect(lane(0.25, undefined)).toMatchObject({ costUsd: 0.25, noPrice: true });
 });
 
 test("review totals survive new counts but expire at local midnight and include runs once their start passes", async () => {

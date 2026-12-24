@@ -28,6 +28,14 @@ export type KeyHeader = "bearer" | "x-api-key";
 export const keyHeaders = (key: string | undefined, header: KeyHeader): Record<string, string> =>
   key === undefined ? {} : header === "bearer" ? { authorization: `Bearer ${key}` } : { "x-api-key": key };
 
+/** The hosts whose `usage.cost` is in US dollars, each by its own docs: the field has no agreed unit, and others bill in
+ * another currency. OpenRouter: `cost` is what it charged the account (openrouter.ai/docs/cookbook/administration/usage-accounting),
+ * whose "base currency is US dollars" (openrouter.ai/docs/faq, "Credit and billing systems"; the same page has its EU host). */
+const DOLLARS = new Set(["openrouter.ai", "eu.openrouter.ai"]);
+
+/** Whether the cost an endpoint at `address` tells in its answers is in US dollars. */
+export const saysDollars = (address: string): boolean => DOLLARS.has(new URL(address).hostname);
+
 /** What people type where an endpoint asks for no key. One counts as no key given: hiding such a word in all an
  * endpoint answers would break the code and the tool calls an agent writes. So none of them can be a real key. */
 const NO_KEY = new Set(["ollama", "lm-studio", "none", "null", "empty", "EMPTY", "test", "dummy", "fake", "local", "placeholder", "no-key", "not-needed", "sk-no-key-required"]);
