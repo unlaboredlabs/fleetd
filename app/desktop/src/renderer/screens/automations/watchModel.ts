@@ -51,11 +51,13 @@ export function dollars(usd: number): string {
   return usd >= 0.1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(4)}`;
 }
 
-/** Its last day's cost: "$0.42 in 24 h", or that it hasn't looked yet. */
+/** Its last day's cost: "$0.42 in 24 h", or that it hasn't looked yet. Looks whose endpoint publishes no price are no
+ * part of it: "No price", or "$0.42+ in 24 h" beside others that have one. */
 export function usageWord(a: Automation): string {
   const day = a.lastDay;
   if (day === undefined || day.runs === 0) return a.lastRun === undefined ? "Not looked yet" : "$0 in 24 h";
-  return `${dollars(day.costUsd)} in 24 h`;
+  if (day.noPrice === true && day.costUsd === 0) return "No price";
+  return `${dollars(day.costUsd)}${day.noPrice === true ? "+" : ""} in 24 h`;
 }
 
 /** The row's line: how often, what its last day cost. Its model is the bot's Agents pick (Settings › AI). */

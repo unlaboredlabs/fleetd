@@ -8,6 +8,7 @@ import { parseMs } from "../live/format";
 import type { Line } from "../live/words";
 import { agoText } from "../projects/machineText";
 import { providerName } from "../../../shared/providers";
+import { wholeId } from "../../../shared/modelLabel";
 
 /** A line above agents under Other projects: their project's name. */
 export interface GroupLine {
@@ -121,14 +122,14 @@ export const STATE_WORD: Readonly<Record<LaneStatus, string>> = {
 };
 
 /**
- * What an agent's row leaves to its hover (the row shows its profile): its role, the hosted sandbox it runs in when it
+ * What an agent's row leaves to its hover: its role, the whole ID of an endpoint's model, the hosted sandbox it runs in when it
  * isn't its machine, and where its work is ("reviewer · #57 in CI", "writer · fleetd's computers · receipt-dates"); a
  * provider by the one name people read.
  */
-export const agentDetail = (row: Pick<AgentRow, "pr" | "branch" | "sandbox">, roleWord: string): string => {
+export const agentDetail = (row: Pick<AgentRow, "pr" | "branch" | "sandbox" | "model">, roleWord: string): string => {
   const place = workPlace(row);
   const where = place === undefined ? "" : place.state === undefined ? place.text : `${place.text} ${place.state}`;
-  return [roleWord, row.sandbox === undefined ? "" : providerName(row.sandbox), where].filter((part) => part !== "").join(" · ");
+  return [roleWord, wholeId(row.model) ?? "", row.sandbox === undefined ? "" : providerName(row.sandbox), where].filter((part) => part !== "").join(" · ");
 };
 
 /** Where an agent's work is: its PR and the train's word for it, or else its branch. */

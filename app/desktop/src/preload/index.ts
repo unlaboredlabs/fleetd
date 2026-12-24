@@ -105,6 +105,7 @@ const api: FleetdApi = {
     mcpOauthClient: (hub, request) => ipcRenderer.invoke(IPC.mcpOauthClientSubmit, hub, request) as Promise<CallOutcome>,
     googleKey: (hub, request) => ipcRenderer.invoke(IPC.googleKeySubmit, hub, request) as Promise<CallOutcome>,
     hostAppKey: (hub, request) => ipcRenderer.invoke(IPC.hostAppKeySubmit, hub, request) as Promise<CallOutcome>,
+    connection: (hub, request) => ipcRenderer.invoke(IPC.connectionSubmit, hub, request) as Promise<CallOutcome>,
     claudeAccount: (hub, request) => ipcRenderer.invoke(IPC.claudeAccountSubmit, hub, request) as Promise<CallOutcome>,
     onePassword: (hub, request) => ipcRenderer.invoke(IPC.onePasswordSubmit, hub, request) as Promise<CallOutcome>,
   },

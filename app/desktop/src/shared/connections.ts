@@ -2,7 +2,7 @@
 // apps and fleetd cloud: `@<connection id>/<the endpoint's own model ID>`, wherever a model's ID goes (a pick, a
 // profile, a spawn, a launch, a chip). No provider's model ID starts with "@", so nothing has to guess whose a model
 // is, and one ID on two endpoints is two different strings. What the endpoint is sent is `model` alone, as it is.
-import type { Effort } from "./contracts/contracts";
+import type { AiChipCatalogOutput, Effort } from "./contracts/contracts";
 
 /** The endpoint's own model ID: what its list says, with slashes, colons and capitals (`accounts/x/models/y#z`). */
 const MODEL_ID = /^[A-Za-z0-9._:/@~+=#[\]-]{1,200}$/u;
@@ -27,6 +27,10 @@ export const connectionCompany = (connectionId: string): string => `@${connectio
 
 /** The connection a company names; undefined for a built-in provider. */
 export const companyConnection = (company: string): string | undefined => /^@([a-z0-9]{8})$/u.exec(company)?.[1];
+
+/** An added endpoint the pickers offer a model of (`ai_chip_catalog`: switched on, and a machine online can run it), by its
+ * name: with one, Get started's model step is done. */
+export const runnableEndpoint = (catalog: AiChipCatalogOutput | undefined): string | undefined => catalog?.models.find((m) => m.connection !== undefined)?.connection?.name;
 
 /** The least context a model needs to work as an agent. */
 export const CONTEXT_MIN = 32_000;

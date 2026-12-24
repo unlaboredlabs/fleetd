@@ -11,6 +11,8 @@ import { SessionService, type SessionConfig } from "../../src/node/sessions/inde
 import { HostMonitors, sendMonitorRequest } from "../../src/node/runner/host/monitor.ts";
 import { HostLink } from "../../src/node/runner/host_link.ts";
 import { CHECK_PID_FILE } from "../../src/node/runner/host/unpushed.ts";
+import { agentHomeDir } from "../../src/node/agent_home.ts";
+import { scratchBusy } from "../../src/node/storage_guard.ts";
 import { why } from "../../src/hub/link/guard.ts";
 import { diskRoom } from "../../src/hub/slots/sizing.ts";
 import { read } from "../../src/node/load/index.ts";
@@ -823,6 +825,13 @@ async function waitingWriters(kit: Awaited<ReturnType<typeof nodeKit>>, ids: str
   return paths;
 }
 const packages = (path: string) => fs.readdirSync(join(path, "node_modules")).filter((name) => name.startsWith("dep-")).length;
+/** Once no process uses a stopped agent's scratch or home, as the node checks before it frees that agent's files. */
+async function unused(kit: Awaited<ReturnType<typeof nodeKit>>, id: string) {
+  const dirs = [agentHomeDir(kit.node, scratchName(id)), kit.scratch(id)];
+  for (const end = Date.now() + 10_000; await scratchBusy(dirs); await Bun.sleep(20)) {
+    if (Date.now() > end) throw new Error(`${id}'s scratch is still in use`);
+  }
+}
 /** What the agent was sent for a run, as the stand-in host says it back. */
 const heard = (kit: Awaited<ReturnType<typeof nodeKit>>, id: string, run: string) => kit.service.store.message(id, `msg-${run}`)?.text ?? "";
 
@@ -910,12 +919,10 @@ test("under disk pressure waiting writers lose only proven output, oldest first,
     const left = () => Object.values(paths).map(packages);
     await kit.service.freeWaiting(() => false);
     expect(left()).toEqual([200, 200, 200]);
+    // A stopped agent's last process may still be on its way out, and one still in use is passed over for the next.
+    for (const id of Object.keys(paths)) await unused(kit, id);
     // Enough is free once the oldest has given its packages up.
-    // A stopped agent's last process may still be on its way out: the next heartbeat looks again, as this does.
-    const freed = async (id: string, low: () => boolean) => {
-      for (let i = 0; i < 100 && packages(paths[id]!); i++) await kit.service.freeWaiting(low).then(() => Bun.sleep(50));
-    };
-    await freed("z-oldest", () => packages(paths["z-oldest"]!) > 0);
+    await kit.service.freeWaiting(() => packages(paths["z-oldest"]!) > 0);
     expect(left()).toEqual([0, 200, 200]);
     expect(readFileSync(join(paths["z-oldest"]!, "node_modules/unknown"), "utf8")).toBe("not from setup");
     expect(existsSync(kit.scratch("z-oldest"))).toBe(true);
@@ -929,7 +936,7 @@ test("under disk pressure waiting writers lose only proven output, oldest first,
     // Its agent installs them again; nothing does so by itself on a disk that is still short.
     expect(left()).toEqual([0, 200, 200]);
     // One at work, and one whose own background check may still wake it, are passed over.
-    await freed("a-newer", () => true);
+    await kit.service.freeWaiting(() => true);
     expect(left()).toEqual([0, 0, 200]);
     for (const path of Object.values(paths)) expect(readFileSync(join(path, "draft"), "utf8")).toBe("only copy");
   } finally {

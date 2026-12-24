@@ -215,6 +215,8 @@ export const IPC = {
   signInOpen: "sign-in:open",
   /** invoke(ClaudeAccountRequest) → CallOutcome. Main seals a Claude key or token to each machine's key, then calls claude_hub_api_set or claude_subscription_set. */
   claudeAccountSubmit: "claude-account:submit",
+  /** invoke(ConnectionRequest) → CallOutcome. Main seals an endpoint's key to each machine's key, then calls ai_connection_add or ai_connection_set. */
+  connectionSubmit: "connection:submit",
   /** invoke(OnePasswordRequest) → CallOutcome. Main seals a person's 1Password service account token to each machine's key, then calls onepassword_set. */
   onePasswordSubmit: "onepassword:submit",
   /** invoke(VaultSaveRequest) → CallOutcome. Main seals the typed fields to the hub's own key, then calls vault_save. */

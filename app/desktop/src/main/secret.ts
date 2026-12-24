@@ -6,7 +6,7 @@ import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } fr
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
 import { claudeTokenProblem } from "../shared/claudeToken";
-import type { BrowserProxyRequest, ClaudeAccountRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ClaudeAccountRequest, ConnectionRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
 
@@ -314,6 +314,24 @@ export const submitClaudeAccount = async (
   const sealed = await sealEach(request.boxes, value);
   if (!sealed.ok) return sealed;
   return call(tool, { sealed: sealed.sealed, ...endpoint });
+};
+
+/** The hub's test may wait on a slow address, and asks a model on up to three paths. */
+export const CONNECTION_TEST_TIMEOUT_MS = 120_000;
+
+/** An endpoint to add or change: its key trimmed and sealed to every machine agents run on, then the hub's one call,
+ * which tests it before it saves. The answer never holds the key. */
+export const submitConnection = async (
+  request: ConnectionRequest,
+  call: <T extends "ai_connection_add" | "ai_connection_set">(tool: T, input: ToolInput<T>, timeoutMs?: number) => Promise<CallOutcome>,
+): Promise<CallOutcome> => {
+  const { id, name, address, model, noKey } = request;
+  const key = request.key?.trim().replace(/^["']|["']$/gu, "");
+  if (key !== undefined && (key === "" || /\s/u.test(key) || key.includes("\0"))) return refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again and paste only the key.");
+  const sealed = key === undefined ? undefined : await sealEach(request.boxes, key);
+  if (sealed?.ok === false) return sealed;
+  const input = { name, address, ...(model === undefined ? {} : { model }), ...(sealed === undefined ? {} : { sealed: sealed.sealed }) };
+  return id === undefined ? call("ai_connection_add", input, CONNECTION_TEST_TIMEOUT_MS) : call("ai_connection_set", { connectionId: id, ...input, ...(noKey === true && key === undefined ? { noKey } : {}) }, CONNECTION_TEST_TIMEOUT_MS);
 };
 
 /**

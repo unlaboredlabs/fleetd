@@ -117,10 +117,11 @@ export function mergeModels(rows: readonly ConnectionModelRow[], listed: readonl
   ];
 }
 
-/** `rows` with `typed`, a model ID a person typed and a test just worked on, switched on at the context they gave. */
+/** `rows` with `typed`, a model ID a person typed and a test just worked on, switched on at the context they gave. One
+ * the endpoint's list doesn't have is theirs from then on, though it was listed once. */
 export function withTyped(rows: readonly ConnectionModelRow[], typed: { id: string; context: number }): ConnectionModelRow[] {
   const found = rows.find((r) => r.id === typed.id);
-  const on: ConnectionModelRow = { ...(found ?? { id: typed.id, facts: { id: typed.id }, typed: true }), gone: false, enabled: true, ...(found?.facts.context === typed.context ? {} : { context: typed.context }) };
+  const on: ConnectionModelRow = { ...(found ?? { id: typed.id, facts: { id: typed.id } }), typed: found === undefined || found.typed || found.gone, gone: false, enabled: true, ...(found?.facts.context === typed.context ? {} : { context: typed.context }) };
   return found === undefined ? [...rows, on] : rows.map((r) => (r === found ? on : r));
 }
 

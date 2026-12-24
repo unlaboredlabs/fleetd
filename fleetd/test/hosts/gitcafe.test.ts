@@ -365,6 +365,7 @@ const cases: Record<keyof Client, Case> = {
     contents,
     [R + "/blob?oid=" + base + "&path=a.ts", {}, 404],
   ],
+  pushes: [(h) => h.pushes(repo, "main"), { pushes: [], more: false }],
   headPush: [(h) => h.headPush(repo, "main", head), undefined],
   pushedFiles: [(h) => h.pushedFiles(repo, "main", head, base), ["a.ts"], compare],
   file: [(h) => h.file(repo, "a.ts", "main"), "hello", b, contents],

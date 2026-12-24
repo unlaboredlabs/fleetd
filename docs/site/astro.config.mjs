@@ -93,6 +93,7 @@ export default defineConfig({
             "steering",
             "bots",
             "models",
+            "model-endpoints",
             "status",
             "agent-time",
             "payments-and-sign-ins",

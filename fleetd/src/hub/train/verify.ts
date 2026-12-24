@@ -142,7 +142,7 @@ export async function blame(t: Train, w: Watch, check: CheckRun, reran: Reran[])
   for (const sha of commits.slice(commits[0] === w.sha ? 1 : 0)) {
     let runs: CheckRun[];
     try {
-      runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
+      runs = await hostApi(t, repo).checkRuns(repo, sha, w.base, w.base);
     } catch (error) {
       console.warn(`train: checks of ${repo}@${short(sha)} not read to bisect ${name}: ${(error as Error).message}`);
       return "waiting";
@@ -204,8 +204,8 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   let runs: CheckRun[];
   let started: number;
   try {
-    runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
-    started = Date.parse((await firstRun(t, repo, sha, own))?.started_at ?? "");
+    runs = await hostApi(t, repo).checkRuns(repo, sha, w.base, w.base);
+    started = Date.parse((await firstRun(t, w, own))?.started_at ?? "");
   } catch (error) {
     console.warn(`train: checks of ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
     return "waiting";
@@ -219,7 +219,7 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     if (!isRed(now) || now.conclusion === "cancelled") continue;
     let first: CheckRun | undefined;
     try {
-      first = await firstRun(t, repo, sha, r);
+      first = await firstRun(t, w, r);
     } catch (error) {
       console.warn(`train: runs of ${r.name} on ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
       return "waiting";
@@ -236,9 +236,9 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   return "flaky";
 }
 
-/** The first red run of re-ran check `r` on `sha`, among its every attempt. */
-async function firstRun(t: Train, repo: string, sha: string, r: Reran): Promise<CheckRun | undefined> {
-  return (await hostApi(t, repo).checkAttempts(repo, sha, r.name)).find((x) => x.id === r.runId);
+/** The first red run of re-ran check `r` on `w`'s commit, among its every attempt. */
+async function firstRun(t: Train, w: Watch, r: Reran): Promise<CheckRun | undefined> {
+  return (await hostApi(t, w.repo).checkAttempts(w.repo, w.sha, r.name, w.base)).find((x) => x.id === r.runId);
 }
 
 /**

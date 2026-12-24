@@ -285,7 +285,15 @@
   gap: 7px;
   padding-block: 4px 10px;
 }
+/* A pick's line goes under its field, so Leads' and Agents' fields stay level when only one of them has a line. */
+[data-part="hub.profiles"] [data-pick] .rowText {
+  display: contents;
+}
+[data-part="hub.profiles"] [data-pick] .rowText > :nth-child(n + 2) {
+  order: 2;
+}
 [data-part="hub.profiles"] .control {
+  order: 1;
   justify-content: flex-start;
 }
 [data-part="hub.profiles"] [data-model-menu] {
