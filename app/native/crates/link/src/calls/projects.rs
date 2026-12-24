@@ -27,8 +27,7 @@ const SILENT: Duration = Duration::from_secs(20);
 const EARLY: usize = 64;
 
 wire! {
-    HubInfo = "HubInfoOutput" { admin "admin": Option<bool>, me "me": Option<Me>, left_out "leftOut": Vec<String> }
-    Me = "Person" { role "role": String }
+    HubInfo = "HubInfoOutput" { left_out "leftOut": Vec<String> }
 
     /// What a bot can be made of.
     Found = "ProjectDiscoverOutput" { best "best": Option<String>, github "github": GitHub, machines "machines": Vec<Place> }
@@ -217,7 +216,6 @@ pub enum Heard {
     /// What this computer calls itself.
     Computer(String),
     Dropped(Dropped),
-    Team(Team),
     Found(Result<Found, Trouble>),
     Bots(Vec<Known>),
     /// The hosts beside GitHub that the workspace is connected to, by name.
@@ -239,14 +237,6 @@ pub enum Heard {
         act: Act,
         out: Result<(), Trouble>,
     },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Team {
-    /// The person may change the workspace.
-    pub admin: bool,
-    /// It is one of fleetd's cloud, not a hub of their own.
-    pub cloud: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -530,14 +520,10 @@ impl super::Area for Area {
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, answer: Result<Json<'_>, CallError>) {
         match tag {
             Tag::Info => {
-                // An older hub has no `me`, a newer one no `admin`; without an answer nobody may.
                 let Ok(info) = read::<HubInfo>(answer) else {
                     return;
                 };
-                let role = info.me.is_none_or(|m| m.role == "owner" || m.role == "admin");
                 let cloud = !info.left_out.is_empty();
-                let admin = role && info.admin != Some(false);
-                desk.say(Heard::Team(Team { admin, cloud }));
                 if !info.left_out.iter().any(|t| t == "host_app_get") {
                     at(desk, "host_app_get", "{}", Tag::Apps { cloud });
                 }
@@ -900,24 +886,15 @@ mod tests {
     }
 
     #[test]
-    fn who_may_and_which_hosts_are_told_by_the_workspace() {
+    fn which_hosts_there_are_is_told_by_the_workspace() {
         let mut t = Trial::<Area>::default();
-        let team = |t: &mut Trial<Area>, info: &str| {
+        let mut asks = |info: &str| {
             t.ask(Ask::Look);
             t.answer("hub_info", info);
-            t.table.calls.retain(|c| c.0 == "host_app_get");
-            match t.table.said.pop() {
-                Some(Heard::Team(team)) => (team.admin, team.cloud, t.table.calls.len()),
-                other => panic!("{other:?}"),
-            }
+            t.table.calls.iter().filter(|c| c.0 == "host_app_get").count()
         };
-        let me = |role: &str| format!(r#""me":{{"role":"{role}"}}"#);
-        let cloud = format!(r#"{{{},"leftOut":["host_app_get"]}}"#, me("member"));
-        assert_eq!(team(&mut t, &cloud), (false, true, 0));
-        let own = format!(r#"{{{},"admin":false}}"#, me("owner"));
-        assert_eq!(team(&mut t, &own), (false, false, 1));
-        t.table.calls.clear();
-        assert_eq!(team(&mut t, "{}"), (true, false, 1));
+        assert_eq!(asks(r#"{"leftOut":["host_app_get"]}"#), 0);
+        assert_eq!(asks("{}"), 1);
         t.answer(
             "host_app_get",
             r#"{"apps":[{"host":"gitcafe","name":"GitCafe","state":"connected"},
