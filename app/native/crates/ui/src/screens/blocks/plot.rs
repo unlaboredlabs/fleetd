@@ -103,7 +103,11 @@ impl Axis {
 
 /// Round steps from `lo` to `hi`, zero among them, about `about` of them.
 pub fn ticks(lo: f64, hi: f64, about: usize) -> Vec<f64> {
-    let (lo, hi) = (lo.min(0.0), hi.max(0.0));
+    steps(lo.min(0.0), hi.max(0.0), about)
+}
+
+/// The same from just under `lo`, wherever zero is: for a line far from it.
+pub fn steps(lo: f64, hi: f64, about: usize) -> Vec<f64> {
     let hi = if hi > lo { hi } else { lo + 1.0 };
     let raw = (hi - lo) / about.max(1) as f64;
     let ten = 10f64.powf(raw.log10().floor());

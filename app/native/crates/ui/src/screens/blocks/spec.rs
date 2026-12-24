@@ -304,7 +304,7 @@ fn chart(json: Json) -> Got<Chart> {
         let values: Vec<f64> = values.collect::<Got<_>>()?;
         if values.len() != x.len() {
             let (name, n) = (quoted(&name), values.len());
-            return Err(format!("series {name} has {n} values for {} x labels", x.len()));
+            return Err(format!("series {name} has {} for {} x labels", some(n), x.len()));
         }
         series.push((name, values.into_iter().map(Some).collect()));
     }
@@ -400,7 +400,7 @@ fn heat(json: Json) -> Got<Heat> {
         let row = items(Some(given), &what, 0, HEAT)?;
         if row.len() != columns.len() {
             let (name, n) = (quoted(name), row.len());
-            return Err(format!("{what} ({name}) has {n} values for {} columns", columns.len()));
+            return Err(format!("{what} ({name}) has {} for {} columns", some(n), columns.len()));
         }
         let cell = |(v, column): (Json, &String)| match v.is_null() {
             true => Ok(None),
@@ -616,6 +616,10 @@ fn table(json: Json) -> Option<Grid> {
     (!rows.is_empty()).then(|| (vec!["Field".into(), "Value".into()], rows))
 }
 
+fn some(n: usize) -> String {
+    format!("{n} value{}", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,7 +642,7 @@ mod tests {
         ("stats", r#"[{"label":"L","value":1,"good":"left"}]"#, "L's good is \"up\", \"down\" or \"none\"", "label|value|good/L|1|left"),
         ("stats", r#"[{"label":"L","value":1,"spark":[1]}]"#, "L's spark needs at least 2 items", "label|value|spark/L|1|1"),
         ("stats", r#"3"#, "the block is a JSON object or list", "Value/3"),
-        ("heatmap", r#"{"rows":["r"],"columns":["a","b"],"values":[[1]]}"#, "values row 1 (\"r\") has 1 values for 2 columns", "|a|b/r|1|"),
+        ("heatmap", r#"{"rows":["r"],"columns":["a","b"],"values":[[1]]}"#, "values row 1 (\"r\") has 1 value for 2 columns", "|a|b/r|1|"),
         ("heatmap", r#"{"rows":["r"],"columns":["a"],"values":[[null]]}"#, "values holds no numbers", "|a/r|"),
         ("heatmap", r#"{"rows":["r"],"columns":["a"],"values":[["x"]]}"#, "the value at \"r\", \"a\" should be a number, not \"x\"", "|a/r|x"),
         ("diagram", r#"{"nodes":["a","b"],"edges":[{"from":"a","to":"c","label":"go"}]}"#, "an edge ends at \"c\", which is no node's id", "From|To|Label/a|c|go"),

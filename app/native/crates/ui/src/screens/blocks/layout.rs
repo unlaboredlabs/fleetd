@@ -630,7 +630,7 @@ mod tests {
         let [way, source, want] = line.split('@').collect::<Vec<_>>()[..] else { panic!("{line}") };
         let Body::Diagram(d) = read(Kind::Diagram, source).unwrap().body else { panic!() };
         let node = |id: &str| [96.0 + id.len() as f32 * 20.0, if id.len() > 1 { 52.0 } else { 38.0 }];
-        let label = |l: &str| (!l.is_empty()).then(|| [l.len() as f32 * 7.0 + 8.0, 16.0]);
+        let label = |l: &str| (!l.is_empty()).then_some([l.len() as f32 * 7.0 + 8.0, 16.0]);
         let sizes = Sizes {
             right: way == "right",
             nodes: d.nodes.iter().map(|n| node(&n.label)).collect(),

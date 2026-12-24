@@ -130,6 +130,10 @@ pub(crate) const ROWS: &str = "rows";
 const GLIDE: Spring = Spring::new(0.281, 0.0);
 
 impl State {
+    pub(crate) fn flips(&self) -> &BTreeSet<String> {
+        &self.flips
+    }
+
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.heard = false;
@@ -224,7 +228,7 @@ impl State {
 }
 
 /// What is flipped under this name, for a memo's version.
-pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
+pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     let under = flips.range(name.to_string()..);
