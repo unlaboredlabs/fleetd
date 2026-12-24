@@ -310,6 +310,23 @@ fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
 }
 
 #[test]
+fn with_less_motion_it_opens_and_closes_in_one_picture() {
+    let mut w = window(Page::General, of(true));
+    // Anything may move here, as after a press.
+    w.rt.set_system_reduced_motion(true);
+    w.rt.update(|s, _| close(s));
+    w.frames();
+    for there in [true, false] {
+        w.rt.update(|s, _| if there { show(s, Page::General) } else { close(s) });
+        w.rt.frame(0.016);
+        let first = w.drawn();
+        assert_eq!(w.there("page.General"), there);
+        w.frames();
+        assert_eq!(first, w.drawn(), "open: {there}");
+    }
+}
+
+#[test]
 fn a_press_turns_the_page_in_one_picture() {
     let mut w = window(Page::General, of(true));
     // As in the app's window: only what a press changed may move.

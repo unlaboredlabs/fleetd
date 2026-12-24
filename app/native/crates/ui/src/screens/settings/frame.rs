@@ -89,12 +89,13 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         .absolute(0.0, 0.0)
         .size(w, h)
         .fill(t.settings_scrim)
-        .on_press(close)
-        .transition(if still {
-            Transition::identity()
-        } else {
-            theme::fade()
-        });
+        .on_press(close);
+    // Less motion: whole in one picture. A layer that only doesn't move would leave what is in it to fade in by itself.
+    let over = if still {
+        over.transition(Transition::none()).mount_whole()
+    } else {
+        over.transition(theme::fade())
+    };
     let at = col().w_full().h_full().pt(top).pb(foot).center();
     crate::kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
 }
@@ -119,7 +120,7 @@ fn lift(t: &Theme, el: El) -> El {
 /// It rises eight points as it comes, and is gone at once.
 fn rise(still: bool) -> Transition {
     if still {
-        return Transition::identity();
+        return Transition::none();
     }
     let mut out = theme::pop(false);
     out.insertion.offset = rune::Vec2::new(0.0, 8.0);
