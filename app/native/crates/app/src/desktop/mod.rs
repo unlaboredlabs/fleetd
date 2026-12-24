@@ -99,9 +99,7 @@ pub fn add(app: App<State>) -> App<State> {
             settle(s, tx);
         })
         .on_open_url(|s, url, _| {
-            if let Some(app) = desk(|d| d.app.clone()) {
-                app.open();
-            }
+            open();
             if let Some(pair) = links::pair(url) {
                 prefill(s, &pair.hub, &pair.code);
             }
@@ -129,6 +127,13 @@ pub fn add(app: App<State>) -> App<State> {
     };
     // As every program there: the Mac's stays in the Dock without its window.
     if MAC { app.keep_running() } else { app }
+}
+
+/// Brings the window up, from closed, minimized or behind.
+fn open() {
+    if let Some(app) = desk(|d| d.app.clone()) {
+        app.open();
+    }
 }
 
 /// Once the window is up.
@@ -318,11 +323,8 @@ fn raise_for(command: commands::Command, tx: &Tx) {
             | C::RevealLogs
             | C::CopyDiagnostics
     );
-    if !alone
-        && !tx.window_visible()
-        && let Some(app) = desk(|d| d.app.clone())
-    {
-        app.open();
+    if !alone && !tx.window_visible() {
+        open();
     }
 }
 
