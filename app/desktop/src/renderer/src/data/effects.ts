@@ -168,8 +168,10 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's lead switching to its pick ends
   // once its lead started again (ai_picks_get's leadRestarting, leadRunning). Older apps' profile lists follow the same changes.
   if (type === "ai_picks.changed" || type === "lead.started") out.push({ tool: "ai_picks_get" });
-  // Settings › AI's models name whose picks still use each one (ai_models_get's usedBy).
-  if (type === "ai_picks.changed") out.push({ tool: "ai_models_get" });
+  // Settings › AI's models, an endpoint's too, name whose picks still use each one (`usedBy`).
+  if (type === "ai_picks.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_connections_get" }, { tool: "ai_connection_models_get" });
+  // An added endpoint's models are offered only while a machine that runs them is online.
+  if (type === "machine.online" || type === "machine.offline") out.push({ tool: "ai_picks_get" }, { tool: "ai_chip_catalog" });
   // A bot's lead that fails after it started (its model refused mid-chat) has the hub say so (leadSwitchError) with no
   // ai_picks.changed, and nothing is switching to read again for; a turn that completes clears it. That bot's only.
   // After failover the thread names its new computer and checkout. The reply names the original bot, which
@@ -178,6 +180,10 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if ((type === "thread.failed" || type === "thread.completed" || reply) && pWhere !== undefined) out.push(forProject("ai_picks_get"));
   // A model switched on or off, or a model ID added, in Settings › AI: its lists, and the menus that offer them.
   if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_chip_catalog" });
+  // A model endpoint added, changed, tested, paused or removed, or one of its models switched: its pages, and every
+  // list that offers or names its models.
+  if (type === "ai_connections.changed")
+    out.push({ tool: "ai_connections_get" }, { tool: "ai_connection_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_models_get" }, { tool: "ai_chip_catalog" }, { tool: "setup_list" });
   if (type === "lead.started" || type === "project.settings" || type === "ai_picks.changed") out.push({ tool: "profiles_list" });
   // A vault item made, changed, moved or deleted, or used (an audit row): the Vault's lists, the open item and its
   // activity; a card's label shows in Payments too.

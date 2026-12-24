@@ -149,6 +149,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "ai.setup", label: "Recommended setup", tab: "ai", keywords: ["models", "recommended", "setup", "reviews", "reviewer", "rules", "opus", "astra", "neon"] },
   { key: "ai.leads", label: "Leads' model", tab: "ai", keywords: ["lead", "lead model", "lead runs on", "lead profile", "model", "reasoning"] },
   { key: "ai.models", label: "Available models", tab: "ai", keywords: ["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
+  { key: "ai.providers", label: "Providers", tab: "ai", keywords: ["models to pick from", "available models", "switch on", "switch off", "enable", "disable", "add an endpoint", "endpoint", "address", "api key", "model id", "custom model", "add a model"] },
   { key: "ai.presets", label: "Presets", tab: "ai", keywords: ["slash", "composer", "effort", "speed"] },
   { key: "ai.agents", label: "Agents' model", tab: "ai", keywords: ["agents", "agent model", "default profile", "which profile for what", "model", "reasoning"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
@@ -201,14 +202,16 @@ const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admi
  * workspace listens, GitCafe and Origin only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
  * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
  * MoveToCloud.tsx's useMoveShown), and AI's Recommended setup only where it does (`setups`, setupsRead.ts's
- * useSetupsShown).
+ * useSetupsShown). Where a workspace takes endpoints (`endpoints`), a provider's models are on its own page, so Providers
+ * stands in for Available models.
  */
-export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false, setups = false): ReadonlyArray<SettingsOption> =>
+export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false, setups = false, endpoints = false): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
       (administers || !isHubTab(o.tab)) &&
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
+      o.key !== (endpoints ? "ai.models" : "ai.providers") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
       (signin ? !SELF_HOSTED.includes(o.key) : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&

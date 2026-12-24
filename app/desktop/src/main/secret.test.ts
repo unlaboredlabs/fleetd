@@ -4,7 +4,7 @@ import rust from "./secret.rust-seal.json";
 import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
+import { CONNECTION_TEST_TIMEOUT_MS, GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 
@@ -470,5 +470,48 @@ describe("a person's 1Password token", () => {
     const none = await submitOnePassword({ token: TOKEN, boxes: [] }, call);
     expect(none.ok).toBe(false);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("a model endpoint's key", () => {
+  const KEY = "sk-made-up-devbox-key";
+  const run = async (request: unknown) => {
+    const parsed = parseRequest(IPC.connectionSubmit, ["hub", request]);
+    if (!parsed.ok) throw new Error(`refused at the IPC boundary: ${parsed.reason}`);
+    const sent: Array<{ tool: string; input: unknown; timeoutMs?: number | undefined }> = [];
+    const out = await submitConnection(parsed.args[1], (tool, input, timeoutMs) => {
+      sent.push({ tool, input, timeoutMs });
+      return Promise.resolve({ ok: true, output: { connection: {} } });
+    });
+    return { out, sent };
+  };
+  const boxes = [
+    { machineId: "devbox", boxPubKey: rust.publicKey },
+    { machineId: "buildbox", boxPubKey: rust.publicKey },
+  ];
+  const at = { name: "Acme", address: "https://acme.example/v1" };
+
+  it("goes to ai_connection_add sealed to every machine, trimmed, never in the clear, and waits out a slow test", async () => {
+    await sodium.ready;
+    const { sent } = await run({ ...at, key: ` "${KEY}"\n`, model: { id: "acme/m1", context: 128_000 }, boxes });
+    expect(sent).toMatchObject([{ tool: "ai_connection_add", input: { ...at, model: { id: "acme/m1", context: 128_000 } }, timeoutMs: CONNECTION_TEST_TIMEOUT_MS }]);
+    expect(JSON.stringify(sent)).not.toContain(KEY);
+    const { sealed } = sent[0]?.input as { sealed: Array<{ machineId: string; sealed: string }> };
+    expect(sealed.map((s) => s.machineId)).toEqual(["devbox", "buildbox"]);
+    for (const s of sealed) expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(s.sealed), bytes(rust.publicKey), bytes(rust.secretKey)))).toBe(KEY);
+  });
+
+  it("is left out where none was typed: an endpoint without one, and a change that keeps the saved one", async () => {
+    expect((await run({ ...at, boxes })).sent).toMatchObject([{ tool: "ai_connection_add", input: at }]);
+    const { sent } = await run({ id: "a1b2c3d4", ...at, boxes });
+    expect(sent.map((s) => [s.tool, s.input])).toEqual([["ai_connection_set", { connectionId: "a1b2c3d4", ...at }]]);
+    expect((await run({ id: "a1b2c3d4", ...at, noKey: true, boxes })).sent.map((s) => s.input)).toEqual([{ connectionId: "a1b2c3d4", ...at, noKey: true }]);
+  });
+
+  it("is refused before it goes anywhere when it isn't one, without repeating it", async () => {
+    const { out, sent } = await run({ ...at, key: `${KEY} and more`, boxes });
+    expect(out.ok).toBe(false);
+    expect(sent).toEqual([]);
+    expect(JSON.stringify(out)).not.toContain(KEY);
   });
 });

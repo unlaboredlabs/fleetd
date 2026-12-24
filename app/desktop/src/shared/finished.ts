@@ -3,6 +3,7 @@
 // changed, links opened). Its stamp, "Done in 3m 10s · 3 agents" or "Worked for 27s", is stamp.ts's. Pure.
 import type { Effort, Task, TaskFile, TaskState } from "./contracts";
 import { EFFORTS, effortOn, effortsOf } from "./efforts";
+import { ranName } from "./modelLabel";
 import { FLEETD_COMPUTERS } from "./providers";
 import { workedFor } from "./turnWords";
 
@@ -34,7 +35,7 @@ export const runModel = (run: { threadRef?: unknown; model?: string | undefined;
 
 /** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
 export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string =>
-  run.model ? withLevel(run.modelName || run.model, run.effort, run.model) : "Model not recorded";
+  run.model ? withLevel(ranName(run.modelName, run.model), run.effort, run.model) : "Model not recorded";
 
 /** How an agent ended, in one word; undefined while it hasn't. */
 export const endedWord = (state: TaskState): "Finished" | "Failed" | "Stopped" | undefined =>
