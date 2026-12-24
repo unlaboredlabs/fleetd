@@ -96,6 +96,8 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
         },
         "signout" => Command::SignOut,
         "forget" => Command::Forget,
+        "remove" => Command::Remove(a),
+        "accountout" => Command::AccountOut,
         "retry" => Command::Retry,
         "woke" => Command::Woke,
         "network" => Command::NetworkChanged,

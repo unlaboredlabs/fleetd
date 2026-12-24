@@ -9,8 +9,12 @@ use super::{Look, capsule};
 use crate::State;
 use crate::icons;
 use crate::kit::icon_button;
+use crate::screens::Offer;
+use crate::screens::palette::Group;
 use crate::theme::{self, QUICK, Weight};
 use crate::words;
+
+const SHOW: &str = "Show what the bot is waiting on";
 
 #[derive(Debug, PartialEq)]
 struct Waiting {
@@ -102,7 +106,7 @@ fn asked(m: &Message) -> usize {
     words.map(|p| questions(&p.text, p.asks)).sum()
 }
 
-fn waiting(s: &State, l: &Look) -> Option<Waiting> {
+fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     let open = |m: &&Message| m.card.as_deref().is_some_and(|item| s.cards.waits(item));
     let cards: Vec<&Message> = s.messages.iter().filter(open).collect();
     if !cards.is_empty() {
@@ -125,9 +129,9 @@ fn waiting(s: &State, l: &Look) -> Option<Waiting> {
         }
         let n = asked(m);
         if n > 0 {
-            let when = match words::day(l.now) - words::day(m.at) {
-                0 => format!("at {}", words::clock(m.at, l.h24)),
-                _ => words::day_line(m.at, l.now, l.h24),
+            let when = match words::day(now) - words::day(m.at) {
+                0 => format!("at {}", words::clock(m.at, h24)),
+                _ => words::day_line(m.at, now, h24),
             };
             return Some(Waiting {
                 what: format!("{}, asked {when}", many(n, "question")),
@@ -147,10 +151,23 @@ fn next(s: &mut State, at: &[String], tx: &mut Tx) {
     super::show(s, &at[to], tx);
 }
 
+/// Its button, as a row of the palette.
+pub(super) fn offer(s: &State) -> Option<Offer> {
+    let at = waiting(s, 0, false)?.at;
+    Some(Offer {
+        id: "chat.showWaiting".into(),
+        title: SHOW.into(),
+        detail: String::new(),
+        group: Group::Actions,
+        also: &["question", "approve", "answer"],
+        run: std::rc::Rc::new(move |s, tx| next(s, &at, tx)),
+    })
+}
+
 pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> {
     let t = l.t;
     let chat = &s.screens.chat;
-    let waiting = waiting(s, l)?;
+    let waiting = waiting(s, l.now, l.h24)?;
     if waiting.questions && chat.hidden == waiting.at.first().cloned() {
         return None;
     }
@@ -194,7 +211,7 @@ pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> 
                 row()
                     .key("waiting.show")
                     .role("button")
-                    .label("Show what the bot is waiting on")
+                    .label(SHOW)
                     .focusable(true)
                     .h(28.0)
                     .items_center()

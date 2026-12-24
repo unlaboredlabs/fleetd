@@ -252,6 +252,7 @@ const usage = (s: Shape, runs: readonly Run[], days: 7 | 30 | 90): WorkspaceUsag
     work: byValue([...group(now, (r) => r.kind)].map(([kind, of]) => ({ kind, models: modelsOf(of), tokens: tokensOf(of) }))),
     ...(first === undefined ? {} : { tokensSince: new Date(first + 14.25 * HOUR).toISOString() }),
     ...(s.cloud ? { currency: "USD" } : {}),
+    ...(s.cloud && s.runs >= 10 && days > 7 ? { missingTokenRuns: days === 30 ? 212 : 1_204 } : {}),
     keyFallbacks:
       s.keyed === 0 || s.runs < 10
         ? []

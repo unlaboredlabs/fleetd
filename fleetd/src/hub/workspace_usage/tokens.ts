@@ -111,7 +111,7 @@ export function runRows(run: FinishedRun): TokenRow[] {
   // free one's 0 included; without one it isn't known. Elsewhere a runner that knows no price says 0, which is no value.
   const microUsd = count((x.costUsd ?? 0) * 1_000_000);
   // Grok tells a turn's tokens as one sum: once that is as long as a long request, no one can say which of its requests were.
-  const unsure = company === "xai" && isLong(model, all.input + all.cacheRead + all.cacheWrite, run.startMs);
+  const unsure = x.priceUnknown === true || (company === "xai" && isLong(model, all.input + all.cacheRead + all.cacheWrite, run.startMs));
   const reported = microUsd > 0 || (isConnectionModel(model) && x.costUsd === 0) ? 1 : unsure ? 2 : 0;
   const sums: Pick<TokenRow, (typeof SUMS)[number]> = {
     runs: 1,
