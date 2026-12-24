@@ -1,4 +1,4 @@
-//! The open chat under a hand: what didn't go goes again or comes back, once, and a file can be saved.
+//! The open chat: what didn't go goes again or comes back, once, a file can be saved, and an answer grows with its words.
 
 use std::sync::mpsc::{Receiver, channel};
 
@@ -111,4 +111,55 @@ fn a_file_is_saved_where_the_person_says() {
         _ => None,
     });
     assert_eq!(asked, Some(("a1".into(), to)));
+}
+
+#[test]
+fn an_answer_is_as_tall_as_its_words_while_it_grows() {
+    let id = BotId {
+        machine: "devbox".into(),
+        project: "a".into(),
+    };
+    let mut s = State::default();
+    s.apply(Event::Bots(vec![Bot {
+        id: id.clone(),
+        ..Bot::default()
+    }]));
+    s.apply(Event::Opened(id.clone()));
+    let words = "Here's the plan for the receipts, step by step. Two agents are already on the first part.\n\n## 1. Dates and totals\n\nThe receipt shows the date and the total on one line, and on a narrow screen the date wraps under the total. The writer is moving them onto two lines, with the total right-aligned so the amounts line up.\n\n- en-GB: 19 Oct 2026\n- de-DE: 19.10.2026\n\n";
+    let answer = |text: String, streaming| Event::Message {
+        bot: id.clone(),
+        message: Box::new(Message {
+            id: "m1".into(),
+            seq: 1,
+            text,
+            streaming,
+            ..Message::default()
+        }),
+    };
+    // A few letters at a time, as they come.
+    let whole: Vec<char> = words.repeat(8).chars().collect();
+    let mut pieces = whole.chunks(40).map(String::from_iter);
+    let mut rt = Runtime::new(s, ui::view, (900.0, 600.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    rt.state
+        .apply(answer(pieces.next().unwrap_or_default(), true));
+    rt.invalidate();
+    rt.frame(0.1);
+    for append in pieces {
+        rt.state.apply(Event::Delta {
+            bot: id.clone(),
+            id: "m1".into(),
+            append,
+        });
+        rt.invalidate();
+        rt.frame(0.1);
+    }
+    let tall = |rt: &Runtime<State>| rt.presented("say.m1.0").expect("the bubble").0[3];
+    rt.frame(2.0);
+    let grown = tall(&rt);
+    rt.state.apply(answer(words.repeat(8), false));
+    rt.invalidate();
+    rt.frame(0.1);
+    rt.frame(2.0);
+    assert_eq!(grown, tall(&rt));
 }

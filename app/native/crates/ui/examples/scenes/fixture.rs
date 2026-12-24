@@ -118,6 +118,24 @@ pub fn load(name: &str, open: &str) -> State {
             _ => {}
         }
     }
+    // What came in while it was recorded: whole messages are history here, the one being written comes while the
+    // window is open, and its words after it.
+    let mut written = Vec::new();
+    for frame in &frames {
+        let Some(raw) = at(Json::parse_str(frame).unwrap(), "event.data.message") else {
+            continue;
+        };
+        let raw = Json::parse_str(&raw).unwrap();
+        let bot = raw.get("projectRef").and_then(BotId::wire);
+        let (Some(bot), Some(m)) = (bot, MessageIn::wire(raw)) else {
+            continue;
+        };
+        if raw.get("state").and_then(Json::str).as_deref() == Some("streaming") {
+            written.push((bot, m));
+        } else if let Some(h) = histories.iter_mut().find(|h| h.0 == bot) {
+            h.1.push(m);
+        }
+    }
     let people = Known(people);
 
     let mut events = vec![
@@ -173,8 +191,14 @@ pub fn load(name: &str, open: &str) -> State {
         });
     }
 
-    let mut later = Vec::new();
     let mut t = 1000.0;
+    let mut later: Vec<(f64, Event)> = written
+        .into_iter()
+        .map(|(bot, m)| {
+            let message = Box::new(message(m, &people, |_, _| None));
+            (t, Event::Message { bot, message })
+        })
+        .collect();
     for frame in &frames {
         let Some(delta) = at(Json::parse_str(frame).unwrap(), "delta") else {
             continue;
