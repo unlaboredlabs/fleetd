@@ -1,7 +1,9 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+use crate::calls::approvals;
+
 /// A bot, as the hub names it: `machineId` and `projectId`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BotId {
     pub machine: String,
     pub project: String,
@@ -97,7 +99,8 @@ pub struct Message {
     pub stopped: bool,
     pub images: Vec<Image>,
     pub files: Vec<File>,
-    pub ask: Option<Ask>,
+    /// What it carries besides words: an approval, an ask, a secret to give.
+    pub card: Option<Box<approvals::Item>>,
     /// Sent from here, by its `Command::Send` id; `failed` says why it didn't arrive.
     pub client_id: Option<String>,
     pub failed: Option<String>,
@@ -226,16 +229,6 @@ pub struct CheckItem {
     pub active: bool,
 }
 
-/// An approval or a question, as buttons. `answered` is the option taken.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ask {
-    pub id: String,
-    pub text: String,
-    pub detail: Option<String>,
-    pub options: Vec<String>,
-    pub answered: Option<String>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Conn {
     /// Before the store has been read.
@@ -268,6 +261,8 @@ pub enum Event {
     Sections(Vec<Section>),
     /// The whole list, newest line first; the app puts pins and sections in their places.
     Bots(Vec<Bot>),
+    /// The chat to show at start: the one that was open. Its `Page` follows.
+    Opened(BotId),
     /// Messages of `bot`, oldest first, to merge by `seq`. `more`: older ones exist before the first.
     Page {
         bot: BotId,
@@ -277,7 +272,7 @@ pub enum Event {
     /// One message, new or changed.
     Message {
         bot: BotId,
-        message: Message,
+        message: Box<Message>,
     },
     /// Words to append to a streaming message, already checked against its length.
     Delta {
@@ -290,6 +285,7 @@ pub enum Event {
         attachment: String,
         bytes: Vec<u8>,
     },
+    Card(approvals::Heard),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -303,7 +299,7 @@ pub struct Upload {
 }
 
 /// app → link.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Command {
     /// Pair with a self-hosted workspace: a pairing code or `fleetd://pair` link, and the address when the code has none.
     Pair {
@@ -340,11 +336,7 @@ pub enum Command {
         reply_to: Option<Quote>,
         files: Vec<Upload>,
     },
-    Answer {
-        bot: BotId,
-        ask: String,
-        option: String,
-    },
+    Card(approvals::Act),
     Image {
         attachment: String,
     },

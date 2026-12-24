@@ -4,16 +4,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calls;
 pub mod model;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub use model::{Command, Event};
 
+/// What the last run left, for the first frame: the bots, the chat that was open and its newest page. It is read on the
+/// window's thread before anything is drawn, so it reads only that and touches no network.
+pub fn stored(_dir: &Path) -> Vec<Event> {
+    Vec::new()
+}
+
 /// Starts the link on threads of its own, keeping its files in `dir`. `emit` is called from those threads.
-///
-/// The first events are what the local store holds (`Bots`, then the last open chat's `Page`), sent before any network.
+/// Called once, after the first frame.
 pub fn start(dir: PathBuf, emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
     let (tx, rx) = channel();
     let _ = std::thread::Builder::new()

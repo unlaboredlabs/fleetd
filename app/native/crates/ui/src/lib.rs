@@ -2,17 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod screens;
 mod state;
 
 pub use state::State;
 
-use rune::{Cx, El, col, text};
+use rune::{Cx, El};
 
 /// The whole window.
-pub fn view(s: &State, _: &mut Cx<State>) -> El {
-    col()
-        .w_full()
-        .h_full()
-        .center()
-        .child(text(format!("{} bots", s.bots.len())))
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    screens::view(s, cx)
 }
