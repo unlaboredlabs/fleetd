@@ -3,6 +3,8 @@
 
 use link::calls::Heard as Any;
 use link::calls::admin::Billing;
+use link::calls::connections::{Act, GitHub, Heard as Connections};
+use link::calls::models::{self, Company as Whose, Status};
 use link::calls::settings::{About, Heard as Settings};
 use link::calls::start::{Facts, Fleet, Heard, Kept, KeyIs, Machine, Paid, Reach, Remote, Repos};
 use link::json::Json;
@@ -26,6 +28,19 @@ pub const ALL: &[crate::Scene] = &[
     ("start-skipped", |s| {
         cloud(s, |_, _| {});
         s.turn(ui::screens::Screen::Chat);
+    }),
+    // The person signs in to GitHub in the browser, and then chooses the repositories there.
+    ("start-repo-signing", |s| {
+        to_github(s, false);
+    }),
+    ("start-repo-choosing", |s| {
+        to_github(s, true);
+        connections(s, Connections::Did(Act::GitHubPage, None));
+    }),
+    ("start-repo-failed", |s| {
+        to_github(s, false);
+        let why = trouble("GitHub didn't finish in time.");
+        connections(s, Connections::Did(Act::Account, Some(why)));
     }),
     ("start-repo-reading", |s| cloud(s, |_, _| {})),
     ("start-repo-pick", |s| {
@@ -127,44 +142,94 @@ pub const ALL: &[crate::Scene] = &[
     ("start-unsure", |s| {
         workspace(s, true, |_, f| *f = Facts::default());
     }),
-    ("start-team", |s| {
-        cloud(s, |_, _| {});
-        s.apply(Event::Workspaces {
-            all: vec![workspace_named("inkwell")],
-            current: "inkwell".into(),
-            me: Person::default(),
-        });
-        about(s, true, false);
-        hear(s, Heard::Kept(Box::default()));
-        let bot = |name: &str, agents, days: i64| Bot {
-            id: BotId {
-                machine: "devbox".into(),
-                project: name.into(),
-            },
-            title: name.into(),
-            agents,
-            at: at(NOW) - days * 86_400_000,
-            ..Bot::default()
-        };
-        s.apply(Event::Bots(vec![
-            bot("billing", 3, 0),
-            bot("design-system", 0, 1),
-            bot("website", 1, 0),
-        ]));
-        start::open(s);
-        let fleet = Some(Fleet {
-            machines: Vec::new(),
-            bots: Vec::new(),
-        });
-        hear(
-            s,
-            Heard::Facts(Box::new(Facts {
-                fleet,
-                ..Facts::default()
-            })),
-        );
-    }),
+    ("start-team", |s| team(s, false)),
+    ("start-team-github", |s| team(s, true)),
 ];
+
+/// Somebody who joined one with bots in it. `hosted`: they work on repositories of GitHub.
+fn team(s: &mut State, hosted: bool) {
+    cloud(s, |_, _| {});
+    s.apply(Event::Workspaces {
+        all: vec![workspace_named("inkwell")],
+        current: "inkwell".into(),
+        me: Person::default(),
+    });
+    about(s, true, false);
+    hear(s, Heard::Kept(Box::default()));
+    let bot = |name: &str, agents, days: i64| Bot {
+        id: BotId {
+            machine: "devbox".into(),
+            project: name.into(),
+        },
+        title: name.into(),
+        agents,
+        at: at(NOW) - days * 86_400_000,
+        ..Bot::default()
+    };
+    s.apply(Event::Bots(vec![
+        bot("billing", 3, 0),
+        bot("design-system", 0, 1),
+        bot("website", 1, 0),
+    ]));
+    start::open(s);
+    let repo = if hosted {
+        r#"{"name":"billing","repoKey":"github.com/inkwell-labs/billing"}"#
+    } else {
+        ""
+    };
+    let fleet = format!(r#"{{"machines":[],"projects":[{{"title":"billing","repos":[{repo}]}}]}}"#);
+    let fleet = Json::parse_str(&fleet).and_then(Fleet::wire);
+    connections(s, Connections::GitHub(Ok(github(false))));
+    hear(
+        s,
+        Heard::Facts(Box::new(Facts {
+            fleet,
+            ..Facts::default()
+        })),
+    );
+}
+
+/// On the first step, off to GitHub.
+fn to_github(s: &mut State, signed: bool) {
+    cloud(s, |_, _| {});
+    hear(s, Heard::Repos(Ok(None)));
+    connections(s, Connections::GitHub(Ok(github(signed))));
+    start::to_github(s, false);
+    ui::poll(s, 0.0, &mut rune::Tx::default());
+}
+
+fn connections(s: &mut State, heard: Connections) {
+    s.apply(Event::Heard(Any::Connections(heard)));
+}
+
+/// fleetd's app there, on no account yet.
+fn github(me: bool) -> GitHub {
+    let me = match me {
+        true => r#","me":{"login":"sam-dev","connectedAt":"2026-11-24T10:00:00Z"}"#,
+        false => "",
+    };
+    let json = format!(
+        r#"{{"app":{{"name":"fleetd","owner":"fleetd","clientId":"made-up","htmlUrl":"https://github.example/apps/fleetd","settingsUrl":"https://github.example/settings","installations":[]}},"authorizeUrl":"https://github.example/login"{me}}}"#
+    );
+    Json::parse_str(&json)
+        .and_then(GitHub::wire)
+        .expect("GitHub")
+}
+
+/// Nobody signed in with any company, and no key of the workspace's.
+fn no_models(s: &mut State) {
+    const NOBODY: &str = r#"{"leadsRunOn":{"kind":"machine_login"},"me":{"mayUseHubApi":true,"person":{"personId":"p_sam","name":"Sam Rivera"},"runsOn":{"kind":"machine_login"}},"people":[],"settings":{"membersUseHubApi":true}}"#;
+    for company in Whose::ALL {
+        let accounts = Json::parse_str(NOBODY).and_then(models::Accounts::wire);
+        let accounts = Box::new(accounts.expect("accounts"));
+        for heard in [
+            models::Heard::Accounts(company, Ok(accounts)),
+            models::Heard::Status(company, Ok(Status::default())),
+        ] {
+            s.apply(Event::Heard(Any::Models(heard)));
+        }
+    }
+}
 
 fn at(time: &str) -> i64 {
     Time::parse(time).expect("a time").0
@@ -293,6 +358,7 @@ fn workspace(s: &mut State, cloud: bool, change: impl FnOnce(&mut Kept, &mut Fac
         me: Person::default(),
     });
     about(s, cloud, true);
+    no_models(s);
     s.apply(Event::Bots(Vec::new()));
     let machines = if cloud {
         Vec::new()

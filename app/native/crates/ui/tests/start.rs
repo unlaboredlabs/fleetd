@@ -4,6 +4,8 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::admin::Billing;
+use link::calls::connections::{Act, Ask as Connect, GitHub, Heard as Connections, What};
+use link::calls::models::{self, Company as Whose, Status};
 use link::calls::projects::{self, Made};
 use link::calls::settings::{About, Heard as Settings};
 use link::calls::start::{
@@ -85,6 +87,25 @@ fn trouble(message: &str) -> Trouble {
     }
 }
 
+/// A repo of the first bot's, on one of fleetd's computers.
+fn paid_with_a_runner(mut facts: Facts) -> Facts {
+    facts.billing = billing(true);
+    let fleet = facts.fleet.as_mut().expect("a fleet");
+    fleet.machines.push(machine("runner", true));
+    facts
+}
+
+/// fleetd's app on GitHub, on `on` of its accounts, and the person's own account there.
+fn github(on: bool, me: bool) -> GitHub {
+    let installed = r#"{"account":"sam-dev","allRepositories":false,"repositories":["notes-api"],"repositoryCount":1,"installationId":7}"#;
+    let me = me.then_some(r#","me":{"login":"sam-dev","connectedAt":"2026-11-24T10:00:00Z"}"#);
+    read(&format!(
+        r#"{{"app":{{"name":"fleetd","owner":"fleetd","clientId":"made-up","htmlUrl":"https://github.example/apps/fleetd","settingsUrl":"https://github.example/settings","installations":[{}]}},"authorizeUrl":"https://github.example/login"{}}}"#,
+        if on { installed } else { "" },
+        me.unwrap_or_default(),
+    ))
+}
+
 impl Window {
     /// Somebody's own workspace, just made: no bot, no machine but a self-hosted one's own.
     fn new(cloud: bool, admin: bool, kept: Kept) -> Window {
@@ -125,6 +146,15 @@ impl Window {
             without,
         };
         settings::heard(&mut s, Settings::About(about));
+        // Nobody is signed in with any company, and the workspace has no key.
+        for company in Whose::ALL {
+            let accounts = r#"{"leadsRunOn":{"kind":"machine_login"},"me":{"mayUseHubApi":true,"person":{"personId":"p_sam","name":"Sam Rivera"},"runsOn":{"kind":"machine_login"}},"people":[],"settings":{"membersUseHubApi":true}}"#;
+            let accounts = models::Heard::Accounts(company, Ok(Box::new(read(accounts))));
+            let status = models::Heard::Status(company, Ok(Status::default()));
+            for heard in [accounts, status] {
+                s.apply(Event::Heard(AnyHeard::Models(heard)));
+            }
+        }
         s.apply(Event::Heard(AnyHeard::Start(Heard::Kept(Box::new(kept)))));
         s.apply(Event::Bots(Vec::new()));
         let mut rt = Runtime::new(s, ui::view, (1100.0, 900.0), Env::new(false, 1.0));
@@ -183,6 +213,27 @@ impl Window {
             }
         }
         (own, bots)
+    }
+
+    fn connections(&mut self, heard: Connections) {
+        self.event(Event::Heard(AnyHeard::Connections(heard)));
+    }
+
+    /// What it asked about GitHub since the last time.
+    fn at_github(&self) -> Vec<Connect> {
+        let all = self.sent.try_iter().filter_map(|c| match c {
+            Command::Ask(Any::Connections(ask)) => Some(ask),
+            _ => None,
+        });
+        all.collect()
+    }
+
+    /// Away to the browser, and back.
+    fn comes_back(&mut self) {
+        self.rt.window_focus(false);
+        self.pass();
+        self.rt.window_focus(true);
+        self.pass();
     }
 
     /// The bot that Start asks for: its name, its machine and whether a repo follows.
@@ -254,8 +305,7 @@ fn a_new_cloud_workspace_goes_from_nothing_to_a_chat() {
 
     // Its own plan can wait until there is a computer to sign in on.
     assert!(!w.sees("start.go"));
-    w.press("start.model.0");
-    w.press("menu-0");
+    w.press("ai.claude.sign-in");
     let (own, _) = w.asked();
     assert!(
         own.iter()
@@ -284,7 +334,7 @@ fn a_new_cloud_workspace_goes_from_nothing_to_a_chat() {
         .machines
         .push(machine("runner", true));
     w.facts(facts.clone());
-    assert!(w.sees("start.model.0") && !w.sees("start.go"));
+    assert!(w.sees("ai.claude.sign-in") && !w.sees("start.go"));
     w.asked();
     w.facts(with_plan(facts));
     let new = w.created();
@@ -303,7 +353,7 @@ fn a_self_hosted_one_needs_a_repo_and_a_model() {
     );
     w.facts(nothing(false));
     w.press("start.without");
-    assert!(w.sees("start.model.0"));
+    assert!(w.sees("ai.claude.sign-in"));
     w.facts(with_plan(nothing(false)));
     w.asked();
     w.press("start.go");
@@ -430,4 +480,122 @@ fn without_the_workspace_nothing_starts_and_what_was_picked_stays() {
 fn somebody_who_joined_is_not_led_through_it() {
     let w = Window::new(true, false, Kept::default());
     assert_eq!(w.screen(), Screen::Chat);
+}
+
+#[test]
+fn github_is_connected_without_leaving_the_page() {
+    let mut w = Window::new(true, true, Kept::default());
+    w.facts(nothing(true));
+    w.hear(Heard::Repos(Ok(None)));
+    w.connections(Connections::GitHub(Ok(github(false, false))));
+    w.at_github();
+    w.press("start.github");
+    assert!(w.at_github().iter().any(|a| matches!(a, Connect::Account)));
+    assert!(w.sees("start.github.cancel") && !w.sees("start.github"));
+    assert!(w.sees("start.without"), "no need to wait for it");
+
+    // Signed in there: the page to choose the repositories on is next, by itself.
+    w.connections(Connections::Did(Act::Account, None));
+    let asked = w.at_github();
+    assert!(asked.iter().any(|a| matches!(a, Connect::GitHubPage)));
+    w.connections(Connections::GitHub(Ok(github(false, true))));
+    w.connections(Connections::Did(Act::GitHubPage, None));
+    assert!(w.sees("start.github.again"));
+    w.asked();
+    w.comes_back();
+    let sent: Vec<Command> = w.sent.try_iter().collect();
+    let again = |c: &Command| {
+        matches!(
+            c,
+            Command::Ask(Any::Connections(Connect::Show(What::GitHub)))
+        )
+    };
+    assert!(sent.iter().any(again));
+    let repos_again = |c: &Command| matches!(c, Command::Ask(Any::Start(Ask::Repos)));
+    assert!(sent.iter().any(repos_again));
+    w.hear(repos());
+    w.press("start.repo.0");
+    assert!(w.sees("ai.claude.sign-in"));
+}
+
+#[test]
+fn a_trip_to_github_can_be_given_up_and_a_failed_one_says_why() {
+    let mut w = Window::new(true, true, Kept::default());
+    w.facts(nothing(true));
+    w.hear(Heard::Repos(Ok(None)));
+    w.press("start.github");
+    w.at_github();
+    w.press("start.github.cancel");
+    assert!(
+        w.at_github()
+            .iter()
+            .any(|a| matches!(a, Connect::StopGitHub))
+    );
+    assert!(w.sees("start.github") && !w.sees("start.github.cancel"));
+    // The answer to it comes late, and changes nothing.
+    let gone = Trouble {
+        code: "cancelled".into(),
+        ..trouble("GitHub was cancelled before it finished.")
+    };
+    w.connections(Connections::Did(Act::Account, Some(gone)));
+    assert!(w.sees("start.github"));
+
+    w.press("start.github");
+    w.connections(Connections::Did(
+        Act::Account,
+        Some(trouble("GitHub didn't finish in time.")),
+    ));
+    assert!(w.sees("start.github.wrong"));
+    assert!(w.sees("start.github"), "and it can be tried again");
+}
+
+#[test]
+fn an_account_that_lapsed_signs_in_and_goes_on_to_the_repositories() {
+    let mut w = Window::new(true, true, Kept::default());
+    w.facts(nothing(true));
+    w.connections(Connections::GitHub(Ok(github(true, true))));
+    w.hear(repos());
+    w.press("start.choose");
+    assert!(
+        w.at_github()
+            .iter()
+            .any(|a| matches!(a, Connect::GitHubPage))
+    );
+    let first = Trouble {
+        code: "409".into(),
+        ..trouble("Connect your GitHub first.")
+    };
+    w.connections(Connections::Did(Act::GitHubPage, Some(first.clone())));
+    assert!(w.at_github().iter().any(|a| matches!(a, Connect::Account)));
+    w.connections(Connections::Did(Act::Account, None));
+    assert!(
+        w.at_github()
+            .iter()
+            .any(|a| matches!(a, Connect::GitHubPage))
+    );
+    // Once is enough: refused again, it says so.
+    w.connections(Connections::Did(Act::GitHubPage, Some(first)));
+    assert!(w.at_github().is_empty());
+    assert!(w.sees("start.choose") && w.sees("start.repo.0"));
+}
+
+#[test]
+fn a_key_is_typed_on_the_page_and_what_it_changed_is_read_again() {
+    let mut w = Window::new(true, true, Kept::default());
+    w.facts(nothing(true));
+    w.hear(repos());
+    w.press("start.repo.0");
+    w.press("ai.claude.key");
+    assert_eq!(w.screen(), Screen::Start);
+    assert!(!w.rt.state.screens.settings.open);
+    w.asked();
+    let done = models::Heard::Did(
+        models::Act::Test(Whose::Claude, models::Whose::Workspace),
+        Ok(models::Done::Plain),
+    );
+    w.event(Event::Heard(AnyHeard::Models(done)));
+    assert!(w.asked().0.iter().any(|a| matches!(a, Ask::Again)));
+    // It answers: the start is next, with nothing more to press here.
+    w.facts(paid_with_a_runner(with_plan(nothing(true))));
+    assert!(w.sees("start.go") && !w.sees("ai.claude.key"));
 }
