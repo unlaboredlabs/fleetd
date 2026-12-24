@@ -1,7 +1,11 @@
 // Train review lifecycle, failure escalation and rebase carry.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { PromptSet } from "../src/hub/prompts/set.ts";
+import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
-import { Kit } from "./train_kit.ts";
+import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
+import type { Task } from "../src/shared/contracts.ts";
+import { Kit, PROJECT, WS } from "./train_kit.ts";
 
 // The train's kit merges and pushes through a real git origin, a git process each: a loaded machine (CI, or a busy
 // devbox) takes longer than bun's 5 s default.
@@ -101,4 +105,88 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
   await k.settle();
   expect(k.host.spawns.length).toBe(spawnsAfterPr16 + 1);
   expect(k.change(16).state).toBe("merged");
+});
+
+test("review prompt switches to no-CI test rules only when no CI runs, keeping today's text when CI runs or can't be read", async () => {
+  const defaults = PromptSet.defaults();
+
+  // 1. Repo with CI: reviewer prompt stays to the letter identical to today's default.
+  {
+    const { k } = lab();
+    k.pr(21, "fleetd/T21-ci", { "a.ts": "export const a = 1;\n" });
+    const c = await k.enqueue(21);
+    expect(k.host.spawns).toHaveLength(1);
+    const expected = reviewPrompt(defaults, c, undefined, "", undefined);
+    expect(k.host.spawns[0]!.prompt).toBe(expected);
+    expect(k.host.spawns[0]!.prompt).toContain("is CI's job and is never a blocking finding");
+    expect(k.host.spawns[0]!.prompt).toContain("CI runs the full suite on this head and gates the merge");
+  }
+
+  // 2. Repo with no CI: replaces the CI sentences with instructions to find and run dependent tests and block on regressions.
+  {
+    const { k } = lab();
+    k.gh.noCi = true;
+    k.pr(22, "fleetd/T22-noci", { "b.ts": "export const b = 2;\n" });
+    const c = await k.enqueue(22);
+    expect(k.host.spawns).toHaveLength(1);
+    const prompt = k.host.spawns[0]!.prompt;
+    expect(prompt).toBe(reviewPrompt(defaults, c, undefined, "", undefined, { noCi: true }));
+    expect(prompt).not.toContain("is CI's job and is never a blocking finding");
+    expect(prompt).not.toContain("CI runs the full suite on this head and gates the merge");
+    expect(prompt).toContain("nothing else runs this repo's tests");
+    expect(prompt).toContain("not only the test file beside the change");
+    expect(prompt).toContain("passes on the base, fails on this head");
+    expect(prompt).toContain("a test that already failed on the base never blocks");
+    expect(prompt).toContain("if those tests can't run, say why in your summary");
+  }
+
+  // 3. CI can't be read (rules or workflows unreadable): never treated as no-CI; today's text stays to the letter.
+  for (const unreadable of [["rules"], ["workflows"]] as const) {
+    const { k } = lab();
+    k.gh.noCi = true;
+    k.gh.unreadable = [...unreadable];
+    k.pr(23, "fleetd/T23-unread", { "c.ts": "export const c = 3;\n" });
+    const c = await k.enqueue(23);
+    expect(k.host.spawns).toHaveLength(1);
+    expect(k.host.spawns[0]!.prompt).toBe(reviewPrompt(defaults, c, undefined, "", undefined));
+  }
+
+  // 4. Custom review.reviewer override that dropped the default CI sentences still gets the no-CI guidance.
+  {
+    const { k } = lab();
+    k.gh.noCi = true;
+    k.pr(24, "fleetd/T24-custom", { "d.ts": "export const d = 4;\n" });
+    const c = await k.enqueue(24);
+    const custom = { render: () => "Custom reviewer intro." };
+    const rendered = reviewPrompt(custom, c, undefined, "", undefined, { noCi: true });
+    expect(rendered).toContain("Custom reviewer intro.");
+    expect(rendered).toContain("nothing else runs this repo's tests");
+    expect(rendered).toContain("search the repo for who imports, calls, or references");
+  }
+
+  // 5. Writer brief carries the conditional no-CI instruction.
+  const writerTask = {
+    taskId: "T25",
+    projectRef: PROJECT,
+    workstreamId: WS,
+    kind: "write",
+    title: "Fix thing",
+    prompt: "Fix thing",
+    state: "running",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    attempt: 1,
+    resumes: 0,
+  } as Task;
+  const writer = renderTaskPrompt(defaults, {
+    task: writerTask,
+    projectTitle: "Storefront",
+    decisions: [],
+    elsewhere: [],
+    memory: "",
+    branch: "fleetd/T25-fix",
+    baseBranch: "main",
+  });
+  expect(writer.system).toContain("If no CI runs on this repo, nothing else runs its tests:");
+  expect(writer.system).toContain("not only the test file beside the change");
 });
