@@ -1,6 +1,9 @@
 //! Every bot's work at a glance.
 
+mod filters;
+mod model;
 pub mod plot;
+mod trend;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
