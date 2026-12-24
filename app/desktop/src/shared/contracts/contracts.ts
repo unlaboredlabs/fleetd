@@ -5373,6 +5373,7 @@ export type KnownHubEventType =
   | "machine.linked"
   | "machine.hosts"
   | "machine.guard"
+  | "machine.claude_login"
   | "machine.recovery_paused"
   | "machine.removed"
   | "machine.down"
@@ -6399,6 +6400,9 @@ export type MacTool = {
  */
 export type DegradedCause = "claude_login" | "starting";
 
+/** Whether claude is logged in on a machine, as its node last said; `unknown` when its check couldn't tell. */
+export type ClaudeLogin = "logged_in" | "logged_out" | "unknown";
+
 export type Machine = {
   /**
    * The agents' Mac (D298): a tool every project's agents use, never a runner. No agent or lead runs there,
@@ -6410,6 +6414,12 @@ export type Machine = {
    * secrets.
    */
   boxPubKey?: BoxPublicKey;
+  /**
+   * Whether claude is logged in there, as its node last said, whatever its status: in a workspace that runs no Claude, a
+   * machine logged out of it is online all the same. `unknown`: checked, and it couldn't tell, so don't count on a login.
+   * Absent: nothing said of it (no check answered yet, or an older hub).
+   */
+  claudeLogin?: ClaudeLogin;
   /**
    * Why it is degraded, where a client acts on it: "claude_login", no Claude login reaches its agents (on the hub's
    * runner, no Claude account is connected for hosted sandboxes); "starting", its node just linked and its first check
@@ -6546,6 +6556,11 @@ export type MachineClaudeLoginOutput = {
   message: string;
   next?: string;
   truncated?: boolean;
+};
+
+/** `machine.claude_login`. */
+export type MachineClaudeLoginData = {
+  claudeLogin: ClaudeLogin;
 };
 
 /** `machine.guard`. */
@@ -14693,6 +14708,7 @@ export interface HubEventDataMap {
   "checklist.changed": ChecklistChangedData;
   "ci.main": CiMainData;
   "hub.update": HubUpdateData;
+  "machine.claude_login": MachineClaudeLoginData;
   "machine.guard": MachineGuardData;
   "machine.recovery_paused": RecoveryPausedData;
   "machine.slept": MachineSleptData;
