@@ -137,6 +137,10 @@ pub(crate) const ROWS: &str = "rows";
 const GLIDE: Spring = Spring::new(0.281, 0.0);
 
 impl State {
+    pub(crate) fn flips(&self) -> &BTreeSet<String> {
+        &self.flips
+    }
+
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.heard = false;
