@@ -98,18 +98,24 @@ ${reply}
     });
   }
 
-  test("gh waits longer than the sandbox command, reply, lookup and push, then refreshes its mark", async () => {
+  test("gh refuses after the full wait if a push is still running or its mark cannot be checked", async () => {
     const { work } = await initRepoWithBareRemote();
     const dir = tempDir("gh-wait-");
     const env = { PATH: `${dir}:/usr/bin:/bin`, FLEETD_WRITER: "1" };
     addToPath(dir, env, join(dir, "unused"), []);
     writeFileSync(join(work, ".git/fleetd-pushing-test"), "");
-    writeFileSync(join(dir, "sleep"), '#!/bin/sh\necho "$1"\ntouch -t 200001010000 .git/fleetd-pr\n', { mode: 0o755 });
-    writeFileSync(join(dir, "gh"), '#!/bin/sh\n[ -n "$(find .git/fleetd-pr -mmin -2 -print)" ]\n', { mode: 0o755 });
-    const result = Bun.spawnSync(["gh", "pr", "create"], { cwd: work, env });
-    const seconds = result.stdout.toString().trim().split("\n").reduce((sum, n) => sum + Number(n), 0);
-    expect(seconds * 1000).toBeGreaterThan(AUTOPUSH_TIMEOUT_MS);
-    expect(result.exitCode).toBe(0);
+    writeFileSync(join(dir, "sleep"), '#!/bin/sh\necho "$1"\n', { mode: 0o755 });
+    writeFileSync(join(dir, "gh"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+    const refused = (...args: string[]) => {
+      const result = Bun.spawnSync(["gh", ...args], { cwd: work, env });
+      const seconds = result.stdout.toString().trim().split("\n").reduce((sum, n) => sum + Number(n), 0);
+      expect(seconds * 1000).toBeGreaterThan(AUTOPUSH_TIMEOUT_MS);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString().trim()).toBe("fleetd: an automatic push is still running. Please try again.");
+    };
+    refused("pr", "create");
+    writeFileSync(join(dir, "find"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    refused("api", "repos/example/widgets/pulls");
   });
 
   test.each([false, true])("gh cannot open on the old tip while an automatic push is in flight, sandbox = %p", async hosted => {

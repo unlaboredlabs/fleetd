@@ -101,9 +101,13 @@ if may_open_pr "$@"; then
   touch "$dir/fleetd-pr" || exit 1
   # Sandbox command 10s, reply 15s, lookup 10s, push 20s, plus 10s of margin.
   tries=${Math.ceil(AUTOPUSH_TIMEOUT_MS / 1000) + 10}
-  while [ "$tries" -gt 0 ]; do
-    busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print) || busy=unknown
+  while :; do
+    busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print 2>/dev/null) || busy=unknown
     [ -n "$busy" ] || break
+    if [ "$tries" -eq 0 ]; then
+      echo "fleetd: an automatic push is still running. Please try again." >&2
+      exit 1
+    fi
     sleep 1
     tries=$((tries - 1))
   done
