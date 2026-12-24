@@ -5,12 +5,11 @@
 // project has one of either and the hub serves them, or while it is open; and Phone (the real iPhone agents borrow, apart
 // from the Agents tab's screens), which joins it only while a Mac in the workspace has its phone turned on. One skill (`skills/<name>`, from a chat line
 // or Settings › Agents › Skills, where the list is) opens in the panel with no tab of its own. One compact row: each
-// tab its word with its count on the word's baseline, and what it is in its tooltip (hover or keyboard focus), never
+// tab its word, at any width, with its count on the word's baseline, and what it is in its tooltip (hover or keyboard focus), never
 // in a line under the row. A tab is one list (ui/DESIGN.md): no tab has tabs of its own. The views are tabs.ts's, each
 // with its route; several land in one tab, the first of them its list and the others a place in it. A view the hub
 // doesn't serve (tabs.ts `feature`) isn't there: Agents without Sessions has no Screens group, and a tab whose every
 // view needs a feature shows once it is served.
-import { BookOpen, Bot, FileText, History, ListChecks, Pin, Ship, Smartphone, type LucideIcon } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { Tab, TabList, Tooltip } from "../../ui";
 import { forgetFolds } from "./folds";
@@ -20,8 +19,6 @@ import s from "./sections.module.css";
 export interface Section {
   readonly id: string;
   readonly label: string;
-  /** The row's mark when it is too narrow for words. */
-  readonly icon: LucideIcon;
   /** What it is, in one line, for someone new: its tooltip. */
   readonly line: string;
   /** Its line when the hub serves only its first view, if that differs. */
@@ -38,7 +35,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "agents",
     label: "Agents",
-    icon: Bot,
     line: "The AI workers on this bot, what each is doing right now, and the screens they use.",
     lineAlone: "The AI workers on this bot, and what each is doing right now.",
     views: ["agents", "sessions"],
@@ -47,7 +43,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "shipping",
     label: "Shipping",
-    icon: Ship,
     line: "Changes on their way into main: what merges now, the line behind it, and the other pull requests.",
     views: ["prs", "train"],
     pane: () => import("./panes").then((m) => m.ShippingTab),
@@ -55,7 +50,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "plan",
     label: "Plan",
-    icon: ListChecks,
     line: "The lead’s to-do list, ticked off as work lands, and the work it asked your other bots for.",
     views: ["checklist", "asked"],
     pane: () => import("./panes").then((m) => m.PlanTab),
@@ -63,7 +57,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "artifacts",
     label: "Artifacts",
-    icon: FileText,
     line: "Reports the lead and its agents published here, every version kept, and the files sent in the chat.",
     views: ["artifacts"],
     pane: () => import("./panes").then((m) => m.ArtifactsTab),
@@ -72,7 +65,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "pinned",
     label: "Pinned",
-    icon: Pin,
     line: "The messages pinned in this chat, the same for everyone in it.",
     views: ["pinned"],
     pane: () => import("./panes").then((m) => m.PinnedTab),
@@ -81,7 +73,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "phone",
     label: "Phone",
-    icon: Smartphone,
     line: "The real iPhone plugged into a Mac, which agents borrow one at a time: who holds it, live, and its earlier uses.",
     views: ["phone"],
     pane: () => import("../phone/PhonePane").then((m) => m.PhoneTab),
@@ -90,7 +81,6 @@ export const SECTIONS: readonly Section[] = [
   {
     id: "history",
     label: "History",
-    icon: History,
     line: "What happened here while you were away, and what you and the lead decided.",
     views: ["activity", "decisions"],
     pane: () => import("./panes").then((m) => m.HistoryTab),
@@ -101,7 +91,6 @@ export const SECTIONS: readonly Section[] = [
 export const SKILL: Section = {
   id: "skills",
   label: "Skills",
-  icon: BookOpen,
   line: "What the lead has learned to do: see, edit and undo every change.",
   views: ["skills"],
   pane: () => import("./panes").then((m) => m.SkillsTab),
@@ -142,11 +131,9 @@ export function SectionTabs({ count, features, extra }: { count: (tab: PanelTab)
     <TabList aria-label="Panel" className={s.bar} data-tabs={shown.length}>
       {shown.map((section) => {
         const g = servedSection(section, features);
-        const Icon = g.icon;
         return (
           <Tooltip key={g.id} content={g.line} side="bottom">
             <Tab value={g.id} className={s.section} data-section={g.id} aria-label={g.label}>
-              <Icon aria-hidden className={s.icon} />
               <span className={s.words}>
                 <span className={s.label} data-label={g.label}>
                   <span>{g.label}</span>

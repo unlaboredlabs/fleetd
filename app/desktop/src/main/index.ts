@@ -51,9 +51,9 @@ import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
 
 
-// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/Shell.tsx), so a 900 px window still gives the
-// chat its full width.
-const LIMITS = { width: 1400, height: 900, minWidth: 900, minHeight: 600 };
+// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/sidebarState.ts), so half a laptop's screen (640
+// of 1280) still gives the chat its full width.
+const LIMITS = { width: 1400, height: 900, minWidth: 640, minHeight: 600 };
 
 /**
  * The fleetd dir, shared with the CLI (app-pair.json) and the GPUI app (hub.json): `<appData>/fleetd`, i.e.
@@ -197,6 +197,14 @@ const pageHolds = (win: BrowserWindow): Promise<boolean> =>
     new Promise<boolean>((resolve) => setTimeout(() => resolve(true), HELD_ASK_MS).unref()),
   ]).catch(() => true);
 
+/** Back from a restart of its own, without the focus and behind the window the person is in: shown inactive, a window
+ * still comes up over the others. */
+const comeBack = (win: BrowserWindow, minimized: boolean): void => {
+  win.showInactive();
+  if (minimized) win.minimize();
+  else win.blur();
+};
+
 /** `back`: the app restarted itself into an update, and the window comes back as it was: in front if it was, else
  * without the focus. */
 const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
@@ -228,10 +236,7 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
     if (placement.fullScreen) win.setFullScreen(true);
     // Back from a quiet restart in front if it was in front, else without the focus.
     if (back === null || back.focused === true) win.show();
-    else {
-      win.showInactive();
-      if (back.window === "minimized") win.minimize();
-    }
+    else comeBack(win, back.window === "minimized");
     // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
     // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
     if (!moveAsked) {
@@ -289,6 +294,9 @@ void app.whenReady().then(() => {
   app.on("browser-window-created", (_event, win) => {
     win.on("focus", touched).on("blur", touched);
     win.webContents.on("input-event", touched);
+    // On Linux the menu bar is up only while Alt has it: always there, it is a second bar over the app's own, white on
+    // a dark one.
+    if (process.platform === "linux") win.autoHideMenuBar = true;
   });
   const inUse = () => ({ focused: BrowserWindow.getFocusedWindow() !== null, idleSeconds: ownUse.idleSeconds(Date.now()) });
   // A newer page the app took on its own (renderer-hot.ts), served before the built-in one; none in dev and test builds.
@@ -372,11 +380,7 @@ void app.whenReady().then(() => {
     });
     revealWhenReady(win, () => {
       if (back === undefined) win.show();
-      else {
-        // Back from a quiet restart, as it was, without the focus.
-        win.showInactive();
-        if (back === "minimized") win.minimize();
-      }
+      else comeBack(win, back === "minimized");
     });
     void win.loadURL(`${pageUrl()}${hash}`);
     return win;
@@ -424,8 +428,7 @@ void app.whenReady().then(() => {
       });
       win.once("ready-to-show", () => {
         if (b === null || b.focused === true) return win.show();
-        win.showInactive();
-        if (b.window === "minimized") win.minimize();
+        comeBack(win, b.window === "minimized");
       });
       win.once("closed", () => {
         if (macWindow === win) macWindow = undefined;

@@ -1,7 +1,8 @@
 // Whether the sidebar (and the panel beside the chat) shows. Below NARROW_PX each hides itself so the chat keeps its
 // width in a small window; its toggle still shows it there, until the window is narrowed again. Above it, each shows
-// as you last left it.
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+// as you last left it, but for a sidebar the panel leaves no room (panelWidth.ts crowds): it folds before the chat
+// gets narrow, and is back as the panel closes or narrows.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import type { HeldRow } from "./pins";
 
@@ -42,11 +43,38 @@ function useSideState(hiddenWide: boolean) {
   return [state, setState] as const;
 }
 
-/** The sidebar's visibility and its toggle. */
-export function useSidebar(): { hidden: boolean; toggle: () => void } {
+/** The sidebar beside a panel that leaves it no room: folded, as in a narrow window, until its toggle shows it. */
+const beside = (s: SidebarState, crowded: boolean): SidebarState => ({ ...s, narrow: s.narrow || crowded });
+
+/** What the toggle showed holds until the panel next crowds the sidebar out, or until it no longer does. */
+export const crowding = (s: SidebarState, crowded: boolean): SidebarState => (s.shownNarrow && (crowded || !s.narrow) ? { ...s, shownNarrow: false } : s);
+
+export const besideHidden = (s: SidebarState, crowded: boolean): boolean => sidebarHidden(beside(s, crowded));
+
+export const besideToggled = (s: SidebarState, crowded: boolean): SidebarState => ({ ...toggled(beside(s, crowded)), narrow: s.narrow });
+
+export interface Sidebar {
+  readonly state: SidebarState;
+  readonly set: (change: (s: SidebarState) => SidebarState) => void;
+}
+
+/** The sidebar's state, the window's own: useSidebarBeside says whether it shows. */
+export function useSidebar(): Sidebar {
   const [state, setState] = useSideState(false);
-  const toggle = useCallback(() => setState((s) => toggled(now(s))), [setState]);
-  return { hidden: sidebarHidden(state), toggle };
+  const set = useCallback((change: (s: SidebarState) => SidebarState) => setState((s) => change(now(s))), [setState]);
+  return useMemo(() => ({ state, set }), [state, set]);
+}
+
+/** The sidebar's visibility and its toggle, beside a panel that crowds it out or not. */
+export function useSidebarBeside({ state, set }: Sidebar, crowded: boolean): { hidden: boolean; toggle: () => void } {
+  const was = useRef(crowded);
+  useLayoutEffect(() => {
+    if (was.current === crowded) return;
+    was.current = crowded;
+    set((s) => crowding(s, crowded));
+  }, [crowded, set]);
+  const toggle = useCallback(() => set((s) => besideToggled(s, crowded)), [set, crowded]);
+  return { hidden: besideHidden(state, crowded), toggle };
 }
 
 export interface PanelState {

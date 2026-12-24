@@ -33,8 +33,8 @@ const picking = new Set<HTMLInputElement>();
 const isFileInput = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "file";
 
 if (typeof document !== "undefined") {
-  document.addEventListener("click", (e) => void (isFileInput(e.target) && picking.add(e.target)), true);
-  for (const answered of ["change", "cancel"]) document.addEventListener(answered, (e) => void (isFileInput(e.target) && picking.delete(e.target)), true);
+  document.addEventListener("click", (e) => isFileInput(e.target) && picking.add(e.target), true);
+  for (const answered of ["change", "cancel"]) document.addEventListener(answered, (e) => isFileInput(e.target) && picking.delete(e.target), true);
   document.addEventListener(
     "input",
     (e) => {

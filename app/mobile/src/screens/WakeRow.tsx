@@ -2,9 +2,9 @@
 // for as long as its lead works (but while its reply's words stream in where it sat), the bot at the thread's end with
 // one quiet line beside it: what the lead does now in plain words (shared/steps.ts:
 // "Editing index.html"), a light passing through them while it is at it (ui/Shimmer.tsx), and no clock. A tap opens Recent Steps. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
-// beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with one plain
-// reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
-// tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
+// beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with the
+// whole reason, when it tries again by itself, and a Try again that goes at once when tapped; a tap that starts
+// nothing says why beside it. At the thread's newest end, under the last message, only while your
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
@@ -23,7 +23,6 @@ import {
   RUNNER_ID,
   settingsPath,
   STIR_MS,
-  tryAgainLabel,
   tryAgainNow,
   lineKey,
   turnClock,
@@ -147,7 +146,7 @@ function WokenRow({
   }, []);
   const working = atWork(wake);
   // Only for the words that go by the clock: a slow start's, Claude's retries (their plain line comes once they have
-  // gone on for a while, RETRY_SAID_MS), Try again's countdown.
+  // gone on for a while, RETRY_SAID_MS), a failed start's next try.
   const ticking = wake.phase === "waking" || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined);
   // Timed on the hub's clock, as its start's times are (store.ts skewMs).
   const slice = useHubSelect(
@@ -228,13 +227,13 @@ function WokenRow({
                   {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{`  ${said.count}`}</Text>}
                 </View>
               ) : (
-                <Text style={[type.subhead, { color: wake.phase === "held" ? t.secondary : t.quiet }]} numberOfLines={wake.phase === "held" ? undefined : 1}>
+                <Text style={[type.subhead, { color: wake.phase === "held" ? t.secondary : t.quiet }]} numberOfLines={wake.phase === "held" || wake.phase === "failed" ? undefined : 1}>
                   {said.words}
                 </Text>
               )}
             </Swap>
           )}
-          {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} wake={wake} now={now} /> : null}
+          {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} /> : null}
           {wake.phase === "unstarted" ? <RestartLead chatKey={chatKey} /> : null}
           {wake.phase === "held" && paused !== undefined ? <ResumeUsage key={paused} machineId={paused} /> : null}
         </View>
@@ -385,7 +384,7 @@ export function TurnSteps({ route }: ChatInfoProps<"TurnSteps">) {
 }
 
 /** Try again: the start's waiting try goes now. A tap that started nothing says why beside it (tryAgainNote). */
-function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { phase: "failed" }>; now: number }) {
+function TryAgain({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
   const session = useSession();
   const [busy, setBusy] = useState(false);
@@ -408,7 +407,7 @@ function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { 
           });
         }}
       >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{tryAgainLabel(wake, now).replace(" · ", " in ")}</Text>
+        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Try again</Text>
       </Pressable>
       {note === undefined ? null : (
         <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">

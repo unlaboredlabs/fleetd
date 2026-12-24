@@ -117,9 +117,9 @@ const unsupported = (): Updates => {
   };
 };
 
-/** When a downloaded update may install itself: main's windows and the computer's idle time (quiet.ts). */
+/** When a downloaded update may install itself: nobody has used the app for ten minutes and nothing in it would be lost (quiet.ts). */
 export interface QuietInstall {
-  /** Now is a quiet moment: its pages are asked too. */
+  /** Whether that is so now: its pages are asked too. */
   readonly now: () => Promise<boolean>;
   /** The app restarts into `version` now: keep what it shows, for the relaunch to reopen as it was. */
   readonly restarting: (version: string) => void;
@@ -130,7 +130,7 @@ export interface QuietInstall {
 /**
  * Checks the release feed at launch, every 2 minutes and when a window comes to the front. The packaged macOS app
  * and the AppImage download an update in the background, and install it at the next quiet moment (`quiet`, quiet.ts):
- * the app restarts into it and comes back as it was, without asking. Until then the app offers "Restart to update",
+ * the app restarts into it and comes back as it was, behind the window the person is in, without asking. Until then the app offers "Restart to update",
  * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
  * AppImage), which can't update itself because dpkg needs root: it only checks, and the page offers the download and
  * the command. Dev and test builds have nothing to update to; a fixture (`fixtureFile`) stands in for the feed.

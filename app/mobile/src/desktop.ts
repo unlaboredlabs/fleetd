@@ -252,7 +252,6 @@ export {
   FOLLOW_UP_MS,
   startOf,
   STIR_MS,
-  tryAgainLabel,
   tryAgainNote,
   tryAgainNow,
   waitingFor,
