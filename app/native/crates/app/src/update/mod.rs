@@ -42,7 +42,10 @@ const ARG: &str = "--fleetd-update";
 /// The file a watched build writes to; see `helper`.
 const READY: &str = "FLEETD_NATIVE_READY";
 const FEED: &str = "https://github.com/unlaboredlabs/fleetd/releases/download/native/latest";
-const ME: Version = match (option_env!("FLEETD_NATIVE_VERSION"), env!("CARGO_PKG_VERSION")) {
+const ME: Version = match (
+    option_env!("FLEETD_NATIVE_VERSION"),
+    env!("CARGO_PKG_VERSION"),
+) {
     (Some(v), _) | (None, v) => match version(v) {
         Some(v) => v,
         None => panic!("FLEETD_NATIVE_VERSION is three numbers with a dot between: 0.1.42"),
@@ -106,13 +109,17 @@ impl Run {
         }
     }
     fn kept(&self) -> Kept {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
     /// Hands the app to the build before it, to put in the one that waits. Quit right after.
     fn go(&self, args: &[OsString]) -> bool {
         // Still on trial: the one before it is the one to come back to.
         let kept = self.kept();
-        (kept.trial == Some(ME) && self.paths.previous().exists() || self.paths.save(&self.app).is_ok())
+        (kept.trial == Some(ME) && self.paths.previous().exists()
+            || self.paths.save(&self.app).is_ok())
             && self.ask("in", args)
     }
     fn ask(&self, what: &str, args: &[OsString]) -> bool {
@@ -225,11 +232,14 @@ impl Updater {
         let why = match (place::here(), RUN.get()) {
             _ if keys.is_empty() => "This is a trial build: it doesn't update itself.",
             (Here::Fixed(why), _) => why,
-            (Here::App(_), None) => "Another copy of fleetd native is running and takes care of updates.",
+            (Here::App(_), None) => {
+                "Another copy of fleetd native is running and takes care of updates."
+            }
             (Here::App(_), Some(run)) => {
                 entry::add(&run.app);
                 let back = run.kept().back_from.map(|v| v.to_string());
-                self.app.update(move |s, _| s.screens.updates.back_from = back);
+                self.app
+                    .update(move |s, _| s.screens.updates.back_from = back);
                 return self.stay_current(run, &keys, asks);
             }
         };
@@ -269,13 +279,18 @@ impl Updater {
                 }
                 // One that waits is still good.
                 Err(_) if ready.is_some() => continue,
-                Err(Failed::Network) => Step::Failed("The update couldn't be downloaded. It tries again by itself.".into()),
-                Err(Failed::Untrusted) => {
-                    Step::Failed("The update wasn't used: it isn't signed by fleetd. It looks again by itself.".into())
-                }
+                Err(Failed::Network) => Step::Failed(
+                    "The update couldn't be downloaded. It tries again by itself.".into(),
+                ),
+                Err(Failed::Untrusted) => Step::Failed(
+                    "The update wasn't used: it isn't signed by fleetd. It looks again by itself."
+                        .into(),
+                ),
                 Err(Failed::DoesNotRun(v)) => {
                     run.keep(|k| k.skips(v));
-                    Step::Failed(format!("{v} doesn't run on this computer, so it wasn't used."))
+                    Step::Failed(format!(
+                        "{v} doesn't run on this computer, so it wasn't used."
+                    ))
                 }
                 Err(Failed::Disk(e)) => Step::Failed(format!("The update couldn't be saved: {e}.")),
             };
@@ -284,8 +299,20 @@ impl Updater {
     }
 
     /// One look at the feed, and the download if there is something new.
-    fn look(&self, run: &Run, keys: &[Key], feed: &str, ready: Option<Version>) -> Result<Option<Version>, Failed> {
-        let fetch = |url: &str, limit: u64, to: &mut dyn Write| match fetch_trial::fetch(url, 0, limit, to, &|| false) {
+    fn look(
+        &self,
+        run: &Run,
+        keys: &[Key],
+        feed: &str,
+        ready: Option<Version>,
+    ) -> Result<Option<Version>, Failed> {
+        let fetch = |url: &str, limit: u64, to: &mut dyn Write| match fetch_trial::fetch(
+            url,
+            0,
+            limit,
+            to,
+            &|| false,
+        ) {
             Ok(got) if got.status == 200 => Ok(()),
             Ok(got) => Err(got.status.to_string()),
             Err(e) => Err(format!("{e:?}")),
@@ -302,7 +329,14 @@ impl Updater {
                 self.show(Step::Downloading(build.version.to_string(), percent as u8));
             }
         };
-        next::get(&fetch, feed, (&build, &text), run.paths.dir(), &run.app, &came)?;
+        next::get(
+            &fetch,
+            feed,
+            (&build, &text),
+            run.paths.dir(),
+            &run.app,
+            &came,
+        )?;
         Ok(Some(build.version))
     }
 
@@ -316,7 +350,9 @@ impl Updater {
             if RUN.get().is_some_and(|run| run.go(&[])) {
                 app.quit();
             } else {
-                let step = Step::Failed("The update couldn't be put in. It is tried again at the next start.".into());
+                let step = Step::Failed(
+                    "The update couldn't be put in. It is tried again at the next start.".into(),
+                );
                 app.update(move |s, _| s.screens.updates.step = step);
             }
         });

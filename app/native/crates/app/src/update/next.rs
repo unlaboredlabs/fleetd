@@ -179,7 +179,11 @@ mod tests {
         }
         signed(
             1,
-            &format!("version 0.1.2\n{} {} {sum} a.AppImage\n", place::TARGET, file.len()),
+            &format!(
+                "version 0.1.2\n{} {} {sum} a.AppImage\n",
+                place::TARGET,
+                file.len()
+            ),
         )
     }
 
@@ -187,10 +191,17 @@ mod tests {
     fn once(dir: &Path, key: Key, feed: &[u8], file: &[u8], cut: bool) -> Result<(), Failed> {
         let fetch = |url: &str, limit: u64, to: &mut dyn Write| {
             let body = if url == FEED { feed } else { file };
-            assert!(url == FEED || url == "https://example.com/native/a.AppImage", "{url}");
+            assert!(
+                url == FEED || url == "https://example.com/native/a.AppImage",
+                "{url}"
+            );
             let body = &body[..body.len().min(limit as usize)];
             to.write_all(body).map_err(|e| e.to_string())?;
-            if cut && url != FEED { Err("reset".into()) } else { Ok(()) }
+            if cut && url != FEED {
+                Err("reset".into())
+            } else {
+                Ok(())
+            }
         };
         let (build, text) = ask(&fetch, FEED, &[key])?.unwrap();
         get(&fetch, FEED, (&build, &text), dir, Path::new("/"), &|_| ())
@@ -205,14 +216,23 @@ mod tests {
 
         // Cut off: with an error, and by a server that just stops.
         assert_eq!(once(&dir, key, &feed, &good, true), Err(Failed::Network));
-        assert_eq!(once(&dir, key, &feed, &good[..9], false), Err(Failed::Network));
+        assert_eq!(
+            once(&dir, key, &feed, &good[..9], false),
+            Err(Failed::Network)
+        );
         // Another file under its name.
         let mut other = good.clone();
         other[12] ^= 1;
-        assert_eq!(once(&dir, key, &feed, &other, false), Err(Failed::Untrusted));
+        assert_eq!(
+            once(&dir, key, &feed, &other, false),
+            Err(Failed::Untrusted)
+        );
         // Somebody else's key.
         let (stranger, _) = signed(2, "");
-        assert_eq!(once(&dir, stranger, &feed, &good, false), Err(Failed::Untrusted));
+        assert_eq!(
+            once(&dir, stranger, &feed, &good, false),
+            Err(Failed::Untrusted)
+        );
         // Ours, but not a program for this machine.
         let broken = b"\x7fELF not really".to_vec();
         let (_, feed_broken) = out(&broken);
@@ -221,7 +241,11 @@ mod tests {
             Err(Failed::DoesNotRun(Version::new(0, 1, 2)))
         );
         assert_eq!(wait(&[]), None);
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "nothing is left behind");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing is left behind"
+        );
 
         once(&dir, key, &feed, &good, false).unwrap();
         assert_eq!(wait(&[]), Some(Version::new(0, 1, 2)));

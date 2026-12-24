@@ -12,13 +12,18 @@ pub fn add(app: &Path) {
     let home = || env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"));
     let (Some(inside), Some(share)) = (
         env::var_os("APPDIR").map(|dir| PathBuf::from(dir).join("usr/share")),
-        env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(home),
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(home),
     ) else {
         return;
     };
     let icon = "icons/hicolor/256x256/apps/sh.fleetd.native.png";
     let file = "applications/sh.fleetd.native.desktop";
-    let Some(entry) = fs::read_to_string(inside.join(file)).ok().and_then(|text| for_app(&text, app)) else {
+    let Some(entry) = fs::read_to_string(inside.join(file))
+        .ok()
+        .and_then(|text| for_app(&text, app))
+    else {
         return;
     };
     if fs::read_to_string(share.join(file)).is_ok_and(|now| now == entry) {
@@ -42,10 +47,15 @@ pub fn add(app: &Path) {
 /// The package's own entry, for the AppImage where it is. `None`: a path an entry can't say.
 #[cfg(any(target_os = "linux", test))]
 fn for_app(entry: &str, app: &Path) -> Option<String> {
-    let path = app.to_str().filter(|p| !p.contains(['"', '\\', '`', '$', '%', '\n']))?;
+    let path = app
+        .to_str()
+        .filter(|p| !p.contains(['"', '\\', '`', '$', '%', '\n']))?;
     let mut out = String::new();
     for line in entry.lines() {
-        match line.strip_prefix("Exec=").map(|e| e.split_once(' ').map_or("", |(_, args)| args)) {
+        match line
+            .strip_prefix("Exec=")
+            .map(|e| e.split_once(' ').map_or("", |(_, args)| args))
+        {
             // Without `TryExec`'s file the entry is not shown: a deleted AppImage leaves nothing behind to see.
             Some(args) => out += &format!("Exec=\"{path}\" {args}\nTryExec={path}\n"),
             None => out += &format!("{line}\n"),

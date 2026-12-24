@@ -31,6 +31,10 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) {
             tx.quit();
             Ok(())
         }
+        Command::CheckForUpdates => {
+            crate::update::check(s, tx);
+            Ok(())
+        }
         Command::Website => tx.open_url(WEBSITE).map_err(|e| e.to_string()),
         Command::Docs => tx.open_url(DOCS).map_err(|e| e.to_string()),
         Command::ReportProblem => tx.open_url(&report(s)).map_err(|e| e.to_string()),

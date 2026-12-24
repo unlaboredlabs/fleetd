@@ -107,12 +107,14 @@ fn plain(name: &str) -> bool {
 }
 
 pub fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    let text = text.as_bytes();
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
     let mut out = [0; N];
-    if text.len() != N * 2 {
+    if pairs.len() != N {
         return None;
     }
-    for (byte, pair) in out.iter_mut().zip(text.chunks_exact(2)) {
+    for (byte, pair) in out.iter_mut().zip(pairs) {
         let digit = |c: u8| (c as char).to_digit(16);
         *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
     }
@@ -179,12 +181,25 @@ pub mod tests {
 
     #[test]
     fn what_is_no_feed() {
-        for text in ["", "<html>", "fleetd-native 2\nab\n", "fleetd-native 1\nzz\nversion 1.0.0\n"] {
-            assert_eq!(read(text.as_bytes(), &[], "x"), Err(Bad::NotAFeed), "{text}");
+        for text in [
+            "",
+            "<html>",
+            "fleetd-native 2\nab\n",
+            "fleetd-native 1\nzz\nversion 1.0.0\n",
+        ] {
+            assert_eq!(
+                read(text.as_bytes(), &[], "x"),
+                Err(Bad::NotAFeed),
+                "{text}"
+            );
         }
         for name in ["../a", "a/b", ".hidden", "", "http://a"] {
             let (key, feed) = signed(1, &body("0.1.42", name));
-            assert_eq!(read(&feed, &[key], "linux-x86_64"), Err(Bad::NotAFeed), "{name}");
+            assert_eq!(
+                read(&feed, &[key], "linux-x86_64"),
+                Err(Bad::NotAFeed),
+                "{name}"
+            );
         }
     }
 
@@ -192,7 +207,16 @@ pub mod tests {
     fn versions() {
         assert!(Version::read("0.1.10") > Version::read("0.1.9"));
         assert!(Version::read("1.0.0") > Version::read("0.99.99"));
-        for text in ["", "1", "1.2", "1.2.3.4", "1.2.x", "+1.2.3", "1..3", "1.2.3-edge"] {
+        for text in [
+            "",
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "1.2.x",
+            "+1.2.3",
+            "1..3",
+            "1.2.3-edge",
+        ] {
             assert_eq!(Version::read(text), None, "{text}");
         }
         assert_eq!(Version::new(1, 2, 3).to_string(), "1.2.3");

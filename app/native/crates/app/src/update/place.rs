@@ -48,7 +48,9 @@ pub fn here() -> Here {
         });
     };
     // macOS runs an app opened where it was downloaded from a read-only copy of it.
-    let moved = app.components().any(|c| c.as_os_str() == "AppTranslocation");
+    let moved = app
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation");
     if moved || !writable(&app) {
         return Here::Fixed(if MAC {
             "Move fleetd native to your Applications folder and open it from there."
@@ -89,7 +91,11 @@ pub fn remove(path: &Path) {
 
 /// The app in a folder of ours, as `unpack` and `copy` leave it.
 pub fn app_in(dir: &Path) -> PathBuf {
-    dir.join(if MAC { BUNDLE } else { "fleetd-native.AppImage" })
+    dir.join(if MAC {
+        BUNDLE
+    } else {
+        "fleetd-native.AppImage"
+    })
 }
 
 /// A copy of `from` at `to`, on disk before it is used. On macOS a clone where the disk can: it takes no space.
@@ -144,7 +150,11 @@ pub fn unpack(file: &Path, dir: &Path) -> io::Result<()> {
         fs::rename(file, &app)?;
         return runnable(&app);
     }
-    run(Command::new("/usr/bin/tar").arg("-xJf").arg(file).arg("-C").arg(dir))?;
+    run(Command::new("/usr/bin/tar")
+        .arg("-xJf")
+        .arg(file)
+        .arg("-C")
+        .arg(dir))?;
     remove(file);
     Ok(())
 }
@@ -187,7 +197,11 @@ fn run(command: &mut Command) -> io::Result<()> {
 
 /// The program of an app, started as itself and not as an app: no window, no Dock.
 pub fn program(app: &Path) -> Command {
-    let mut command = Command::new(if MAC { app.join(PROGRAM) } else { app.to_owned() });
+    let mut command = Command::new(if MAC {
+        app.join(PROGRAM)
+    } else {
+        app.to_owned()
+    });
     fresh(&mut command);
     command
 }

@@ -32,7 +32,9 @@ const PARTS: &[(&str, fn(&mut State))] = &[
     ("dialog", |_| parts::ON.set("dialog")),
     ("updates", |s| updates(s, Step::Current)),
     ("updates-ready", |s| updates(s, Step::Ready("0.1.3".into()))),
-    ("updates-failed", |s| updates(s, Step::Failed(OFFLINE.into()))),
+    ("updates-failed", |s| {
+        updates(s, Step::Failed(OFFLINE.into()))
+    }),
 ];
 
 fn main() {
