@@ -363,7 +363,8 @@ impl Part for State {
         matches!(place, Place::Time(_))
     }
 
-    fn go(s: &mut App, place: Place, _: &mut Tx) {
+    fn go(s: &mut App, place: Place, tx: &mut Tx) {
+        tx.instant();
         let Place::Time(of) = place else { return };
         let on = s.screen == Screen::Time;
         s.screens.time.show = None;
@@ -581,9 +582,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let own = &page.line;
     let steps_in = line && own.model.is_some();
     let escapes = line && (own.is_lit() || own.is_zoomed());
-    let whole = col()
-        .w_full()
-        .h_full()
+    let whole = factory::whole()
         .child(head)
         .child(bar::filters(s, cx))
         .child(bar::tabs(

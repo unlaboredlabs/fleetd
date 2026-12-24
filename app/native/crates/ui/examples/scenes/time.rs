@@ -90,7 +90,7 @@ fn start(s: &mut State, filters: &str, then: fn(&mut State)) {
     s.turn(Screen::Time);
     then(s);
     let bytes = fixture::read(&name);
-    let hub = Hub(Json::parse(&bytes).expect("JSON"), s.shell.now.unwrap_or(0));
+    let hub = Hub::new(&bytes, s.shell.now.unwrap_or(0));
     let asks: Vec<Command> = asked.try_iter().collect();
     for ask in asks {
         let Command::Ask(calls::Ask::Time(ask)) = ask else {
@@ -102,17 +102,23 @@ fn start(s: &mut State, filters: &str, then: fn(&mut State)) {
     }
 }
 
-/// A file of answers, and the moment it was made.
-struct Hub<'a>(Json<'a>, i64);
+/// The calls of a file, each with its input and answer, and the moment it was made.
+pub struct Hub<'a>(Vec<(String, Json<'a>, Json<'a>)>, i64);
 
 impl<'a> Hub<'a> {
+    pub fn new(bytes: &'a [u8], now: i64) -> Hub<'a> {
+        let calls = Json::parse(bytes).and_then(|j| j.get("calls")?.items());
+        let one = |c: Json<'a>| {
+            let output = c.get("outcome")?.get("output")?;
+            Some((c.get("tool")?.str()?.into(), c.get("input")?, output))
+        };
+        Hub(calls.expect("calls").filter_map(one).collect(), now)
+    }
+
     /// What the first call of `tool` with an input like this answers.
     fn find(&self, tool: &str, like: impl Fn(Json<'a>) -> bool) -> Option<Json<'a>> {
-        let own = |c: &Json<'a>| c.get("tool").and_then(Json::str).as_deref() == Some(tool);
-        let calls = self.0.get("calls")?.items()?;
-        let input = |c: &Json<'a>| c.get("input").is_some_and(&like);
-        let mut calls = calls.filter(own).filter(input);
-        calls.next()?.get("outcome")?.get("output")
+        let found = |c: &&(String, Json<'a>, Json<'a>)| c.0 == tool && like(c.1);
+        self.0.iter().find(found).map(|c| c.2)
     }
 
     fn of(
@@ -166,7 +172,7 @@ impl<'a> Hub<'a> {
         Some(Heard::Steps(order.into(), Ok(came)))
     }
 
-    fn answer(&self, ask: Ask) -> Vec<Heard> {
+    pub fn answer(&self, ask: Ask) -> Vec<Heard> {
         let mut out = Vec::new();
         match ask {
             Ask::Show(None) => {}
