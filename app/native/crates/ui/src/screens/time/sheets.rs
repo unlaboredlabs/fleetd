@@ -58,7 +58,8 @@ impl Rows {
             kept.map(|(i, _)| i).collect()
         };
         let mut at = all(&|s| of.ids.contains(&s.id));
-        if at.is_empty() {
+        // A rule's own steps can be beyond what was sent; others of the same rule still say what it found.
+        if at.is_empty() && (of.ids.is_empty() || of.rule.is_some()) {
             at = all(&named);
         }
         // They don’t come in the order they happened.
@@ -149,7 +150,7 @@ pub fn list(_: &App, list: &List, cx: &Cx<App>) -> El {
         ),
         Some(Err(e)) => told(t, quiet(t, why(e), room).color(t.danger).role("alert")),
         Some(Ok(rows)) if rows.at.is_empty() => {
-            let narrowed = list.of.label.is_some() || list.of.check.is_some();
+            let narrowed = list.of.narrows();
             let words = match rows.full && narrowed {
                 true => "None among the first steps the workspace sent; there are more it didn’t.",
                 false => "No steps in this period.",
@@ -157,7 +158,7 @@ pub fn list(_: &App, list: &List, cx: &Cx<App>) -> El {
             told(t, quiet(t, words, room))
         }
         Some(Ok(rows)) => {
-            let narrowed = list.of.label.is_some() || list.of.check.is_some();
+            let narrowed = list.of.narrows();
             let version = (rows.at.len(), rows.until, room.to_bits());
             let scroll = col()
                 .key("time.list")

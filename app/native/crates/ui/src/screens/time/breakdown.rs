@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use link::calls::time::{Cat, Figures, KindMs};
+use link::calls::time::{Cat, Figures, KindMs, Path, Scope};
 use rune::{Color, Cursor, El, Shape, Tx, col, el, row, text};
 
 use super::format::{day_label, dur, plural};
@@ -239,6 +239,8 @@ struct Rows<'a> {
     key: &'static str,
     /// Behind a part's name, here and over its steps.
     of: &'static str,
+    /// The critical path, when its parts are the rows.
+    path: Option<&'a Path>,
 }
 
 impl Rows<'_> {
@@ -319,9 +321,20 @@ impl Rows<'_> {
             dur(p.ms),
             share(p.ms, self.whole)
         );
+        // The path's own steps, not all of the part: its row says only what they took.
+        let on = self.path.iter().flat_map(|path| &path.links);
+        let on = on.filter(|l| parts::part_of(&l.kind, &l.cat) == Some(p.part));
+        let ids: Vec<u64> = on.filter_map(|l| l.step).collect();
+        // A long path comes without its later steps.
+        let whose = if self.path.is_some() && ids.is_empty() {
+            ""
+        } else {
+            self.of
+        };
         let steps = Steps {
-            title: format!("{}{}", p.part.label(), self.of),
+            title: format!("{}{whose}", p.part.label()),
             kinds: p.part.kinds(),
+            ids,
             own: true,
             ..Steps::default()
         };
@@ -422,9 +435,9 @@ fn summary(t: &Theme, f: &Figures, order: bool, wide: f32) -> El {
 
 pub fn view(s: &App, d: &Drawn, t: &'static Theme, wide: f32) -> El {
     let (f, page) = (d.data.as_ref(), &s.screens.time);
-    let order = page.order.is_some();
+    let order = matches!(d.show.want.scope, Scope::Order(_));
     let top = summary(t, f, order, wide);
-    let missing = Missing::of(&f.coverage, d.show.want.since);
+    let missing = Missing::of(&f.coverage, page.begun(d));
     if f.agents == 0 {
         let line = |words: &str| text(words.to_string()).font(theme::md()).wrap().max_w(wide);
         let empty = col()
@@ -462,6 +475,7 @@ pub fn view(s: &App, d: &Drawn, t: &'static Theme, wide: f32) -> El {
         before: &before,
         key: "part",
         of: "",
+        path: None,
     };
     let word = |w: &str, wide: f32| cell(w, wide, t.quiet);
     let right = |w: &str, wide: f32| {
@@ -603,6 +617,7 @@ fn path(t: &'static Theme, f: &Figures, wide: f32) -> Option<El> {
         before: &Before::No,
         key: "path",
         of: " on the critical path",
+        path: Some(p),
     };
     let totals = parts::totals(p.totals.iter().map(|c| (&c.cat, c.ms, c.kinds.as_slice())));
     let mut out = rows.all(&headings(totals, &Before::No));
