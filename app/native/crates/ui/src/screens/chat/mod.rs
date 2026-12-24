@@ -639,7 +639,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let key = rows::key(&s.messages[at]);
                 let card = cards.borrow_mut().remove(key);
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
-                col().w_full().items_start().pt(16.0).children(card)
+                col().w_full().items_start().pt(3.0).children(card)
             }
             Row::Event(at) => bubble::event(&s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
