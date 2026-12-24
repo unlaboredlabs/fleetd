@@ -561,6 +561,30 @@ fn steps_that_cant_be_read_say_so_and_are_asked_for_again() {
     assert!(!w.there("replay.again.actions") && w.there("step.5"));
 }
 
+#[test]
+fn a_video_that_cant_be_read_leaves_the_steps_to_go_through_and_comes_back() {
+    let mut x = ended();
+    let video = Recorded { file: File::Video, bytes: 900 };
+    x.files.push(video);
+    let mut w = window(x);
+    w.reads();
+    assert!(w.replay().broken.is_none() && !w.there("step.2"), "the video leads, its steps are folded");
+    let why = Heard::Unread {
+        session: "S1".into(),
+        file: File::Video,
+        why: CallError::offline(),
+    };
+    heard(&mut w.rt.state, why);
+    w.settles();
+    assert_eq!(w.replay().broken, Some("Its video isn’t here."));
+    w.press("step.2");
+    assert_eq!(w.replay().at, 2_000.0);
+    w.told();
+    w.press("replay.again.video");
+    assert!(matches!(&w.told()[..], [Ask::Read { file: File::Video, from: 0, .. }]));
+    assert!(w.replay().broken.is_none() && !w.there("replay.again.video"));
+}
+
 /// The whole window, a chat open in it.
 fn chat(size: (f32, f32)) -> Runtime<App> {
     app(size, vec![session("S1")]).0
