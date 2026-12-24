@@ -166,31 +166,22 @@ export const short = (sha: string) => sha.slice(0, 12);
 /** Every check in `red` was cancelled: no failure, but a run superseded or stopped (D191). */
 export const allCancelled = (red: CheckRun[]) => red.every((r) => r.conclusion === "cancelled");
 
-/** How CI on a head ran out of time. */
+/** How CI on a head ran out of time (stall.ts). */
 export type Stall =
-  /** No check reported within `ciTimeout`. */
+  /** No check reported within `ciTimeoutMs`. */
   | { kind: "no_checks" }
-  /** Its checks, this many, all waited `ciQueueCeiling` for runners and none started. */
-  | { kind: "queued"; count: number }
-  /** It ran for `ciTimeout` from its first check's start without finishing. */
-  | { kind: "running" }
+  /** These wait for a runner, and no check on the head started or finished for `ciQueueCeilingMs`. */
+  | { kind: "queued"; names: string[] }
+  /** These ran for `ciTimeoutMs` from their own start without finishing. */
+  | { kind: "running"; names: string[] }
+  /** Every check finished, none is missing, and the head still isn't green `ciTimeoutMs` later. */
+  | { kind: "unsettled" }
   /** Its checks finished green, but these of its fast set never reported; `all` when all are required ones. */
   | { kind: "unreported"; names: string[]; all: boolean }
   /** These checks the project or the repo added to its fast set never ran: their jobs were renamed or removed. */
   | { kind: "never_ran"; names: string[] }
   /** These checks the base requires have no job in its tree. */
   | { kind: "removed"; names: string[] };
-
-/** Whether a check run has a runner. */
-const taken = (run: CheckRun) => run.status === "in_progress" || run.status === "completed";
-
-/** When a head's CI started running: the earliest start on a check a runner took; `fallback` without stamps. */
-export function runningSince(runs: CheckRun[], fallback: number): number | undefined {
-  const took = runs.filter(taken);
-  if (took.length === 0) return undefined;
-  const starts = took.map((r) => (r.started_at ? parseMs(r.started_at) : undefined)).filter((s): s is number => s !== undefined);
-  return starts.length > 0 ? Math.min(...starts) : fallback;
-}
 
 /** GitHub's closing keywords before a reference to an issue or PR: "fix #821", "Closes: owner/repo#821". */
 const CLOSING = /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(:?[ \t]+)((?:([\w.-]+\/[\w.-]+))?#(\d+))\b/gi;
