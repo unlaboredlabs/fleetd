@@ -35,6 +35,9 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
+    // A click leaves the keyboard where it is; Return presses what Space does.
+    cx.keyboard_focus_only();
+    cx.press_on_return();
     cx.help_look(theme::help(theme::of(cx)));
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
