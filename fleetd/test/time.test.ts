@@ -312,3 +312,215 @@ test("pruning out-of-order spans invalidates spansRevision and cached command br
     done();
   }
 });
+
+test("project-scoped time reads never scan time_spans_by_project and compare uses rollups for interior whole days", async () => {
+  installSqlCounter();
+  const { hub, done } = testHub();
+  const c = hub.db.conn;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  try {
+    // Anchor on a clean UTC day boundary + 4h30m so compare spans 2 interior whole days plus partial edges.
+    const day0 = Math.floor(hub.clock.now() / DAY) - 6;
+    const now = (day0 + 6) * DAY + 4 * HOUR + 30 * 60_000;
+    const curSince = now - 3 * DAY;
+    const cmpSince = now - 6 * DAY;
+    const cmpUntil = curSince;
+
+    hub.db.transaction((conn) => {
+      for (let d = day0; d <= day0 + 6; d++) {
+        for (const hOff of [1, 6, 14]) {
+          const start = d * DAY + hOff * HOUR + 1_000;
+          if (start >= now - 10_000) continue;
+          write(conn, {
+            src: "n:devbox",
+            srcKey: `cmd-${d}-${hOff}`,
+            lane: `t-${d}`,
+            ids: { machineId: "devbox", projectId: "p1", threadId: `t-${d}`, role: "implementer" },
+            kind: "tool.bash",
+            label: "bun test",
+            status: "ok",
+            startMs: start,
+            endMs: start + 2_000,
+          });
+          write(conn, {
+            src: "n:devbox",
+            srcKey: `gap-${d}-${hOff}`,
+            lane: `t-${d}`,
+            ids: { machineId: "devbox", projectId: "p1", threadId: `t-${d}` },
+            kind: "gap",
+            status: "ok",
+            startMs: start + 5_000,
+            endMs: start + 6_000,
+          });
+        }
+      }
+      // Build all closed hours before the live hour (write() maintains time_rollups automatically).
+      const liveHour = Math.floor(now / HOUR);
+      for (let h = Math.floor(cmpSince / HOUR); h < liveHour; h++) {
+        saveHour(conn, buildHour(conn, h), now);
+      }
+      // One span in the live unbuilt hour.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "live-cmd",
+        lane: "t-live",
+        ids: { machineId: "devbox", projectId: "p1", threadId: "t-live", role: "implementer" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs: liveHour * HOUR + 1_000,
+        endMs: liveHour * HOUR + 3_000,
+      });
+    });
+
+    const input = {
+      scope: { kind: "project" as const, projectRef: { machineId: "devbox", projectId: "p1" } },
+      since: iso(curSince),
+      compare: { since: iso(cmpSince), until: iso(cmpUntil) },
+    };
+    const counted = await countSql(() => {
+      answer(c, { tool: "time_breakdown", caller: caller("read"), now, input });
+      answer(c, { tool: "time_insights", caller: caller("read"), now, input });
+    });
+
+    const spanSqls = [...counted.bySql.keys()].filter((sql) => /\bFROM\s+time_spans\b/iu.test(sql));
+    expect(spanSqls.length).toBeGreaterThan(0);
+    for (const sql of spanSqls) {
+      const plan = c.query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
+      const details = plan.map((r) => r.detail).join("\n");
+      expect(details, `SQL should not scan time_spans_by_project:\n${sql}\n${details}`).not.toContain("time_spans_by_project");
+    }
+  } finally {
+    done();
+  }
+});
+
+test("fast time_breakdown and time_insights match spansOnly identically across scopes with compare", () => {
+  const { hub, done } = testHub();
+  const c = hub.db.conn;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  try {
+    const day0 = Math.floor(hub.clock.now() / DAY) - 4;
+    const now = (day0 + 4) * DAY + 3 * HOUR + 20 * 60_000;
+    const curSince = now - 2 * DAY;
+    const cmpSince = now - 4 * DAY;
+    const cmpUntil = curSince;
+
+    hub.db.transaction((conn) => {
+      const projects = [
+        { machineId: "devbox", projectId: "bot-a", role: "implementer" as const },
+        { machineId: "devbox", projectId: "bot-b", role: "reviewer" as const },
+        { machineId: "other", projectId: "bot-c", role: "implementer" as const },
+      ];
+      let seq = 0;
+      for (let d = day0; d <= day0 + 4; d++) {
+        for (const hOff of [1, 10]) {
+          const base = d * DAY + hOff * HOUR + 5_000;
+          if (base >= now - 60_000) continue;
+          for (const p of projects) {
+            const tid = `${p.projectId}-${d}`;
+            // Two repeated runs of the same command with no edit between, then an edit, then another run.
+            for (let r = 0; r < 2; r++) {
+              write(conn, {
+                src: `n:${p.machineId}`,
+                srcKey: `cmd-${++seq}`,
+                lane: tid,
+                ids: { machineId: p.machineId, projectId: p.projectId, threadId: tid, role: p.role },
+                kind: "tool.bash",
+                label: "bun test",
+                status: r === 1 ? "failed" : "ok",
+                startMs: base + r * 4_000,
+                endMs: base + r * 4_000 + 2_500,
+              });
+            }
+            write(conn, {
+              src: `n:${p.machineId}`,
+              srcKey: `edit-${++seq}`,
+              lane: tid,
+              ids: { machineId: p.machineId, projectId: p.projectId, threadId: tid, role: p.role },
+              kind: "tool.edit",
+              label: "src/app.ts",
+              status: "ok",
+              startMs: base + 9_000,
+              endMs: base + 9_200,
+            });
+            write(conn, {
+              src: `n:${p.machineId}`,
+              srcKey: `cmd-${++seq}`,
+              lane: tid,
+              ids: { machineId: p.machineId, projectId: p.projectId, threadId: tid, role: p.role },
+              kind: "tool.bash",
+              label: "bun test",
+              status: "ok",
+              startMs: base + 10_000,
+              endMs: base + 12_000,
+            });
+            write(conn, {
+              src: `n:${p.machineId}`,
+              srcKey: `model-${++seq}`,
+              lane: tid,
+              ids: { machineId: p.machineId, projectId: p.projectId, threadId: tid, role: p.role },
+              kind: "model.output",
+              status: "ok",
+              startMs: base + 13_000,
+              endMs: base + 16_000,
+            });
+            write(conn, {
+              src: `n:${p.machineId}`,
+              srcKey: `wait-${++seq}`,
+              lane: tid,
+              ids: { machineId: p.machineId, projectId: p.projectId, threadId: tid, role: p.role },
+              kind: "wait.request",
+              status: "ok",
+              startMs: base + 17_000,
+              endMs: base + 25_000,
+            });
+          }
+        }
+      }
+      const liveHour = Math.floor(now / HOUR);
+      for (let h = Math.floor(cmpSince / HOUR); h < liveHour; h++) {
+        saveHour(conn, buildHour(conn, h), now);
+      }
+      // Live unbuilt hour + one open span.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "live-closed",
+        lane: "bot-a-live",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "bot-a-live", role: "implementer" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs: liveHour * HOUR + 1_000,
+        endMs: liveHour * HOUR + 4_000,
+      });
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "live-open",
+        lane: "bot-a-live",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "bot-a-live", role: "implementer" },
+        kind: "model.thinking",
+        status: "ok",
+        startMs: now - 5_000,
+      });
+    });
+
+    const cases = [
+      { name: "fleet", input: { scope: { kind: "fleet" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "project", input: { scope: { kind: "project" as const, projectRef: { machineId: "devbox", projectId: "bot-a" } }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "role", input: { scope: { kind: "fleet" as const }, filters: { role: "implementer" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "machine", input: { scope: { kind: "machine" as const, machineId: "devbox" }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "project+role", input: { scope: { kind: "project" as const, projectRef: { machineId: "devbox", projectId: "bot-b" } }, filters: { role: "reviewer" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+    ];
+
+    for (const tc of cases) {
+      for (const tool of ["time_breakdown", "time_insights"] as const) {
+        const fast = answer(c, { tool, caller: caller("read"), now, input: tc.input }, false);
+        const slow = answer(c, { tool, caller: caller("read"), now, input: tc.input }, true);
+        expect(fast, `${tc.name} ${tool}`).toEqual(slow);
+      }
+    }
+  } finally {
+    done();
+  }
+});

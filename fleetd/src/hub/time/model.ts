@@ -90,4 +90,4 @@ export type PathInput = {
 };
 
 /** The inputs of the insight rules over one period. */
-export type RuleInput = { rows: Row[]; taskTitles: Map<string, string> };
+export type RuleInput = { rows: Row[]; taskTitles: Map<string, string>; editsByThread?: Map<string, number[]> };

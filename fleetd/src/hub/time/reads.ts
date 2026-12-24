@@ -577,21 +577,53 @@ function topLabels(labels: Digest["labels"], k: number): number[] {
   return out;
 }
 
+function expectedLabelRows(labels: Digest["labels"], ids: number[]): number {
+  let n = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const v = labels.get(ids[i] as number);
+    if (v) n += v[0];
+  }
+  return n;
+}
+
 /** The spans of these labels that a selection reads in the period: commands only. */
-function labelRows(c: Database, sel: Selection, ids: number[], since: number, until: number): Row[] {
-  return readCommandLabels(c, sel.filter, sel.mayRead, ids, since, until, sel.cacheKey);
+function labelRows(c: Database, sel: Selection, ids: number[], since: number, until: number, expectedRows = 0): Row[] {
+  const projectScoped = sel.filter.project !== undefined || sel.filter.lead !== undefined;
+  const preferStartIndex = expectedRows >= 500 || (projectScoped && expectedRows >= 100);
+  const skipCache = expectedRows > 120_000;
+  return readCommandLabels(c, sel.filter, sel.mayRead, ids, since, until, sel.cacheKey, preferStartIndex, skipCache);
 }
 
 /** A period's wall and agent time per category, from the digests. */
-function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string | undefined, since: number, until: number) {
+function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string | undefined, since: number, until: number, totalsOnly = false) {
   const whole = wholeDays(scope, role, since, until);
-  const m = digestRead(j.c, sel, since, until, whole);
-  const { agent, cats } = totals(j.c, scope, whole, (add) => {
+  const addKinds = (m: Merged, add: Add) => {
     for (const [code, [ms, n]] of m.d.kinds) {
       const kind = kindOf(code);
       if (kind !== undefined && !isDetail(kind)) add(categoryOf(kind), kind, ms, n);
     }
-  });
+  };
+  let m: Merged;
+  let restKinds: (add: Add) => void;
+  if (totalsOnly) {
+    if (whole) {
+      // Whole UTC days come from time_rollups; read only the partial edge fragments from digests.
+      const left = since < whole[0] ? digestRead(j.c, sel, since, whole[0], undefined, "totals") : undefined;
+      const right = whole[1] < until ? digestRead(j.c, sel, whole[1], until, undefined, "totals") : undefined;
+      m = left ?? right ?? { d: { kinds: new Map(), profiles: new Map(), labels: new Map(), seqs: new Map(), rows: [] }, seqs: new Map() };
+      restKinds = (add) => {
+        if (left) addKinds(left, add);
+        if (right) addKinds(right, add);
+      };
+    } else {
+      m = digestRead(j.c, sel, since, until, undefined, "totals");
+      restKinds = (add) => addKinds(m, add);
+    }
+  } else {
+    m = digestRead(j.c, sel, since, until, whole);
+    restKinds = (add) => addKinds(m, add);
+  }
+  const { agent, cats } = totals(j.c, scope, whole, restKinds);
   const orders = ordersIn(j.c, scope, since, until);
   return { m, orders, wall: wall(j.c, scope, NO_SPANS, since, until, orders), agent, cats };
 }
@@ -641,11 +673,12 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
   const cmp = input.compare ? period(input.compare.since, input.compare.until, now) : undefined;
   let compare: { since: string; until: string; wallMs: number; agentMs: number; byCategory: CategoryTotal[] } | undefined;
   if (cmp) {
-    const p = digestTotals(j, scope, sel, role, cmp[0], cmp[1]);
+    const p = digestTotals(j, scope, sel, role, cmp[0], cmp[1], true);
     compare = { since: isoMs(cmp[0]), until: isoMs(cmp[1]), wallMs: Math.max(p.wall, 0), agentMs: Math.max(p.agent, 0), byCategory: p.cats };
   }
   const { m, orders, wall: wallMs, agent, cats } = digestTotals(j, scope, sel, role, since, until);
-  const commands = labelRows(c, sel, topLabels(m.d.labels, 20), since, until);
+  const topIds = topLabels(m.d.labels, 20);
+  const commands = labelRows(c, sel, topIds, since, until, expectedLabelRows(m.d.labels, topIds));
   const gaps = readMeta(c, { ...sel.filter, sinceMs: since, untilMs: until, startFrom: since - DAY, kind: "gap" }, ALL).filter(([r]) =>
     sel.mayRead(r.machineId, r.projectId),
   );
@@ -673,7 +706,8 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
 
 /** The rules' input from the digests: every span of the labels that can fire or that `want` names, and the edits. */
 function digestRuleInput(c: Database, sel: Selection, m: Merged, want: number[], since: number, until: number): RuleInput {
-  const rows = labelRows(c, sel, want, since, until);
+  const rows = labelRows(c, sel, want, since, until, expectedLabelRows(m.d.labels, want));
+  if (m.edits) return { rows, taskTitles: new LazyTaskTitles(c), editsByThread: m.edits };
   for (let i = 0; i < m.d.rows.length; i++) {
     const r = m.d.rows[i] as Row;
     if (r.kind === "tool.edit" && r.startMs >= since && r.startMs < until) rows.push(r);
