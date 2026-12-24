@@ -14013,6 +14013,30 @@
         "person_set.output": {
           "$ref": "#/$defs/PersonSetOutput"
         },
+        "personal_computer_disable.input": {
+          "$ref": "#/$defs/PersonalComputerDisableInput"
+        },
+        "personal_computer_disable.output": {
+          "$ref": "#/$defs/PersonalComputerDisableOutput"
+        },
+        "personal_computer_enable.input": {
+          "$ref": "#/$defs/PersonalComputerEnableInput"
+        },
+        "personal_computer_enable.output": {
+          "$ref": "#/$defs/PersonalComputerEnableOutput"
+        },
+        "personal_computer_list.input": {
+          "$ref": "#/$defs/PersonalComputerListInput"
+        },
+        "personal_computer_list.output": {
+          "$ref": "#/$defs/PersonalComputerListOutput"
+        },
+        "personal_computer_stop.input": {
+          "$ref": "#/$defs/PersonalComputerStopInput"
+        },
+        "personal_computer_stop.output": {
+          "$ref": "#/$defs/PersonalComputerStopOutput"
+        },
         "phone_set.input": {
           "$ref": "#/$defs/PhoneSetInput"
         },
@@ -15115,6 +15139,14 @@
         "person_remove.output",
         "person_set.input",
         "person_set.output",
+        "personal_computer_disable.input",
+        "personal_computer_disable.output",
+        "personal_computer_enable.input",
+        "personal_computer_enable.output",
+        "personal_computer_list.input",
+        "personal_computer_list.output",
+        "personal_computer_stop.input",
+        "personal_computer_stop.output",
         "phone_set.input",
         "phone_set.output",
         "pr_diff.input",
@@ -30592,6 +30624,114 @@
         "web"
       ],
       "type": "string"
+    },
+    "PersonalComputerListInput": {
+      "properties": {},
+      "type": "object"
+    },
+    "PersonalComputerListOutput": {
+      "properties": {
+        "computers": {
+          "items": {
+            "$ref": "defs.json#/$defs/PersonalComputer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "computers"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerEnableInput": {
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "defs.json#/$defs/PersonalComputerPlatform"
+        },
+        "pubKey": {
+          "description": "Raw 32-byte Ed25519 public key, base64.",
+          "maxLength": 64,
+          "minLength": 32,
+          "pattern": "^[A-Za-z0-9+/=]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "platform",
+        "pubKey"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerEnableOutput": {
+      "properties": {
+        "computer": {
+          "$ref": "defs.json#/$defs/PersonalComputer"
+        }
+      },
+      "required": [
+        "computer"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerDisableInput": {
+      "properties": {
+        "computerId": {
+          "$ref": "defs.json#/$defs/PersonalComputerId"
+        }
+      },
+      "required": [
+        "computerId"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerDisableOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerStopInput": {
+      "properties": {
+        "computerId": {
+          "$ref": "defs.json#/$defs/PersonalComputerId"
+        },
+        "runId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "computerId"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerStopOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "stopped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "stopped"
+      ],
+      "type": "object"
     }
   },
   "$ref": "#/$defs/McpTools",

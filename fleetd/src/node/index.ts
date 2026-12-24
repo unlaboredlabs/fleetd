@@ -549,12 +549,14 @@ export async function startNode(
   relay.toolOnly = isAgentsMac(config);
   const link = node.area("link");
   const local = node.area("local");
+  let hasPersonalComputers = false;
   const leadHooks: LeadSocketHooks = {
     relay,
     identify: (pid: number) => sessions.peerSession(pid),
     maskFor: (session: string) => sessions.maskFor(session),
     only: (session: string) => sessions.only(session),
     gitTools: (session: string) => sessions.gitTools(session),
+    personalComputer: () => hasPersonalComputers,
     ...(local.any ? { browser: (session: string, frame: Record<string, unknown>) => local.answer(session, frame) } : {}),
     ...(local.has("mac")
       ? {
@@ -664,6 +666,15 @@ export async function startNode(
         if (frame.action === "secret_sink_check") {
           const why = config.runner || mac ? "Use an order sink for this machine." : checkSecretSink(String(frame.sink ?? ""), secretsCtx);
           return ctx.send({ t: "node_action_result", id: String(frame.id ?? ""), ok: why === undefined, message: why ?? "" });
+        }
+        if (frame.action === "personal_computers") {
+          hasPersonalComputers = frame.enabled === true;
+          return ctx.send({
+            t: "node_action_result",
+            id: String(frame.id ?? ""),
+            ok: true,
+            message: hasPersonalComputers ? "personal computer tool enabled" : "personal computer tool disabled",
+          });
         }
         if (frame.action === "update" || frame.action === "fetch") return void nodeUpdate(frame as unknown as NodeAction, ctx).catch(logFailed("node_action"));
         if (frame.action === "rejoin" && !config.runner) return void nodeRejoin(frame as unknown as NodeAction, ctx).catch(logFailed("node_action"));
@@ -790,6 +801,9 @@ export async function startNode(
     machineFingerprint: machineFingerprint(),
     ...(enrollToken ? { enrollToken, joinWithinMs: JOIN_WAIT_MS } : {}),
     ...(enrolled ? { onEnrolled: enrolled } : {}),
+    onPersonalComputers: (enabled) => {
+      hasPersonalComputers = enabled;
+    },
     capabilities: () => (hello = helloCapabilities(own, node.area("caps").list(), mac)),
     heartbeat: async () => {
       const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };

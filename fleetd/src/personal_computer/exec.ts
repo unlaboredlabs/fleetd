@@ -1,0 +1,647 @@
+// Command execution, detached-descendant termination, and file access on the person's own computer.
+// Runs in the person's real `$HOME` with their login shell `PATH` and tools, masks known secrets in output,
+// and tags every spawned command with `FLEETD_PC_RUN_ID` so Stop kills both the process group AND any
+// detached / `setsid` / double-forked descendants. Pure Node APIs only.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { Masker } from "../node/mask.ts";
+import {
+  PC_FETCH_CHUNK_BYTES,
+  PC_FETCH_FILE_BYTES,
+  PC_OUTPUT_BYTES,
+  PC_READ_FILE_BYTES,
+  PC_WRITE_FILE_BYTES,
+} from "../shared/personal_computer.ts";
+
+/** Environment variable stamped on every command run so Stop and command cleanup can kill even detached descendants. */
+export const PC_RUN_ENV_KEY = "FLEETD_PC_RUN_ID";
+/** Environment variable stamped on every command started by a client instance so Stop/quit can sweep all of them. */
+export const PC_CLIENT_ENV_KEY = "FLEETD_PC_CLIENT_ID";
+
+/** Resolves `~`, `~/...`, relative paths (against `homeDir`), or absolute paths on this computer without stripping whitespace from filenames. */
+export function resolveHomePath(rawPath: string, homeDir = homedir()): string {
+  if (rawPath === "~") return homeDir;
+  if (rawPath.startsWith("~/")) return join(homeDir, rawPath.slice(2));
+  return isAbsolute(rawPath) ? resolve(rawPath) : resolve(homeDir, rawPath);
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    accessSync(file, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Chooses the person's real login shell so commands inherit their login `PATH` and installed tools. */
+export function selectLoginShell(): { shell: string; argsFor: (command: string) => string[] } {
+  const candidates = [
+    process.env.SHELL,
+    ...(process.platform === "darwin" ? ["/bin/zsh", "/bin/bash", "/bin/sh"] : ["/bin/bash", "/bin/zsh", "/bin/sh"]),
+  ].filter((v): v is string => typeof v === "string" && v.length > 0);
+  const shell = candidates.find(isExecutable) ?? "/bin/sh";
+  const base = basename(shell);
+  const argsFor = (command: string): string[] => {
+    if (base === "zsh" || base === "bash" || base === "fish" || base === "ksh") {
+      return ["-l", "-c", command];
+    }
+    return ["-l", "-c", command];
+  };
+  return { shell, argsFor };
+}
+
+/** Finds every live PID carrying `<key>=<value>` in its environment (even processes that called `setsid()` or double-forked). */
+export function findTaggedPids(key: string, value: string): number[] {
+  const needle = `${key}=${value}`;
+  const found = new Set<number>();
+  const self = process.pid;
+  const parent = process.ppid;
+
+  if (process.platform === "linux") {
+    let entries: string[] = [];
+    try {
+      entries = readdirSync("/proc");
+    } catch {
+      return [];
+    }
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === self || pid === parent || pid <= 1) continue;
+      try {
+        const envRaw = readFileSync(`/proc/${pid}/environ`, "utf8");
+        if (envRaw.split("\0").includes(needle)) found.add(pid);
+      } catch {
+        // Process exited or owned by another user.
+      }
+    }
+    return [...found];
+  }
+
+  if (process.platform === "darwin") {
+    try {
+      const out = execFileSync("ps", ["eww", "-ax", "-o", "pid=,command="], {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 3000,
+      });
+      for (const line of out.split("\n")) {
+        if (!line.includes(needle)) continue;
+        const match = /^\s*(\d+)\s+/.exec(line);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        if (pid === self || pid === parent || pid <= 1) continue;
+        // Verify token boundary around `<key>=<value>`.
+        const idx = line.indexOf(needle);
+        const before = idx > 0 ? line[idx - 1] : " ";
+        const after = idx + needle.length < line.length ? line[idx + needle.length] : " ";
+        if ((before === " " || before === "\t") && (after === " " || after === "\t" || after === "\r" || after === "\n")) {
+          found.add(pid);
+        }
+      }
+    } catch {
+      // Ignore ps failure; process-group kill still runs.
+    }
+    return [...found];
+  }
+
+  return [];
+}
+
+/** Finds every live PID carrying `FLEETD_PC_RUN_ID=<runId>` (even processes that called `setsid()` or double-forked). */
+export function findRunPids(runId: string): number[] {
+  return findTaggedPids(PC_RUN_ENV_KEY, runId);
+}
+
+/** Finds every live PID carrying `FLEETD_PC_CLIENT_ID=<clientId>`. */
+export function findClientPids(clientId: string): number[] {
+  return findTaggedPids(PC_CLIENT_ENV_KEY, clientId);
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === "EPERM";
+  }
+}
+
+function sendSignalSafe(target: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(target, sig);
+  } catch {
+    // Already dead or inaccessible.
+  }
+}
+
+const delay = (ms: number) => new Promise<void>((resolveDelay) => setTimeout(resolveDelay, ms));
+
+/**
+ * Terminates a running command AND every process it started, including detached / `setsid` / double-forked
+ * descendants carrying `FLEETD_PC_RUN_ID=<runId>`. Sends SIGTERM first, waits briefly, then SIGKILLs survivors.
+ */
+export async function killRunTree(rootPid: number | undefined, runId: string): Promise<void> {
+  const signalPass = (sig: NodeJS.Signals): number[] => {
+    const pids = new Set<number>(findRunPids(runId));
+    if (rootPid !== undefined && rootPid > 1) {
+      sendSignalSafe(-rootPid, sig);
+      pids.add(rootPid);
+    }
+    for (const pid of pids) {
+      sendSignalSafe(pid, sig);
+    }
+    return [...pids];
+  };
+
+  let targets = signalPass("SIGTERM");
+  const deadline = Date.now() + 250;
+  while (Date.now() < deadline) {
+    const alive = targets.some((pid) => isPidAlive(pid)) || findRunPids(runId).length > 0;
+    if (!alive) return;
+    await delay(25);
+  }
+
+  // Second scan catches grandchildren spawned while SIGTERM was being delivered.
+  targets = signalPass("SIGKILL");
+  const killDeadline = Date.now() + 200;
+  while (Date.now() < killDeadline) {
+    const alive = targets.some((pid) => isPidAlive(pid)) || findRunPids(runId).length > 0;
+    if (!alive) return;
+    await delay(20);
+  }
+}
+
+/**
+ * Terminates any remaining live processes carrying `FLEETD_PC_CLIENT_ID=<clientId>`.
+ * Used by Stop, switch-off, and app quit to sweep anything left behind with this client's tag.
+ */
+export async function killClientRuns(clientId: string): Promise<boolean> {
+  const initial = findClientPids(clientId);
+  if (initial.length === 0) return false;
+  for (const pid of initial) sendSignalSafe(pid, "SIGTERM");
+  const deadline = Date.now() + 250;
+  while (Date.now() < deadline) {
+    if (findClientPids(clientId).length === 0) return true;
+    await delay(25);
+  }
+  const survivors = findClientPids(clientId);
+  for (const pid of survivors) sendSignalSafe(pid, "SIGKILL");
+  const killDeadline = Date.now() + 200;
+  while (Date.now() < killDeadline) {
+    if (findClientPids(clientId).length === 0) return true;
+    await delay(20);
+  }
+  return true;
+}
+
+export type RunPersonalCommandResult = {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated: boolean;
+  stoppedByPerson?: boolean;
+  error?: string;
+};
+
+export type RunningPersonalCommand = {
+  promise: Promise<RunPersonalCommandResult>;
+  stop: (byPerson?: boolean) => Promise<void>;
+};
+
+/** Runs one command in the person's login shell and real `$HOME` with output caps, secret masking, and clean Stop. */
+export function runPersonalCommand(opts: {
+  runId: string;
+  clientId?: string;
+  command: string;
+  cwd?: string;
+  timeoutSec: number;
+  homeDir?: string;
+}): RunningPersonalCommand {
+  const homeDir = opts.homeDir ?? homedir();
+  const cwd = opts.cwd ? resolveHomePath(opts.cwd, homeDir) : homeDir;
+  try {
+    const st = statSync(cwd);
+    if (!st.isDirectory()) {
+      return {
+        promise: Promise.resolve({
+          stdout: "",
+          stderr: "",
+          exitCode: null,
+          timedOut: false,
+          truncated: false,
+          error: `Working directory is not a folder: ${cwd}`,
+        }),
+        stop: async () => {},
+      };
+    }
+  } catch (err) {
+    return {
+      promise: Promise.resolve({
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        truncated: false,
+        error: `Cannot open working directory ${cwd}: ${(err as Error).message}`,
+      }),
+      stop: async () => {},
+    };
+  }
+
+  const { shell, argsFor } = selectLoginShell();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: homeDir,
+    [PC_RUN_ENV_KEY]: opts.runId,
+    ...(opts.clientId !== undefined ? { [PC_CLIENT_ENV_KEY]: opts.clientId } : {}),
+  };
+
+  let child: ReturnType<typeof spawn> | undefined;
+  let stoppedByPerson = false;
+  let stoppedByLead = false;
+  let timedOut = false;
+  let truncated = false;
+  let finished = false;
+  let stopPromise: Promise<void> | undefined;
+
+  const stdoutChunks: Buffer[] = [];
+  let stdoutBytes = 0;
+  const stderrChunks: Buffer[] = [];
+  let stderrBytes = 0;
+
+  const appendCapped = (chunks: Buffer[], current: number, chunk: Buffer): number => {
+    if (current >= PC_OUTPUT_BYTES) {
+      truncated = true;
+      return current;
+    }
+    const remaining = PC_OUTPUT_BYTES - current;
+    if (chunk.length > remaining) {
+      chunks.push(chunk.subarray(0, remaining));
+      truncated = true;
+      return PC_OUTPUT_BYTES;
+    }
+    chunks.push(chunk);
+    return current + chunk.length;
+  };
+
+  const stop = (byPerson = true): Promise<void> => {
+    if (byPerson) stoppedByPerson = true;
+    else stoppedByLead = true;
+    if (!stopPromise) {
+      stopPromise = killRunTree(child?.pid, opts.runId);
+    }
+    return stopPromise;
+  };
+
+  const promise = new Promise<RunPersonalCommandResult>((resolveResult) => {
+    try {
+      child = spawn(shell, argsFor(opts.command), {
+        cwd,
+        env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      finished = true;
+      resolveResult({
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        truncated: false,
+        error: `Failed to start shell ${shell}: ${(err as Error).message}`,
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (finished) return;
+      timedOut = true;
+      void killRunTree(child?.pid, opts.runId);
+    }, Math.max(1, opts.timeoutSec) * 1000);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stoppedByPerson) return;
+      stdoutBytes = appendCapped(stdoutChunks, stdoutBytes, chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stoppedByPerson) return;
+      stderrBytes = appendCapped(stderrChunks, stderrBytes, chunk);
+    });
+
+    const finalize = (exitCode: number | null, error?: string) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      // Always end anything left behind carrying this run's mark when the command finishes
+      // (a long command that should outlive its call uses the `background: true` option).
+      const waitKill = stopPromise ?? killRunTree(child?.pid, opts.runId);
+      void waitKill.finally(() => {
+        if (stoppedByPerson) {
+          resolveResult({
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            timedOut: false,
+            truncated: false,
+            stoppedByPerson: true,
+          });
+          return;
+        }
+        const masker = new Masker();
+        const rawOut = Buffer.concat(stdoutChunks).toString("utf8");
+        const rawErr = Buffer.concat(stderrChunks).toString("utf8");
+        resolveResult({
+          stdout: stoppedByLead ? "" : masker.text(rawOut),
+          stderr: stoppedByLead ? "" : masker.text(rawErr),
+          exitCode: stoppedByLead ? null : exitCode,
+          timedOut: stoppedByLead ? false : timedOut,
+          truncated: stoppedByLead ? false : truncated,
+          ...(error !== undefined && !stoppedByLead ? { error } : {}),
+        });
+      });
+    };
+
+    child.on("error", (err) => {
+      finalize(null, err.message);
+    });
+    child.on("close", (code) => {
+      finalize(code);
+    });
+  });
+
+  return { promise, stop };
+}
+
+function utf8LeadBytes(lead: number): number {
+  if ((lead & 0x80) === 0) return 1;
+  if ((lead & 0xe0) === 0xc0) return 2;
+  if ((lead & 0xf0) === 0xe0) return 3;
+  if ((lead & 0xf8) === 0xf0) return 4;
+  return 1;
+}
+
+/**
+ * Returns the largest prefix length of `buf` that ends on a complete UTF-8 character boundary.
+ * Returns `0` when the only character in `buf` starts at byte 0 and needs more bytes than `buf.length`.
+ */
+function completeUtf8PrefixLength(buf: Buffer): number {
+  if (buf.length === 0) return 0;
+  let i = buf.length - 1;
+  while (i >= 0 && buf.length - i <= 4 && (buf[i]! & 0xc0) === 0x80) {
+    i--;
+  }
+  if (i < 0) return buf.length;
+  const expected = utf8LeadBytes(buf[i]!);
+  const have = buf.length - i;
+  return have < expected ? i : buf.length;
+}
+
+function isLikelyBinary(buf: Buffer, allowLeadingContinuation = false): boolean {
+  if (buf.includes(0)) return true;
+  if (buf.length === 0) return false;
+  let start = 0;
+  if (allowLeadingContinuation) {
+    while (start < buf.length && start < 3 && (buf[start]! & 0xc0) === 0x80) {
+      start++;
+    }
+  }
+  if (start >= buf.length) return true;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(start));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export type ReadPersonalFileResult = {
+  content?: string;
+  bytesRead?: number;
+  totalBytes?: number;
+  truncated?: boolean;
+  nextOffset?: number;
+  binary?: boolean;
+  error?: string;
+};
+
+/** Reads UTF-8 text from a file on this computer, capping at `PC_READ_FILE_BYTES` and masking known secrets. */
+export function readPersonalFile(opts: {
+  path: string;
+  offset?: number;
+  limit?: number;
+  homeDir?: string;
+}): ReadPersonalFileResult {
+  const resolved = resolveHomePath(opts.path, opts.homeDir);
+  let totalBytes: number;
+  try {
+    const st = statSync(resolved);
+    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
+    totalBytes = st.size;
+  } catch (err) {
+    return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
+  }
+
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  const maxBytes = Math.max(1, Math.min(Math.floor(opts.limit ?? PC_READ_FILE_BYTES), PC_READ_FILE_BYTES));
+  if (offset >= totalBytes) {
+    return { content: "", bytesRead: 0, totalBytes, truncated: false };
+  }
+
+  const toRead = Math.min(maxBytes, totalBytes - offset);
+  const buf = Buffer.allocUnsafe(toRead);
+  let bytesRead = 0;
+  let slice: Buffer = buf;
+  let fd: number | undefined;
+  try {
+    fd = openSync(resolved, "r");
+    while (bytesRead < toRead) {
+      const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
+      if (n === 0) break;
+      bytesRead += n;
+    }
+    slice = buf.subarray(0, bytesRead);
+
+    // Never split a multi-byte UTF-8 character across chunk boundaries: back up to the last complete character
+    // so this chunk decodes cleanly without U+FFFD and the next chunk starts on a valid lead byte. If `limit`
+    // is smaller than the single UTF-8 character at `offset` (1-3 bytes), read the remaining 1-3 bytes so that
+    // whole character is returned cleanly instead of breaking or losing bytes.
+    if (offset + bytesRead < totalBytes) {
+      const completeLen = completeUtf8PrefixLength(slice);
+      if (completeLen > 0 && completeLen < slice.length) {
+        slice = slice.subarray(0, completeLen);
+        bytesRead = completeLen;
+      } else if (completeLen === 0 && slice.length > 0) {
+        const needed = utf8LeadBytes(slice[0]!);
+        if (needed > bytesRead && offset + needed <= totalBytes) {
+          const fullChar = Buffer.allocUnsafe(needed);
+          slice.copy(fullChar, 0);
+          let extraRead = bytesRead;
+          while (extraRead < needed) {
+            const n = readSync(fd, fullChar, extraRead, needed - extraRead, offset + extraRead);
+            if (n === 0) break;
+            extraRead += n;
+          }
+          slice = fullChar.subarray(0, extraRead);
+          bytesRead = extraRead;
+        }
+      }
+    }
+  } catch (err) {
+    return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+
+  if (isLikelyBinary(slice, offset > 0)) {
+    return {
+      binary: true,
+      totalBytes,
+      error: `File appears to be binary (${totalBytes} bytes). Use action "fetch_file" to bring it to the workspace instead.`,
+    };
+  }
+
+  const truncated = offset + bytesRead < totalBytes;
+  const content = new Masker().text(slice.toString("utf8"));
+  return {
+    content,
+    bytesRead,
+    totalBytes,
+    truncated,
+    ...(truncated ? { nextOffset: offset + bytesRead } : {}),
+  };
+}
+
+export type WritePersonalFileResult = {
+  path?: string;
+  bytesWritten?: number;
+  error?: string;
+};
+
+/** Writes or appends UTF-8 text to a file on this computer, creating parent folders as needed. */
+export function writePersonalFile(opts: {
+  path: string;
+  content: string;
+  append?: boolean;
+  homeDir?: string;
+}): WritePersonalFileResult {
+  const bytes = Buffer.byteLength(opts.content, "utf8");
+  if (bytes > PC_WRITE_FILE_BYTES) {
+    return { error: `Content exceeds the ${PC_WRITE_FILE_BYTES}-byte limit for write_file.` };
+  }
+  const resolved = resolveHomePath(opts.path, opts.homeDir);
+  try {
+    mkdirSync(dirname(resolved), { recursive: true });
+    if (opts.append) {
+      appendFileSync(resolved, opts.content, "utf8");
+    } else {
+      writeFileSync(resolved, opts.content, "utf8");
+    }
+    return { path: resolved, bytesWritten: bytes };
+  } catch (err) {
+    return { error: `Cannot write ${resolved}: ${(err as Error).message}` };
+  }
+}
+
+function sha256File(path: string): string {
+  const hash = createHash("sha256");
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      hash.update(buf.subarray(0, n));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+export type FetchPersonalFileChunkResult = {
+  name?: string;
+  bytes?: number;
+  offset?: number;
+  dataB64?: string;
+  sha256?: string;
+  error?: string;
+};
+
+/** Reads one binary chunk (up to `PC_FETCH_CHUNK_BYTES`) of a file (up to `PC_FETCH_FILE_BYTES`) to bring into the workspace. */
+export function fetchPersonalFileChunk(opts: {
+  path: string;
+  offset: number;
+  length: number;
+  homeDir?: string;
+}): FetchPersonalFileChunkResult {
+  const resolved = resolveHomePath(opts.path, opts.homeDir);
+  let totalBytes: number;
+  try {
+    const st = statSync(resolved);
+    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
+    totalBytes = st.size;
+  } catch (err) {
+    return { error: `Cannot open ${resolved}: ${(err as Error).message}` };
+  }
+  if (totalBytes > PC_FETCH_FILE_BYTES) {
+    return {
+      error: `File is ${totalBytes} bytes, larger than the ${PC_FETCH_FILE_BYTES}-byte limit for fetch_file.`,
+    };
+  }
+  const offset = Math.max(0, Math.floor(opts.offset));
+  const length = Math.max(1, Math.min(Math.floor(opts.length), PC_FETCH_CHUNK_BYTES));
+  const toRead = offset >= totalBytes ? 0 : Math.min(length, totalBytes - offset);
+  const buf = Buffer.allocUnsafe(toRead);
+  let bytesRead = 0;
+  let fd: number | undefined;
+  try {
+    if (toRead > 0) {
+      fd = openSync(resolved, "r");
+      while (bytesRead < toRead) {
+        const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
+        if (n === 0) break;
+        bytesRead += n;
+      }
+    }
+    const sha256 = offset === 0 ? sha256File(resolved) : undefined;
+    return {
+      name: basename(resolved),
+      bytes: totalBytes,
+      offset,
+      dataB64: buf.subarray(0, bytesRead).toString("base64"),
+      ...(sha256 !== undefined ? { sha256 } : {}),
+    };
+  } catch (err) {
+    return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}

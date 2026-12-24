@@ -5464,7 +5464,8 @@ export type KnownHubEventType =
   | "mcp.oauth"
   | "hub.update"
   | "vault.changed"
-  | "vault.used";
+  | "vault.used"
+  | "personal_computer.changed";
 /** KnownHubEventType, or a value from a newer hub. */
 export type HubEventType = KnownHubEventType | (string & {});
 
@@ -14701,6 +14702,10 @@ export interface ToolMap {
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };
+  personal_computer_disable: { input: PersonalComputerDisableInput; output: PersonalComputerDisableOutput };
+  personal_computer_enable: { input: PersonalComputerEnableInput; output: PersonalComputerEnableOutput };
+  personal_computer_list: { input: PersonalComputerListInput; output: PersonalComputerListOutput };
+  personal_computer_stop: { input: PersonalComputerStopInput; output: PersonalComputerStopOutput };
   phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
@@ -14851,6 +14856,7 @@ export interface HubEventDataMap {
   "machine.slept": MachineSleptData;
   "machine_add.step": MachineAddStepData;
   "people.changed": PeopleChangedData;
+  "personal_computer.changed": PersonalComputerChangedData;
   "pr.merged": TrainEventData;
   "pr.merged_outside": TrainEventData;
   "project.add_failed": ProjectAddFailedData;
@@ -14912,3 +14918,67 @@ export type WatchKind = KnownWatchKind | (string & {});
 export type KnownWatchEvery = "15m" | "hour" | "day";
 /** KnownWatchEvery, or a value from a newer hub. */
 export type WatchEvery = KnownWatchEvery | (string & {});
+
+/** A personal computer's id: `pc_` plus 10 base32 characters. */
+export type PersonalComputerId = string;
+
+/** Which OS a person's own computer runs. */
+export type PersonalComputerPlatform = "macos" | "linux";
+
+/** What a bot's lead is currently running on a person's own computer. */
+export type PersonalComputerActive = {
+  runId: string;
+  botTitle: string;
+  summary: string;
+  startedAt: Timestamp;
+  count?: number;
+};
+
+/** A person's own computer enabled in the desktop app, separate from machines and the agents' Mac. */
+export type PersonalComputer = {
+  computerId: PersonalComputerId;
+  personId: PersonId;
+  name: string;
+  platform: PersonalComputerPlatform;
+  online: boolean;
+  createdAt: Timestamp;
+  lastSeenAt?: Timestamp;
+  active?: PersonalComputerActive;
+};
+
+/** `personal_computer.changed`: a person's own computer changed state. */
+export type PersonalComputerChangedData = {
+  personId: PersonId;
+  computerId?: PersonalComputerId;
+  change: "enabled" | "disabled" | "online" | "offline" | "busy" | "idle";
+};
+
+export type PersonalComputerListInput = Record<string, never>;
+export type PersonalComputerListOutput = {
+  computers: PersonalComputer[];
+};
+
+export type PersonalComputerEnableInput = {
+  name: string;
+  platform: PersonalComputerPlatform;
+  pubKey: string;
+};
+export type PersonalComputerEnableOutput = {
+  computer: PersonalComputer;
+};
+
+export type PersonalComputerDisableInput = {
+  computerId: PersonalComputerId;
+};
+export type PersonalComputerDisableOutput = {
+  ok: boolean;
+};
+
+export type PersonalComputerStopInput = {
+  computerId: PersonalComputerId;
+  runId?: string;
+};
+export type PersonalComputerStopOutput = {
+  ok: boolean;
+  stopped: boolean;
+};
