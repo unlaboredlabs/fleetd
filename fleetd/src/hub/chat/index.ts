@@ -329,6 +329,7 @@ export class Chat {
       this.stampFor(message);
       if (n.remembered !== undefined) message.remembered = n.remembered;
       if (n.endsWait === true) message.endsWait = true;
+      if (n.stop) message.stop = true;
       if (n.memoryRefreshed !== undefined) message.memoryRefreshed = n.memoryRefreshed;
       if (n.worktreesKept !== undefined) message.worktreesKept = n.worktreesKept;
       if (n.skillSaved !== undefined) message.skillSaved = n.skillSaved;

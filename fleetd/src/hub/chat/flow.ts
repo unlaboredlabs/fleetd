@@ -49,7 +49,9 @@ import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
-import { writer as writerName } from "../people/store.ts";
+import { actorOf, botOf } from "../audit/record.ts";
+import { auditLog } from "../audit/store.ts";
+import { roster, writer as writerName } from "../people/store.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
 import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
@@ -71,10 +73,10 @@ import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
-import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
+import { forLead, interruptedLine, stopKept, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
-import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
+import { dueAskOf, interruptedLeft, interrupting, openFor, othersGoOn, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerIds, answerMarker, answerQuote, markAnswers } from "./answers.ts";
 import { answerFinder } from "./stored_answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
@@ -1120,30 +1122,91 @@ export function bindUnlistedUsageInputs(hub: Hub, thread: ThreadRef, request: st
   if (unanswered.length) bindInput(hub, lead.projectRef, thread, sendRunId(thread, request), { kind: "unknown", unanswered });
 }
 
-/** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
-export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
+/** Who pressed Stop, as the chat's line says it: a name, or "You" on a one-person hub. */
+const stopperName = (hub: Hub, by: PersonRef | undefined) => (roster(hub.db).length === 0 ? "You" : by?.name ?? "Someone");
+
+/** The line a Stop keeps in the chat, and its row in the audit log. */
+function keepStop(hub: Hub, r: ProjectRef, by: Caller, lead: boolean | undefined, cancelled: number): void {
+  const { person } = by;
+  chat(hub).add(r, { author: "system", stop: true, text: stopKept(stopperName(hub, person), lead, cancelled), ...(person ? { person } : {}) });
+  const bot = botOf(hub, r);
+  const failed = lead === undefined;
+  auditLog(hub).record({
+    kind: "bot.stopped",
+    actor: actorOf(hub, by),
+    bot,
+    target: bot?.name ?? "a bot",
+    outcome: failed ? "failed" : "ok",
+    summary: failed ? `Tried to stop the bot "${bot?.name}", which went on working` : `Stopped the bot "${bot?.name}"`,
+  });
+}
+
+/** Stops no computer confirmed, by lead thread: what is left to do if the turn still ends stopped (`stopLanded`). */
+const unconfirmed = (hub: Hub) => hub.area("chat_unconfirmed_stops", () => new Map<string, () => void>());
+const threadKey = (t: ThreadRef) => `${t.machineId}/${t.threadId}`;
+
+/** A lead's run ended: a Stop it was late to take is done now, one it never took is over. */
+function stopLanded(hub: Hub, thread: ThreadRef, type: HubEventType): void {
+  const finish = unconfirmed(hub).get(threadKey(thread));
+  if (!finish) return;
+  unconfirmed(hub).delete(threadKey(thread));
+  if (type === "thread.interrupted") finish();
+}
+
+/**
+ * Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. What the presser (`by`)
+ * asked in it is over; what others asked goes on by itself (`othersGoOn`). Throws when its computer didn't say it stopped.
+ */
+export async function stopLead(hub: Hub, r: ProjectRef, by?: Caller): Promise<boolean> {
   const lead = leads(hub).records.leadGet(r);
   if (!lead) return false;
   const thread = threadOf(lead);
   const attempts = new Map(stopping(hub, lead).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  if (midTurn(hub, thread)) await interruptNow(hub, thread);
-  else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
-  const c = chat(hub);
-  hub.db.transaction(() => {
-    for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
-      if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
-      writeQueue(hub).retireChat(thread, m.messageId);
-      c.release(m);
-      delete m.waitingOn;
-      delete m.payerWait;
-      c.setTurnEnd(m, { turnStopped: true });
+  const seq = events(hub).head() + 1;
+  const finish = () => {
+    // Pressed on a device that is nobody's, whose request it was meant for can't be told: all of them stop.
+    const all = roster(hub.db).length === 0 || !by?.person;
+    const own = (m: ChatMessage) => all || m.person?.personId === by?.person?.personId;
+    const cut = new Set<string>();
+    const c = chat(hub);
+    hub.db.transaction(() => {
+      for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
+        if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
+        writeQueue(hub).retireChat(thread, m.messageId);
+        c.release(m);
+        if (!own(m)) {
+          cut.add(m.messageId);
+          continue;
+        }
+        delete m.waitingOn;
+        delete m.payerWait;
+        c.setTurnEnd(m, { turnStopped: true });
+      }
+      othersGoOn(hub, r, thread, seq, cut, own);
+    });
+  };
+  if (midTurn(hub, thread)) {
+    try {
+      await interruptNow(hub, thread);
+    } catch (error) {
+      // Its answer was lost, not the stop.
+      if ((events(hub).latestOf("thread.interrupted", thread)?.seq ?? 0) < seq) {
+        unconfirmed(hub).set(threadKey(thread), () => {
+          finish();
+          if (by) keepStop(hub, r, by, true, 0);
+          chat(hub).activity(r, { kind: "stop", label: stopLine(true, 0, 0, []).text, endsWait: true });
+        });
+        throw error;
+      }
     }
-  });
+  } else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
+  unconfirmed(hub).delete(threadKey(thread));
+  finish();
   return true;
 }
 
 /** What one stop did: orders stopped, agents cancelled, whether the lead's turn or an agent stopped, and its line. */
-type Stopped = { orders: number; agents: number; any: boolean; text: string };
+type Stopped = { orders: number; agents: number; any: boolean; text: string; lead: boolean | undefined };
 
 /**
  * The one stop behind the chat's Stop and `project_stop`: the lead's turn is interrupted, every open order of the
@@ -1151,10 +1214,10 @@ type Stopped = { orders: number; agents: number; any: boolean; text: string };
  * project is cancelled, and the line says what stopped and what still runs.
  */
 async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string | undefined): Promise<Stopped> {
-  // The lead first, so it starts no new agents while they stop. Undefined: its machine didn't answer.
+  // The lead first, so it starts no new agents while they stop. Undefined: it may still work.
   let lead: boolean | undefined;
   try {
-    lead = await stopLead(hub, r);
+    lead = await stopLead(hub, r, caller);
   } catch (error) {
     console.warn("stop: lead not interrupted:", error instanceof Error ? error.message : error);
   }
@@ -1183,7 +1246,16 @@ async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string |
     }
   }
   const left = tasks?.live?.(r)?.length ?? 0;
-  return { orders, agents: cancelled, ...stopLine(lead, cancelled, left, offTrain) };
+  return { orders, agents: cancelled, lead, ...stopLine(lead, cancelled, left, offTrain) };
+}
+
+/** The chat and Activity say what a stop did and who pressed it; one the lead went on after is the caller's error too. */
+function tellStopped(hub: Hub, r: ProjectRef, by: Caller, done: Stopped): void {
+  if (done.any || done.lead === undefined) keepStop(hub, r, by, done.lead, done.agents);
+  // An interrupted turn is never asked again, so it ends the wait on the person's message. One still working doesn't.
+  chat(hub).activity(r, { kind: "stop", label: done.text, ...(done.lead === undefined ? { tone: "warning" } : { endsWait: true }) });
+  state(hub, r);
+  if (done.lead === undefined) throw new ToolError("failed", done.text, "Press Stop again. If it keeps working, check that its computer is online.");
 }
 
 /** Recent `chat_stop` results by source (`stop:<keyId>:<clientRequestId>`), so retries are idempotent without chat rows. */
@@ -1199,10 +1271,9 @@ export async function chatStop(hub: Hub, caller: Caller, input: ChatStopInput): 
   if (prior) return { stopped: prior.stopped, summary: prior.summary };
   const done = await stopAll(hub, caller, r, undefined);
   await ensure(hub, r);
+  tellStopped(hub, r, caller, done);
   if (seen.size > 500) seen.clear();
   seen.set(source, { stopped: done.any, summary: done.text });
-  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
-  state(hub, r);
   return { stopped: done.any, summary: done.text };
 }
 
@@ -1212,9 +1283,7 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   stopCaller(caller, "project_stop", r);
   const done = await stopAll(hub, caller, r, input.reason);
   await ensure(hub, r);
-  // Like chat_stop, it ends the wait on the person's message: an interrupted turn is never asked again.
-  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
-  state(hub, r);
+  tellStopped(hub, r, caller, done);
   return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
@@ -1559,6 +1628,7 @@ function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<s
 
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
+  if (RUN_ENDS.includes(event.type)) stopLanded(hub, thread, event.type);
   const replies = new Map<string, string>();
   // The runs ended before the read begins are the ones it has the replies of.
   const through = events(hub).head();

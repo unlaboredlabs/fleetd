@@ -506,6 +506,13 @@ export class WriteQueue {
     if (removed.changes) this.changed(thread.machineId);
   }
 
+  /** Whether the person's message still waits here for the lead's machine: it goes by itself. */
+  holdsChat(thread: ThreadRef, messageId: string): boolean {
+    const id = `chat:${messageId}`;
+    return this.hub.db.all(`SELECT 1 FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL
+      AND (client_request_id = ? OR client_request_id GLOB ?) LIMIT 1`, [thread.machineId, thread.threadId, id, `${id}:again:*`]).length > 0;
+  }
+
   /** Drops a steer still waiting here for its machine; true when this call did. One being sent now is not dropped. */
   withdrawSteer(steer: string): boolean {
     const row = this.hub.db.conn.query<{ write_id: number }, [string]>("SELECT write_id FROM queued_writes WHERE steer_id = ?").get(steer);

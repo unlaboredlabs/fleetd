@@ -61,6 +61,8 @@ export type NewMessage = {
   addressed?: string[];
   /** A line that ends the wait on the person's newest message: no reply to it (chat/unanswered.ts), or Stop. */
   endsWait?: true;
+  /** A line that says why the turn was stopped, kept in the chat (`ChatMessage.stop`). */
+  stop?: true;
   memoryRefreshed?: MemoryRefreshed;
   worktreesKept?: WorktreesKept;
   skillSaved?: SkillSaved;
@@ -149,6 +151,7 @@ export function serialize(m: ChatMessage): string {
     "turnStopped",
     "remembered",
     "endsWait",
+    "stop",
     "memoryRefreshed",
     "worktreesKept",
     "skills",
@@ -193,10 +196,11 @@ export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaul
   return false;
 }
 
-/** Whether a stored chat row shows in the chat view: messages, what currently waits on the person, and new bots' cards. */
-export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
+/** Whether a stored chat row shows in the chat view: messages, what currently waits on the person, new bots' cards, and who stopped the bot. */
+export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered" | "stop">): boolean {
   if (m.item !== undefined) return itemOpen(m.item) || isBotCard(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
+  if (m.stop) return true;
   if (m.author === "system") return m.remembered?.scope === "project" && m.remembered.hold === "waiting";
   return true;
 }
@@ -208,7 +212,7 @@ export const visibleChatSql = (col = "data"): string => `(
       AND instr(json_extract(${col}, '$.item.permission.preview.input'), '"projectId":') > 0)
   OR (json_extract(${col}, '$.vaultImport') IS NOT NULL AND json_extract(${col}, '$.vaultImport.state') = 'open')
   OR (json_extract(${col}, '$.item') IS NULL AND json_extract(${col}, '$.vaultImport') IS NULL
-      AND (json_extract(${col}, '$.author') != 'system' OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')))
+      AND (json_extract(${col}, '$.author') != 'system' OR json_extract(${col}, '$.stop') = 1 OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')))
 )`;
 
 /** Whether `messages` need someone, by `waitsOn`'s rule, every person counted as on the hub. */
