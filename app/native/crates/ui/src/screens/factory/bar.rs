@@ -174,7 +174,7 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
     let (kind, label) = if f.compare {
         (Kind::Secondary, "Comparing with the period before")
     } else {
-        (Kind::Quiet, "Compare with the period before")
+        (Kind::Ghost, "Compare with the period before")
     };
     let range = kit::chip(
         t,
