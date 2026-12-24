@@ -391,10 +391,19 @@ export async function initCommand(argv: string[]): Promise<number> {
 
 /** `fleetd uninstall`: everything fleetd runs on this machine stops and goes, its data stays (`--purge` deletes it).
  * What fleetd downloaded and installed goes too, and the settings it changed are put back (leave.ts).
- * The node first, with the agents it left running, then the hub, then, once no fleetd service is left, the root
- * drop-in setup wrote for the user's service manager, with linger when fleetd turned that on. A machine still running
- * this hub's node elsewhere is named, with the line that removes fleetd there. */
+ * The node first, with the agents it left running, then the hub. A machine still running this hub's node elsewhere is
+ * named, with the line that removes fleetd there. Last, once no fleetd service is left, the root drop-in setup wrote for
+ * the user's service manager, with linger when fleetd turned that on: where nobody is logged in (a container's shell),
+ * that ends the user's service manager and, with it, the terminal this runs in. */
 export async function uninstallCommand(argv: string[]): Promise<number> {
+  const services = { removed: false };
+  const code = await takeAway(argv, services);
+  if (services.removed) await removeManagerDropIn();
+  return code;
+}
+
+/** All of `fleetd uninstall` but its last step; `services` says whether one of this home's was removed. */
+async function takeAway(argv: string[], services: { removed: boolean }): Promise<number> {
   const v = parse(argv, { options: { purge: "bool" }, positionals: false });
   if (v instanceof ArgError) return usage(v.message);
   const purge = v.flag("purge");
@@ -410,7 +419,7 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
   if (platform !== undefined) {
     const node = await removeNode(platform, purge, state === undefined);
     if (typeof node === "number") return node;
-    let removed = node.removed;
+    services.removed = node.removed;
     const file = unitPath(platform, localDirs(), "hub");
     let existing: string | undefined;
     try {
@@ -431,12 +440,11 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
         return fail(`cannot remove ${file}: ${ioMessage(error)}`);
       }
       say(`stop and remove the workspace service (${file})`);
-      removed = true;
+      services.removed = true;
       if (platform === "linux") await sh(`XDG_RUNTIME_DIR=/run/user/${uid} systemctl --user daemon-reload`, () => {}).catch(() => {});
     } else if (state !== undefined || existsSync(home)) {
       say(`no workspace service at ${file}`);
     }
-    if (platform === "linux" && removed) await removeManagerDropIn();
   }
   const byHand = await stopByHand(home);
   if (byHand !== undefined) return fail(byHand);
@@ -602,7 +610,7 @@ async function removeNode(platform: Platform, purge: boolean, worker: boolean): 
  * else said with the one command. Only by an uninstall that removed one of this home's services: another fleet on this
  * machine (its own fleetd dir), or a throwaway HOME (tests, the docs' captures), shares the user and leaves them. */
 async function removeManagerDropIn(): Promise<void> {
-  if (relocated() !== undefined) return;
+  if (localPlatform() !== "linux" || relocated() !== undefined) return;
   const dirs = localDirs();
   if ((["hub", "node"] as const).some((role) => existsSync(unitPath("linux", dirs, role)))) return;
   const uid = localUid();
