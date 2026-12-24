@@ -89,12 +89,13 @@ const render = async (appUrl = "http://devbox.tail1234.ts.net:4790", cloud = fal
     chat: () => Promise.resolve(),
   };
   const layer = createDataLayer(hub);
-  const set = Object.assign(createStore<HubSet>()(() => ({ hubs: [{ id: layer.hub, label: "acme", layer, ...(cloud ? { cloud: true as const } : {}) }] })), { start: () => layer.start() });
+  const acme = { id: layer.hub, label: "acme", layer, ...(cloud ? { cloud: true as const } : {}) };
+  const set = Object.assign(createStore<HubSet>()(() => ({ hubs: [acme] })), { start: () => layer.start() });
   await act(async () => {
     dom.root.render(
       <UiProvider>
         <HubsProvider hubs={set}>
-          <HubScope hub={set.getState().hubs[0]!}>
+          <HubScope hub={acme}>
             <SettingsScreen />
           </HubScope>
         </HubsProvider>
