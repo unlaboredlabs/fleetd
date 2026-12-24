@@ -33,7 +33,7 @@ export const keyHeaders = (key: string | undefined, header: KeyHeader): Record<s
  * whose "base currency is US dollars" (openrouter.ai/docs/faq, "Credit and billing systems"; the same page has its EU host). */
 const DOLLARS = new Set(["openrouter.ai", "eu.openrouter.ai"]);
 
-/** Whether the cost an endpoint at `address` tells in its answers is in US dollars. */
+/** Whether the cost an endpoint at `address` tells in its answers is in US dollars (fleetd cloud asks it too). */
 export const saysDollars = (address: string): boolean => DOLLARS.has(new URL(address).hostname);
 
 /** What people type where an endpoint asks for no key. One counts as no key given: hiding such a word in all an
@@ -83,6 +83,9 @@ export type SessionConnection = {
    * public internet; `tailnet`: only the team's own tailnet, by its MagicDNS suffix, and only while the machine is on
    * that one. Absent: wherever the address leads. Every node with CAP_OPENCODE obeys it. */
   reach?: "public" | { tailnet: string };
+  /** Set by fleetd cloud where `address` is its relay: `saysDollars` of the endpoint behind it. Absent: told by the
+   * address a call goes to. */
+  dollars?: boolean;
   model: {
     /** The endpoint's own ID. */
     id: string;

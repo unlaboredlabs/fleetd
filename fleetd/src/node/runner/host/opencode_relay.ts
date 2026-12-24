@@ -292,7 +292,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         body = new Response(text).body;
       }
 
-      const call: Call = { n, dollars: saysDollars(address) };
+      const call: Call = { n, dollars: connection.dollars ?? saysDollars(address) };
       calls.push(call);
       if (shrinking) summaries++;
       let broke = false;

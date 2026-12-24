@@ -97,6 +97,16 @@ test("a cost stated by a host that isn't known to bill in dollars is left out: t
   expect(["https://openrouter.ai/api/v1", "https://eu.openrouter.ai/api/v1", "https://openrouter.ai.example.com/v1", "https://polza.ai/api/v1"].map(saysDollars)).toEqual([true, true, false, false]);
 });
 
+test("behind the service's relay, whose address tells nothing, the launch says whether a stated cost is in dollars", async () => {
+  for (const kind of KINDS) {
+    for (const [dollars, cost] of [[true, 4.5], [false, 1.82], [undefined, 1.82]] as const) {
+      const { relay, post } = setup(kind, () => ({ text: "hi", usage: { input: 1_000_000, output: 100_000, cached: 200_000, cost: 4.5 } }), { connection: { dollars }, spec: { hostedRelay: true, auth: { kind: "key", key: KEY } } });
+      await post();
+      expect(relay.take()?.costUsd).toBeCloseTo(cost, 10);
+    }
+  }
+});
+
 test("a turn with an answered call of unknown cost has its tokens and no cost; a call that failed before any answer takes none away", async () => {
   const told = { text: "hi", usage: { input: 1_000, output: 20, cost: 0.5 } };
   const tokens = { inputTokens: 1_000, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
