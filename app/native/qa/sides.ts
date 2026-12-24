@@ -17,7 +17,8 @@ try {
   await run.settled();
   for (const press of presses) {
     const [role, words] = press.includes(":") ? press.split(":") : ["button", press];
-    await run.page.getByRole(role as "button", { name: words! }).first().click();
+    const at = role === "text" ? run.page.getByText(words!) : run.page.getByRole(role as "button", { name: words! });
+    await at.first().click({ timeout: 5000 });
     await run.settled();
   }
   await run.page.mouse.move(2, 2);

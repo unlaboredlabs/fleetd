@@ -19,6 +19,10 @@ pub const ALL: &[crate::Scene] = &[
     ("factory-month", |s| {
         load(s, r#"{"range":"month","compare":true}"#)
     }),
+    ("factory-details", |s| {
+        load(s, r#"{"range":"month","compare":true}"#);
+        s.screens.factory.unfold();
+    }),
     ("factory-quarter", |s| load(s, r#"{"range":"quarter"}"#)),
     // 120 days up to the fixture's now.
     ("factory-months", |s| {
