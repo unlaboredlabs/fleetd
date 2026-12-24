@@ -1,6 +1,9 @@
 //! Settings, its pages one by one. A scene's name begins with its part's: "settings-…".
 
-use link::calls::settings::{About, Heard};
+use link::calls::settings::{About, Code, Device, Heard};
+use link::model::{Cause, Conn, Event, Person, Trouble, Why, Workspace};
+use link::wire::Time;
+use rune::{Env, Runtime};
 use ui::State;
 use ui::screens::settings::{self, Page};
 use ui::screens::updates::Step;
@@ -21,6 +24,116 @@ fn on(s: &mut State, page: Page) {
     settings::show(s, page);
 }
 
+fn at(time: &str) -> i64 {
+    Time::parse(time).expect("a time").0
+}
+
+fn sam(s: &State, all: Vec<Workspace>) -> Event {
+    Event::Workspaces {
+        all,
+        current: s.workspace.clone(),
+        me: Person {
+            id: "p_aaaaaaaa".into(),
+            name: "Sam Rivera".into(),
+            picture: None,
+        },
+    }
+}
+
+/// What today's app's fixtures give Sam.
+fn two() -> Vec<Device> {
+    let device = |key: &str, name: &str, used: &str, here| Device {
+        key: key.into(),
+        name: name.into(),
+        paired: at("2026-09-01T08:00:00.000Z"),
+        used: Some(at(used)),
+        here: Some(here),
+    };
+    vec![
+        device(
+            "fld_samaaa",
+            "Sam's MacBook",
+            "2026-10-19T10:21:00.000Z",
+            true,
+        ),
+        device(
+            "fld_sambbb",
+            "Sam's phone",
+            "2026-10-18T19:02:00.000Z",
+            false,
+        ),
+    ]
+}
+
+fn account(s: &mut State) {
+    on(s, Page::General);
+    let me = sam(s, s.workspaces.clone());
+    s.apply(me);
+    settings::show(s, Page::Account);
+}
+
+fn devices(s: &mut State) {
+    account(s);
+    settings::heard(s, Heard::Devices(Ok(two())));
+}
+
+/// Two workspaces, as in today's `sidebar-hubs`.
+fn both(s: &mut State) {
+    devices(s);
+    let mut all = s.workspaces.clone();
+    (all[0].name, all[0].color) = ("Personal".into(), "green".into());
+    all.push(Workspace {
+        id: "acme".into(),
+        name: "Acme".into(),
+        color: "amber".into(),
+        ..Workspace::default()
+    });
+    let me = sam(s, all);
+    s.apply(me);
+}
+
+fn trouble(message: &str, fix: &str) -> Trouble {
+    Trouble {
+        code: "internal".into(),
+        message: message.into(),
+        fix: Some(fix.into()),
+    }
+}
+
+fn offline(s: &mut State) {
+    s.apply(Event::Conn(Conn::Offline {
+        hub: "http://devbox:4790".into(),
+        cloud: false,
+        cause: Cause {
+            why: Why::Refused,
+            was_open: true,
+            known: true,
+        },
+        retry_at: s.shell.now.unwrap_or_default() + 8_000,
+    }));
+}
+
+/// A person's own presses, one after the other.
+fn press(s: &mut State, keys: &[&str]) {
+    let env = Env::new(false, 1.0);
+    let mut rt = Runtime::new(std::mem::take(s), ui::view, (1180.0, 820.0), env);
+    let mut at = 0.0;
+    let mut frames = |rt: &mut Runtime<State>| {
+        for _ in 0..8 {
+            at += 0.1;
+            rt.frame(at);
+        }
+    };
+    frames(&mut rt);
+    for key in keys {
+        let [x, y, w, h] = rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        frames(&mut rt);
+    }
+    *s = std::mem::take(&mut rt.state);
+}
+
 pub const ALL: &[crate::Scene] = &[
     ("settings-general", |s| on(s, Page::General)),
     ("settings-update", |s| {
@@ -28,4 +141,58 @@ pub const ALL: &[crate::Scene] = &[
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
     ("settings-bot", |s| on(s, Page::Bot)),
+    ("settings-account", devices),
+    ("settings-account-loading", account),
+    ("settings-account-failed", |s| {
+        account(s);
+        let why = trouble(
+            "The workspace took too long to answer.",
+            "Try again in a moment.",
+        );
+        settings::heard(s, Heard::Devices(Err(why)));
+    }),
+    ("settings-account-offline", |s| {
+        devices(s);
+        offline(s);
+    }),
+    ("settings-account-new", |s| {
+        account(s);
+        offline(s);
+    }),
+    ("settings-account-many", |s| {
+        account(s);
+        let mut all = two();
+        for n in 1..=24 {
+            all.push(Device {
+                key: format!("fld_{n:02}"),
+                name: format!(
+                    "Build Mac {n}, the one in the far corner of the second floor by the window"
+                ),
+                paired: at("2025-10-12T09:00:00.000Z"),
+                used: (n % 5 != 0).then(|| at("2026-10-12T09:40:00.000Z")),
+                here: Some(false),
+            });
+        }
+        settings::heard(s, Heard::Devices(Ok(all)));
+    }),
+    ("settings-account-two", both),
+    ("settings-account-name", |s| {
+        devices(s);
+        press(s, &["hubs.devbox.more", "menu-0"]);
+    }),
+    ("settings-account-pair", |s| {
+        devices(s);
+        press(s, &["devices.pair"]);
+        let code = Code {
+            code: "R4TN-8HQC".into(),
+            hub: "http://devbox:4790".into(),
+            link: "fleetd://pair?hub=http%3A%2F%2Fdevbox%3A4790&code=R4TN-8HQC".into(),
+            until: s.shell.now.unwrap_or_default() + 15 * 60_000,
+        };
+        settings::heard(s, Heard::Code(Ok(code)));
+    }),
+    ("settings-account-out", |s| {
+        devices(s);
+        press(s, &["device.fld_sambbb.out"]);
+    }),
 ];

@@ -1,4 +1,5 @@
-use link::model::{Bot, BotId, Event};
+use link::calls::settings::{Code, Device};
+use link::model::{Bot, BotId, Command, Conn, Event, Person, Trouble, Workspace};
 use rune::{Env, Key, KeyEvent, Runtime};
 
 use super::pages::{PAGES, search};
@@ -237,4 +238,310 @@ fn a_test_notification_says_what_became_of_it() {
     let mut w = window(Page::General, of(true));
     w.click("notifications.test");
     assert!(w.there("notifications.sent"));
+}
+
+/// Account, as Sam sees it: what it sends is in `sent`.
+struct Account {
+    w: Window,
+    sent: std::sync::mpsc::Receiver<Command>,
+}
+
+const HERE: &str = "http://devbox:4790";
+
+fn device(key: &str, here: bool) -> Device {
+    Device {
+        key: key.into(),
+        name: format!("{key}'s name"),
+        paired: 0,
+        used: None,
+        here: Some(here),
+    }
+}
+
+fn workspaces(names: &[&str]) -> Event {
+    let one = |name: &&str| Workspace {
+        id: name.to_lowercase(),
+        name: (*name).into(),
+        ..Workspace::default()
+    };
+    Event::Workspaces {
+        all: names.iter().map(one).collect(),
+        current: names[0].to_lowercase(),
+        me: Person {
+            id: "p_sam".into(),
+            name: "Sam".into(),
+            picture: None,
+        },
+    }
+}
+
+fn live() -> Event {
+    Event::Conn(Conn::Live {
+        hub: HERE.into(),
+        protocol: 1,
+    })
+}
+
+fn away() -> Event {
+    Event::Conn(Conn::Connecting {
+        hub: HERE.into(),
+        attempt: 1,
+    })
+}
+
+fn no(message: &str) -> Trouble {
+    Trouble {
+        code: "invalid".into(),
+        message: message.into(),
+        fix: None,
+    }
+}
+
+fn account(admin: bool, names: &[&str]) -> Account {
+    let (link, sent) = std::sync::mpsc::channel();
+    let mut a = Account {
+        w: window(Page::General, of(admin)),
+        sent,
+    };
+    a.apply(live());
+    a.apply(workspaces(names));
+    // A workspace new on show says anew what it is.
+    a.hears(Heard::About(of(admin)));
+    a.w.rt.state.link = Some(link);
+    show(&mut a.w.rt.state, Page::Account);
+    a.hears(Heard::Devices(Ok(vec![device("mac", true), device("phone", false)])));
+    a.sent();
+    a
+}
+
+impl Account {
+    fn apply(&mut self, event: Event) {
+        self.w.rt.state.apply(event);
+        self.w.rt.invalidate();
+        self.w.frames();
+    }
+    fn hears(&mut self, it: Heard) {
+        heard(&mut self.w.rt.state, it);
+        self.w.rt.invalidate();
+        self.w.frames();
+    }
+    /// What went to the link since the last look, the window's own word of presence aside.
+    fn sent(&self) -> Vec<String> {
+        let all = self.sent.try_iter().map(|c| format!("{c:?}"));
+        all.filter(|c| !c.contains("Presence")).collect()
+    }
+    /// Opens a workspace's menu and picks its entry by its place there.
+    fn pick(&mut self, id: &str, at: usize) {
+        self.w.click(&format!("hubs.{id}.more"));
+        self.w.click(&format!("menu-{at}"));
+    }
+    fn says(&self, words: &str) -> bool {
+        format!("{:?}", self.w.rt.elements()).contains(words)
+    }
+}
+
+#[test]
+fn the_name_is_saved_on_leaving_and_escape_takes_it_back() {
+    let mut a = account(false, &["Devbox"]);
+    a.w.click("general.name.field");
+    a.w.press(&[Key::End]);
+    a.w.types(" Rivera");
+    a.w.press(&[Key::Escape]);
+    assert!(a.sent().is_empty() && a.w.mine().open, "Escape is the field's own first");
+    assert!(a.says("Sam"));
+    a.w.click("general.name.field");
+    a.w.press(&[Key::Enter]);
+    assert!(a.sent().is_empty(), "it is what it was");
+    a.w.click("general.name.field");
+    a.w.press(&[Key::End]);
+    a.w.types(" Rivera ");
+    a.w.press(&[Key::Enter]);
+    assert_eq!(a.sent(), [r#"Ask(Settings(Name("Sam Rivera")))"#]);
+    a.hears(Heard::Named(Some(no("Someone has it."))));
+    assert!(a.says("Someone has it.") && a.says("Sam Rivera"));
+}
+
+#[test]
+fn a_phone_pairs_by_a_code_and_is_told_of_when_it_is_there() {
+    let mut a = account(false, &["Devbox"]);
+    let code = |until| Code {
+        code: "R4TN-8HQC".into(),
+        hub: HERE.into(),
+        link: "fleetd://pair?hub=http%3A%2F%2Fdevbox%3A4790&code=R4TN-8HQC".into(),
+        until: crate::now() + until,
+    };
+    a.w.click("devices.pair");
+    assert_eq!(a.sent(), ["Ask(Settings(Pair))"]);
+    a.hears(Heard::Code(Err(no("Not now."))));
+    assert!(a.says("Couldn't make a code: Not now."));
+    a.w.click("devices.pair.again");
+    a.hears(Heard::Code(Ok(code(-1))));
+    assert!(a.says("This code expired") && !a.says("R4TN-8HQC"));
+    a.w.click("devices.pair.again");
+    a.hears(Heard::Code(Ok(code(15 * 60_000 - 1))));
+    assert!(a.w.there("devices.pair.qr") && a.says("R4TN-8HQC") && a.says("for 15 more minutes"));
+    assert_eq!(a.sent().len(), 2);
+    let all = vec![device("mac", true), device("phone", false), device("new", false)];
+    a.hears(Heard::Devices(Ok(all)));
+    assert!(a.says("new's name paired.") && a.says("just paired") && !a.w.there("devices.pair.qr"));
+    a.w.click("devices.pair.close");
+    assert!(!a.w.there("devices.pairing"));
+}
+
+#[test]
+fn a_code_that_comes_after_cancel_shows_nothing() {
+    let mut a = account(false, &["Devbox"]);
+    a.w.click("devices.pair");
+    a.w.click("devices.pair.close");
+    a.hears(Heard::Code(Ok(Code::default())));
+    assert!(!a.w.there("devices.pairing"));
+}
+
+#[test]
+fn another_device_is_signed_out_after_a_question_and_this_one_never() {
+    let mut a = account(false, &["Devbox"]);
+    assert!(!a.w.there("device.mac.out"));
+    a.w.click("device.phone.out");
+    a.w.click("device.out.cancel");
+    assert!(a.sent().is_empty() && !a.w.there("device.out"));
+    a.w.click("device.phone.out");
+    a.w.click("device.out.sure");
+    a.w.click("device.out.sure");
+    assert_eq!(a.sent(), [r#"Ask(Settings(SignOut("phone")))"#], "once");
+    a.hears(Heard::SignedOut("phone".into(), Some(no("It is busy."))));
+    assert!(a.says("It is busy."));
+    a.w.click("device.out.sure");
+    a.hears(Heard::SignedOut("phone".into(), None));
+    assert!(!a.w.there("device.out"));
+}
+
+#[test]
+fn a_restart_is_told_of_from_the_press_until_the_link_is_back() {
+    let mut a = account(true, &["Devbox"]);
+    a.pick("devbox", 2);
+    a.w.click("hubs.ask.sure");
+    assert_eq!(a.sent(), ["Ask(Settings(Restart))"]);
+    a.hears(Heard::Restarting(Ok(2)));
+    a.apply(live());
+    assert!(a.says("Restarting the workspace"), "it hasn't gone down yet");
+    a.apply(away());
+    assert!(a.says("Restarting the workspace"));
+    a.apply(live());
+    assert!(a.says("Restarted. Connected. 2 leads start again"));
+}
+
+#[test]
+fn a_restart_that_never_goes_down_says_so() {
+    let mut a = account(true, &["Devbox"]);
+    let start = crate::now();
+    a.w.rt.state.shell.now = Some(start);
+    a.pick("devbox", 2);
+    a.w.click("hubs.ask.sure");
+    assert_eq!(a.sent(), ["Ask(Settings(Restart))"]);
+    a.hears(Heard::Restarting(Ok(0)));
+    a.w.rt.state.shell.now = Some(start + 20_000);
+    a.w.rt.invalidate();
+    a.w.frames();
+    assert!(a.says("hasn't restarted") && a.says("Connected"));
+}
+
+#[test]
+fn a_member_has_no_restart_and_leaves_only_what_is_there() {
+    let mut a = account(false, &["Devbox"]);
+    a.w.click("hubs.devbox.more");
+    assert!(a.says("Leave workspace") && !a.says("Restart workspace"));
+    a.w.press(&[Key::Escape]);
+    a.apply(away());
+    a.w.click("hubs.devbox.more");
+    assert!(!a.says("Leave workspace") && a.says("Disconnect"));
+}
+
+#[test]
+fn leaving_takes_the_workspace_off_the_app_once_it_let_go() {
+    let mut a = account(false, &["Devbox"]);
+    a.pick("devbox", 1);
+    a.w.click("hubs.ask.sure");
+    assert_eq!(a.sent(), ["Ask(Settings(Leave))"]);
+    a.hears(Heard::Left(Some(no("You're its only owner."))));
+    assert!(a.says("You're its only owner.") && a.sent().is_empty());
+    a.w.click("hubs.ask.sure");
+    a.sent();
+    a.hears(Heard::Left(None));
+    assert_eq!(a.sent(), [r#"Remove("devbox")"#]);
+    assert!(!a.w.there("hubs.ask") && a.w.rt.state.toast.is_some());
+}
+
+#[test]
+fn of_several_each_is_named_shown_and_removed_by_itself() {
+    let mut a = account(true, &["Home", "Acme"]);
+    assert!(a.says("Name on Home") && a.says("Your devices on Home"));
+    assert!(!a.w.there("hubs.home.show"));
+    a.w.click("hubs.acme.show");
+    assert_eq!(a.sent(), [r#"Switch("acme")"#]);
+    // Name and color, then Remove: it isn't on show, so there is nothing else to ask of it.
+    a.pick("acme", 1);
+    assert!(a.says("Remove Acme?"));
+    a.w.click("hubs.ask.sure");
+    assert_eq!(a.sent(), [r#"Remove("acme")"#]);
+}
+
+#[test]
+fn a_workspaces_name_and_color_are_saved_as_they_change() {
+    let mut a = account(false, &["Home", "Acme"]);
+    a.pick("acme", 0);
+    a.w.press(&[Key::End]);
+    a.w.types(" Inc");
+    a.w.press(&[Key::Enter]);
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme Inc", color: "" }"#]);
+    a.apply(Event::Labelled("acme".into(), Some(no("Too long."))));
+    assert!(a.says("Too long."));
+    a.w.press(&[Key::Escape]);
+    assert!(!a.says("Too long.") && a.sent().is_empty() && a.w.mine().open);
+    a.w.click("hubs.color.rose");
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme", color: "rose" }"#]);
+    a.w.click("settings.back");
+    assert!(a.w.there("hubs.acme.more"));
+}
+
+#[test]
+fn offline_keeps_what_was_read_and_nothing_can_be_done_to_it() {
+    let mut a = account(true, &["Devbox"]);
+    a.apply(away());
+    assert!(a.w.there("device.phone") && a.says("Connecting"));
+    a.w.click("device.phone.out");
+    a.w.click("devices.pair");
+    assert!(a.sent().is_empty() && !a.w.there("device.out") && !a.w.there("devices.pairing"));
+}
+
+#[test]
+fn a_read_that_failed_is_tried_again() {
+    let mut a = account(true, &["Devbox"]);
+    a.hears(Heard::Devices(Err(no("It is busy."))));
+    assert!(a.says("Couldn't read your devices: It is busy.") && a.w.there("device.phone"));
+    a.w.click("again.your devices");
+    assert_eq!(a.sent(), ["Ask(Settings(Devices))"]);
+}
+
+/// With the person known and one workspace, the search offers more: each is on the page.
+#[test]
+fn every_setting_of_an_account_the_search_offers_is_there() {
+    let a = account(true, &["Devbox"]);
+    let row = super::pages::row_of(Page::Account);
+    for find in row.finds.iter().filter(|f| (f.shows)(&a.w.rt.state)) {
+        assert!(a.w.there(find.key), "no {}", find.key);
+    }
+    for key in ["general.name", "hubs.hub", "hubs.add", "devices"] {
+        assert!(row.finds.iter().any(|f| f.key == key && (f.shows)(&a.w.rt.state)), "{key}");
+    }
+}
+
+/// The ring is the keyboard's: no field wears one while the sheet itself has it.
+#[test]
+fn nothing_in_the_sheet_is_inside_what_has_the_keyboard_at_first() {
+    let a = account(true, &["Devbox"]);
+    let all = a.w.rt.elements();
+    let held = all.iter().find(|e| e.focused).expect("the sheet has it");
+    assert_eq!(held.key.as_deref(), Some("settings.held"));
+    let within = format!("{}/", held.path);
+    assert!(!all.iter().any(|e| e.path.starts_with(&within)));
 }

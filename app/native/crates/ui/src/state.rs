@@ -74,6 +74,7 @@ impl State {
     pub fn apply(&mut self, event: Event) {
         crate::screens::signin::heard(self, &event);
         crate::screens::trouble::heard(self, &event);
+        crate::screens::settings::told(self, &event);
         match event {
             Event::Conn(conn) => self.conn = conn,
             Event::Workspaces { all, current, me } => {
