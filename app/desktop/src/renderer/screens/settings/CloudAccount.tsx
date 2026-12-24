@@ -7,7 +7,7 @@
 // session of it: the app then forgets the account's workspaces, as signing out would. The cloud's refusals show as written.
 import { useState } from "react";
 import { Button, Dialog, Text, toast } from "../../ui";
-import { WORKSPACE_DELETED, type HubState } from "../../../shared/hub";
+import { overHere, type HubState } from "../../../shared/hub";
 import { useHub, useHubs } from "../../src/data/react";
 import { useHubState } from "../shell/hubFeed";
 import { useHubRows } from "../shell/hubRows";
@@ -17,8 +17,8 @@ import { DeleteAccountDialog } from "./DeleteAccountDialog";
 import { DangerButton, SettingsRow } from "./parts";
 import { onWeb } from "../../src/web";
 
-/** A link the hub refuses now, its workspace not deleted: what a new sign-in mends. */
-const endedHere = (link: HubState | undefined): boolean => link?.phase === "refused" && link.message !== WORKSPACE_DELETED;
+/** A link the hub refuses now, its workspace not deleted and its person still in it: what a new sign-in mends. */
+const endedHere = (link: HubState | undefined): boolean => link?.phase === "refused" && !overHere(link);
 
 export function CloudAccountSettings() {
   const { state } = useCloud();

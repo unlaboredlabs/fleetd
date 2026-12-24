@@ -242,23 +242,25 @@ export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaul
   return false;
 }
 
-/** Whether a stored chat row shows in the chat view: messages, what currently waits on the person, new bots' cards, and who stopped the bot. */
+/** Whether a stored chat row shows in the chat view: messages, what currently waits on the person, an approval a person answered on a workspace of several (`byPerson`), new bots' cards, and who stopped the bot. */
 export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered" | "stop">): boolean {
-  if (m.item !== undefined) return itemOpen(m.item) || isBotCard(m.item);
+  if (m.item !== undefined) return itemOpen(m.item) || (m.item.kind === "command_approval" && m.item.byPerson !== undefined) || isBotCard(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
   if (m.stop) return true;
   if (m.author === "system") return m.remembered?.scope === "project" && m.remembered.hold === "waiting";
   return true;
 }
 
-/** SQL predicate matching `isChatVisible` on a `chat_messages` row's JSON column `col`. */
+/** SQL predicate matching `isChatVisible` on a `chat_messages` row's JSON column `col`. The indexes chat_search_visible and chat_search_date repeat it: a change here needs a migration that makes both again. */
 export const visibleChatSql = (col = "data"): string => `(
   (json_extract(${col}, '$.item') IS NOT NULL AND json_extract(${col}, '$.item.state') = 'open')
+  OR (json_extract(${col}, '$.item.kind') = 'command_approval' AND json_extract(${col}, '$.item.byPerson') IS NOT NULL)
   OR (json_extract(${col}, '$.item.permission.preview.tool') = 'project_propose' AND json_extract(${col}, '$.item.permission.preview.server') = 'fleetd'
       AND instr(json_extract(${col}, '$.item.permission.preview.input'), '"projectId":') > 0)
   OR (json_extract(${col}, '$.vaultImport') IS NOT NULL AND json_extract(${col}, '$.vaultImport.state') = 'open')
   OR (json_extract(${col}, '$.item') IS NULL AND json_extract(${col}, '$.vaultImport') IS NULL
-      AND (json_extract(${col}, '$.author') != 'system' OR json_extract(${col}, '$.stop') = 1 OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')))
+      AND (json_extract(${col}, '$.author') != 'system' OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')
+      OR json_extract(${col}, '$.stop') = 1))
 )`;
 
 /** Whether `messages` need someone, by `waitsOn`'s rule, every person counted as on the hub. */

@@ -157,7 +157,7 @@ export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, r
 export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
 export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type TeamInfo } from "../../desktop/src/shared/workspaces";
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
-export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
+export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { RUNNER_ID } from "../../desktop/src/shared/providers";
 export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
 export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
@@ -170,7 +170,7 @@ export { FIRST_PIECE_BYTES, PREVIEW_SIDE, UP_LAST_PIECE_BYTES, readFile, readPre
 export { advanceRig, BODY, BOT_BODIES, REACH, BOT_COLORS, BOT_PAINT, BOT_SHAPES, botColorLabel, botShapeLabel, botStateOf, colorOf, shapeOf, CROP, DIMMED, drawnAt, frameOf, LARGE, listRest, moment, newRig, paintOf, random, setRigState, type BotColorName, type BotIn, type BotShapeName, type BotState, type Frame, type Rig } from "../../desktop/src/shared/bot";
 export { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../../desktop/src/shared/crop";
 export * from "../../desktop/src/renderer/src/data/chat";
-export { deleteWords, isArchived, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
+export { archivedWords, deletedWords, deleterOf, deleteWords, isArchived, type Deleter, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
 export { APP_HOSTS, cardOf, hostName } from "../../desktop/src/renderer/screens/gitHosts/model";
 export { addSource, baseName, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
 export { discovery, pickLabel, projectHome, refusedRepo, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";

@@ -2,7 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type PersonRef, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { columnSpeed, speedColumn, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
@@ -11,6 +11,8 @@ import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 export type Kept = {
   createdBy?: ProjectCreator;
   archivedAt?: Timestamp;
+  /** The person who archived it; absent when its lead did, or before the hub kept it. */
+  archivedBy?: PersonRef;
   /** Absent: grey, the default. */
   avatarColor?: BotColor;
   /** Absent: pebble, the default. */
@@ -32,6 +34,7 @@ type KeptRow = {
   created_by_key: string | null;
   created_by_name: string | null;
   archived_ms: number | null;
+  archived_by: string | null;
   avatar_color: string | null;
   avatar_shape: string | null;
   issue_orders: number | null;
@@ -46,6 +49,7 @@ function keptFromRow(row: KeptRow): Kept {
   const out: Kept = {};
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
+  if (row.archived_ms !== null && row.archived_by !== null) out.archivedBy = JSON.parse(row.archived_by) as PersonRef;
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;
   if (row.avatar_shape !== null) out.avatarShape = row.avatar_shape;
   if (row.issue_orders === 0) out.issueOrdersOff = true;
@@ -56,11 +60,14 @@ function keptFromRow(row: KeptRow): Kept {
   return out;
 }
 
+/** Who archived it, by the name they go by now. */
+const ARCHIVED_BY = `(SELECT json_object('personId', w.person_id, 'name', w.name) FROM people w WHERE w.person_id = archived_by) AS archived_by`;
+
 /** Undefined for a project with no row of its own. */
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, ${ARCHIVED_BY}, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
@@ -71,7 +78,7 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
 export function keptAll(db: Database): Map<string, Kept> {
   const rows = db
     .query<KeptRow & { machine_id: string; project_id: string }, []>(
-      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings`,
+      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, ${ARCHIVED_BY}, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings`,
     )
     .all();
   const out = new Map<string, Kept>();
@@ -272,12 +279,12 @@ export function put(db: Database, r: ProjectRef, by: ProjectCreator, atMs: numbe
   ).run(r.machineId, r.projectId, atMs, by.keyId, by.name);
 }
 
-/** Archives any project; undefined brings it back. */
-export function setArchived(db: Database, r: ProjectRef, atMs: number | undefined): void {
+/** Archives any project, `by` a person when one did it; undefined brings it back. */
+export function setArchived(db: Database, r: ProjectRef, atMs: number | undefined, by?: PersonRef): void {
   db.query(
-    `INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES (?2, ?3, ?1)
-         ON CONFLICT (machine_id, project_id) DO UPDATE SET archived_ms = excluded.archived_ms`,
-  ).run(atMs ?? null, r.machineId, r.projectId);
+    `INSERT INTO project_settings (machine_id, project_id, archived_ms, archived_by) VALUES (?2, ?3, ?1, ?4)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET archived_ms = excluded.archived_ms, archived_by = excluded.archived_by`,
+  ).run(atMs ?? null, r.machineId, r.projectId, atMs === undefined ? null : (by?.personId ?? null));
 }
 
 /** Whether `r` is archived. */

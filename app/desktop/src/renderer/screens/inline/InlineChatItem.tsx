@@ -18,6 +18,7 @@ import { answerWords, blockedWords, confirmStep, confirmWords } from "./toolPrev
 import { googleAsk, textStart } from "../../../shared/googleAsk";
 import { unquoted } from "../../../shared/hidden";
 import { proposal } from "../../../shared/proposal";
+import { useOther, WaitsOn } from "./waitsOn";
 import { GoogleAskDetail, GoogleAskHead } from "./GoogleAskDetail";
 import { Ask, Decide, Quote, Said, Title, Toggle, type Sign } from "./Ask";
 import { readCall, type CallView } from "../../../shared/toolCall";
@@ -160,19 +161,28 @@ export function InlineChatItem({ item: posted, asker, face }: { item: ChatItem; 
   const requests = useToolQuery("requests_list", REQUESTS);
   const listed = requests.data?.requests.find((r) => r.requestId === posted.requestId);
   const item = withRequest(posted, listed);
+  const other = useOther(listed?.for);
   // A read says something about this request only if it lists it (it holds the hub's newest 100).
   const read = useReadOf("requests_list", REQUESTS);
-  if (item.kind === "secret_request" && item.secureInput?.signIn !== undefined) {
-    return <SignInItem item={item} asker={asker} face={face} input={item.secureInput} signIn={item.secureInput.signIn} read={listed === undefined ? undefined : read} />;
-  }
+  const fresh = listed === undefined ? undefined : read;
   const made = item.kind === "command_approval" && item.permission?.preview !== undefined ? proposal(item.permission.preview) : undefined;
-  if (item.kind === "command_approval" && made !== undefined)
-    return (
-      <Suspense fallback={<div className={s.botPlace} />}>
-        <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />
-      </Suspense>
-    );
-  return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} face={face} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} face={face} />;
+  return (
+    <WaitsOn value={other}>
+      {item.kind === "secret_request" ? (
+        item.secureInput?.signIn !== undefined ? (
+          <SignInItem item={item} asker={asker} face={face} input={item.secureInput} signIn={item.secureInput.signIn} read={fresh} />
+        ) : (
+          <SecretItem item={item} read={fresh} asker={asker} face={face} />
+        )
+      ) : made !== undefined ? (
+        <Suspense fallback={<div className={s.botPlace} />}>
+          <BotItem item={item} made={made} read={fresh} />
+        </Suspense>
+      ) : (
+        <ApprovalItem item={item} read={fresh} asker={asker} face={face} />
+      )}
+    </WaitsOn>
+  );
 }
 
 /**
@@ -975,7 +985,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
   const retry = failedAs === undefined ? null : <Retry no={failedAs === "deny"} focus={refocus} onFocused={focused} disabled={!canAnswer} onClick={() => answer(failedAs)} />;
   const decide =
     outcome !== undefined ? (
-      <Decide said={stay && preview !== undefined && shown.state === "denied" ? answerWords(preview.action).not : went} tone={outcome.tone === "danger" || outcome.tone === "warning" ? outcome.tone : "quiet"} />
+      <Decide said={stay && preview !== undefined && shown.state === "denied" && shown.byPerson === undefined ? answerWords(preview.action).not : went} tone={outcome.tone === "danger" || outcome.tone === "warning" ? outcome.tone : "quiet"} />
     ) : offline !== undefined ? (
       <Decide said={offline} />
     ) : confirming ? (
@@ -1044,9 +1054,11 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
       )}
     </>
   );
+  // Who answered stays in the chat, so its line says what they answered too.
+  const folded = outcome !== undefined && preview === undefined && item.byPerson !== undefined ? { ...outcome, text: `${outcome.text}: ${approvalTitle(item)}` } : outcome;
   const output = item.outputTail === undefined || item.outputTail.trim() === "" ? null : <Code code={item.outputTail} bare />;
   return (
-    <Shell ref={section} stay={stay} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
+    <Shell ref={section} stay={stay} label="Command to approve" requestId={item.requestId} outcome={folded} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
       {ask !== undefined ? (
         <>
           <GoogleAskHead ask={ask} who={who} face={face} answered={outcome !== undefined} />

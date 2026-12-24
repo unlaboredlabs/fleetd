@@ -39,6 +39,8 @@ import { useAsOfWords } from "../shell/offline";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { staysCard } from "../inline/local";
 import { useJustDone } from "../projects/botState";
+import { archiveProject } from "../projects/actions";
+import { archivedWords, deletedWords, isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
 import { projectPanel, usePanelHandle } from "../shell/panel";
 import { useCommands } from "../palette";
@@ -48,6 +50,7 @@ import { useHubRole, useSettledAdministers } from "../admin/role";
 import { useBlockedFixes } from "./blockedFixes";
 import { nextHeard, type Heard } from "./heard";
 import type { ChatItem } from "../../src/data/chat";
+import c from "./composer.module.css";
 import s from "./view.module.css";
 
 /** The search field preloads once idle so the first ⌘F opens without waiting on a chunk fetch. */
@@ -280,6 +283,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const who = useMemo(() => ({ people: [...names].map(([personId, name]) => ({ personId, name })), me }), [names, me]);
   const title = data.title ?? "";
   const summary = useData((d) => d.projects[key]);
+  const deletedBy = useData((d) => d.deletedBy?.[key]);
   const simple = summary?.simpleMode === true;
   // Its bot: what the bar says, and done for a moment after the lead's turn ends.
   const turnUntil = useData((d) => leadTurnUntil(d, key));
@@ -523,7 +527,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const openFind = useCallback(() => setFinding((n) => n + 1), []);
   // A red main: the island's dot, its reason in the island's card. The train keeps merging, so it is no block.
   const warning = view?.held === true ? undefined : data.warning;
-  const notice = view?.held === true && !view.offline && data.loadError !== undefined;
+  const notice = !data.missing && view?.held === true && !view.offline && data.loadError !== undefined;
   const under = !data.missing && rows !== undefined && !empty && !notice;
 
   const screenState = data.missing
@@ -605,14 +609,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
         </div>
       ) : null}
       <div ref={stage} className={s.stage}>
-        {data.missing ? (
-          // Listed while open and gone since (the shell sends a bot its hub never listed home instead).
-          <div className={s.loading} role="status">
-            <Text tone="quiet">This bot was removed.</Text>
-            <Button variant="secondary" onClick={() => navigate({ id: "home" }, { replace: true })}>
-              Back to bots
-            </Button>
-          </div>
+        {data.missing && (rows === undefined || empty) ? (
+          <div className={s.loading} />
         ) : rows === undefined && data.loadError !== undefined ? (
           <div className={s.loading} role="alert">
             <Text tone="quiet">Couldn’t load the conversation.</Text>
@@ -655,7 +653,13 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           </BubbleActionsContext.Provider>
         )}
         <div className={s.fade} aria-hidden />
-        {data.missing ? null : (
+        {data.missing ? (
+          // Listed while open and gone since (the shell sends a bot its hub never listed home instead): what was read
+          // stays to be read, and the message field's place says who deleted it.
+          <div ref={island} className={s.island} data-floats="" data-glide="stretch">
+            <PutAway words={deletedWords(deletedBy, me)} action="Back to bots" onAction={() => navigate({ id: "home" }, { replace: true })} />
+          </div>
+        ) : (
           // The island: the band, where the island and what needs you float, over the pill. Drawn over the
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
@@ -698,22 +702,38 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               {/* Latest ↓, while scrolled up: at the band's end, the strip giving way to it. */}
               <span ref={setLatestSlot} className={s.latestSlot} />
             </div>
-            <ChatComposer
-              project={project}
-              autoFocus
-              recall={recall?.text}
-              recallChips={recall?.chips}
-              onSent={onSent}
-              replyTo={replyTo}
-              onCancelReply={cancelReply}
-              active={active}
-            />
+            {summary !== undefined && isArchived(summary) ? (
+              <PutAway words={archivedWords(summary, me)} action="Bring back" onAction={() => void archiveProject(layerOf, { ...project, title }, false)} />
+            ) : (
+              <ChatComposer
+                project={project}
+                autoFocus
+                recall={recall?.text}
+                recallChips={recall?.chips}
+                onSent={onSent}
+                replyTo={replyTo}
+                onCancelReply={cancelReply}
+                active={active}
+              />
+            )}
           </div>
         )}
       </div>
     </div>
   );
 });
+
+/** In the message field's place on a bot nobody can write to: who archived or deleted it, and the one way on. */
+function PutAway({ words, action, onAction }: { words: string; action: string; onAction: () => void }) {
+  return (
+    <div className={c.away} role="status" data-put-away="">
+      <Text tone="quiet">{words}</Text>
+      <Button variant="secondary" onClick={onAction}>
+        {action}
+      </Button>
+    </div>
+  );
+}
 
 /**
  * The lead's replies for a screen reader: each one, once written, said politely as "Lead: its first words" (heard.ts).

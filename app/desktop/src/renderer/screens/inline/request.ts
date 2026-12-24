@@ -129,9 +129,11 @@ export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined 
   if (item.state === "denied" && item.by === "hub") return { tone: "quiet", text: "Expired" };
   if (item.permission?.preview !== undefined) return previewOutcome(item.permission.preview, item);
   // A first visit folds to the site it was about: "Allowed duckduckgo.com".
+  // On a workspace of several, who said so: "Approved by Ada".
+  const who = item.byPerson === undefined ? "" : ` by ${item.byPerson.name}`;
   if (item.permission?.site !== undefined && item.permission.checker?.verdict !== "block") {
-    if (item.state === "approved" || item.state === "ran") return { tone: "quiet", text: "Allowed" };
-    if (item.state === "denied") return { tone: "quiet", text: "Not allowed" };
+    if (item.state === "approved" || item.state === "ran") return { tone: "quiet", text: `Allowed${who}` };
+    if (item.state === "denied") return { tone: "quiet", text: who === "" ? "Not allowed" : `Denied${who}` };
   }
   const time = took(item);
   switch (item.state) {
@@ -139,17 +141,17 @@ export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined 
       return undefined;
     case "approved":
       // A session's tool prompt runs in the session, which shows how it went: the hub never hears it finish.
-      return { tone: "quiet", text: item.permission === undefined ? "Approved, running…" : "Approved" };
+      return { tone: "quiet", text: item.permission === undefined ? `Approved${who}, running…` : `Approved${who}` };
     case "ran": {
       // No exit code: a signal or the timeout ended it.
-      if (item.exitCode === undefined) return { tone: "warning", text: time === undefined ? "Approved, stopped before it finished" : `Approved, stopped after ${time}` };
-      const ran = time === undefined ? "Approved and ran" : `Approved, ran in ${time}`;
+      if (item.exitCode === undefined) return { tone: "warning", text: time === undefined ? `Approved${who}, stopped before it finished` : `Approved${who}, stopped after ${time}` };
+      const ran = time === undefined ? `Approved${who} and ran` : `Approved${who}, ran in ${time}`;
       return item.exitCode === 0 ? { tone: "success", text: ran } : { tone: "danger", text: `${ran}, exit ${String(item.exitCode)}` };
     }
     case "failed":
-      return { tone: "danger", text: "Approved, didn't run" };
+      return { tone: "danger", text: `Approved${who}, didn't run` };
     case "denied":
-      return { tone: "quiet", text: "Denied, nothing ran" };
+      return { tone: "quiet", text: who === "" ? "Denied, nothing ran" : `Denied${who}` };
     default:
       return NEWER;
   }

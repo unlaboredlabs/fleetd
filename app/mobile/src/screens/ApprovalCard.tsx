@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
-import { answerWords, blockedWords, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest, unquoted } from "../desktop";
+import { answerWords, blockedWords, type CommandApprovalItem, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest, unquoted } from "../desktop";
 import { answerProblem, approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField } from "../lists";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
@@ -213,7 +213,7 @@ export function ApprovalCard({
       {!opens ? null : (
         <More words={moreWords(request, false)} failed={failed} onPress={() => navigation.navigate("ChatInfo", { screen: "ApprovalDetails", params: { requestId: request.requestId } })} />
       )}
-      <Answers said={outcome}>
+      <Answers said={outcome} requestId={request.requestId}>
         <Button label={words.no} kind="tinted" size="large" grow disabled={answering} onPress={() => answer("deny")} />
         <Button label={words.yes} size="large" grow destructive={blocked} busy={answering} onPress={() => answer("approve")} />
       </Answers>
@@ -279,12 +279,13 @@ function Whole({ field: f }: { field: ApprovalField }) {
   );
 }
 
-/** An approval in its chat once its card is gone: "Approved by ada, 9:41". VoiceOver hears it change while shown. */
-export function ApprovalOutcomeLine({ item, decided }: { item: Parameters<typeof approvalOutcome>[0]; decided: HumanRequest | undefined }) {
+/** An approval in its chat once its card is gone: "Approved by ada, 9:41 · Publish the new prices". VoiceOver hears it change while shown. */
+export function ApprovalOutcomeLine({ item, decided }: { item: CommandApprovalItem; decided: HumanRequest | undefined }) {
   const t = useTheme();
   const now = useNow();
   const outcome = approvalOutcome(item, decided);
-  const text = outcome.at === undefined ? outcome.text : `${outcome.text}, ${listTime(outcome.at, now)}`;
+  const about = item.taskGated?.reason ?? item.gated?.reason ?? item.permission?.site ?? item.permission?.preview?.title;
+  const text = `${outcome.text}${outcome.at === undefined ? "" : `, ${listTime(outcome.at, now)}`}${about === undefined ? "" : ` · ${about}`}`;
   useAnnounceChange(outcome.tone === "waiting" ? undefined : outcome.text, false);
   return (
     <View style={styles.outcome} accessible accessibilityLabel={text}>

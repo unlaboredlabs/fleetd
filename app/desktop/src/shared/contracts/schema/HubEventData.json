@@ -278,6 +278,10 @@
         "messageId": {
           "$ref": "defs.json#/$defs/ChatMessageId"
         },
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId",
+          "description": "Who wrote it, when a person did and `message` is left out: their app knows its own request by it."
+        },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
         },

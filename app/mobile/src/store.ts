@@ -50,6 +50,8 @@ import {
   type TurnSpan,
   type CloneProgressData,
   clonePercent,
+  deleterOf,
+  type Deleter,
 } from "./desktop";
 
 
@@ -104,6 +106,8 @@ export interface State {
    */
   readonly leftOut: readonly string[];
   readonly chats: Readonly<Record<Key, Chat>>;
+  /** Who deleted each bot deleted while the app is open, for its chat if it is still open. */
+  readonly deletedBy?: Readonly<Record<Key, Deleter>>;
   /** Why a chat's older page didn't come, which the top of its thread says, until a page of it does. */
   readonly olderErrors: Readonly<Record<Key, HubError>>;
   readonly sends: Readonly<Record<Key, readonly ChatSend[]>>;
@@ -786,6 +790,11 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
       receivedAtMs: nowMs,
     };
     return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
+  }
+  if (event.type === "project.removed") {
+    const by = deleterOf(event);
+    if (by === undefined || event.machineId === undefined || event.projectId === undefined) return s;
+    return { ...s, deletedBy: { ...s.deletedBy, [keyOf({ machineId: event.machineId, projectId: event.projectId })]: by } };
   }
   if (event.type === "project.clone_progress") {
     const at = event.data as CloneProgressData | undefined;

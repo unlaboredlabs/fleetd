@@ -328,8 +328,10 @@ test("an answered bot card stays in the chat, by the row's SQL as by the rule, a
     const { projectId: _, ...before } = JSON.parse(old.permission!.preview!.input);
     // A title can't pass for the id.
     old.permission!.preview!.input = JSON.stringify({ ...before, title: '"projectId":' });
+    // Answered on a workspace of several people, any card stays: it says who answered it.
+    const theirs = { ...old, byPerson: { personId: "P2", name: "Ada" } };
     for (const state of ["open", "approved", "denied", "ran", "failed"] as const) {
-      for (const [m, stays] of [[item, true], [old, state === "open"]] as const) {
+      for (const [m, stays] of [[item, true], [old, state === "open"], [theirs, true]] as const) {
         const message = { author: "lead" as const, item: { ...m, state } as ChatItem };
         const { v } = k.db.query<{ v: number }, [string]>(`SELECT ${visibleChatSql("d")} AS v FROM (SELECT ?1 AS d)`).get(JSON.stringify(message))!;
         expect([state, isChatVisible(message), isVisibleInApps(message), v === 1]).toEqual([state, stays, stays, stays]);

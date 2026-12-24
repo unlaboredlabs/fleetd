@@ -29,7 +29,14 @@ const device = (keyId: string, name: string, p: JsonObject, lastUsedAt: string):
   person: ref(p),
 });
 
-const people = (me: JsonObject): JsonObject => ({
+/** `people_list` as `me` gets it: a member's says who is on the team, with their own devices and no invites. */
+const people = (me: JsonObject): JsonObject => {
+  const all = everyone(me);
+  if (me["role"] !== "member") return all;
+  const own = (all["devices"] as JsonObject[]).filter((d) => (d["person"] as JsonObject)["personId"] === me["personId"]);
+  return { ...all, devices: own, invites: [] };
+};
+const everyone = (me: JsonObject): JsonObject => ({
   people: [sam, alice, bob, dana],
   devices: [
     device("fld_samaaa", "Sam's MacBook", sam, "2026-10-19T10:21:00.000Z"),
@@ -49,6 +56,23 @@ const people = (me: JsonObject): JsonObject => ({
   ],
   me: me["personId"] ?? "",
 });
+
+const ownSpending = (me: JsonObject): JsonObject => {
+  const none = { agents: 0, agentMs: 0, approvals: 0, failed: 0, merged: 0, messages: 0, orders: 0 };
+  const tokens = { inputTokens: 1_240_000, cacheReadTokens: 9_800_000, cacheWriteTokens: 610_000, outputTokens: 152_000, runs: 38, runMs: 5_400_000, valueUsd: 18.42 };
+  const counts = { ...none, agents: 14, agentMs: 5_400_000, messages: 61, orders: 5, tokens };
+  return {
+    since: "2026-09-20",
+    until: "2026-10-19",
+    days: [],
+    bots: [],
+    members: [{ person: ref(me), role: me["role"] ?? "member", counts }],
+    now: { queued: 0, running: 0, waiting: 0 },
+    previous: none,
+    total: counts,
+    unattributed: none,
+  };
+};
 
 const hubInfo = (me: JsonObject, admin: boolean): JsonObject => ({ version: "0.9.0", protocol: 1, busy: [], admin, me, people: 4 });
 
@@ -259,6 +283,8 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
   f.answer("onepassword_test", undefined, { test: { ...vaults, at: f.now } });
   f.answer("usage_status", undefined, usageStatus);
   f.answer("people_list", undefined, people(me));
+  // A member's workspace_usage holds their own row alone.
+  if (me["role"] === "member") f.answer("workspace_usage", undefined, ownSpending(me));
   if (admin) auditList(f);
   if (admin) shareLinks(f);
   // Settings › You › General, Name: the hub keeps a name as typed, trimmed, and refuses an empty one in its own words.

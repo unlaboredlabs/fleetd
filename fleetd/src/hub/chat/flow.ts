@@ -51,7 +51,7 @@ import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
-import { roster, writer as writerName } from "../people/store.ts";
+import { people, roster, writer as writerName } from "../people/store.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
 import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
@@ -990,7 +990,7 @@ export async function showRequest(hub: Hub, id: string): Promise<void> {
   const r = projectOf(request);
   try {
     await ensure(hub, r);
-    const item = chatItem(request);
+    const item = chatItem(request, people(hub).count() > 1);
     if (!chat(hub).updateItem(request.requestId, item)) chat(hub).item(r, item, requestFor(hub, request));
     state(hub, r);
   } catch (error) {

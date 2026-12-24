@@ -38,7 +38,6 @@ import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./sidebarPlatform";
-import { useAdministers } from "../admin/role";
 import { FirstOpen } from "../start/firstOpen";
 import { asksFirst } from "../start/kept";
 import { display } from "../../../shared/shortcuts";
@@ -280,7 +279,6 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeRow?.key]);
   const back = useSettingsBack(sheet);
-  const administers = useAdministers();
 
   const open = screen.id === "project" ? screen.project : null;
   // The open project's row key: the hub's own key, prefixed with the hub unless it is the first (hubKey).
@@ -393,10 +391,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
       {
         id: "hub.people",
         title: "People",
-        detail: "Who is on it, their roles and invites",
+        detail: "Who is on it and their roles",
         group: "go-to",
         keywords: ["people", "invite", "team", "roles", "admin", "administration", "hub"],
-        enabled: () => chrome && administers,
+        enabled: () => chrome,
         run: () => go({ id: "settings", tab: "hub.people" }),
       },
       { id: "sidebar.toggle", title: "Toggle sidebar", group: "actions", enabled: () => chrome, run: sidebar.toggle },

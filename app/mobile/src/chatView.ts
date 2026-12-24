@@ -324,7 +324,7 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
   if (inline?.kind === "command_approval") {
     // A proposed bot's card stays in the chat once it is answered, and the line says how it went, as the card does.
     const made = inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
-    return made === undefined ? "Asks for your approval" : botLine(made, inline);
+    return made === undefined ? (inline.state === "open" ? "Asks for your approval" : "") : botLine(made, inline);
   }
   if (inline?.kind === "secret_request") return "Asks for a secret";
   const reply = item.author === "human" ? replyOf(item.text) : undefined;

@@ -2097,6 +2097,10 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "byPerson": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The person who said yes or no, once one did, on a workspace of several people: the card then stays in the chat as\n\"Approved by Ada\". Absent on a workspace of one, whose answered cards leave the chat."
+        },
         "exitCode": {
           "format": "int64",
           "type": "integer"
@@ -4346,6 +4350,10 @@
         "archivedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "When it was archived. An archived project keeps its chat, memory and folder, and its lead doesn't start until\nit is brought back (`project_archive` with `archived: false`)."
+        },
+        "archivedBy": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The person who archived it. Absent: its lead did, or it was archived before the workspace kept who."
         },
         "avatar": {
           "description": "Its picture's id, from the hub, once a person gave it one (`project_avatar_set`): it changes with each new\npicture, whose bytes come from `project_avatar_get`. Absent: its letters show.",

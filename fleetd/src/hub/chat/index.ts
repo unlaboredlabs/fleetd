@@ -1037,7 +1037,7 @@ export class Chat {
         seq: message.seq,
         author: message.author,
         state: message.state,
-        ...(embedded !== undefined ? { message: embedded } : {}),
+        ...(embedded !== undefined ? { message: embedded } : message.person !== undefined ? { personId: message.person.personId } : {}),
       },
     });
   }

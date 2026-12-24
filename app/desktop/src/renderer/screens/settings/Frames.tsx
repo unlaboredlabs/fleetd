@@ -2,7 +2,7 @@ import { settingsSections } from "./sidebar";
 import type { ReactNode } from "react";
 import { useData } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
-import { useSettledAdministers } from "../admin/role";
+import { useHubRole, useSettledAdministers } from "../admin/role";
 import { isEveryBot, pageOf, type Tab as SettingsTab } from "./route";
 import { useReveal } from "./search";
 import { vaultServed } from "./vaultModel";
@@ -12,7 +12,7 @@ export function useSections() {
   const administers = useSettledAdministers();
   const vault = useData((state) => vaultServed(state.features));
   const billing = useBillingShown(administers);
-  const sections = settingsSections(administers, vault, billing);
+  const sections = settingsSections(administers, vault, billing, useHubRole().me !== undefined);
   return { sections, administers, vault, billing };
 }
 

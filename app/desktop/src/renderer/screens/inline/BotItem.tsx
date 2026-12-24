@@ -1,6 +1,6 @@
 // A proposed bot's card at work: what it shows from its request, its clone and the bots there are, and what its buttons
 // do. Few chats have one, so its code comes after the first chat's (InlineChatItem.tsx).
-import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useContext, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import type { CloneProgressData, CommandApprovalItem } from "../../../shared/contracts";
 import { botStage, clonePercent, type Proposal } from "../../../shared/proposal";
 import { useData, useDataLayer } from "../../src/data/react";
@@ -8,12 +8,14 @@ import { navigate } from "../shell/navigation";
 import { BotCard, type BotNote } from "./BotCard";
 import { fromControl, useAnswerable, useKey, useLive, useMachines, useSent } from "./InlineChatItem";
 import { failureLine } from "./request";
+import { WaitsOn } from "./waitsOn";
 
 /** A lead's proposal for a new bot: its card stays as it is answered, and becomes the bot. */
 export function BotItem({ item, made, read }: { item: CommandApprovalItem; made: Proposal; read: number | undefined }) {
   const live = useLive();
   const answerable = useAnswerable();
   const computer = useMachines()[made.machineId]?.name ?? made.machineId;
+  const other = useContext(WaitsOn);
   const { call } = useDataLayer();
   const section = useRef<HTMLElement>(null);
   const firstAction = useRef<HTMLButtonElement>(null);
@@ -45,7 +47,9 @@ export function BotItem({ item, made, read }: { item: CommandApprovalItem; made:
           ? { text: "You're offline.", tone: "quiet" }
           : stage === "waiting" && item.note !== undefined && item.note.trim() !== ""
             ? { text: item.note, tone: "warning" }
-            : undefined;
+            : stage === "waiting" && !busy && other !== undefined
+              ? { text: `Waiting on ${other}`, tone: "quiet" }
+              : undefined;
   const canAnswer = answerable && !busy && shown.state === "open" && !forbidden;
   const answer = (decision: "approve" | "deny"): void => {
     // The buttons go as it is answered, so the card keeps the focus they had.
@@ -81,6 +85,7 @@ export function BotItem({ item, made, read }: { item: CommandApprovalItem; made:
       percent={percent}
       note={note}
       why={why}
+      by={item.byPerson?.name}
       computer={computer}
       forbidden={forbidden}
       again={problem?.retry === true && failed?.action === "approve"}

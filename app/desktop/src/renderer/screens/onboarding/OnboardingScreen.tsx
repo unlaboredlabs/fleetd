@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { CLOUD_TEAM_LINK, inDomain } from "../../../shared/accounts";
-import type { HubState } from "../../../shared/hub";
+import { ASK_OWNER, notInWorkspace, type HubState } from "../../../shared/hub";
 import { cleanLabel, LABEL_MAX, type HubColor, type PairTarget } from "../../../shared/hubs";
 import { keyStoreLine, LOCAL_HUB, protocolFit, type PairFailure, type PairOutcome, type SetupOutcome } from "../../../shared/pairing";
 import { Button, Field, Input, Text } from "../../ui";
@@ -62,6 +62,7 @@ export function OnboardingScreen(props: OnboardingProps) {
       return fit === "ok" ? <Connected hub={state.hub} /> : <Mismatch failure={mismatchFailure(fit, state.hub)} />;
     }
     if (reach !== null) return <Connecting reach={reach} />;
+    if (notInWorkspace(state)) return <NotIn />;
   }
   // Remounts on a new phase or link, so a refused key or a fresh link starts a fresh form.
   return (
@@ -83,6 +84,23 @@ function Page({ id, title, children }: { id: string; title: string; children: Re
         {children}
       </div>
     </div>
+  );
+}
+
+/** Taken out of the app's one workspace: no code brings it back, so it says whom to ask, and the way to another. */
+function NotIn() {
+  const hub = useHub();
+  return (
+    <Page id="onboarding.not-in" title={`You’re no longer in ${hub.label}`}>
+      <Text as="p" tone="quiet">
+        {ASK_OWNER}
+      </Text>
+      <div className={s.actions}>
+        <Button variant="primary" size="md" onClick={() => void window.fleetd.hub.forget(hub.id)}>
+          Use another workspace
+        </Button>
+      </div>
+    </Page>
   );
 }
 

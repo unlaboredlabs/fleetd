@@ -5,7 +5,7 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -87,6 +87,12 @@ const plural = (n: number, one: string, many: string): string => `${String(n)} $
  * known yet. A teammate's shows in the chat, but marks only their phone.
  */
 export const mine = (r: HumanRequest, me: string | undefined): boolean => r.for === undefined || me === undefined || r.for.personId === me;
+
+/** Whom an open request waits on, by name, when that is someone else: this person may answer it too, and sees whose it is. */
+export const waitsOnOther = (s: Pick<State, "requests" | "me">, requestId: string): string | undefined => {
+  const r = s.requests?.find((x) => x.requestId === requestId);
+  return r === undefined || s.me === undefined || mine(r, s.me) ? undefined : r.for?.name;
+};
 
 /** Whether a chat's lead waits on you: it needs someone, and you are among those it is for (`needsYouFor`), or no one in particular. */
 export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undefined): boolean =>
@@ -201,17 +207,18 @@ interface PreviewCacheEntry {
   readonly chat: Chat | undefined;
   readonly latest: readonly ChatMessage[] | undefined;
   readonly sends: readonly import("./desktop").ChatSend[] | undefined;
+  readonly me: string | undefined;
   readonly preview: string | undefined;
 }
 const PREVIEW_CACHE_MAX = 256;
 const previewCache = new Map<Key, PreviewCacheEntry>();
 
-const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: Key): string | undefined => {
+const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest" | "me">>, key: Key): string | undefined => {
   const rawChat = s.chats?.[key];
   const rawLatest = s.latest?.[key];
   const rawSends = s.sends?.[key];
   const cached = previewCache.get(key);
-  if (cached !== undefined && cached.chat === rawChat && cached.latest === rawLatest && cached.sends === rawSends) {
+  if (cached !== undefined && cached.chat === rawChat && cached.latest === rawLatest && cached.sends === rawSends && cached.me === s.me) {
     return cached.preview;
   }
   const chat = knownChat(s, key);
@@ -225,7 +232,8 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
         // fleetd's own lines say nothing here, nor does a request answered in the open chat, which still shows it; a
         // message of yours or the lead's moved in from before the chat does.
         if (item === undefined || (item.message !== undefined && !isChatVisible(item.message)) || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
-        const line = lineOf(item);
+        const whose = item.message?.item?.state === "open" ? item.message.for : undefined;
+        const line = whose !== undefined && s.me !== undefined && whose.personId !== s.me ? `Waiting on ${whose.name}` : lineOf(item);
         if (line !== "") return line;
       }
       return undefined;
@@ -246,7 +254,7 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
     }
   }
   if (previewCache.size >= PREVIEW_CACHE_MAX) previewCache.delete(previewCache.keys().next().value as Key);
-  previewCache.set(key, { chat: rawChat, latest: rawLatest, sends: rawSends, preview: result });
+  previewCache.set(key, { chat: rawChat, latest: rawLatest, sends: rawSends, me: s.me, preview: result });
   return result;
 };
 
@@ -519,12 +527,14 @@ export interface ApprovalOutcome {
  * phone just gave (`decided`, as the hub took it), so it never reads "waiting" after you answered it.
  */
 export const approvalOutcome = (
-  item: { readonly state: string; readonly by?: string; readonly note?: string; readonly answeredAt?: string },
+  item: { readonly state: string; readonly by?: string; readonly byPerson?: PersonRef; readonly note?: string; readonly answeredAt?: string },
   decided: HumanRequest | undefined,
 ): ApprovalOutcome => {
   const [state, by, note, at] =
     item.state === "open" && decided !== undefined ? [decided.state, decided.answeredBy, undefined, decided.answeredAt] : [item.state, item.by, item.note, item.answeredAt];
-  const who = by === undefined ? "" : ` by ${by.replace(/^human:/u, "")}`;
+  // Their name on a workspace of several; else the device that answered.
+  const name = item.byPerson?.name ?? by?.replace(/^human:/u, "");
+  const who = name === undefined ? "" : ` by ${name}`;
   switch (state) {
     case "open":
       return { text: "Waiting for approval", tone: "waiting", at: undefined };
@@ -565,7 +575,7 @@ export const botCard = (
   item: CommandApprovalItem,
   made: Proposal,
   s: Pick<State, "projects" | "decided" | "answering" | "answerErrors" | "clones">,
-): { readonly stage: BotStage; readonly answering: boolean; readonly settled: boolean; readonly forbidden: boolean; readonly percent: number | undefined; readonly why: string | undefined; readonly key: Key | undefined } => {
+): { readonly stage: BotStage; readonly answering: boolean; readonly settled: boolean; readonly forbidden: boolean; readonly percent: number | undefined; readonly why: string | undefined; readonly key: Key | undefined; readonly by: string | undefined } => {
   // The message may lag the answer this phone just gave.
   const answered = item.state === "open" ? s.decided[item.requestId] : undefined;
   // Its bot by its id alone: with its computer gone as it was approved, another took it.
@@ -581,5 +591,6 @@ export const botCard = (
     percent: made.projectId === undefined ? undefined : s.clones[made.projectId],
     why: stage === "failed" ? (answered?.evidence?.split("\n", 1)[0] ?? item.note) : undefined,
     key: bot === undefined ? undefined : keyOf(bot),
+    by: item.byPerson?.name,
   };
 };

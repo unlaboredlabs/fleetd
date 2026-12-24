@@ -1,6 +1,6 @@
 // Projects as plain view data, shared with the phone: whether it is archived, the sidebar's default rows, a name the
 // hub would take, a delete's words, and the hub tools the project calls go by. Pure, so it is unit-tested.
-import type { ProjectSummary } from "../../../shared/contracts";
+import type { HubEvent, PersonRef, ProjectSummary } from "../../../shared/contracts";
 
 /** The hub's names for a project's own calls, in one place. */
 export const PROJECT_TOOLS = {
@@ -15,6 +15,26 @@ export const PROJECT_TOOLS = {
 
 /** An archived project keeps its chat, memory and folder; its lead doesn't start until it is brought back. */
 export const isArchived = (p: Pick<ProjectSummary, "archivedAt">): boolean => p.archivedAt !== undefined;
+
+/** Who did it, as `me` reads it: "You", or their name. */
+const whoDid = (by: Partial<PersonRef>, me: string | undefined): string => (by.personId !== undefined && by.personId === me ? "You" : (by.name ?? ""));
+
+/** What an archived bot's chat says in place of the message field; its lead archives with no person to name. */
+export const archivedWords = (p: Pick<ProjectSummary, "archivedBy">, me: string | undefined): string =>
+  p.archivedBy === undefined ? "This bot is archived" : `${whoDid(p.archivedBy, me)} archived this bot`;
+
+/** Who deleted a bot, as its project.removed says: a person, or a script's key by its name alone. `bot`: what the bot was called. */
+export type Deleter = Pick<PersonRef, "name"> & Partial<PersonRef> & { readonly bot?: string };
+
+/** The person a project.removed names; undefined for a folder that only left its machine. */
+export const deleterOf = (event: HubEvent): Deleter | undefined => {
+  const { by, title } = (event.data ?? {}) as { by?: Partial<PersonRef>; title?: unknown };
+  if (event.type !== "project.removed" || typeof by?.name !== "string" || by.name === "") return undefined;
+  return { name: by.name, ...(typeof by.personId === "string" ? { personId: by.personId } : {}), ...(typeof title === "string" ? { bot: title } : {}) };
+};
+
+/** What a deleted bot's open chat says in place of the message field. */
+export const deletedWords = (by: Deleter | undefined, me: string | undefined): string => (by === undefined ? "This bot was deleted" : `${whoDid(by, me)} deleted this bot`);
 
 /**
  * The sidebar's rows: archived ones left out unless a card in one waits on you (`waits`), the rest in the order they
