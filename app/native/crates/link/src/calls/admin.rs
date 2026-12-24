@@ -6,12 +6,15 @@
 
 mod net;
 mod proxy;
+pub mod usage;
 
 pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
 pub use proxy::proxy_problem;
 use net::Opening;
 
 use super::{Desk, Reading};
+use std::time::Duration;
+
 use crate::cloud;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
@@ -27,6 +30,8 @@ const DELETE: &str = "/accounts/v1/team/delete";
 const BILLING: &str = "/billing/v1";
 /// Minutes a link opens for, made or renewed.
 const SHARED: u64 = 120;
+/// How often to ask again while the workspace still adds up its runs from before.
+const PENDING: Duration = Duration::from_secs(5);
 
 /// What is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +50,12 @@ pub enum What {
     Browser,
     /// Dev servers shared as links.
     Shares,
+    /// What the workspace did over the period of [`Ask::Period`].
+    Usage,
+    /// What took longest since the workspace started.
+    Slow,
 }
-const WHATS: usize = What::Shares as usize + 1;
+const WHATS: usize = What::Slow as usize + 1;
 
 impl What {
     /// The hub's call, or the path at fleetd cloud.
@@ -61,6 +70,8 @@ impl What {
             What::SignIn => SIGN_IN,
             What::Browser => "browser_egress_get",
             What::Shares => "share_links_list",
+            What::Usage => "workspace_usage",
+            What::Slow => "timings_get",
         }
     }
 
@@ -73,6 +84,8 @@ impl What {
             What::Pauses => limited(kind),
             // No event names these: a change made here reads them anew.
             What::Billing | What::SignIn | What::Browser | What::Shares => false,
+            // They change all the time: read when opened.
+            What::Usage | What::Slow => false,
         }
     }
 }
@@ -87,6 +100,8 @@ pub enum Ask {
     Show(&'static [What]),
     /// Just this, once.
     Read(What),
+    /// Usage is of the last so many days, today with them, by this computer's calendar.
+    Period(u64),
     Do(Act),
     /// Browsers go out through this proxy. Its URL goes straight from its field into the seal, for the workspace alone
     /// (`key`: [`Browser::key`]); how it went is of [`Act::Proxy`].
@@ -251,6 +266,9 @@ pub enum Heard {
     Invited(Link),
     Browser(Box<Result<Browser, Trouble>>),
     Shares(Result<Shares, Trouble>),
+    /// Of as many days as it has.
+    Usage(Box<Result<usage::Used, Trouble>>),
+    Slow(usage::Slow),
     /// To open in the browser: a preview's is good once.
     Page(Once),
     /// Nothing answers on the shared link's port; whether its card in the chat can start it again.
@@ -262,6 +280,10 @@ pub enum Heard {
 pub enum Tag {
     Got(What),
     Cloud(What, Result<Vec<u8>, Trouble>),
+    /// Of this period.
+    Used(u64),
+    /// The runs from before may be added up by now.
+    Pending,
     Did(Act),
     CloudDid(Act, Result<Vec<u8>, Trouble>),
 }
@@ -418,17 +440,33 @@ pub enum Whose {
 pub struct Area {
     shown: &'static [What],
     reads: [Reading; WHATS],
+    days: Period,
+    /// It asks again by itself soon.
+    waits: bool,
+}
+
+struct Period(u64);
+
+impl Default for Period {
+    fn default() -> Self {
+        Period(30)
+    }
 }
 
 impl Area {
     fn read(&mut self, desk: &mut dyn Desk<Self>, what: What) {
         if self.shown.contains(&what) && self.reads[what as usize].want() {
-            Self::fetch(desk, what);
+            self.fetch(desk, what);
         }
     }
 
-    fn fetch(desk: &mut dyn Desk<Self>, what: What) {
+    fn fetch(&self, desk: &mut dyn Desk<Self>, what: What) {
         match what {
+            What::Usage => {
+                let zone = crate::outbox::time_zone().unwrap_or_else(|| "UTC".into());
+                let input = Obj::new().num("days", self.days.0).str("tz", &zone).end();
+                desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Used(self.days.0));
+            }
             What::Invites | What::Billing | What::SignIn => {
                 let run = ask_team(desk, what.from().into(), None);
                 desk.aside("cloud", Box::new(move || Tag::Cloud(what, run())));
@@ -440,7 +478,7 @@ impl Area {
     /// It came; once more when it was wanted meanwhile.
     fn came(&mut self, desk: &mut dyn Desk<Self>, what: What) {
         if self.reads[what as usize].came() {
-            Self::fetch(desk, what);
+            self.fetch(desk, what);
         }
     }
 
@@ -481,8 +519,15 @@ impl super::Area for Area {
             }
             Ask::Read(what) => {
                 if self.reads[what as usize].want() {
-                    Self::fetch(desk, what);
+                    self.fetch(desk, what);
                 }
+            }
+            Ask::Period(days) if days == self.days.0 => {}
+            Ask::Period(days) => {
+                self.days = Period(days);
+                // What is on its way is of another period: nobody waits for it.
+                self.reads[What::Usage as usize] = Reading::default();
+                self.read(desk, What::Usage);
             }
             Ask::Proxy { key, url } => match proxy::sealed(&key, &url) {
                 Ok(input) => {
@@ -516,6 +561,18 @@ impl super::Area for Area {
                 }
                 self.came(desk, what);
             }
+            Tag::Used(days) if days != self.days.0 => {}
+            Tag::Used(_) => {
+                let heard = told(What::Usage, got.map_err(trouble));
+                if let Some(Heard::Usage(it)) = &heard
+                    && matches!(&**it, Ok(used) if used.pending)
+                    && !std::mem::replace(&mut self.waits, true)
+                {
+                    desk.later(PENDING, Tag::Pending);
+                }
+                heard.into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Usage);
+            }
             Tag::Did(act) => {
                 let why = match (&act, got) {
                     (Act::Open(_), got) => match read(got.map_err(trouble), opening) {
@@ -536,7 +593,7 @@ impl super::Area for Area {
                 };
                 self.did(desk, act, why);
             }
-            Tag::Cloud(..) | Tag::CloudDid(..) => {}
+            Tag::Cloud(..) | Tag::CloudDid(..) | Tag::Pending => {}
         }
     }
 
@@ -579,7 +636,11 @@ impl super::Area for Area {
                 };
                 self.did(desk, act, why);
             }
-            Tag::Got(_) | Tag::Did(_) => {}
+            Tag::Pending => {
+                self.waits = false;
+                self.read(desk, What::Usage);
+            }
+            Tag::Got(_) | Tag::Used(_) | Tag::Did(_) => {}
         }
     }
 }
@@ -608,6 +669,9 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::SignIn => Heard::SignIn(read(got, SignIn::wire)),
         What::Browser => Heard::Browser(Box::new(read(got, Browser::wire))),
         What::Shares => Heard::Shares(read(got, Shares::wire)),
+        What::Usage => Heard::Usage(Box::new(read(got, usage::Used::wire))),
+        // A workspace that doesn't time its calls says nothing of them.
+        What::Slow => Heard::Slow(got.ok().and_then(usage::Slow::wire)?),
     })
 }
 
@@ -718,6 +782,8 @@ pub const CALLS: &[&str] = &[
     "share_link_revoke",
     "share_link_open",
     "share_port",
+    "workspace_usage",
+    "timings_get",
 ];
 
 /// Every `wire!` type here that the hub sends.
@@ -731,6 +797,7 @@ pub fn shapes() -> Vec<Shape> {
         EmailInvite::shape(),
     ];
     out.extend(net::shapes());
+    out.extend(usage::shapes());
     out
 }
 

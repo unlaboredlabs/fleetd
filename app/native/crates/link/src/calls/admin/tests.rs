@@ -288,3 +288,52 @@ fn a_proxy_goes_out_sealed_and_is_in_nothing_that_is_kept() {
     let said = format!("{:?}", t.table.said);
     assert!(said.contains("only on port") && !said.contains("hush"));
 }
+
+const USED: &str = r#"{"since":"2026-12-18T00:00:00Z","until":"2026-12-24T12:00:00Z","now":{"running":1,"queued":0,"waiting":0},
+    "total":{"messages":1,"orders":2,"agents":3,"agentMs":4,"merged":5,"approvals":6,"failed":7},
+    "previous":{"messages":0,"orders":0,"agents":0,"agentMs":0,"merged":0,"approvals":0,"failed":0},
+    "unattributed":{"messages":0,"orders":0,"agents":0,"agentMs":0,"merged":0,"approvals":0,"failed":0},
+    "days":[],"members":[],"bots":[],"tokensPending":PENDING}"#;
+
+#[test]
+fn usage_is_of_the_period_picked_last() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(&[What::Usage, What::Slow]));
+    assert!(t.table.calls[0].1.starts_with(r#"{"days":30,"tz":""#), "{}", t.table.calls[0].1);
+    t.ask(Ask::Period(30));
+    t.ask(Ask::Period(7));
+    assert_eq!(t.table.calls.len(), 3, "the shorter one doesn't wait for the one before");
+    let counted = USED.replace("PENDING", "false");
+    t.answer("workspace_usage", &counted);
+    assert!(t.table.said.is_empty(), "nobody wants the 30 days any more");
+    t.answer("workspace_usage", &counted);
+    let Some(Heard::Usage(got)) = t.table.said.pop() else {
+        panic!()
+    };
+    assert_eq!(got.unwrap().total.merged, 5);
+    assert!(t.table.later.is_empty());
+    t.refuse("timings_get", CallError::offline());
+    assert!(t.table.said.is_empty(), "a workspace without timings says nothing of them");
+}
+
+#[test]
+fn usage_asks_again_while_the_workspace_adds_up() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(&[What::Usage]));
+    let adding = USED.replace("PENDING", "true");
+    t.answer("workspace_usage", &adding);
+    t.connected(true);
+    t.answer("workspace_usage", &adding);
+    assert_eq!(t.table.later.len(), 1, "one clock, however often it is read");
+    let (after, tag) = t.table.later.pop().unwrap();
+    assert_eq!(after, PENDING);
+    let Trial { area, table } = &mut t;
+    super::super::Area::back(area, table, tag);
+    assert_eq!(t.table.calls.len(), 1);
+    t.answer("workspace_usage", &adding);
+    t.ask(Ask::Show(&[]));
+    let (_, tag) = t.table.later.pop().unwrap();
+    let Trial { area, table } = &mut t;
+    super::super::Area::back(area, table, tag);
+    assert!(t.table.calls.is_empty(), "not once its page is left");
+}
