@@ -183,6 +183,44 @@ fn dechunk(mut b: &[u8]) -> Result<Option<Vec<u8>>, NetError> {
     }
 }
 
+/// `text` as one value of an address's query.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// The value of `name` in an address's query.
+pub fn query(query: &str, name: &str) -> Option<String> {
+    let value = query
+        .split('#')
+        .next()?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(n, _)| *n == name)?
+        .1;
+    let (mut out, mut rest) = (Vec::with_capacity(value.len()), value.as_bytes());
+    while let [b, after @ ..] = rest {
+        rest = after;
+        out.push(match b {
+            b'+' => b' ',
+            b'%' => {
+                let hex = std::str::from_utf8(after.get(..2)?).ok()?;
+                rest = &after[2..];
+                u8::from_str_radix(hex, 16).ok()?
+            }
+            b => *b,
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +231,18 @@ mod tests {
         assert_eq!(dechunk(whole).unwrap().unwrap(), b"ab\r\ncde");
         assert!((0..whole.len() - 4).all(|n| dechunk(&whole[..n]).unwrap().is_none()));
         assert!(dechunk(b"zz\r\n").is_err());
+    }
+
+    #[test]
+    fn queries() {
+        let q = "code=a%2Fb+c&state=&x=%zz#code=no";
+        assert_eq!(query(q, "code").as_deref(), Some("a/b c"));
+        assert_eq!(query(q, "state").as_deref(), Some(""));
+        assert!(query(q, "x").is_none() && query(q, "y").is_none());
+        assert_eq!(
+            query(&format!("v={}", escape("é &=")), "v").as_deref(),
+            Some("é &=")
+        );
     }
 
     #[test]

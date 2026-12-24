@@ -17,7 +17,7 @@ pub mod value;
 pub mod words;
 mod zone;
 
-pub use calls::{Approvals, Calls};
+pub use calls::{Approvals, Calls, Done};
 pub use item::{
     About, Action, By, Checker, Class, Command, Field, FileTool, Item, Now, Purchase, Request, Run,
     SignInField, Sink, State, Tool, shapes,

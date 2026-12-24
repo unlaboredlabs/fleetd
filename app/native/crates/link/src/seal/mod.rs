@@ -18,6 +18,7 @@ pub const MAX_BYTES: usize = 65_536;
 
 /// Words a person typed that nobody may see again. It is never stored, copied or printed, and is overwritten when
 /// dropped, so no log or crash record can hold it.
+#[derive(Clone)]
 pub struct Secret(Vec<u8>);
 
 impl Secret {
@@ -28,6 +29,11 @@ impl Secret {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// The words, for the one place that sends them.
+    pub(crate) fn words(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {

@@ -264,7 +264,7 @@ impl<T> Io<T> {
 }
 
 /// Hands over the calls that failed on this side.
-fn failures<O: Owner>(io: &mut Io<O::Tag>, owner: &mut O) {
+pub(crate) fn failures<O: Owner>(io: &mut Io<O::Tag>, owner: &mut O) {
     while !io.failed.is_empty() {
         for (tag, error) in std::mem::take(&mut io.failed) {
             owner.answer(io, tag, Err(error));
@@ -282,7 +282,7 @@ pub struct Target<'a> {
 #[derive(Debug, PartialEq)]
 pub enum End {
     Left,
-    Refused(String),
+    Refused,
 }
 
 /// How one link ended.
@@ -340,14 +340,8 @@ pub fn run<O: Owner>(target: &Target<'_>, wait: &Wait, io: &mut Io<O::Tag>, owne
         failures(io, owner);
         let turn = match lost {
             Lost::Refused(message) => {
-                owner.state(
-                    io,
-                    Conn::Refused {
-                        hub,
-                        message: message.clone(),
-                    },
-                );
-                return End::Refused(message);
+                owner.state(io, Conn::Refused { hub, message });
+                return End::Refused;
             }
             Lost::Turn(turn) => turn,
             Lost::Because(why) => {
