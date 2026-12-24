@@ -277,6 +277,8 @@ pub enum Conn {
     Refused {
         hub: String,
         message: String,
+        /// The key is there but couldn't be read (a locked keyring): `Command::Retry` reads it again.
+        unread: bool,
     },
 }
 

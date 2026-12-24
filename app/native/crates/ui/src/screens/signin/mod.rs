@@ -70,8 +70,8 @@ enum Setup {
 /// What this screen keeps while it is open.
 pub struct State {
     form: Form,
-    /// The address whose refused key the form was opened for.
-    refused: Option<String>,
+    /// The address whose refused key the form was opened for, and whether that key only couldn't be read.
+    refused: Option<(String, bool)>,
     /// A link brought another workspace: the form shows although this one works.
     adding: bool,
     step: Step,
@@ -80,6 +80,8 @@ pub struct State {
     /// Whether this build can sign in to fleetd cloud; None until the link has said.
     cloud: Option<bool>,
     key_store: Option<KeyStore>,
+    /// The desktop asks for the keyring's password, and what the person started waits for it.
+    keyring_asks: bool,
     setup: Setup,
     /// The Copy button pressed last, and when.
     copied: Option<(&'static str, i64)>,
@@ -97,6 +99,7 @@ impl Default for State {
             way: None,
             cloud: None,
             key_store: None,
+            keyring_asks: false,
             setup: Setup::Not,
             copied: None,
             missed: Vec::new(),
@@ -169,15 +172,25 @@ pub fn heard(s: &mut App, event: &Event) {
             mine.adding = false;
             mine.refused = None;
         }
-        Event::Conn(Conn::Refused { hub, message }) if mine.refused.as_ref() != Some(hub) => {
-            mine.reopen(Open::Refused {
-                address: hub.clone(),
-                message: message.clone(),
+        Event::Conn(Conn::Refused {
+            hub,
+            message,
+            unread,
+        }) if mine.refused.as_ref() != Some(&(hub.clone(), *unread)) => {
+            let address = hub.clone();
+            mine.reopen(if *unread {
+                Open::Unread { address }
+            } else {
+                Open::Refused {
+                    address,
+                    message: message.clone(),
+                }
             });
-            mine.refused = Some(hub.clone());
+            mine.refused = Some((hub.clone(), *unread));
         }
         Event::Conn(Conn::Live { .. }) => mine.refused = None,
         Event::Cloud { available, .. } => mine.cloud = Some(*available),
+        Event::KeyringAsks(now) => mine.keyring_asks = *now,
         Event::Keys(store) => mine.key_store = Some(*store),
         Event::PairStart(start) => {
             mine.key_store = Some(start.key_store);
@@ -278,7 +291,9 @@ fn submit(s: &mut App, tx: &mut Tx) {
         return;
     }
     let address = form.address.text.trim().to_string();
-    let command = if form.use_key {
+    let command = if form.unspent() {
+        Command::PairAuto
+    } else if form.use_key {
         Command::PairKey {
             address,
             key: form.key.text.trim().to_string(),
@@ -327,6 +342,14 @@ fn screen(s: &App, cx: &mut Cx<App>) -> El {
     if mine.adding {
         return another(s, cx);
     }
+    if let Conn::Refused {
+        message,
+        unread: true,
+        ..
+    } = &s.conn
+    {
+        return unread(s, cx, message);
+    }
     if mine.refused.is_some() || !mine.form.first_run {
         let mut children = vec![parts::title(cx, "Connect to your fleetd workspace")];
         children.extend(connect(s, cx));
@@ -338,13 +361,21 @@ fn screen(s: &App, cx: &mut Cx<App>) -> El {
     };
     if cloud {
         match &mine.step {
+            Step::Waiting(url) if url.is_empty() && mine.keyring_asks => return locked(cx),
             Step::Waiting(url) => return waiting(s, cx, url),
             Step::Invited {
                 invitations, at, ..
             } if *at < invitations.len() => return invited(cx, &invitations[*at]),
             Step::NoTeam(email) => return no_team(cx, email),
             Step::Invited { .. } | Step::Finishing => {
-                return staged(cx, "signin.finishing", true, "Connecting your workspaces", vec![]);
+                let children = keyring_asks(s, cx).map(|line| line.align(Align::Center).mt(4.0));
+                return staged(
+                    cx,
+                    "signin.finishing",
+                    true,
+                    "Connecting your workspaces",
+                    children.into_iter().collect(),
+                );
             }
             Step::Start | Step::Ended(_) => {}
         }
@@ -443,6 +474,65 @@ fn ways(mine: &State, cx: &Cx<App>) -> El {
     )
     .mt(24.0);
     staged(cx, "signin.ways", false, "Welcome to fleetd", vec![main, own])
+}
+
+/// What waits while the desktop asks for the keyring's password, wherever that is.
+pub fn keyring_asks(s: &App, cx: &Cx<App>) -> Option<El> {
+    let words = "Your desktop is asking for your keyring's password. This goes on once you've entered it.";
+    s.screens
+        .signin
+        .keyring_asks
+        .then(|| {
+            parts::prose(theme::of(cx), words, theme::of(cx).text)
+                .key("keyring")
+                .role("status")
+                // Under the button that was pressed, which can be the last thing in sight.
+                .on_mount(|_: &mut App, tx: &mut Tx| tx.scroll_into_view("keyring"))
+        })
+}
+
+/// Signing in, before the browser: the key has to have somewhere to go.
+fn locked(cx: &Cx<App>) -> El {
+    let cancel = kit::button(cx, "signin.cancel", "Cancel", Kind::Quiet, |s: &mut App| stop(s));
+    staged(
+        cx,
+        "signin.locked",
+        true,
+        "Unlock your keyring",
+        vec![
+            lede(cx, "Your desktop is asking for its password. Your workspace's key is kept there, so sign-in goes on once you've entered it."),
+            choices(vec![cancel.tall().build()]),
+        ],
+    )
+    .on_escape(|s, _| stop(s))
+}
+
+/// The saved key is there and the keyring didn't give it: reading it again comes first, a new pairing second.
+fn unread(s: &App, cx: &Cx<App>, message: &str) -> El {
+    let t = theme::of(cx);
+    let why = col()
+        .w_full()
+        .gap(4.0)
+        .role("alert")
+        .child(parts::prose(t, message, t.danger))
+        .child(parts::prose(t, "Unlock your keyring and try again.", t.text));
+    let again = |s: &mut App| s.send(Command::Retry);
+    let mut form = vec![
+        text("Or pair again")
+            .role("heading")
+            .level(2)
+            .font(theme::md().strong())
+            .color(t.text),
+    ];
+    form.extend(connect(s, cx));
+    let mut children = vec![
+        parts::title(cx, "Can't open your workspace"),
+        why,
+        row().child(kit::button(cx, "signin.reread", "Try again", Kind::Primary, again).tall().build()),
+    ];
+    children.extend(crate::screens::trouble::elsewhere(s, cx));
+    children.push(parts::section(cx, form));
+    parts::page(cx, "signin.unread", children)
 }
 
 /// The browser has the page: say so, and offer it again, its address, or the way back.
@@ -701,7 +791,8 @@ fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
     .mono()
     .on_submit(submit);
     // With a workspace to set up here, the form is the second way: the caret would scroll past the first.
-    if !form.setup_here || form.use_key {
+    let second_way = form.setup_here || matches!(s.conn, Conn::Refused { unread: true, .. });
+    if !second_way || form.use_key {
         second = second.autofocus();
     }
     let label = match (form.busy, form.use_key) {
@@ -709,11 +800,12 @@ fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
         (_, true) => "Connect with key",
         _ => "Connect",
     };
-    let kind = if form.setup_here { Kind::Secondary } else { Kind::Primary };
+    let kind = if second_way { Kind::Secondary } else { Kind::Primary };
     fields = fields
         .child(second.build())
         .child(row().child(kit::button(cx, "signin.connect", label, kind, submit).busy(form.busy).tall().build()));
     out.push(fields);
+    out.extend(form.busy.then(|| keyring_asks(s, cx)).flatten());
     out.extend(form.error.as_ref().map(|why| parts::failure(cx, why)));
 
     let (line, command, key) = if form.use_key {

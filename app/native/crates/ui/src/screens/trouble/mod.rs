@@ -128,6 +128,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Conn::Live { hub, protocol } if *protocol != PROTOCOL => return mismatch(s, cx, hub, *protocol),
         Conn::Connecting { .. } => None,
         Conn::Offline { retry_at, .. } => Some(*retry_at),
+        // The key is read before anything is dialled.
+        Conn::Starting => {
+            let Some(line) = signin::keyring_asks(s, cx) else {
+                return blank();
+            };
+            let title = parts::title(cx, "Opening your workspace");
+            return parts::page(cx, "trouble.keyring", vec![title, line]);
+        }
         _ => return blank(),
     };
     let address = text(mine.hub.clone())
@@ -146,7 +154,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         let children = vec![
             parts::title(cx, "Connecting to your workspace"),
             address,
-            quiet("Connecting…".into()).role("status"),
+            signin::keyring_asks(s, cx)
+                .unwrap_or_else(|| quiet("Connecting…".into()).role("status")),
             another(cx),
         ];
         return parts::page(cx, "trouble.connecting", children);

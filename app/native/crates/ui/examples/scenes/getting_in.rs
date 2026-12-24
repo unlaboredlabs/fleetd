@@ -123,7 +123,43 @@ pub const ALL: &[crate::Scene] = &[
         *s = with(vec![Event::Conn(Conn::Refused {
             hub: "http://devbox:4790".into(),
             message: "This key was revoked.".into(),
+            unread: false,
         })])
+    }),
+    ("unread", |s| {
+        *s = with(vec![Event::Conn(Conn::Refused {
+            hub: "http://devbox:4790".into(),
+            message: "The key for Devbox couldn't be read: Your keyring stayed locked.".into(),
+            unread: true,
+        })])
+    }),
+    ("keyring-start", |s| {
+        *s = with(vec![Event::KeyringAsks(true)]);
+        s.screen = ui::screens::Screen::Trouble
+    }),
+    ("keyring-form", |s| {
+        *s = with(vec![
+            out(),
+            cloud(true),
+            Event::PairStart(PairStart {
+                app_pair: Some(AppPair {
+                    hub: "http://127.0.0.1:4790".into(),
+                    expired: false,
+                }),
+                answers: here(),
+                key_store: KeyStore::Keychain,
+                ..PairStart::default()
+            }),
+            Event::KeyringAsks(true),
+        ])
+    }),
+    ("keyring-signin", |s| {
+        *s = with(vec![
+            out(),
+            cloud(true),
+            Event::SignIn(SignInStep::Waiting { url: String::new() }),
+            Event::KeyringAsks(true),
+        ])
     }),
     ("adding", |s| {
         *s = with(vec![Event::Conn(Conn::Live {

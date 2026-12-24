@@ -128,6 +128,7 @@ fn a_refused_key_opens_the_form_once_and_keeps_what_is_typed() {
         Event::Conn(Conn::Refused {
             hub: HERE.into(),
             message: "This key was revoked.".into(),
+            unread: false,
         })
     };
     s.apply(refused());
@@ -136,6 +137,41 @@ fn a_refused_key_opens_the_form_once_and_keeps_what_is_typed() {
     s.screens.signin.form.code.text = "ABCD".into();
     s.apply(refused());
     assert_eq!(s.screens.signin.form.code.text, "ABCD");
+}
+
+#[test]
+fn a_locked_keyring_costs_neither_the_code_nor_the_pairing() {
+    let (mut s, sent) = app(out());
+    s.apply(Event::PairStart(PairStart {
+        app_pair: Some(AppPair {
+            hub: HERE.into(),
+            expired: false,
+        }),
+        ..PairStart::default()
+    }));
+    assert!(matches!(sent.try_recv(), Ok(Command::PairAuto)));
+    s.apply(Event::Pair(Err(Trouble {
+        code: "keyring".into(),
+        ..Trouble::default()
+    })));
+    // Connect sends the code `fleetd init` left once more; one for an address typed since has to be typed too.
+    let form = &mut s.screens.signin.form;
+    assert!(form.unspent() && form.missing().is_none());
+    form.edited(Field::Address);
+    assert!(matches!(form.missing(), Some((Field::Code, _))));
+
+    // A saved key that couldn't be read is no reason to pair again, until the workspace itself refuses it.
+    let refused = |unread| {
+        Event::Conn(Conn::Refused {
+            hub: HERE.into(),
+            message: "Why.".into(),
+            unread,
+        })
+    };
+    s.apply(refused(true));
+    assert!(s.screens.signin.form.error.is_none());
+    s.apply(refused(false));
+    assert!(s.screens.signin.form.error.is_some());
 }
 
 #[test]
