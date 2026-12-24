@@ -196,7 +196,7 @@ pub fn quitting() {
 
 /// "Check for Updates…"
 pub fn check(s: &mut State, _: &mut Tx) {
-    s.screen = ui::screens::Screen::Updates;
+    s.turn(ui::screens::Screen::Updates);
     s.screens.updates.ask(Ask::Check);
 }
 

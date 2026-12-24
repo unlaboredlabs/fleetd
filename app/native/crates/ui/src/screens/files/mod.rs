@@ -1,9 +1,22 @@
+//! Files, pictures and artifacts, opened and saved.
+
+use link::calls::files::Heard;
 use rune::{Cx, El};
 
-/// What this screen keeps while it is open.
+use super::Part;
+use crate::State as App;
+
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
-    super::missing(cx, "Files and artifacts")
+impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
+
+/// The panel's Artifacts tab.
+pub fn tab(_: &App, cx: &mut Cx<App>) -> El {
+    super::missing(cx, "The list of artifacts")
 }

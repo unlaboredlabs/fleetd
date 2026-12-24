@@ -14,9 +14,12 @@ GitHub:      https://github.com/unlaboredlabs/fleetd
 
 
 WHAT IS A SOFTWARE FACTORY?
-You tell a lead agent what you want, and it hands the work to agents that
-write the code in parallel. Every change is reviewed, tested and merged for
-you, and you step in only for decisions.
+A software factory is a system of AI coding agents that turns a request into
+working software. People decide what to build. A lead agent splits up the work,
+other agents write the code in parallel, and every change is reviewed and tested
+before it merges.
+fleetd is an open source one. It runs Claude Code, Codex and Antigravity on your
+own machines, and you merge the changes yourself or turn on "Let fleetd merge".
   You ask: "Let shoppers save their cart and pick it up on the web or the
   iPhone app." Three agents start at once, one on each part. Each opens a pull
   request, tested and reviewed by three models. Then the lead says: "#231, #232
@@ -34,12 +37,13 @@ window closing its sidebar, then its panel). Still: showcase-simple-folded-dark.
 WHAT FLEETD DOES, AND WHO ELSE DOES IT
 fleetd beside T3 Code, Orca, Conductor, Cursor (now Grok Build), Devin, Capy
 and Factory. Checked against each product's docs in December 2026.
+Coming from Conductor? https://fleetd.sh/conductor-alternatives
 
 Reviews, merges, undoes bad merges
   Every change is reviewed, and your checks must pass. Let fleetd merge, and
   it can undo a merge that breaks main.
   Only fleetd
-  Partly: Devin, Capy, Factory — merge, no undo
+  Partly: Devin, Conductor, Capy, Factory — merge, no undo
   Partly: Cursor — reviews only
 
 Your machines first, then the cloud
@@ -81,10 +85,12 @@ learns from every request, keeping all the context of your work.
 
 
 ASK THE LEAD; IT READIES OR MERGES THE PRS
-The lead splits your request between agents, each PR gets its own reviewer,
-and the merge train keeps them up to date and ready to merge.
+The lead splits your request between coding agents that work in parallel, each
+in its own git worktree. Each PR gets its own reviewer, and the merge train keeps
+them up to date and ready to merge.
 Clip: showcase-lead-dark.webm, showcase-lead-light.webm. Still:
 showcase-lead-dark.jpg. More: https://fleetd.sh/docs/merge-train
+and https://fleetd.sh/run-multiple-claude-code-agents
 
 
 YOUR TEAM IN ONE CHAT
@@ -109,8 +115,8 @@ showcase-screens-dark.jpg. More: https://fleetd.sh/docs/browser-sessions
 
 
 BRING THE MODELS YOU ALREADY PAY FOR
-Agents run on your own subscription or API key, and fleetd doesn't resell
-model usage.
+fleetd runs Claude Code, Codex and Antigravity on your own subscription or API
+key, and doesn't resell model usage.
                  Subscription    API key
   Anthropic      Claude          Anthropic API
   Google         Antigravity     Gemini API

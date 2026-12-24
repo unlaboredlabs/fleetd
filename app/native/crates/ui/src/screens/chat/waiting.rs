@@ -120,7 +120,7 @@ fn waiting(s: &State, l: &Look) -> Option<Waiting> {
     for m in s.messages.iter().rev() {
         match m.author {
             Author::Human if m.mine => return None,
-            Author::Lead if !m.streaming && m.relay.is_none() => {}
+            Author::Lead if m.relay.is_none() => {}
             _ => continue,
         }
         let n = asked(m);

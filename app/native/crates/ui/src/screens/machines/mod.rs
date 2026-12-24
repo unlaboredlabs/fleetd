@@ -1,9 +1,16 @@
+//! The workspace's computers: a page of Settings.
+
 use rune::{Cx, El};
 
-/// What this screen keeps while it is open.
+use super::Part;
+use crate::State as App;
+
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
+impl Part for State {}
+
+/// For the frame of Settings.
+pub fn page(_: &App, cx: &mut Cx<App>) -> El {
     super::missing(cx, "Machines")
 }

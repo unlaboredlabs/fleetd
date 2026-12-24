@@ -28,6 +28,8 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   const outDir = path.join(siteDir, "dist");
   const sourceHome = '<img src="/showcase-a-dark.jpg"><img src="/showcase-b-dark.jpg"><script>var fleetdMedia={};</script>';
   fs.writeFileSync(path.join(siteDir, "home.html"), sourceHome);
+  // A page of its own loads its stills from R2 too: the files themselves aren't in dist/.
+  fs.writeFileSync(path.join(siteDir, "a-guide.html"), '<source srcset="/showcase-a-dark.jpg 1400w, /showcase-b-dark.jpg 2800w">');
   const sourceTerms = '<head><link rel="stylesheet" href="/legal.css"></head>';
   fs.writeFileSync(path.join(siteDir, "terms.html"), sourceTerms);
   fs.writeFileSync(path.join(siteDir, "legal.css"), "body{color:red}\n");
@@ -66,6 +68,10 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg"));
   assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.2222222222222222.webm"));
   assert.ok(builtHome.includes('src="/showcase-b-dark.jpg"'));
+  assert.equal(
+    fs.readFileSync(path.join(outDir, "a-guide.html"), "utf8"),
+    '<source srcset="https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg 1400w, /showcase-b-dark.jpg 2800w">',
+  );
   // R2-served media are omitted from dist/, while un-uploaded fallback media stay.
   assert.equal(fs.existsSync(path.join(outDir, "showcase-a-dark.jpg")), false);
   assert.equal(fs.existsSync(path.join(outDir, "showcase-a-dark.webm")), false);

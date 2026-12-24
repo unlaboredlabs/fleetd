@@ -44,7 +44,7 @@ pub fn dialog<S: 'static, M>(
             .role("heading"),
     );
     if let Some(words) = d.words {
-        titles = titles.child(text(words).font(theme::md()).color(t.quiet));
+        titles = titles.child(text(words).font(theme::md()).color(t.quiet).wrap());
     }
     let mut card = col()
         .key(key.to_string())

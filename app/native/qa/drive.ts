@@ -48,19 +48,24 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
       line.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
   await call("window.resize", size);
-  await call("window.appearance", { reduceMotion: true });
   const at = (key: string) => call("wait", { key, timeout: 8 });
+  /** A press once it is there and in view: what has just come still glides into place. */
+  const press = async (type: string, key: string) => {
+    await at(key);
+    for (let left = 100; ; left--) {
+      try {
+        return await call("input", { type, key });
+      } catch (error) {
+        if (left === 0 || !String(error).includes("is not shown")) throw error;
+        await nap(20);
+      }
+    }
+  };
   return {
     see: (text: string, timeout = 8) => call("wait", { text, timeout }),
     at,
-    tap: async (key: string) => {
-      await at(key);
-      await call("input", { type: "tap", key });
-    },
-    twice: async (key: string) => {
-      await at(key);
-      await call("input", { type: "double-click", key });
-    },
+    tap: (key: string) => press("tap", key),
+    twice: (key: string) => press("double-click", key),
     type: (text: string) => call("input", { type: "type", text }),
     key: (name: string) => call("input", { type: "key", name }),
     snap: async (path: string) => {
