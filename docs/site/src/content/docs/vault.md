@@ -33,8 +33,9 @@ Values are encrypted on your device before they're sent. Deleted items stay in *
 
 ## See a value {#reveal}
 
-Values show as dots. **Show** reveals them for 30 seconds, after Touch ID or Face ID where the device has it. **Copy**
-copies one field and clears the clipboard a minute later.
+Values show as dots. **Show** reveals them for 30 seconds, after the device's own check: Touch ID or the Mac's password
+on a Mac, Face ID, a fingerprint or the passcode on a phone, and a confirmation on other computers. The web app doesn't
+show values. **Copy** copies one field and clears the clipboard a minute later.
 
 Only an item's creator or an admin can show or change it. Everyone else's agents can still use it.
 

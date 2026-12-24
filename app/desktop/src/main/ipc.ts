@@ -18,7 +18,7 @@ import { cancelGithubConnect, connectGithub } from "./githubConnect";
 import { signInReturn, signInStart } from "./signInReturn";
 import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
 import { applyMenuState } from "./menuState";
-import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
+import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
 import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
@@ -150,30 +150,28 @@ export const registerIpc = (
   handle(IPC.connectionSubmit, (_event, id, request) => submitConnection(request, call(id)));
   handle(IPC.claudeAccountSubmit, (_event, id, request) => submitClaudeAccount(request, call(id)));
   handle(IPC.onePasswordSubmit, (_event, id, request) => submitOnePassword(request, call(id)));
-  // A vault value is shown or copied only once the person proves they're here: Touch ID where this Mac has it, else a
-  // native confirm, which the page can't answer for them.
+  // A vault value is shown or copied only once the person proves they're here (main/vault.ts proveHere): macOS's own
+  // dialog on a Mac, which takes Touch ID or the Mac's password; elsewhere a native confirm the page can't answer.
   const vaultAuthorize = authorizer({
     now: () => Date.now(),
-    authorize: async (what) => {
-      if (process.platform === "darwin" && systemPreferences.canPromptTouchID()) {
-        return systemPreferences.promptTouchID(what).then(
-          () => true,
-          () => false,
-        );
-      }
-      const verb = what.split(" ")[0] ?? "show";
-      const options = {
-        type: "question" as const,
-        buttons: [verb.charAt(0).toUpperCase() + verb.slice(1), "Cancel"],
-        defaultId: 0,
-        cancelId: 1,
-        message: `${what.charAt(0).toUpperCase()}${what.slice(1)}?`,
-        detail: "It's shown for 30 seconds, and a copy leaves the clipboard after a minute. Every reveal is in the vault's activity.",
-      };
-      const win = BrowserWindow.getFocusedWindow();
-      const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
-      return answer.response === 0;
-    },
+    prove: proveHere({
+      platform: process.platform,
+      ownerAuth: (what) => systemPreferences.promptTouchID(what),
+      confirm: async (what) => {
+        const verb = what.split(" ")[0] ?? "show";
+        const options = {
+          type: "question" as const,
+          buttons: [verb.charAt(0).toUpperCase() + verb.slice(1), "Cancel"],
+          defaultId: 0,
+          cancelId: 1,
+          message: `${what.charAt(0).toUpperCase()}${what.slice(1)}?`,
+          detail: "It's shown for 30 seconds, and a copy leaves the clipboard after a minute. Every reveal is in the vault's activity.",
+        };
+        const win = BrowserWindow.getFocusedWindow();
+        const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
+        return answer.response === 0;
+      },
+    }),
   });
   handle(IPC.vaultSave, (_event, id, request) => saveVaultItem(request, call(id)));
   handle(IPC.vaultReveal, (_event, id, request) => revealVaultItem(request, call(id), vaultAuthorize, id));
