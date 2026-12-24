@@ -231,6 +231,19 @@ test("a person's stop also ends a message sent before claude had started the one
   expect(r.ended.sort()).toEqual([[FIRST, "Interrupted"], [NOTE, "Interrupted"]]);
 }, 30_000);
 
+test("a person's stop also ends a message the turn had already taken in", async () => {
+  const r = await turn([HELD], false, async (t) => {
+    await started(t);
+    await t.message("boundary");
+    go(t);
+    await t.writing;
+    t.stop();
+  }, 2);
+  expect(r.of("Joined")).toEqual([{ run_id: NOTE }]);
+  expect(r.requests).toBe(2);
+  expect(r.ended.sort()).toEqual([[FIRST, "Interrupted"], [NOTE, "Interrupted"]]);
+}, 30_000);
+
 test("a person's no reaches the agent as their no, with a teammate's message waiting", async () => {
   const r = await turn([TWO], true, async (t) => {
     await until("the ask", () => t.of("PermissionRequest").length === 1);

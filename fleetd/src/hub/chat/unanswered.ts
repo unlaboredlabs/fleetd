@@ -173,10 +173,11 @@ export function othersGoOn(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
   if (openFor(hub, r).every(own)) return;
   leadWiring(hub).hooks.unansweredAsk ??= (p) => dueAskOf(hub, p);
   const { open, facts } = read(hub, r, thread, seq);
+  const held = writeQueue(hub).heldChats(r, thread);
   const left = open.filter((m) => {
     const fact = facts.get(m.messageId);
     // One the queue here still holds goes by itself.
-    return (cut.has(m.messageId) || fact === undefined || fact === "deferred" || fact === "queued") && !writeQueue(hub).holdsChat(thread, m.messageId);
+    return (cut.has(m.messageId) || fact === undefined || fact === "deferred" || fact === "queued") && !held.has(m.messageId);
   });
   const others = left.filter((m) => !own(m));
   if (others.length === 0) return;

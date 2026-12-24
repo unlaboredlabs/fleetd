@@ -1179,7 +1179,7 @@ export async function stopLead(hub: Hub, r: ProjectRef, by?: Caller): Promise<bo
     hub.db.transaction(() => {
       for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
         if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
-        writeQueue(hub).retireChat(thread, m.messageId);
+        writeQueue(hub).retireChat(thread, m.messageId, own(m));
         c.release(m);
         if (!own(m)) {
           cut.add(m.messageId);
