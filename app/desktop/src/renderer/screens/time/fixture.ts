@@ -556,11 +556,19 @@ const findingsOf = (d: Data): Finding[] => {
   const total = suite.reduce((n, s) => n + dur(s), 0);
   if (suite.length >= 5 && total >= 10 * MIN) {
     const last = new Map<string, number>();
+    // Each thread's edits, looked up per run: a search of every span for each run took two minutes of a fixtures build.
+    const edits = new Map<string | undefined, number[]>();
+    for (const e of d.spans) {
+      if (e.kind !== "tool.edit") continue;
+      const starts = edits.get(e.threadId);
+      if (starts === undefined) edits.set(e.threadId, [e.startMs]);
+      else starts.push(e.startMs);
+    }
     let k = 0;
     for (const s of suite) {
       const t = s.threadId ?? "";
       const prev = last.get(t);
-      if (prev !== undefined && !d.spans.some((e) => e.kind === "tool.edit" && e.threadId === t && e.startMs > prev && e.startMs < s.startMs)) k += 1;
+      if (prev !== undefined && !(edits.get(t) ?? []).some((at) => at > prev && at < s.startMs)) k += 1;
       last.set(t, s.startMs);
     }
     out.push({
@@ -665,6 +673,7 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
   const shape: Shape = { ...(opts.agents === undefined ? {} : { agents: opts.agents }), ...(opts.long === true ? { long: true } : {}) };
   const cache = new Map<string, Collected>();
   let week_: Span[] | undefined;
+  const lanes = new Map<string, Span[]>();
   const data = (order: string | undefined, compare: boolean, scope: TimeBreakdownInput["scope"]): Collected => {
     const key = `${order ?? "*"}:${String(compare)}:${JSON.stringify(scope)}`;
     const hit = cache.get(key);
@@ -727,8 +736,9 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
         const order = scopeOrder(i);
         const d = data(order, false, i.scope);
         const ins = i.rule === undefined ? undefined : insightsOf(d, undefined).find((x) => x.rule === i.rule);
+        const linked = ins === undefined ? undefined : new Set(ins.spanIds);
         const keep = (s: Span) =>
-          (i.kinds === undefined || i.kinds.includes(s.kind)) && (ins === undefined || ins.spanIds.includes(s.id)) && s.id > (i.afterId ?? -1);
+          (i.kinds === undefined || i.kinds.includes(s.kind)) && (linked === undefined || linked.has(s.id)) && s.id > (i.afterId ?? -1);
         const limit = i.limit ?? 200;
         const list = d.spans.filter(keep);
         const page = list.slice(0, limit);
@@ -738,9 +748,13 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
       case "thread_window": {
         const i = input as { threadId: string; itemId: string; before?: number; after?: number };
         week_ ??= collect(week(), undefined, dense, shape).spans;
-        const lane = week_
-          .filter((s) => s.threadId === i.threadId && s.itemId !== undefined && s.kind !== "tools.parallel")
-          .sort((a, b) => a.startMs - b.startMs);
+        // One lane answers hundreds of these calls.
+        const lane =
+          lanes.get(i.threadId) ??
+          week_
+            .filter((s) => s.threadId === i.threadId && s.itemId !== undefined && s.kind !== "tools.parallel")
+            .sort((a, b) => a.startMs - b.startMs);
+        lanes.set(i.threadId, lane);
         const focus = lane.findIndex((s) => s.itemId === i.itemId);
         if (focus < 0) return { items: [] };
         const from = Math.max(0, focus - (i.before ?? 10));

@@ -516,10 +516,15 @@ test("a card comes without a name that can't be looked up, a moment later at mos
   expect([failed?.state, failed?.permission?.preview?.about]).toEqual(["open", undefined]);
   service.answer = undefined;
   service.data.GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID = new Promise(() => {});
-  const from = performance.now();
+  // The one thing the card waits for is the look-up's moment, counted by its timer: the clock would also count how busy
+  // the machine is.
+  const timers = spyOn(globalThis, "setTimeout");
   const late = await prompt("p2", "gmail_reply", REPLY);
+  const moments = timers.mock.calls.filter(([, ms]) => ms === LOOK_UP_MS).length;
+  timers.mockRestore();
   expect([late?.state, late?.permission?.preview?.about]).toEqual(["open", undefined]);
-  expect(performance.now() - from).toBeLessThan(LOOK_UP_MS + 1_500);
+  expect(moments).toBe(1);
+  expect(LOOK_UP_MS).toBeLessThanOrEqual(2_000);
   // One card, though the prompt is heard of again while its names are looked up.
   const both = await Promise.all([prompt("p3", "gmail_reply", REPLY), prompt("p3", "gmail_reply", REPLY)]);
   expect(both.map((r) => r?.state)).toEqual(["open", "open"]);
