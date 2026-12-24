@@ -219,7 +219,10 @@ pub fn main() -> Res<()> {
         out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
-        let (from, long) = part.split_once(':').ok_or("watch:<from s>:<for s>")?;
+        let (from, long) = part
+            .split_once(':')
+            .ok_or("watch:<from s>:<for s>:<name>")?;
+        let (long, name) = long.split_once(':').unwrap_or((long, "watch"));
         let from = Duration::from_secs_f64(from.parse()?);
         if t0.elapsed() > from + Duration::from_millis(500) {
             return Err("the seconds to watch had begun already".into());
@@ -228,7 +231,7 @@ pub fn main() -> Res<()> {
         while w.changed(Duration::ZERO)? {}
         let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
         let drawn = w.pictures(took, |_, _| Ok(()))?;
-        out.push(frames("stream", &drawn, took, cpu_ms(pid)? - before));
+        out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
     if let Some(file) = std::env::var_os("BENCH_SHOT") {
         let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
