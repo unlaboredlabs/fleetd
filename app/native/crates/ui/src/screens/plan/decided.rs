@@ -8,6 +8,7 @@ use link::calls::plan::{Ask, Got};
 use link::model::BotId;
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 
+use super::super::panel::Tab;
 use super::parts::{self, Look};
 use super::{Read, held};
 use crate::State as App;
@@ -236,12 +237,22 @@ fn back(s: &mut App, _: &mut Tx) {
     s.screens.plan.settled = false;
 }
 
+/// Escape closes what is being changed, and then the decisions. The panel has the keyboard still.
+pub fn escape(s: &mut App, tx: &mut Tx) {
+    if this(s).is_some_and(|h| h.form.is_some()) {
+        cancel(s);
+    } else {
+        back(s, tx);
+        tx.focus(format!("panel.{:?}", Tab::History), false);
+    }
+}
+
 pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     let none = Held::default();
     let this = this(s).unwrap_or(&none);
     let some = !this.threads().is_empty();
     let body = if some {
-        parts::list("decided.list", "Decisions", look, s, rows, draw).on_key(folds)
+        parts::list("decided.list", "Decisions", look, s, rows, draw)
     } else if this.read.got.is_some() {
         let line = "What the lead decides with you shows here.";
         parts::empty(&look, "Nothing decided yet", line)
@@ -637,13 +648,4 @@ fn send_it(s: &mut App) {
     if let Some(ask) = ask {
         super::ask(s, ask);
     }
-}
-
-/// Escape on a row closes the decisions.
-fn folds(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
-    let go = e.key == Key::Escape;
-    if go {
-        s.screens.plan.settled = false;
-    }
-    go
 }

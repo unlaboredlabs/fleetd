@@ -287,3 +287,17 @@ fn history_that_was_never_read_is_read_when_the_link_is_back() {
     t.connected(true);
     assert!(waiting(&t).contains(&"events_list"));
 }
+
+#[test]
+fn everyone_in_a_folded_run_of_messages_is_asked_for_by_name() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(Some(Show {
+        history: Some(History { only: None, types: vec!["agent.messaged"] }),
+        ..show("p")
+    })));
+    let dm = r#"{"events":[{"seq":1,"type":"agent.messaged","at":"2026-12-24T08:00:00Z","machineId":"m","projectId":"p",
+        "data":{"from":"T1","messageId":"M1","text":"hi","to":[{"taskId":"T2","outcome":"queued"},{"taskId":"T3","outcome":"queued"}]}}],"more":false}"#;
+    t.answer("events_list", dm);
+    // The line itself says "T1 → T2 +1"; the run over several of them says all three.
+    assert_eq!(t.answer("names_get", r#"{"names":[]}"#), r#"{"ids":["T1","T2","T3"]}"#);
+}
