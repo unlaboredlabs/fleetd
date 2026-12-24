@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use link::calls::files::{Artifact, Ask, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
+use link::calls::files::{Artifact, Ask, Doc, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -21,6 +21,7 @@ mod lines;
 mod links;
 mod list;
 mod open;
+mod pdf;
 pub mod picture;
 mod say;
 mod tree;
@@ -87,6 +88,7 @@ enum Body {
     Tree(tree::Tree),
     Grid(grid::Grid),
     Picture(rune::Image),
+    Pdf(Box<pdf::Pdf>),
 }
 
 struct Open {
@@ -127,6 +129,8 @@ pub struct State {
     /// The chat's pictures that are on show large or being copied.
     originals: Vec<picture::Original>,
     cache: Option<Arc<rune::ImageCache>>,
+    /// What draws a PDF's pages, when it isn't this program itself.
+    pages: Option<PathBuf>,
 }
 
 impl State {
@@ -171,7 +175,7 @@ impl Part for State {
 
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         let ready = std::mem::take(&mut s.screens.files.ready);
-        let mut draw = picture::tick(s, tx);
+        let mut draw = picture::tick(s, tx) | pdf::tick(s, tx);
         for path in ready {
             if let Err(e) = tx.open_path(&path) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -223,12 +227,23 @@ fn cache(s: &mut App) -> Arc<rune::ImageCache> {
     s.screens.files.cache.get_or_insert_with(made).clone()
 }
 
+/// A check has no program of its own that draws pages: this one does it.
+pub fn pages_from(s: &mut App, program: PathBuf) {
+    s.screens.files.pages = Some(program);
+}
+
+/// Whether the pages of the PDF on show are drawn: a picture of the window waits for them.
+pub fn settled(s: &App) -> bool {
+    !matches!(shown(s), Some(Body::Pdf(pdf)) if !pdf.settled())
+}
+
 /// What the link says.
 pub fn heard(s: &mut App, heard: Heard) {
     if let Heard::Looked { file, got } = &heard {
         picture::came(s, file, got);
     }
     let cache = cache(s);
+    let wake = s.screens.chat.pictures.waker.clone();
     let mine = &mut s.screens.files;
     mine.version += 1;
     match heard {
@@ -288,8 +303,13 @@ pub fn heard(s: &mut App, heard: Heard) {
                 return;
             }
             if let Ok(looked) = &got {
-                **body = Body::of(looked, &cache);
-                if let link::calls::files::Doc::Book { at, .. } = looked.doc {
+                **body = match (&looked.doc, looked.show) {
+                    (Doc::Bytes(bytes), Show::Pdf) => {
+                        Body::Pdf(pdf::Pdf::open(bytes.clone(), mine.pages.clone(), wake).into())
+                    }
+                    _ => Body::of(looked, &cache),
+                };
+                if let Doc::Book { at, .. } = looked.doc {
                     *sheet = at;
                 }
             }
@@ -306,7 +326,6 @@ pub fn heard(s: &mut App, heard: Heard) {
 
 impl Body {
     fn of(looked: &Looked, cache: &rune::ImageCache) -> Body {
-        use link::calls::files::Doc;
         match (&looked.doc, looked.show) {
             (Doc::Text(text), Show::Markdown) => Body::Page(text.clone()),
             (Doc::Text(text), Show::Code(lang)) => Body::Lines(lines::Lines::of(text, lang)),
@@ -421,7 +440,7 @@ pub(crate) fn save_as(bot: &BotId, file: &Sent, tx: &mut Tx) {
 
 /// Whether the window shows it; what it can't goes to this computer's own app.
 fn shows(file: &Sent) -> bool {
-    !matches!(Show::of(&file.name, &file.mime), Show::App | Show::Pdf)
+    Show::of(&file.name, &file.mime) != Show::App
 }
 
 pub fn open_file(s: &mut App, bot: &BotId, file: &Sent) {

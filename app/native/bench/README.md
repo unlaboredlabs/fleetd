@@ -25,6 +25,10 @@ What is measured here, on one machine and with the same made-up data as today's 
   the chat. The same probe starts today's app as `run.ts` does.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
+- `files.ts <folder> [picture…]`: starts a throwaway hub on this machine with made-up files, everyday ones and very big
+  ones (a 20 MB table and log, long reports, the pictures given), and gives a pairing code to each GET, for both apps.
+  `probe open:<x>,<y>:<name>` then presses a file and counts until the window settles; `wheel:<x>,<y>:<name>` scrolls
+  over that spot.
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
 - `agents.ts`: writes months of a bot's agents for the panel beside the chat, for both apps: 240 at work, an order of
   1,200 and an agent of 5,000 steps. `bun bench/agents.ts <file>`, then the probe with `FLEETD_FIXTURE=<file>` and
