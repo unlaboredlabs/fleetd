@@ -12,7 +12,7 @@ old build in a folder of its own, gives it a feed on this machine, and opens it 
   falls    so is one that falls over right after its window
   hangs    and one that never shows any
 
-Needs a screen (Linux: xvfb-run -a), and OpenSSL 3 as `openssl` or $OPENSSL.
+Needs a screen (Linux: xvfb-run -a), dbus-daemon on Linux, and OpenSSL 3 as `openssl` or $OPENSSL.
 """
 import concurrent.futures
 import http.server
@@ -119,6 +119,12 @@ class Scene:
         self.feed = Feed(self.dir / "feed")
         self.starts = 0
         self.pids = set()
+        if not MAC:
+            # A login of its own: where a running app says it is the one, and a bus that ends with this scene, not another.
+            self.session = {**clean(), "XDG_DATA_HOME": str(self.dir / "share"), "XDG_RUNTIME_DIR": str(self.dir / "run")}
+            bus = f"unix:path={self.dir}/run/bus"
+            subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={bus}"], env=self.session, stderr=subprocess.DEVNULL)
+            self.session["DBUS_SESSION_BUS_ADDRESS"] = bus
         copy(app_of(OLD), self.app)
         assert version(self.app) == OLD_VERSION
 
@@ -133,14 +139,12 @@ class Scene:
             "FLEETD_NATIVE_HOME": self.dir / "data",
             "FLEETD_NATIVE_FEED": self.feed.url,
             "FLEETD_NATIVE_READY": ready,
-            # Linux: where a running app says it's the one. The scenes run side by side.
-            "XDG_RUNTIME_DIR": self.dir / "run",
         }
         if MAC:
             env = [a for k, v in ours.items() for a in ("--env", f"{k}={v}")]
             run("/usr/bin/open", "-n", *env, self.app)
         else:
-            env = {**clean(), "XDG_DATA_HOME": str(self.dir / "share"), **{k: str(v) for k, v in ours.items()}}
+            env = {**self.session, **{k: str(v) for k, v in ours.items()}}
             with open(self.dir / "log", "a") as log:
                 subprocess.Popen([self.app], env=env, stdout=log, stderr=log, start_new_session=True)
         return ready

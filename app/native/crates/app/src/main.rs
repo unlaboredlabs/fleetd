@@ -8,7 +8,10 @@ mod desktop;
 mod dirs;
 mod update;
 
-use rune::{App, AppSpec};
+use std::sync::mpsc::{Sender, channel};
+
+use link::Command;
+use rune::AppSpec;
 use ui::State;
 
 /// Not today's app's (`sh.fleetd.app`): both can be installed and run side by side.
@@ -30,23 +33,30 @@ fn main() {
         return;
     }
     rune::fast_exit(last);
-    let app = App::new(AppSpec {
+    // Made before the first frame, so a screen can already ask; the link takes what waits once it runs.
+    let (tell, commands) = channel();
+    let mut commands = Some(commands);
+    let app = AppSpec {
         min_size: Some((900.0, 560.0)),
         on_key: Some(desktop::on_key),
         poll: Some(desktop::poll),
         fonts: ui::FONTS,
         families: ui::FAMILIES,
-        ..AppSpec::new("fleetd native", (1180.0, 780.0), first, ui::view)
-    });
+        ..AppSpec::new("fleetd native", (1180.0, 780.0), State::default, ui::view)
+    }
+    .with_init(move || first(tell));
     let app = desktop::add(app);
     let handle = app.handle();
     app.on_ready(move |window| {
         desktop::ready(window);
+        // Once for the program: a Mac's window can close and come back.
+        let Some(commands) = commands.take() else {
+            return;
+        };
         let events = handle.clone();
-        let link = link::start(dirs::data(), move |event| {
+        link::start(dirs::data(), commands, move |event| {
             events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
         });
-        handle.update(move |s, _| s.link = Some(link));
         update::start(&handle);
         crash::on_purpose(&handle);
     })
@@ -59,8 +69,9 @@ fn last() {
 }
 
 /// The first frame's state: what the last run left in the store, before any thread or network.
-fn first() -> State {
+fn first(tell: Sender<Command>) -> State {
     let mut s = State {
+        link: Some(tell),
         drafts: desktop::drafts(),
         ..State::default()
     };

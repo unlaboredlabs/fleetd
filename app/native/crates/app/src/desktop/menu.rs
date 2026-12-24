@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(linux(Menu::Edit), "Find in Chat");
         assert_eq!(
             linux(Menu::Help),
-            "fleetd on GitHub, Docs, -, Report a Problem…, Reveal Logs, Copy Diagnostics, -, Check for Updates…, About fleetd native"
+            "fleetd on GitHub, Docs, -, Report a Problem…, Reveal Logs, Copy Diagnostics, -, Open Source Licences, -, Check for Updates…, About fleetd native"
         );
     }
 
