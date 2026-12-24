@@ -1,8 +1,22 @@
 [package]
 name = "link"
+description = "The connection to a workspace: sign-in, the live link, the calls and the local store. No interface in it."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "fleetd-link"
+path = "src/main.rs"
+
+# What each adds to the shipped program is in README.md. Add none without its number there.
 [dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+ring = "0.17"
+rustix = { version = "1", default-features = false, features = ["event", "net", "process", "std", "system"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
