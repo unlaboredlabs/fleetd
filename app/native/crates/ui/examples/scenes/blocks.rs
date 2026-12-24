@@ -2,6 +2,7 @@
 
 use link::json::Json;
 use link::model::*;
+use link::wire::Wire;
 use rune::{Cx, El, col};
 use ui::{State, theme};
 
@@ -159,11 +160,6 @@ fn cards(s: &State) -> Vec<Message> {
         mime: "text/csv".into(),
         bytes,
     };
-    let agent = |title: &str, state: &str| Block::Agent {
-        id: title.into(),
-        title: title.into(),
-        state: state.into(),
-    };
     vec![
         Message {
             files: vec![sheet("orders.csv", 4_310)],
@@ -178,9 +174,11 @@ fn cards(s: &State) -> Vec<Message> {
                     number: 42,
                     changes: false,
                     title: "Receipts use the store's own time zone".into(),
-                    state: "open".into(),
                 },
-                agent("Invoice email in the new format", "working"),
+                Block::Agent {
+                    id: "T701".into(),
+                    thread: false,
+                },
                 Block::File {
                     file: sheet("receipts-december.csv", 48_200),
                     caption: String::new(),
@@ -294,12 +292,6 @@ fn charts(s: &State) -> Vec<Message> {
 /// The blocks both apps are pictured with: as the hub sends them, a message of them to a line.
 fn blocks(s: &State) -> Vec<Message> {
     let json = Json::parse_str(include_str!("blocks.json")).unwrap();
-    let read = |m: Json| {
-        m.items()
-            .unwrap()
-            .map(|b| link::blocks::read(b).unwrap())
-            .collect()
-    };
     let code = says(
         s,
         1,
@@ -312,6 +304,76 @@ After |\n|---|---:|---:|\n| Unit | 41 s | 12 s |\n| e2e (webkit) | 362 s | 108 s
         .map(|m| sends(s, 3, read(m)))
         .chain([code])
         .collect()
+}
+
+fn read(blocks: Json) -> Vec<Block> {
+    let all = blocks.items().unwrap();
+    all.map(|b| link::blocks::read(b).unwrap()).collect()
+}
+
+/// The cards of what goes on elsewhere, and what the workspace answers of it.
+const LIVE: &str = include_str!("elsewhere.json");
+
+fn live(s: &State) -> Vec<Message> {
+    let chat = Json::parse_str(LIVE).and_then(|j| j.get("chat")?.items());
+    let chat = chat.unwrap().enumerate();
+    chat.map(|(i, m)| sends(s, 60 - 10 * i as i64, read(m)))
+        .collect()
+}
+
+/// Those answers come.
+fn answered(s: &mut State) {
+    use link::calls::blocks::{Heard as Of, LinksOut, OpenOut, TaskOut, Way};
+    use link::calls::{Heard, pulls};
+    let calls = Json::parse_str(LIVE).and_then(|j| j.get("calls")?.items());
+    for call in calls.unwrap() {
+        let input = |name: &str| call.get("input").and_then(|i| i.get(name));
+        let word = |name: &str| {
+            input(name)
+                .and_then(Json::str)
+                .unwrap_or_default()
+                .into_owned()
+        };
+        let output = call.get("outcome").and_then(|o| o.get("output"));
+        let heard = match &*call.get("tool").and_then(Json::str).unwrap() {
+            "pr_get" => {
+                let pull = pulls::Pull {
+                    repo: word("repo"),
+                    number: input("number").and_then(Json::u64).unwrap() as u32,
+                };
+                let one = output.and_then(pulls::One::wire).map(Box::new);
+                Heard::Pulls(pulls::Heard::One(pull, one.ok_or("Not now.".into())))
+            }
+            "task_get" => {
+                let task = output.and_then(TaskOut::wire).map(|out| out.task.into());
+                let lost = call
+                    .get("outcome")
+                    .is_some_and(|o| o.raw().contains("not_found"));
+                let trouble = Trouble::default();
+                let got = if task.is_some() || lost {
+                    Ok(task)
+                } else {
+                    Err(trouble)
+                };
+                Heard::Blocks(Of::Task(word("taskId"), got))
+            }
+            "share_links_list" => {
+                // Of a page whose card isn't on show yet they don't say that it ended.
+                let links = output.and_then(LinksOut::wire).unwrap().links;
+                fixture::then(Event::Heard(Heard::Blocks(Of::Links(links))));
+                continue;
+            }
+            _ => {
+                let restartable = output.and_then(OpenOut::wire).unwrap().restartable;
+                let way = Way::Stopped {
+                    restartable,
+                    why: None,
+                };
+                Heard::Blocks(Of::Opened(word("name"), Ok(way)))
+            }
+        };
+        s.apply(Event::Heard(heard));
+    }
 }
 
 /// A made-up photograph as a PNG, stored without compression.
@@ -393,7 +455,6 @@ fn story() -> State {
                     number: 42,
                     changes: false,
                     title: "Take the gift card off after tax".into(),
-                    state: "merged".into(),
                 }],
             ),
             mine(s, 8, "Nice. Ship it once the tests pass"),
@@ -527,8 +588,16 @@ pub const ALL: &[crate::Scene] = &[
     ("report", |_| crate::parts::ON.set("report")),
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
-    ("cards", |s| *s = chat(cards)),
+    ("cards", |s| {
+        *s = chat(cards);
+        answered(s);
+    }),
     ("blocks", |s| *s = chat(blocks)),
+    ("elsewhere", |s| {
+        *s = chat(live);
+        answered(s);
+    }),
+    ("elsewhere-reading", |s| *s = chat(live)),
     ("charts", |s| {
         *s = chat(charts);
         for i in 0..3 {

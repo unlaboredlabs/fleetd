@@ -218,6 +218,11 @@ pub fn load(name: &str, open: &str) -> State {
     s
 }
 
+/// Says this once the scene shows, a moment after what it asks as it does.
+pub fn then(event: Event) {
+    LATER.with_borrow_mut(|(_, later)| later.insert(0, (100.0, event)));
+}
+
 /// Gives the window what has come due. The clock starts with the first call.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     LATER.with_borrow_mut(|(start, later)| {
