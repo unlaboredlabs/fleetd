@@ -35,7 +35,7 @@ thread_local! {
     static LATER: RefCell<Later> = const { RefCell::new((None, Vec::new())) };
 }
 
-fn read(name: &str) -> Vec<u8> {
+pub fn read(name: &str) -> Vec<u8> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/fixtures");
     std::fs::read(format!("{dir}/{name}.json")).expect("a fixture of today's app")
 }

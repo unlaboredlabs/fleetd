@@ -1,6 +1,7 @@
 //! Every state of the interface with made-up data, for pictures and scripts without a window:
 //! `cargo run -p ui --example scenes -- --scene parts --size 1000x700 --scale 2 --snap parts.png [--theme dark]`
 
+mod cards;
 mod fixture;
 mod getting_in;
 mod parts;
@@ -11,6 +12,7 @@ use ui::State;
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     match parts::ON.get() {
         "" => ui::view(s, cx),
+        "cards" => ui::over(s, cx, cards::view),
         part => ui::over(s, cx, |s, cx| parts::view(part, s, cx)),
     }
 }
@@ -20,7 +22,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
 }
 
 /// A picture's name, and what makes the state it shows.
-type Scene = (&'static str, fn(&mut State));
+pub type Scene = (&'static str, fn(&mut State));
 
 const PARTS: &[Scene] = &[
     ("parts", |_| parts::ON.set("parts")),
@@ -34,7 +36,9 @@ fn main() {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
-        scenes: [PARTS, getting_in::ALL, fixture::ALL].concat().leak(),
+        scenes: [PARTS, getting_in::ALL, fixture::ALL, cards::ALL]
+            .concat()
+            .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
     .run();

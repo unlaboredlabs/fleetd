@@ -45,6 +45,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .w_full()
         .h_full()
         .child(page)
+        .children(screens::cards::layer(s, cx))
         .children(kit::menu::layer(s, cx))
         .children(kit::toast::layer(s, cx))
 }
