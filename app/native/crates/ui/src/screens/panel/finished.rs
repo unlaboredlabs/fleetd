@@ -11,11 +11,11 @@ use super::page::{self, Page};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::Selects;
+use crate::kit::{Button, Kind, Selects};
 use crate::screens::chat::{self, blocks};
 use crate::screens::chat::markdown;
 use crate::screens::chat::prose::{self, Ink};
-use crate::screens::pulls;
+use crate::screens::{Place, go, pulls};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A file's words stand in as far as those of one that opens.
@@ -140,10 +140,11 @@ fn head(s: &App, look: &Look, task: &Task) -> El {
     // Its pull request and not its branch, which carries a name nobody gave it.
     let pr = pull(task).map(|(repo, number)| page::pull(look, &of.bot, &repo, number, None));
     let told = of.thread.as_ref().map(|thread| page::told(look, &of.bot, thread, &lane.role));
-    let links = (pr.is_some() || told.is_some()).then(|| {
+    let replay = replay(s, look, task);
+    let links = (pr.is_some() || told.is_some() || replay.is_some()).then(|| {
         // A quiet button's words, not its unseen edge, stand in line with the title.
         let quiet = pr.is_none();
-        let links = row().w_full().flex_wrap().gap(4.0).items_center().children(pr).children(told);
+        let links = row().w_full().flex_wrap().gap(4.0).items_center().children(pr).children(told).children(replay);
         if quiet { links.ml(-10.0) } else { links }
     });
     page::head(look)
@@ -151,6 +152,20 @@ fn head(s: &App, look: &Look, task: &Task) -> El {
         .child(page::title(look, &of.title))
         .children(page::origin(s, look, &of.bot, Some(&of.order), of.size.as_deref()))
         .children(links)
+}
+
+/// What its screens kept: the newest opens.
+fn replay(s: &App, look: &Look, task: &Task) -> Option<El> {
+    let all = s.screens.sessions.of(&task.of.bot).iter();
+    let mut kept = all.filter(|x| x.task.as_deref() == Some(&*task.of.id) && !x.files.is_empty());
+    let newest = kept.next()?;
+    let label = match kept.count() {
+        0 => "Replay its screen".to_string(),
+        more => format!("Replay its screens ({})", more + 1),
+    };
+    let place = Place::Live(newest.bot.clone(), newest.id.clone());
+    let press = move |s: &mut App, tx: &mut Tx| go(s, place.clone(), tx);
+    Some(Button::new(look.t, look.still, "page.replay", label, Kind::Quiet, press).build())
 }
 
 /// A quiet label over what it names.

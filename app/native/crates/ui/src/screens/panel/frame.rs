@@ -3,7 +3,7 @@
 use link::json::{Json, Obj};
 use rune::{Cx, El, Key, KeyEvent, Phase, Tx, col, el, row, text};
 
-use super::{Tab, look::Look, simple};
+use super::{Tab, look::Look, phone, simple};
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::screens::chat::composer;
@@ -35,12 +35,13 @@ pub struct Frame {
     pub wide: Option<f32>,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Agents, "agents"),
     (Tab::Shipping, "shipping"),
     (Tab::Plan, "plan"),
     (Tab::Artifacts, "artifacts"),
     (Tab::Pinned, "pinned"),
+    (Tab::Phone, "phone"),
     (Tab::History, "history"),
 ];
 
@@ -283,6 +284,15 @@ fn heads(s: &App) -> Vec<Head> {
             "Pinned",
             &icons::PIN,
             "The messages pinned in this chat, the same for everyone in it.",
+            0,
+        ));
+    }
+    if phone::any(s) || Frame::of(s).tab == Tab::Phone {
+        out.push(head(
+            Tab::Phone,
+            "Phone",
+            &icons::SMARTPHONE,
+            "The real iPhone plugged into a Mac, which agents borrow one at a time: who holds it, live, and its earlier uses.",
             0,
         ));
     }
