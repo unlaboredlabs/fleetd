@@ -44,7 +44,13 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     cx.help_look(theme::help(theme::of(cx)));
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
-    let root = rune::col().w_full().h_full();
+    let root = rune::col()
+        .w_full()
+        .h_full()
+        .on_window_focus(|s: &mut State, on, tx: &mut Tx| {
+            kit::toast::front(s, on, tx);
+            screens::front(s, on, tx);
+        });
     let root = root.child(page);
     kit::cover::front(|| {
         root.children(screens::cards::layer(s, cx))
