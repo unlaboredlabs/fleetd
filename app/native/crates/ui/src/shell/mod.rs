@@ -151,7 +151,11 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
 /// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
-        return screens::view(s, cx);
+        let page = col().w_full().h_full().child(screens::view(s, cx));
+        return page.children(
+            cfg!(target_os = "macos")
+                .then(|| moves(el().key("window.top").absolute(0.0, 0.0).w_full().h(28.0))),
+        );
     }
     let t = theme::of(cx);
     let main = col()
@@ -171,6 +175,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(main.border_sides([0.0, 0.0, 0.0, 1.0], t.hairline))
         .child(edge(s, t))
         .children(naming)
+}
+
+/// A Mac's window has no title bar of its own: what lies along its top moves it, and a double press there zooms it. Its
+/// buttons keep their presses.
+pub(crate) fn moves(el: El) -> El {
+    if cfg!(target_os = "macos") {
+        el.window_drag()
+    } else {
+        el
+    }
 }
 
 /// Where the sidebar meets the screen: eight points to take it by, a line that shows once the pointer is on it.
