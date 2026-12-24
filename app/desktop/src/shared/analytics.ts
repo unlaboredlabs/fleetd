@@ -86,7 +86,7 @@ profiles projectModel projects projects.module prose provided providers python q
 role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
-tsx typescript ui under undo-2 useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
+tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
 wake web when whoMergesModel windows words workspaces yaml
 `.trim().split(/\s+/u).map((name) => `${name}.js`));
 export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
