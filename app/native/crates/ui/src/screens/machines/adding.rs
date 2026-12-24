@@ -3,12 +3,12 @@
 //! It is a card over the list, behind the page's button, and over a machine's own page for its Repair. One that goes on
 //! in the workspace, or failed and wasn't left, shows by itself.
 
-use link::calls::machines::{Act, Found, From, How, Plan, Run, Standing, Step, StepState};
+use link::calls::machines::{Act, Found, From, HERE, Here, How, Plan, Run, Standing, Step, StepState};
 use link::model::Trouble;
 use rune::{Cx, El, Tx, col, row, text};
 
 use super::look::{capital, sentence};
-use super::{State, act, busy, command, joins, open};
+use super::{State, act, busy, command, here, joins, open};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
 use crate::icons;
@@ -22,9 +22,12 @@ pub(super) struct Mine {
     pub view: Option<View>,
     /// The ways in stand behind what is on show; without them, what goes back is the page.
     pub ways: bool,
-    runs: Option<Vec<Run>>,
-    /// The run that was left.
-    left: Option<String>,
+    /// This computer's own first, then the workspace's.
+    pub runs: Option<Vec<Run>>,
+    /// The runs that were left.
+    pub left: Vec<String>,
+    /// What this computer is.
+    pub here: Option<Here>,
     plan: Option<Plan>,
     /// The steps show what they run.
     commands: bool,
@@ -56,20 +59,29 @@ impl Mine {
         (self.view, self.plan, self.commands, self.joins) = (view, None, false, Default::default());
     }
 
+    /// The run on show doesn't come back by itself.
+    fn done_with(&mut self) {
+        if let Some(View::Run(id)) = &self.view {
+            self.left.push(id.clone());
+        }
+    }
+
     /// The run that goes on, or the newest if it failed, so its Retry is a click away.
-    fn follow(&mut self) {
+    pub fn follow(&mut self) {
         let all = self.runs.as_deref().unwrap_or_default();
         let going = all.iter().find(|r| r.state == How::Running);
         let run = going.or_else(|| all.first().filter(|r| r.state == How::Failed));
-        let run = run.filter(|r| self.left.as_ref() != Some(&r.id));
+        let run = run.filter(|r| !self.left.contains(&r.id));
         if let Some(run) = run.filter(|_| self.view.is_none()) {
             self.view = Some(View::Run(run.id.clone()));
         }
     }
 }
 
-pub(super) fn runs(s: &mut App, runs: Vec<Run>) {
+pub(super) fn runs(s: &mut App, mut runs: Vec<Run>) {
     let mine = &mut s.screens.machines;
+    let own = mine.adds.runs.take().into_iter().flatten().find(|r| r.id == HERE);
+    runs.splice(..0, own);
     mine.adds.runs = Some(runs);
     if mine.open.is_none() {
         mine.adds.follow();
@@ -78,7 +90,7 @@ pub(super) fn runs(s: &mut App, runs: Vec<Run>) {
 
 /// The one just started: it is on show unless the person went elsewhere meanwhile.
 pub(super) fn run(mine: &mut Mine, run: Run) {
-    if matches!(mine.view, Some(View::Plan(_) | View::Run(_))) {
+    if matches!(mine.view, Some(View::Choose | View::Plan(_) | View::Run(_))) {
         mine.goes(Some(View::Run(run.id.clone())));
     }
     let all = mine.runs.get_or_insert_default();
@@ -116,7 +128,7 @@ pub(super) fn repair(s: &mut App, id: &str, tx: &mut Tx) {
     joins::opens_line(s, Some(id.into()), false, tx);
 }
 
-fn has_hosts(s: &App) -> bool {
+pub(super) fn has_hosts(s: &App) -> bool {
     about(s).serves("machine_hosts")
 }
 
@@ -129,9 +141,7 @@ fn plans(s: &mut App, host: Found, tx: &mut Tx) {
 
 fn close(s: &mut App, tx: &mut Tx) {
     let mine = &mut s.screens.machines.adds;
-    if let Some(View::Run(id)) = &mine.view {
-        mine.left = Some(id.clone());
-    }
+    mine.done_with();
     mine.leave();
     let to = if s.screens.machines.on().is_some() { "machine.repair" } else { "hub.add-machine" };
     tx.focus_when_shown(to, tx.by_keys());
@@ -143,6 +153,7 @@ fn back(s: &mut App, tx: &mut Tx) {
     if !mine.ways {
         return close(s, tx);
     }
+    mine.done_with();
     let (view, to) = match mine.view {
         Some(View::Plan(_)) => (View::Hosts, "add.back"),
         _ => (View::Choose, "add.close"),
@@ -197,6 +208,7 @@ fn choose(s: &App, cx: &Cx<App>) -> El {
     };
     let mut out = card(cx, "Add machine").intro(line);
     out = out.aside(kit::icon_button(cx, "add.close", &icons::X, "Close", 28.0, close));
+    out = out.child(here::row(s, cx)).children(not_started(s, cx));
     if has_hosts(s) {
         let go = |s: &mut App, tx: &mut Tx| {
             s.screens.machines.adds.goes(Some(View::Hosts));
@@ -377,7 +389,9 @@ fn over_ssh(host: &str, message: &str) -> Option<(String, String)> {
 /// How a run goes, or went.
 fn goes(s: &App, cx: &Cx<App>, run: &Run) -> El {
     let (mine, name) = (&s.screens.machines, &run.machine);
+    let own = run.id == HERE;
     let title = match &run.host {
+        None if own => format!("{name}, this computer"),
         None => format!("{name}, the workspace's own machine"),
         Some(host) if host == name => name.clone(),
         Some(host) => format!("{name} · {host}"),
@@ -388,7 +402,9 @@ fn goes(s: &App, cx: &Cx<App>, run: &Run) -> El {
         How::Done => format!("{name} is set up; waiting for it to come online."),
         _ => format!("Adding {name}. You can leave this page: it carries on, and comes back here."),
     };
-    let mut out = card(cx, title).intro(line).child(steps(s, cx, &run.steps));
+    let mut all = run.steps.clone();
+    all.extend(own.then(|| here::waits(run, online(mine, name))));
+    let mut out = card(cx, title).intro(line).child(steps(s, cx, &all));
     if run.state == How::Failed {
         let t = theme::of(cx);
         let first = run.message.as_deref().and_then(|m| m.lines().next()).map(sentence).unwrap_or_default();
@@ -402,7 +418,11 @@ fn goes(s: &App, cx: &Cx<App>, run: &Run) -> El {
         How::Failed => {
             let again = Act::Add(run.host.clone());
             let able = live(s) && !busy(s, |a| *a == again);
-            let go = move |s: &mut App, _: &mut Tx| act(s, again.clone());
+            let name = name.clone();
+            let go = move |s: &mut App, _: &mut Tx| match own {
+                true => here::join(s, name.clone()),
+                false => act(s, again.clone()),
+            };
             let retry = kit::button(cx, "add.retry", "Retry", Kind::Primary, go).disabled(!able).build();
             out.child(foot([retry, back_button(cx)])).into()
         }

@@ -301,7 +301,7 @@ fn body(p: &Paper, ci: Rc<Ci>, runner: bool) -> El {
     reads(
         body,
         t,
-        over,
+        p.s.aimed(KEY),
         how,
         move |x, y| near(&ci, &slots, &axis, [x, y]),
         move |i| {

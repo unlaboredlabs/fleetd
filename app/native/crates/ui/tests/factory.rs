@@ -189,3 +189,49 @@ fn a_day_is_picked_by_key() {
     w.press("factory.list.all");
     assert!(w.at("factory.list.all").is_none());
 }
+
+#[test]
+fn agent_time_is_offered_only_where_it_is_built() {
+    let w = Window::new(1);
+    let built = ui::screens::has(&ui::screens::Place::Time(None));
+    assert_eq!(w.at("factory.tabs/Agent time").is_some(), built);
+}
+
+#[test]
+fn a_day_is_let_go_of_by_the_same_press_in_place() {
+    let mut w = Window::new(5);
+    let picked = |w: &Window| w.at("factory.list.all").is_some();
+    w.rt.update(|_, tx| tx.focus("factory.lead", true));
+    w.later();
+    w.key(Key::End);
+    for on in [true, false, true] {
+        w.key(Key::Enter);
+        assert_eq!(picked(&w), on, "by key");
+    }
+    let mut w = Window::new(5);
+    let [x, y, wide, high] = w.at("factory.lead").expect("the chart");
+    let (x, y) = (x + wide - 60.0, y + high / 2.0);
+    w.rt.pointer_move(x, y);
+    w.later();
+    for on in [true, false, true] {
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.later();
+        assert_eq!(picked(&w), on, "by pointer");
+        // The same days read anew don't take the day from under the pointer.
+        w.hear(Ok(Arc::new(figures(5))));
+    }
+}
+
+#[test]
+fn a_dialog_goes_with_its_screen() {
+    let mut w = Window::new(5);
+    w.press("factory.lead.about");
+    assert!(w.at("factory.about").is_some());
+    w.rt.update(|s, _| s.turn(Screen::Chat));
+    w.later();
+    assert!(w.at("factory.about").is_none(), "not over the next screen");
+    w.rt.update(|s, _| s.turn(Screen::Factory));
+    w.later();
+    assert!(w.at("factory.about").is_none(), "nor back with its own");
+}

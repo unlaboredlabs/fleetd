@@ -221,3 +221,46 @@ fn a_machine_that_started_again_without_being_missed_is_back() {
     t.frame(&live("2026-01-01T00:05:00Z"));
     assert_eq!(t.table.said, [Heard::Back("devbox".into())]);
 }
+
+fn moves(phase: &str, more: &str) -> String {
+    format!(r#"{{"move":{{"phase":"{phase}","machines":[]{more}}}}}"#)
+}
+
+#[test]
+fn a_move_is_read_each_second_in_its_sheet_and_seldom_while_there_is_none() {
+    let mut t = Desk::<Area>::default();
+    let waits = |t: &Desk<Area>| t.table.later.last().unwrap().0.as_secs();
+    t.ask(Ask::Show(vec![What::Move]));
+    t.answer("hub_move_status", &moves("idle", ""));
+    assert_eq!(waits(&t), 300);
+    t.ask(Ask::Show(vec![What::Status, What::Move]));
+    t.ask(Ask::Near(true));
+    t.answer("hub_move_status", &moves("idle", ""));
+    assert_eq!(waits(&t), 1);
+    t.ask(Ask::Near(false));
+    t.answer("hub_move_status", &moves("uploading", r#","bytes":5,"totalBytes":10"#));
+    assert_eq!(waits(&t), 30);
+}
+
+fn hands(t: &mut Desk<Area>, input: &str) {
+    t.table.later.push((Duration::ZERO, Tag::Hand(Ok(Secret::new(input)))));
+    t.back();
+}
+
+#[test]
+fn the_key_goes_from_its_reading_into_the_one_call_and_nowhere_else() {
+    let mut t = Desk::<Area>::default();
+    hands(&mut t, r#"{"key":"made-up"}"#);
+    let input = t.answer("hub_move_start", &moves("packing", r#","team":"Acme""#));
+    assert_eq!(input, r#"{"key":"made-up"}"#);
+    let said = format!("{:?}{:?}", t.table.said, t.table.kept);
+    assert!(said.contains("Packing") && !said.contains("made-up"), "{said}");
+    assert!(!format!("{:?}", Ask::MoveInto("https://acme.fleetd.dev".into())).contains("made-up"));
+
+    // Refused, it is the person's to press again.
+    hands(&mut t, "{}");
+    t.refuse("hub_move_start", CallError::offline());
+    t.connected(false);
+    t.connected(true);
+    assert!(t.table.calls.iter().all(|c| c.0 != "hub_move_start"));
+}

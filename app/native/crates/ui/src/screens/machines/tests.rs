@@ -34,10 +34,13 @@ const BOXES: &str = r#"{"boxPubKey":"hlLeW6mod+bgBTbWuOfMEw==","placing":true,"l
 const UPDATE: &str = r#"{"ready":"0.9.1","settings":{"auto":false,"drainMinutes":60,"speed":"steady"}}"#;
 
 mod adding;
+mod here;
 mod joins;
+mod moving;
 
 struct Window {
-    rt: Runtime<App>,
+    /// Boxed: a few of them in one test are more than its thread's stack holds.
+    rt: Box<Runtime<App>>,
     sent: Receiver<Command>,
     at: f64,
 }
@@ -71,7 +74,7 @@ fn window(admin: bool, cloud: bool) -> Window {
         hear(&mut s, What::Update, UPDATE);
     }
     let rt = Runtime::new(s, crate::view, (1180.0, 820.0), Env::new(false, 1.0));
-    let mut w = Window { rt, sent, at: 0.0 };
+    let mut w = Window { rt: Box::new(rt), sent, at: 0.0 };
     settings::show(&mut w.rt.state, Page::Machines);
     w.frames();
     w
@@ -186,8 +189,8 @@ fn a_member_has_no_machines_page() {
         let mut w = window(false, cloud);
         assert_eq!(w.rt.state.screens.settings.page, Page::General);
         assert!(!w.there("page.Machines"));
-        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.is_empty());
-        assert!(!w.asked().iter().any(read), "nothing of it is read for them");
+        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.iter().all(|w| *w == What::Move));
+        assert!(!w.asked().iter().any(read), "nothing of its pages is read for them");
     }
 }
 
@@ -198,9 +201,9 @@ fn the_list_says_how_each_stands_and_reads_only_what_the_workspace_has() {
     for says in ["The disk is full", "Claude isn't logged in", "Agents' Mac", "Offline since", "Update available"] {
         assert!(words.contains(says), "{says} in {words}");
     }
-    // Machines being added are followed wherever they can be.
+    // Machines being added are followed wherever they can be, and whether it moved.
     let of = |w: &mut Window| match &w.asked()[..] {
-        [Ask::Show(what)] => what.iter().copied().filter(|w| *w != What::Runs).collect::<Vec<_>>(),
+        [Ask::Show(what)] => what.iter().copied().filter(|w| !matches!(w, What::Runs | What::Move)).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     let all = [What::Status, What::Roles, What::Checks, What::Hosts, What::Setup, What::Boxes, What::Update];
