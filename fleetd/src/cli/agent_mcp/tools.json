@@ -20,7 +20,9 @@
       "type": "string"
      },
      "model": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 210
      },
      "notDuplicateOf": {
       "description": "Refused ids (T12, C7).",
@@ -103,7 +105,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [
@@ -2264,7 +2266,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [

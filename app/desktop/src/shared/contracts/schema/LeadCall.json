@@ -4025,10 +4025,8 @@
           "type": "array"
         },
         "model": {
-          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted.",
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string"
+          "$ref": "defs.json#/$defs/ModelName",
+          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted."
         },
         "nonBlocking": {
           "maximum": 9007199254740991,
@@ -4525,8 +4523,7 @@
           "default": "write"
         },
         "model": {
-          "pattern": "^[a-z0-9][a-z0-9./_-]{0,63}$",
-          "type": "string"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "notDuplicateOf": {
           "description": "A writer refused as a possible duplicate: the ids it was refused for (`T12`, `C7`), when this is different\nwork. Needs `notDuplicateWhy`.",
@@ -4609,9 +4606,7 @@
             "type": "object",
             "properties": {
               "model": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+                "$ref": "defs.json#/$defs/ModelName"
               },
               "effort": {
                 "enum": [
@@ -5208,9 +5203,7 @@
             "type": "object",
             "properties": {
               "model": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+                "$ref": "defs.json#/$defs/ModelName"
               },
               "effort": {
                 "enum": [

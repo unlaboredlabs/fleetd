@@ -125,12 +125,16 @@ for (const kind of ["chat", "responses", "messages"] as const)
     expect(devbox.summary(id)).toMatchObject({ model: MODEL, leadModel: MODEL });
     expect(devbox.summary(id).usageAccount).toBeUndefined();
 
-    await devbox.send(id, 2, "Wait.");
+    await devbox.send(id, 2, "Wait.", { leadGroup: "ada", mode: "boundary" });
     await until("the command runs", () => end.asked.length === 3);
     await Bun.sleep(300);
-    await devbox.send(id, 3, "STEER-1", { mode: "boundary" });
+    await devbox.send(id, 3, "STEER-1", { leadGroup: "ada", mode: "boundary" });
     expect(await devbox.ended(id, 3)).toMatchObject({ status: "completed" });
     expect(await devbox.ended(id, 2)).toMatchObject({ end: "superseded", supersededBy: `${id}-3` });
+
+    // The very next request after the tool sees the new message exactly once.
+    expect(end.asked).toHaveLength(4);
+    expect(end.asked[3]!.text.match(/STEER-1/g)).toHaveLength(1);
 
     await devbox.send(id, 4, "STOP-ME");
     await until("the endpoint is asked", () => end.asked.at(-1)!.text.includes("STOP-ME"));

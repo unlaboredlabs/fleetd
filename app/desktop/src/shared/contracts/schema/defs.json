@@ -1428,7 +1428,7 @@
     "ChatChip": {
       "type": "object",
       "properties": {
-        "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "model": { "$ref": "#/$defs/ModelName" },
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
         "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "start": { "type": "integer", "minimum": 0 },
@@ -3889,6 +3889,10 @@
         "people",
         "fleetd"
       ],
+      "type": "string"
+    },
+    "ModelName": {
+      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
       "type": "string"
     },
     "NotifyPolicy": {
