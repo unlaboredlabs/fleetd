@@ -431,6 +431,8 @@ export type Activity = {
   /** Its last try failed: why, and when it is tried again by itself. */
   failed?: StartFailed;
   text: string;
+  /** How long a whole start like this one usually takes, measured from starts that went through; absent without enough. */
+  usualMs?: number;
 };
 
 export type ActivityNow = {

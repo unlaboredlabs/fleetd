@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
-import { failedReason } from "../agent/model";
+import { agentStatus, failedReason } from "../agent/model";
 import { createRefusal, deleteConfirmed, deleteWords, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
@@ -51,6 +51,18 @@ describe("Delete", () => {
     expect(deleteConfirmed("Storefront", "storefront")).toBe(false);
     expect(deleteConfirmed("  storefront ", "storefront")).toBe(true);
     expect(deleteConfirmed("", " ")).toBe(false);
+  });
+});
+
+describe("agentStatus", () => {
+  it("says what an agent's start is at and how long that usually takes, then that it takes longer", () => {
+    const row = (extra: object = {}) =>
+      ({ status: "starting", live: { laneId: "l", status: "starting", activity: { since: AT, activity: { kind: "starting", text: "Starting its computer", startedAt: AT, usualMs: 42_000, ...extra } } } }) as never;
+    const at = (seconds: number) => Date.parse(AT) + seconds * 1000;
+    expect(agentStatus(row(), at(10))).toBe("Starting its computer, usually about 40 seconds");
+    expect(agentStatus(row(), at(190))).toBe("Starting its computer, longer than usual, 3 min so far");
+    expect(agentStatus(row({ usualMs: undefined }), at(10))).toBe("Starting its computer");
+    expect(agentStatus({ status: "starting" }, at(10))).toBe("Starting");
   });
 });
 

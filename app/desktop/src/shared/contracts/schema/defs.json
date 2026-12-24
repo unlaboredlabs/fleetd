@@ -237,6 +237,11 @@
             "text": {
               "maxLength": 120,
               "type": "string"
+            },
+            "usualMs": {
+              "description": "How long a whole start like this one usually takes, measured from starts that went through; absent without enough.",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [

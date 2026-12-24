@@ -72,7 +72,7 @@ export function SteadyActivityLine({ line }: { line: Line }) {
  */
 export function ActivityLine({ line: given }: { line: Line }) {
   const skew = useDataIf((d) => d?.live.skewMs ?? 0);
-  const line = atTime(given, useNow(given.since !== undefined, 60_000) + skew);
+  const line = atTime(given, useNow(given.since !== undefined || given.start !== undefined, given.start === undefined ? 60_000 : 5_000) + skew);
   const scan = useBeatRef<HTMLSpanElement>(line.thinking);
   return (
     // Thinking, its words carry the sweep (base.css): alive, without a letter changing.

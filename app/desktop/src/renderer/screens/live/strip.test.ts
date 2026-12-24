@@ -5,6 +5,8 @@ import type { AgentLane, PrRef } from "./contracts";
 import { tickFor } from "./AgentRows";
 import { heightsOf, levelOf } from "./PixelStrip";
 import { doingWords, selectStrip, sparkAt, stripHeadline, stripOf } from "./strip";
+import { nowLine } from "../agents/model";
+import { atTime, describe as describeLane } from "./words";
 import { checksProgress, idleWords, mergeWords } from "./waits";
 import { withoutOldChecks } from "./words";
 
@@ -160,6 +162,31 @@ describe("doingWords", () => {
     expect(doingWords({ role: "implementer" }, line("reading", "strip.ts"))).toBe("reading code");
     expect(doingWords({ role: "implementer" }, line("searching for", "spark"))).toBe("searching the code");
     expect(doingWords({ role: "implementer" }, line("running", "review.sh"))).toBe("running a script");
+  });
+});
+
+describe("an agent whose computer starts", () => {
+  const AT = "2026-10-28T10:00:00.000Z";
+  const starting = (over: object = {}): AgentLane =>
+    lane({ laneId: "s", status: "starting", live: { activity: { since: AT, activity: { kind: "starting", text: "Starting its computer", startedAt: AT, usualMs: 42_000, ...over } } } } as never);
+  const after = (l: AgentLane, seconds: number) => atTime(describeLane(l), Date.parse(AT) + seconds * 1000).words;
+
+  it("says the usual time, as measured, then that it takes longer than usual", () => {
+    expect(after(starting(), 10)).toBe("starting its computer · usually about 40 seconds");
+    expect(after(starting(), 55)).toBe("starting its computer · usually about 40 seconds");
+    expect(after(starting(), 150)).toBe("starting its computer · longer than usual, 2 min so far");
+    expect(after(starting({ usualMs: 170_000 }), 150)).toBe("starting its computer · usually about 3 minutes");
+  });
+
+  it("promises no time without a measured one, and none for a try that failed", () => {
+    expect(after(starting({ usualMs: undefined }), 10)).toBe("starting its computer");
+    expect(after(starting({ usualMs: undefined }), 150)).toBe("starting its computer · 2 min so far");
+    expect(after(starting({ failed: { reason: "At capacity" }, text: "Waiting for a free computer" }), 150)).toBe("waiting for a free computer");
+  });
+
+  it("says its newest step where the lane only knows that it starts", () => {
+    const step = { kind: "action", id: "a", at: AT, action: { id: "a", kind: "other", status: "running", summary: "Starting its computer" } } as never;
+    expect(nowLine(describeLane(lane({ laneId: "s", status: "starting" })), [step]).words).toBe("Starting its computer");
   });
 });
 

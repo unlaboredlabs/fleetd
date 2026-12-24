@@ -1356,6 +1356,13 @@ export class Chat {
     this.waitEndedNotice.set(k, notice);
   }
 
+  /** Whether the project's lead has written anything in its chat. */
+  leadWrote(r: ProjectRef): boolean {
+    return this.db.conn
+      .query("SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.author') = 'lead' LIMIT 1")
+      .get(r.machineId, r.projectId) !== null;
+  }
+
   /** Hub epoch ms of the newest visible final lead reply (ignoring open cards/history), or undefined. */
   private lastLeadReplyMs(r: ProjectRef): number | undefined {
     const row = this.db.conn
