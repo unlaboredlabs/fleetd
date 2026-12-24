@@ -179,6 +179,7 @@ export {
   botName,
   busy as createBusy,
   createStep,
+  failedWords,
   initialCreate,
   needsUpdate,
   outcomeLine,

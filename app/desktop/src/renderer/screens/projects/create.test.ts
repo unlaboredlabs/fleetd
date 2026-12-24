@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createStep, initialCreate, type Call, type CreateState, type Draft, type Outcome } from "./create";
+import { createStep, failedWords, initialCreate, type Call, type CreateState, type Draft, type Outcome } from "./create";
 import { repoSearch } from "./discovery";
 
 const live: CreateState = { ...initialCreate, live: true };
@@ -47,14 +47,25 @@ describe("a create whose answer was lost", () => {
     return createStep(s, { t: "answer", call: calls[0] as Call, outcome: { ok: false, error: { code, message: "No answer." } } })[0];
   };
 
-  it("goes on with the bot once the workspace lists it: its repos are added, and no second bot is made", () => {
-    const lost = lose("disconnected");
-    expect(lost.phase.kind).toBe("failed");
-    const [s, calls] = createStep(lost, { t: "listed", projects: [bot("old", "Shop"), bot("new", "Shop")] });
+  it("shows a new bot with its name, and adds the repos only once the person says it is theirs", () => {
+    const [seen, none] = createStep(lose("disconnected"), { t: "listed", projects: [bot("old", "Shop"), bot("new", "Shop")] });
+    expect(none).toEqual([]);
+    expect(seen.phase.kind).toBe("failed");
+    expect(failedWords(seen, "Shop")).toEqual({ title: "Shop is there now", adopt: "Add its repos" });
+    const [s, calls] = createStep(seen, { t: "adopt" });
     expect(s.phase).toMatchObject({ kind: "made", bot: { project: { projectId: "new" } } });
     expect(calls).toEqual([expect.objectContaining({ kind: "repo", input: { machineId: "hosted", projectId: "new", url: "acme/shop" } })]);
-    // Listed again: nothing more goes out.
+    // Pressed or listed again: nothing more goes out.
+    expect(createStep(s, { t: "adopt" })[1]).toEqual([]);
     expect(createStep(s, { t: "snapshot", projects: [bot("new", "Shop")] })[1]).toEqual([]);
+  });
+
+  it("leaves somebody else's bot with the same name alone, and forgets one that is gone", () => {
+    const [seen] = createStep(lose("timeout"), { t: "snapshot", projects: [bot("theirs", "Shop")] });
+    expect(createStep(seen, { t: "back" })).toEqual([expect.objectContaining({ phase: { kind: "form" } }), []]);
+    const [gone] = createStep(seen, { t: "listed", projects: [bot("old", "Shop")] });
+    expect(failedWords(gone, "Shop")).toEqual({ title: "Couldn't create Shop" });
+    expect(createStep(gone, { t: "adopt" })).toEqual([gone, []]);
   });
 
   it("stays failed when only the bots from before are there, or another name's", () => {

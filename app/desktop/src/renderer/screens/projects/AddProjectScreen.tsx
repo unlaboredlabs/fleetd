@@ -13,7 +13,7 @@ import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
 import { discovery as discoveryOf, orList, projectHome, pickLabel, refusedRepo, repoSearch, target, type Discovery, type Worker } from "./discovery";
-import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
+import { botAtFolder, botHolding, botName, busy, failedWords, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -30,6 +30,7 @@ import { NAME_MAX, nameProblem } from "./model";
 import { NO_FOLDERS, otherHost, tilde } from "./source";
 import {
   addRepo,
+  adopt,
   back,
   closeAddProject,
   create,
@@ -62,7 +63,7 @@ export function AddProjectScreen() {
     phase.kind === "form"
       ? "New bot"
       : phase.kind === "failed"
-        ? `Couldn't create ${phase.title}`
+        ? failedWords(ui.add, phase.title).title
         : phase.kind === "creating"
           ? `Creating ${phase.title}`
           : busy(ui.add)
@@ -98,7 +99,7 @@ export function AddProjectScreen() {
             {phase.kind === "form" ? <HubPick /> : null}
           </div>
           <Discoveries onFound={onFound} />
-          {phase.kind === "form" ? <Form ui={ui} d={found[hub.id] ?? null} field={field} /> : phase.kind === "failed" ? <Failed message={phase.message} fix={phase.fix} /> : <Progress ui={ui} />}
+          {phase.kind === "form" ? <Form ui={ui} d={found[hub.id] ?? null} field={field} /> : phase.kind === "failed" ? <Failed message={phase.message} fix={phase.fix} goOn={failedWords(ui.add, phase.title).adopt} /> : <Progress ui={ui} />}
         </D.Content>
       </D.Portal>
     </D.Root>
@@ -549,7 +550,8 @@ function BrowseButton() {
   );
 }
 
-function Failed({ message, fix }: { message: string; fix: string | undefined }) {
+/** `goOn`: the button that goes on with a bot seen since, after a lost answer. */
+function Failed({ message, fix, goOn }: { message: string; fix: string | undefined; goOn: string | undefined }) {
   return (
     <>
       <div className={s.body} data-screen="projects.add.error" role="alert">
@@ -566,9 +568,14 @@ function Failed({ message, fix }: { message: string; fix: string | undefined }) 
         <div className={s.actions}>
           <span className={s.spacer} />
           <Button onClick={closeAddProject}>Cancel</Button>
-          <Button variant="primary" onClick={back}>
+          <Button variant={goOn === undefined ? "primary" : "secondary"} onClick={back}>
             Back
           </Button>
+          {goOn === undefined ? null : (
+            <Button variant="primary" onClick={adopt}>
+              {goOn}
+            </Button>
+          )}
         </div>
       </div>
     </>

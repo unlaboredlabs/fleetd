@@ -8,7 +8,7 @@ import { useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState } from "../../src/data/store";
 import { toast } from "../../ui";
 import type { Machine } from "./contracts";
-import { awaited, botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
+import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -236,8 +236,8 @@ export const showAddProject = (): void => {
 /** Esc, Cancel, Done, or a bot opened from it: the screen behind is as it was. */
 export const closeAddProject = (): void => {
   if (!ui.open) return;
-  // A finished or untouched dialog starts fresh next time; one still adding, or whose bot may still come, goes on out of sight.
-  if (busy(ui.add) || awaited(ui.add)) {
+  // A finished or untouched dialog starts fresh next time; one still adding keeps going out of sight.
+  if (busy(ui.add)) {
     set({ ...ui, open: false });
     return;
   }
@@ -321,6 +321,9 @@ export const refuseCreate = (why: string): void => set({ ...ui, refused: why });
 export const retryRepo = (key: string, use?: CopyChoice): void => dispatch(use === undefined ? { t: "retry", key } : { t: "retry", key, use });
 
 export const dismissRepo = (key: string): void => dispatch({ t: "dismiss", key });
+
+/** The bot seen after a lost answer is the person's: its repos go on. */
+export const adopt = (): void => dispatch({ t: "adopt" });
 
 export const back = (): void => dispatch({ t: "back" });
 

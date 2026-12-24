@@ -125,9 +125,10 @@ export type Phase =
   | { readonly kind: "creating"; readonly title: string; readonly known: ReadonlyArray<string> }
   /**
    * The bot wasn't made; Back goes to the form as it was. `lost`: the answer never came, so it may have been: the bots
-   * there were before, to tell it from once the workspace lists it.
+   * there were before, to tell a new one from. `seen`: a new one with its name, which may be somebody else's: nothing
+   * goes to it until the person says it is theirs (`adopt`).
    */
-  | { readonly kind: "failed"; readonly title: string; readonly message: string; readonly fix?: string; readonly lost?: ReadonlyArray<string> }
+  | { readonly kind: "failed"; readonly title: string; readonly message: string; readonly fix?: string; readonly lost?: ReadonlyArray<string>; readonly seen?: Bot }
   /** The bot is made; its repos are being added, or are. */
   | { readonly kind: "made"; readonly bot: Bot };
 
@@ -162,6 +163,8 @@ export type CreateMsg =
   | { readonly t: "retry"; readonly key: string; readonly use?: CopyChoice }
   /** A failed row taken out of the list: nothing on the hub changes. */
   | { readonly t: "dismiss"; readonly key: string }
+  /** The bot seen after a lost answer is the person's: go on with it. */
+  | { readonly t: "adopt" }
   | { readonly t: "back" }
   | { readonly t: "reset" };
 
@@ -171,7 +174,7 @@ export type Step_ = readonly [CreateState, ReadonlyArray<Call>];
 const CONNECTION = new Set(["disconnected", "offline", "timeout"]);
 const EARLY_MAX = 64;
 const LOST_CREATE = "Lost the connection to the workspace before it answered.";
-const LOST_CREATE_FIX = "If the bot was made, it opens with its repos once the workspace is back; else create it again.";
+const LOST_CREATE_FIX = "If the bot was made, it shows here once the workspace is back; else create it again.";
 const LOST_REPO = "Lost the connection: it shows here once the workspace is back.";
 
 const str = (data: unknown, key: string): string | undefined => {
@@ -328,16 +331,21 @@ const onEvent = (s: CreateState, e: HubEvent): CreateState => {
   return withJob(s, job.key, (j) => ({ key: j.key, draft: j.draft, state: failed(f.message, f.fix, f.code === "dest_exists" && sameRepoThere(f)) }));
 };
 
-/** A bot whose create lost its answer, listed after all: it is the one made, and its repos go on. Never a second create. */
-const found = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): Step_ => {
-  if (s.phase.kind !== "failed" || s.phase.lost === undefined) return [s, []];
-  const { title, lost } = s.phase;
+/** A create that lost its answer, and a new bot with its name listed since: shown, for the person to say it is theirs. */
+const found = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): CreateState => {
+  if (s.phase.kind !== "failed" || s.phase.lost === undefined) return s;
+  const { title, lost, seen } = s.phase;
   const p = projects.find((x) => x.title === title && x.archivedAt === undefined && !lost.includes(idOf(x)));
-  return p === undefined ? [s, []] : onCreated(s, { machineId: p.machineId, projectId: p.projectId, path: p.workspaceRoot }, title);
+  if (p === undefined) return seen === undefined ? s : { ...s, phase: { kind: "failed", title, message: LOST_CREATE, fix: LOST_CREATE_FIX, lost } };
+  if (seen !== undefined && idOf(seen.project) === idOf(p)) return s;
+  const bot: Bot = { project: { machineId: p.machineId, projectId: p.projectId }, title, path: p.workspaceRoot };
+  const fix = `If it's the one you made, ${s.jobs.length === 0 ? "open it" : "add its repos"}.`;
+  return { ...s, phase: { kind: "failed", title, message: "The connection dropped while it was being made.", fix, lost, seen: bot } };
 };
 
-/** A create whose answer was lost: its bot may still come, so the dialog closed keeps it. */
-export const awaited = (s: CreateState): boolean => s.phase.kind === "failed" && s.phase.lost !== undefined;
+/** A failed create's title, and the button that goes on with the bot seen since, if any. */
+export const failedWords = (s: CreateState, title: string): { readonly title: string; readonly adopt?: string } =>
+  s.phase.kind === "failed" && s.phase.seen !== undefined ? { title: `${title} is there now`, adopt: s.jobs.length === 0 ? "Open it" : "Add its repos" } : { title: `Couldn't create ${title}` };
 
 /** After a drop: a repo the bot now lists (by its folder) was added meanwhile. */
 const settle = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): CreateState => {
@@ -367,9 +375,11 @@ export const createStep = (s: CreateState, msg: CreateMsg): Step_ => {
     case "live":
       return [{ ...s, live: msg.live }, []];
     case "snapshot":
-      return s.phase.kind === "made" ? [settle(s, msg.projects), []] : found(s, msg.projects);
+      return [s.phase.kind === "made" ? settle(s, msg.projects) : found(s, msg.projects), []];
     case "listed":
-      return found(s, msg.projects);
+      return [found(s, msg.projects), []];
+    case "adopt":
+      return s.phase.kind === "failed" && s.phase.seen !== undefined ? onCreated(s, { ...s.phase.seen.project, path: s.phase.seen.path }, s.phase.title) : [s, []];
     case "retry": {
       if (s.phase.kind !== "made") return [s, []];
       const job = s.jobs.find((j) => j.key === msg.key);

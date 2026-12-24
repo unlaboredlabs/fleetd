@@ -92,7 +92,8 @@ export function FilterBar({ filters: f, order, names, nowMs, onFilters, onOrder 
           ))}
         </MenuRadioGroup>
       </Chip>
-      {ours ? null : (
+      {/* One picked before the last machine went still shows, to be cleared. */}
+      {ours && f.machine === undefined ? null : (
         <Chip label={f.machine === undefined ? "All machines" : machineLabel({}, f.machine)}>
           <MenuRadioGroup value={f.machine ?? ALL} onValueChange={(v) => onFilters(v === ALL ? { ...f, machine: undefined } : { ...f, machine: v })}>
             <MenuRadioItem value={ALL}>All machines</MenuRadioItem>

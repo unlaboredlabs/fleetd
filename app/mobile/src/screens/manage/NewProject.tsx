@@ -8,7 +8,7 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, NO_FOLDERS, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { botAtFolder, botHolding, botName, createBusy, createStep, failedWords, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, NO_FOLDERS, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { oursOnly } from "../../machines";
 import { keyOf } from "../../store";
@@ -156,13 +156,15 @@ export function NewProject({ navigation }: Props) {
     );
   }
   if (phase.kind === "failed") {
+    const words = failedWords(s, phase.title);
     return (
       <View style={[styles.center, { backgroundColor: t.grouped }]}>
         <Symbol ios="exclamationmark.triangle.fill" android="warning" size={44} color={t.warning} />
-        <Text style={[type.title3, styles.text, { color: t.label }]}>{`Couldn't create ${phase.title}`}</Text>
+        <Text style={[type.title3, styles.text, { color: t.label }]}>{words.title}</Text>
         <Text style={[type.subhead, styles.text, { color: t.secondary }]}>{errorWords(phase)}</Text>
         <View style={styles.actions}>
-          <Button label="Back" onPress={() => send({ t: "back" })} />
+          {words.adopt === undefined ? null : <Button label={words.adopt} onPress={() => send({ t: "adopt" })} />}
+          <Button label="Back" {...(words.adopt === undefined ? {} : { kind: "tinted" as const })} onPress={() => send({ t: "back" })} />
         </View>
       </View>
     );
