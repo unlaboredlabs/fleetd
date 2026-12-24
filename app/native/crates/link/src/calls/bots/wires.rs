@@ -20,7 +20,7 @@ wire! {
         shape "avatarShape": Option<String>,
         issues "issueOrders": Option<bool>,
         proof "proofByUse": Option<bool>,
-        simple "simpleMode": bool,
+        simple "simpleMode": Option<bool>,
         merge_mode "mergeMode": Option<MergeMode>,
         merges "merges": Option<Merger>,
         repos "repos": Vec<Repo>,
@@ -65,7 +65,7 @@ wire! {
     Settings = "ProjectSettings" {
         title "title": String,
         root "workspaceRoot": String,
-        own_machines "ownMachinesOnly": bool,
+        own_machines "ownMachinesOnly": Option<bool>,
         image "image": Option<Image>,
         rules "mergeRules": Option<Risks>,
         shared "mergeShared": Option<Shared>,

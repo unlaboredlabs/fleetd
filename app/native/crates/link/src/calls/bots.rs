@@ -179,13 +179,13 @@ pub struct Words {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
     Got(Read, Result<Box<Got>, Trouble>),
-    Did(Act, Result<Done, Trouble>),
+    Did(Box<Act>, Result<Done, Trouble>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
     Done,
-    Added(RepoAdded),
+    Added(Box<RepoAdded>),
     /// Nothing was added: this folder holds the repository already. Use it, or make a copy?
     There(String),
     Removed(Option<String>),
@@ -280,7 +280,7 @@ impl Area {
             wait.2.retain(|r| r != read);
         }
         for (act, done, _) in self.waits.extract_if(.., |w| w.2.is_empty()) {
-            desk.say(Heard::Did(act, done));
+            desk.say(Heard::Did(act.into(), done));
         }
     }
 
@@ -726,7 +726,7 @@ fn request(act: &Act) -> (&'static str, String, Duration) {
 
 fn done(act: &Act, json: Json<'_>) -> Option<Done> {
     Some(match act {
-        Act::AddRepo(..) => Done::Added(RepoAdded::wire(json)?),
+        Act::AddRepo(..) => Done::Added(RepoAdded::wire(json)?.into()),
         Act::RemoveRepo(..) => Done::Removed(RepoGone::wire(json)?.next),
         Act::Agents(..) => Done::Paused(Capped::wire(json)?.paused.len()),
         Act::Rebuild(..) => Done::Building(Building::wire(json)?.image),
