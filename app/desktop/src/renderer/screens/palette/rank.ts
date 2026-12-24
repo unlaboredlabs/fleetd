@@ -1,5 +1,5 @@
-// Ranking for the palette: a forgiving subsequence match ("dn" finds "desktop-notify"), ported from the GPUI app's
-// palette.rs so the two find the same things, plus frecency: what you run often and lately rises.
+// Ranking for the palette: a forgiving match by words' starts ("dn" finds "desktop-notify"), plus frecency: what you
+// run often and lately rises.
 
 import type { Frecency } from "./frecency";
 import { GROUPS, type Command, type Group } from "./registry";
@@ -16,31 +16,38 @@ export interface Match {
 
 const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-/** The greedy subsequence match of `letters` in `hay` starting at `start`; undefined when a letter is missing. */
+/** Where `letters` from the `i`th on fall in `hay` after `prev`: each the very next letter, or a later word's first. */
+const placesAfter = (letters: readonly string[], i: number, hay: readonly string[], prev: number): readonly number[] | undefined => {
+  if (i === letters.length) return [];
+  for (let at = prev + 1; (at = hay.indexOf(letters[i] ?? "", at)) >= 0; at++) {
+    if (at !== prev + 1 && isWordChar(hay[at - 1])) continue;
+    const rest = placesAfter(letters, i + 1, hay, at);
+    if (rest !== undefined) return [at, ...rest];
+  }
+  return undefined;
+};
+
+/** The match of `letters` in `hay` with the first of them at `start`; undefined when the rest don't follow. */
 const matchFrom = (letters: readonly string[], hay: readonly string[], start: number): Match | undefined => {
-  let total = 0;
-  let at = start;
+  const rest = placesAfter(letters, 1, hay, start);
+  if (rest === undefined) return undefined;
+  let total = start === 0 ? 10 : 0;
   let prev: number | undefined;
-  const hits: number[] = [];
-  for (const q of letters) {
-    const found = hay.indexOf(q, at);
-    if (found < 0) return undefined;
+  for (const found of [start, ...rest]) {
     total += 1;
     if (!isWordChar(hay[found - 1])) total += 8;
     if (prev !== undefined && prev + 1 === found) total += 6;
     else if (prev !== undefined) total -= Math.min(found - prev - 1, 6);
-    else if (found === 0) total += 10;
-    hits.push(found);
     prev = found;
-    at = found + 1;
   }
-  return { score: total, at: hits };
+  return { score: total, at: [start, ...rest] };
 };
 
 /**
- * Case-insensitive subsequence match; higher scores are better. Consecutive letters, letters at word starts and a
- * match at the very start score, gaps cost. Every place the first letter occurs is tried, so "fleetd" lights up
- * the word in "Prompts for fleetd", not the "f" of "for". Undefined when some query letter is missing.
+ * Case-insensitive match; higher scores are better. Each letter follows the one before it or starts a word: letters
+ * picked from the middles of words find anything ("shah" a "Switch to the dark theme"). Consecutive letters, letters at
+ * word starts and a match at the very start score, gaps cost. Every place the first letter occurs is tried, so "fleetd"
+ * lights up the word in "Prompts for fleetd", not the "f" of "for". Undefined when the text doesn't hold the query.
  */
 export const match = (query: string, text: string): Match | undefined => {
   const letters = Array.from(query.toLowerCase()).filter((c) => !/\s/u.test(c));
@@ -49,8 +56,7 @@ export const match = (query: string, text: string): Match | undefined => {
   let best: Match | undefined;
   for (let start = hay.indexOf(letters[0] ?? ""); start >= 0; start = hay.indexOf(letters[0] ?? "", start + 1)) {
     const m = matchFrom(letters, hay, start);
-    if (m === undefined) break;
-    if (best === undefined || m.score > best.score) best = m;
+    if (m !== undefined && (best === undefined || m.score > best.score)) best = m;
   }
   return best;
 };
@@ -86,7 +92,7 @@ const SUGGESTED = 5;
 /**
  * The rows for `query`. With nothing typed: the most used items, then everything not `searchOnly`, by group.
  * Typed: by score plus a small boost for use, then each group gathered under its best match, so a group heads the
- * list once. Letters scattered mid-word ("dn" in "Add a project in fleetd") don't count.
+ * list once.
  */
 export const rank = (query: string, items: readonly Command[], frecency: Frecency = new Map(), limit = 60): Ranked => {
   const q = query.trim();

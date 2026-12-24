@@ -219,6 +219,10 @@ const PLANS: Record<AuditedTool, Plan> = {
     }
     return typeof input.cap === "number" ? workspace(`Set the workspace's max agents to ${input.cap}`, "Max agents") : undefined;
   },
+  attachment_remove: (hub, input) => {
+    const file = hub.db.conn.query<{ name: string }, [number]>("SELECT name FROM attachments WHERE n = ?").get(Number(String(input.attachmentId).slice(1)));
+    return { kind: "bot.settings", bot: botOf(hub, input.projectRef as ProjectRef), target: "Files", summary: `Removed the file ${file?.name ?? "it no longer has"}` };
+  },
   project_card_set: (hub, input) => {
     // A card is named by its vault reference (`vault:<item>`): its label with its last four, as Payments shows it.
     const label = typeof input.card === "string" ? (cardLabelOf(hub, input.card)?.label ?? "a card") : undefined;

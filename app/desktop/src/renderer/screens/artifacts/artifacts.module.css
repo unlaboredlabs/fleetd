@@ -57,20 +57,21 @@
   margin: 0;
   padding: 0;
 }
-/* A file's Save shows on its row's hover or focus, in the place of when it was sent. */
+/* A file's Save and Remove show on its row's hover or focus, in the place of when it was sent. */
 .fileItem {
   position: relative;
 }
-.save.save {
+.acts {
   position: absolute;
+  display: inline-flex;
   top: 50%;
   right: var(--space-1);
   transform: translateY(-50%);
   opacity: 0;
   transition: opacity var(--dur-quick) var(--ease-snap);
 }
-.fileItem:hover .save,
-.save:focus-visible {
+.fileItem:hover .acts,
+.acts:focus-within {
   opacity: 1;
 }
 .fileItem:hover .when,
@@ -125,8 +126,20 @@
   padding: var(--space-4) var(--pad) var(--space-3);
   border-bottom: 1px solid var(--hairline);
 }
+.titleRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.titleRow > button {
+  flex: none;
+}
 .heading {
+  min-width: 0;
   margin: 0;
+  /* Its first line is centred on the button beside it, however many lines the title takes. */
+  padding-block: calc((var(--control) - var(--leading-lg)) / 2);
   font-weight: 500;
   overflow-wrap: anywhere;
 }

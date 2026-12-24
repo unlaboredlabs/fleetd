@@ -762,7 +762,7 @@
       "type": "object"
     },
     "ChatFileCall": {
-      "description": "`chat_file`: a lead or task uploads a file it made (a PDF, a CSV, a document) for its project's chat, an image\nincluded: read from the session's own working directory by its node, any type the hub takes\n([`AttachmentMime`]) with bytes that fit it, at most [`crate::mcp::ATTACHMENT_MAX_BYTES`]. A lead shows it with a\n`file` block; unshown, it goes after 24 h.",
+      "description": "`chat_file`: a lead or task uploads a file it made (a PDF, a CSV, a document) for its project's chat, an image\nincluded: read from the session's own working directory by its node, any type the hub takes\n([`AttachmentMime`]) with bytes that fit it, at most [`crate::mcp::ATTACHMENT_MAX_BYTES`]. A lead shows it with a\n`file` block; unshown, it goes after 24 h. A corrected file replaces the one before it.",
       "properties": {
         "path": {
           "description": "The file: relative to your working directory, or absolute inside it.",
@@ -770,6 +770,10 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "replaces": {
+          "$ref": "defs.json#/$defs/AttachmentId",
+          "description": "The file this one corrects, by its id: it takes that one's place, which stays as an earlier version. One of the same name needs none."
         }
       },
       "required": [

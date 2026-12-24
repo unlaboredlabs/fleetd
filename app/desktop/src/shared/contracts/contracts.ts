@@ -1709,6 +1709,21 @@ export type AttachmentLinkOutput = {
   url: string;
 };
 
+export type AttachmentRemoveInput = {
+  attachmentId: AttachmentId;
+  projectRef: ProjectRef;
+};
+
+/** `attachment_remove`: a person took a file out of a bot, with its earlier versions. */
+export type AttachmentRemoveOutput = {
+  name: string;
+  next?: string;
+  ok: true;
+  /** How many versions went: 1 for a file that had one. */
+  removed: number;
+  truncated?: boolean;
+};
+
 /**
  * A file's type, as the hub keeps attachments: images, PDF, text and CSV, Office documents and zip archives. The hub
  * checks a file's bytes against its type ([`AttachmentMime::fits`]) before it keeps it.
@@ -2988,7 +3003,8 @@ export type ChatDelta = {
 
 /**
  * A file sent in the chat, as the Artifacts tab lists it beside the artifacts: one a person attached, or one its lead
- * or agents showed (`chat_file`). Its bytes come from `attachment_get`.
+ * or agents showed (`chat_file`). Its bytes come from `attachment_get`. One a bot corrected is listed once, by its
+ * newest version.
  */
 export type ChatFile = {
   /** When it was uploaded. */
@@ -2997,6 +3013,19 @@ export type ChatFile = {
   bytes: number;
   mime: AttachmentMime;
   name: string;
+  /** Every version, newest first (this one), when it has more than one. */
+  versions?: ChatFileVersion[];
+};
+
+/** One version of a file, a file of its own by its id. */
+export type ChatFileVersion = {
+  at: Timestamp;
+  attachmentId: AttachmentId;
+  bytes: number;
+  mime: AttachmentMime;
+  name: string;
+  /** 1 for the first, one more for each correction after. */
+  version: number;
 };
 
 export type ChatAskDismissInput = {
@@ -14208,6 +14237,63 @@ export type WorkspaceUsageDay = {
   tokens?: WorkspaceUsageTokens;
 };
 
+export type WorkspaceFindInput = {
+  limit?: number;
+  /** Words and "quoted phrases", read as `chat_find` reads them: every one must be in the title, name or text. */
+  words: string;
+};
+
+/** The words' place in a report's or a file's text: one line around the first of them, as a ChatFindHit's. */
+export type WorkspaceFindLine = {
+  /** Where the words are in `text`: `[start, end)` in UTF-16 code units, sorted, not overlapping. */
+  marks: [number, number][];
+  text: string;
+};
+
+export type WorkspaceFindMessage = {
+  hit: ChatFindHit;
+  projectRef: ProjectRef;
+};
+
+/** A report holding every word, by its newest version. */
+export type WorkspaceFindReport = {
+  at: Timestamp;
+  format: ArtifactFormat;
+  line?: WorkspaceFindLine;
+  name: ArtifactName;
+  projectRef: ProjectRef;
+  title: string;
+  /** Where the words are in `title`. */
+  titleMarks: [number, number][];
+  version: number;
+};
+
+/**
+ * A file holding every word, by its newest version. One whose text the workspace can't read (a PDF, an image) is found
+ * by its name.
+ */
+export type WorkspaceFindFile = {
+  file: ChatFile;
+  line?: WorkspaceFindLine;
+  /** Where the words are in the file's name. */
+  nameMarks: [number, number][];
+  projectRef: ProjectRef;
+};
+
+/** `workspace_find`: what holds every word in the bots the caller may read, archived ones left out. */
+export type WorkspaceFindOutput = {
+  /** The words in the name first, then newest. */
+  files: WorkspaceFindFile[];
+  /** The workspace is still indexing older ones: they may be missing. */
+  indexing?: true;
+  /** Newest first. */
+  messages: WorkspaceFindMessage[];
+  next?: string;
+  /** The words in the title first, then newest. */
+  reports: WorkspaceFindReport[];
+  truncated?: boolean;
+};
+
 export type WorkspaceUsageInput = {
   /** The last 7, 30 or 90 calendar days in `tz`, today included. */
   days: 7 | 30 | 90;
@@ -14645,6 +14731,7 @@ export interface ToolMap {
   attachment_link: { input: AttachmentLinkInput; output: AttachmentLinkOutput };
   attachment_part: { input: AttachmentPartInput; output: AttachmentPartOutput };
   attachment_put: { input: AttachmentPutInput; output: AttachmentPutOutput };
+  attachment_remove: { input: AttachmentRemoveInput; output: AttachmentRemoveOutput };
   audit_list: { input: AuditListInput; output: AuditListOutput };
   automation_create: { input: AutomationCreateInput; output: AutomationCreateOutput };
   automation_delete: { input: AutomationDeleteInput; output: AutomationDeleteOutput };
@@ -14911,6 +14998,7 @@ export interface ToolMap {
   work_claim: { input: WorkClaimInput; output: WorkClaimOutput };
   work_done: { input: WorkDoneInput; output: WorkDoneOutput };
   work_list: { input: WorkListInput; output: WorkListOutput };
+  workspace_find: { input: WorkspaceFindInput; output: WorkspaceFindOutput };
   workspace_usage: { input: WorkspaceUsageInput; output: WorkspaceUsageOutput };
   workstream_list: { input: WorkstreamListInput; output: WorkstreamListOutput };
 }

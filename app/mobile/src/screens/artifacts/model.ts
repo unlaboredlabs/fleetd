@@ -34,8 +34,12 @@ const formatWord = (f: ArtifactFormat): string => (f === "md" ? "Markdown" : f =
 export const rowLine = (v: ArtifactVersion, when: string): string =>
   [formatWord(v.format), v.by, when, ...(v.version > 1 ? [`Version ${String(v.version)}`] : [])].join(", ");
 
-/** A file's line: its kind, size and when it was sent. */
-export const fileLine = (f: ChatFile, when: string): string => [kindOf(f.mime), fileSize(f.bytes), when].join(", ");
+/** A file's line: its kind, or once it was corrected its version (both cut the time off), its size and when it was sent. */
+export const fileLine = (f: ChatFile, when: string): string =>
+  [f.versions?.[0] === undefined ? kindOf(f.mime) : `Version ${String(f.versions[0].version)}`, fileSize(f.bytes), when].join(", ");
+
+/** The versions a file's hold menu opens: the ones before the newest, newest first, as many as a menu takes. */
+export const earlierOf = (f: ChatFile): NonNullable<ChatFile["versions"]> => (f.versions ?? []).slice(1, 7);
 
 /** The chat card's line: its format, the version it published once past the first, and who. */
 export const cardLine = (p: ArtifactPublished): string => [formatWord(p.format), ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), p.by].join(", ");

@@ -110,6 +110,48 @@
   display: flex;
 }
 
+/* What a search found: its name and where it is on one line, the words' own line under it. */
+.found {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.foundHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+.foundTitle,
+.foundLine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.foundTitle {
+  flex: 1;
+}
+.foundMeta {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.foundMeta,
+.foundLine {
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--quiet);
+}
+.found mark {
+  background: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* The letters the query matched. Colour only, so typing never reflows the row. */
 .hit {
   background: none;

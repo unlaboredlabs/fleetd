@@ -58,6 +58,20 @@ export const currentProjectItem = (hash: string): string | undefined => {
   return screen.id === "project" ? itemId(screen.project, screen.at) : undefined;
 };
 
+/** Calls `onChange` when any workspace's data changes, or the workspaces do. */
+export const followHubs = (hubs: HubSetStore, onChange: () => void): (() => void) => {
+  let stops = hubs.getState().hubs.map((h) => h.layer.store.subscribe(onChange));
+  const offSet = hubs.subscribe((s) => {
+    for (const stop of stops) stop();
+    stops = s.hubs.map((h) => h.layer.store.subscribe(onChange));
+    onChange();
+  });
+  return () => {
+    offSet();
+    for (const stop of stops) stop();
+  };
+};
+
 export const projectSource = (hubs: HubSetStore): Source => ({
   id: "projects",
   items: () => {
@@ -67,16 +81,5 @@ export const projectSource = (hubs: HubSetStore): Source => ({
     };
     return all.flatMap((h) => projectItems(h.layer.store.getState(), go, all.length > 1 ? h : undefined));
   },
-  subscribe: (onChange) => {
-    let stops = hubs.getState().hubs.map((h) => h.layer.store.subscribe(onChange));
-    const offSet = hubs.subscribe((s) => {
-      for (const stop of stops) stop();
-      stops = s.hubs.map((h) => h.layer.store.subscribe(onChange));
-      onChange();
-    });
-    return () => {
-      offSet();
-      for (const stop of stops) stop();
-    };
-  },
+  subscribe: (onChange) => followHubs(hubs, onChange),
 });

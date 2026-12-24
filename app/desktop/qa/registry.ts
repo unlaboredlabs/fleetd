@@ -98,6 +98,8 @@ export const fixtures = [
   "sidebar-hubs",
   // The panel's Artifacts tab with a published artifact (fixtures/artifacts).
   "artifacts-published",
+  // A club's bot that writes no code: a report, slides and a corrected fee sheet to find and open (fixtures/found).
+  "found-club",
   // W533: agents' DMs to each other, on an agent's work, in Activity and in the lead chat's island (fixtures/dms).
   "dms-relays",
   // W46's design preview: storefront's browser sessions, one agent driving and one asking you to take over
@@ -217,6 +219,30 @@ const askCard = async (page: Page, id: string) => {
 export const label = (s: Pick<Screen, "id" | "variant">) => (s.variant === undefined ? s.id : `${s.id}~${s.variant}`);
 
 export const screens: readonly Screen[] = [
+  // What a bot made, found by a word in it, opened, and taken out.
+  {
+    id: "palette",
+    route: CHAT,
+    fixtures: ["found-club"],
+    variant: "found",
+    open: async (page) => {
+      await page.keyboard.press("ControlOrMeta+K");
+      await page.getByRole("combobox").fill("landlord");
+      await page.getByText("Landlord meeting slides.pptx").waitFor();
+    },
+  },
+  { id: "artifact", route: `${CHAT}/artifacts/booking-software`, fixtures: ["found-club"] },
+  { id: "file.sheet", route: `${CHAT}/artifacts/file/F12`, fixtures: ["found-club"] },
+  {
+    id: "artifacts",
+    route: `${CHAT}/artifacts`,
+    fixtures: ["found-club"],
+    variant: "remove",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Remove Autumn fees.xlsx" }).click();
+      await page.getByRole("dialog").waitFor();
+    },
+  },
   {
     id: "chat.composer",
     route: CHAT,

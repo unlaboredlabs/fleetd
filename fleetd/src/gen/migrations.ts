@@ -292,6 +292,7 @@ import m288 from "../hub/store/migrations/202612241430_personal_computers.sql" w
 import m289 from "../hub/store/migrations/202612242100_order_read_tokens.sql" with { type: "text" };
 import m290 from "../hub/store/migrations/202612242200_project_archived_by.sql" with { type: "text" };
 import m291 from "../hub/store/migrations/202612242210_chat_answered_cards.sql" with { type: "text" };
+import m292 from "../hub/store/migrations/202612242230_files_found_and_corrected.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -586,4 +587,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612242100_order_read_tokens", sql: m289 },
   { name: "202612242200_project_archived_by", sql: m290 },
   { name: "202612242210_chat_answered_cards", sql: m291 },
+  { name: "202612242230_files_found_and_corrected", sql: m292 },
 ];

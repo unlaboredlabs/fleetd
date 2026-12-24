@@ -241,6 +241,8 @@ export const IPC = {
   fileDownload: "file:download",
   /** invoke(path) → OpenOutcome. Shows a file fileDownload saved in its folder; main refuses any other path. */
   fileShow: "file:show",
+  /** invoke(ReportRequest) → OpenOutcome. Main makes the report's page a PDF, or takes it as it is, and saves it where the person picks. */
+  reportSave: "report:save",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",
   /** main → renderer: (transfer, done, total), a few times a second while a file named by FileRequest.transfer comes. */

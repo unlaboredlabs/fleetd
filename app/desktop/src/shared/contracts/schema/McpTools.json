@@ -3153,6 +3153,56 @@
       ],
       "type": "object"
     },
+    "AttachmentRemoveInput": {
+      "properties": {
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    "AttachmentRemoveOutput": {
+      "description": "`attachment_remove`: a person took a file out of a bot, with its earlier versions.",
+      "properties": {
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "removed": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many versions went: 1 for a file that had one."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "name",
+        "removed"
+      ],
+      "type": "object"
+    },
     "AttachmentLinkInput": {
       "properties": {
         "attachmentId": {
@@ -5179,6 +5229,46 @@
       ],
       "type": "object"
     },
+    "ChatFileVersion": {
+      "description": "One version of a file, a file of its own by its id.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mime": {
+          "$ref": "defs.json#/$defs/AttachmentMime"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "1 for the first, one more for each correction after."
+        }
+      },
+      "required": [
+        "attachmentId",
+        "version",
+        "name",
+        "mime",
+        "bytes",
+        "at"
+      ],
+      "type": "object"
+    },
     "ChatFile": {
       "description": "A file sent in the chat, as the Artifacts tab lists it beside the artifacts: one a person attached, or one its lead\nor agents showed (`chat_file`). Its bytes come from `attachment_get`.",
       "properties": {
@@ -5202,6 +5292,14 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "versions": {
+          "description": "Every version, newest first (this one), when it has more than one.",
+          "items": {
+            "$ref": "#/$defs/ChatFileVersion"
+          },
+          "maxItems": 50,
+          "type": "array"
         }
       },
       "required": [
@@ -13149,6 +13247,12 @@
         "attachment_get.output": {
           "$ref": "#/$defs/AttachmentGetOutput"
         },
+        "attachment_remove.input": {
+          "$ref": "#/$defs/AttachmentRemoveInput"
+        },
+        "attachment_remove.output": {
+          "$ref": "#/$defs/AttachmentRemoveOutput"
+        },
         "attachment_link.input": {
           "$ref": "#/$defs/AttachmentLinkInput"
         },
@@ -14787,6 +14891,12 @@
         "work_list.output": {
           "$ref": "#/$defs/WorkListOutput"
         },
+        "workspace_find.input": {
+          "$ref": "#/$defs/WorkspaceFindInput"
+        },
+        "workspace_find.output": {
+          "$ref": "#/$defs/WorkspaceFindOutput"
+        },
         "workspace_usage.input": {
           "$ref": "#/$defs/WorkspaceUsageInput"
         },
@@ -14869,6 +14979,8 @@
         "artifacts_list.output",
         "attachment_get.input",
         "attachment_get.output",
+        "attachment_remove.input",
+        "attachment_remove.output",
         "attachment_link.input",
         "attachment_link.output",
         "attachment_part.input",
@@ -15413,6 +15525,8 @@
         "work_done.output",
         "work_list.input",
         "work_list.output",
+        "workspace_find.input",
+        "workspace_find.output",
         "workspace_usage.input",
         "workspace_usage.output",
         "workstream_list.input",
@@ -30042,6 +30156,217 @@
         "model",
         "tokens",
         "valueUsd"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindInput": {
+      "properties": {
+        "limit": {
+          "default": 6,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "words": {
+          "description": "Words and \"quoted phrases\", read as `chat_find` reads them: every one must be in the title, name or text.",
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "words"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindLine": {
+      "description": "The words' place in a report's or a file's text: one line around the first of them, as a ChatFindHit's.",
+      "properties": {
+        "marks": {
+          "description": "Where the words are in `text`: `[start, end)` in UTF-16 code units, sorted, not overlapping.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "marks"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindMessage": {
+      "properties": {
+        "hit": {
+          "$ref": "#/$defs/ChatFindHit"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "hit"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindReport": {
+      "description": "A report holding every word, by its newest version.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "format": {
+          "$ref": "defs.json#/$defs/ArtifactFormat"
+        },
+        "line": {
+          "$ref": "#/$defs/WorkspaceFindLine"
+        },
+        "name": {
+          "$ref": "defs.json#/$defs/ArtifactName"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "titleMarks": {
+          "description": "Where the words are in `title`.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectRef",
+        "name",
+        "version",
+        "title",
+        "titleMarks",
+        "format",
+        "at"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindFile": {
+      "description": "A file holding every word, by its newest version. One whose text the workspace can't read (a PDF, an image) is found by its name.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ChatFile"
+        },
+        "line": {
+          "$ref": "#/$defs/WorkspaceFindLine"
+        },
+        "nameMarks": {
+          "description": "Where the words are in the file's name.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "file",
+        "nameMarks"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindOutput": {
+      "description": "`workspace_find`: what holds every word in the bots the caller may read, archived ones left out.",
+      "properties": {
+        "files": {
+          "description": "The words in the name first, then newest.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindFile"
+          },
+          "type": "array"
+        },
+        "indexing": {
+          "enum": [
+            true
+          ],
+          "description": "The workspace is still indexing older ones: they may be missing.",
+          "type": "boolean"
+        },
+        "messages": {
+          "description": "Newest first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindMessage"
+          },
+          "type": "array"
+        },
+        "reports": {
+          "description": "The words in the title first, then newest.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindReport"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messages",
+        "reports",
+        "files"
       ],
       "type": "object"
     },

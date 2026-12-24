@@ -16,6 +16,7 @@ export const AUDITED_TOOLS = [
   "project_set",
   "cap_set",
   "project_card_set",
+  "attachment_remove",
   "automation_create",
   "automation_update",
   "automation_pause",

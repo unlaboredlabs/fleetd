@@ -82,6 +82,10 @@ export const APP_FEATURES = [
   // names_get reads many agents' and orders' titles at once, where the apps asked task_get and order_get for each.
   "names",
   "personal_computer",
+  // workspace_find searches messages, reports and files of every bot at once.
+  "workspace_find",
+  // Files keep versions, and attachment_remove takes one out.
+  "file_versions",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */

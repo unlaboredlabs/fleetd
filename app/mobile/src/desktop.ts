@@ -37,6 +37,7 @@ export type {
   ChatDelta,
   ChatFindHas,
   ChatFindHit,
+  WorkspaceFindOutput,
   ChatFindInput,
   ChatHistoryOutput,
   HostApp,
