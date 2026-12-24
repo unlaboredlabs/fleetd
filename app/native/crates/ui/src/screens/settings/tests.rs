@@ -173,6 +173,10 @@ fn every_page_draws_at_the_smallest_window_and_says_its_name_once() {
 fn every_setting_the_search_offers_is_on_its_page() {
     for entry in PAGES.iter().filter(|e| !e.to_come && e.at != At::Elsewhere) {
         let w = window(entry.page, of(true));
+        // One this workspace doesn't have is looked at where there is one.
+        if w.mine().page != entry.page {
+            continue;
+        }
         for find in entry.finds.iter().filter(|f| (f.shows)(&w.rt.state)) {
             assert!(w.there(find.key), "{:?} draws no {}", entry.page, find.key);
         }
