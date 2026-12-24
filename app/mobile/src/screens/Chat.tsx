@@ -98,6 +98,7 @@ import { SetupChangedLine } from "./SetupChangedLine";
 import { heldLine } from "../botMemory";
 import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
 import { WakeRow, WakeSlot } from "./WakeRow";
+import { oursOnly } from "../machines";
 import { chatWakeIn, machineOfflineFor, staleAt, transientStatusIn } from "../wake";
 import { useNow } from "./time";
 import { leadActivityOf, leadActivitySinceOf } from "../turn";
@@ -201,6 +202,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         leadActivitySince: leadActivitySinceOf(state, chatKey),
         skewMs: state.skewMs,
         machineOffline: proj !== undefined && machineOfflineFor(state, chatKey),
+        ours: oursOnly(state.machines),
         blocked: state.blocked?.[chatKey],
         moved: state.moved?.[chatKey],
         turnEnded: state.turnEnded?.[chatKey],
@@ -378,7 +380,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const quiet = run === "blocked" ? "Blocked" : undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, me), quiet });
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, ours: slice?.ours === true, waitsOnMe: waitsOnMe(chatState, me), quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } }), [navigation, chatKey]);

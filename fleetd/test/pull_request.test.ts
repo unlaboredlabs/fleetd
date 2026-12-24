@@ -258,7 +258,8 @@ for (const repo of [cafe, origin]) {
       expect(keptOut([], "pull_request")?.code).toBe("forbidden");
     } finally { useSnapshot(BUILT_IN); }
     const lead = renderLeadStart(PromptSet.defaults(), P, "Example", "", "", "", "", undefined, false, gitTools([repoRow(repo)]));
-    expect(lead.system).toContain(`approval on ${name}`);
+    expect(lead.system).toContain(`\n${name} PRs merge one at a time. Writers push with git`);
+    expect(lead.system).not.toContain("on GitHub");
     k.hub.shutdown.abort();
   });
 
@@ -344,11 +345,10 @@ test("disconnection can't signal a merge and changed checks restart the settling
   k.hub.shutdown.abort();
 });
 
-test("lead setup tools and instructions still name the host that creates repos", () => {
+test("lead setup tools still name the host that creates repos", () => {
   const git = gitTools([repoRow("acme/main"), repoRow(origin)])!;
   const lead = renderLeadStart(PromptSet.defaults(), P, "Example", "", "", "", "", undefined, false, git);
-  expect(lead.system).toContain("`repo_create` (new GitHub repo, only on yes)");
-  const tools = (agentTools(undefined, undefined, git).snapshot as Snapshot).tools;
+    const tools = (agentTools(undefined, undefined, git).snapshot as Snapshot).tools;
   for (const name of ["repo_create", "repo_add", "project_propose"]) {
     expect(tools.find(t => t.name === name)).toEqual(BUILT_IN.tools.find(t => t.name === name));
   }
@@ -411,15 +411,15 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   const input = { task, projectTitle: "Shop", decisions: [], elsewhere: [], memory: "", branch, baseBranch: "main" };
   // SHA-256 snapshots of the serialized tools and the rendered prompts before host selection.
   const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
-  expect(hash(toolList("worker"))).toBe("501b17999a88d3a06cc9a212ec45d65bf095098af5ecb35611478212b579316b");
-  expect(hash(toolList("lead"))).toBe("22908f5877ad6d6616f78cc7e8aae2bf317690e4872e0eb88adce4968483699d");
+  expect(hash(toolList("worker"))).toBe("b42eeb35eb3568ec9bbd3595682ae8dff5c1c21148f10fd1dcd1af4c2110c7ef");
+  expect(hash(toolList("lead"))).toBe("f527dba928ca7d3b124da185b82db3b1f6c5e5d95e42104da0b75c5fccc5cc00");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
-  expect(hash(briefs)).toBe("e8a2bb9e000b542762b7a6c2eef71d8c64afaa25d9de88e43bc9c6e3a62ec556");
+  expect(hash(briefs)).toBe("3d9952cb8b5ef7d61b3f1685cb5f80ca737fc6ffd938d9b667f128e49c329ac3");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, false, gitTools(repos))))
-    .toBe("042f6d6012c680fb604ef0fe4b257da793efe957f6113da96deda69b33ac2f4c");
+    .toBe("b1ba70c11864d20ed3c5a57feda1ad1b41cf96a2546155ebca252e65302d22b0");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
   expect(hash(reviewPrompt(set, change, undefined, null, undefined)))
-    .toBe("e6afccd13838524c17690a005893473609af4df4e87fe0d4cb94a42a63a559e1");
+    .toBe("4ac1760e2b8cd49ef1e19d08c4cfcddacb62dd79a908d8eb177838164c918b85");
   const other = renderTaskPrompt(set, { ...input, git: gitTools([repoRow(origin)], task) });
   expect(other.first).toContain(task.prompt);
 });

@@ -87,3 +87,29 @@ gh workflow run rollout.yml -R unlaboredlabs/fleetd -f action=halt -f build=0.9.
 Add `-f dry_run=true` to any of these to see what it would change, without changing anything.
 
 Workspaces see the change at their next check, within 2 minutes.
+
+## Signed files {#signed}
+
+Every release holds `release.signed` beside `release.json`, and the edge release holds `rollout.signed` beside
+`rollout.json`: the same JSON, signed with fleetd's updates key. A signed file has a first line that names its kind,
+the signature in base64 on the second line, then the JSON byte for byte:
+
+```text
+fleetd release v1
+<signature>
+{ "channel": "edge", "build": "0.9.4", … }
+```
+
+`rollout.signed` starts with `rollout` in place of `release`. The key's certificate is in the repo, in
+`fleetd/src/update/release-certs.pem`, and `site/install.sh` holds the same list. To check a file yourself and get its JSON, with `openssl` installed:
+
+```sh
+.github/release/sign.sh verify release release.signed release.json
+```
+
+Each `rollout.json` written also gets a higher `serial` than the one before it. A release job that carries anything
+on from what was published before (a build that left the app alone, a rollout step, a stapled app) reads it from the
+signed file, checked, and stops when that file doesn't check.
+
+A fork that publishes its own builds sets the `UPDATES_PRIVATE_KEY_PEM` secret and lists its own certificate in
+`release-certs.pem` and in `site/install.sh`. Without the key, its releases hold no signed files.

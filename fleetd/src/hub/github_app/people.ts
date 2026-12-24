@@ -9,6 +9,7 @@
 import { isGitHubRepo, nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { GithubAccount, GithubApp, PersonId } from "../../shared/contracts.ts";
 import { isoMs } from "../train/seams.ts";
+import { permissionsKey, type RepoAccess, widerThan } from "../../shared/repo_access.ts";
 import { GithubError, type GithubApps, type ScopedUser } from "./index.ts";
 import { SESSION_MARGIN_MS } from "./session_rules.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -232,19 +233,22 @@ function clientCall(apps: GithubApps, c: { app: GithubApp; secret: string }, met
 /**
  * The person's token `raw` (from `userToken`) narrowed to `repos` (`owner/name`, all one owner's) with GitHub's
  * `POST /applications/{client_id}/token/scoped`: what a bot's agents get, so it reaches that bot's repositories alone
- * while what they open is still the person's. Permissions stay the App's. Kept per person and repositories while it
- * lasts, and revoked with their `disconnect`; GitHub refusing it fails, never handing on `raw`.
+ * while what they open is still the person's, and to what an agent of `access` may do there (shared/repo_access.ts).
+ * Kept per person, repositories and access while it lasts, and revoked with their `disconnect`; GitHub refusing it
+ * fails, never handing on `raw`, and one GitHub made with more than asked is revoked, not handed on.
  */
 export async function scopedUserToken(
   apps: GithubApps,
   person: PersonId,
   raw: { token: string; expiresMs: number },
   repos: string[],
+  access: RepoAccess = "write",
 ): Promise<{ token: string; expiresMs: number }> {
   if (!repos[0] || !isGitHubRepo(repos[0])) return fail("no repository to limit the token to");
   const owner = ownerOf(repos[0]);
   const names = [...new Set(repos.filter((r) => isGitHubRepo(r) && ownerOf(r).toLowerCase() === owner.toLowerCase()).map(nameOf))].sort();
-  const key = `${owner}/${names.join(",")}`.toLowerCase();
+  const permissions = await apps.permissionsFor(repos[0], access);
+  const key = `${`${owner}/${names.join(",")}`.toLowerCase()} ${permissionsKey(permissions)}`;
   const now = apps.nowMs();
   // Registered before any wait: another call for this person meanwhile adds to this same map, never replaces it.
   const mine = apps.scopedUsers.get(person) ?? new Map<string, ScopedUser>();
@@ -256,7 +260,7 @@ export async function scopedUserToken(
   const c = client(apps) ?? fail("This workspace's GitHub App was removed");
   let answer: Response;
   try {
-    answer = await clientCall(apps, c, "POST", "/token/scoped", { access_token: raw.token, target: owner, repositories: names });
+    answer = await clientCall(apps, c, "POST", "/token/scoped", { access_token: raw.token, target: owner, repositories: names, permissions });
   } catch (error) {
     return fail(`GitHub can't be reached: ${(error as Error).message}`);
   }
@@ -266,6 +270,11 @@ export async function scopedUserToken(
     return fail(`GitHub refused to limit the token to ${owner}'s ${names.join(", ")} (${answer.status}): ${message}`);
   }
   const token = typeof body.token === "string" && body.token !== "" ? body.token : fail("GitHub sent no limited token");
+  const made = (body.installation ?? {}) as { permissions?: Record<string, unknown>; repository_selection?: unknown };
+  if (widerThan(made.permissions ?? {}, permissions) || made.repository_selection === "all") {
+    await clientCall(apps, c, "DELETE", "/token", { access_token: token }).catch(() => undefined);
+    return fail(`GitHub made a token for ${owner} with more access than asked: it was revoked`);
+  }
   const ends = typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
   const expiresMs = Number.isFinite(ends) ? Math.min(ends, raw.expiresMs) : raw.expiresMs;
   // Into the person's map as it is now: a disconnect meanwhile dropped theirs, so this one goes in on its own.

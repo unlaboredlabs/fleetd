@@ -1,5 +1,6 @@
 //! One bot's conversation: the messages under a glass name, the composer floating over their end.
 
+pub mod beside;
 pub(crate) mod blocks;
 mod bubble;
 pub(crate) mod chart;
@@ -10,6 +11,7 @@ pub(crate) mod markdown;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
+pub mod turn;
 pub(crate) mod viewer;
 mod waiting;
 
@@ -17,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Author, Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Bot, BotId, Command, Message, Quote, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -90,6 +92,7 @@ pub struct State {
     /// The bot's turn answers a message of mine, and I have asked it to stop.
     own: bool,
     stopping: bool,
+    pub beside: beside::Beside,
     pub pictures: picture::Pictures,
 }
 
@@ -140,6 +143,7 @@ impl State {
         self.went = false;
         self.own = false;
         self.stopping = false;
+        self.beside.open();
         self.viewing = None;
         self.pictures.leave();
         self.near = 0..0;
@@ -214,10 +218,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -225,6 +232,7 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
@@ -239,16 +247,12 @@ pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
-    let bot = open_bot(s);
-    // Only while my newest message has no answer: on its own turns (an agent's news) the bot would come and go here.
-    let mut newest = s.messages.iter().rev();
-    let unanswered = newest
-        .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
-        .is_some_and(|m| m.mine);
-    let working = bot.is_some_and(|b| b.working);
-    let wake = working && unanswered;
+    let working = open_bot(s).is_some_and(|b| b.working);
+    let waits = beside::look(s);
     let chat = &mut s.screens.chat;
-    chat.own = working && (chat.own || unanswered);
+    let wake = chat.beside.row();
+    // On its own turns (an agent's news) there is nothing of mine to stop.
+    chat.own = working && (chat.own || waits);
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
@@ -264,6 +268,15 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+}
+
+/// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
+pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    beside::tick(s, now, tx)
+}
+
+pub(crate) fn arm(s: &mut App, tx: &mut Tx) {
+    beside::arm(s, tx);
 }
 
 /// Ends the open bot's turn, and its agents'. It stays asked for until the turn is over.
@@ -305,6 +318,31 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_center(row);
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
+}
+
+/// Where a conversation stands: at its end, or this row this far below the top.
+pub(crate) enum Place {
+    End,
+    At(String, f32),
+}
+
+/// Where the open one stands, for `back`; none before it was drawn.
+pub(crate) fn place(s: &mut App, tx: &mut Tx, then: fn(&mut App, Option<Place>)) {
+    if !s.screens.chat.away {
+        return then(s, Some(Place::End));
+    }
+    tx.read_anchor("rows", move |s: &mut App, at, _| {
+        then(s, at.map(|(row, from)| Place::At(row, from)));
+    });
+}
+
+pub(crate) fn back(s: &mut App, place: Place, tx: &mut Tx) {
+    s.screens.chat.goto = None;
+    match (place, &s.open) {
+        (Place::End, Some(bot)) => tx.scroll_to_bottom_instant(format!("{LIST}.{bot}")),
+        (Place::At(row, from), _) => tx.scroll_key_to(row, from),
+        _ => {}
+    }
 }
 
 /// What Show brought here wears a ring for a moment.
@@ -431,7 +469,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return none(s, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
-    let side = side + super::panel::width(s);
+    let side = side + super::panel::width(s, cx);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
         t,
@@ -517,7 +555,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
             // The answer takes its place: it doesn't wait for the sign to fade.
-            Row::Wake => wake(s, &look),
+            Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
         match at {
@@ -668,30 +706,6 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-/// The bot at work before its first word: its face where the answer will stand.
-fn wake(s: &App, l: &Look) -> El {
-    let t = l.t;
-    let bot = open_bot(s);
-    let name = bot.map_or("", |b| b.title.as_str());
-    row()
-        .w_full()
-        .items_center()
-        .gap(10.0)
-        .pt(16.0)
-        .pb(2.0)
-        .role("status")
-        .label(format!("{name} is working"))
-        .child(bubble::face_of(s, l, bot, Mood::Working, 36.0))
-        .child(
-            // Gone at once: the answer stands where it was.
-            text("Working…")
-                .font(theme::md())
-                .color(t.quiet)
-                .a11y_hidden()
-                .transition_motion(QUICK, rune::Anim::INSTANT),
-        )
-}
-
 fn none(s: &App, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
@@ -815,6 +829,8 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         );
     }
     bar.child(name)
+        .child(row().grow(1.0))
+        .children(super::panel::door(s, cx))
 }
 
 /// What floats over the conversation: today's glass as it is with less transparency, for a blur would draw all under it

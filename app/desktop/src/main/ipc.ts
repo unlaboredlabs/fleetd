@@ -29,6 +29,7 @@ import { fixtureRequest } from "./hub/fixture";
 import { fleetdDir, joinHere, machineFingerprint, realPorts, thisComputer } from "./joinHere";
 import type { JoinHere } from "../shared/joinHere";
 import { hubOrigin, MacSetup, realMacPorts, signedInPorts } from "./macSetup";
+import { MAC_PERSONAL_PANE_URLS, readMacPersonalPermissions, requestMacPersonalPermission } from "./macPersonalTcc";
 import type { MenuBar } from "./menuBar";
 import { fixtureMacPorts } from "./macSetupFixture";
 import { softwareCompositing } from "./compositing";
@@ -259,6 +260,14 @@ export const registerIpc = (
     return left;
   });
   handle(IPC.macSetupExit, () => frame.macSetupWindow.exit());
+  handle(IPC.macPersonalPermissions, () => readMacPersonalPermissions());
+  handle(IPC.macPersonalRequest, (_event, kind) =>
+    requestMacPersonalPermission(kind, { openExternal: (url) => shell.openExternal(url) }),
+  );
+  handle(IPC.macPersonalOpenPane, async (_event, kind) => {
+    if (process.platform !== "darwin") return;
+    await shell.openExternal(MAC_PERSONAL_PANE_URLS[kind]);
+  });
   handle(IPC.menuBarRead, () => macSetup.menuBar(hubIdFor));
   handle(IPC.menuBarFit, (_event, height) => frame.menuBar.fit(height));
   handle(IPC.menuBarHide, () => frame.menuBar.hide());

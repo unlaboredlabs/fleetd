@@ -30,7 +30,16 @@ export const answers = async (to: string): Promise<void> => {
     return f;
   };
   const parts = written.split(/\n\n(?=## )/u);
-  const replies = Array.from({ length: 10 }, (_, i) => message(i + 2, "lead", parts[i % parts.length] ?? "", i === 0 ? 10_000 : 1000));
-  fixture.frames = [...kept, message(1, "human", "And the discounts?", 2), ...replies];
+  const replies = Array.from({ length: 10 }, (_, i) => message(i + 3, "lead", parts[i % parts.length] ?? "", i === 0 ? 10_000 : 1000));
+  const asked = message(1, "human", "And the discounts?", 2);
+  const { projectRef } = first.snapshot.chats[0];
+  const working = structuredClone(asked);
+  Object.assign(working.event, { seq: asked.event.seq + 1, type: "chat.waiting", summary: "The lead's turn" });
+  working.event.data = { projectRef, needsYou: false, leadWorking: true, lastSeq: asked.event.data.seq, lastMessageAt: asked.event.at };
+  // What it is on, which today's app says beside its face.
+  const live = kept.find((f: any) => f.t === "live");
+  const activity = { activity: { kind: "edit", path: "src/checkout/discounts.ts" }, since: asked.event.at };
+  live.frame.lanes.push({ ...live.frame.lanes[0], laneId: `lead:${projectRef.machineId}/${projectRef.projectId}`, activity, status: "working" });
+  fixture.frames = [...kept, asked, working, ...replies];
   await Bun.write(to, JSON.stringify(fixture));
 };

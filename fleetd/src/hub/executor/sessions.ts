@@ -4,8 +4,8 @@ import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from 
 import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
-import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_PROFILE_NAMES, CAP_ROUTINE_JOINS, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
+import { type LeadInput, leadGroup, runInput, wireGroup } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -559,6 +559,7 @@ async function sendWithin(
   const project = leadProject(hub, r);
   const input = project && runInput(hub, project, r, runId);
   const group = project && leadGroup(hub, project, input);
+  const sentGroup = project && nodeCan(hub, r.machineId, CAP_ROUTINE_JOINS) ? wireGroup(hub, project, input) : group;
   let mode = opts.mode;
   if (project && mode === "boundary" && !nodeCan(hub, r.machineId, CAP_LEAD_GROUP)) {
     const active = ex.synchronizedThread(r);
@@ -580,7 +581,7 @@ async function sendWithin(
       runId,
       text: message,
       ...(mode !== undefined && mode !== "plain" ? { mode } : {}),
-      ...(group ? { leadGroup: group } : {}),
+      ...(sentGroup ? { leadGroup: sentGroup } : {}),
       ...(input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(claudeAccount !== undefined ? { claudeAccount } : {}),
       ...(modelAccount !== undefined ? { modelAccount } : {}),

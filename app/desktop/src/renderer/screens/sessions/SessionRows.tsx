@@ -6,6 +6,7 @@
 // while it runs (SessionView), its replay once it has ended. Your waits for a slot on a full machine show until their
 // screen opens.
 import type { ComponentProps } from "react";
+import { machineLabel } from "../../../shared/providers";
 import { Button, StateGlyph, Text, Tooltip, Truncate, cx, toast, useArrived } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { parseMs } from "../live/format";
@@ -22,7 +23,7 @@ import p from "./rowPicture.module.css";
  */
 export function WaitRow({ wait }: { wait: ScreenWaiting }) {
   const layer = useDataLayer();
-  const machine = useData((d) => d.machines[wait.machineId]?.name ?? wait.machineId);
+  const machine = useData((d) => machineLabel(d.machines, wait.machineId));
   const failed = wait.stage === "failed";
   const cancel = async () => {
     const out = await layer.call("screen_end", { waitId: wait.id });

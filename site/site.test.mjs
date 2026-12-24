@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { assemble } from "./build.mjs";
+import { assemble, copyPosthog, POSTHOG_FILES } from "./build.mjs";
+import { changedPages } from "./cloudflare/indexnow.mjs";
 import { MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,8 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   fs.writeFileSync(path.join(siteDir, "home.html"), sourceHome);
   // A page of its own loads its stills from R2 too: the files themselves aren't in dist/.
   fs.writeFileSync(path.join(siteDir, "a-guide.html"), '<source srcset="/showcase-a-dark.jpg 1400w, /showcase-b-dark.jpg 2800w">');
+  fs.writeFileSync(path.join(siteDir, "guide.html"), '<link rel="stylesheet" href="/page.css"><img src="/showcase-a-dark.jpg">');
+  fs.writeFileSync(path.join(siteDir, "page.css"), "body{color:blue}");
   const sourceTerms = '<head><link rel="stylesheet" href="/legal.css"></head>';
   fs.writeFileSync(path.join(siteDir, "terms.html"), sourceTerms);
   fs.writeFileSync(path.join(siteDir, "legal.css"), "body{color:red}\n");
@@ -63,6 +66,8 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   assert.equal(fs.readFileSync(path.join(siteDir, "home.html"), "utf8"), sourceHome);
   assert.equal(fs.readFileSync(path.join(siteDir, "terms.html"), "utf8"), sourceTerms);
   assert.equal(fs.readFileSync(path.join(outDir, "terms.html"), "utf8"), "<head><style>\nbody{color:red}\n</style></head>");
+  assert.equal(fs.readFileSync(path.join(outDir, "guide.html"), "utf8"),
+    '<style>\nbody{color:blue}\n</style><img src="https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg">');
   // Rewritten dist/home.html points showcase-a at R2 and leaves showcase-b local.
   const builtHome = fs.readFileSync(path.join(outDir, "home.html"), "utf8");
   assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg"));
@@ -200,4 +205,42 @@ test("site/build.mjs writes the commit it builds into visit.js", () => {
     if (before === undefined) delete process.env.GITHUB_SHA;
     else process.env.GITHUB_SHA = before;
   }
+});
+
+test("IndexNow sends only changed public pages once the new HTML and sitemaps are live", async () => {
+  const dir = tempDir("site-indexnow-");
+  fs.mkdirSync(path.join(dir, "docs"));
+  const paths = ["/", "/new", "/same", "/redirect", "/stale", "/blocked"];
+  const xml = paths.map((p) => `<loc>https://fleetd.sh${p}</loc>`).join("") + "<loc>https://example.com/</loc>";
+  fs.writeFileSync(path.join(dir, "sitemap.xml"), xml);
+  fs.writeFileSync(path.join(dir, "docs/sitemap-0.xml"), "<loc>https://fleetd.sh/docs</loc>");
+  for (const page of ["home", "new", "same", "redirect", "stale", "blocked", "docs/index"]) {
+    fs.writeFileSync(path.join(dir, page + ".html"), "current");
+  }
+  let deployed = false;
+  const live = async (url) => {
+    const { origin, pathname } = new URL(url);
+    assert.equal(origin, "https://fleetd.sh");
+    if (pathname.endsWith(".xml")) return new Response(fs.readFileSync(path.join(dir, pathname)));
+    if (!deployed && pathname === "/new") return new Response(null, { status: 404 });
+    if (pathname === "/redirect") return new Response(null, { status: 308 });
+    const headers = { "content-type": "text/html" };
+    if (pathname === "/blocked") headers["x-robots-tag"] = "noindex";
+    return new Response(pathname === "/same" || (deployed && pathname !== "/stale") ? "current" : "old", { headers });
+  };
+  const changed = await changedPages(undefined, live, dir);
+  deployed = true;
+  assert.deepEqual(await changedPages(changed, live, dir), ["https://fleetd.sh/", "https://fleetd.sh/docs", "https://fleetd.sh/new"]);
+  assert.deepEqual(await changedPages([], live, dir), []);
+  await assert.rejects(changedPages(changed, async () => new Response("outdated"), dir), /not live/u);
+});
+
+test("site/build.mjs serves PostHog's recorder from the site itself, with its license and no pointer to a source map", () => {
+  const from = tempDir("site-posthog-");
+  const outDir = tempDir("site-posthog-dist-");
+  fs.mkdirSync(path.join(from, "dist"));
+  for (const [name, file] of Object.entries(POSTHOG_FILES)) fs.writeFileSync(path.join(from, file), `${name} here;\n//# sourceMappingURL=${name}.map\n`);
+  copyPosthog(outDir, from);
+  assert.deepEqual(fs.readdirSync(path.join(outDir, "posthog")).sort(), ["LICENSE", "module.js", "recorder.js"]);
+  for (const name of Object.keys(POSTHOG_FILES)) assert.equal(fs.readFileSync(path.join(outDir, "posthog", name), "utf8"), `${name} here;\n`);
 });

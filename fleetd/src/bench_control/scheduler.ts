@@ -37,7 +37,7 @@ const dataOf = ({ data }: HubEvent) => (data ?? {}) as Data;
 const failureOf = (event: HubEvent) => (dataOf(event).error ?? {}) as { class?: FailureClass };
 
 /** The failures of a turn the hub's own recovery carries on in its thread. After any other the harness itself is gone. */
-const recovers: Kind[] = ["Overloaded", "Unreachable", "Flagged"];
+const recovers: Kind[] = ["Overloaded", "Flagged"];
 
 /** How a turn that isn't carried on ends the attempt. */
 function endCode(kind: Kind, action: Action["kind"] | undefined, cls: FailureClass | undefined, apiStatus: number | undefined) {
@@ -285,8 +285,8 @@ export class Scheduler {
           return this.end(endCode(kind, action?.kind, cls, apiStatus));
         };
         if (!recovers.includes(kind) || !gate.sent) return stop();
-        const last = (await hubTaskPorts(hub).actionTexts(thread, 1))[0]?.[0];
-        const action = decide(died(last), task.recovery, false, hub.clock.now(), Math.random(), RECOVERY_MAX);
+        const [last, , steppedAt] = (await hubTaskPorts(hub).actionTexts(thread, 1))[0] ?? [];
+        const action = decide(died(last), task.recovery, false, hub.clock.now(), Math.random(), RECOVERY_MAX, steppedAt);
         if (action.kind !== "resume" || action.recovery.mode !== "resume") return stop(action);
         const { nextAt, ...recovery } = action.recovery;
         const note = recoverFields(recovery, doing(hub, thread, last));

@@ -1,6 +1,7 @@
 // Connections' confirmations and its one small form: another account of a named service, and leaving a connection.
 import { useState } from "react";
 import type { McpServer, TailnetState } from "../../../shared/contracts";
+import { useNoOwnMachine } from "../../src/data/react";
 import { Button, Dialog, Field, Input } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { nameFor, namedInput, type Named } from "../settings/namedServers";
@@ -65,12 +66,13 @@ export function Disconnect({ server, label, onClose }: { server: McpServer; labe
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const team = server.scope.kind === "global";
+  const ours = useNoOwnMachine();
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && !busy && onClose()}
       title={`Disconnect ${label}?`}
-      description={team ? "Every bot's agents lose it now, and its sign-in and keys are removed from every machine." : "This bot's agents lose it now, and its keys are removed from the machine."}
+      description={team ? `Every bot's agents lose it now, and its sign-in and keys are removed${ours ? "" : " from every machine"}.` : `This bot's agents lose it now, and its keys are removed${ours ? "" : " from the machine"}.`}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>

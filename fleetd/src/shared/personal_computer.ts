@@ -12,11 +12,67 @@ export const isPersonalComputerId = (value: unknown): value is string => typeof 
 
 export type PersonalComputerPlatform = "macos" | "linux";
 
+export type PersonalComputerScreenAction = "screenshot" | "screen_tree" | "screen_act" | "screen_input";
+
+export type PcMacPermission = "accessibility" | "screen_recording";
+
+export type PcScreenActOp = "press" | "type" | "choose" | "scroll" | "focus";
+
+export type PcScreenInputKind =
+  | "click"
+  | "double_click"
+  | "right_click"
+  | "move"
+  | "drag"
+  | "scroll"
+  | "key"
+  | "type"
+  | "mouse_down"
+  | "mouse_up"
+  | "key_down"
+  | "key_up";
+
+export type PcInputMode = "command" | "screen" | "pointer_keys";
+
+export const PC_SCREEN_ACTIONS: readonly PersonalComputerScreenAction[] = [
+  "screenshot",
+  "screen_tree",
+  "screen_act",
+  "screen_input",
+];
+
+export const isPersonalComputerScreenAction = (action: PersonalComputerAction): action is PersonalComputerScreenAction =>
+  (PC_SCREEN_ACTIONS as readonly string[]).includes(action);
+
+export const PC_SCREEN_ACT_OPS: readonly PcScreenActOp[] = ["press", "type", "choose", "scroll", "focus"];
+
+export const PC_SCREEN_INPUT_KINDS: readonly PcScreenInputKind[] = [
+  "click",
+  "double_click",
+  "right_click",
+  "move",
+  "drag",
+  "scroll",
+  "key",
+  "type",
+  "mouse_down",
+  "mouse_up",
+  "key_down",
+  "key_up",
+];
+
 /**
- * The actions of the `personal_computer` lead tool.
- * Future macOS screen and app control will add actions here without changing the tool name or `computer` selector.
+ * The actions of the `personal_computer` lead tool (commands, files, and macOS screen/app control).
  */
-export type PersonalComputerAction = "list" | "run" | "read_file" | "write_file" | "fetch_file" | "result" | "stop";
+export type PersonalComputerAction =
+  | "list"
+  | "run"
+  | "read_file"
+  | "write_file"
+  | "fetch_file"
+  | "result"
+  | "stop"
+  | PersonalComputerScreenAction;
 
 export const PC_ACTIONS: readonly PersonalComputerAction[] = [
   "list",
@@ -26,6 +82,10 @@ export const PC_ACTIONS: readonly PersonalComputerAction[] = [
   "fetch_file",
   "result",
   "stop",
+  "screenshot",
+  "screen_tree",
+  "screen_act",
+  "screen_input",
 ];
 
 // Sane limits (far above machine_run's 400 chars / 16 KiB). Anything cut is explicitly noted in the result.
@@ -67,8 +127,32 @@ export const PC_REFUSE = {
   stoppedByLead: "Stopped by a lead.",
   lost: "The connection to that computer dropped before the call finished.",
   handleNotFound: "No recent background command matches that handle.",
+  macOnlyScreen: "Screen and app control is only available on macOS.",
+  screenLocked: "The Mac's screen is locked.",
+  secureField: "Password and secure fields are left alone.",
 } as const;
 
+/** Plain, actionable sentence telling a lead which macOS permission is missing and what the person does. */
+export function pcMissingPermissionMessage(computerName: string, missing: readonly PcMacPermission[]): string {
+  const hasAx = missing.includes("accessibility");
+  const hasSr = missing.includes("screen_recording");
+  if (hasAx && hasSr) {
+    return (
+      `Accessibility and Screen Recording permissions aren't turned on for fleetd on ${computerName}. ` +
+      "Ask the person to allow them in fleetd's permissions prompt (or System Settings › Privacy & Security) and try again."
+    );
+  }
+  if (hasSr) {
+    return (
+      `Screen Recording permission isn't turned on for fleetd on ${computerName}. ` +
+      "Ask the person to allow Screen Recording in fleetd's permissions prompt (or System Settings › Privacy & Security › Screen Recording) and try again."
+    );
+  }
+  return (
+    `Accessibility permission isn't turned on for fleetd on ${computerName}. ` +
+    "Ask the person to allow Accessibility in fleetd's permissions prompt (or System Settings › Privacy & Security › Accessibility) and try again."
+  );
+}
 /** What the person's computer is actively running right now, shown in the app's indicator and Stop control. */
 export type PcActiveWork = {
   runId: string;
@@ -77,6 +161,8 @@ export type PcActiveWork = {
   startedAt: string;
   /** Total active runs if more than one is in flight. */
   count?: number;
+  /** Set on macOS when the bot is using screen/app control or pointer & keyboard fallback. */
+  inputMode?: PcInputMode;
 };
 
 /** Structured message metadata bound by dispatch (`lead_run_inputs`), never read from prompt text or model arguments. */
@@ -341,7 +427,45 @@ export type ParsedPersonalComputerCall =
   | { action: "write_file"; computer?: string; path: string; content: string; append: boolean }
   | { action: "fetch_file"; computer?: string; path: string; offset: number; length: number; transferId?: string }
   | { action: "result"; computer?: string; handle: string }
-  | { action: "stop"; computer?: string; handle?: string };
+  | { action: "stop"; computer?: string; handle?: string }
+  | { action: "screenshot"; computer?: string; app?: string; windowTitle?: string; maxWidth?: number }
+  | {
+      action: "screen_tree";
+      computer?: string;
+      app?: string;
+      windowTitle?: string;
+      root?: string;
+      interactiveOnly?: boolean;
+      maxDepth?: number;
+      maxNodes?: number;
+    }
+  | {
+      action: "screen_act";
+      computer?: string;
+      ref: string;
+      act: PcScreenActOp;
+      text?: string;
+      replace?: boolean;
+      option?: string;
+      direction?: "up" | "down" | "left" | "right";
+      amount?: number;
+    }
+  | {
+      action: "screen_input";
+      computer?: string;
+      inputKind: PcScreenInputKind;
+      app?: string;
+      windowTitle?: string;
+      x?: number;
+      y?: number;
+      toX?: number;
+      toY?: number;
+      button?: "left" | "right" | "middle";
+      deltaX?: number;
+      deltaY?: number;
+      key?: string;
+      text?: string;
+    };
 
 function optComputer(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
@@ -475,7 +599,185 @@ export function parsePersonalComputerCall(call: Record<string, unknown>): Parsed
         ...(typeof call.handle === "string" ? { handle: call.handle.trim() } : {}),
       };
     }
+
+    case "screenshot": {
+      const app = optShortString(call.app, "app", 120);
+      const windowTitle = optShortString(call.windowTitle, "windowTitle", 200);
+      let maxWidth: number | undefined;
+      if (call.maxWidth !== undefined) {
+        if (typeof call.maxWidth !== "number" || !Number.isInteger(call.maxWidth) || call.maxWidth < 320 || call.maxWidth > 2560) {
+          throw new ToolError("invalid", "maxWidth must be an integer between 320 and 2560.");
+        }
+        maxWidth = call.maxWidth;
+      }
+      return {
+        action: "screenshot",
+        ...(computer ? { computer } : {}),
+        ...(app ? { app } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+        ...(maxWidth !== undefined ? { maxWidth } : {}),
+      };
+    }
+
+    case "screen_tree": {
+      const app = optShortString(call.app, "app", 120);
+      const windowTitle = optShortString(call.windowTitle, "windowTitle", 200);
+      const root = optShortString(call.root, "root", 64);
+      if (call.interactiveOnly !== undefined && typeof call.interactiveOnly !== "boolean") {
+        throw new ToolError("invalid", "interactiveOnly must be true or false.");
+      }
+      let maxDepth: number | undefined;
+      if (call.maxDepth !== undefined) {
+        if (typeof call.maxDepth !== "number" || !Number.isInteger(call.maxDepth) || call.maxDepth < 1 || call.maxDepth > 24) {
+          throw new ToolError("invalid", "maxDepth must be an integer between 1 and 24.");
+        }
+        maxDepth = call.maxDepth;
+      }
+      let maxNodes: number | undefined;
+      if (call.maxNodes !== undefined) {
+        if (typeof call.maxNodes !== "number" || !Number.isInteger(call.maxNodes) || call.maxNodes < 1 || call.maxNodes > 800) {
+          throw new ToolError("invalid", "maxNodes must be an integer between 1 and 800.");
+        }
+        maxNodes = call.maxNodes;
+      }
+      return {
+        action: "screen_tree",
+        ...(computer ? { computer } : {}),
+        ...(app ? { app } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+        ...(root ? { root } : {}),
+        ...(call.interactiveOnly !== undefined ? { interactiveOnly: call.interactiveOnly } : {}),
+        ...(maxDepth !== undefined ? { maxDepth } : {}),
+        ...(maxNodes !== undefined ? { maxNodes } : {}),
+      };
+    }
+
+    case "screen_act": {
+      const ref = optShortString(call.ref, "ref", 64);
+      if (!ref) throw new ToolError("invalid", "screen_act requires ref.");
+      const act = call.act;
+      if (typeof act !== "string" || !(PC_SCREEN_ACT_OPS as readonly string[]).includes(act)) {
+        throw new ToolError("invalid", `act must be one of: ${PC_SCREEN_ACT_OPS.join(", ")}.`);
+      }
+      if (call.text !== undefined && (typeof call.text !== "string" || call.text.length > 8000 || call.text.includes("\0"))) {
+        throw new ToolError("invalid", "text must be a string of at most 8000 characters.");
+      }
+      if (act === "type" && typeof call.text !== "string") {
+        throw new ToolError("invalid", "screen_act with act 'type' requires text.");
+      }
+      if (call.replace !== undefined && typeof call.replace !== "boolean") {
+        throw new ToolError("invalid", "replace must be true or false.");
+      }
+      const option = optShortString(call.option, "option", 200);
+      let direction: "up" | "down" | "left" | "right" | undefined;
+      if (call.direction !== undefined) {
+        if (call.direction !== "up" && call.direction !== "down" && call.direction !== "left" && call.direction !== "right") {
+          throw new ToolError("invalid", "direction must be up, down, left, or right.");
+        }
+        direction = call.direction;
+      }
+      let amount: number | undefined;
+      if (call.amount !== undefined) {
+        if (typeof call.amount !== "number" || !Number.isInteger(call.amount) || call.amount < 1 || call.amount > 20) {
+          throw new ToolError("invalid", "amount must be an integer between 1 and 20.");
+        }
+        amount = call.amount;
+      }
+      return {
+        action: "screen_act",
+        ...(computer ? { computer } : {}),
+        ref,
+        act: act as PcScreenActOp,
+        ...(typeof call.text === "string" ? { text: call.text } : {}),
+        ...(call.replace !== undefined ? { replace: call.replace } : {}),
+        ...(option ? { option } : {}),
+        ...(direction ? { direction } : {}),
+        ...(amount !== undefined ? { amount } : {}),
+      };
+    }
+
+    case "screen_input": {
+      const inputKind = call.inputKind;
+      if (typeof inputKind !== "string" || !(PC_SCREEN_INPUT_KINDS as readonly string[]).includes(inputKind)) {
+        throw new ToolError("invalid", `inputKind must be one of: ${PC_SCREEN_INPUT_KINDS.join(", ")}.`);
+      }
+      const kind = inputKind as PcScreenInputKind;
+      const app = optShortString(call.app, "app", 120);
+      const windowTitle = optShortString(call.windowTitle, "windowTitle", 200);
+      const x = optCoord(call.x, "x");
+      const y = optCoord(call.y, "y");
+      const toX = optCoord(call.toX, "toX");
+      const toY = optCoord(call.toY, "toY");
+      if (
+        (kind === "click" || kind === "double_click" || kind === "right_click" || kind === "move" || kind === "drag" || kind === "mouse_down" || kind === "mouse_up") &&
+        (x === undefined || y === undefined)
+      ) {
+        throw new ToolError("invalid", `screen_input '${kind}' requires numeric x and y.`);
+      }
+      if (kind === "drag" && (toX === undefined || toY === undefined)) {
+        throw new ToolError("invalid", "screen_input 'drag' requires numeric toX and toY.");
+      }
+      let button: "left" | "right" | "middle" | undefined;
+      if (call.button !== undefined) {
+        if (call.button !== "left" && call.button !== "right" && call.button !== "middle") {
+          throw new ToolError("invalid", "button must be left, right, or middle.");
+        }
+        button = call.button;
+      }
+      const deltaX = optScrollDelta(call.deltaX, "deltaX");
+      const deltaY = optScrollDelta(call.deltaY, "deltaY");
+      const key = optShortString(call.key, "key", 64);
+      if ((kind === "key" || kind === "key_down" || kind === "key_up") && !key) {
+        throw new ToolError("invalid", `screen_input '${kind}' requires key.`);
+      }
+      if (call.text !== undefined && (typeof call.text !== "string" || call.text.length > 4000 || call.text.includes("\0"))) {
+        throw new ToolError("invalid", "text must be a string of at most 4000 characters.");
+      }
+      if (kind === "type" && typeof call.text !== "string") {
+        throw new ToolError("invalid", "screen_input 'type' requires text.");
+      }
+      return {
+        action: "screen_input",
+        ...(computer ? { computer } : {}),
+        inputKind: kind,
+        ...(app ? { app } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
+        ...(toX !== undefined ? { toX } : {}),
+        ...(toY !== undefined ? { toY } : {}),
+        ...(button ? { button } : {}),
+        ...(deltaX !== undefined ? { deltaX } : {}),
+        ...(deltaY !== undefined ? { deltaY } : {}),
+        ...(key ? { key } : {}),
+        ...(typeof call.text === "string" ? { text: call.text } : {}),
+      };
+    }
   }
+}
+
+function optShortString(raw: unknown, field: string, maxLen: number): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim() || raw.length > maxLen || /[\r\n\0]/.test(raw)) {
+    throw new ToolError("invalid", `${field} must be a non-empty single-line string of at most ${maxLen} characters.`);
+  }
+  return raw.trim();
+}
+
+function optCoord(raw: unknown, field: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < -16_384 || raw > 32_768) {
+    throw new ToolError("invalid", `${field} must be a finite screen coordinate.`);
+  }
+  return raw;
+}
+
+function optScrollDelta(raw: unknown, field: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < -200 || raw > 200) {
+    throw new ToolError("invalid", `${field} must be an integer between -200 and 200.`);
+  }
+  return raw;
 }
 
 export type PcCommandResultLike = {
@@ -487,6 +789,44 @@ export type PcCommandResultLike = {
   stoppedByPerson?: boolean;
   error?: string;
 };
+
+/** Plain-language banner summary for pointer/keyboard fallback (names the app or window, never coordinates). */
+export function pcScreenInputBannerSummary(
+  inputKind: PcScreenInputKind,
+  opts: { app?: string; windowTitle?: string; key?: string } = {},
+): string {
+  const verb = (() => {
+    switch (inputKind) {
+      case "click":
+        return "Click";
+      case "double_click":
+        return "Double-click";
+      case "right_click":
+        return "Right-click";
+      case "move":
+        return "Move pointer";
+      case "drag":
+        return "Drag";
+      case "scroll":
+        return "Scroll";
+      case "key":
+        return opts.key ? `Press ${opts.key}` : "Press key";
+      case "type":
+        return "Type";
+      case "mouse_down":
+        return "Hold mouse button";
+      case "mouse_up":
+        return "Release mouse button";
+      case "key_down":
+        return opts.key ? `Hold ${opts.key}` : "Hold key";
+      case "key_up":
+        return opts.key ? `Release ${opts.key}` : "Release key";
+    }
+  })();
+  const rawTarget = (opts.app ?? opts.windowTitle ?? "").replace(/\s+/gu, " ").trim();
+  const target = rawTarget.length > 80 ? `${rawTarget.slice(0, 77)}...` : rawTarget;
+  return target ? `${verb} in ${target}` : verb;
+}
 
 /** Short single-line summary for Activity and on-screen indicator (explicitly notes when clipped and by how much). */
 export function pcActionSummary(action: Exclude<PersonalComputerAction, "list" | "result">, detail: string): string {
@@ -503,6 +843,14 @@ export function pcActionSummary(action: Exclude<PersonalComputerAction, "list" |
       return `fetch ${clipped}`;
     case "stop":
       return clipped ? `stop ${clipped}` : "stop";
+    case "screenshot":
+      return clipped ? `screenshot ${clipped}` : "screenshot screen";
+    case "screen_tree":
+      return clipped ? `inspect ${clipped}` : "list apps";
+    case "screen_act":
+      return clipped ? `app action: ${clipped}` : "app action";
+    case "screen_input":
+      return clipped ? `pointer & keys: ${clipped}` : "pointer & keys";
   }
 }
 

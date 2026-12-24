@@ -1112,11 +1112,10 @@ test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that end
   expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
 }, 90_000);
 
-test.each([["a second content filter", "content filter", 1], ["a third network failure past the node's tries", "network failure past the node's tries", 2]] as const)(
-  "%s in a row ends the attempt", async (_name, way, tries) => {
+test("a second content filter in a row ends the attempt", async () => {
   const connection = await dispatched();
-  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(connection.rows, tries > 1 ? 10_000 : 1000));
-  over("failed", recovered[way].failure);
+  const { over } = await session(connection, await connection.node.next(calls("launch")), ["content filter"], movable(connection.rows));
+  over("failed", recovered["content filter"].failure);
   expect(await connection.controller.stopped).toBeFalse();
   expect(connection.lines.at(-1)).toBe("controller stopped: turn_recoveries_spent");
   expect(connection.rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code: "turn_recoveries_spent" } });

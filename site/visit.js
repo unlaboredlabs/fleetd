@@ -1,9 +1,15 @@
 // What fleetd.sh counts, and all of it: visits, where they came from, six clicks, and errors in the site's own code.
-// Nothing is stored on the device (no cookie, no local storage, no id): PostHog tells visitors of one day apart from the
-// address and browser each request carries anyway, by a hash whose key it throws away after the day. /privacy says the
-// same in words; change the two together.
+// Nothing is stored on the device for that (no cookie, no local storage, no id): PostHog tells visitors of one day apart
+// from the address and browser each request carries anyway, by a hash whose key it throws away after the day. /privacy
+// says the same in words; change the two together.
 //
-// Each event goes to this site's own /visit/count, which passes it to PostHog in the EU (cloudflare/worker.mjs), and
+// Replays, and knowing the browser again, come only after a yes to the one small choice below (home and pricing, and on
+// /privacy to change it). Everyone sees the same choice, wherever they are: a replay needs a yes in the EU and the UK,
+// and asking everybody spares guessing a visitor's country. A no is kept as "no", and after it, or with Global Privacy
+// Control, only the plain count is left: no errors either. After a yes the events go under a random id kept in this
+// browser, and replay.js is loaded. A yes lasts a year.
+//
+// Each event goes to this site's own address (/visit/count, or /visit/event after a yes; cloudflare/worker.mjs), and
 // only from fleetd.sh itself: a preview, a local copy and a policy page opened inside the phone app (?app=1) send
 // nothing. What ALLOWED doesn't name is dropped here, before it leaves the device. If this file or PostHog is blocked,
 // slow or down, the page works the same.
@@ -24,6 +30,7 @@
 
   // ---- What may be sent -----------------------------------------------------------------------------------------------
 
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const oneOf = (...words) => (v) => words.includes(v);
   // Anyone can write a link to us, so nothing its author typed is sent as it stands: of its tags only words on these
   // lists count, as a free one can be an id, or name a repo or a branch.
@@ -84,11 +91,16 @@
     // PostHog makes the day's hash from it and drops it.
     $raw_user_agent: (v) => typeof v === "string" && v.length <= 1000,
     $cookieless_mode: oneOf(true),
+    // After a yes.
+    consented: oneOf(true),
+    $session_id: (v) => UUID.test(v),
     $process_person_profile: oneOf(false),
     $geoip_disable: oneOf(true),
   };
   const ALLOWED = {
     $pageview: {},
+    // A yes to replays: the visit goes on under an id from here. The page was counted when it opened.
+    replays_accepted: {},
     site_click: { target: oneOf("sign_up", "sign_in", "download", "copy_install", "pricing", "docs") },
     $exception: { $exception_list: Array.isArray },
   };
@@ -133,10 +145,55 @@
     const page = url.host === location.host && !/^\/(phone|visit|updates|download)(\/|$)|\.[a-z0-9]+$/i.test(url.pathname);
     const here = url.host === location.host && url.pathname === location.pathname && url.search === location.search;
     if (here || !(page || url.host === APP) || url.searchParams.has("utm_source")) return undefined;
-    const tags = new URLSearchParams(source).toString();
+    // After a yes, sign-up gets the visitor's id too: the cloud takes it off the address, uses it once and forgets it.
+    const tags = new URLSearchParams(url.host === APP && answer() === "yes" ? { ...source, vid: visitor().id } : source).toString();
     // By hand: URL would write `?sign-up` as `?sign-up=`.
     return tags && url.origin + url.pathname + (url.search ? `${url.search}&` : "?") + tags + url.hash;
   }
+
+  // ---- The answer about replays ----------------------------------------------------------------------------------------
+
+  const ANSWER = "fleetd-replays"; // "no", or "yes:" and its day
+  const VISITOR = "fleetd-visitor"; // after a yes: { id, session, at }
+  const DAY = 86_400_000;
+  const kept = (name) => {
+    try {
+      return localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  };
+  const never = navigator.globalPrivacyControl === true;
+  /** "yes", "no", or undefined when they haven't said, or said yes over a year ago. */
+  function answer() {
+    if (never) return "no";
+    const said = kept(ANSWER);
+    if (said === "no") return "no";
+    return said?.startsWith("yes:") && Date.now() - Date.parse(said.slice(4)) < 365 * DAY ? "yes" : undefined;
+  }
+  /** A session's id, as PostHog wants it: a UUID that starts with the time. */
+  function timed() {
+    const time = Date.now().toString(16).padStart(12, "0");
+    return `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}`;
+  }
+  /** After a yes: this browser's id, and its session, new after half an hour without a sign of it or after a day. */
+  function visitor() {
+    let v = {};
+    try {
+      v = JSON.parse(kept(VISITOR)) ?? {};
+    } catch {}
+    const now = Date.now();
+    if (!UUID.test(v.id)) v = { id: crypto.randomUUID() };
+    v.session = replays?.session() ?? v.session;
+    const began = UUID.test(v.session) ? parseInt(v.session.replace("-", "").slice(0, 12), 16) : 0;
+    if (!replays && !(now - v.at < DAY / 48 && now - began < DAY)) v.session = timed();
+    v.at = now;
+    localStorage.setItem(VISITOR, JSON.stringify(v));
+    return v;
+  }
+  /** What replay.js started, once it has. */
+  let replays;
+  if (answer() !== "yes" && kept(VISITOR)) localStorage.removeItem(VISITOR);
 
   // ---- Sending ---------------------------------------------------------------------------------------------------------
 
@@ -170,12 +227,15 @@
   };
 
   function send(event, properties) {
-    const kept = counts && allowed(event, { ...base, ...properties });
-    if (!kept) return;
-    fetch("/visit/count", {
+    if (!counts) return;
+    const known = answer() === "yes" && visitor();
+    const own = known ? { consented: true, $session_id: known.session, $raw_user_agent: undefined, $cookieless_mode: undefined } : {};
+    const body = { api_key: KEY, event, distinct_id: known ? known.id : "$posthog_cookieless", properties: allowed(event, { ...base, ...own, ...properties }) };
+    if (!body.properties) return;
+    fetch(known ? "/visit/event" : "/visit/count", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ api_key: KEY, event, distinct_id: "$posthog_cookieless", properties: kept }),
+      body: JSON.stringify(body),
       credentials: "omit",
       keepalive: true, // it outlives the page the click leaves
       priority: "low",
@@ -188,7 +248,7 @@
   if (document.prerendering) document.addEventListener("prerenderingchange", visit, { once: true });
   else visit();
   // Back or Forward to a page the browser kept as it was.
-  addEventListener("pageshow", (e) => e.persisted && visit());
+  addEventListener("pageshow", (e) => e.persisted && (settle(), visit()));
 
   // ---- Clicks ----------------------------------------------------------------------------------------------------------
 
@@ -264,7 +324,7 @@
   }
   const seen = new Set();
   function failed(error, at) {
-    if (navigator.globalPrivacyControl === true) return;
+    if (answer() === "no") return;
     // A thrown value that is no Error has no stack: then where the browser says it was.
     const where = frames(error?.stack || at);
     if (where.length === 0) return;
@@ -280,4 +340,128 @@
   }
   addEventListener("error", (e) => e instanceof ErrorEvent && e.error && failed(e.error, `${e.filename}:${e.lineno}:${e.colno}`));
   addEventListener("unhandledrejection", (e) => failed(e.reason));
+
+  // ---- Replays, after a yes --------------------------------------------------------------------------------------------
+
+  const idle = (then) => ("requestIdleCallback" in window ? requestIdleCallback(then, { timeout: 2000 }) : setTimeout(then, 200));
+  let loading = false;
+  // It starts once per page: after a no and another yes, from the next page on, as someone new.
+  let started = false;
+  /** Loads the recorder once the page is done with everything else. */
+  function record() {
+    if (!counts || loading || started || answer() !== "yes") return;
+    loading = true;
+    idle(async () => {
+      try {
+        const { start } = await import("/replay.js");
+        if (answer() !== "yes") return;
+        const properties = { surface: "site", release: RELEASE, consented: true, ...(base.test && { test: true }), $process_person_profile: false, $geoip_disable: true };
+        replays = start({ key: KEY, visitor: visitor(), address: base.$current_url, properties });
+        started = true;
+      } catch {
+        // Blocked, or offline: the visit goes on without.
+      } finally {
+        loading = false;
+      }
+    });
+  }
+  function stop() {
+    replays?.stop();
+    replays = undefined;
+    if (kept(VISITOR)) localStorage.removeItem(VISITOR);
+  }
+  /** Shows the answer on this page's choice, when it has one. */
+  let show = () => {};
+  /** Brings this page in line with an answer given elsewhere: in another tab, or while the browser kept this page aside. */
+  function settle() {
+    if (answer() === "yes") record();
+    else stop();
+    show();
+  }
+  // Without a key: everything was cleared.
+  addEventListener("storage", (e) => (e.key === ANSWER || e.key === null) && settle());
+
+  function say(yes) {
+    const before = answer();
+    localStorage.setItem(ANSWER, yes ? `yes:${new Date().toISOString().slice(0, 10)}` : "no");
+    if (!yes) stop();
+    else if (before !== "yes") {
+      send("replays_accepted", {}); // now, so that the visit is there under its id even if they leave right away
+      record();
+    }
+  }
+
+  // ---- The choice ------------------------------------------------------------------------------------------------------
+
+  const STYLE = `
+.replays{display:flex;align-items:center;justify-content:space-between;gap:14px 32px;overflow:hidden;color:var(--grey);font:400 14px/1.5 var(--sans)}
+.replays p{margin:0;max-width:62ch;font-size:inherit;line-height:inherit;letter-spacing:0;color:inherit;text-wrap:pretty}
+.replays b{font-weight:500;color:var(--ink)}
+.replays a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.22em;text-decoration-color:var(--rule)}
+.replays a:hover{text-decoration-color:currentColor}
+.replays div{display:flex;gap:8px;flex:none}
+.replays button{appearance:none;min-width:72px;margin:0;padding:6px 16px;border:1px solid var(--rule);border-radius:6px;background:none;color:var(--ink);font:500 14px/20px var(--sans);cursor:pointer}
+.replays button:hover{background:var(--tone)}
+.replays button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.replays button[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.hero+.offer,.fac+.offer{--gap:clamp(64px,8vw,120px);margin-top:calc(24px - var(--gap));margin-bottom:var(--gap)}
+@media (max-width:680px){.replays{flex-direction:column;align-items:stretch}.replays button{flex:1;padding-block:9px}}`;
+
+  function ask(row) {
+    const style = document.createElement("style");
+    style.textContent = STYLE;
+    document.head.append(style);
+    row.classList.add("replays");
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "Replays of your visit");
+    row.innerHTML = `<p><b>May we replay your visit?</b> We’d see your clicks and scrolling, with all text and pictures blanked out, and recognize this browser next time.${page === "/privacy" ? "" : ' <a href="/privacy#analytics">What we count</a>'}</p><div><button type="button">No</button><button type="button">Yes</button></div>`;
+    return [...row.querySelectorAll("button")];
+  }
+  /** On /privacy: always there, showing the answer so far. */
+  function change(row) {
+    const buttons = ask(row);
+    show = () => buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(answer() === (i ? "yes" : "no"))));
+    buttons.forEach((b, i) => b.addEventListener("click", () => (say(i === 1), show())));
+    if (never) {
+      row.querySelector("p").innerHTML = "<b>Your browser says no for you.</b> It sends Global Privacy Control, so we don’t replay your visit or recognize this browser.";
+      row.querySelector("div").remove();
+    }
+    show();
+    row.hidden = false;
+  }
+  /** On home and pricing: before one of `spots`, in the page's flow and never over it, gone once answered. On home it
+   * sits in the gap that home.html's .hero or .fac leaves below itself. */
+  function offer(spots) {
+    const row = document.createElement("aside");
+    const buttons = ask(row);
+    row.classList.add("w", "offer");
+    show = () => answer() !== undefined && row.remove();
+    buttons.forEach((b, i) =>
+      b.addEventListener("click", () => {
+        say(i === 1);
+        const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const { height, marginTop, marginBottom } = getComputedStyle(row);
+        row.inert = true;
+        const shut = row.animate([{ height, marginBottom, opacity: 1 }, { height: 0, marginBottom: `${-parseFloat(marginTop)}px`, opacity: 0 }], { duration: calm ? 0 : 220, easing: "cubic-bezier(.2,0,0,1)" });
+        shut.onfinish = () => row.remove();
+      }),
+    );
+    // The first spot that isn't on screen yet: above it, it would push down what they are reading.
+    for (const spot of spots) {
+      spot.before(row);
+      if (row.getBoundingClientRect().top >= innerHeight) return;
+    }
+    row.remove();
+  }
+
+  record();
+  let works = false;
+  try {
+    localStorage.getItem(ANSWER);
+    works = !/bot\b|crawl|spider/i.test(agent);
+  } catch {}
+  const row = document.querySelector("[data-replays]");
+  const spots = { "/": ".fac, .fac + section, .foot", "/pricing": ".foot" }[page];
+  if (works && row) change(row);
+  else if (works && spots && answer() === undefined) idle(() => answer() === undefined && offer(document.querySelectorAll(spots)));
 })();

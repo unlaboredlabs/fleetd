@@ -817,6 +817,8 @@ jobs:
           APP_BUILT: ${{ needs.plan.outputs.build-app }}
           # The repo variable that ships the CLI; a fork without it publishes only the apps.
           CLI_PUBLISH: ${{ vars.FLEETD_RELEASE_CLI == 'true' }}
+          # Signs release.json and rollout.json (.github/release/sign.sh).
+          UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
         run: .github/release/publish.sh
 
   mobile-export:

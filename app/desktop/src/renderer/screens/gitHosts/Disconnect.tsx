@@ -2,7 +2,7 @@
 // open pull requests), then the hub's disconnect, which cuts access at once.
 import { useState } from "react";
 import type { HostApp, HostAppDisconnectOutput, HostAppHost } from "../../../shared/contracts";
-import { useToolQueries } from "../../src/data/react";
+import { useNoOwnMachine, useToolQueries } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
@@ -31,6 +31,7 @@ export function Disconnect(props: { host: HostAppHost; app: HostApp; onClose: ()
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const ours = useNoOwnMachine();
   const bots = affectedBots(host, useProjects() ?? []);
   const prs = useToolQueries(
     "pr_list",
@@ -49,7 +50,7 @@ export function Disconnect(props: { host: HostAppHost; app: HostApp; onClose: ()
       },
       (e: unknown) => {
         setBusy(false);
-        setProblem(withNext(host, errorText(e)));
+        setProblem(withNext(host, errorText(e), ours));
       },
     );
   };
