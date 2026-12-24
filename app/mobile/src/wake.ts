@@ -14,6 +14,7 @@ import {
   followUpUntil,
   heldWords,
   idleWait,
+  keptStop,
   latestLeadAt,
   leadWaitingFor,
   needsModel,
@@ -132,6 +133,7 @@ export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" 
     sending,
     askedMs: askedAt(messages),
     latestLeadMs: latestLeadAt(messages),
+    kept: keptStop(messages),
   });
 };
 

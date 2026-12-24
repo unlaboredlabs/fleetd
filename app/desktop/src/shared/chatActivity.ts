@@ -56,6 +56,9 @@ export function latestLeadAt(messages: readonly Pick<ChatMessage, "author" | "st
   return undefined;
 }
 
+/** The words of the newest line kept for a stopped turn (`ChatMessage.stop`): a status that says the same isn't shown beside it. */
+export const keptStop = (messages: readonly Pick<ChatMessage, "stop" | "text">[] | undefined): string | undefined => messages?.findLast((m) => m.stop)?.text;
+
 /** Problem statuses where the lead cannot run stay visible in the status slot until the person sends again or the lead works. */
 export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): boolean =>
   s.endsWait === true && (s.tone === "warning" || s.tone === "danger");
@@ -99,9 +102,10 @@ export function activeTransientStatus(
     readonly sending?: boolean | undefined;
     readonly askedMs?: number | undefined;
     readonly latestLeadMs?: number | undefined;
+    readonly kept?: string | undefined;
   },
 ): TransientStatus | undefined {
-  if (status === undefined) return undefined;
+  if (status === undefined || status.label === opts.kept) return undefined;
   // An in-flight send or newer message from the person supersedes any earlier status.
   if (opts.sending === true) return undefined;
   if (opts.askedMs !== undefined && opts.askedMs > status.eventMs) return undefined;
