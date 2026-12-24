@@ -2,7 +2,7 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [open:<press>:<name>] [turn:<name>] [over:<y>:<name>] [end] [rest] [keys]
+//! `probe [start] [click:<x>,<y>] [open:<press>:<name>] [turn:<name>[:<n>]] [over:<y>:<name>] [end] [rest] [keys]
 //! [search:<letter>:<words>] [scroll] [scroll:<x>,<y>:<for s>] [down] [wheel:<x>,<y>:<name>]
 //! [watch:<from s>:<for s>:<name>] -- <program> <args…>`, one JSON line out:
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
@@ -20,7 +20,8 @@
 //! - scroll:<x>,<y>:<for s>: the same down a list under that point, and the memory it has then;
 //! - down: the same downwards where the last click was, for a page that opens at its top;
 //! - wheel: the same as scroll, down, over that spot, after `rest`;
-//! - turn:<name>: the same down and up a page, half a second each way;
+//! - turn:<name>[:<n>]: the same down and up a page, n turns of the wheel each way (30, half a second). A page that
+//!   comes to its end stands still until the wheel turns back, and that counts as a wait: give a short one fewer;
 //! - over:<y>:<name>: the same while the pointer moves over the page at that height, 7 pixels every 16 ms;
 //! - watch: the same without touching anything, for an answer that arrives.
 //!

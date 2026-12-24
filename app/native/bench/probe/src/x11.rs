@@ -200,10 +200,12 @@ pub fn main() -> Res<()> {
         } else if let Some(part) = part.strip_prefix("open:") {
             let (press, name) = part.split_once(':').ok_or("open:<press>:<name>")?;
             out.push(w.open(pid, press, name)?);
-        } else if let Some(name) = part.strip_prefix("turn:") {
+        } else if let Some(part) = part.strip_prefix("turn:") {
+            let (name, each) = part.split_once(':').unwrap_or((part, "30"));
+            let each: usize = each.parse()?;
             w.point(chat)?;
             let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
-            let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / 30 % 2]))?;
+            let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / each % 2]))?;
             out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
         } else if let Some(part) = part.strip_prefix("over:") {
             let (y, name) = part.split_once(':').ok_or("over:<y>:<name>")?;
