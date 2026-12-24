@@ -198,7 +198,9 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         )
     });
     let beside = row().children(stamp).child(aside);
-    let line = row().key(beside_key).items_end().max_w_full().hover_group();
+    // The bubble gives way to what stands beside it.
+    let body = body.shrink().min_w(0.0);
+    let line = row().key(beside_key).items_end().max_w(most).hover_group();
     if mine {
         line.child(beside.mr(4.0)).children(mark).child(body)
     } else {
@@ -207,7 +209,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
 }
 
 /// The small round button of a line's own: the arrow keys reach it, Tab passes it by.
-pub(super) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
+pub(crate) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
     row()
         .center()
         .size(28.0, 28.0)

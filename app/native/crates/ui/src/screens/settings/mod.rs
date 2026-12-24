@@ -16,22 +16,28 @@
 //!    for what must be confirmed or typed.
 //! 5. Every `find` in `pages.rs` names the `reveal` of a card or a row (or an `entry`'s key): opened from the search it
 //!    scrolls into sight and gives the keyboard to its first control. A test holds each of them to its page.
-//! 6. For a bot's page `settings::bot(s)` says whose; `settings::open_bot(s, id, page)` opens one on a bot.
+//! 6. For a bot's page `settings::bot_id(s)` says whose, `settings::bot(s)` what the sidebar knows of it (nothing of an
+//!    archived one); `settings::open_bot(s, id, page)` opens one on a bot.
 //!    `settings::about(s)` has what the workspace says of itself: `admin`, and `serves("a_call")`.
 //! 7. Scenes go in `examples/scenes/settings.rs`, on made-up data: loading, empty, a failure, offline, a long list.
 
 mod account;
+mod devices;
 mod frame;
 mod general;
 pub mod pages;
 pub mod parts;
+mod qr;
 #[cfg(test)]
 mod tests;
+mod version;
+mod workspaces;
 
-use link::calls::settings::{About, Heard};
-use link::model::{Bot, BotId};
+use link::calls::settings::{About, Ask, Heard};
+use link::model::{Bot, BotId, Event};
 use rune::{Cx, El, TextEdit, Tx};
 
+pub use general::{presence, tells, test_by};
 pub use pages::{Page, admin, cloud};
 
 use self::pages::{At, Hit};
@@ -49,6 +55,8 @@ pub struct State {
     /// In the search.
     typed: TextEdit,
     about: Option<About>,
+    general: general::State,
+    account: account::State,
 }
 
 impl Default for State {
@@ -59,6 +67,8 @@ impl Default for State {
             bot: None,
             typed: TextEdit::new(""),
             about: None,
+            general: general::State::default(),
+            account: account::State::default(),
         }
     }
 }
@@ -80,12 +90,19 @@ pub fn about(s: &App) -> &About {
     s.screens.settings.about()
 }
 
-/// The bot whose pages Settings shows: the one it was opened on, else the one in the chat, else the first.
+/// Whose pages Settings shows: the bot it was opened on, an archived one too, else the one in the chat, else the first.
+pub fn bot_id(s: &App) -> Option<BotId> {
+    let listed = |id: &&BotId| s.bots.iter().any(|b| b.id == **id);
+    let there = |id: &&BotId| listed(id) || super::bots::title(s, id).is_some();
+    let named = s.screens.settings.bot.as_ref().filter(there);
+    let named = named.or(s.open.as_ref().filter(listed));
+    named.or(s.bots.first().map(|b| &b.id)).cloned()
+}
+
+/// That bot as the sidebar has it: none for an archived one.
 pub fn bot(s: &App) -> Option<&Bot> {
-    let named = |id: &BotId| s.bots.iter().find(|b| b.id == *id);
-    let mine = s.screens.settings.bot.as_ref().and_then(named);
-    mine.or_else(|| s.open.as_ref().and_then(named))
-        .or(s.bots.first())
+    let id = bot_id(s)?;
+    s.bots.iter().find(|b| b.id == id)
 }
 
 /// Opens Settings on a page of this bot.
@@ -101,6 +118,20 @@ pub fn show(s: &mut App, page: Page) {
     mine.typed.clear();
     mine.open = true;
     mine.page = if may { page } else { Page::General };
+    mine.general = general::State::default();
+    if s.screens.settings.about.is_none() {
+        s.send(Ask::About.into());
+    }
+    if s.screens.settings.page == Page::Account {
+        account::opened(s);
+    }
+}
+
+/// Shows a page at one of its settings, which has the keyboard then.
+pub fn show_at(s: &mut App, page: Page, key: &'static str, tx: &mut Tx) {
+    show(s, page);
+    tx.scroll_into_view(key);
+    tx.focus_when_shown(key, true);
 }
 
 /// Opens what the search or the palette found.
@@ -109,10 +140,9 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
         close(s);
         return super::go(s, Place::Connections, tx);
     }
-    show(s, hit.entry.page);
-    if let Some(find) = hit.find {
-        tx.scroll_into_view(find.key);
-        tx.focus_when_shown(find.key, true);
+    match hit.find {
+        Some(find) => show_at(s, hit.entry.page, find.key, tx),
+        None => show(s, hit.entry.page),
     }
 }
 
@@ -132,7 +162,7 @@ impl Part for State {
         s.screens.settings.bot = None;
     }
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        (s.screens.settings.open && can(s)).then(|| frame::sheet(s, cx))
+        (s.screens.settings.open && can(s)).then(|| frame::sheet(s, cx).children(account::dialog(s, cx)))
     }
     fn on(s: &App, command: Command) -> On {
         match command {
@@ -164,6 +194,16 @@ impl Part for State {
         };
         pages::hits(s).filter(told).map(offer).collect()
     }
+}
+
+/// The time the pages go by: a picture's own, or now.
+fn now(s: &App) -> i64 {
+    s.shell.now.unwrap_or_else(crate::now)
+}
+
+/// What the link says of itself and of the workspaces, before the window has it.
+pub(crate) fn told(s: &mut App, event: &Event) {
+    account::told(s, event);
 }
 
 /// What the link says.

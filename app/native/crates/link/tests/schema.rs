@@ -51,7 +51,10 @@ impl<'a> Schemas<'a> {
                 let kind = word(*c, "type").or_else(|| {
                     // A constant says its type by itself.
                     let first = c.get("const").or_else(|| c.get("enum")?.items()?.next())?;
-                    first.raw().starts_with('"').then_some("string")
+                    match first.raw() {
+                        "true" | "false" => Some("boolean"),
+                        words => words.starts_with('"').then_some("string"),
+                    }
                 });
                 kind.is_some_and(|k| kinds.contains(&k))
             })
@@ -60,7 +63,10 @@ impl<'a> Schemas<'a> {
             Shape::Opt(inner) => return self.check(at, inner, schema),
             Shape::Any => true,
             Shape::Str => is(&["string"]),
-            Shape::Bool => is(&["boolean"]),
+            Shape::Bool => {
+                let only = |c: &Json| c.get("const").is_some_and(|v| v.raw() == "true");
+                is(&["boolean"]) || cases.iter().all(only)
+            }
             Shape::Int => is(&["integer"]),
             Shape::Num => is(&["integer", "number"]),
             Shape::Time => cases
@@ -162,6 +168,7 @@ fn everything_read_is_in_the_hubs_schemas() {
         s::ProjectIn,
         s::MachineIn,
         s::ChatState,
+        s::Said,
         s::MessageIn,
         s::Hist,
         s::Sent,

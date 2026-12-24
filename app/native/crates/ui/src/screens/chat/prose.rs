@@ -28,6 +28,8 @@ pub struct Ink<'a> {
     pub select: rune::Color,
     /// How far a list's words stand in, and the room between two of its items.
     pub list: [f32; 2],
+    /// In a report, whose code stands a little closer.
+    pub report: bool,
 }
 
 impl<'a> Ink<'a> {
@@ -43,6 +45,7 @@ impl<'a> Ink<'a> {
             hair: t.hairline,
             select: t.focus.alpha(0.24),
             list: [22.0, 4.0],
+            report: false,
         }
     }
 
@@ -53,12 +56,13 @@ impl<'a> Ink<'a> {
             mine: true,
             flips,
             text: on,
-            quiet: on.alpha(0.72),
+            quiet: on.alpha(0.82),
             link: on,
             code: rune::Color::BLACK.alpha(0.16),
-            hair: on.alpha(0.24),
+            hair: on.alpha(0.35),
             select: on.alpha(0.3),
             list: [22.0, 4.0],
+            report: false,
         }
     }
 }

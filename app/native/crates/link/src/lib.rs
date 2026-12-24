@@ -7,6 +7,7 @@
 pub mod address;
 mod app;
 pub mod b64;
+pub mod blocks;
 pub mod book;
 pub mod calls;
 pub mod chat;
@@ -24,6 +25,7 @@ pub mod net;
 pub mod outbox;
 pub mod pair;
 pub mod row;
+pub mod said;
 pub mod seal;
 pub mod shapes;
 pub mod space;
