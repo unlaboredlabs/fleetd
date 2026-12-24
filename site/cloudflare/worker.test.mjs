@@ -530,3 +530,39 @@ kill -ABRT $$
     fs.rmSync(spacedTmp, { recursive: true, force: true });
   }
 });
+
+test("a count goes on to PostHog in the EU with the visitor's address and nothing else of theirs", async () => {
+  const sent = [];
+  const waited = [];
+  const post = (headers = {}, body = '{"event":"$pageview"}', method = "POST", fetcher = undefined) =>
+    serve(
+      new Request("https://fleetd.sh/visit/count", { method, headers, body: method === "POST" ? body : undefined }),
+      env,
+      { waitUntil: (promise) => waited.push(promise) },
+      fetcher ?? (async (url, init) => (sent.push([url, init.method, init.headers, new TextDecoder().decode(init.body)]), new Response("{}"))),
+    );
+  const site = { origin: "https://fleetd.sh", "cf-connecting-ip": "203.0.113.7", cookie: "a=b", referer: "https://fleetd.sh/?token=1", "user-agent": "Mozilla/5.0" };
+
+  const response = await post(site);
+  assert.equal(response.status, 204);
+  checkHeaders(response, { ...security, "cache-control": "no-store", "set-cookie": null });
+  assert.deepEqual(sent, [
+    ["https://eu.i.posthog.com/i/v0/e/", "POST", { "content-type": "application/json", "x-forwarded-for": "203.0.113.7" }, '{"event":"$pageview"}'],
+  ]);
+
+  // Not from another site's page, a preview or a script, not by another method, not a pile of data.
+  for (const [status, ...request] of [
+    [403, { ...site, origin: "https://example.com" }],
+    [403, { ...site, origin: "https://preview.workers.dev" }],
+    [403, {}],
+    [405, site, undefined, "GET"],
+    [413, site, "x".repeat(32 * 1024 + 1)],
+  ]) {
+    assert.equal((await post(...request)).status, status);
+  }
+  assert.equal(sent.length, 1);
+
+  // PostHog down: the page hears nothing of it, and nothing is left unhandled.
+  assert.equal((await post(site, undefined, undefined, () => Promise.reject(new Error("down")))).status, 204);
+  await Promise.all(waited);
+});

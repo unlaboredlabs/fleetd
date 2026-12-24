@@ -50,8 +50,12 @@ function measure(dir) {
   return { bytes, count };
 }
 
+/** The commit being built, short, for visit.js to name the release an event or error comes from. */
+const release = () => /^[0-9a-f]{12}/u.exec(process.env.GITHUB_SHA ?? "")?.[0] ?? "dev";
+
 /** Assembles `outDir` from `siteDir`, rewriting `home.html` with `urls` (name -> R2 URL), omitting those media files,
- * and inlining `/legal.css` into legal pages so cold loads pay zero render-blocking CSS round trips. */
+ * inlining `/legal.css` into legal pages so cold loads pay zero render-blocking CSS round trips, and writing the commit
+ * into `visit.js`. */
 export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
@@ -66,6 +70,8 @@ export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
     if (name === "home.html") {
       const html = fs.readFileSync(from, "utf8");
       fs.writeFileSync(to, urls.size > 0 ? rewrite(html, urls) : html);
+    } else if (name === "visit.js") {
+      fs.writeFileSync(to, fs.readFileSync(from, "utf8").replace('const RELEASE = "dev";', `const RELEASE = "${release()}";`));
     } else if (legalCss && name.endsWith(".html")) {
       const html = fs.readFileSync(from, "utf8");
       const inlined = html.includes('<link rel="stylesheet" href="/legal.css">')
@@ -97,7 +103,7 @@ function check() {
     .filter((name) => includeEntry(name, r2))
     .sort();
   const errors = [];
-  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "sitemap.xml", ".well-known", "brand", "fonts", "hero"]) {
+  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "sitemap.xml", "visit.js", ".well-known", "brand", "fonts", "hero"]) {
     if (!included.includes(required)) errors.push(`site/build.mjs would omit required ${required}`);
   }
   for (const forbidden of ["README.md", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {

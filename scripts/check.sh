@@ -310,6 +310,8 @@ if [ -n "$run_site" ]; then
   step site node .github/docs-links.mjs
   # The landing and pricing pages in Chrome at every width, about a minute: they change only with the site's own files.
   [ "$run_site" = help ] || step site node .github/site-layout-check.mjs
+  # What a visit sends and stores, in Chrome, some seconds.
+  [ "$run_site" = help ] || step site node .github/site-visit-check.mjs
 fi
 step site bun test ./scripts/settings-paths.test.ts
 step site node .github/personal-check.mjs --untracked
