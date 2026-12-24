@@ -14,6 +14,10 @@ export const boxesOf = (machines: ReadonlyArray<Pick<Machine, "machineId" | "box
     .flatMap((m) => (typeof m.boxPubKey === "string" && m.agentsMac !== true && fromBase64(m.boxPubKey)?.length === 32 ? [{ machineId: m.machineId, boxPubKey: m.boxPubKey }] : []))
     .sort((a, b) => a.machineId.localeCompare(b.machineId));
 
+/** The key a secret typed here is sealed to: the workspace's when the request names it, else its machine's, as the desktop seals it. */
+export const sealKey = (secret: { readonly sink: string; readonly sealTo?: string | undefined }, machines: Parameters<typeof boxesOf>[0]): string | undefined =>
+  secret.sealTo ?? boxesOf(machines).find((box) => box.machineId === secret.sink.split(":")[1])?.boxPubKey;
+
 /** What the key field keeps: one line, no spaces or quotes; null when it isn't a key. */
 export const keyOf = (typed: string): string | null => {
   const v = typed.trim().replace(/^["']|["']$/gu, "");

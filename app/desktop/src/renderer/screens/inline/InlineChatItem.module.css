@@ -1,49 +1,6 @@
-/* One block in the lead's column: a hairline box, sized to its content, set apart from the messages around it. */
-.item {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-}
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.title,
-.line,
 .outcome {
   margin: 0;
 }
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.field {
-  flex: 1 1 14em;
-  min-width: 0;
-}
-/* An integration's ask: the whole input on request. */
-.preview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-/* What a call through Google sends: its fields in two columns, then the text as it will read. */
 /* Where a proposed bot's card comes, as big as it is (BotCard.module.css). */
 .botPlace {
   box-sizing: border-box;
@@ -54,87 +11,11 @@
   border-radius: var(--radius-card);
   background: var(--raised);
 }
-.everything summary {
-  cursor: pointer;
-  list-style-position: inside;
-}
-.everything summary::marker {
-  color: var(--quiet);
-}
-.everything[open] summary {
-  margin-bottom: var(--space-1);
-}
-.actions,
-.failure {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-/* The keys only mean something while focus is in the card. */
-.whenFocused {
-  display: none;
-}
-.item:focus-within .whenFocused {
-  display: inline;
-}
-/* The second ask on a command that can't be undone: a tinted band across the foot of the card. */
-.confirm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: var(--space-1) calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
-  padding: var(--space-2) var(--space-3) var(--space-3);
-  border-top: 1px solid var(--hairline);
-  border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
-  background: color-mix(in srgb, var(--danger) 6%, var(--bg));
-}
-/* Inside the band: the card's own edge is right outside it. */
-.confirm:focus-visible {
-  outline-offset: -2px;
-}
 /* An answered item: one line, and the card under it once opened. */
 .answered {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  min-width: 0;
-}
-.fold {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  color: var(--quiet);
-  text-align: left;
-  cursor: default;
-}
-.fold:hover {
-  color: var(--text);
-}
-.fold:focus-visible {
-  border-radius: var(--radius-sm);
-}
-/* Where a secure input filled: the real domain, beside the name the lead gave, never cut. */
-.foldSite {
-  flex: none;
-}
-.chevron {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  align-self: center;
-}
-.foldOutcome {
-  flex: none;
-}
-.foldAbout {
-  flex: 1 1 auto;
   min-width: 0;
 }
 /* A character that hides or reorders text, drawn as its mark (⟨U+202E⟩): machine text in the warning colour. */
@@ -148,42 +29,6 @@
   color: var(--warning);
   background: color-mix(in srgb, var(--warning) 12%, transparent);
   white-space: nowrap;
-}
-/* A sign-in form's card: the key, the site and what opens, and Open at the end. */
-.signIn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  /* One width for every sign-in card, so a run of them lines up; narrower in a narrow chat. */
-  width: 26rem;
-  max-width: 100%;
-  min-width: 0;
-}
-.signInMark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--quiet);
-}
-.signInMark svg {
-  width: 16px;
-  height: 16px;
-}
-.signInActions {
-  display: flex;
-  flex: none;
-  gap: var(--space-2);
-}
-.signInText {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
 }
 .signInForm {
   display: flex;
@@ -210,4 +55,26 @@
 }
 .signInNote {
   margin-inline-end: auto;
+}
+.signInSite {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--space-1);
+  color: var(--text);
+}
+.signInSite svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--quiet);
+}
+/* Read out, not seen: what stands between a login and its vault. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

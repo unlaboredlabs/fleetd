@@ -3,7 +3,7 @@
 // (the follow rule is T3 Code's: apps/web MessagesTimeline.logic.ts). Scrolling to the top loads older pages; the
 // list keeps its place while they arrive above. Scrolled up, a button counts what arrived below and goes back to it.
 import type { Virtualizer } from "@tanstack/react-virtual";
-import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { afterShown, Button, cx, holdScroll, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
 import { useData } from "../../src/data/react";
@@ -135,17 +135,26 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
   const e = useEnter(enter);
   return (
     <div className={cx(s.message, e.className)} style={e.style} data-entry="inline" data-glide="row">
-      <Waited id={item.id}>
-        {inline !== undefined ? (
-          <InlineChatItem item={inline} asker={asker} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />
-        ) : (
-          <Text size="xs" tone="quiet">
-            {asker || "The bot"} {item.kind === "secret" ? "needs a secret here." : "wants to run a command that needs your approval."}
-          </Text>
-        )}
-      </Waited>
+      {/* Around it all, so what Show went to takes the focus once its card is there. */}
+      <Suspense fallback={<div aria-busy="true" />}>
+        <Waited id={item.id}>
+          {inline !== undefined ? (
+            <InlineChatItem item={inline} asker={asker} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />
+          ) : (
+            <Text size="xs" tone="quiet">
+              {asker || "The bot"} {item.kind === "secret" ? "needs a secret here." : "wants to run a command that needs your approval."}
+            </Text>
+          )}
+        </Waited>
+      </Suspense>
     </div>
   );
+}
+
+/** A lead's proposal to bring items from 1Password, which names its bot as an approval does. */
+function VaultImport({ project: ref, ...card }: { project: ProjectRef } & Pick<ComponentProps<typeof VaultImportCardView>, "card" | "at">) {
+  const project = useData((d) => d.projects[projectKey(ref)]);
+  return <VaultImportCardView {...card} asker={project?.title} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />;
 }
 
 /** An approval or a secret, ringed while it is what Show went to; its card takes the focus. */
@@ -228,7 +237,7 @@ const RowView = memo(function RowView(props: {
         return (
           <div className={s.quietRow} data-entry="event" data-glide="row">
             <Suspense fallback={<div aria-busy="true" />}>
-              <VaultImportCardView card={r.item.message.vaultImport} at={shortClock(r.item.at)} />
+              <VaultImport card={r.item.message.vaultImport} at={shortClock(r.item.at)} project={project} />
             </Suspense>
           </div>
         );

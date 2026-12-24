@@ -170,6 +170,7 @@ test("landing site and docs static asset size budgets prevent unoptimized asset 
     ["site/brand/models/gemini.svg", 8_000],
     ["docs/site/src/assets/icon.svg", 2_000],
     ["docs/site/public/img/chat.webp", 55_000],
+    ["docs/site/public/img/chat-command.webp", 75_000],
     ["docs/site/public/img/chat-secret.webp", 75_000],
   ];
   for (const [rel, maxBytes] of budgets) {

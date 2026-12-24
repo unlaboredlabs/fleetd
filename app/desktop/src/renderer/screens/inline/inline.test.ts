@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SecretRequestItem, SignInForm } from "../../../shared/contracts";
-import { authenticatorProblem, failureLine, secretOutcome, signInReady, signInSend } from "./request";
+import { approvalOutcome, authenticatorProblem, failureLine, secretOutcome, signInReady, signInSend } from "./request";
 
 describe("sign-in forms", () => {
   it("checks an authenticator secret as the workspace does: a site's base32 key or a QR code's otpauth://totp/ link", () => {
@@ -40,5 +40,13 @@ describe("sign-in forms", () => {
     const refused = failureLine("fill", { code: "invalid" }, "devbox");
     expect(refused).toEqual({ text: "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.", retry: true });
     expect(refused.text).not.toContain("chat");
+  });
+});
+
+describe("an approval the workspace closed", () => {
+  it("says it expired, never that the person said no", () => {
+    const item = { requestId: "Q1", machineId: "devbox", state: "denied" };
+    expect(approvalOutcome({ ...item, by: "hub" })?.text).toBe("Expired");
+    expect(approvalOutcome({ ...item, by: "human:Ada" })?.text).toBe("Denied, nothing ran");
   });
 });
