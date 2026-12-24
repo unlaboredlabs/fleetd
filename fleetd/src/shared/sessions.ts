@@ -927,8 +927,9 @@ export type ItemKind =
   /**
    * A hosted session's start while its computer comes up, in plain words (node/place/hosted_steps.ts), and what the apps
    * draw it from: its step, when the whole start began, and a failed try's plain reason and when it goes again.
+   * `usualMs`: how long such a start usually takes, only as measured from ones that went through.
    */
-  | { type: "starting"; text: string; step?: StartStep; startedAt?: Timestamp; failed?: StartFailed }
+  | { type: "starting"; text: string; step?: StartStep; startedAt?: Timestamp; usualMs?: number; failed?: StartFailed }
   | { type: "error"; failure: RunFailure };
 
 export type ThreadItem = {

@@ -553,7 +553,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             </Text>
           ) : stopOffline ? (
             <Text size="xs" tone="quiet">
-              Offline: stop {name} and its agents once the workspace is back.
+              Offline: you can stop {name} and its agents once the workspace is back.
             </Text>
           ) : null}
         </div>

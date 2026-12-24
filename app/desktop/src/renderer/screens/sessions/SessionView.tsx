@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { clockFormat } from "../../../shared/clock";
 import { useData, useDataLayer } from "../../src/data/react";
+import { noPageYet } from "../../../shared/noPage";
 import { display } from "../../../shared/shortcuts";
 import { ProfilePill } from "../agents/parts";
 import { useCommands } from "../palette";
@@ -223,6 +224,8 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   );
   const phone = x.kind === "ios" || x.kind === "android";
   const takes = yours && !away && (!phone || waiting === undefined);
+  // A browser no page was opened in is one white rectangle: these words stand in its place. Yours, you open one.
+  const noPage = x.kind === undefined && !yours && frame !== undefined ? noPageYet(frame.url ?? picture?.url, x.openedBy !== undefined) : undefined;
   // A press on the 3D device's display, as a point of the picture (DeviceStage sets it while 3D shows).
   const place = useRef<Place | null>(null);
   const input = useFrameInput(x.id, frame, takes, place);
@@ -341,7 +344,8 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
     </Tooltip>
   );
   // What the agent does while it has the screen; nothing while you do, which the line says.
-  const doing = (x.state === "running" && !own) || x.state === "handingBack" ? nowLine(x) : undefined;
+  const quiet = noPage !== undefined && x.now === undefined;
+  const doing = ((x.state === "running" && !own) || x.state === "handingBack") && !quiet ? nowLine(x) : undefined;
   // A phone's toolbar (D652): its device's controls while it's yours here, only what its machine says works; the view's always.
   const rail = (view: StageView) => <DeviceRail sessionId={x.id} device={takes ? x.device : undefined} name={x.model ?? (x.kind === "ios" ? "iPhone" : "Android")} view={view} />;
   return (
@@ -374,19 +378,19 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
         {/* What the agent does sits right under the screen, which leaves it its room. */}
         <div className={cx(s.stageFit, !phone && s.stageTop)} style={doing === undefined ? undefined : ({ "--below": "26px" } as CSSProperties)}>
           <Frame
-            {...(frame === undefined || picture?.jpegB64 === undefined
+            {...(frame === undefined || picture?.jpegB64 === undefined || noPage !== undefined
               ? {}
               : { image: { src: `data:image/jpeg;base64,${picture.jpegB64}`, seq: picture.seq, url: frame.url ?? picture.url, width: frame.width, height: frame.height } })}
-            {...(frame !== undefined && picture?.jpegB64 === undefined && frame.width > 0 && frame.height > 0
+            {...(frame !== undefined && (picture?.jpegB64 === undefined || noPage !== undefined) && frame.width > 0 && frame.height > 0
               ? { picture: { width: frame.width, height: frame.height } }
               : {})}
             videoSurface={videoSurface}
-            videoOn={videoOn}
+            videoOn={videoOn && noPage === undefined}
             kind={x.kind}
             yours={yours}
             pageRef={page}
             input={input}
-            caption={away ? "It shows in its own window." : (waiting ?? (x.note || slow ? waitingFor(x) : undefined))}
+            caption={away ? "It shows in its own window." : (waiting ?? noPage ?? (x.note || slow ? waitingFor(x) : undefined))}
             {...(away || waiting === undefined ? {} : { waiting })}
             {...(nav === undefined ? {} : { nav })}
             rail={rail}

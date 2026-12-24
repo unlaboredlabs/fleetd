@@ -98,13 +98,14 @@ export const agentState = (status: LaneStatus): AgentState => {
 
 /** Each status in one word, beside the dot in an agent's head. */
 /**
- * What the Now line says: the lane's own words, unless they are only "thinking" while its newest step is still
+ * What the Now line says: the lane's own words, unless they are only "thinking" or "starting" while its newest step is still
  * running with words of its own (a start that keeps failing: where it is, why, and when it goes again), which is what
  * it is doing then.
  */
 export const nowLine = (line: Line, steps: ReadonlyArray<WorkStep> | undefined): Line => {
   const last = steps?.[steps.length - 1];
-  if (!line.thinking || last?.kind !== "action" || last.action.status !== "running" || last.action.kind !== "other") return line;
+  const vague = line.thinking || line.words === "starting";
+  if (!vague || last?.kind !== "action" || last.action.status !== "running" || last.action.kind !== "other") return line;
   return { words: last.action.summary, tone: "quiet", thinking: false };
 };
 

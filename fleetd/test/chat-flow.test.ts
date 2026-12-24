@@ -10,6 +10,7 @@ import { againLine } from "../src/hub/chat/resend.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { startIntro } from "../src/hub/projects/intro.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -79,6 +80,35 @@ test("the first request overtakes the hello: its answer clears the opening quest
 });
 
 const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
+
+test("a person's first message stops a new bot's hello that hasn't been said, and the next ones join as any do", async () => {
+  const { hub, call, launches, sends, done } = withFlow();
+  try {
+    await startIntro(hub, PROJECT, "later");
+    expect(launches).toHaveLength(1);
+    const say = (text: string) => call(human, "chat_send", { projectRef: PROJECT, text, clientRequestId: text });
+    await say("add dark mode");
+    await say("and fix the footer");
+    expect(sends).toMatchObject([
+      { text: expect.stringContaining("add dark mode"), mode: "now" },
+      { text: expect.stringContaining("and fix the footer"), mode: "boundary" },
+    ]);
+  } finally {
+    done();
+  }
+});
+
+test("a hello already said is left alone by the first message", async () => {
+  const { hub, call, sends, done } = withFlow();
+  try {
+    await startIntro(hub, PROJECT, "later");
+    chat(hub).add(PROJECT, { author: "lead", text: "Hi! What do you want to use this bot for?" });
+    await call(human, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1" });
+    expect(sends).toMatchObject([{ mode: "boundary" }]);
+  } finally {
+    done();
+  }
+});
 
 test("dismissing an ask clears Needs you, persists without a human answer and wakes the lead once", async () => {
   const { call, hub, done } = withFlow();

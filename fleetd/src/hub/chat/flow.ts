@@ -27,6 +27,7 @@ import { endedTurnInputs } from "../../shared/turn_inputs.ts";
 import { zone } from "../attention/index.ts";
 import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
+import { beforeHello } from "../projects/hello.ts";
 import { offered } from "../projects/picks.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
@@ -734,8 +735,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const storedLead = area.records.leadGet(r);
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
+    // A new bot's hello gives way to the person's first message, which it would otherwise greet past.
+    const hello = message.author === "human" && beforeHello(hub, r, thread.threadId);
     try {
-      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep, again);
+      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep || hello, again);
       const delivery: ChatDelivery = queued
         ? "queued"
         : lead.state === "working"

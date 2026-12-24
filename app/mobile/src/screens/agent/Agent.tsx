@@ -18,6 +18,7 @@ import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
 import { agentModel } from "../manage/model";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
+import { useNow } from "../time";
 import { invalidateAgentCache, peekEndedAgent, readAgentBundle, readSteps, steerAgent, stopAgent } from "./api";
 import { agentHeadline, endedLine, fileRow, hasEnded, reportPieces, stepRow } from "./model";
 
@@ -67,6 +68,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const t = useTheme();
   const nav = useNavigation<{ navigate: (screen: "Screen", params: { key: string; sessionId: string }) => void }>();
   const session = useSession();
+  const { nowMs } = useNow();
   const { key, laneId } = route.params;
   const slice = useHubSelect(
     (s) => ({ p: s.projects?.[key], linkLive: s.hub.phase === "live" }),
@@ -159,7 +161,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const model = agentModel(reviewer && (ended?.modelName || ended?.model) ? ended : row ?? task ?? {}, reviewer);
   const size = row?.size ?? task?.size;
   const elapsed = row?.status === "idle" && ended !== undefined ? ranFor(ended) : undefined;
-  const line = agentHeadline(row, ended);
+  const line = agentHeadline(row, ended, nowMs);
   const queueReason = row?.status === "queued" && ended === undefined && line !== "Queued" ? line : undefined;
   const watching = screens.find((s) => s.state === "live");
   const recorded = useMemo(() => screens.filter((s) => s.state === "recorded"), [screens]);
