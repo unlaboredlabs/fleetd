@@ -107,7 +107,9 @@ fleetd release v1
 .github/release/sign.sh verify release release.signed release.json
 ```
 
-Each `rollout.json` written also gets a higher `serial` than the one before it.
+Each `rollout.json` written also gets a higher `serial` than the one before it. A release job that carries anything
+on from what was published before (a build that left the app alone, a rollout step, a stapled app) reads it from the
+signed file, checked, and stops when that file doesn't check.
 
 A fork that publishes its own builds sets the `UPDATES_PRIVATE_KEY_PEM` secret and lists its own certificate in
 `release-certs.pem`. Without the key, its releases hold no signed files.

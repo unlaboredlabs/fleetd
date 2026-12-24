@@ -4,7 +4,7 @@
 // scripts put the signed file up beside every release.json they write. (rollout.json's: rollout_release.test.ts.)
 import { afterAll, expect, test } from "bun:test";
 import { X509Certificate, createPublicKey } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { RELEASE_CERTS, certificates, signedHeader, signedName, verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
@@ -178,8 +178,9 @@ test("sign.sh signs only with a key the programs' list names; without one fleetd
 });
 
 /** publish.sh run for edge build 0.9.20 (a CLI build in dist/) against a stand-in gh that keeps each release's uploads
- * as a directory: its status, what it said, and the directory of releases. */
-function publish(more: Record<string, string>): { status: number; said: string; releases: string } {
+ * as a directory, and serves `was` as the files edge held before: its status, what it said, and the directory of
+ * releases. */
+function publish(more: Record<string, string>, was: Record<string, Uint8Array | string> = {}): { status: number; said: string; releases: string } {
   const dir = join(home.dir, `publish-${Math.random().toString(36).slice(2)}`);
   const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
   const run = (args: string[]) => Bun.spawnSync(args, { cwd: dir, env }).stdout.toString().trim();
@@ -190,10 +191,18 @@ function publish(more: Record<string, string>): { status: number; said: string; 
   run(["git", "init", "-q", "--bare", `${dir}/origin.git`]);
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), "cli\n");
-  // gh: no release exists yet, so each read fails as GitHub's does; an upload lands in releases/<tag>/.
+  mkdirSync(join(dir, "was/edge"), { recursive: true });
+  for (const [name, bytes] of Object.entries(was)) writeFileSync(join(dir, "was/edge", name), bytes);
+  // gh: a download gives the files was/<tag>/ holds of the ones asked for, and fails as GitHub's does when it holds
+  // none (no release yet); an upload lands in releases/<tag>/.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\ncase "$*" in *--json*) exit 0;; esac\ncase "$2" in download|view) exit 1;; esac\n` +
+    `#!/bin/sh\ncase "$*" in *--json*) exit 0;; esac\n` +
+      `if [ "$2" = download ]; then tag="$3"; shift 3; dest=.; names=""; got=1\n` +
+      `  while [ $# -gt 0 ]; do case "$1" in -p) names="$names $2"; shift 2;; -D) dest="$2"; shift 2;; *) shift;; esac; done\n` +
+      `  for n in $names; do if [ -f "${dir}/was/$tag/$n" ]; then mkdir -p "$dest"; cp "${dir}/was/$tag/$n" "$dest/"; got=0; fi; done\n` +
+      `  exit $got\nfi\n` +
+      `case "$2" in view) exit 1;; esac\n` +
       `if [ "$2" = upload ]; then mkdir -p "${dir}/releases/$3"; tag="$3"; shift 3; for f in "$@"; do case "$f" in --*) ;; *) cp "$f" "${dir}/releases/$tag/";; esac; done; fi\n`,
     { mode: 0o755 },
   );
@@ -239,15 +248,132 @@ test("a publish of fleetd's own repo without the key, or with another, uploads n
   expect(existsSync(join(fork.releases, "edge/release.signed"))).toBe(false);
 });
 
+test("a publish that didn't build the app carries its checksums on from the signed file, never from a release.json that holds others", () => {
+  const dir = join(home.dir, "publish-carry");
+  mkdirSync(dir, { recursive: true });
+  const env = { ...signerEnv(dir, KEY.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" };
+  const app = "fleetd-desktop-linux-x86_64.AppImage";
+  const zip = "fleetd-desktop-macos-universal.zip";
+  const before = (sum: string, appVersion: string) =>
+    `${JSON.stringify({ channel: "edge", version: "0.9.19+20261223.2222222", build: "0.9.19", cliVersion: "0.9.19+20261223.2222222", appVersion, appCommit: "3".repeat(40), sha256: { [app]: sum, [zip]: "c".repeat(64), "fleetd-bun-linux-x64": "d".repeat(64) } }, null, 2)}\n`;
+  const signedJson = before("a".repeat(64), "0.9.18+20261222.3333333");
+  const otherJson = before("b".repeat(64), "0.9.17+20261221.4444444");
+  type Release = { build: string; cliVersion: string; appVersion: string; sha256: Record<string, string> };
+  const read = (releases: string) => {
+    const json = readFileSync(join(releases, "edge/release.json"), "utf8");
+    expect(text(verifySigned("release", readFileSync(join(releases, "edge/release.signed")), [KEY.cert]))).toBe(json);
+    return JSON.parse(json) as Release;
+  };
+  // Edge's signed file says one thing, the release.json beside it another: what was signed carries on.
+  const ran = publish(env, { "release.signed": signFile("release", signedJson, KEY.key), "release.json": otherJson, SHA256SUMS: "" });
+  expect(ran.status).toBe(0);
+  const now = read(ran.releases);
+  expect([now.build, now.cliVersion, now.appVersion]).toEqual(["0.9.20", "0.9.20+20261224.1111111", "0.9.18+20261222.3333333"]);
+  expect([now.sha256[app], now.sha256[zip]]).toEqual(["a".repeat(64), "c".repeat(64)]);
+  // The CLI is this run's own build, not the one carried.
+  expect(now.sha256["fleetd-bun-linux-x64"]).not.toBe("d".repeat(64));
+  // A signed file that doesn't check: the publish stops with nothing uploaded, whatever the release.json says.
+  for (const unchecked of [signFile("release", signedJson, OTHER.key), signFile("rollout", signedJson, KEY.key), `${signedJson}`, signFile("release", signedJson, KEY.key).slice(0, -9)]) {
+    const stopped = publish(env, { "release.signed": unchecked, "release.json": signedJson, SHA256SUMS: "" });
+    expect(stopped.status).not.toBe(0);
+    expect(stopped.said).toContain("edge's release.signed doesn't check against fleetd's release certificates");
+    expect(existsSync(stopped.releases)).toBe(false);
+  }
+  // Before the first signed release there is only release.json: it carries on once, into the first signed file.
+  const first = publish(env, { "release.json": otherJson, SHA256SUMS: "" });
+  expect(first.status).toBe(0);
+  expect([read(first.releases).sha256[app], read(first.releases).appVersion]).toEqual(["b".repeat(64), "0.9.17+20261221.4444444"]);
+});
+
+/** staple-sign.sh for the app zip on a release set of its own (releases/edge/ under `dir`, a stand-in gh over it). */
+function stapleSign(dir: string, args: string[], more: Record<string, string>): { status: number; said: string } {
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  mkdirSync(join(dir, "releases/edge"), { recursive: true });
+  writeFileSync(
+    join(dir, "bin/gh"),
+    `#!/bin/sh\n[ "$1 $2" = "release download" ] || [ "$1 $2" = "release upload" ] || { echo "unknown $*" >&2; exit 1; }\ncmd="$2"; tag="$3"; shift 3\n` +
+      `if [ "$cmd" = download ]; then [ -f "${dir}/releases/$tag/$2" ] || { echo "no assets match the file pattern" >&2; exit 1; }; mkdir -p "$4"; cp "${dir}/releases/$tag/$2" "$4/"; exit 0; fi\n` +
+      `for f in "$@"; do case "$f" in --*) ;; *) cp "$f" "${dir}/releases/$tag/";; esac; done\n`,
+    { mode: 0o755 },
+  );
+  const ran = Bun.spawnSync(["bash", join(ROOT, ".github/release/staple-sign.sh"), ...args], { env: { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, TAG: "edge", GH_TOKEN: "x", ...more } });
+  return { status: ran.exitCode, said: `${ran.stdout.toString()}${ran.stderr.toString()}` };
+}
+
+test("after stapling, the signed release file gets the stapled zip's checksum and nothing else: from the signed file, checked", () => {
+  const dir = join(home.dir, "staple-sign");
+  mkdirSync(join(dir, "releases/edge"), { recursive: true });
+  const env = { ...signerEnv(dir, KEY.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" };
+  const zip = "fleetd-desktop-macos-universal.zip";
+  const [was, now, other] = ["a".repeat(64), "b".repeat(64), "f".repeat(64)];
+  const json = (sum: string, cli = "d".repeat(64)) => `${JSON.stringify({ channel: "edge", build: "0.9.20", cliVersion: "0.9.20+20261224.1111111", sha256: { [zip]: sum, "fleetd-bun-linux-x64": cli } }, null, 2)}\n`;
+  const edge = (name: string) => join(dir, "releases/edge", name);
+  const put = (signed: Uint8Array | string | undefined, plain: string) => {
+    for (const name of ["release.signed", "release.json"]) if (existsSync(edge(name))) rmSync(edge(name));
+    if (signed !== undefined) writeFileSync(edge("release.signed"), signed);
+    writeFileSync(edge("release.json"), plain);
+  };
+  const held = () => text(verifySigned("release", readFileSync(edge("release.signed")), [KEY.cert]));
+  // The published zip was stapled: its line changes in the signed file, and release.json holds the same JSON. The
+  // release.json that was there (the stapling's own, here with a CLI checksum that was never signed) is not read.
+  put(signFile("release", json(was), KEY.key), json(now, other));
+  const ran = stapleSign(dir, [zip, was, now], env);
+  expect([ran.status, ran.said]).toEqual([0, expect.stringContaining(`signed edge's release.json with the stapled ${zip}`)]);
+  expect(ran.said).not.toContain("PRIVATE KEY");
+  expect([held(), readFileSync(edge("release.json"), "utf8")]).toEqual([json(now), json(now)]);
+  // Again: nothing to do.
+  const before = readFileSync(edge("release.signed"));
+  expect(stapleSign(dir, [zip, was, now], env)).toEqual({ status: 0, said: expect.stringContaining("names the stapled") });
+  expect(Buffer.from(readFileSync(edge("release.signed"))).equals(Buffer.from(before))).toBe(true);
+  // A build published another app meanwhile: its files stay.
+  put(signFile("release", json(other), KEY.key), json(other));
+  expect(stapleSign(dir, [zip, was, now], env)).toEqual({ status: 0, said: expect.stringContaining("names another") });
+  expect([held(), readFileSync(edge("release.json"), "utf8")]).toEqual([json(other), json(other)]);
+  // A signed file that doesn't check stops it, with both files as they were.
+  for (const unchecked of [signFile("release", json(was), OTHER.key), signFile("rollout", json(was), KEY.key), json(was)]) {
+    put(unchecked, json(was, other));
+    const stopped = stapleSign(dir, [zip, was, now], env);
+    expect([stopped.status, stopped.said]).toEqual([1, expect.stringContaining("edge's release.signed doesn't check against fleetd's release certificates")]);
+    expect([Buffer.from(readFileSync(edge("release.signed"))).equals(Buffer.from(unchecked)), readFileSync(edge("release.json"), "utf8")]).toEqual([true, json(was, other)]);
+  }
+  // No signed file yet: none is made from release.json here; the next publish signs the first.
+  put(undefined, json(now));
+  expect(stapleSign(dir, [zip, was, now], env)).toEqual({ status: 0, said: expect.stringContaining("has no release.signed yet") });
+  expect(existsSync(edge("release.signed"))).toBe(false);
+  // Without the key fleetd's own repo stops, and a fork's files stay unsigned.
+  put(signFile("release", json(was), KEY.key), json(was));
+  expect(stapleSign(dir, [zip, was, now], { RELEASE_CERTS: env.RELEASE_CERTS, GITHUB_REPOSITORY: "unlaboredlabs/fleetd" }).status).toBe(1);
+  expect(stapleSign(dir, [zip, was, now], { RELEASE_CERTS: env.RELEASE_CERTS, GITHUB_REPOSITORY: "someone/fleetd" }).status).toBe(0);
+  expect(held()).toBe(json(was));
+  // Only an app zip and two SHA-256s.
+  for (const args of [[zip, was], ["fleetd-bun-linux-x64", was, now], [zip, "abc", now], [zip, was, `${now}\n`]]) expect(stapleSign(dir, args, env).status).toBe(2);
+});
+
 test("every release job that writes release.json or rollout.json has the key to sign it, on main's scripts only", () => {
-  const steps = (file: string, job: string) => (Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", file), "utf8")) as Record<string, any>).jobs[job].steps as { run?: string; env?: Record<string, string> }[];
+  type Step = { uses?: string; run?: string; env?: Record<string, string> };
+  const jobs = (file: string) => (Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", file), "utf8")) as Record<string, any>).jobs as Record<string, { if?: string; needs?: string; steps: Step[] }>;
+  const steps = (file: string, job: string) => jobs(file)[job]!.steps;
   const key = (file: string, job: string, runs: string) => steps(file, job).find((s) => s.run?.includes(runs))?.env?.["UPDATES_PRIVATE_KEY_PEM"];
   // Edge publishes from main alone (edge.yml) and a release from its tag: the calling workflow decides.
   expect(key("build-release.yml", "publish", ".github/release/publish.sh")).toBe("${{ secrets.UPDATES_PRIVATE_KEY_PEM }}");
   const main = "${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}";
-  expect(key("staple.yml", "staple", ".github/release/macos-staple.sh")).toBe(main);
   expect(key("rollout.yml", "flag", ".github/release/rollout.ts")).toBe(main);
   expect(key("rollout.yml", "ticker", ".github/release/rollout.ts")).toBe(main);
-  // The scripts those steps run sign what they write.
-  expect(readFileSync(join(ROOT, ".github/release/macos-staple.sh"), "utf8")).toContain('"$here/sign.sh" release "$work/out/release.json" "$work/out/release.signed"');
+  // Stapling installs npm packages (electron-builder, for the blockmap), so the key is in none of its steps, and its
+  // script signs nothing: it says which zip it replaced, and a job of its own signs, on main, with no package or
+  // program of npm's in it.
+  const staple = jobs("staple.yml");
+  expect(steps("staple.yml", "staple").some((s) => JSON.stringify(s.env ?? {}).includes("UPDATES_PRIVATE_KEY_PEM"))).toBe(false);
+  const stapling = readFileSync(join(ROOT, ".github/release/macos-staple.sh"), "utf8");
+  expect(stapling).not.toContain("/sign.sh");
+  expect(stapling).not.toContain("UPDATES_PRIVATE_KEY_PEM");
+  expect(stapling).toContain('echo "now=$sum"');
+  expect(staple["sign"]!.needs).toBe("staple");
+  expect(staple["sign"]!.if).toContain("github.ref == 'refs/heads/main'");
+  expect(key("staple.yml", "sign", ".github/release/staple-sign.sh")).toBe("${{ secrets.UPDATES_PRIVATE_KEY_PEM }}");
+  expect(steps("staple.yml", "sign").map((s) => s.uses ?? "run")).toEqual(["actions/checkout@v7", "run"]);
+  const signs = steps("staple.yml", "sign")[1]!;
+  expect(signs.run).toBe('.github/release/staple-sign.sh "$ASSET" "$WAS" "$NOW"');
+  expect([signs.env?.["WAS"], signs.env?.["NOW"]]).toEqual(["${{ needs.staple.outputs.was }}", "${{ needs.staple.outputs.now }}"]);
+  for (const script of ["staple-sign.sh", "sign.sh"]) expect(readFileSync(join(ROOT, ".github/release", script), "utf8")).not.toMatch(/\b(npx|npm|pnpm|node|bun)\b/);
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs a release's JSON into the one file its readers check (fleetd/src/update/signed.ts says how it reads):
 #
-#   sign.sh release <release.json> <release.signed>   publish.sh and macos-staple.sh, for each release.json they write
+#   sign.sh release <release.json> <release.signed>   publish.sh and staple-sign.sh, for each release.json they sign
 #   sign.sh rollout <rollout.json> <rollout.signed>   rollout.ts, for each rollout.json it writes
 #   sign.sh verify release|rollout <file> [<json>]    checks a signed file as the installer does, with openssl, and
 #                                                     writes the JSON it holds to <json> when named

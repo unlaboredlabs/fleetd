@@ -9,7 +9,7 @@ import { parseRollout } from "../src/update/rollout.ts";
 import { verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
 import { REAL_TIME } from "./real_time.ts";
-import { signerEnv, testKey } from "./release_signing.ts";
+import { signFile, signerEnv, testKey } from "./release_signing.ts";
 
 // Each write waits ROLLOUT_SETTLE_MS and reads rollout.json back: 3 s for real, as nightly (./real_time.ts) runs it;
 // 10 ms here, where a stand-in `gh` crosses no write.
@@ -52,6 +52,12 @@ if (cmd === "view") {
 } else if (cmd === "upload") {
   if (!existsSync(dir)) fail("release not found");
   for (const f of rest.filter((a) => !a.startsWith("--"))) copyFileSync(f, join(dir, basename(f)));
+  // GH_CROSS=<file>: another run's rollout.signed lands right after this one's rollout.json, once.
+  const cross = process.env.GH_CROSS;
+  if (cross && rest.some((f) => basename(f) === "rollout.json") && existsSync(cross)) {
+    copyFileSync(cross, join(dir, "rollout.signed"));
+    rmSync(cross);
+  }
 } else if (cmd === "edit") {
   writeFileSync(join(dir, ".notes"), flag("--notes") ?? "");
 } else if (cmd === "create") {
@@ -172,9 +178,11 @@ test("every rollout.json written goes up signed too, the same bytes, under a hig
   expect(f.signed()).toBe(halted);
   expect(parseRollout(halted).builds[0]!.haltedAt).toBeDefined();
   expect(parseRollout(halted).serial!).toBeGreaterThan(serial);
-  // A write in the same millisecond, or on a clock set back, still goes higher: one past the rollout's own.
+  // A write in the same millisecond, or on a clock set back, still goes higher: one past the signed rollout's own.
   const ahead = Date.now() + 86_400_000;
-  writeFileSync(f.edge("rollout.json"), JSON.stringify({ ...JSON.parse(halted), serial: ahead }));
+  const later = `${JSON.stringify({ ...JSON.parse(halted), serial: ahead }, null, 2)}\n`;
+  writeFileSync(f.edge("rollout.signed"), signFile("rollout", later, KEY.key));
+  writeFileSync(f.edge("rollout.json"), later);
   await rollout(["resume", "0.9.20"], ROOT, { GH_ROOT: f.root });
   expect(parseRollout(f.signed()).serial).toBe(ahead + 1);
 });
@@ -187,7 +195,7 @@ test("a build lists its Linux desktop package's checksum beside the CLI's, each 
   expect(listed.appSha256).toEqual({ [f.linux]: "a".repeat(64) });
 });
 
-test("a tick writes the rollout again when its signed file is gone or holds another rollout", async () => {
+test("the rollout is read from its signed file: a rollout.json that holds anything else is written again from it, never signed", async () => {
   const f = fresh("mend");
   await rollout(["add"], f.dist, f.add);
   const tick = () => rollout(["tick"], ROOT, { GH_ROOT: f.root });
@@ -196,17 +204,71 @@ test("a tick writes the rollout again when its signed file is gone or holds anot
   const settled = readFileSync(f.edge("rollout.json"), "utf8");
   await tick();
   expect(readFileSync(f.edge("rollout.json"), "utf8")).toBe(settled);
-  // An upload cut short after GitHub removed the old file.
+  // A rollout.json that isn't the signed one, in a checksum, a version or a flag: the signed one comes back.
+  const sum = "e".repeat(64);
+  for (const other of [settled.replace(sum, "f".repeat(64)), settled.replace('"version": "0.9.20+20261224.1111111"', '"version": "0.9.20+20261224.2222222"'), "not a rollout", ""]) {
+    expect(other).not.toBe(settled);
+    const before = f.signed();
+    writeFileSync(f.edge("rollout.json"), other);
+    await tick();
+    const mended = parseRollout(f.signed());
+    expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
+    expect(mended.serial!).toBeGreaterThan(parseRollout(before).serial!);
+    expect({ ...mended, serial: 0 }).toEqual({ ...parseRollout(before), serial: 0 });
+    expect([mended.builds[0]!.sha256, mended.builds[0]!.version]).toEqual([{ "fleetd-bun-linux-x64": sum }, "0.9.20+20261224.1111111"]);
+  }
+  // A flag reads the signed file too: the other rollout.json's checksum never reaches what it signs.
+  writeFileSync(f.edge("rollout.json"), readFileSync(f.edge("rollout.json"), "utf8").replace(sum, "f".repeat(64)));
+  await rollout(["halt", "0.9.20"], ROOT, { GH_ROOT: f.root });
+  expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
+  expect([parseRollout(f.signed()).builds[0]!.sha256, parseRollout(f.signed()).builds[0]!.haltedAt !== undefined]).toEqual([{ "fleetd-bun-linux-x64": sum }, true]);
+});
+
+test("a signed file that doesn't check stops every run, with both files left as they were", async () => {
+  const f = fresh("unchecked");
+  await rollout(["add"], f.dist, f.add);
+  const good = readFileSync(f.edge("rollout.signed"));
+  const json = readFileSync(f.edge("rollout.json"), "utf8");
+  const changed = Uint8Array.from(good);
+  changed[changed.length - 3] = changed[changed.length - 3]! ^ 1;
+  const others = [changed, signFile("rollout", json, testKey().key), signFile("release", json, KEY.key), Buffer.from(json)];
+  for (const [i, other] of others.entries()) {
+    writeFileSync(f.edge("rollout.signed"), other);
+    // The rollout.json beside it holds a build's other checksum: nothing of it is signed.
+    writeFileSync(f.edge("rollout.json"), json.replace("e".repeat(64), "f".repeat(64)));
+    for (const args of [["tick"], ["halt", "0.9.20"], ["urgent", "0.9.20"]]) {
+      await expect(rollout(args, ROOT, { GH_ROOT: f.root })).rejects.toThrow("edge's rollout.signed doesn't check against fleetd's release certificates");
+    }
+    await expect(rollout(["add"], f.dist, { ...f.add, BUILD: "0.9.21", VERSION: "0.9.21+20261224.2222222", RELEASE_SHA: "2".repeat(40) })).rejects.toThrow("doesn't check");
+    expect([i, Buffer.from(readFileSync(f.edge("rollout.signed"))).equals(Buffer.from(other)), readFileSync(f.edge("rollout.json"), "utf8").includes("f".repeat(64))]).toEqual([i, true, true]);
+  }
+});
+
+test("a release with no signed file yet gets one from its rollout.json: the first signed write, and one cut short", async () => {
+  const f = fresh("first");
+  await rollout(["add"], f.dist, f.add);
+  await rollout(["urgent", "0.9.20"], ROOT, { GH_ROOT: f.root });
+  const settled = readFileSync(f.edge("rollout.json"), "utf8");
+  // The release as it was before signed files, or an upload cut short after GitHub removed the old file.
   rmSync(f.edge("rollout.signed"));
-  await tick();
+  await rollout(["tick"], ROOT, { GH_ROOT: f.root });
   expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
   expect(parseRollout(f.signed()).serial!).toBeGreaterThan(parseRollout(settled).serial!);
-  // Two writes that crossed: the signed file of one, the rollout.json of the other.
-  const mine = readFileSync(f.edge("rollout.json"), "utf8");
-  writeFileSync(f.edge("rollout.json"), mine.replace('"version": "0.9.20+20261224.1111111"', '"version": "0.9.20+20261224.2222222"'));
-  await tick();
+  expect({ ...parseRollout(f.signed()), serial: 0 }).toEqual({ ...parseRollout(settled), serial: 0 });
+});
+
+test("a write another run's signed file crossed is made again: the build is in both files when add ends", async () => {
+  const f = fresh("crossed");
+  await rollout(["add"], f.dist, f.add);
+  // Another run's rollout.signed, from before this build, lands right after this run's rollout.json.
+  const cross = join(f.root, "crossing.signed");
+  writeFileSync(cross, readFileSync(f.edge("rollout.signed")));
+  mkdirSync(join(f.root, "build-0.9.21"), { recursive: true });
+  const out = await rollout(["add"], f.dist, { ...f.add, BUILD: "0.9.21", VERSION: "0.9.21+20261224.2222222", RELEASE_SHA: "2".repeat(40), GH_CROSS: cross });
+  expect(existsSync(cross)).toBe(false);
+  expect(out).toContain("another write crossed this one; trying again");
+  expect(parseRollout(f.signed()).builds.map((b) => b.build)).toEqual(["0.9.21", "0.9.20"]);
   expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
-  expect(parseRollout(f.signed()).builds[0]!.version).toBe("0.9.20+20261224.2222222");
 });
 
 test("a key the programs' list doesn't name, or no key in fleetd's own repo, stops the write before anything goes up", async () => {

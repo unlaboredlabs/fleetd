@@ -34,9 +34,14 @@ jobs:
     if: github.repository == 'unlaboredlabs/fleetd'
     runs-on: macos-latest
     timeout-minutes: 15
+    outputs:
+      asset: ${{ steps.staple.outputs.asset }}
+      was: ${{ steps.staple.outputs.was }}
+      now: ${{ steps.staple.outputs.now }}
     steps:
       - uses: actions/checkout@v7
       - name: Staple and replace the app zip
+        id: staple
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || 'edge' }}
@@ -44,6 +49,31 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
-          # Signs the release.json it rewrites (.github/release/sign.sh): main's scripts only.
-          UPDATES_PRIVATE_KEY_PEM: ${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}
         run: .github/release/macos-staple.sh
+
+  sign:
+    # release.signed for the zip the staple job replaced: the signed release file with that one checksum changed
+    # (.github/release/staple-sign.sh). Its own job, apart from the stapling, and nothing of npm's runs in it (bash, jq
+    # and openssl only): the staple job installs electron-builder and never holds the updates key. Main's scripts only,
+    # as the key's other jobs.
+    needs: staple
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && needs.staple.outputs.now != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/release
+            fleetd/src/update/release-certs.pem
+          sparse-checkout-cone-mode: false
+      - name: Sign the release file with the stapled zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'edge' }}
+          ASSET: ${{ needs.staple.outputs.asset }}
+          WAS: ${{ needs.staple.outputs.was }}
+          NOW: ${{ needs.staple.outputs.now }}
+          UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
+        run: .github/release/staple-sign.sh "$ASSET" "$WAS" "$NOW"

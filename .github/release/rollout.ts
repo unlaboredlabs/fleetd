@@ -7,7 +7,9 @@
 // Each rollout.json written goes up signed too, as rollout.signed (sign.sh, with UPDATES_PRIVATE_KEY_PEM; a fork
 // without the key writes none): the file machines take the rollout from (fleetd/src/update/signed.ts), which goes up
 // first, and which the read back must find holding the same rollout. Each write also gives the rollout a higher
-// `serial`, so a machine can tell a rollout older than one it has read.
+// `serial`, so a machine can tell a rollout older than one it has read. Once edge has a rollout.signed, every run
+// reads the rollout from it, checked (sign.sh verify), and stops when it doesn't check: what a run signs is what an
+// earlier run signed, changed by this script's rules. A rollout.json that holds anything else is written again from it.
 //
 //   rollout.ts add              publish.sh, in dist/, once the build's release is up: lists the build (BUILD, VERSION,
 //                               RELEASE_SHA; release.json and changes.json beside it) with its plain-words what's new
@@ -424,18 +426,28 @@ function writeJson(name: string, value: unknown): void {
   gh(["release", "upload", TAG, path, "--clobber"]);
 }
 
-/** Edge's rollout.signed holds `r`: the rollout after its two lines (sign.sh checked the signature as it made it). */
-function signedIs(r: Rollout): boolean {
-  if (!SIGNS) return true;
-  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const got = runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]);
-  if (got.status !== 0 || !existsSync(join(dir, ROLLOUT_SIGNED))) {
-    if (/no assets match|not found/i.test(got.stderr)) return false;
+/** What a downloaded rollout.signed holds, once sign.sh's check took it; undefined when edge has none yet. One that
+ * doesn't check stops the run: nothing is signed in its place. */
+function signedRollout(dir: string, got: { status: number | null; stderr: string }): Rollout | undefined {
+  const file = join(dir, ROLLOUT_SIGNED);
+  if (got.status !== 0 || !existsSync(file)) {
+    if (/no assets match|not found/i.test(got.stderr)) return undefined;
     throw new Error(`couldn't read ${ROLLOUT_SIGNED}: ${got.stderr.trim()}`);
   }
-  const text = readFileSync(join(dir, ROLLOUT_SIGNED), "utf8");
+  const json = join(dir, "signed.json");
+  const checked = spawnSync(join(import.meta.dir, "sign.sh"), ["verify", "rollout", file, json], { stdio: ["ignore", "inherit", "inherit"] });
+  if (checked.status !== 0) throw new Error(`edge's ${ROLLOUT_SIGNED} doesn't check against fleetd's release certificates: it is not read, and nothing is written from it`);
+  return parseRollout(readFileSync(json, "utf8"));
+}
+
+/** Edge's two files both hold `r`: rollout.signed, checked, and the rollout.json beside it. */
+function bothHold(r: Rollout): boolean {
+  if (!SIGNS) return true;
+  const want = JSON.stringify(r);
+  const signed = readSigned();
+  if (signed === undefined || JSON.stringify(signed) !== want) return false;
   try {
-    return JSON.stringify(parseRollout(text.slice(text.indexOf("\n", text.indexOf("\n") + 1) + 1))) === JSON.stringify(r);
+    return JSON.stringify(readJson("rollout.json", parseRollout, { builds: [] })) === want;
   } catch {
     return false;
   }
@@ -467,19 +479,34 @@ function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, h
   }
 }
 
-const readRollout = (): Rollout => readJson("rollout.json", parseRollout, { builds: [] });
-const readRolloutAsync = (): Promise<Rollout> => readJsonAsync("rollout.json", parseRollout, { builds: [] });
-/** A changed rollout goes up under a higher serial than any before it: the time, so one made anew never goes lower. */
+function readSigned(): Rollout | undefined {
+  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
+  return signedRollout(dir, runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+}
+/** Edge's rollout: what its rollout.signed holds, checked, so a run signs only what an earlier one signed, changed by
+ * its own rules. rollout.json is read only while the release has no signed file: before the first, and on a fork. */
+const readRollout = (): Rollout => (dryWritten.has("rollout.json") ? undefined : readSigned()) ?? readJson("rollout.json", parseRollout, { builds: [] });
+async function readRolloutAsync(): Promise<Rollout> {
+  if (!dryWritten.has("rollout.json")) {
+    const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
+    const signed = signedRollout(dir, await runGhAsync(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+    if (signed !== undefined) return signed;
+  }
+  return readJsonAsync("rollout.json", parseRollout, { builds: [] });
+}
+/** A changed rollout goes up under a higher serial than any before it: the time, so one made anew never goes lower.
+ * One whose two files don't both hold it (a write cut short or crossed, a rollout.json that isn't the signed one, no
+ * signed file yet) is written again too, both files from the one read here. */
 const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
   updateJson(
     readRollout,
     "rollout.json",
     (r) => {
-      if (!change(r)) return false;
+      if (!change(r) && (r.builds.length === 0 || bothHold(r))) return false;
       r.serial = Math.max(Date.now(), (r.serial ?? 0) + 1);
       return true;
     },
-    (back) => holds(back) && signedIs(back),
+    (back) => holds(back) && bothHold(back),
     initial,
   );
 const readPhone = (): PhoneRollout => readJson("phone.json", parsePhoneRollout, { updates: [] });
@@ -985,13 +1012,11 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
   // A write that crosses this one (a new build, a flag) is kept: the next tick gates again.
   const r = update(
     (r) => {
-      // A rollout whose signed file is missing or holds another (a write cut short) is written again.
-      const unsigned = r.builds.length > 0 && !signedIs(r);
       const before = r.builds.map((b) => b.build);
       const changed = gate(r, () => cloud, now, contains, dateOf);
       r.builds = prune(r.builds, now);
       dropped = before.filter((b) => !r.builds.some((k) => k.build === b));
-      return changed || dropped.length > 0 || unsigned;
+      return changed || dropped.length > 0;
     },
     () => true,
     initialRollout,

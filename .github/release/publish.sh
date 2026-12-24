@@ -85,7 +85,7 @@ fetch_pids=()
 if [ "$CHANNEL" = edge ]; then
   (
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-    gh release download edge -p SHA256SUMS -p release.json -p changes.json -D "$prev" 2>/dev/null ||
+    gh release download edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -D "$prev" 2>/dev/null ||
       gh release download nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" --clobber 2>/dev/null ||
       echo "no previous edge build"
   ) &
@@ -112,6 +112,15 @@ fi
 cli_built=false
 if [ -n "$(compgen -G 'fleetd-bun-linux-*')" ]; then cli_built=true; fi
 
+# What carries on from the previous build (the pins and versions of what this run didn't build) is what was signed:
+# once edge has a release.signed, its JSON, checked, and a file that doesn't check stops the publish. The release.json
+# beside it is read only while the release has no signed file yet.
+if [ -f "$prev/release.signed" ]; then
+  "$here/sign.sh" verify release "$prev/release.signed" "$prev/release.json" || {
+    echo "::error::edge's release.signed doesn't check against fleetd's release certificates: nothing is carried on from it, and nothing was published" >&2
+    exit 1
+  }
+fi
 [ -s "$prev/release.json" ] || echo '{}' > "$prev/release.json"
 touch "$prev/SHA256SUMS"
 
