@@ -237,6 +237,9 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     if on(s, command) != On::Yes {
         return false;
     }
+    if !matches!(command, Command::Palette | Command::Shortcuts) {
+        crate::screens::palette::close(s);
+    }
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),

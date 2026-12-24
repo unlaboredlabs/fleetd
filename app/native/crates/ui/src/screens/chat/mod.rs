@@ -98,6 +98,9 @@ pub struct State {
 
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
+    fn offers(s: &crate::State) -> Vec<super::Offer> {
+        waiting::offer(s).into_iter().collect()
+    }
 }
 
 /// What goes with the words of a draft.
