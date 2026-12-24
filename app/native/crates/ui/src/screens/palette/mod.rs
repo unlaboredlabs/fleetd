@@ -26,10 +26,12 @@ const WIDTH: f32 = 640.0;
 
 /// Listed in this order when nothing is typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Bots,
     GoTo,
     Actions,
+    Settings,
+    Machines,
 }
 
 impl Group {
@@ -38,6 +40,8 @@ impl Group {
             Group::Bots => "Bots",
             Group::GoTo => "Go to",
             Group::Actions => "Actions",
+            Group::Settings => "Settings",
+            Group::Machines => "Machines",
         }
     }
 }
@@ -49,7 +53,7 @@ enum Do {
     Workspace(String),
     Stop,
     Look(ColorScheme),
-    Offer(fn(&mut State, &mut Tx)),
+    Offer(super::Act),
 }
 
 /// One thing the palette reaches.
@@ -262,10 +266,10 @@ fn items(s: &State) -> Vec<Item> {
         does: Do::Look(look),
     }));
     out.extend(super::offers(s).into_iter().map(|o| Item {
-        id: o.id.into(),
+        id: o.id,
         title: o.title,
-        detail: String::new(),
-        group: Actions,
+        detail: o.detail,
+        group: o.group,
         also: o.also.iter().map(|w| w.to_string()).collect(),
         typed_only: false,
         does: Do::Offer(o.run),

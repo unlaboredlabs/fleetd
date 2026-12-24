@@ -1,5 +1,7 @@
 //! An area at a desk without a hub, for tests: what it called and said, and answers by hand.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use super::{Area, Desk};
@@ -17,6 +19,8 @@ pub struct Table<A: Area> {
     pub said: Vec<A::Heard>,
     pub later: Vec<(Duration, A::Tag)>,
     pub sent: Vec<String>,
+    /// What it keeps, by name; put here first what an earlier start had kept.
+    pub kept: BTreeMap<String, String>,
 }
 
 impl<A: Area> Desk<A> for Table<A> {
@@ -29,6 +33,18 @@ impl<A: Area> Desk<A> for Table<A> {
     }
     fn address(&self) -> &str {
         "https://devbox.example"
+    }
+    fn home(&self) -> &Path {
+        Path::new("/nowhere")
+    }
+    fn keep(&mut self, name: &str, text: &str) {
+        match text {
+            "" => self.kept.remove(name),
+            _ => self.kept.insert(name.into(), text.into()),
+        };
+    }
+    fn kept(&self, name: &str) -> Option<String> {
+        self.kept.get(name).cloned()
     }
     fn later(&mut self, after: Duration, tag: A::Tag) {
         self.later.push((after, tag));
@@ -48,6 +64,7 @@ impl<A: Area> Default for Trial<A> {
             said: Vec::new(),
             later: Vec::new(),
             sent: Vec::new(),
+            kept: BTreeMap::new(),
         };
         let area = A::default();
         Trial { area, table }
