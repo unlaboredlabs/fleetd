@@ -2,23 +2,68 @@
 // (vault_status's hubBoxKey) with libsodium's crypto_box_seal, so the hub link and any proxy see only ciphertext, and
 // the renderer never gets a value back from a save. A reveal makes a one-time X25519 key pair here, asks the hub to seal
 // the fields to it (vault_reveal), opens them and wipes the secret half. Before either a reveal or a copy, the person
-// proves they're here: Touch ID where this Mac has it, else one native confirm the page can't click for them; one
-// that passed counts for that item for the next 30 seconds, so showing then copying asks once. A copy never passes the
-// value through the renderer: main writes it to the clipboard and empties it a minute later, unless something else was
-// copied since. Nothing here logs a value or keeps one.
+// proves they're here (proveHere): on a Mac, macOS's own dialog, which takes Touch ID or the Mac's password; elsewhere
+// one native confirm the page can't click for them. One that passed counts for that item for the next 30 seconds, so
+// showing then copying asks once. A copy never passes the value through the renderer: main writes it to the clipboard
+// and empties it a minute later, unless something else was copied since. Nothing here logs a value or keeps one.
 import { fromBase64, toBase64 } from "../shared/base64";
 import type { ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError } from "../shared/hub";
 import type { VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 
-/** How long a passed Touch ID (or confirm) covers the same item, and how long the clipboard keeps a copied value. */
+/** How long a passed check covers the same item, and how long the clipboard keeps a copied value. */
 export const UNLOCKED_MS = 30_000;
 export const CLIPBOARD_MS = 60_000;
 
-/** What this needs of the computer, so tests stand in for Touch ID, the confirm and the clipboard. */
+/** How the person's check went: passed; turned down by them (nothing to say); or not possible, with why in a sentence. */
+export type Proof = { readonly ok: true } | { readonly ok: false; readonly why?: string };
+
+/** What the check needs of the computer, so tests stand in for macOS's dialog and the confirm. */
+export interface ProofPorts {
+  readonly platform: string;
+  /**
+   * macOS's own dialog (Electron's promptTouchID, which asks for the owner's presence): Touch ID, or the Mac's
+   * password where Touch ID can't be used. Rejects with macOS's reason, in the Mac's language.
+   */
+  ownerAuth(what: string): Promise<void>;
+  /** A native confirm naming `what`; whether the person agreed. */
+  confirm(what: string): Promise<boolean>;
+}
+
+/**
+ * The computer's own check that the person is here, before a value is shown or copied. `what`: "show Amazon's password".
+ *
+ * On a Mac it is always macOS's dialog, whatever state Touch ID is in, and nothing else stands in for it:
+ * - Touch ID set up and usable: a finger, or "Use Password…" in the same dialog.
+ * - Locked after too many wrong fingers, the lid closed, no finger enrolled, or a Mac with no Touch ID: the same dialog
+ *   asks for the Mac's password.
+ * - Cancelled, by the person or by macOS (another dialog, the app hidden): not shown, and nothing to say.
+ * - Anything else macOS reports (an account with no password, a session that can't show the dialog): not shown, with
+ *   macOS's reason.
+ *
+ * Linux and Windows have no such check Electron can ask for, so there it is one native confirm, which the page can't
+ * answer for the person. The web app shows no value at all (web/shell.ts).
+ */
+export const proveHere =
+  (ports: ProofPorts) =>
+  async (what: string): Promise<Proof> => {
+    if (ports.platform !== "darwin") return (await ports.confirm(what)) ? { ok: true } : { ok: false };
+    try {
+      await ports.ownerAuth(what);
+      return { ok: true };
+    } catch (e) {
+      const reason = e instanceof Error ? e.message.trim() : "";
+      // Only the wording hangs on macOS's sentence, never the answer: a cancel in a language this doesn't know reads
+      // as the line below, and still shows nothing.
+      if (/cancel/iu.test(reason)) return { ok: false };
+      return { ok: false, why: `Your Mac couldn't confirm it's you${reason === "" ? "." : ` (${reason.replace(/\.$/u, "")}).`}` };
+    }
+  };
+
+/** What the rest needs of the computer, so tests stand in for the check and the clipboard. */
 export interface VaultPorts {
-  /** Touch ID where it can, else a native confirm; whether the person passed it. `what`: "show Amazon's password". */
-  authorize(what: string): Promise<boolean>;
+  /** The computer's own check (proveHere). */
+  prove(what: string): Promise<Proof>;
   readClipboard(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   now(): number;
@@ -82,18 +127,20 @@ export const unlockVault = async (request: VaultUnlockRequest, call: Call): Prom
   return call("vault_unlock", { sealed: await sealJson(key.key, { passphrase: request.passphrase }) });
 };
 
-/** Touch ID or the confirm, unless one passed for this item a moment ago. */
-export const authorizer = (ports: Pick<VaultPorts, "authorize" | "now">) => {
+/** The computer's check, unless one passed for this item a moment ago. */
+export const authorizer = (ports: Pick<VaultPorts, "prove" | "now">) => {
   const until = new Map<string, number>();
-  return async (key: string, what: string): Promise<boolean> => {
+  return async (key: string, what: string): Promise<Proof> => {
     const now = ports.now();
-    if ((until.get(key) ?? 0) > now) return true;
+    if ((until.get(key) ?? 0) > now) return { ok: true };
     for (const [k, t] of until) if (t <= now) until.delete(k);
-    if (!(await ports.authorize(what))) return false;
-    until.set(key, ports.now() + UNLOCKED_MS);
-    return true;
+    const proof = await ports.prove(what);
+    if (proof.ok) until.set(key, ports.now() + UNLOCKED_MS);
+    return proof;
   };
 };
+
+type Authorize = (key: string, what: string) => Promise<Proof>;
 
 /** The fields asked for, opened: sealed by the hub to a key pair made for this one reveal, its secret half wiped. */
 const openFields = async (request: VaultRevealRequest, call: Call): Promise<VaultRevealOutcome> => {
@@ -124,16 +171,19 @@ const openFields = async (request: VaultRevealRequest, call: Call): Promise<Vaul
   }
 };
 
-const notPassed = (): { ok: false; error: HubError } => ({ ok: false, error: { code: "cancelled", message: "Not shown: you didn't confirm it." } });
+/** A check that didn't pass: the person's own cancel (`cancelled`, which the page says nothing about), or why it couldn't be made. */
+const notPassed = (why: string | undefined): { ok: false; error: HubError } =>
+  why === undefined ? { ok: false, error: { code: "cancelled", message: "Not shown: you didn't confirm it." } } : refused(why, undefined, "failed");
 
-/** Shows an item's fields to the page after Touch ID or the confirm; the page keeps them only while they're on screen. */
+/** Shows an item's fields to the page after the computer's check; the page keeps them only while they're on screen. */
 export const revealVaultItem = async (
   request: VaultRevealRequest,
   call: Call,
-  authorize: (key: string, what: string) => Promise<boolean>,
+  authorize: Authorize,
   hub: string,
 ): Promise<VaultRevealOutcome> => {
-  if (!(await authorize(`${hub}/${request.itemId}`, `show ${request.label}`))) return notPassed();
+  const proof = await authorize(`${hub}/${request.itemId}`, `show ${request.label}`);
+  if (!proof.ok) return notPassed(proof.why);
   return openFields(request, call);
 };
 
@@ -144,11 +194,12 @@ export const revealVaultItem = async (
 export const copyVaultField = async (
   request: VaultCopyRequest,
   call: Call,
-  authorize: (key: string, what: string) => Promise<boolean>,
+  authorize: Authorize,
   hub: string,
   ports: Pick<VaultPorts, "readClipboard" | "writeClipboard" | "later">,
 ): Promise<{ ok: true } | { ok: false; error: HubError }> => {
-  if (!(await authorize(`${hub}/${request.itemId}`, `copy ${request.label}`))) return notPassed();
+  const proof = await authorize(`${hub}/${request.itemId}`, `copy ${request.label}`);
+  if (!proof.ok) return notPassed(proof.why);
   const fields = request.field === "expiry" ? ["month", "year"] : [request.field];
   const opened = await openFields({ itemId: request.itemId, label: request.label, fields }, call);
   if (!opened.ok) return opened;
