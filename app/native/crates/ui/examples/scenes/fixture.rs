@@ -318,7 +318,22 @@ pub const ALL: &[crate::Scene] = &[
     ("long", |s| *s = load("chat-long", "storefront")),
     ("stream", |s| *s = load("stream-in-long", "storefront")),
     ("showcase", |s| *s = load("showcase-hero", "storefront")),
+    ("relays", |s| *s = load("dms-relays", "")),
+    ("long-text", |s| *s = load("long-text", "")),
+    ("streaming", |s| *s = load("chat-streaming", "storefront")),
+    ("order", |s| *s = load("showcase-order", "storefront")),
+    ("live", |s| *s = load("live-3", "")),
+    ("asks", |s| *s = load("inline-asks", "storefront")),
+    ("items", |s| *s = load("inline-items", "storefront")),
     ("many", |s| *s = many()),
+    ("search", |s| {
+        *s = load("typical", "storefront");
+        ui::screens::palette::toggle(s, &mut Tx::default());
+    }),
+    ("shortcuts", |s| {
+        *s = load("typical", "storefront");
+        ui::screens::palette::toggle_sheet(s);
+    }),
     ("compact", |s| {
         *s = many();
         s.shell.compact = true;

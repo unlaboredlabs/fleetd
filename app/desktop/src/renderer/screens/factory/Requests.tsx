@@ -15,7 +15,7 @@ export interface RequestsProps {
   readonly all: boolean;
   readonly orderTitle: (id: string) => string | undefined;
   readonly projectTitle: (ref: ProjectRef) => string;
-  readonly chatHref: (ref: ProjectRef) => string;
+  readonly chatHref: (ref: ProjectRef, messageId?: string) => string;
 }
 
 const duration = (ms?: number) => (ms === undefined ? "—" : fmtMs(ms));
@@ -50,7 +50,7 @@ function RequestTable({
   all: boolean;
   orderTitle: (id: string) => string | undefined;
   projectTitle: (ref: ProjectRef) => string;
-  chatHref: (ref: ProjectRef) => string;
+  chatHref: (ref: ProjectRef, messageId?: string) => string;
 }) {
   return (
     <div className={cx(s.tableWrap)}>
@@ -59,14 +59,14 @@ function RequestTable({
           <tr>
             <th><Text size="xs" tone="quiet">Request</Text></th>
             {all ? <th className={s.requestBotCol}><Text size="xs" tone="quiet">Bot</Text></th> : null}
-            <th className={s.requestWhenCol}><Text size="xs" tone="quiet">{kind === "open" ? "Asked" : "Done"}</Text></th>
-            <th className={cx(s.num, s.requestDurCol)}><Text size="xs" tone="quiet">{kind === "open" ? "Open for" : "Asking to done"}</Text></th>
+            <th className={s.requestWhenCol}><Text size="xs" tone="quiet">{kind === "open" ? "Start" : "Done"}</Text></th>
+            <th className={cx(s.num, s.requestDurCol)}><Text size="xs" tone="quiet">{kind === "open" ? "Open for" : "Time to done"}</Text></th>
           </tr>
         </thead>
         <tbody>
           {orders.map((o) => {
             const name = titleOf(o, orderTitle);
-            const href = o.projectRef === undefined ? undefined : chatHref(o.projectRef);
+            const href = o.projectRef === undefined ? undefined : chatHref(o.projectRef, o.messageId);
             const whenIso = kind === "open" ? o.requestedAt : (o.doneAt ?? o.requestedAt);
             const whenMs = Date.parse(whenIso);
             const basisNote = o.requestedBasis === "opened" ? "Timed from when the lead opened the request" : undefined;
@@ -91,6 +91,7 @@ function RequestTable({
                 </td>
                 <td className={cx(s.num)} title={basisNote}>
                   <Text size="xs" tabular>{fmtMs(o.durationMs)}</Text>
+                  {basisNote ? <Text as="div" size="xs" tone="quiet">From opening</Text> : null}
                 </td>
               </tr>
             );
@@ -116,6 +117,7 @@ export const Requests = memo(function Requests({ requests, all, orderTitle, proj
       : `${plural(requests.done, "request")} done · ${requests.open} still open`,
     ...(small ? ["Small sample"] : smallPrior ? ["Small prior sample"] : []),
     ...(requests.stopped > 0 ? [`${requests.stopped} cancelled`] : []),
+    ...(requests.betweenBots ? [`${requests.betweenBots} between bots`] : []),
     ...(requests.automated > 0 ? [`${requests.automated} automated apart`] : []),
   ];
 
@@ -160,7 +162,7 @@ export const Requests = memo(function Requests({ requests, all, orderTitle, proj
         </div>
       </div>
       <Text size="xs" tone="quiet">
-        Counts until the lead marked it done. Automations and scheduled checks are kept apart.
+        Counts until the lead marked it done. Requests between bots, automations and scheduled checks are kept apart.
       </Text>
 
       {requests.openOrders.length > 0 ? (
@@ -223,10 +225,11 @@ export const Requests = memo(function Requests({ requests, all, orderTitle, proj
               Counts until the lead marked it done. Stored records do not show when a result was checked in the real product.
             </Text>
             <Text>
-              {`In this range: ${plural(requests.done, "completed request")}${requests.fromOpened > 0 ? ` (${requests.fromOpened} timed from when the lead opened the request rather than when you asked)` : ""}, ${requests.open} still open, ${requests.stopped} cancelled or dropped (excluded from timing), and ${requests.automated} from automations or scheduled checks (kept apart).`}
+              {plural(requests.done, "completed request")} in this range, {requests.open} still open. {requests.fromOpened > 0 ? `${requests.fromOpened} of the completed requests used the opening time. ` : ""}
+              “From opening” means the clock starts when the lead opened the request because the time you asked is unknown.
             </Text>
             <Text>
-              Orders opened by automations or the merge train’s scheduled and main-branch checks are kept apart from your requests, while pull requests you label for the merge train still count.
+              Cancelled requests include unfinished work on archived bots. Requests between bots, automations and scheduled checks are excluded from timing. Pull requests you label for the merge train still count.
             </Text>
             <Text>
               The median is the middle time. The slowest tenth (p90, nearest rank) is the slowest completed request when fewer than ten finished. Comparisons use the preceding period of the same length.

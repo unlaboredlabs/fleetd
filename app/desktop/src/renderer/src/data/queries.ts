@@ -1,9 +1,11 @@
 // Call-based reads through TanStack Query, wired to the store: main's frames feed the store, events invalidate the
 // reads they make stale, and results the store holds by entity (board, order) are folded into it.
 import { hashKey, QueryClient, type Query, type QueryKey } from "@tanstack/react-query";
+import { botsOf, withBotOrders } from "../../../shared/bots";
 import {
   typedCall,
   type Call,
+  type OrderCard,
   type RawCall,
   type ToolInput,
   type ToolName,
@@ -15,9 +17,10 @@ import type { ChatScope, OrderFocus } from "../../../shared/ipc";
 import { keepCache, type CacheIo } from "./cache";
 import { createChatActions, refOf, type ChatActions } from "./chat-layer";
 import { effectsOf, matches, type Invalidation } from "./effects";
+import { createFleetReads, FLEET_TOOLS, hiddenWindow, isFleetTool } from "./fleet";
 import { previewKey, previews, type Previews } from "./previews";
 import { SectionTimings } from "./timings";
-import { applyFrame, applySlots, createDataStore, ingest, pairingChanged, projectKey, type DataState, type DataStore, type Effects } from "./store";
+import { applyFrame, applySlots, createDataStore, ingest, pairingChanged, projectKey, type DataState, type DataStore, type Effects, type ProjectKey } from "./store";
 
 export class CallError extends Error {
   constructor(readonly error: HubError) {
@@ -28,6 +31,9 @@ export class CallError extends Error {
 
 /** The hub refused the input or the key: asking again won't help. */
 const FINAL_CODES = new Set(["invalid", "forbidden", "not_found"]);
+
+/** The link went, not the answer: the next connection asks again. */
+const CUT_OFF = new Set(["disconnected", "offline", "timeout"]);
 
 /** How long a file's bytes stay cached once nothing shows them. */
 export const ATTACHMENT_GC_MS = 10_000;
@@ -61,6 +67,9 @@ export interface HubApi {
 
 /** How long events coalesce before their refetches go out: a burst (a merge, a batch) costs one round. */
 const INVALIDATE_EVERY_MS = 100;
+
+/** How long after a read again behind a reconnect got no answer, its retries too, it goes out once more. */
+const HELD_AGAIN_MS = 5_000;
 
 /** How often the board reads again while an agent waits on its PR's checks: the hub's own reads of them (ci_rules.ts
  * POLL_EVERY_MS). */
@@ -295,16 +304,14 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   // An agent waiting on its PR's checks: the hub reads how far they have got each minute (fleetd/src/hub/tasks/ci_wait.ts)
-  // and sends no event for it, so while one waits on checks the board, and the agents list the card takes the rows a
-  // trimmed board leaves off from (screens/live/strip.ts), read again each minute, for the card's "#3028 checks 9/14".
+  // and sends no event for it, so while one waits on checks its bot's board (`eachMinute`), and the agents list the card
+  // takes the rows a trimmed board leaves off from (screens/live/strip.ts), read again each minute, for the card's
+  // "#3028 checks 9/14".
   // A merge wait moves with the train's own events.
   // Read loosely: a read may be partial (a test's fake answers with less than the whole contract).
   type Loose = { status?: string; statusReason?: string | undefined };
   const onChecks = (lanes: readonly Loose[] | undefined): boolean => lanes?.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)) === true;
-  const boardOnChecks = (query: Query) =>
-    (query.state.data as { orders?: { lanes?: Loose[] }[] } | undefined)?.orders?.some((o) => onChecks(o.lanes)) === true ? CHECKS_READ_MS : false;
   const listOnChecks = (query: Query) => (onChecks((query.state.data as { agents?: Loose[] } | undefined)?.agents) ? CHECKS_READ_MS : false);
-  queryClient.setQueryDefaults(["call", "orders_board"], { refetchInterval: boardOnChecks });
   queryClient.setQueryDefaults(["call", "agents_list"], { refetchInterval: listOnChecks });
   // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
   queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
@@ -353,6 +360,7 @@ export const createDataLayer = (
   // into the store, and the query runs once more when it lands: at most one call per read in flight, none cancelled
   // (a steady event stream would otherwise keep restarting a slow call), and never an older answer over a newer one.
   const dirty = new Set<string>();
+  const fleet = createFleetReads({ queryClient, toolQuery, readOf, outdated: (hash) => dirty.has(hash) });
 
   // One batch per wait: the first event starts its timer, and later ones join the batch until it goes out.
   const pending = new Map<number, Invalidation[]>();
@@ -375,13 +383,52 @@ export const createDataLayer = (
     );
   };
 
-  // A file's bytes never change under its id (and its project's, which no other hub has), so they outlast a reconnect.
-  // Dropped too, every picture in the chat would go back to its file chip and load again, its row shrinking and
-  // growing under the reader.
-  const reset = () => {
+  /** A file's bytes never change under its id (and its project's, which no other hub has), so they outlast a reconnect. */
+  const isFile = (q: Query): boolean => q.queryKey[0] === "call" && q.queryKey[1] === "attachment_get";
+
+  /** Another pairing: nothing the last one answered may show. Its reads go out once its snapshot is in. */
+  const forget = () => {
     dirty.clear();
     pending.clear();
-    void queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "call" || q.queryKey[1] !== "attachment_get" });
+    for (const q of queryClient.getQueryCache().getAll()) if (!isFile(q)) q.reset();
+  };
+
+  /**
+   * A new connection: every read of `which` goes out on it at once, its last answer shown until the new one takes its
+   * place. One on its way was cut off with the last link and waits out its retry: it starts over instead.
+   */
+  const reread = (which: (q: Query) => boolean) => {
+    const unread = (q: Query): boolean => q.state.data === undefined;
+    for (const q of queryClient.getQueryCache().findAll({ predicate: which })) dirty.delete(q.queryHash);
+    void queryClient.resetQueries({ predicate: (q) => which(q) && unread(q) });
+    readAgain((q) => which(q) && !unread(q));
+  };
+
+  const again = new Set<ReturnType<typeof setTimeout>>();
+  /**
+   * A read again after a reconnect that the hub refused, or failed every time: its answer is from before and won't be
+   * replaced, so it goes, and the screen says what failed. One that got no answer in time stays, still held, and is
+   * asked for again while the link is up: no event need come to do it.
+   */
+  const dropHeld = (q: Query<unknown, Error, unknown>, error: unknown): void => {
+    const isHeld = (): boolean => {
+      const { held } = store.getState();
+      return held !== undefined && q.state.data !== undefined && (answeredBy.get(q.queryHash) ?? 0) <= held.reads;
+    };
+    if (!isHeld()) return;
+    if (error instanceof CallError && CUT_OFF.has(error.error.code)) {
+      const timer = setTimeout(() => {
+        again.delete(timer);
+        if (store.getState().hub.phase === "live" && isHeld() && q.state.fetchStatus === "idle") readAgain((other) => other === q);
+      }, HELD_AGAIN_MS);
+      again.add(timer);
+      return;
+    }
+    q.setState({ data: undefined });
+    const [scope, tool, input] = q.queryKey;
+    if (scope !== "call" || hashKey([input]) !== hashKey([{}])) return;
+    if (tool === "orders_board") store.setState({ orders: undefined, details: {} });
+    if (tool === "agents_list") store.setState({ agents: undefined });
   };
 
   // The store takes call results only from what the query cache kept: a cancelled or superseded fetch never lands.
@@ -390,32 +437,104 @@ export const createDataLayer = (
     const q = e.query as Query<unknown, Error, unknown>;
     if (e.action.type === "error") {
       dirty.delete(q.queryHash);
-      return;
-    }
-    if (e.action.type !== "success") return;
-    if (dirty.delete(q.queryHash)) {
-      void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true });
+      dropHeld(q, e.action.error);
       return;
     }
     const [scope, tool, input] = q.queryKey;
+    const whole = scope === "call" && isFleetTool(tool) && hashKey([input]) === hashKey([{}]);
+    if (whole && e.action.type === "fetch") fleet.settled(tool);
+    if (e.action.type !== "success") return;
+    // One bot's part put into the whole answer (fleet.ts): the store took it as it landed.
+    if (whole && e.action.manual === true) return;
+    if (dirty.delete(q.queryHash)) {
+      readAgain((other) => other === q);
+      return;
+    }
     if (scope !== "call") return;
-    store.setState((s) => ingest(s, { tool, input, output: q.state.data } as Parameters<typeof ingest>[1]));
+    // An event changed these bots after this read of all of them went out: the store's cards are newer, and are read next.
+    const late = whole && tool === "orders_board" ? fleet.owed.orders_board : new Set<ProjectKey>();
+    const held = store.getState().orders;
+    if (late.size > 0 && held === undefined) {
+      readAgain((other) => other === q);
+      return;
+    }
+    // One bot's read, older than the whole answer that landed first.
+    if (!whole && isFleetTool(tool) && (answeredBy.get(q.queryHash) ?? 0) < (readOf(tool, {}) ?? 0)) return;
+    let output = q.state.data;
+    if (late.size > 0) {
+      const board = output as ToolOutput<"orders_board">;
+      const newer = Object.values(held ?? {});
+      const orders = [...late].reduce<readonly OrderCard[]>((all, bot) => withBotOrders(all, bot, newer.filter((o) => projectKey(o.projectRef) === bot)), board.orders);
+      output = { ...board, orders };
+    }
+    store.setState((s) => ingest(s, { tool, input, output } as Parameters<typeof ingest>[1]));
+    if (whole) fleet.run(tool);
   };
-
 
   /** Refetch what `batch` names. */
   function invalidateNow(batch: readonly Invalidation[]): void {
+    const { rows } = queryClient.getQueryData<ToolOutput<"status_get">>(callKey("status_get", {})) ?? {};
+    const blocked = new Set(rows?.filter((r) => r.state === "blocked").map((r) => projectKey(r.projectRef)));
+    const now = batch.flatMap((i): Invalidation[] => {
+      if (i.quiet !== true || i.bots === undefined) return [i];
+      return [{ tool: i.tool, bots: i.bots.filter((bot) => blocked.has(bot)) }];
+    });
     refetchWhere((q) => {
       const [scope, tool, input] = q.queryKey;
-      return scope === "call" && batch.some((i) => i.tool === tool && matches(input, i.where));
+      return scope === "call" && now.some((i) => i.tool === tool && (i.bots === undefined ? matches(input, i.where) : ofBots(input, i.bots)));
     });
+    for (const tool of FLEET_TOOLS) {
+      const of = now.filter((i) => i.tool === tool);
+      // One naming no bots reads the whole fleet, these among them.
+      if (of.every((i) => i.bots !== undefined)) fleet.owe(tool, of.flatMap((i) => i.bots ?? []));
+    }
+  }
+
+  /** Whether a read of the board or status is of one of these bots; one of finished orders too is read whole. */
+  function ofBots(input: unknown, bots: readonly ProjectKey[]): boolean {
+    const { projectRef, includeDoneSince } = input as ToolInput<"orders_board">;
+    return projectRef === undefined ? includeDoneSince !== undefined && bots.length > 0 : bots.includes(projectKey(projectRef));
+  }
+
+  /** Refetch the reads `stale` picks; a hidden window's board and status, once read, wait until it is shown (`shown`). */
+  function readAgain(stale: (q: Query) => boolean): void {
+    const waits = (q: Query): boolean => q.state.data !== undefined && q.queryKey[0] === "call" && isFleetTool(q.queryKey[1]) && hiddenWindow();
+    void queryClient.invalidateQueries({ predicate: (q) => stale(q) && waits(q), refetchType: "none" });
+    void queryClient.invalidateQueries({ predicate: (q) => stale(q) && !waits(q) });
+  }
+
+  /**
+   * What changes with no event of its own: how far the checks an agent waits on have got, and a bot blocked, or no
+   * longer, by the clock (a usage window that ran out), by the workspace's plan, or by the account it shares with
+   * another bot, which the workspace learns from a machine's heartbeat. So every bot's status, every minute, whatever
+   * the events said.
+   */
+  let minuteAt = now();
+  function eachMinute(): void {
+    const s = store.getState();
+    if (hiddenWindow() || !s.fresh || s.hub.phase !== "live") return;
+    minuteAt = now();
+    const { orders = [] } = queryClient.getQueryData<Partial<ToolOutput<"orders_board">>>(callKey("orders_board", {})) ?? {};
+    invalidateNow([
+      { tool: "orders_board", bots: [...new Set(orders.filter((o) => onChecks(o.lanes)).map((o) => projectKey(o.projectRef)))] },
+      { tool: "status_get" },
+    ]);
+  }
+
+  /** The window shows again: what it held back goes out, once. */
+  function shown(): void {
+    if (hiddenWindow()) return;
+    if (now() - minuteAt >= CHECKS_READ_MS) eachMinute();
+    readAgain((q) => q.queryKey[0] === "call" && isFleetTool(q.queryKey[1]) && q.state.isInvalidated && q.state.fetchStatus === "idle" && q.isActive());
+    fleet.run("orders_board");
+    fleet.run("status_get");
   }
 
   /** Refetch the reads `stale` picks, keeping their answers meanwhile; one in flight is marked dirty, so its (older) answer never lands. */
   function refetchWhere(stale: (q: Query) => boolean): void {
     const inFlight = (q: Query): boolean => q.state.fetchStatus === "fetching";
     for (const q of queryClient.getQueryCache().findAll({ predicate: (q) => stale(q) && inFlight(q) })) dirty.add(q.queryHash);
-    void queryClient.invalidateQueries({ predicate: (q) => stale(q) && !inFlight(q) });
+    readAgain((q) => stale(q) && !inFlight(q));
   }
 
   // A saved max agents shows at once, before the next live frame's slots; a hub update's progress before its event.
@@ -431,14 +550,25 @@ export const createDataLayer = (
     return outcome;
   };
 
+  /** The link went down since the last snapshot. */
+  let cut = true;
+
   /** What a frame that changed the store asks besides: refetches, a resync, or dropping every cached answer. */
   const afterFrame = (frame: HubFrame, prev: DataState, next: DataState, effects: Effects): void => {
     // Forget, or another hub paired: the pictures seen on the old one go from the disk too.
-    if (frame.t === "state" && pairingChanged(prev.hub, frame.state)) void hub.previews?.clear();
+    if (frame.t === "state" && (frame.state.phase !== "live" || pairingChanged(prev.hub, frame.state))) cut = true;
+    if (frame.t === "state" && pairingChanged(prev.hub, frame.state)) {
+      void hub.previews?.clear();
+      forget();
+      return;
+    }
+    // The first snapshot on a new link.
+    const linked = cut && frame.t === "snapshot";
+    if (linked) cut = false;
     // A resync on a link that stayed up (an event changed the fleet's shape: a project's settings saved, a project
     // added): what the reads hold is still this connection's, so they run again in place and screens keep showing
     // it meanwhile, never a page dropping to Loading… and remounting on every saved setting.
-    if (effects.refetchAll === true && prev.fresh) {
+    if (effects.refetchAll === true && !linked) {
       pending.clear();
       refetchWhere(() => true);
       return;
@@ -446,18 +576,18 @@ export const createDataLayer = (
     // A reconnect that resumed: the replayed events make stale what changed meanwhile; what failed while the link was
     // down, or never landed, goes out again.
     if (effects.resumed === true) {
-      refetchWhere((q) => q.state.status !== "success");
+      reread((q) => !isFile(q) && (q.state.status !== "success" || q.state.fetchStatus === "fetching"));
       return;
     }
-    // A snapshot after a (re)connect that couldn't resume: every cached answer describes a connection that is gone.
-    // Reset drops it (screens show skeletons, not old data as live); reads run again once the connection is fresh.
-    // While the link is down the answers stay, under the offline banner, for the reconnect to resume onto.
+    // A snapshot after a (re)connect that couldn't resume: every answer is from before it, so every read runs again
+    // behind what the screens show (DataState.held).
     if (effects.refetchAll === true) {
-      reset();
+      pending.clear();
+      reread((q) => !isFile(q));
       return;
     }
     if (frame.t !== "event") return;
-    const { invalidate, resync } = effectsOf(frame.event, prev.machines, prev.projects);
+    const { invalidate, resync } = effectsOf(frame.event, prev.machines, prev.projects, botsOf(frame.event, prev.projects, Object.values(prev.orders ?? {})));
     if (resync) void hub.resync();
     const slow = new Map<number, Invalidation[]>();
     const at = now();
@@ -482,8 +612,11 @@ export const createDataLayer = (
       const [next, effects] = applyFrame(s, frame, at);
       // A repeated event (the stream resumed past it) changes nothing and refetches nothing.
       if (next === s) continue;
-      changed.push([frame, s, next, effects]);
-      s = next;
+      // Every answer so far is from before a link that couldn't resume. A plain resync on a link that stayed up isn't one.
+      const before = effects.refetchAll === true && cut && s.cursor !== undefined;
+      const marked = before ? { ...next, held: { reads, said: !s.fresh } } : next;
+      changed.push([frame, s, marked, effects]);
+      s = marked;
     }
     if (s === first) return;
     holdForChat(first, s);
@@ -586,7 +719,11 @@ export const createDataLayer = (
       const stopKeep = hub.cache === undefined ? () => undefined : keepCache(store, hub.cache, chat.focus, now);
       const stopCache = queryClient.getQueryCache().subscribe(onCache);
       const stop = hub.subscribe(onFrame);
+      const minute = setInterval(eachMinute, CHECKS_READ_MS);
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", shown);
       return () => {
+        clearInterval(minute);
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", shown);
         cancelBatch?.();
         queued = [];
         stopChat();
@@ -594,6 +731,7 @@ export const createDataLayer = (
         stop();
         stopCache();
         clearTimeout(quiet);
+        for (const t of again) clearTimeout(t);
         for (const t of timers.values()) clearTimeout(t);
       };
     },

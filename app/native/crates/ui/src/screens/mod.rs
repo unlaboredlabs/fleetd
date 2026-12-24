@@ -5,6 +5,7 @@ use rune::{Cx, El, col, text};
 use crate::theme;
 
 pub mod cards;
+pub mod palette;
 
 macro_rules! screens {
     ($($folder:ident: $name:ident,)*) => {
@@ -40,7 +41,6 @@ screens! {
     pull_requests: PullRequests,
     plan: Plan,
     files: Files,
-    palette: Palette,
     new_bot: NewBot,
     automations: Automations,
     settings: Settings,

@@ -94,15 +94,16 @@ function useFallbackOwn(bots: ReadonlyArray<Bot>, needed: boolean): McpServer[] 
   return reads.flatMap((r) => r.data?.project ?? []);
 }
 
-/** Whether everything the list holds has been read, or has had its time. */
+/** Whether everything the list holds has been read, or has had its time; once it has, reading it again changes nothing. */
 function useWhole(read: boolean): boolean {
-  const [late, setLate] = useState(false);
+  const [whole, setWhole] = useState(read);
+  if (read && !whole) setWhole(true);
   useEffect(() => {
-    if (read) return;
-    const t = setTimeout(() => setLate(true), WHOLE_MS);
+    if (whole) return;
+    const t = setTimeout(() => setWhole(true), WHOLE_MS);
     return () => clearTimeout(t);
-  }, [read]);
-  return read || late;
+  }, [whole]);
+  return read || whole;
 }
 
 /**

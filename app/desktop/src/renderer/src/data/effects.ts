@@ -1,5 +1,6 @@
 // Which call results an event makes stale. Events say what changed, rarely enough to redraw it, so each one names
 // the reads to refetch; the query layer batches them. Pure, so the mapping is tested on its own.
+import { ordersNamed } from "../../../shared/bots";
 import { dataField, type HubEvent, type ToolName } from "../../../shared/contracts";
 
 /** The events that come with an audit row (fleetd/src/hub/audit/record.ts writes it as the change is made). */
@@ -23,6 +24,10 @@ const AUDITED: ReadonlySet<string> = new Set([
 export interface Invalidation {
   readonly tool: ToolName;
   readonly where?: Readonly<Record<string, string>>;
+  /** The orders board and status: only these bots' part changed (shared/bots.ts). */
+  readonly bots?: readonly string[];
+  /** Nothing the screens show of it is known to change: read with the next minute's, or now if the bot is blocked. */
+  readonly quiet?: true;
 }
 
 export interface EventEffects {
@@ -33,10 +38,13 @@ export interface EventEffects {
 
 const ORDER_PREFIXES = ["workstream.", "task.", "change.", "request.", "steer.", "plan."];
 const ORDER_TYPES = new Set(["pr.merged", "review.verdict", "lead.started", "lead.woken"]);
-// A merge made outside the train moves a row's 7-day count.
-const STATUS_TYPES = new Set(["ci.main", "source.stale", "source.fresh", "pr.merged_outside"]);
-/** Status's health strip shows machines (online, slept, last seen) and claude usage too. */
+// The screens show one thing of status: which bots are blocked, why, and what fixes it. These may change that for any
+// bot: a machine coming or going, a usage pause, main's CI, and the models a bot can run on.
+const STATUS_TYPES = new Set(["ci.main", "ai_connections.changed", "ai_picks.changed"]);
 const STATUS_PREFIXES = ["machine.", "usage."];
+/** And these for their own bot: its lead starting, an ask opened or answered (it needs you before it is blocked), and
+ * an agent that had to queue, which says why. Any other event of a bot's orders is `quiet`. */
+const STATUS_OWN = ["lead.", "request.", "task.queued"];
 // What changes an order's time, as the GPUI inspector refetched it. thread.* is left out: it fires constantly, and
 // the spans it moves arrive with the task and change events that close them.
 const TIME_PREFIXES = ["task.", "change.", "request.", "workstream."];
@@ -47,15 +55,6 @@ const PR_PREFIXES = ["change.", "pr.", "review.", "task."];
 const PR_DIFF_PREFIXES = ["change.", "pr."];
 // The panel's Train reads the project's changes: every move on the train is a change.* or pr.* event.
 const TRAIN_PREFIXES = ["change.", "pr."];
-
-/** The orders an event is about: `data.workstreamId`, plus `data.workstreamIds` (a lead woken for several). */
-export const ordersNamed = (event: HubEvent): readonly string[] => {
-  const one = dataField(event, "workstreamId");
-  const data: unknown = event.data;
-  const many: unknown = typeof data === "object" && data !== null ? (data as Record<string, unknown>)["workstreamIds"] : undefined;
-  const ids = Array.isArray(many) ? many.filter((w): w is string => typeof w === "string") : [];
-  return [...new Set(one === undefined ? ids : [one, ...ids])];
-};
 
 // What moves the Factory's figures: a merge (the train's, one outside it, a default branch that moved on its host), a
 // change's stage stamps, and the person's own acts. The hub folds them into its metrics as they land.
@@ -109,9 +108,9 @@ const joinsList = (event: HubEvent, projects: Readonly<Record<string, unknown>> 
 
 /**
  * `machines`: the ones the store knows; a known machine's status change is patched in place, no resync. `projects`: the
- * bots in the list.
+ * bots in the list. `bots`: the ones the event concerns (shared/bots.ts), undefined when that isn't known.
  */
-export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unknown>> = {}, projects?: Readonly<Record<string, unknown>>): EventEffects => {
+export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unknown>> = {}, projects?: Readonly<Record<string, unknown>>, bots?: readonly string[]): EventEffects => {
   const type = event.type;
   const out: Invalidation[] = [];
   const orders = ordersNamed(event);
@@ -123,7 +122,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // request.opened / request.updated, never as a chat.message for the item.
   if (type.startsWith("request.")) out.push({ tool: "requests_list" });
   if (shapesOrders) {
-    out.push({ tool: "orders_board" });
+    out.push({ tool: "orders_board", ...(bots && { bots }) });
     for (const id of orders) out.push({ tool: "order_get", where: { workstreamId: id } });
   }
   // Only the PR screen on view has these reads mounted; scope `pr_list` to the event's bot so other bots' bursts don't refetch it.
@@ -133,8 +132,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   }
   if (startsWithAny(type, PR_DIFF_PREFIXES)) out.push({ tool: "pr_files" }, { tool: "pr_diff" });
   if (startsWithAny(type, TRAIN_PREFIXES)) out.push(forProject("changes_list"));
-  // Status's per-project rows read the same facts as the status doc.
-  if (shapesOrders || STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
+  if (STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
+  else if (shapesOrders) out.push({ tool: "status_get", ...(bots && { bots }), ...(bots && !startsWithAny(type, STATUS_OWN) && { quiet: true as const }) });
   // A usage pause where Settings shows it (AI's Claude row, People, a machine's page): gone once Resume lifts it.
   if (type.startsWith("usage.") || type === "thread.usage_limited") out.push({ tool: "usage_status" }, { tool: "claude_accounts_get" }, { tool: "model_accounts_get" });
   // Only the open order's time reads: they are scoped `{ kind: "order", workstreamId }`, matched inside `scope`.

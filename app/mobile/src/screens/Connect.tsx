@@ -26,6 +26,7 @@ import { Icon } from "../ui/Icon";
 import { ListSection } from "../ui/List";
 import { cloud, Ways, type OnSignedIn } from "./Cloud";
 import { firstScreen } from "../cloud/config";
+import { markFirstScreenPainted } from "../firstScreen";
 
 /** What the clipboard holds for pairing (`pastedPair`); nothing when it can't be read. */
 const pasted = async (): Promise<Pasted> => {
@@ -45,7 +46,8 @@ export function Welcome({ navigation, route, note, onSignedIn, own = false }: Na
   // A build with fleetd cloud's values gives both ways in first; Use Your Own Hub is this same screen with the pairing's.
   const ways = firstScreen(cloud, own) === "ways";
   return (
-    <View style={[styles.welcome, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, space.lg) + space.sm }]}>
+    // Laid out, it is the first screen of a phone not paired yet: the splash goes (App.tsx).
+    <View onLayout={markFirstScreenPainted} style={[styles.welcome, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, space.lg) + space.sm }]}>
       <View style={styles.hero}>
         {/* A hairline edge in dark, where the mark's dark tile would melt into the ground. */}
         <Image source={require("../../assets/icon.png")} style={[styles.mark, t.dark && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.separator }]} accessibilityIgnoresInvertColors />

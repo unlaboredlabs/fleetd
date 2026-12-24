@@ -54,6 +54,8 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image:width", content: "2400" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "1260" } },
         { tag: "link", attrs: { rel: "preload", href: "/docs/fonts/Geist-Variable.woff2", as: "font", type: "font/woff2", crossorigin: "" } },
+        // Counts the visit, without storing anything (site/visit.js).
+        { tag: "script", attrs: { src: "/visit.js", defer: true } },
       ],
       // Code is a compact hairline panel in Geist Mono: no window chrome (a terminal frame's three dots), no shadow, a copy
       // button that shows on hover. Muted themes, so a block reads as text before it reads as colour.

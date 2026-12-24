@@ -7573,6 +7573,8 @@ export type MetricsRequestOrder = {
   doneAt?: Timestamp;
   /** Elapsed time from asking to done when closed, or age when still open. */
   durationMs: number;
+  /** The chat message that requested the order, when known. */
+  messageId?: ChatMessageId;
   /** Which bot owns the order, for linking to its chat. */
   projectRef?: ProjectRef;
   /** When the order was asked for (matches `getRequested`). */
@@ -7589,6 +7591,8 @@ export type MetricsRequestOrder = {
 export type MetricsRequests = {
   /** Automation and scheduled-check orders kept apart in the period. */
   automated: number;
+  /** Orders requested by another bot, counted separately from human requests. */
+  betweenBots?: number;
   /** Human orders closed as done in the period. */
   done: number;
   /** Done human orders in the period, newest-done first. */
@@ -7611,7 +7615,7 @@ export type MetricsRequests = {
   previousMedianMs?: number;
   /** Previous period's nearest-rank 90th percentile. */
   previousP90Ms?: number;
-  /** Human orders cancelled or dropped (`stopped`) in the period, excluded from timing. */
+  /** Orders cancelled in the period or left open on archived bots, excluded from timing. */
   stopped: number;
 };
 
@@ -8188,6 +8192,27 @@ export type OrderCard = {
   total: number;
   updatedAt: Timestamp;
   workstreamId: WorkstreamId;
+};
+
+/** An agent's or an order's name, and its bot. */
+export type NameOf = {
+  /** T<n> or W<n>, as asked. */
+  id: string;
+  projectRef: ProjectRef;
+  /** An agent's title as task_get gives it, an order's as its card shows it. */
+  title: string;
+};
+
+export type NamesGetInput = {
+  /** Agents (T<n>) and orders (W<n>), at most 500. */
+  ids: string[];
+};
+
+export type NamesGetOutput = {
+  /** The ones the caller may read, in the order asked; one it doesn't know or may not read is left out. */
+  names: NameOf[];
+  next?: string;
+  truncated?: boolean;
 };
 
 export type OrderGetInput = {
@@ -14667,6 +14692,7 @@ export interface ToolMap {
   machine_roles: { input: MachineRolesInput; output: MachineRolesOutput };
   machine_roles_set: { input: MachineRolesSetInput; output: MachineRolesSetOutput };
   mcp_oauth_start: { input: McpOauthStartInput; output: McpOauthStartOutput };
+  names_get: { input: NamesGetInput; output: NamesGetOutput };
   oauth_finish: { input: OauthFinishInput; output: OauthFinishOutput };
   mcp_server_remove: { input: McpServerRemoveInput; output: McpServerRemoveOutput };
   mcp_server_set: { input: McpServerSetInput; output: McpServerSetOutput };

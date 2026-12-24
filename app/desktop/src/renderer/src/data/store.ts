@@ -1,11 +1,11 @@
 // The renderer's hub state: what main forwards (state, snapshot, events, live frames) and what calls returned,
 // keyed by entity. Every change goes through the pure reducers here, so they are unit-tested without a hub.
 //
-// Freshness: a snapshot starts a new generation and drops everything calls filled in, so a (re)connect shows
-// skeletons until the refetches land, never the previous connection's data as if it were live. The project list and
-// the chats are the exception: they stay on screen through a drop and a reconnect, marked offline (as of `asOf`)
-// while there is no link, until the new connection's own copies replace them. A resumed snapshot (a reconnect that
-// replays the events missed meanwhile) keeps everything: those events patch and make stale what they touch.
+// Freshness: what a window showed stays on screen through a drop and a reconnect, marked offline (as of `asOf`) while
+// there is no link. A resumed snapshot (a reconnect that replays the events missed meanwhile) keeps it as current:
+// those events patch and make stale what they touch. After any other, every read runs again behind what is shown and
+// its answer takes the old one's place; until it lands, `held` says the answer is from before (react.tsx's
+// `useNotLive`). Only another pairing starts from nothing.
 import { createStore } from "zustand/vanilla";
 import {
   dataField,
@@ -31,10 +31,10 @@ import {
 import { WAKE_QUIET_MS, type HubFrame, type HubState, type BrowserFrame } from "../../../shared/hub";
 import { isChatVisible, type TransientStatus } from "../../../shared/chatActivity";
 import { compareVersions } from "../../../shared/pairing";
-import { applyDelta, emptyChat, heldChat, mergeChatUpdate, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
+import { applyDelta, emptyChat, heldChat, heldWindow, mergeChatUpdate, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
 import type { AgentRow, ScreenThumb } from "../../../shared/contracts";
 import { CHAT_EVENTS, type ChatDelta, type ChatMessage, type ProjectChatState } from "./chat-contract";
-import { ordersNamed } from "./effects";
+import { ordersNamed } from "../../../shared/bots";
 
 /** The H.264 frames kept for the decoder between two renders: a second's worth at 60 fps, far more than one render's. */
 export const VIDEO_KEPT = 64;
@@ -129,10 +129,16 @@ export interface DataState {
   readonly machines: Readonly<Record<string, Machine>>;
   readonly projects: Readonly<Record<ProjectKey, ProjectSummary>>;
   readonly slots?: SlotState | undefined;
-  /** Every open order the board lists, by workstreamId; undefined until this generation's board landed. */
+  /**
+   * Set by a reconnect that couldn't resume: every read numbered up to `reads` (DataLayer.readsStarted) answered before
+   * it, so what it says may have changed since. `said`: the window had said it was offline, so its lists go on saying
+   * they aren't live until each is read again; a restart too short to say so stays silent.
+   */
+  readonly held?: { readonly reads: number; readonly said: boolean } | undefined;
+  /** Every open order the board lists, by workstreamId, as last read; undefined until a board of this pairing landed. */
   readonly orders?: Readonly<Record<string, OrderCard>> | undefined;
   readonly details: Readonly<Record<string, OrderDetail>>;
-  /** Every agent across the projects (agents_list), as last read; undefined until this generation's read landed. */
+  /** Every agent across the projects (agents_list), as last read; undefined until a read of this pairing landed. */
   readonly agents?: readonly AgentRow[] | undefined;
   /** The latest events, oldest first. */
   readonly events: readonly HubEvent[];
@@ -178,8 +184,8 @@ export interface OpenRequest {
   readonly for?: { readonly personId: string } | undefined;
 }
 
-/** How long the screens keep what they show after the hub closed to restart, before its skeletons: a hub is back
- * within a second, a slow one past this is shown as offline. */
+/** How long what the screens show counts as current after the hub closed to restart: a hub is back within a second, a
+ * slow one past this is shown as offline. */
 export const RESTART_HOLD_MS = 10_000;
 
 const RECENT_EVENTS = 200;
@@ -219,6 +225,9 @@ export const initialState = (): DataState => ({
   chatSends: {},
   chatStates: {},
 });
+
+/** A snapshot of this pairing came in this window: what the store holds is this hub's, current or last known. */
+export const known = (s: Pick<DataState, "fresh" | "cursor">): boolean => s.fresh || s.cursor !== undefined;
 
 /** What a frame asks of the query layer besides the state change. */
 export interface Effects {
@@ -312,15 +321,14 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
           machines: byId(snap.machines, (m) => m.machineId),
           projects: byId(snap.projects, projectKey),
           slots: snap.slots,
-          orders: undefined,
-          agents: undefined,
-          details: {},
+          // The orders, the agents and the details stay as last read until their reads land again.
           chats: heldChats(s.chats),
-          // A window is this connection's: the chat reopens at its latest page.
-          chatWindows: undefined,
+          chatWindows: heldWindows(s.chatWindows),
           chatStates: byId(snap.chats ?? [], (c) => projectKey(c.projectRef)),
           chatActivity: undefined,
-          chatStop: undefined,
+          // A hub that can stop a lead still can (one that can't any more says so to the stop itself); one that couldn't
+          // may have been updated.
+          chatStop: s.chatStop === true ? true : undefined,
           update: snap.update ?? undefined,
         },
         { refetchAll: true },
@@ -378,6 +386,9 @@ const heldChats = (chats: DataState["chats"]): DataState["chats"] => {
   }
   return out;
 };
+
+const heldWindows = (windows: DataState["chatWindows"]): DataState["chatWindows"] =>
+  windows === undefined ? undefined : Object.fromEntries(Object.entries(windows).map(([key, w]) => [key, heldWindow(w)]));
 
 export function withChatMessage(state: DataState, key: ProjectKey, message: ChatMessage): DataState {
   const chat = state.chats[key];

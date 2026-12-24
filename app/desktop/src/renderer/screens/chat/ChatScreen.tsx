@@ -40,7 +40,7 @@ import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { staysCard } from "../inline/local";
 import { useJustDone } from "../projects/botState";
 import { navigate } from "../shell/navigation";
-import { usePanelHandle } from "../shell/panel";
+import { projectPanel, usePanelHandle } from "../shell/panel";
 import { useCommands } from "../palette";
 import { display } from "../../../shared/shortcuts";
 import { usePersonNames } from "../admin/names";
@@ -578,6 +578,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                   tip: `${panel.shown ? "Hide" : "Show"} ${simple ? "tasks and reminders" : "agents, PRs and checklist"} · ${display("panel.toggle", window.fleetd.platform)}${stoppable && !simple ? ` · Right-click to stop ${title || "the bot"}` : ""}`,
                   opens: "panel",
                   controls: "project-panel",
+                  page: projectPanel,
                 }
           }
         >

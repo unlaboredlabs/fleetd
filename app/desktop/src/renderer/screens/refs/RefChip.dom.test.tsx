@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { ReactNode } from "react";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AT, card, lane, project } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -9,7 +9,7 @@ import MarkdownBody from "../../ui/markdown/MarkdownBody";
 import { Ask } from "../chat/blocks/Ask";
 import { Table } from "../chat/blocks/Table";
 import { InlineText } from "../chat/text";
-import { domRoot, fakeHub } from "../dom.test-util";
+import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { HubText } from "../projects/HubText";
 import { lineOf } from "../shell/latest";
 import { renderRef } from "./RefChip";
@@ -98,4 +98,46 @@ it.each(["Back up to the Samsung Portable SSD T3.", "Run inference on an NVIDIA 
 it("keeps a model number after its brand even with a matching agent", async () => {
   await show(<MarkdownBody source="The ThinkPad T480 ships today. T480 finished." />);
   expect(root.host.textContent).toBe("The ThinkPad T480 ships today. Audit finished.");
+});
+
+describe("agents and orders the board no longer has", () => {
+  const names = [
+    { id: "T900", projectRef: project, title: "Check trademarks" },
+    { id: "W900", projectRef: project, title: "Launch" },
+  ];
+  const history = async (features: readonly string[]) => {
+    const { hub, calls } = fakeHub((tool) =>
+      Promise.resolve(
+        tool === "names_get" ? { ok: true, output: { names } }
+        : tool === "task_get" ? { ok: true, output: { task: names[0] } }
+        : { ok: false, error: { code: "not_found", message: "Missing" } },
+      ),
+    );
+    const layer = createDataLayer(hub);
+    layer.store.setState({ orders: {}, fresh: true, features: [...features], hub: { phase: "live", hub: "devbox:4710", protocol: 1 } });
+    await root.render(
+      <DataProvider layer={layer}>
+        <RefsContext.Provider value={renderRef}>
+          <MarkdownBody source="T900 finished W900." />
+          <MarkdownBody source="T900 asked about T901." />
+        </RefsContext.Provider>
+      </DataProvider>,
+    );
+    await settle();
+    await settle();
+    return calls.filter((c) => c.tool !== "orders_board" && c.tool !== "hub_info");
+  };
+
+  it("asks for every name on screen in one call, and leaves an id without one as written", async () => {
+    const calls = await history(["names"]);
+    expect(calls).toEqual([{ tool: "names_get", input: { ids: ["T900", "W900", "T901"] } }]);
+    expect(root.host.textContent).toBe("Check trademarks finished Launch.Check trademarks asked about T901.");
+    expect(root.host.querySelectorAll("a[data-ref]")).toHaveLength(3);
+  });
+
+  it("reads each by itself from a workspace that has no names_get", async () => {
+    const calls = await history([]);
+    expect(calls.map((c) => c.tool).sort()).toEqual(["order_get", "task_get", "task_get"]);
+    expect(root.host.textContent).toContain("Check trademarks finished W900.");
+  });
 });

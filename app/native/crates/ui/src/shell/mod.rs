@@ -14,6 +14,7 @@ use link::model::{BotId, HIDDEN, Section};
 use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 
 use crate::State;
+use crate::screens::palette::Uses;
 use crate::screens::{self, Screen};
 use crate::theme;
 pub(crate) use list::{bot_menu_under, mood};
@@ -29,6 +30,8 @@ pub struct Shell {
     pub folded: BTreeMap<String, bool>,
     /// Light, dark, or the system's.
     pub look: ColorScheme,
+    /// What was run from the palette: the most used comes first.
+    pub uses: Uses,
     /// The clock, held still for pictures.
     pub now: Option<i64>,
     /// The rows as they were when the pointer came over them.
@@ -59,6 +62,7 @@ impl Default for Shell {
             compact: false,
             folded: BTreeMap::new(),
             look: ColorScheme::System,
+            uses: Uses::new(),
             now: None,
             held: None,
             jump: false,
@@ -90,6 +94,10 @@ impl Shell {
     /// What outlives the window, as text for a file.
     pub fn saved(&self) -> String {
         let folded = self.folded.iter();
+        let uses = self.uses.iter().fold(Obj::new(), |all, (id, (n, last))| {
+            let one = Obj::new().num("count", *n).num("last", *last as u64);
+            all.raw(id, &one.end())
+        });
         Obj::new()
             .num("width", self.width as u64)
             .bool("closed", self.closed)
@@ -109,6 +117,7 @@ impl Shell {
                     .fold(Obj::new(), |all, (id, yes)| all.bool(id, *yes))
                     .end(),
             )
+            .raw("uses", &uses.end())
             .end()
     }
 
@@ -135,6 +144,15 @@ impl Shell {
             .flatten()
             .filter_map(|(id, yes)| Some((id.into(), yes.bool()?)))
             .collect();
+        let uses = saved.get("uses").and_then(Json::entries);
+        let one = |(id, one): (_, Json)| {
+            let num = |key| one.get(key).and_then(Json::f64);
+            Some((
+                String::from(id),
+                (num("count")? as u64, num("last")? as i64),
+            ))
+        };
+        self.uses = uses.into_iter().flatten().filter_map(one).collect();
     }
 
     fn fold(&mut self, section: &str) {
@@ -151,7 +169,8 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
 /// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
-        return screens::view(s, cx);
+        let page = col().w_full().h_full().children(top());
+        return page.child(screens::view(s, cx));
     }
     let t = theme::of(cx);
     let main = col()
@@ -160,6 +179,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.0)
         .h_full()
         .fill(t.bg)
+        .children(top())
         .child(screens::view(s, cx));
     let frame = row().w_full().h_full().fill(t.frame).items_stretch();
     let naming = section::dialog(s, cx);
@@ -171,6 +191,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(main.border_sides([0.0, 0.0, 0.0, 1.0], t.hairline))
         .child(edge(s, t))
         .children(naming)
+}
+
+/// A Mac's window has no title bar of its own: what lies along its top moves it, and a double press there zooms it. Its
+/// buttons keep their presses.
+pub(crate) fn moves(el: El) -> El {
+    if cfg!(target_os = "macos") {
+        el.window_drag().wheel_passes_below()
+    } else {
+        el
+    }
+}
+
+/// The strip that moves a Mac's window from every screen. It lies under the screen, whose buttons and fields come first.
+fn top() -> Option<El> {
+    let strip = || el().key("window.top").absolute(0.0, 0.0).w_full().h(28.0);
+    cfg!(target_os = "macos").then(|| moves(strip()))
 }
 
 /// Where the sidebar meets the screen: eight points to take it by, a line that shows once the pointer is on it.
@@ -213,6 +249,7 @@ mod tests {
         let mut left = Shell::default();
         (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
         left.fold("one");
+        left.uses.insert("bot:devbox/a".into(), (3, 7));
         let mut back = Shell::default();
         back.restore("nothing a sidebar wrote");
         back.restore(&left.saved());

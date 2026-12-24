@@ -7,6 +7,7 @@ mod check;
 mod code;
 mod dialog;
 pub mod field;
+mod keycap;
 pub mod menu;
 pub(crate) mod toast;
 
@@ -15,5 +16,6 @@ pub use button::{Button, Kind, button, icon_button};
 pub use check::check;
 pub use code::{block, inline, said};
 pub use dialog::{Dialog, dialog, popover};
+pub use keycap::keycap;
 pub use menu::{At, Item, Menu, item, submenu};
 pub use toast::Toast;

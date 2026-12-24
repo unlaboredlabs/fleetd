@@ -4,8 +4,7 @@
 // applies). A row opens to its why and history, and you can change or revoke a decision there. It opens from History's
 // first line, and the way back is on its own one line, before the search. Read through the data layer (decisions_list, refetched on the hub's decision events); nothing polls.
 import { useMemo, useState } from "react";
-import { useData, useToolQuery } from "../../src/data/react";
-import { selectNotLive } from "../../src/data/selectors";
+import { useData, useNotLive, useToolQuery } from "../../src/data/react";
 import { ChevronLeft, ListFilter } from "lucide-react";
 import { Button, Dot, Input, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, Tooltip } from "../../ui";
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
@@ -40,7 +39,7 @@ const WHO: ReadonlyArray<{ value: WhoFilter; label: string }> = [
 
 export function DecisionsPane({ project }: { project: ProjectKey }) {
   const fresh = useData((st) => st.fresh);
-  const notLive = useData(selectNotLive);
+  const notLive = useNotLive("decisions_list", { projectRef: { machineId: project.machineId, projectId: project.projectId } });
   const { missing, list } = useDecisionsList(project);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [open, setOpen] = useState<string | null>(null);

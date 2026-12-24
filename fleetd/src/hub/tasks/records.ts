@@ -158,6 +158,16 @@ export const TaskRecords = {
     return row ? storedOf(db, row) : undefined;
   },
 
+  /** Several tasks' titles and bots at once, by id; one that isn't there is left out. */
+  names(db: Database, taskIds: readonly TaskId[]): Map<TaskId, { title: string; projectRef: ProjectRef }> {
+    const rows = db
+      .query<{ n: number; title: string; machine_id: string; project_id: string }, [string]>(
+        "SELECT n, json_extract(data, '$.title') AS title, machine_id, project_id FROM tasks WHERE n IN (SELECT value FROM json_each(?))",
+      )
+      .all(JSON.stringify(taskIds.map(numberOf)));
+    return new Map(rows.map((r) => [`T${r.n}`, { title: r.title, projectRef: { machineId: r.machine_id, projectId: r.project_id } }]));
+  },
+
   put(db: Database, stored: StoredTask): void {
     write(db, stored);
   },

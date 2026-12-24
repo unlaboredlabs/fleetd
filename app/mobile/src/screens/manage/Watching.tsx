@@ -4,7 +4,7 @@
 // what to watch (a preset the bot can have, or one sentence) and how often, looks now, and deletes it. A watcher runs
 // on its bot's Agents pick: another model for one is asked for in the chat.
 import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RefreshControl, ScrollView, Switch } from "react-native";
 import {
   BOT_ADMIN_ONLY,
@@ -25,7 +25,7 @@ import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
-import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
+import { invalidateAutomations, peekAutomations, readAutomations, touchesAutomations } from "./api";
 import { CheckRow, confirmDestructive, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useRead } from "./parts";
 
 /** The phone's zone, which a new watcher's daily look keeps to. */
@@ -54,6 +54,17 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
       if (first.current) first.current = false;
       else reload();
     }, [reload]),
+  );
+  // A look that ran, a watcher changed from elsewhere, or something new to watch (deploys, once GitHub has said there
+  // are any): the list catches up while it is open.
+  useEffect(
+    () =>
+      session.onEvent((event) => {
+        if (!touchesAutomations(event, refOf(key))) return;
+        invalidateAutomations(session, refOf(key));
+        reload();
+      }),
+    [session, key, reload],
   );
   const list = read.value;
   const watchers = list?.ok === true ? list.output.automations.filter(isWatcher) : undefined;

@@ -250,6 +250,8 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
         Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
         Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
         Command::Attach => crate::screens::chat::composer::pick(s, tx),
+        Command::Palette => crate::screens::palette::toggle(s, tx),
+        Command::Shortcuts => crate::screens::palette::toggle_sheet(s),
         Command::PreviousWorkspace => workspace(s, false),
         Command::NextWorkspace => workspace(s, true),
         Command::About
@@ -280,7 +282,7 @@ pub fn on(s: &State, command: Command) -> On {
         Command::NextNeedsYou => {
             when(sidebar(s).any(|b| b.needs_you && s.open.as_ref() != Some(&b.id)))
         }
-        Command::ToggleSidebar => On::Yes,
+        Command::ToggleSidebar | Command::Palette | Command::Shortcuts => On::Yes,
         Command::FocusComposer | Command::Attach => {
             when(s.screen == crate::screens::Screen::Chat && s.open.is_some())
         }

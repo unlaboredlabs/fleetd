@@ -11,12 +11,13 @@ pub mod picture;
 mod prose;
 pub(crate) mod rows;
 pub(crate) mod viewer;
+mod waiting;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Author, Bot, BotId, Command, Message, Quote, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -51,6 +52,9 @@ pub struct State {
     flips: BTreeSet<String>,
     /// The chart under the pointer and which of its values.
     reading: Option<(String, usize)>,
+    /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
+    shown: Option<String>,
+    hidden: Option<String>,
     /// A message ringed for a moment after it was jumped to.
     marked: Option<String>,
     until: Option<f64>,
@@ -198,8 +202,12 @@ pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
     let bot = open_bot(s);
-    let silent = !s.messages.last().is_some_and(|m| m.streaming);
-    let wake = bot.is_some_and(|b| b.working) && silent;
+    // Only while my newest message has no answer: on its own turns (an agent's news) the bot would come and go here.
+    let mut newest = s.messages.iter().rev();
+    let unanswered = newest
+        .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
+        .is_some_and(|m| m.mine);
+    let wake = bot.is_some_and(|b| b.working) && unanswered;
     let chat = &mut s.screens.chat;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
@@ -224,13 +232,27 @@ fn reply(s: &mut App, quote: Quote, tx: &mut Tx) {
 
 /// Brings a message into view and rings it for a moment.
 fn show(s: &mut App, id: &str, tx: &mut Tx) {
-    let Some(m) = s.messages.iter().find(|m| m.id == id) else {
+    let Some(at) = s.messages.iter().position(|m| m.id == id) else {
         return;
     };
-    let key = rows::key(m).to_string();
-    tx.scroll_center(format!("row.{key}"));
+    let key = rows::key(&s.messages[at]).to_string();
+    // What waits is the card, a row of its own even under words.
+    let card = s.screens.chat.rows.contains(&Row::Card(at));
+    let row = if card { "card" } else { "row" };
+    tx.scroll_center(format!("{row}.{key}"));
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
+}
+
+/// What Show brought here wears a ring for a moment.
+fn ringed(s: &App, t: &Theme, key: &str, body: El) -> El {
+    if s.screens.chat.marked.as_deref() != Some(key) {
+        return body;
+    }
+    body.shadow_outside().box_shadow(rune::Shadow {
+        spread: 4.0,
+        ..theme::ring(t.accent.alpha(0.45))
+    })
 }
 
 /// The same message once more, under the name it went out with: the outbox then has one of it, and its files.
@@ -425,7 +447,9 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 })
             }
             Row::Card(at) => {
-                let card = cards.borrow_mut().remove(rows::key(&s.messages[at]));
+                let key = rows::key(&s.messages[at]);
+                let card = cards.borrow_mut().remove(key);
+                let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
                 col().w_full().items_start().pt(16.0).children(card)
             }
             Row::Event(at) => bubble::event(&s.messages[at], &look),
@@ -491,7 +515,6 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             col()
                 .w_full()
                 .min_h_frac(1.0)
-                .justify_end()
                 .items_center()
                 .pt(TOP)
                 .pb(dock + PAD)
@@ -684,7 +707,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
                 .min_w(0.0),
         )
         .child(icon(&icons::CHEVRON_DOWN, 14.0, t.quiet));
-    let mut bar = row()
+    let mut bar = crate::shell::moves(row())
         .absolute(0.0, 0.0)
         .w_full()
         .h(TOP)

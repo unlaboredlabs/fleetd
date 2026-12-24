@@ -61,7 +61,7 @@ function busyMetrics(projects: ReadonlyArray<ProjectRef & { title: string }>): M
       title: "Audit mobile invoice PDF margins on small screens",
       projectRef: second,
       requestedAt: new Date(nowMs - (18 * HOUR_MS + 20 * MIN_MS)).toISOString(),
-      requestedBasis: "source",
+      requestedBasis: "opened",
       durationMs: 18 * HOUR_MS + 20 * MIN_MS,
     },
     {
@@ -241,6 +241,7 @@ function busyMetrics(projects: ReadonlyArray<ProjectRef & { title: string }>): M
       oldestOpenMs: 3 * DAY_MS + 4 * HOUR_MS,
       stopped: 1,
       automated: 4,
+      betweenBots: 12,
       openOrders,
       doneOrders,
     },

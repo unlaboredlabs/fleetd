@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use link::model::{Author, Bot, Command, Message, Quote, Upload};
 use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, capsule, latest};
+use super::{Look, PAD, With, blocks, capsule, latest, waiting};
 use crate::State;
-use crate::glyph::{Glyph, glyph};
+use crate::glyph::{Glyph, glyph_in};
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, radius};
@@ -190,6 +190,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .gap(8.0)
         .pb(8.0)
         .children(fleet(bot, l))
+        .children(waiting::pill(s, cx, l))
         .children(latest(s, t));
     let shade = el()
         .absolute(0.0, 0.0)
@@ -218,10 +219,10 @@ fn fleet(bot: &Bot, l: &Look) -> Option<El> {
             .key("fleet")
             .h(28.0)
             .px(12.0)
-            .gap(5.0)
+            .gap(3.0)
             .role("status")
             .label(format!("{} {quiet} at work", bot.agents))
-            .child(glyph(t, Glyph::Working, "fleet", 3.0))
+            .child(glyph_in(t.text, Glyph::Working, "fleet", 3.0).mr(3.0))
             .child(
                 text(bot.agents.to_string())
                     .font(theme::xs().features("'tnum' 1"))

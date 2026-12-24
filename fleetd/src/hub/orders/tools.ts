@@ -1,6 +1,6 @@
 // orders_board and order_get. The attachments and project_files come with
 // the intake port.
-import type { Steer } from "../../shared/contracts.ts";
+import type { NameOf, Steer } from "../../shared/contracts.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
@@ -23,8 +23,10 @@ import {
   prefetchThreads,
   projectChanges,
 } from "./index.ts";
+import { TaskRecords } from "../tasks/records.ts";
+import { shortTitle } from "./cards.ts";
 import { leadGet, leadThread, openRequests } from "./sources.ts";
-import { workstreamGet } from "./workstreams.ts";
+import { workstreamGet, workstreamsGet } from "./workstreams.ts";
 import { ORDER_ASKS, ORDER_DECISIONS, ORDER_STEERS, trimmed, unknownOrder } from "./board.ts";
 
 export { BOARD_MAX_BYTES, ORDER_ASKS, ORDER_DECISIONS, ORDER_STEERS, trimmed, unknownOrder } from "./board.ts";
@@ -100,6 +102,20 @@ export function register(tools: Registry): void {
       next: "Open one with order_get; subscribe to live lanes with the app's live frame.",
       ...(truncated ? { truncated: true } : {}),
     };
+  });
+
+  // The titles a list names its agents and orders by (the app's History, a long chat), in one read.
+  tools.add("names_get", (hub, caller, input) => {
+    const ids = [...new Set(input.ids)];
+    const agents = TaskRecords.names(hub.db.conn, ids.filter((id) => id.startsWith("T")));
+    const orders = workstreamsGet(hub.db.conn, ids.filter((id) => id.startsWith("W")));
+    const names: NameOf[] = [];
+    for (const id of ids) {
+      const order = orders.get(id);
+      const named = order === undefined ? agents.get(id) : { title: shortTitle(order), projectRef: order.projectRef };
+      if (named !== undefined && allows(caller, "read", named.projectRef.machineId)) names.push({ id, ...named });
+    }
+    return { names };
   });
 
   tools.add("order_get", (hub, caller, input) => {
