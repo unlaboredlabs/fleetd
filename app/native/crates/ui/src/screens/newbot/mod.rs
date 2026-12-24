@@ -177,6 +177,11 @@ fn show(s: &mut App) {
     }
 }
 
+/// The dialog is up, or the bot it made isn't listed yet.
+pub(crate) fn at_work(s: &App) -> bool {
+    s.screens.newbot.open || s.screens.newbot.goes.is_some()
+}
+
 /// One still adding goes on out of sight; else the next one begins anew.
 fn close(s: &mut App) {
     let mine = &mut s.screens.newbot;

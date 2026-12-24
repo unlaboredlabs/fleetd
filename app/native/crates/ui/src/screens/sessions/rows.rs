@@ -13,8 +13,8 @@ use crate::icons;
 use crate::kit::{self, button, icon_button};
 use crate::theme::{self, QUICK, Weight, radius};
 
-/// What a bot has open or on its way, those that ask first; nothing without any. The ended ones are `row`s for the
-/// panel to fold: [`super::State::of`] has them.
+/// What a bot has open or on its way, those that ask first; nothing without any. The ended ones are `row`s 
+/// folded under them.
 pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let t = theme::of(cx);
     let bot = s.open.as_ref()?;
@@ -22,7 +22,8 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let split = model::split(me.of(bot));
     let live: Vec<&Session> = split.asking.into_iter().chain(split.live).collect();
     let waits = me.lists.get(bot).map_or(&[][..], |l| &l.waits);
-    if live.is_empty() && waits.is_empty() {
+    let new = super::new::can(s);
+    if live.is_empty() && waits.is_empty() && split.recent.is_empty() && !new {
         return None;
     }
     let count = (live.len() + waits.len()).to_string();
@@ -42,10 +43,37 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
         .child(
             icon_button(cx, "screens.all", &icons::LAYOUT_GRID, "All screens", 24.0, all)
                 .help("All screens: every bot’s, side by side"),
-        );
+        )
+        .children(new.then(|| {
+            let new = |s: &mut App, _: &mut Tx| super::new::open(s);
+            icon_button(cx, "screens.new", &icons::PLUS, "New screen", 24.0, new)
+                .help("New screen: a browser or a device of your own, for this bot")
+        }));
     let waits: Vec<_> = waits.iter().map(|w| wait(s, cx, w)).collect();
     let rows: Vec<_> = live.into_iter().map(|x| row(s, cx, x)).collect();
-    Some(col().w_full().child(head).children(waits).children(rows))
+    let ended = split.recent.len();
+    let open = me.ended;
+    let fold = (ended > 0).then(|| {
+        let toggle = |s: &mut App, _: &mut Tx| s.screens.sessions.ended ^= true;
+        kit::fold(t, "screens.ended", "Recent", ended, open, toggle)
+    });
+    let past: Vec<_> = split.recent.into_iter().filter(|_| open).map(|x| row(s, cx, x)).collect();
+    Some(col().w_full().child(head).children(waits).children(rows).children(fold).children(past))
+}
+
+/// One's last small picture, `size` large; none where none came.
+pub fn small(s: &App, cx: &mut Cx<App>, x: &Session, (w, h): (f32, f32)) -> Option<El> {
+    let t = theme::of(cx);
+    let pixels = s.screens.sessions.feed.small(&x.id)?;
+    let edge = if Stands::of(x) == Stands::Asking { t.warning.alpha(0.7) } else { t.hairline };
+    let frame = el().size(w, h).radius(radius::XS).fill(t.inset).border(1.0, edge);
+    Some(if model::is_phone(model::kind(x)) {
+        frame.pixels_fit(&pixels, SurfaceFit::Fit)
+    } else {
+        frame
+            .pixels_fit(&pixels, SurfaceFit::Fill)
+            .surface_anchor(Align::Center, Align::Start)
+    })
 }
 
 /// One of a bot's screens. A press opens it beside the chat.
@@ -69,17 +97,7 @@ pub fn row(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
         }
         _ => text(stands.word()).font(theme::xs()).color(tone(t, stands)),
     };
-    let picture = me.feed.small(&x.id).filter(|_| live).map(|pixels| {
-        let edge = if stands == Stands::Asking { t.warning.alpha(0.7) } else { t.hairline };
-        let frame = el().size(64.0, 40.0).radius(radius::XS).fill(t.inset).border(1.0, edge);
-        if model::is_phone(model::kind(x)) {
-            frame.pixels_fit(&pixels, SurfaceFit::Fit)
-        } else {
-            frame
-                .pixels_fit(&pixels, SurfaceFit::Fill)
-                .surface_anchor(Align::Center, Align::Start)
-        }
-    });
+    let picture = small(s, cx, x, (64.0, 40.0)).filter(|_| live);
     let owner = model::owner(x, &me.agents);
     let ran = model::elapsed(model::ran(x, now));
     let site = x.step.as_ref().and_then(|s| s.url.as_deref()).and_then(crate::screens::panel::steps::site_of);
