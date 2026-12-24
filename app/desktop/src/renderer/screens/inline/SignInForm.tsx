@@ -1,9 +1,10 @@
 // The form a sign-in card opens (InlineChatItem.tsx's SignInItem): a chunk of its own, since the first chat draws it
 // only once a card is opened.
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Lock } from "lucide-react";
 import { useRef, useState } from "react";
 import type { SignInField } from "../../../shared/contracts";
 import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../../shared/signInPicker";
+import { unquoted } from "../../../shared/hidden";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Checkbox, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
 import { boxesOf } from "../settings/claudeModel";
@@ -76,11 +77,13 @@ export function SignInForm(props: {
       title={marks(props.title)}
       description={
         <>
-          <InlineCode>
-            <Exact text={props.domain} ltr />
-          </InlineCode>
-          {" · "}
-          {marks(props.why)}
+          <span className={s.signInSite}>
+            <Lock aria-hidden />
+            <InlineCode>
+              <Exact text={props.domain} ltr />
+            </InlineCode>
+          </span>
+          “{marks(unquoted(props.why.trim()))}”
         </>
       }
       footer={picker && picker.step !== "code" ? (
@@ -102,8 +105,10 @@ export function SignInForm(props: {
             <>
               <Text size="sm" tone="quiet">{picker.items.length ? PICK_NOTE : <>No logins found for <Exact text={props.domain} ltr /> in 1Password.</>}</Text>
               {picker.items.map((item) => (
-                <Button key={item.ref} size="md" icon={<KeyRound />} title={`${item.title} · ${item.vault}`} onClick={() => void actions().pick(item.ref)}>
-                  <Exact text={item.title} /> · <Exact text={item.vault} />
+                <Button key={item.ref} size="md" icon={<KeyRound />} title={`${item.title} in ${item.vault}`} onClick={() => void actions().pick(item.ref)}>
+                  <Exact text={item.title} />
+                  <span className={s.srOnly}> · </span>
+                  <Text size="sm" tone="quiet"><Exact text={item.vault} /></Text>
                 </Button>
               ))}
             </>
@@ -166,8 +171,8 @@ export function SignInForm(props: {
             label="Authenticator secret (optional)"
             description={
               props.code
-                ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-                : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself."
+                ? "The site's setup key or otpauth:// link, instead of a code. fleetd then fills the codes itself."
+                : "The site's setup key or otpauth:// link. fleetd then fills the codes itself."
             }
             error={secretProblem}
           >

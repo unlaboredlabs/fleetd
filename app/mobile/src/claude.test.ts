@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import nacl from "tweetnacl";
-import { boxesOf, sealEach } from "./claude";
+import { boxesOf, sealEach, sealKey } from "./claude";
 import { fromBase64, toBase64, utf8 } from "./bytes";
 import { keyPairOf, openSealed } from "./seal";
 
@@ -20,5 +20,20 @@ describe("the phone's Claude key", () => {
     expect(sealed.map((s) => s.machineId)).toEqual(["devbox", "hosted"]);
     expect(utf8(openSealed(fromBase64(sealed[0]!.sealed)!, mine)!)).toBe("sk-ant-api03-standin");
     expect(JSON.stringify(sealed)).not.toContain("sk-ant");
+  });
+});
+
+describe("the key a secret is sealed to", () => {
+  const machines = [{ machineId: "devbox", boxPubKey: box }, { machineId: "old" }];
+
+  it("is the workspace's when the request names it, else its own machine's, as on the desktop", () => {
+    expect(sealKey({ sink: "env:devbox:/srv/shop/.env", sealTo: "workspace-key" }, machines)).toBe("workspace-key");
+    for (const sink of ["env:devbox:/srv/shop/.env", "file:devbox:/srv/shop/.token", "order:devbox:W7", "fill:devbox:B1"]) expect(sealKey({ sink }, machines)).toBe(box);
+  });
+
+  it("is none where the machine gives none, or isn't there", () => {
+    expect(sealKey({ sink: "env:old:/srv/.env" }, machines)).toBeUndefined();
+    expect(sealKey({ sink: "env:gone:/srv/.env" }, machines)).toBeUndefined();
+    expect(sealKey({ sink: "env:shop" }, machines)).toBeUndefined();
   });
 });

@@ -124,3 +124,10 @@ export const shellWord = (a: string): string => (/^[\w@%+=:,./-]+$/u.test(a) ? a
 
 /** The warning a card shows once any of its fields holds a marked character. */
 export const HIDDEN_WARNING = "Contains hidden characters";
+
+/**
+ * A bot's words as they stand between a card's quotation marks: a double quote of its own turns single, so none of it
+ * reads as said after the quote has ended. In a code span the straight one stays, as it is the code's.
+ */
+export const unquoted = (text: string): string =>
+  text.replace(/`[^`\n]*`|["“”„‟❝❞〝〞〟＂]/gu, (m) => (m.length > 1 ? m.replace(/[“”„‟❝❞〝〞〟＂]/gu, "'") : "'"));

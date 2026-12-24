@@ -11,6 +11,7 @@ import { type LandingPorts, scan } from "../src/hub/work/landings.ts";
 import { repoKeyOf } from "../src/hub/work/repo_key.ts";
 import type { WorkScope } from "../src/hub/work/store.ts";
 import type { Change, ProjectRef } from "../src/shared/contracts.ts";
+import { prUrl } from "../src/shared/git_host.ts";
 import { tempHome } from "./helpers.ts";
 import { kit, project as addProject } from "./work-kit.ts";
 
@@ -28,7 +29,11 @@ afterEach(() => {
 });
 
 class LocalGit implements LandingPorts {
-  async git(_machine: string, cwd: string, args: string[]) {
+  /** Each command asked with the bot's sign-in to its repo's host: the command's name and the repo. */
+  readonly signedIn: string[] = [];
+
+  async git(_machine: string, cwd: string, args: string[], login?: { repo: string }) {
+    if (login) this.signedIn.push(`${args[0]} ${login.repo}`);
     const out = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     const text = out.stdout.toString() + out.stderr.toString();
     return { code: out.exitCode, out: text.length > 2000 ? text.slice(-2000) : text };
@@ -117,13 +122,13 @@ const scope = (remote: string): WorkScope => ({ repoKey: repoKeyOf(remote)!, bas
 
 const landings = (hub: Hub, s: WorkScope) => work(hub).landings(s, 0, 100).reverse();
 
-function change(hub: Hub, r: ProjectRef, pr: number, state: string, merged?: string): Change {
+function change(hub: Hub, r: ProjectRef, pr: number, state: string, merged?: string, repo = "acme/shop"): Change {
   return changeRecords(hub).create({
     changeId: "X1",
     projectRef: r,
-    repo: "acme/shop",
+    repo,
     prNumber: pr,
-    prUrl: `https://github.com/acme/shop/pull/${pr}`,
+    prUrl: prUrl(repo, pr),
     branch: `fleetd/T9-pr-${pr}`,
     workstreamId: "W1",
     headSha: "0123456789abcdef0123456789abcdef01234567",
@@ -157,4 +162,31 @@ test("the train's own merge is a train landing and wakes no one; a commit waits 
   await scan(hub, git);
   const next = landings(hub, s)[1]!;
   expect([next.sha, next.route]).toEqual([pushed, "direct_push"]);
+  expect(git.signedIn).toEqual([]);
 });
+
+for (const [name, remote, key, web] of [
+  ["GitCafe", "https://git.cafe/acme/shop", "git.cafe/acme/shop", "https://git.cafe/acme/shop"],
+  ["Origin", "https://origin.cursor.com/acme/shop", "origin.cursor.com/acme/shop", "https://cursor.com/codebase/acme/shop"],
+] as const) {
+  test(`${name}: the base is read with the bot's own sign-in, and the train's merges are told from others'`, async () => {
+    const { hub, pending } = rig();
+    const repo = new Repo(remote);
+    const shop = project(hub, "devbox", "shop", repo.checkout("shop"));
+    const git = new LocalGit();
+    await scan(hub, git);
+    expect(git.signedIn).toEqual([`ls-remote ${key}`]);
+    const sha = repo.commit("bot@example.com", "feat: docs page (#7)", [["docs.md", "d\n"]]);
+    repo.push();
+    const merged = change(hub, shop, 7, "merged", sha, key);
+    await scan(hub, git);
+    expect(git.signedIn.slice(1)).toEqual([`ls-remote ${key}`, `fetch ${key}`]);
+    const l = landings(hub, scope(remote))[0]!;
+    expect([l.route, l.changeId, l.prUrl, pending(shop)]).toEqual(["train", merged.changeId, `${web}/pull/7`, false]);
+    repo.commit("ada@example.com", "fix: typo (#8)", [["docs.md", "e\n"]]);
+    repo.push();
+    await scan(hub, git);
+    const next = landings(hub, scope(remote))[1]!;
+    expect([next.route, next.prUrl, pending(shop)]).toEqual(["pr_outside", `${web}/pull/8`, true]);
+  });
+}

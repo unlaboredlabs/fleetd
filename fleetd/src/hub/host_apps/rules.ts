@@ -38,6 +38,8 @@ export type AppFacts = {
   /** While disconnecting: when it began, and whether the host's own read last showed the installation. */
   disconnectAt?: string;
   stillInstalled?: boolean;
+  /** While disconnecting: the host last gave the answer that is alike for an app uninstalled and a key not taken (`Kit.shut`). */
+  shut?: boolean;
 };
 
 export type AppRow = { host: AppHost; appId: string; installationId?: string; account?: string; facts: AppFacts };
@@ -72,8 +74,9 @@ export type DirRepo = {
 /**
  * A token's reach: these repos by the host's own ids, with these scopes. Without `repoIds` only for the hub's read of
  * the repo list, which is how a repo's id is learnt at all: every repo of the installation, and nothing but reading.
+ * `repos` are the same repos by fleetd's names, for a host that answers a mint with names and not ids (GitCafe).
  */
-export type Grant = { repoIds?: string[]; scopes: string[] };
+export type Grant = { repoIds?: string[]; repos?: string[]; scopes: string[] };
 
 export type GuideAsk = { name: string; organization?: string; redirect?: string; hubUrl?: string };
 
@@ -105,6 +108,11 @@ export type Kit = {
   appId?(body: unknown): string;
   installationPath(id: string): string;
   installation(body: unknown): Installation;
+  /**
+   * Whether an answer is the one the host gives both for an installation that is gone and for a key it doesn't take,
+   * where it tells the two apart by nothing (GitCafe); absent where they differ.
+   */
+  shut?(status: number, body: unknown): boolean;
   mintPath(id: string): string;
   /** The mint as the host takes it: the JWT in the body or as the bearer. */
   mintRequest(jwt: string, grant: Grant): { bearer?: string; body: unknown };
@@ -198,6 +206,20 @@ export function leftLine(host: AppHost, machines: readonly string[], stillInstal
   const name = hostName(host);
   if (stillInstalled) return `Uninstall fleetd on ${name} to finish.${heldLine(machines)}`;
   return `fleetd's app is gone from ${name}.${heldLine(machines)}`;
+}
+
+/** What is left once the host gives that one answer (`Kit.shut`): only an admin can see which it is. */
+export function shutLeftLine(host: AppHost, machines: readonly string[]): string {
+  const name = hostName(host);
+  return `${name} takes no more calls from fleetd's app: it was uninstalled there, or its key was revoked. If ${name} still lists it, uninstall it there. Then check again to finish.${heldLine(machines)}`;
+}
+/** Why it can't finish yet: a key can be retired with the tokens it made still good. */
+export const SHUT_WAIT = "A token made earlier may still work there, for 15 minutes at most: it can finish after that.";
+
+/** A disconnect that ended on a host's answer that is the same for an app uninstalled and for a key it no longer takes. */
+export function shutLine(host: AppHost, machines: readonly string[]): string {
+  const name = hostName(host);
+  return `This workspace has forgotten its ${name} app and its key, and ${name} takes no more calls from it: it was uninstalled there, or its key was revoked. If ${name} still lists it, uninstall it there.${heldLine(machines)}`;
 }
 
 /** A disconnect that ended without the host's own read: its key is no longer taken there, so nothing says it is gone. */

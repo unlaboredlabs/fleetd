@@ -547,9 +547,9 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
   return <Folded title="Bots" columns={columns} rows={rows} />;
 }
 
-/** What reviews cost; "No price" for those on an endpoint that publishes none, and "+" where only some had one. */
+/** What reviews cost; "Cost unknown" where the endpoint publishes no price or didn't say, "+" where that is only some. */
 const reviewCost = (costUsd: number, estimated: boolean | undefined, noPrice: boolean): string =>
-  !noPrice ? usd(costUsd, estimated) : costUsd === 0 ? "No price" : `${usd(costUsd, estimated)}+`;
+  !noPrice ? usd(costUsd, estimated) : costUsd === 0 ? "Cost unknown" : `${usd(costUsd, estimated)}+`;
 
 const laneName = (l: WorkspaceUsageReviewLane) => ({ name: l.modelName, model: l.model });
 

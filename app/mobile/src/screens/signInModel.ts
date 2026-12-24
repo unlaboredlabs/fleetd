@@ -1,5 +1,5 @@
 // A sign-in form's words and fields (SignIn.tsx), with no React Native in them.
-import type { SignInField } from "../desktop";
+import type { HubState, SignInField } from "../desktop";
 import { totpKeyProblem } from "./vault/totp";
 
 /** What a sign-in form holds as it is typed: the page's fields, and the login's authenticator secret. */
@@ -30,9 +30,12 @@ export const signInOutcome = (fields: readonly SignInField[], saved: boolean, he
 /** A sign-in form the workspace refused before anything reached the page: what happened, and what became of it. */
 export const SIGN_IN_NOT_TAKEN = "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.";
 
-/** The line a withdrawn form folds to: dismissed by a person, else closed once nobody needed it. */
-export const withdrawnOutcome = (state: string, by: string | undefined): string | undefined =>
-  state !== "withdrawn" ? undefined : by?.startsWith("human:") === true ? "Dismissed" : "Not needed any more";
+/** The line a withdrawn form folds to: ended by a person (a secret is skipped), else closed once nobody needed it. */
+export const withdrawnOutcome = (state: string, by: string | undefined, ended = "Dismissed"): string | undefined =>
+  state !== "withdrawn" ? undefined : by?.startsWith("human:") === true ? ended : "Not needed any more";
+
+/** Whether a secret can be skipped: a workspace from before `secret_skip` takes a dismissal of a sign-in's form alone. */
+export const skipShown = (hub: HubState): boolean => hub.phase === "live" && hub.features?.includes("secret_skip") === true;
 
 /** Whether a sign-in form may be sent: each asked field typed (the code may be left out when the authenticator secret
  * is there to make it), and a secret, when typed, that makes codes. */

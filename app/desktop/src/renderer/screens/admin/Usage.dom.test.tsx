@@ -115,7 +115,7 @@ it("revalidates workspace_usage on remount so live usage.now counts update immed
   expect(host.textContent).not.toContain("1 agent running now");
 });
 
-it("says No price for reviews on an endpoint that publishes none, and marks a total that leaves some out", async () => {
+it("says Cost unknown for reviews whose endpoint gives no price or cost, and marks a total that leaves some out", async () => {
   const lane = (model: string, more: object) => ({ company: `@${model}`, companyName: "Acme", model, modelName: model, runs: 2, agentMs: 60_000, inputTokens: 100, outputTokens: 10, costUsd: 0, estimated: false, ...more });
   const shows = async (lanes: object[], costUsd: number) => {
     const usage = { ...usageFor(3, 0), review: { runs: 4, costUsd, estimated: false, lanes } } as unknown as WorkspaceUsageOutput;
@@ -149,7 +149,7 @@ it("says No price for reviews on an endpoint that publishes none, and marks a to
     return section;
   };
   const free = await shows([lane("bare", { noPrice: true })], 0);
-  expect(free.match(/No price/gu)).toHaveLength(2);
+  expect(free.match(/Cost unknown/gu)).toHaveLength(2);
   expect(free).not.toContain("$");
   expect(await shows([lane("bare", { noPrice: true }), lane("priced", { costUsd: 1.5 })], 1.5)).toContain("$1.50+ · 4 runs");
   // One without a name shows its ID's last part, and the whole ID beside another that ends the same.

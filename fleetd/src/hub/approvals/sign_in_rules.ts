@@ -246,3 +246,10 @@ export const signInDismissed = (name: string) => `dismissed by ${name}`;
 /** What the agent hears once the person dismissed its form (`evidence` "dismissed by <name>"). */
 export const signInDismissedLine = (evidence: string) =>
   `${evidence}: nothing was filled. Don't ask for it again; carry on without signing in, or say in the chat what you couldn't do`;
+
+/** Why a secret or a secure input ended when the person skipped it, kept as its evidence. */
+export const secretSkipped = (name: string) => `skipped by ${name}`;
+
+/** What the lead hears once the person skipped it (`evidence` "skipped by <name>"). */
+export const secretSkippedLine = (evidence: string) =>
+  `${evidence}: they chose not to give it. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`;

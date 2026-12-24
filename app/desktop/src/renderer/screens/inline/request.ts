@@ -125,6 +125,8 @@ const took = (item: CommandApprovalItem): string | undefined => {
 
 /** The one line an answered approval folds to, or undefined while it waits for Approve / Deny. */
 export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined => {
+  // Closed by the workspace: what asked had stopped, and no person said no.
+  if (item.state === "denied" && item.by === "hub") return { tone: "quiet", text: "Expired" };
   if (item.permission?.preview !== undefined) return previewOutcome(item.permission.preview, item);
   // A first visit folds to the site it was about: "Allowed duckduckgo.com".
   if (item.permission?.site !== undefined && item.permission.checker?.verdict !== "block") {
@@ -142,7 +144,7 @@ export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined 
       // No exit code: a signal or the timeout ended it.
       if (item.exitCode === undefined) return { tone: "warning", text: time === undefined ? "Approved, stopped before it finished" : `Approved, stopped after ${time}` };
       const ran = time === undefined ? "Approved and ran" : `Approved, ran in ${time}`;
-      return item.exitCode === 0 ? { tone: "success", text: ran } : { tone: "danger", text: `${ran} · exit ${String(item.exitCode)}` };
+      return item.exitCode === 0 ? { tone: "success", text: ran } : { tone: "danger", text: `${ran}, exit ${String(item.exitCode)}` };
     }
     case "failed":
       return { tone: "danger", text: "Approved, didn't run" };
@@ -169,7 +171,7 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
   }
   if (item.state === "stored") return { tone: "success", text: item.secureInput === undefined ? "Secret saved" : "Entered and filled in" };
   // Withdrawn by a person (sign_in_dismiss), else by its agent or the workspace once nobody needed it.
-  if (item.state === "withdrawn") return { tone: "quiet", text: item.by?.startsWith("human:") === true ? "Dismissed" : "Request withdrawn" };
+  if (item.state === "withdrawn") return { tone: "quiet", text: item.by?.startsWith("human:") !== true ? "Request withdrawn" : signIn === undefined ? "Skipped" : "Dismissed" };
   if (item.state === "open") return undefined;
   return NEWER;
 };
@@ -268,7 +270,7 @@ export const signInSend = (asks: readonly SignInField[], d: SignInDraft, save: b
   };
 };
 
-export type Action = "approve" | "deny" | "save" | "fill" | "dismiss";
+export type Action = "approve" | "deny" | "save" | "fill" | "dismiss" | "skip";
 export type Failure = { readonly text: string; readonly retry: boolean };
 
 /**
@@ -276,7 +278,7 @@ export type Failure = { readonly text: string; readonly retry: boolean };
  * ids and tools, and a fixture's or a newer hub's can be anything. Retry only where trying again can help.
  */
 export const failureLine = (action: Action, error: Pick<HubError, "code">, machine: string, words?: string): Failure => {
-  const not = words ?? (action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "dismiss" ? "Not dismissed" : action === "approve" ? "Not approved" : "Not denied");
+  const not = words ?? (action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "dismiss" ? "Not dismissed" : action === "skip" ? "Not skipped" : action === "approve" ? "Not approved" : "Not denied");
   switch (error.code) {
     case "offline":
     case "disconnected":

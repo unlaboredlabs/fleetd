@@ -3,13 +3,14 @@ import { Database } from "bun:sqlite";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
-import { landed } from "../src/hub/metrics/project.ts";
+import { catchUp as projectMerges, landed } from "../src/hub/metrics/project.ts";
 import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
-import { estimateReviewCostUsd, period } from "../src/hub/workspace_usage/read.ts";
+import { estimateReviewCostUsd, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
@@ -291,14 +292,35 @@ test("a review on an added endpoint costs what the endpoint publishes, or says i
     s.putModels(id, [{ id: "openai/gpt-6.2-sol", facts: { id: "openai/gpt-6.2-sol", ...(price ? { price } : {}) }, typed: false, gone: false, enabled: true }], at);
     kit.hub.db.conn
       .query("INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, excl_ms, lane, role, profile, status, extra) VALUES ('n:devbox', ?, 1, 0, ?, ?, 0, 'thread:devbox/s', 'reviewer', 'high', 0, ?)")
-      .run(id, kit.now - 60_000, kit.now - 30_000, JSON.stringify({ model: `@${id}/openai/gpt-6.2-sol`, inputTokens: 100_000, cacheReadTokens: 100_000, runOutputTokens: 10_000 }));
+      .run(id, kit.now - 60_000, kit.now - 30_000, JSON.stringify({ model: `@${id}/openai/gpt-6.2-sol`, inputTokens: 100_000, cacheReadTokens: 100_000, runOutputTokens: 10_000, ...(price ? { costUsd: 0.15 } : {}) }));
   }
   const review = (await call(kit, 7)).review!;
   const lanes = Object.fromEntries(review.lanes.map((l) => [l.companyName, l]));
-  expect(lanes.Acme).toMatchObject({ company: "@aaaaaaaa", modelName: "openai/gpt-6.2-sol", costUsd: 0.15, estimated: true, inputTokens: 200_000 });
+  expect(lanes.Acme).toMatchObject({ company: "@aaaaaaaa", modelName: "openai/gpt-6.2-sol", costUsd: 0.15, inputTokens: 200_000 });
   expect(lanes.Acme).not.toHaveProperty("noPrice");
   expect(lanes.Bolt).toMatchObject({ company: "@bbbbbbbb", costUsd: 0, noPrice: true });
   expect(review.costUsd).toBe(0.15);
+});
+
+test("a run that reports it cost nothing has a price: only one with no cost at all marks its model as missing one", () => {
+  const run = (costUsd?: number) => ({ ms: 20, extra: JSON.stringify({ model: "@bbbbbbbb/m", inputTokens: 100, runOutputTokens: 20, ...(costUsd === undefined ? {} : { costUsd }) }) }) as Parameters<typeof reviewUsage>[0][number];
+  const lane = (...costs: (number | undefined)[]) => reviewUsage(costs.map(run), () => ({ company: "@bbbbbbbb", companyName: "Bolt", modelName: "m" }))!.lanes[0]!;
+  expect(lane(0)).toMatchObject({ costUsd: 0, runs: 1 });
+  expect(lane(0)).not.toHaveProperty("noPrice");
+  expect(lane(0, 0.25)).toMatchObject({ costUsd: 0.25, runs: 2 });
+  expect(lane(0, 0.25)).not.toHaveProperty("noPrice");
+  expect(lane(0.25, undefined)).toMatchObject({ costUsd: 0.25, noPrice: true });
+});
+
+test("a run whose cost its endpoint left unknown isn't priced from the tokens it did tell, also where the model has a price", () => {
+  const lane = (...extras: object[]) =>
+    reviewUsage(extras.map((e) => ({ ms: 20, extra: JSON.stringify({ model: "@aaaaaaaa/m", ...e }) }) as Parameters<typeof reviewUsage>[0][number]), () => ({ company: "@aaaaaaaa", companyName: "Acme", modelName: "m", price: { input: 1, output: 10 } }))!.lanes[0]!;
+  const told = { inputTokens: 100_000, runOutputTokens: 1_000 };
+  expect(lane(told)).toMatchObject({ costUsd: 0, noPrice: true, inputTokens: 100_000, outputTokens: 1_000 });
+  expect(lane(told)).not.toHaveProperty("estimated");
+  expect(lane({ ...told, costUsd: 0.25 }, told)).toMatchObject({ costUsd: 0.25, noPrice: true });
+  // One that failed before the model answered used nothing.
+  expect(lane({ ...told, costUsd: 0.25 }, {})).not.toHaveProperty("noPrice");
 });
 
 test("review totals survive new counts but expire at local midnight and include runs once their start passes", async () => {
@@ -339,6 +361,16 @@ test("workspace_usage cache invalidates when a merge is reclassified in place", 
   put("main");
   expect(await merged(7)).toBe(0);
   expect(await merged(30)).toBe(0);
+});
+
+test("a merge's repo is kept under its own git host, so its figures never wait on GitHub's sign-in", () => {
+  const { hub, clock } = testHub();
+  for (const repo of ["acme/web", "git.cafe/acme/web"]) events(hub).append({ type: "pr.merged", at: new Date(clock.now()).toISOString(), summary: "merged", data: { repo, prNumber: 1, mergedAt: new Date(clock.now()).toISOString() } });
+  projectMerges(hub);
+  expect(hub.db.conn.query("SELECT repo, host FROM metric_repos ORDER BY repo").all()).toEqual([
+    { repo: "git.cafe/acme/web", host: "git" },
+    { repo: "github.com/acme/web", host: "github" },
+  ]);
 });
 
 test("workspace_usage invalidates historical week caches on backfill, replace, span close, and external connection writes", async () => {
