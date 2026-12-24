@@ -77,6 +77,8 @@ computers included. Sites stop treating each session as a new device.
 - They're kept in the workspace, encrypted like [vault](/docs/vault) values, for that bot alone. Other bots never get
   them. They never show in a chat, a log or a screen's recording.
 - History, saved passwords and form entries aren't kept.
+- An agent that needs another account on a site, such as a second person in a test, opens a clean browser: it starts
+  without the bot's sign-ins and saves none.
 
 To sign out of everything, open the bot's settings and click **Forget browser sign-ins…** under **Browser
 sign-ins**. On the phone it's **Forget Browser Sign-ins…** on the bot's page. It works with every machine offline. A

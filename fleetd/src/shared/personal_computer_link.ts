@@ -321,6 +321,8 @@ export type PcChildConfig = {
   parentPid: number;
   /** Optional path to the macOS screen helper binary (`Contents/Helpers/fleetd-mac-screen`). */
   macScreenHelperPath?: string;
+  /** Optional per-helper client tag stamped into `FLEETD_PC_CLIENT_ID` so the desktop app can sweep runs if the helper freezes. */
+  clientId?: string;
 };
 
 /** Messages sent from the desktop app main process to the personal-computer child process. */
@@ -332,7 +334,7 @@ export type PcAppToChild =
 /** Messages sent from the personal-computer child process back to the desktop app main process. */
 export type PcChildToApp =
   | { t: "ready" }
-  | { t: "state"; connected: boolean; active: PcActiveWork | null; error?: string }
+  | { t: "state"; connected: boolean; runs: PcActiveWork[]; error?: string }
   | { t: "revoked"; reason: string }
   | { t: "permission_needed"; missing: PcMacPermission[]; botTitle: string; action: PersonalComputerScreenAction };
 

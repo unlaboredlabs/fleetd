@@ -257,7 +257,7 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
   const endpoints = useServesEndpoints();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints, analytics));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints, analytics, !onWeb()));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

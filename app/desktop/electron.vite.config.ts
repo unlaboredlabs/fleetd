@@ -27,7 +27,16 @@ const shellInputs = process.env["MAIN_VITE_FLEETD_SHELL_INPUTS"] ?? "";
 export default defineConfig({
   // zod and ws are bundled: loading zod's ESM build file by file took ~25 ms of startup, and ws's CommonJS files ~6 ms more.
   main: {
-    build: { license, externalizeDeps: { exclude: ["zod", "ws"] } },
+    build: {
+      license,
+      externalizeDeps: { exclude: ["zod", "ws"] },
+      rollupOptions: {
+        input: {
+          index: resolve(import.meta.dirname, "src/main/index.ts"),
+          personalComputerChild: resolve(import.meta.dirname, "src/main/personalComputerChild.ts"),
+        },
+      },
+    },
     define: { "import.meta.env.MAIN_VITE_FLEETD_SHELL_INPUTS": JSON.stringify(/^[0-9a-f]{64}$/u.test(shellInputs) ? shellInputs : "unknown") },
   },
   // A sandboxed preload can't require anything but `electron`, so it is one self-contained CommonJS file.
