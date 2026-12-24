@@ -61,13 +61,12 @@ export type ModelCall = { ms: number; context: number };
 /** A `/compact` sent ahead of run `runId`'s message: that message and any sent meanwhile wait in `held`, in order. */
 type ColdPending = { uuid: string; runId: string; held: Input[] };
 
-const userLine = (runId: string, text: string, now: boolean): Input => ({
+const userLine = (runId: string, text: string): Input => ({
   type: "user",
   message: { role: "user", content: text },
   parent_tool_use_id: null,
   session_id: "",
   uuid: runId,
-  ...(now ? { priority: "now" as const } : {}),
 });
 
 /** The first of `s`'s lines, as Rust's `lines()` reads it. */
@@ -172,8 +171,10 @@ export class StreamMapper {
 
   /** The stdin lines that start run `runId`. claude echoes the uuid on `command_lifecycle` and the `result`.
    *
-   * `plain` is today's send. `boundary` asks for `priority: "now"`: the running turn ends at its next tool boundary and
-   * the message gets its own turn. `now` sends the message, then on its `queued` asks claude to send it now, which
+   * `plain` and `boundary` go in as claude's next message: the running turn's calls finish (one waiting for permission
+   * is still asked), then the same turn reads it beside their results. Never with claude's `priority: "now"`: that ends
+   * the turn, and claude answers each call it drops as if a person had declined it and said to stop. A stop withdraws a
+   * `boundary` still waiting. `now` sends the message, then on its `queued` asks claude to send it now, which
    * stops the running step; without `interrupt_send_now_v1` it first interrupts the running message
    * (`interrupt_receipt_v1`), else interrupts plainly. Between turns every mode is a plain new turn.
    *
@@ -182,15 +183,15 @@ export class StreamMapper {
     // A compaction ahead of a message is under way: this one waits behind it, in order, as a plain send.
     if (this.#cold) {
       this.#openRuns.push(runId);
-      this.#cold.held.push(userLine(runId, text, false));
+      this.#cold.held.push(userLine(runId, text));
       return [];
     }
     if (mode !== "now" && this.#coldDue(text, now)) {
       const uuid = crypto.randomUUID();
       this.#openRuns.push(runId);
-      this.#cold = { uuid, runId, held: [userLine(runId, text, false)] };
+      this.#cold = { uuid, runId, held: [userLine(runId, text)] };
       this.#coldSent.add(uuid);
-      return [userLine(uuid, "/compact", false)];
+      return [userLine(uuid, "/compact")];
     }
     const out: Input[] = [];
     const running = this.#activeRun;
@@ -204,7 +205,7 @@ export class StreamMapper {
       }
     }
     this.#openRuns.push(runId);
-    out.push(userLine(runId, text, mode === "boundary"));
+    out.push(userLine(runId, text));
     return out;
   }
 
