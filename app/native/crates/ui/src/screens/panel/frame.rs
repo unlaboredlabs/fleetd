@@ -105,7 +105,7 @@ pub fn show(s: &mut App, tab: Tab) {
 
 /// Whether what is open in it is read at a page's measure.
 fn wide(s: &App) -> bool {
-    s.screens.panel.page.is_none() && screens::wide(s, Frame::of(s).tab)
+    screens::wide(s, Frame::of(s).tab)
 }
 
 /// Whether a page read in it leaves the chat its room.
@@ -172,18 +172,33 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
         .child(tabs)
         .child(col().key("panel.body").w_full().grow(1.0).min_h(0.0).child(body))
         .child(edge(s, look, width))
+        // A press on what takes no keys leaves them with the panel, so that Escape is its own then too.
+        .focusable(true)
+        .tab_index(-1)
+        .focus_on_press()
         .on_key(|s: &mut App, e: &KeyEvent, tx: &mut Tx| {
-            if e.key != Key::Escape {
-                return false;
+            let out = e.key == Key::Escape;
+            if out {
+                escape(s, tx);
             }
-            let tab = Frame::of(s).tab;
-            let closed = s.screens.panel.page.take().is_some() || screens::back(s, tab, tx);
-            if !closed {
-                set_open(s, false);
-                tx.focus(composer::FIELD, false);
-            }
-            true
+            out
         })
+}
+
+/// Closes the innermost of what is open here, and the panel last. The keyboard stays in the panel until then, so
+/// that a second press closes it.
+pub fn escape(s: &mut App, tx: &mut Tx) {
+    let tab = Frame::of(s).tab;
+    if screens::back(s, tab, tx) {
+        return;
+    }
+    if s.screens.panel.page.take().is_some() {
+        tx.focus(format!("panel.{tab:?}"), false);
+        tx.animated();
+    } else {
+        set_open(s, false);
+        tx.focus(composer::FIELD, false);
+    }
 }
 
 struct Head {
@@ -235,7 +250,17 @@ fn heads(s: &App) -> Vec<Head> {
             "Artifacts",
             &icons::FILE_TEXT,
             "Reports the lead and its agents published here, every version kept, and the files sent in the chat.",
-            files,
+            0,
+        ));
+    }
+    // The capsule under the chat's own opens it.
+    if Frame::of(s).tab == Tab::Pinned {
+        out.push(head(
+            Tab::Pinned,
+            "Pinned",
+            &icons::PIN,
+            "The messages pinned in this chat, the same for everyone in it.",
+            0,
         ));
     }
     out.push(head(

@@ -82,7 +82,8 @@ pub fn safe_name(name: &str, mime: &str) -> String {
     let base = cleaned.trim_start_matches('.').trim();
     let base = if base.is_empty() { "file" } else { base };
     // A zero byte is no text: only the name can say so then.
-    if crate::files::mime(base, &[0]) == Some(mime) {
+    let says = crate::files::mime(base, &[0]);
+    if says == Some(mime) || (mime == "image/*" && says.is_some_and(|m| m.starts_with("image/"))) {
         return base.into();
     }
     let usual = match mime {
@@ -90,7 +91,7 @@ pub fn safe_name(name: &str, mime: &str) -> String {
         "text/csv" => "csv",
         "application/pdf" => "pdf",
         "application/zip" => "zip",
-        "image/png" => "png",
+        "image/png" | "image/*" => "png",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",

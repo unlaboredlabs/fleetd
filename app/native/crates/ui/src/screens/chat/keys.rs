@@ -2,11 +2,11 @@
 //! sight, Up and Down go from bubble to bubble, Right into a bubble's own actions and Left back, Return opens its
 //! menu, Escape goes back to writing.
 
-use link::model::{Message, Part};
+use link::model::Message;
 use rune::{El, Key, KeyEvent, Tx, el};
 
 use super::rows::{self, Row};
-use super::{blocks, bubble, composer, markdown, prose};
+use super::{is_simple, blocks, bubble, composer, markdown, prose};
 use crate::State;
 use crate::kit::menu::Menu;
 
@@ -14,12 +14,8 @@ use crate::kit::menu::Menu;
 const DOOR: &str = "messages.door";
 
 /// The parts of a message that are drawn.
-fn shown(m: &Message) -> Vec<usize> {
-    if m.parts.is_empty() {
-        return if m.text.trim().is_empty() { Vec::new() } else { vec![0] };
-    }
-    let drawn = |p: &Part| p.block.is_some() || !p.text.trim().is_empty();
-    (0..m.parts.len()).filter(|i| drawn(&m.parts[*i])).collect()
+fn shown(s: &State, m: &Message) -> Vec<usize> {
+    bubble::lines(m, is_simple(s)).into_iter().map(|(part, _)| part).collect()
 }
 
 pub(super) fn name(message: &str, part: usize) -> String {
@@ -41,7 +37,7 @@ pub(super) fn door(s: &State) -> El {
             let seen = chat.sight.start..chat.sight.end.min(chat.rows.len());
             let newest = chat.rows.get(seen).into_iter().flatten().rev().find_map(|r| message(s, r));
             if let Some(m) = newest.filter(|_| on) {
-                tx.focus(name(rows::key(m), shown(m).pop().unwrap_or(0)), true);
+                tx.focus(name(rows::key(m), shown(s, m).pop().unwrap_or(0)), true);
             }
         })
 }
@@ -51,7 +47,7 @@ fn message<'a>(s: &'a State, row: &Row) -> Option<&'a Message> {
     let Row::Message { at, .. } = row else {
         return None;
     };
-    s.messages.get(*at).filter(|m| !shown(m).is_empty())
+    s.messages.get(*at).filter(|m| !shown(s, m).is_empty())
 }
 
 /// A bubble and, after it, its own actions: a code block's buttons, then the reply.
@@ -99,15 +95,15 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(m) = message(s, &all[at]) else {
         return false;
     };
-    let parts = shown(m);
+    let parts = shown(s, m);
     let to = match e.key {
         Key::Up => match parts.iter().rev().find(|i| **i < part) {
             Some(i) => Some((m, *i)),
-            None => all[..at].iter().rev().find_map(|r| message(s, r)).map(|m| (m, shown(m).pop().unwrap_or(0))),
+            None => all[..at].iter().rev().find_map(|r| message(s, r)).map(|m| (m, shown(s, m).pop().unwrap_or(0))),
         },
         Key::Down => match parts.iter().find(|i| **i > part) {
             Some(i) => Some((m, *i)),
-            None => all[at + 1..].iter().find_map(|r| message(s, r)).map(|m| (m, shown(m)[0])),
+            None => all[at + 1..].iter().find_map(|r| message(s, r)).map(|m| (m, shown(s, m)[0])),
         },
         Key::Right | Key::Left => {
             let stops = stops(m, part, &bubble);
@@ -120,7 +116,7 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Enter if on => {
             let (words, quote) = bubble::about(m, part);
-            let items = move |_: &State| bubble::menu(&words, quote.as_ref());
+            let items = move |s: &State| bubble::menu(s, &words, quote.as_ref());
             s.menu = Some(Menu::under(here, "Message", items));
             return true;
         }

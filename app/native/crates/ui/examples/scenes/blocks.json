@@ -1,0 +1,31 @@
+[
+  [
+    {"v": 1, "kind": "table", "title": "Slowest checks", "columns": ["Check", "Runs", "Median", "Share"], "rows": [
+      ["e2e (webkit)", "212", "108 s", "41%"], ["e2e (chromium)", "214", "72 s", "28%"], ["unit", "1,204", "12 s", "19%"], ["lint and types", "1,204", "8 s", "12%"]]},
+    {"v": 1, "kind": "table", "columns": ["Store", "What changed", "Who looks at it next, and by when"], "rows": [
+      ["Lisbon", "Receipts carry the store's own day", "The person on call, before the shop opens on Monday"], ["Osaka", "Nothing yet", "Nobody until Lisbon has run for a week without a wrong date"]]}
+  ],
+  [
+    {"v": 1, "kind": "chart", "chart": "line", "title": "Orders a day", "x": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "series": [
+      {"name": "Card", "values": [310, 420, 388, 512, 690, 820, 640]}, {"name": "Invoice", "values": [120, 90, 160, 140, 210, 60, 40]}]},
+    {"v": 1, "kind": "chart", "chart": "bar", "title": "Minutes a build", "unit": "min", "x": ["Mon", "Tue", "Wed", "Thu", "Fri"], "series": [
+      {"name": "Compile", "values": [6.2, 6.4, 5.1, 4.8, 3.9]}, {"name": "Link", "values": [3.1, 3.0, 2.2, 1.4, 1.2]}]}
+  ],
+  [
+    {"v": 1, "kind": "chart", "chart": "area", "unit": "%", "x": ["1 Nov", "8 Nov", "15 Nov", "22 Nov", "29 Nov"], "series": [{"name": "Checkout finished", "values": [61, 64, 63, 70, 74]}]},
+    {"v": 1, "kind": "chart", "chart": "line", "title": "Stores by country", "x": ["Oct", "Nov"], "series": [
+      {"name": "Portugal", "values": [4, 5]}, {"name": "Japan", "values": [3, 3]}, {"name": "Chile", "values": [2, 2]},
+      {"name": "Kenya", "values": [1, 2]}, {"name": "Norway", "values": [2, 1]}, {"name": "Peru", "values": [1, 1]}]}
+  ],
+  [
+    {"v": 1, "kind": "checklist", "title": "Receipts", "items": [{"text": "Read the store's time zone", "done": true}, {"text": "Change the invoice email, and the reminder that goes out a week after it when nobody has paid", "done": true}, {"text": "Tell billing", "done": false}]},
+    {"v": 1, "kind": "pr", "repo": "acme/storefront", "number": 42, "title": "Receipts use the store's own time zone"},
+    {"v": 1, "kind": "agent", "taskId": "T7"},
+    {"v": 1, "kind": "preview", "name": "a1b2c3d4e5f6", "port": 5173, "label": "The new receipt"}
+  ],
+  [
+    {"v": 1, "kind": "diff", "title": "The store's own day", "files": [
+      {"path": "src/mail/receipt.ts", "hunks": ["@@ -12,6 +12,7 @@ export function receipt(order: Order)\n   const at = order.paidAt;\n-  const day = at.toLocaleDateString();\n+  const zone = process.env.STORE_TZ ?? \"UTC\";\n+  const day = format(at, \"d MMM yyyy\", { timeZone: zone });\n   return { day, total: order.total };\n }\n"]},
+      {"path": "src/mail/invoice.ts", "hunks": ["@@ -1,3 +1,3 @@\n import { format } from \"./dates\";\n-const LOCALE = \"en-US\";\n+const LOCALE = \"en-GB\";\n export const subject = (n: number) => `Invoice ${n}`;\n", "@@ -40,4 +40,3 @@ export async function send(invoice: Invoice)\n   await mail.send(message);\n-  console.log(\"sent\", invoice.id);\n   return message.id;\n }\n"]}]}
+  ]
+]

@@ -118,6 +118,8 @@ pub struct State {
     ways: BTreeMap<String, Way>,
     /// Here now, to be opened with this computer's app at the next frame.
     ready: Vec<PathBuf>,
+    /// The same for a report in the browser.
+    page: Option<String>,
     /// Whether text wraps, once the person said.
     wrap: Option<bool>,
     /// How wide a page has it, once it was laid out.
@@ -177,6 +179,17 @@ impl Part for State {
                 draw = true;
             }
         }
+        if let Some(at) = s.screens.files.page.take() {
+            let opened = |s: &mut App, did: Result<(), rune::OpenUrlError>, _: &mut Tx| {
+                if let Err(e) = did {
+                    unopened(s, e.to_string());
+                }
+            };
+            if let Err(e) = tx.open_url_then(&at, opened) {
+                unopened(s, e.to_string());
+                draw = true;
+            }
+        }
         draw
     }
 
@@ -191,6 +204,10 @@ impl Part for State {
         super::go(s, Place::Tab(bot.clone(), Tab::Artifacts), tx);
         open_report(s, bot, name, version);
     }
+}
+
+fn unopened(s: &mut App, why: String) {
+    s.toast = Some(Toast::new("Couldn’t open the report", why).bad());
 }
 
 fn read_list(s: &App) {
@@ -240,12 +257,23 @@ pub fn heard(s: &mut App, heard: Heard) {
                 && *n == name
                 && *v == version
             {
+                // The same again: its page stays as it is.
+                if let (Some(good), Ok(of)) = (&held.good, &got)
+                    && good.of == *of
+                {
+                    held.trouble = None;
+                    return;
+                }
                 held.came(got.map(|of| {
                     let words = if of.this.format == "html" { "" } else { &of.content };
                     Report { words: words.into(), of }
                 }));
             }
         }
+        Heard::Page { at, .. } => match at {
+            Ok(at) => mine.page = Some(at),
+            Err(why) => unopened(s, why),
+        },
         Heard::Looked { file, got } => {
             let Some(What::File {
                 file: f,

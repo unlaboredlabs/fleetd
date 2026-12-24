@@ -75,7 +75,7 @@ fn pairs(lines: &[Line]) -> Vec<[u16; 2]> {
     all
 }
 
-fn colours(t: &Theme, lang: &str, page: &Page) -> Vec<Vec<Span>> {
+pub(crate) fn colours(t: &Theme, lang: &str, page: &Page) -> Vec<Vec<Span>> {
     let mut all = vec![Vec::new(); page.lines.len()];
     for of in [Kind::Removed, Kind::Added] {
         let (mut words, mut lines) = (String::new(), Vec::new());
@@ -633,7 +633,7 @@ mod tests {
             let of = |s: &Span| &d.page.words(i)[s.start as usize..s.end as usize];
             all[i].iter().map(of).collect()
         };
-        assert_eq!(said(0), ["let", "1", "/* one"]);
+        assert_eq!(said(0), ["let", "=", "1", "/* one"]);
         assert_eq!(said(1), ["two"]);
         assert_eq!(said(2), ["é */", "let"]);
         assert_eq!(said(3), ["gone \"é\""]);
