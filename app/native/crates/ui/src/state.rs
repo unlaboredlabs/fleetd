@@ -136,6 +136,12 @@ impl State {
                     .retain(|m| m.seq == 0 || !seqs.contains(&m.seq));
                 crate::screens::chat::refresh(self);
             }
+            Event::NotStopped(bot, why) => {
+                self.toast = Some(crate::kit::Toast::new(why, ""));
+                if self.open.as_ref() == Some(&bot) {
+                    self.screens.chat.unstopped();
+                }
+            }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Saved { attachment, result } => {
                 crate::screens::chat::saved(self, &attachment, result);
