@@ -44,6 +44,7 @@ import {
   type MergeOutcome,
   type OpenPull,
   type Pull,
+  type PullTimes,
   type ReadRequirements,
   type RepoMade,
   type RunJob,
@@ -380,8 +381,8 @@ export class TrainGitHub implements HostApi {
   /** Answers to GETs with their ETags, oldest first. */
   private readonly answers = new Map<string, { etag: string; text: string }>();
   private keptText = 0;
-  /** Per repo, the newest report of each check read here (other_ci.ts `remember`), kept as long as this client. */
-  readonly reported = new Map<string, Map<string, Known>>();
+  /** Per repo, every report read here (other_ci.ts `remember`), kept as long as this client. */
+  readonly reported = new Map<string, Known>();
 
   constructor(
     readonly gh: GhRunner,
@@ -583,32 +584,32 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The latest run of each check on `sha`. */
-  async checkRuns(repo: string, sha: string, base?: string, on?: string): Promise<CheckRun[]> {
-    return latest(await this.allCheckRuns(repo, sha, base, on));
+  async checkRuns(repo: string, sha: string): Promise<CheckRun[]> {
+    return latest(await this.allCheckRuns(repo, sha));
   }
 
   /** The check runs on `sha` as GitHub lists them. */
-  async allCheckRuns(repo: string, sha: string, _base?: string, on?: string): Promise<CheckRun[]> {
+  async allCheckRuns(repo: string, sha: string): Promise<CheckRun[]> {
     const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
-    this.remember(repo, sha, { runs, statuses: [] }, on);
+    this.remember(repo, sha, { runs, statuses: [] });
     return runs;
   }
 
-  /** `asked`: the commit, or the branch, that `shown` was read of; `on`: the branch that commit is on, if known. */
-  private remember(repo: string, asked: string, shown: Shown, on: string | undefined): void {
-    const known = this.reported.get(repo) ?? new Map<string, Known>();
+  /** `asked`: the commit, or the branch, that `shown` was read of. */
+  private remember(repo: string, asked: string, shown: Shown): void {
+    const known = this.reported.get(repo) ?? (new Map() as Known);
     this.reported.set(repo, known);
-    remember(known, asked, shown, on);
+    remember(known, asked, shown);
   }
 
   /** Every run of check `name` on `sha`, each attempt of its job too: GitHub's own list holds the newest only. */
-  async checkAttempts(repo: string, sha: string, name: string, on?: string): Promise<CheckRun[]> {
+  async checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]> {
     const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
-    this.remember(repo, sha, { runs, statuses: [] }, on);
+    this.remember(repo, sha, { runs, statuses: [] });
     return runs;
   }
 
@@ -653,13 +654,13 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The newest commit status of each context on `sha`. */
-  async statuses(repo: string, sha: string, on?: string): Promise<CommitStatus[]> {
+  async statuses(repo: string, sha: string): Promise<CommitStatus[]> {
     let commit: string | undefined;
     const statuses = await this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) => {
       commit = str((v as any)?.sha);
       return Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined;
     });
-    this.remember(repo, sha, { runs: [], statuses, sha: commit }, on);
+    this.remember(repo, sha, { runs: [], statuses, sha: commit });
     return statuses;
   }
 
@@ -1121,15 +1122,16 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
-  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). `more`: the page was full. */
-  async pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; before?: string }[]; more: boolean }> {
-    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, branch, when, and the commit before it (undefined: it made the branch). `more`: the page was full. */
+  async pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; branch: string; before?: string }[]; more: boolean }> {
+    const list = await this.json<{ ref?: string; before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
     const pushes = list.flatMap((a) => {
       const [sha, before] = [String(a.after).toLowerCase(), String(a.before).toLowerCase()];
       const at = Date.parse(String(a.timestamp));
       // One with no commit after it took the branch away.
       if (Number.isNaN(at) || !isSha(sha) || !isSha(before) || /^0+$/.test(sha)) return [];
-      return [/^0+$/.test(before) ? { sha, at } : { sha, at, before }];
+      const push = { sha, at, branch: branch ?? String(a.ref).replace(/^refs\/heads\//, "") };
+      return [/^0+$/.test(before) ? push : { ...push, before }];
     });
     return { pushes, more: list.length >= 100 };
   }
@@ -1170,11 +1172,11 @@ export class TrainGitHub implements HostApi {
   }
 
   /** What happened to PR `n` since `sinceMs`, by GitHub's names of its events (`labeled`, `reopened`…); undefined past 3,000 of them. */
-  async pullEvents(repo: string, n: number, sinceMs: number): Promise<string[] | undefined> {
-    const out: string[] = [];
+  async pullEvents(repo: string, n: number, sinceMs: number): Promise<[string, number][] | undefined> {
+    const out: [string, number][] = [];
     for (let page = 1; page <= 30; page++) {
       const list = await this.json<{ event?: unknown; created_at?: unknown }[]>("GET", `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`, [], (v) => (Array.isArray(v) ? v : undefined));
-      for (const e of list) if (!(Date.parse(String(e.created_at)) < sinceMs)) out.push(String(e.event));
+      out.push(...list.map((e): [string, number] => [String(e.event), Date.parse(String(e.created_at))]).filter(([, at]) => !(at < sinceMs)));
       if (list.length < 100) return out;
     }
     return undefined;
@@ -1205,6 +1207,12 @@ export class TrainGitHub implements HostApi {
       typeof (v as any)?.default_branch === "string" ? (v as any) : undefined,
     );
     return r.default_branch;
+  }
+
+  /** The repo's newest 100 PRs, open or not, the one that changed last first. `more`: the page was full. */
+  async recentPulls(repo: string): Promise<{ pulls: PullTimes[]; more: boolean }> {
+    const pulls = await this.json<PullTimes[]>("GET", `repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+    return { pulls, more: pulls.length >= 100 };
   }
 
   /** The repo's open PRs, newest first (one page). */

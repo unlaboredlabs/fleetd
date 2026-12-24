@@ -33,7 +33,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, type History, type Known, lastSeen, seenText, waitsFor } from "./other_ci.ts";
+import { CI_HISTORY, goneText, type History, lastSeen, otherCi, reports, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -348,6 +348,8 @@ export class Train {
   private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, what the train read of its default branch's recent commits (`history`), and since when. */
   readonly ciHistory = new Map<string, [number, Map<string, unknown>]>();
+  /** The PR heads (`repo@sha`) that showed no report a day after the last thing on their PR, and when that was: not read again until the next. */
+  readonly silentHeads = new Map<string, number>();
   /** The bases a merge was refused on for a missing approval: they require one, whatever their rules read. */
   readonly approvalBases = new Set<string>();
   /** Per ready Change, GitHub's answer on its reviews: when it was read, at which head, and the answer. */
@@ -1606,9 +1608,8 @@ export class Train {
    * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own (or may), or its
    * `.fleetd/train.json` waits for one, a rule of it waits for a run (an organization's required workflow), a workflow
    * file of `base` or of the PR's head (`heads[0]`) runs on it (`prHasWorkflow`: one that only deploys on pushes to main
-   * doesn't), or another provider that reported on one of `heads` (the PR's, earlier ones too) or on one of the default
-   * branch's last `CI_HISTORY` commits isn't gone since (other_ci.ts, the cloud's rule too). Throws while one of those
-   * can't be read.
+   * doesn't), or another provider that reported in the repo before isn't gone since (other_ci.ts, the cloud's rule too).
+   * Throws while one of those can't be read.
    */
   async hasCi(change: Change, base: string, heads: string[]): Promise<boolean> {
     const repo = change.repo;
@@ -1616,7 +1617,7 @@ export class Train {
     if (!ci.requiredComplete || ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return true;
-    return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await waitsFor(this.history(change, heads), this.nowMs())) !== undefined;
+    return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await otherCi(this.history(change, heads), this.nowMs())).waits !== undefined;
   }
 
   /** Whether a workflow file of `base` or of the PR's head `sha` that isn't switched off runs on the Change's PR (`prHasWorkflow`). */
@@ -1639,7 +1640,7 @@ export class Train {
         const opened = Date.parse(String(pull.created_at));
         const since = made && (await hostApi(this, repo).pullEvents(repo, change.prNumber, made.at - PUSH_SLACK_MS));
         if (!made || !since || Number.isNaN(opened)) return undefined;
-        return new Set([...since, ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
+        return new Set([...since.map(([act]) => act), ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
       },
     });
   }
@@ -1684,7 +1685,7 @@ export class Train {
       // Each PR merged into its branch is a push of its own: its head comes with the last one's files.
       const reads = { paths: () => files(members), pushed: () => files([last]), acts: async () => new Set(["opened"]) };
       if (await prHasWorkflow(copies, { base, head: branch }, reads)) return !cut;
-      return (await waitsFor(this.history(first, prHeads(first)), this.nowMs())) !== undefined;
+      return (await otherCi(this.history(first, prHeads(first)), this.nowMs())).waits !== undefined;
     } catch {
       return true;
     }
@@ -1703,22 +1704,34 @@ export class Train {
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
     };
-    const checksOf = async (sha: string, on?: string) => ({ runs: await api.checkRuns(repo, sha, undefined, on), statuses: await api.statuses(repo, sha, on) });
+    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
     const branch = () => kept("branch", () => api.defaultBranch(repo));
     return {
+      repo,
       heads,
       pr: async () => {
-        const { head, created_at } = await api.pull(repo, change.prNumber);
+        const pull = await api.pull(repo, change.prNumber);
         // A fork's pushes are its own repo's: not told here.
-        return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, head.ref)).pushes : [] };
+        return { pull, pushes: pull.head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, pull.head.ref)).pushes : [] };
       },
-      branch,
+      acts: (n) => kept(`acts ${n}`, () => api.pullEvents(repo, n, 0)),
       main: () => kept("commits", async () => api.recentCommits(repo, await branch(), CI_HISTORY)),
-      mainPushes: () => kept("pushes", async () => (await api.pushes(repo, await branch())).pushes),
-      others: () => kept("others", () => api.pushes(repo)),
-      known: () => [...(this.github.reported.get(repo)?.values() ?? [])],
-      checks: (sha, on) => (sha === heads[0] ? checksOf(sha, on) : kept(`checks ${sha} ${on ?? ""}`, () => checksOf(sha, on))),
+      pulls: () => kept("pulls", () => api.recentPulls(repo)),
+      pushes: () => kept("pushes", () => api.pushes(repo)),
+      known: () => this.github.reported.get(repo),
+      checks: async (sha, quiet) => {
+        if (quiet !== undefined && this.silentHeads.get(`${repo}@${sha}`) === quiet) return { runs: [], statuses: [] };
+        const shown = sha === heads[0] ? await checksOf(sha) : await kept(`checks ${sha}`, () => checksOf(sha));
+        if (quiet !== undefined && reports(shown).length === 0) this.silentHeads.set(`${repo}@${sha}`, quiet);
+        return shown;
+      },
     };
+  }
+
+  /** `goneText` of the checks the Change's PR no longer waits for; undefined when there is none, or they can't be read. */
+  private async goneChecks(change: Change): Promise<string | undefined> {
+    const { gone } = await otherCi(this.history(change, prHeads(change)), this.nowMs()).catch(() => ({ gone: [] }));
+    return gone.length > 0 ? goneText(gone) : undefined;
   }
 
   /** What a note about the Change's silent head says of the check it waits for. */
@@ -2244,7 +2257,8 @@ export class Train {
       if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
       return;
     }
-    if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; no CI runs on it" : "CI green"}`);
+    const gone = noCi ? await this.goneChecks(inCi) : undefined;
+    if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? `reviewed; ${gone ?? "no CI runs on it"}` : "CI green"}`);
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
     // carries the PR's title and the trailer; a rebase lands the PR's own commits as they are.
@@ -2301,7 +2315,7 @@ export class Train {
         watchMerge(this, repo, base, out.sha, merging.prUrl, untested);
         await this.finishMerged(merging, out.sha);
         landing.answered(this, merging);
-        if (noCi) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo));
+        if (noCi) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo, gone));
         return;
       }
       status = out.status;

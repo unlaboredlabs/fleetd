@@ -71,8 +71,8 @@ export function connected(t: Train, client: HostApi): HostApi {
       full(sha);
       return patchOf(repo, sha, await gitDiff(t, repo, sha.toLowerCase()));
     },
-    checkRuns: async (repo, sha, base, on) => counted(repo, sha, await client.checkRuns(repo, sha, base, on)),
-    allCheckRuns: async (repo, sha, base, on) => counted(repo, sha, await client.allCheckRuns(repo, sha, base, on)),
+    checkRuns: async (repo, sha, base) => counted(repo, sha, await client.checkRuns(repo, sha, base)),
+    allCheckRuns: async (repo, sha, base) => counted(repo, sha, await client.allCheckRuns(repo, sha, base)),
     merge: async (repo, n, sha, message, method, checkedBase) => {
       const ask = () => client.merge(repo, n, sha, message, method, checkedBase);
       if (!readsMergeBack(repo)) return ask();
