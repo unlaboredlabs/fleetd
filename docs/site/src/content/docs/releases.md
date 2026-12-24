@@ -111,5 +111,15 @@ Each `rollout.json` written also gets a higher `serial` than the one before it. 
 on from what was published before (a build that left the app alone, a rollout step, a stapled app) reads it from the
 signed file, checked, and stops when that file doesn't check.
 
+`fleetd update`, a workspace, its machines and `fleetd machine add` take a release only from these files: the build
+and its checksums out of `release.signed`, the rollout out of `rollout.signed`, each signed by a certificate listed
+in `release-certs.pem`, which is built into the program. A release without the signed file, or with one another key
+signed, installs nothing, and the plain files beside it are not read in its place. `FLEETD_BASE_URL` names another
+place for the same files, never another key. A machine its workspace sends to a build looks that build up in
+`rollout.signed` itself and takes the checksums listed there, whatever it was sent. A workspace, and `fleetd update`,
+also keep the `serial` of the newest rollout they have read: an older rollout, or none where there was one, changes
+nothing, and a workspace reads again at its next check.
+
 A fork that publishes its own builds sets the `UPDATES_PRIVATE_KEY_PEM` secret and lists its own certificate in
-`release-certs.pem` and in `site/install.sh`. Without the key, its releases hold no signed files.
+`release-certs.pem` and in `site/install.sh`. Without the key, its releases hold no signed files: such a fork empties
+`release-certs.pem`, and its builds then read the plain `release.json`, `rollout.json` and `SHA256SUMS`.

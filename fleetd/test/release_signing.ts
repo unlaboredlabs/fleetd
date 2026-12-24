@@ -4,6 +4,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Feed } from "../src/update/index.ts";
 import { signedHeader, type SignedKind } from "../src/update/signed.ts";
 
 /** A new RSA key: `key` signs (PKCS #8, PEM), `cert` is its public half as a trust list names it (PEM). */
@@ -26,3 +27,26 @@ export function signerEnv(dir: string, key: string, certs: string[]): { UPDATES_
   writeFileSync(list, certs.join(""));
   return { UPDATES_PRIVATE_KEY_PEM: key, RELEASE_CERTS: list };
 }
+
+/** A stand-in release as fleetd publishes it: `feed`'s release.json and rollout.json also as release.signed and
+ * rollout.signed, signed with `key`, whose certificate the feed names as its signer. */
+export function signing<F extends Feed>(feed: F, key: { key: string; cert: string } = FEED_KEY): F & { signers: readonly string[] } {
+  const get = feed.get.bind(feed);
+  return Object.assign(feed, {
+    signers: [key.cert],
+    get: async (name: string): Promise<Uint8Array> => {
+      const kind = name === "release.signed" ? "release" : name === "rollout.signed" ? "rollout" : undefined;
+      if (kind === undefined) return get(name);
+      let json: Uint8Array;
+      try {
+        json = await get(`${kind}.json`);
+      } catch (e) {
+        throw new Error((e as Error).message.replaceAll(`${kind}.json`, name));
+      }
+      return signFile(kind, json, key.key);
+    },
+  });
+}
+
+/** The key `signing` signs with when a test names none: one for the whole run. */
+export const FEED_KEY = testKey();
