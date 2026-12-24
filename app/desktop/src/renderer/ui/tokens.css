@@ -117,6 +117,22 @@
   --series-3: #1baf7a;
   --series-4: #eda100;
   --series-5: #e87ba4;
+  /* The models in Usage's charts: a hue per company, up to three models in it, in the order they stack. Validated as
+     the series are, on a Settings card in each theme; the chart's table names every one. */
+  --model-claude-1: #ea6a3a;
+  --model-claude-2: #ad4217;
+  --model-claude-3: #dd9a14;
+  --model-openai-1: #1fb57d;
+  --model-openai-2: #007a4c;
+  --model-openai-3: #8fae2b;
+  --model-google-1: #4f93ea;
+  --model-google-2: #1b55b8;
+  --model-google-3: #9873e0;
+  --model-xai-1: #d2547f;
+  --model-none-1: #7c828c;
+  --model-other: #c3c8cf;
+  --work-1: #a9b8c9;
+  --work-2: #4a6582;
 
   /* Syntax colours for Shiki's css-variables theme: muted, so code reads as machine text, not decoration. */
   --shiki-foreground: var(--text);
@@ -206,6 +222,20 @@
   --series-3: #199e70;
   --series-4: #c98500;
   --series-5: #d55181;
+  --model-claude-1: #e87446;
+  --model-claude-2: #b0461e;
+  --model-claude-3: #c98f20;
+  --model-openai-1: #2bb583;
+  --model-openai-2: #00804f;
+  --model-openai-3: #8ca836;
+  --model-google-1: #5b9cf0;
+  --model-google-2: #2a62c0;
+  --model-google-3: #9a7ce6;
+  --model-xai-1: #d55181;
+  --model-none-1: #8b919b;
+  --model-other: #4a4e57;
+  --work-1: #55687e;
+  --work-2: #a3bad3;
 
   --shiki-token-comment: #8f8f88;
   --shiki-token-keyword: #d7a0d9;

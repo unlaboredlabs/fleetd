@@ -41,6 +41,13 @@ export const fixtures = [
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",
+  // Usage: a busy fleetd cloud team, a busy self-hosted workspace, a quiet one, one model only, none yet (fixtures/usage).
+  "usage-busy",
+  "usage-self",
+  "usage-quiet",
+  "usage-one-model",
+  "usage-empty",
+  "usage-pending",
   // Settings' Hub group (fixtures/admin) as a member.
   "admin-member",
   // F2: the lead chat's island with 3 agents at work (fixtures/live).
@@ -458,6 +465,7 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+  { id: "settings.hub.usage", route: "#/settings/hub/usage", fixtures: ["usage-busy", "usage-self", "usage-quiet", "usage-one-model", "usage-empty", "usage-pending"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },
   { id: "settings.hub.origin", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => openHost(page, "origin") },

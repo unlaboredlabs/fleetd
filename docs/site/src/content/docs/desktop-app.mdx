@@ -99,7 +99,8 @@ What changes a teammate's work outside your bot is in Workspace.
 ### Workspace {#workspace}
 
 - **People**: who's on the workspace, their roles, and invites.
-- **Usage**: who uses the workspace, what it ships and what it costs. See [Usage](#usage).
+- **Usage**: what the models took and what it is worth, where it goes, and what the workspace ships. See
+  [Usage](#usage).
 - **Setup guide**: shows how many steps are left, or **Done**, and opens the first-run guide again, even once it's
   done. On fleetd cloud the guide is **Get started**. Each step has the same control as the page it belongs to, and a
   link to that page. `fleetd init` has the same steps.
@@ -113,23 +114,65 @@ What changes a teammate's work outside your bot is in Workspace.
 
 ### Usage {#usage}
 
-**Settings › Administration › Usage** shows the last 7, 30 or 90 days. Only owners and admins see it.
+**Settings › Administration › Usage** shows the last 7, 30 or 90 days, against the same number of days before. Only
+owners and admins see it.
+
+It has two figures in money, and they are never added together:
+
+| Figure | What it is |
+|---|---|
+| **Token value** | What the tokens are worth at the providers' published API prices. On someone's own plan nobody is billed it. |
+| **Cloud spend** | Real money: what the workspace's credits paid for time on fleetd's computers. Only on fleetd cloud. |
+
+The part of the Token value that ran on the workspace's own API keys is shown beside it as **On your API keys**.
+The providers bill you for that part.
+
+#### Token value and tokens {#usage-tokens}
+
+The chart shows each day by model. Click **Token value** or **Tokens** to choose which it draws, and point at a day for
+its figures. Past 30 days, each bar is a week. Under the chart, the tokens are split into input, cache read, cache write and
+output, each with its own price.
+
+**Where it goes** splits the same total four ways:
+
+- **By model**: runs, hours, tokens and Token value.
+- **By kind of work**: leads, agents, reviews, and helpers (short runs such as titles). Open a row for its models.
+- **By bot**: also its orders, merges, time from ask to merge, and failures.
+- **By person**: also their messages to leads, orders, merges and approvals answered.
+
+How runs are counted:
+
+- Where the runner reports what a run is worth, that figure is used. Otherwise it is worked out from the tokens and the
+  published price, long-context and Fast prices included where fleetd knows a run used them.
+- A model without a published price shows its tokens and **No price**. Its tokens are not in the Token value.
+- A run on a [model endpoint](/docs/model-endpoints) you added counts at what the endpoint billed, or at the price it
+  publishes. Where neither is known it shows **Cost unknown**.
+- An agent's or review's run counts for the person who started its order. A lead's turn counts for the people whose orders
+  it worked on, or for whoever wrote to it last. Work no person started is in the **No one** row.
+- A run counts on the day it started, in your time zone.
+- If the figures begin partway through the period, the page says since what day and time. They begin up to 30 days before
+  the update that added them. On fleetd cloud the page may first say it is adding up your token history; the figures come
+  all at once when it is done.
+- If fleetd cloud still has reviews from before the figures begin, **All reviews** further down lists every review of the
+  period by model. The earlier ones are not in the Token value.
+
+#### Cloud spend {#usage-cloud}
+
+On fleetd cloud, Cloud spend has its own section and chart, with the time on fleetd's computers. In the bot and person
+tables it is a column of its own, on the right.
+
+#### Work done {#usage-work}
 
 - **Now**: agents running, agents waiting for room to start, approvals waiting for an answer.
-- **Tiles**: orders started, PRs merged, the median time from ask to merge, agent hours, approvals answered, and
-  agents failed or orders stopped. Each shows the change against the period before.
-- **Charts**: orders started and PRs merged per day, and agent hours per day. Past 30 days, each bar is a week.
-- **People**: each person's messages to leads, orders, agents, agent hours, merges and approvals answered.
-- **Bots**: each bot's orders, agents, agent hours, merges, time from ask to merge, and failures.
+- **Figures**: orders started, PRs merged, the median time from ask to merge, agent hours, approvals answered, and
+  agents failed or orders stopped.
+- **Charts**: orders started and PRs merged, and on a workspace you run yourself, agent hours.
 
 A person's orders, agents, agent hours and merges come from the orders they started. Their messages and approvals are
-their own. Work no person started (automations, fixes the merge train asks for) is in the **No one** row, with the
-leads' working time that isn't on any order (replies in chat, sorting new asks). A lead's time on an order counts for
-whoever started it.
+their own. Agent hours count agents thinking, running tools and starting up, not waiting. They are counted by UTC day.
 
-Agent hours count agents thinking, running tools and starting up, not waiting. They are counted by UTC day.
-
-On a cloud workspace, **Computer** and **Spend** columns show time on fleetd's computers and what it cost.
+Below that are the runs that moved from a person's own plan to the workspace's key, and the
+[slowest sections and calls](/docs/troubleshooting#slow).
 
 Usage counts things. It never shows what anyone wrote.
 

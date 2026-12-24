@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
@@ -524,6 +524,6 @@ test("runs recorded before the sums existed are added up, more than a batch of t
     SELECT 'n:devbox', 'old/' || n, 1, 0, ?1 - n * 1000, ?1 - n * 1000 + 10, 'thread:devbox/lead', 'devbox', 'prj-storefront', 'lead', 'lead', 0, ?2 FROM rows`)
     .run(kit.at, JSON.stringify({ model: "claude-opus-5-6", inputTokens: 10, runOutputTokens: 1 }));
   // The migration's own line.
-  kit.db.run(readFileSync(new URL("../src/hub/store/migrations/202612241210_usage_tokens.sql", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("INSERT INTO usage_runs_new"))!);
+  kit.db.run(MIGRATIONS.find((m) => m.name.endsWith("_usage_tokens"))!.sql.split("\n").find((l) => l.startsWith("INSERT INTO usage_runs_new"))!);
   expect((await call(kit, 7)).total.tokens).toMatchObject({ runs: 4500, inputTokens: 45_000, outputTokens: 4500 });
 });

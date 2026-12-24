@@ -113,6 +113,7 @@
     "./shared/jobs": "./fleetd/src/shared/jobs.ts",
     "./shared/key_fallback": "./fleetd/src/shared/key_fallback.ts",
     "./shared/lead_once": "./fleetd/src/shared/lead_once.ts",
+    "./shared/model_prices": "./fleetd/src/shared/model_prices.ts",
     "./shared/model_endpoint": "./fleetd/src/shared/model_endpoint.ts",
     "./shared/machine_run": "./fleetd/src/shared/machine_run.ts",
     "./shared/node_link": "./fleetd/src/shared/node_link.ts",
@@ -371,6 +372,7 @@
     "./hub/work/split": "./fleetd/src/hub/work/split.ts",
     "./hub/work/repo_key": "./fleetd/src/hub/work/repo_key.ts",
     "./hub/work/view": "./fleetd/src/hub/work/view.ts",
+    "./hub/workspace_usage/tokens": "./fleetd/src/hub/workspace_usage/tokens.ts",
     "./hub/workspace_usage/read": "./fleetd/src/hub/workspace_usage/read.ts"
   }
 }
