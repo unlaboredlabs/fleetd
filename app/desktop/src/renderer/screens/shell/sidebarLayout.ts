@@ -1,5 +1,5 @@
 // What the sidebar shows (W694, W714): one hub at a time, picked from its name in the hub row; its pins, then its bots,
-// your sections under quiet labels. The list's ⋯ orders the bots (the ones that want you first, then newest first; or
+// your sections under quiet labels. The list's ⋯ orders the bots (newest first, or
 // by name) and draws them compact, kept on this computer. Which hub is on show is this window's: opening a bot of
 // another hub shows that hub. The rows on show, in order, are what ⌘1–9 count (shownRows). A computer that kept the
 // old List or Rail layout (fleetd.sidebarLayout) just shows this. Switching to another hub (its switcher, the swipe,
@@ -10,8 +10,8 @@ import { useSyncExternalStore } from "react";
 import { currentRoute, navigate } from "./navigation";
 import { HOME } from "./routes";
 
-/** How the hub's bots are ordered under the pins, in each section: the ones that want you first, then newest first
- * (W950); or by name. A computer that kept the old "Needs you first" has Recent, which now does it. */
+/** How the hub's bots are ordered under the pins, in each section: by when you or its lead last wrote
+ * there, newest first; or by name. One that starts to work or to wait on you keeps its place: its line and dot say so. */
 export type SidebarSort = "recent" | "name";
 export const SORTS: ReadonlyArray<{ readonly id: SidebarSort; readonly label: string }> = [
   { id: "recent", label: "Recent" },
@@ -99,20 +99,14 @@ interface Shown {
   readonly key: string;
   readonly hub: string;
   readonly pinned: boolean;
-  readonly want?: unknown;
   readonly section?: string | undefined;
   readonly project: { readonly title: string };
 }
 
-/** Bots in the list's order: the ones that want you first, then as they came (newest first); or by name. While the
- * pointer is over the list (`held`: sidebarState.ts holdRows) the frame already keeps them as they were drawn, the
- * ones that wanted you first among them, so none moves under it, not even one that starts or stops wanting you. */
-export const sortRows = <P extends Shown>(rows: ReadonlyArray<P>, sort: SidebarSort, held = false): ReadonlyArray<P> =>
-  sort === "name"
-    ? rows.toSorted((a, b) => a.project.title.localeCompare(b.project.title, undefined, { sensitivity: "base" }))
-    : !held && rows.some((r) => r.want !== undefined)
-      ? rows.toSorted((a, b) => Number(b.want !== undefined) - Number(a.want !== undefined))
-      : rows;
+/** Bots in the list's order: as they came (newest first, or held where they were under the pointer: pins.ts arranged);
+ * or by name. */
+export const sortRows = <P extends Shown>(rows: ReadonlyArray<P>, sort: SidebarSort): ReadonlyArray<P> =>
+  sort === "name" ? rows.toSorted((a, b) => a.project.title.localeCompare(b.project.title, undefined, { sensitivity: "base" })) : rows;
 
 const FOLDED = "fleetd.foldedSections";
 
@@ -203,7 +197,7 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
  * in no section, then each section, in the order the frame arranged them), each group in the list's order. A folded section's chats are
  * left out, bar the pinned ones (among the pins). ⌘1–9 count these.
  */
-export const shownRows = <P extends Shown>(rows: ReadonlyArray<P>, v: SidebarView, hub: string, shut: ReadonlySet<string> = NO_FOLDS, held = false): ReadonlyArray<P> => {
+export const shownRows = <P extends Shown>(rows: ReadonlyArray<P>, v: SidebarView, hub: string, shut: ReadonlySet<string> = NO_FOLDS): ReadonlyArray<P> => {
   const own = rows.filter((p) => p.hub === hub);
   // The chats in none fold under Bots only while a section of yours other than Hidden shows, as the list draws it
   // (sections.ts).
@@ -212,6 +206,6 @@ export const shownRows = <P extends Shown>(rows: ReadonlyArray<P>, v: SidebarVie
   const group = new Map<string | undefined, number>();
   for (const p of rest) if (!group.has(p.section)) group.set(p.section, group.size);
   // A stable sort by group keeps each group in the list's order.
-  const grouped = sortRows(rest, v.sort, held).toSorted((a, b) => (group.get(a.section) ?? 0) - (group.get(b.section) ?? 0));
+  const grouped = sortRows(rest, v.sort).toSorted((a, b) => (group.get(a.section) ?? 0) - (group.get(b.section) ?? 0));
   return [...own.filter((p) => p.pinned), ...grouped];
 };

@@ -324,6 +324,26 @@ describe("chatList indexing and preview cache", () => {
     expect(second?.find((r) => r.key === bKey)?.preview).toBe("Initial beta reply");
   });
 
+  it("moves a bot when you or the lead wrote, not when it gets to work or fleetd notes something", () => {
+    const base = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      projects: { "m1/alpha": proj("alpha", "Alpha"), "m1/beta": proj("beta", "Beta") },
+      latest: { "m1/alpha": [chatMsg("alpha", 1, "Tests pass", "2026-12-01T10:00:00Z")], "m1/beta": [chatMsg("beta", 1, "Merged", "2026-12-01T09:00:00Z")] },
+    };
+    const order = (s: typeof base) => chatList(s, noPrefs, "all", [])?.map((r) => r.project.title);
+    expect(order(base)).toEqual(["Alpha", "Beta"]);
+    const noted = { ...chatMsg("beta", 2, "The lead took a break", "2026-12-01T11:00:00Z"), author: "system" as const };
+    const working = {
+      ...base,
+      projects: { ...base.projects, "m1/beta": { ...proj("beta", "Beta"), lastActivityAt: "2026-12-01T11:00:00Z" } },
+      chatStates: { "m1/beta": { projectRef: noted.projectRef, needsYou: false, leadWorking: true, lastSeq: 2, lastMessageAt: noted.createdAt } },
+      latest: { ...base.latest, "m1/beta": [...base.latest["m1/beta"], noted] },
+    };
+    expect(order(working)).toEqual(["Alpha", "Beta"]);
+    const asked = { ...chatMsg("beta", 3, "Ship it", "2026-12-01T11:05:00Z"), author: "human" as const };
+    expect(order({ ...working, latest: { ...working.latest, "m1/beta": [...working.latest["m1/beta"], asked] } })).toEqual(["Beta", "Alpha"]);
+  });
+
   it("says a secret is entered on the desktop only where the hub gives no key to seal it with here", () => {
     const row = (sealTo?: string) =>
       chatList({

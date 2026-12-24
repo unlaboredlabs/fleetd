@@ -104,6 +104,7 @@ import { leadActivityOf, leadActivitySinceOf } from "../turn";
 import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
+import { ReportBlock } from "../ui/report/ReportBlock";
 
 /**
  * On iOS the chat draws its own bar (ChatBar), its glass back button, title and Info floating over the thread, which
@@ -2327,6 +2328,12 @@ function BubbleView({
           {bubble.title === undefined ? null : <Text style={[type.subhead, styles.strong, { color: t.label }]}>{bubble.title}</Text>}
           <Grid header={bubble.columns.map(parseInline)} rows={bubble.rows.map((r) => r.map(parseInline))} ink={t.label} rule={t.separator} ground={t.surface} bleed={space.lg} />
         </Card>
+      );
+    case "chart":
+      return (
+        <View style={styles.blockCard}>
+          <ReportBlock kind="chart" source={bubble.source} ground={t.surface} code={null} />
+        </View>
       );
     case "block":
       return (

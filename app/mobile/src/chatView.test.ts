@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-import { openAskParts, selectThread, threadRows, withScreens } from "./chatView";
+import { bubbles, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
+import { parseReportBlock } from "./report";
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
   const ask: ChatMessage = {
@@ -34,4 +35,17 @@ it.each(["10:01", "10:03"])("updates the streaming reply without losing a change
   expect(check([dismissed, longer]).openAsks.size).toBe(0);
   const final = [dismissed, { ...longer, state: "sent" as const }];
   expect(check(final).arrivalItems).toBe(final);
+});
+
+it("shows a chart in the chat as the reports draw it, with every name, and its title in the chats list", () => {
+  const chart = { v: 1, kind: "chart", title: "Emails by topic", chart: "bar", x: ["Where is my order", "Returns"], series: [{ name: "Emails", values: [67, 58] }] } as const;
+  const text = "Most are about orders.\n\n[chart]";
+  const [item] = chatItems({ ...emptyChat, messages: [{
+    messageId: "m1", projectRef: { machineId: "devbox", projectId: "shop" }, seq: 1, author: "lead", text, state: "final", createdAt: "2026-12-24T10:00:00Z",
+    parts: [{ start: 0, end: 22 }, { start: 24, end: text.length, block: { ...chart, x: [...chart.x], series: chart.series.map((s) => ({ ...s, values: [...s.values] })) } }],
+  }] }, []);
+  const [, card] = bubbles(item!);
+  if (card?.kind !== "chart") throw new Error(`not a chart: ${JSON.stringify(card)}`);
+  expect(parseReportBlock("chart", card.source)).toMatchObject({ ok: true, block: { x: chart.x, series: chart.series } });
+  expect(previewOf(item!)).toBe("Most are about orders. Emails by topic");
 });

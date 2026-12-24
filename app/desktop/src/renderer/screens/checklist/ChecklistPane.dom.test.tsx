@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ChecklistRemoveInput, TodoItem } from "../../../shared/contracts";
+import type { ChecklistRemoveInput, ProjectAsk, TodoItem } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
@@ -37,7 +37,7 @@ const settle = async () => {
 };
 
 /** A hub with `items` on storefront's list; checklist_remove takes them off and is kept. Unconnected with `offline`. */
-async function mount(items: TodoItem[], { offline = false, truncated = false, launch }: { offline?: boolean; truncated?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
+async function mount(items: TodoItem[], { asks = [], at, offline = false, truncated = false, launch }: { asks?: ProjectAsk[]; at?: "asked"; offline?: boolean; truncated?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
   const hub = { items, removes: [] as ChecklistRemoveInput[] };
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const api: HubApi = {
@@ -49,6 +49,7 @@ async function mount(items: TodoItem[], { offline = false, truncated = false, la
         hub.items = hub.items.filter((i) => !remove.ids.includes(i.id));
         return Promise.resolve({ ok: true, output: { projectRef: project, items: hub.items, updatedAt: AT } });
       }
+      if (tool === "project_asks") return Promise.resolve({ ok: true, output: { project, asks } });
       return Promise.resolve({ ok: true, output: {} });
     },
     subscribe: (l) => ((send = l), () => undefined),
@@ -62,7 +63,7 @@ async function mount(items: TodoItem[], { offline = false, truncated = false, la
     root.render(
       <UiProvider>
         <DataProvider layer={layer}>
-          {open && <ChecklistPane project={project} />}
+          {open && <ChecklistPane project={project} at={at ?? null} />}
         </DataProvider>
       </UiProvider>,
     );
@@ -188,4 +189,32 @@ it("a session's window never sends a removal the app's window is still waiting o
   expect(rows()).toEqual(["2", "3", "1", "4"]);
   await undoGone();
   expect(hub.removes).toEqual([]);
+});
+
+// Six asks as a day's work leaves them: answered in the chat, done, stopped, and one order still open for two of them.
+const NOTE = "Heads-up from Storefront: once your export lands please ping back, my order waits on it.";
+const asked = (n: number, orders: ProjectAsk["orders"]): ProjectAsk => ({ at: `2026-12-24T0${String(n)}:00:00.000Z`, handle: `A${String(n)}`, orders, text: NOTE, to: { machineId: project.machineId, projectId: "books" }, toTitle: "Bookkeeping" });
+const order = (workstreamId: string, state: "open" | "done" | "stopped", title: string) => ({ workstreamId, state, title });
+const OPEN = order("W9", "open", "Export the November orders");
+const OVER = [asked(6, []), asked(5, [order("W5", "done", "Match the refunds")]), asked(4, []), asked(1, [order("W1", "stopped", "Old report")])];
+const section = () => host.querySelector('section[aria-label="Asked of other bots"]');
+
+it("lists what other bots still have open, once each and by its order's title, never the lead's note", async () => {
+  await mount(LIST, { asks: [asked(7, [OPEN]), ...OVER.slice(0, 3), asked(3, [OPEN]), ...OVER.slice(3)] });
+  const links = [...(section()?.querySelectorAll("a") ?? [])];
+  expect(links.map((a) => a.querySelector("span")?.textContent)).toEqual(["Export the November orders"]);
+  expect(links[0]?.getAttribute("href")).toContain("W9");
+  expect(section()?.textContent).toContain("Bookkeeping");
+  expect(section()?.textContent).not.toContain("Heads-up");
+  expect(section()?.textContent).not.toContain("Waiting");
+});
+
+it("has no section for other bots when nothing there is open, at its own link too", async () => {
+  await mount(LIST, { asks: OVER });
+  expect(section()).toBeNull();
+  act(() => root.unmount());
+  root = createRoot(host);
+  await mount(LIST, { asks: OVER, at: "asked" });
+  expect(section()).toBeNull();
+  expect(rows()).toHaveLength(4);
 });

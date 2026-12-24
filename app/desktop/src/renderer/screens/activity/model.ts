@@ -1,4 +1,4 @@
-// The Activity feed's model: which hub events it shows and in what words, the kinds its chips filter by, and the
+// The Activity feed's model: which hub events it shows and in what words, what its menu narrows it to, and the
 // rows it lays them out as (days, the "since you last looked" divider, and runs of one thing folded into one row).
 // Pure, so the grouping is tested without a screen.
 import { prLink, repoText } from "../../../shared/gitHost.ts";
@@ -33,8 +33,30 @@ const TYPES: Readonly<Record<ActivityKind, readonly HubEventType[]>> = {
   merges: ["change.queued", "change.needs_rebase", "change.ci_failed", "change.refused", "pr.merged", "pr.merged_outside"],
   asks: ["request.opened", "request.updated"],
   dms: [DM_EVENT],
-  other: [ACTIVITY_EVENT, "workstream.created", "workstream.done", "project.fetch_failed", "decision.recorded", "agents.cap", "key.paired"],
+  other: [ACTIVITY_EVENT, "workstream.created", "workstream.done", "project.fetch_failed", "decision.recorded"],
 };
+
+/**
+ * What History opens on: what was asked, decided and merged, and what failed. An agent's start and end, a check that
+ * failed and went back to its agent, and a DM are the work's own steps: Everything has them.
+ */
+const HIGHLIGHTS: readonly HubEventType[] = [
+  "request.opened",
+  "request.updated",
+  "workstream.created",
+  "workstream.done",
+  "decision.recorded",
+  "pr.merged",
+  "pr.merged_outside",
+  "change.refused",
+  "task.failed",
+  "project.fetch_failed",
+];
+
+/** The bot's own beginning: under Everything, where its History starts. */
+const ADDED = "project.added" satisfies HubEventType;
+/** The workspace's own events, of no one bot: only under Everything. */
+const WORKSPACE: readonly HubEventType[] = ["agents.cap", "key.paired"];
 
 /**
  * DMs is a log of its own (screens/dms): chosen, it shows from agent_messages. Under Everything, its events fold one
@@ -42,20 +64,21 @@ const TYPES: Readonly<Record<ActivityKind, readonly HubEventType[]>> = {
  */
 export const DMS: ActivityKind = "dms";
 
-const KIND_OF: ReadonlyMap<string, ActivityKind> = new Map(KINDS.flatMap((k) => TYPES[k].map((t) => [t, k] as const)));
+const KIND_OF: ReadonlyMap<string, ActivityKind> = new Map<string, ActivityKind>([...[ADDED, ...WORKSPACE].map((t) => [t, "other"] as const), ...KINDS.flatMap((k) => TYPES[k].map((t) => [t, k] as const))]);
 
 export const kindOf = (type: HubEventType): ActivityKind | undefined => KIND_OF.get(type);
 
-/** The chosen kinds; none chosen is every kind. */
-export type KindFilter = ReadonlySet<ActivityKind>;
+/** What History is showing: its opening view, everything, or one kind of event. */
+export type Shown = "highlights" | "everything" | ActivityKind;
 
-export const shownKinds = (filter: KindFilter): readonly ActivityKind[] => (filter.size === 0 ? KINDS : KINDS.filter((k) => filter.has(k)));
+/** The types to read for `shown`, in a stable order (they are part of the read's key). */
+export const typesFor = (shown: Shown): readonly HubEventType[] => {
+  if (shown === "highlights") return HIGHLIGHTS;
+  return shown === "everything" ? [...KINDS.flatMap((k) => TYPES[k]), ADDED, ...WORKSPACE] : TYPES[shown];
+};
 
-/** The types to read for `filter`, in a stable order (they are part of the read's key). */
-export const typesFor = (filter: KindFilter): HubEventType[] => shownKinds(filter).flatMap((k) => TYPES[k]);
-
-/** Whether the read takes the hub's own events too: a device paired is Other. */
-export const hubWideFor = (filter: KindFilter): boolean => filter.size === 0 || filter.has("other");
+/** Whether the read takes the workspace's own events too. */
+export const hubWideFor = (shown: Shown): boolean => shown === "everything";
 
 const webPairing = (data: { web?: unknown; deviceName?: unknown } | undefined): boolean => data?.web === true || data?.deviceName === "Web browser";
 
@@ -69,15 +92,20 @@ export const isLegacySystemEvent = (e: HubEvent): boolean => {
   return rem["hold"] !== "waiting";
 };
 
-/** Whether `e` belongs in the feed of `project` under `filter`: its own events, and the hub's when Other shows. */
-export const inFeed = (e: HubEvent, project: { readonly machineId: string; readonly projectId: string }, filter: KindFilter): boolean => {
-  const kind = kindOf(e.type) ?? (isLegacySystemEvent(e) ? "other" : undefined);
-  if (kind === undefined || !shownKinds(filter).includes(kind)) return false;
+/** Whether `e` belongs in the feed of `project` as `shown`: its own events, and the workspace's under Everything. */
+export const inFeed = (e: HubEvent, project: { readonly machineId: string; readonly projectId: string }, shown: Shown): boolean => {
+  if (isLegacySystemEvent(e) ? shown !== "everything" && shown !== "other" : !typesFor(shown).includes(e.type)) return false;
   // A browser signing in to the web app pairs a key each time: Your devices lists it, a bot's history doesn't.
   // Before the cloud marked them, its web sign-ins all paired as "Web browser" (fleetd-cloud's DEVICE_NAME then).
   if (e.type === "key.paired" && webPairing(e.data as { web?: unknown; deviceName?: unknown } | undefined)) return false;
-  if (e.machineId === undefined && e.projectId === undefined) return hubWideFor(filter);
+  if (e.machineId === undefined && e.projectId === undefined) return hubWideFor(shown);
   return e.machineId === project.machineId && e.projectId === project.projectId;
+};
+
+/** `events` (newest first) from the bot's beginning on: what happened in the workspace before it was made isn't its history. */
+export const sinceAdded = (events: readonly HubEvent[]): { readonly events: readonly HubEvent[]; readonly whole: boolean } => {
+  const start = events.findIndex((e) => e.type === ADDED && record(e.data)["created"] === true);
+  return start === -1 ? { events, whole: false } : { events: events.slice(0, start + 1), whole: true };
 };
 
 /** What the row's icon draws. */
@@ -197,7 +225,15 @@ export function describe(e: HubEvent): Line | undefined {
     case "task.completed":
       return { ...base, icon: "finished", tone: "done", text: "Agent finished", detail: tail(e.summary), link: agent };
     case "task.failed":
-      return { ...base, icon: "failed", tone: "failed", text: "Agent failed", detail: tail(e.summary), link: agent };
+      return {
+        ...base,
+        icon: "failed",
+        tone: "failed",
+        text: "Agent failed",
+        detail: tail(e.summary),
+        link: agent,
+        ...(taskId === undefined ? {} : { run: { key: `failed:${taskId}`, label: (n: number) => `Agent failed ${plural(n, "time")}` } }),
+      };
     case "task.cancelled":
       return { ...base, icon: "cancelled", tone: "quiet", text: "Agent stopped", detail: tail(e.summary), link: agent };
     case "review.verdict": {
@@ -251,6 +287,8 @@ export function describe(e: HubEvent): Line | undefined {
       return { ...base, icon: "warning", tone: "failed", text: "Couldn’t fetch the remote", detail: tail(e.summary) ?? e.summary };
     case "decision.recorded":
       return { ...base, icon: "decision", tone: "quiet", text: "Decision recorded", detail: decision(e.summary) };
+    case "project.added":
+      return { ...base, icon: "order", tone: "quiet", text: "Bot added" };
     case "agents.cap":
       return { ...base, icon: "cap", tone: "quiet", text: "Max agents changed", detail: e.summary };
     case "key.paired":

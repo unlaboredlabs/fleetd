@@ -10,14 +10,14 @@
 // the pointer is over the list nothing moves (sidebarState.ts holdRows): what changed takes its place once it leaves,
 // so a row never moves under a click. A row's second line, always plain and quiet, says what its chat wants of you
 // ("Approve: Run the stock migration", a secret, a reply, a block), else "Working…" while its lead works, else the line
-// its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950); the chats that want you
-// come first. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
+// its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950). A chat
+// that wants you keeps its place among them. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
 // a turn lands (shared/bot.ts). A row ends with its time and at most one dot, the warning's while it wants you and
 // the accent's for a new message (W1105: no colour in the line itself). Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
 // it, renames it, copies its path, archives it (Undo in the toast), and for an admin (D760) ends in a red Delete…, set
 // apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s
-// Archived bots, Settings › Projects, brings it back) but while a card in it waits on you. Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
+// Archived bots, Settings › Projects, brings it back) but while a card in it waits on you. Your menu's Sidebar orders the list (newest first, or by name) and
 // makes its rows compact (sidebarLayout.ts), kept on this computer (You.tsx SidebarSub).
 //
 // The chats in none of your sections come first (under a quiet Bots label once you have sections), then your sections
@@ -63,7 +63,7 @@ import { sameProject, type ProjectKey, type Screen } from "./routes";
 import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
 import { addSection, changeSections, hideChat, isHidden, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
-import { holdRows, useHeldRows } from "./sidebarState";
+import { holdRows } from "./sidebarState";
 import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
 import { HubLines, useHubUpdate } from "./sidebarPlatform";
 import { onWeb } from "../../src/web";
@@ -449,8 +449,7 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
   const view = given.view ?? windowView;
   const hub = given.hub ?? viewedHub(view, hubs, screen.at);
   const folded = useFolded();
-  const held = useHeldRows() !== null;
-  const shown = given.shown ?? (projects === undefined ? undefined : shownRows(projects, view, hub, folded, held));
+  const shown = given.shown ?? (projects === undefined ? undefined : shownRows(projects, view, hub, folded));
   const loaded = useHubRows();
   const jumpOf = (p: Placed): number | null => {
     const at = shown?.indexOf(p) ?? -1;
@@ -458,13 +457,13 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
   };
   // Nothing outlives the sidebar holding its rows.
   useEffect(() => () => holdRows(null), []);
-  // Held as drawn: each hub's rows on show in the list's order (the ones that want you first), then the rest.
+  // Held as drawn: each hub's rows on show in the list's order, then the rest.
   const keys = useMemo(() => {
     if (projects === undefined) return undefined;
-    const drawn = hubs.flatMap((h) => shownRows(projects, view, h.id, folded, held));
+    const drawn = hubs.flatMap((h) => shownRows(projects, view, h.id, folded));
     const at = new Set(drawn);
     return [...drawn, ...projects.filter((p) => !at.has(p))].map((p) => ({ key: p.key, section: p.section }));
-  }, [projects, hubs, view, folded, held]);
+  }, [projects, hubs, view, folded]);
   const shownHub = hubs.find((h) => h.id === hub) ?? hubs[0];
   const openOn = (id: string): ProjectKey | null => (screen.id === "project" && screen.at === id ? screen.project : null);
   const hold = { onPointerEnter: () => holdRows(keys ?? null), onPointerLeave: () => holdRows(null) };
@@ -784,18 +783,16 @@ function ProjectGroup(props: {
   // Under the pins: the chats in none of your sections under Bots, then each section's label and its chats.
   const { sort, compact } = props.view;
   const folded = useFolded();
-  const held = useHeldRows() !== null;
   const lines = useMemo(() => {
     return sectionLines(
       sortRows(
         (rows ?? []).filter((p) => !p.pinned),
         sort,
-        held,
       ),
       sections,
       (id) => isFolded(folded, hub.id, id),
     );
-  }, [rows, sections, sort, folded, hub.id, held]);
+  }, [rows, sections, sort, folded, hub.id]);
   // Your sections on show, in order: what a label's Move up and Move down pass (Bots and Hidden are none of them).
   const labelled = lines.flatMap((l) => (l.t === "section" && ownSection(l.section) ? [l.section.id] : []));
   const rowsByKey = useMemo(() => new Map((rows ?? []).map((p) => [p.key, p])), [rows]);

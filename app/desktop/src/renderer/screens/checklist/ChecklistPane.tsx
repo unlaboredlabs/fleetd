@@ -1,6 +1,6 @@
 // The panel's Plan: the project's to-dos as its lead keeps them (the lead's `checklist` tool), with how far along they
-// are, grouped as doing, to do and done (done folds away), and under them the work its lead asked other projects for
-// (asked/AskedRows; `at` "asked" opens the list there). The lead changes the checklist, and each change
+// are, grouped as doing, to do and done (done folds away), and under them, while there is any, the work still open
+// that its lead asked of other bots (asked/AskedRows; `at` "asked" opens the list there). The lead changes the checklist, and each change
 // (checklist.changed) reads it again, so it is live. You can only take items off: Delete on an item (on hover, or its
 // right-click menu) and Clear on the done ones, each with Undo (removal.ts). An item's PR or agent opens in the panel,
 // from its link or its right-click menu.
@@ -11,7 +11,7 @@ import { useData, useDataLayer, useNotLive, useToolQuery } from "../../src/data/
 import { projectKey } from "../../src/data/store";
 import { Button, ContextMenu, ContextMenuItem, ContextMenuSeparator, Dot, RefText, Text, Tooltip } from "../../ui";
 import { AskedRows, useAskedWork } from "../asked/AskedRows";
-import { askRows } from "../asked/askedModel";
+import { openAsks } from "../asked/askedModel";
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
 import { RefChip } from "../refs/RefChip";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
@@ -59,7 +59,7 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
   const remove = useRemove(project);
   const asked = useAskedWork(project, !missing);
   const asks = asked.data?.asks;
-  const rows = useMemo(() => (asks === undefined ? undefined : askRows(asks)), [asks]);
+  const rows = useMemo(() => (asks === undefined ? undefined : openAsks(asks)), [asks]);
   // "2d ago": read once a mount.
   const [now] = useState(() => Date.now());
   const progress = progressOf(items ?? []);
@@ -103,8 +103,8 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
       <div className={s.note} aria-busy="true" aria-label="Loading the checklist" />
     );
   const none = rows === undefined || rows.length === 0;
-  // The asked work shows whatever the checklist's read did, once there is some or its link opened the tab.
-  const withAsked = !none || at === "asked";
+  // The asked work shows whatever the checklist's read did, while some is open; its link shows it being read too.
+  const withAsked = !none || (at === "asked" && rows === undefined);
   if (items === undefined && !withAsked) {
     return (
       <div className={s.screen} data-screen={screen}>
@@ -112,13 +112,13 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
       </div>
     );
   }
-  if (items?.length === 0 && none && !(at === "asked" && rows === undefined)) {
+  if (items?.length === 0 && !withAsked) {
     return (
       <div className={s.screen} data-screen={screen}>
         {liveness}
         <PanelEmpty
-          title={at === "asked" ? "Nothing asked yet" : "No plan yet"}
-          line={at === "asked" ? "The work the lead asks other bots for shows here." : "The lead’s plan for this bot shows here once it makes one."}
+          title={at === "asked" ? "Nothing open with other bots" : "No plan yet"}
+          line={at === "asked" ? "Work this bot asks of another shows here until it’s done." : "The lead’s plan for this bot shows here once it makes one."}
         />
       </div>
     );
@@ -171,12 +171,9 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
               ) : (
                 <div className={s.askedNote} aria-busy="true" aria-label="Loading the asked work" />
               )
-            ) : rows.length === 0 ? (
-              <ListNote>Nothing asked yet.</ListNote>
             ) : (
               <AskedRows rows={rows} now={now} />
             )}
-            {asked.data?.truncated === true && rows !== undefined ? <ListNote>{`The newest ${String(rows.length)}.`}</ListNote> : null}
           </section>
         )}
       </div>

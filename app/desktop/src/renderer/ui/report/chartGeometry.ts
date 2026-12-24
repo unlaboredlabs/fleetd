@@ -1,7 +1,7 @@
-// Where a chart's marks go at a given width: the scales, the ticks, which x labels fit, the end labels' places.
+// Where a chart's marks go at a given width: the scales, the ticks, how the x labels fit, the end labels' places.
 // Pure, so the view only draws.
-import { formatTick, formatValue, niceTicks, type ReportChart } from "../../../shared/reportBlocks";
-import { textWidth } from "./hooks";
+import { formatTick, formatValue, niceTicks, SLANT_MAX, slantNames, type ReportChart } from "../../../shared/reportBlocks";
+import { fitText, textWidth } from "./hooks";
 
 export const TICK_SIZE = 12;
 export const END_GAP = 10;
@@ -30,7 +30,11 @@ export interface VerticalGeometry {
   readonly xs: readonly number[];
   readonly band: number;
   /** Which x labels show, and how each is anchored. */
-  readonly shownX: readonly { readonly i: number; readonly anchor: "start" | "middle" | "end" }[];
+  readonly shownX: readonly { readonly i: number; readonly text: string; readonly anchor: "start" | "middle" | "end" }[];
+  /** Whether every x label shows, side by side: bars that can't have that lie on their side. */
+  readonly named: boolean;
+  /** The x labels are turned 45°, each ending at its point. */
+  readonly slanted: boolean;
   readonly ends: readonly EndLabel[];
   /** The unit, printed over the axis when the ticks don't carry it. */
   readonly unitLabel?: string;
@@ -79,9 +83,17 @@ export function spread(ys: readonly number[], pitch: number, lo: number, hi: num
   return back;
 }
 
-/** Line, area and upright bars. `x` and `series` are the range shown. */
-export function verticalGeometry(chart: ReportChart, x: readonly string[], labels: readonly string[], width: number, height: number): VerticalGeometry {
-  const n = x.length;
+/** Every `step`-th label back from the last, the newest point being the one a reader looks for. */
+function everyNth(labels: readonly string[], step: number): { readonly i: number; readonly text: string }[] {
+  return labels.map((text, i) => ({ i, text })).filter(({ i }) => (labels.length - 1 - i) % step === 0);
+}
+
+/**
+ * Line, area and upright bars, the range shown. On a `scale` (dates, numbers) as many labels as fit; else they are
+ * names, and a line's that don't fit side by side are turned so that each still shows. `height` grows to hold them.
+ */
+export function verticalGeometry(chart: ReportChart, labels: readonly string[], width: number, height: number, scale: boolean): VerticalGeometry {
+  const n = chart.x.length;
   const bar = chart.chart === "bar";
   const stacked = chart.stacked && chart.series.length > 1;
   const stack = stacked ? stackOf(chart.series, n) : undefined;
@@ -93,12 +105,12 @@ export function verticalGeometry(chart: ReportChart, x: readonly string[], label
   const lo = ticks[0] ?? 0;
   const hi = ticks[ticks.length - 1] ?? 1;
   const unitLabel = tickCarriesUnit(chart.unit) ? undefined : chart.unit;
-  const scale = Math.max(...ticks.map(Math.abs));
+  const largest = Math.max(...ticks.map(Math.abs));
   const tickW = Math.max(
-    ...ticks.map((t) => textWidth(formatTick(t, chart.unit, scale), TICK_SIZE)),
+    ...ticks.map((t) => textWidth(formatTick(t, chart.unit, largest), TICK_SIZE)),
     unitLabel !== undefined ? textWidth(unitLabel, TICK_SIZE) : 0,
   );
-  const left = Math.ceil(tickW) + 10;
+  let left = Math.ceil(tickW) + 10;
   const top = unitLabel !== undefined ? 22 : 8;
   const bottom = height - 24;
 
@@ -127,28 +139,36 @@ export function verticalGeometry(chart: ReportChart, x: readonly string[], label
       ends = rows.map((r, k) => ({ slot: r.slot, name: r.name, value: r.value, pointY: r.pointY, y: placed[k] ?? r.pointY }));
     }
   }
-  const plotW = Math.max(1, right - left);
-  const band = plotW / Math.max(1, n);
-  const xs = bar ? x.map((_, i) => left + band * (i + 0.5)) : n === 1 ? [left + plotW / 2] : x.map((_, i) => left + (plotW * i) / (n - 1));
-
   // X labels: as many as fit with room between, always the last; the ends anchored inward on a line.
-  const widest = Math.max(0, ...labels.map((l) => textWidth(l, TICK_SIZE)));
-  const pitch = n > 1 ? (xs[1] ?? 0) - (xs[0] ?? 0) : plotW;
-  const step = Math.max(1, Math.ceil((widest + 14) / Math.max(1, pitch)));
-  const shownX: { i: number; anchor: "start" | "middle" | "end" }[] = [];
-  for (let i = n - 1; i >= 0; i -= step) shownX.push({ i, anchor: "middle" });
-  shownX.reverse();
-  if (!bar) {
-    for (const s of shownX) {
-      const half = textWidth(labels[s.i] ?? "", TICK_SIZE) / 2;
-      const at = xs[s.i] ?? 0;
-      if (at - half < left - 4) s.anchor = "start";
-      else if (at + half > width) s.anchor = "end";
-    }
+  const place = () => {
+    const plotW = Math.max(1, right - left);
+    const band = plotW / Math.max(1, n);
+    const xs = labels.map((_, i) => (bar ? left + band * (i + 0.5) : left + (n === 1 ? plotW / 2 : (plotW * i) / (n - 1))));
+    return { band, xs };
+  };
+  let { band, xs } = place();
+  const pitch = n > 1 ? (xs[1] ?? 0) - (xs[0] ?? 0) : right - left;
+  const widths = labels.map((l) => textWidth(l, TICK_SIZE));
+  const every = Math.max(1, Math.ceil((Math.max(0, ...widths) + 14) / Math.max(1, pitch)));
+  let shownX = everyNth(labels, every).map(({ i, text }) => {
+    const w = widths[i] ?? 0;
+    const at = xs[i] ?? 0;
+    const anchor = bar ? "middle" : at - w / 2 < left - 4 ? "start" : at + w / 2 > width ? "end" : "middle";
+    return { i, text, anchor, from: anchor === "start" ? at : anchor === "end" ? at - w : at - w / 2, w } as const;
+  });
+  const named = shownX.length === n && shownX.every((s, k) => k === 0 || s.from >= (shownX[k - 1]?.from ?? 0) + (shownX[k - 1]?.w ?? 0) + 6);
+  const slanted = !bar && !scale && !named;
+  let foot = 24;
+  if (slanted) {
+    const slant = slantNames(widths, left, right);
+    left = slant.left;
+    foot = slant.drop;
+    ({ band, xs } = place());
+    shownX = everyNth(labels, slant.every).map(({ i, text }) => ({ i, text: fitText(text, SLANT_MAX, TICK_SIZE), anchor: "end", from: 0, w: 0 }));
   }
   return {
     width,
-    height,
+    height: bottom + foot,
     left,
     right,
     top,
@@ -158,6 +178,8 @@ export function verticalGeometry(chart: ReportChart, x: readonly string[], label
     xs,
     band,
     shownX,
+    named,
+    slanted,
     ends,
     ...(unitLabel !== undefined ? { unitLabel } : {}),
     ...(stack !== undefined ? { stack } : {}),

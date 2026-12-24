@@ -56,7 +56,7 @@ export const SECTIONS: readonly Section[] = [
     id: "plan",
     label: "Plan",
     icon: ListChecks,
-    line: "The lead’s to-do list, ticked off as work lands, and the work it asked your other bots for.",
+    line: "The lead’s to-do list, ticked off as work lands, and what it’s waiting for from your other bots.",
     views: ["checklist", "asked"],
     pane: () => import("./panes").then((m) => m.PlanTab),
   },
