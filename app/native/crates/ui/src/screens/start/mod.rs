@@ -244,6 +244,13 @@ impl Part for State {
         }
     }
 
+    /// What was done in the browser meanwhile shows.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && s.screen == Screen::Start && s.screens.start.repos.as_ref().is_some_and(|r| r.no_app) {
+            s.screens.start.asking = false;
+        }
+    }
+
     fn offers(s: &App) -> Vec<Offer> {
         if !settings::admin(s) || s.screen == Screen::Start {
             return Vec::new();
@@ -474,13 +481,6 @@ fn skip(s: &mut App) {
         s.send(Ask::Later.into());
     }
     s.turn(Screen::Chat);
-}
-
-/// The window is in front again: what was done in the browser meanwhile shows.
-fn looked_again(s: &mut App) {
-    if s.screens.start.repos.as_ref().is_some_and(|r| r.no_app) {
-        s.screens.start.asking = false;
-    }
 }
 
 fn repos_again(s: &mut App) {

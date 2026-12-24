@@ -490,6 +490,12 @@ impl Part for State {
         draw
     }
 
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && (s.screens.connections.over || on_hosts(s)) {
+            hosts::again(s);
+        }
+    }
+
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         sheet::layer(s, cx)
     }

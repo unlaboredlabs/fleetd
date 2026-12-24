@@ -98,6 +98,7 @@ const today = async () => {
       bot: `[...document.querySelectorAll("a,button,[role=option],[role=button]")].find((e) => e.textContent.startsWith(${JSON.stringify(words)}))`,
       tab: `[...document.querySelectorAll("[role=tab],button")].find((e) => (e.getAttribute("aria-label") ?? e.textContent).startsWith(${JSON.stringify(words)}))`,
       row: `[...document.querySelectorAll("ul button, section button")].find((e) => e.textContent.includes(${JSON.stringify(words)}))`,
+      title: `document.querySelector("button[data-glass]")`,
       label: `document.querySelector(${JSON.stringify(`[aria-label="${words}"]`)})`,
     }[kind];
     for (let i = 0; i < 40; i++) {
@@ -114,6 +115,8 @@ const today = async () => {
   };
   return {
     press,
+    panel: () => run(`document.querySelector("[role=tab]") !== null`),
+    shows: (tab: string) => run(`[...document.querySelectorAll("[role=tab][aria-selected=true]")].some((e) => (e.getAttribute("aria-label") ?? e.textContent).startsWith(${JSON.stringify(tab)}))`),
     fresh: async () => {
       await call("Page.reload");
       await Bun.sleep(1200);
@@ -162,18 +165,33 @@ try {
       for (const step of wanted) {
         await pair(names(step, "today"), app, async () => {
           await app.fresh();
-          for (const p of steps[step]!.today) await app.press(p);
+          for (const p of steps[step]!.today) {
+            // A narrow window hides the panel; the bot's name brings it.
+            if (p === "tab:Artifacts" && !(await app.panel())) {
+              await app.press("title:");
+              await Bun.sleep(400);
+            }
+            // Pressing the tab that is on show would close the panel.
+            if (p === "tab:Artifacts" && (await app.shows("Artifacts"))) continue;
+            await app.press(p);
+          }
         });
       }
       await app.end();
     })(),
     (async () => {
       const app = await native();
+      let asked = false;
       for (const step of wanted) {
         await pair(names(step, "native"), app, async () => {
           for (let i = 0; i < 3; i++) await app.key("Escape");
           await app.tap("row.devbox/atlas");
           await app.tap("row.devbox/storefront");
+          // A narrow window keeps the panel away until it's asked for.
+          if (width < 1000 && !asked && steps[step]!.native[0] === "panel.Artifacts") {
+            await app.tap("panel.show");
+            asked = true;
+          }
           for (const p of steps[step]!.native) {
             const [kind, name = ""] = p.split(":");
             // It opens only once it is drawn.

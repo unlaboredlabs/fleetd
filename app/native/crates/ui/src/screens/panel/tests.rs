@@ -1,6 +1,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::Ask as Any;
+use link::calls::screens;
 use link::calls::agents::{Activity, Agent, AgentsIn, Item, LiveIn, Now, Status, WorkIn};
 use link::json::Json;
 use link::model::{Bot, Command as Told, Conn, Event, Machine};
@@ -728,4 +729,156 @@ fn what_a_simple_bot_keeps_has_a_way_back() {
     rt.update(|s, tx| go(s, Place::Agent(bot(), "T1".into()), tx));
     pass(&mut rt, 6.0, 6.5);
     assert!(rt.presented("simple.page").is_some() && told(&sent).is_empty());
+}
+
+/// The Macs of a workspace with one that lends its phone, as `phone` has it.
+fn lending(phone: &str) -> screens::Heard {
+    let raw = format!(
+        r#"{{"machines":[{{"machineId":"oak","name":"Oak","online":true,"roles":[],"hostsOthers":false,"maxSessions":1,
+        "sessionsLive":0,"hosts":[]}},{{"machineId":"den","name":"Den","online":true,"roles":[],"hostsOthers":false,
+        "maxSessions":1,"sessionsLive":0,"hosts":[],"phone":{{"on":true,"checks":[],{phone}}}}}]}}"#
+    );
+    screens::Heard::Hosts(Ok(screens::hosts(Json::parse_str(&raw).unwrap()).unwrap()))
+}
+
+/// A bot's uses of a phone: one now, unless it is over, and one before.
+fn borrowed(live: bool) -> screens::Heard {
+    let one = |id: &str, more: &str| {
+        format!(
+            r#"{{"sessionId":"{id}","projectRef":{{"machineId":"devbox","projectId":"shop"}},"threadId":"t","kind":"ios",
+            "phone":true,"purpose":"Pay with {id}","control":"agent","startedAt":"2026-10-19T09:00:00Z",{more}}}"#
+        )
+    };
+    let over = r#""state":"recorded","endedAt":"2026-10-19T09:10:00Z""#;
+    let raw = format!(
+        r#"{{"waits":[],"retention":{{"retentionDays":3,"maxGbPerProject":2}},"sessions":[{},{}]}}"#,
+        one("B1", if live { r#""state":"live""# } else { over }),
+        one("B2", over)
+    );
+    screens::Heard::Listed(bot(), Ok(screens::listed(Json::parse_str(&raw).unwrap()).unwrap()))
+}
+
+fn hears(rt: &mut Runtime<App>, what: screens::Heard, now: f64) {
+    rt.update(|s, _| crate::screens::sessions::heard(s, what));
+    pass(rt, now, now + 0.3);
+}
+
+/// What the link was told of phones since the last look.
+fn phoned(sent: &Receiver<Told>) -> Vec<String> {
+    let one = |c: Told| match c {
+        Told::Ask(Any::Screens(ask @ (screens::Ask::Hosts | screens::Ask::Phone(..)))) => Some(format!("{ask:?}")),
+        _ => None,
+    };
+    sent.try_iter().filter_map(one).collect()
+}
+
+fn reads(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t == words))
+}
+
+#[test]
+fn the_phones_tab_comes_with_a_phone_and_reads_it_again_only_on_show() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    pass(&mut rt, 1.0, 1.5);
+    assert!(phoned(&sent).is_empty(), "a hub without screens has no phones");
+    rt.update(|s, _| s.features = vec!["browser_sessions".into()]);
+    pass(&mut rt, 2.0, 30.0);
+    assert_eq!(phoned(&sent), ["Hosts"], "once, for the tab");
+    assert!(rt.presented("panel.Phone").is_none());
+    hears(&mut rt, lending(r#""line":[]"#), 31.0);
+    assert!(rt.presented("panel.Phone").is_some());
+    press(&mut rt, "panel.Phone", 40.0);
+    assert!(reads(&rt, "No iPhone plugged in") && reads(&rt, "Unplugged"));
+    assert_eq!(phoned(&sent), ["Hosts"]);
+    pass(&mut rt, 41.0, 61.0);
+    assert_eq!(phoned(&sent), ["Hosts", "Hosts"], "every ten seconds");
+    // One read that fails keeps what was known.
+    let why = link::conn::CallError::offline();
+    hears(&mut rt, screens::Heard::Hosts(Err(why)), 61.0);
+    assert!(reads(&rt, "Unplugged"));
+    // It stays while it is the open one, and says so without any.
+    hears(&mut rt, screens::Heard::Hosts(Ok(Vec::new())), 61.5);
+    assert!(reads(&rt, "No iPhone is turned on"));
+    press(&mut rt, "panel.Agents", 62.0);
+    phoned(&sent);
+    pass(&mut rt, 63.0, 90.0);
+    assert!(phoned(&sent).is_empty(), "nothing reads them off the tab");
+    assert!(rt.presented("panel.Phone").is_none());
+}
+
+#[test]
+fn a_phone_is_taken_handed_back_and_its_lend_ended() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    rt.update(|s, _| {
+        s.features = vec!["browser_sessions".into()];
+        frame::show(s, Tab::Phone);
+    });
+    let named = r#""name":"Ada's iPhone","connection":"usb""#;
+    let lent = format!(r#"{named},"holder":{{"title":"Pay","sessionId":"B9"}},"line":[]"#);
+    hears(&mut rt, lending(&lent), 1.0);
+    assert!(reads(&rt, "Lent") && reads(&rt, "Pay"));
+    assert!(rt.presented("phone.watch/den").is_none(), "another bot's can't be watched");
+    phoned(&sent);
+    press(&mut rt, "phone.use/den", 2.0);
+    press(&mut rt, "phone.end/den", 3.0);
+    assert_eq!(phoned(&sent), [r#"Phone("den", Use)"#], "one thing at a time");
+    let mine = format!(r#"{{"on":true,"checks":[],{named},"holder":{{"title":"Ada","you":true,"person":true}},"line":[]}}"#);
+    let answer = format!(r#"{{"next":"It is yours.","phone":{mine}}}"#);
+    let answer = screens::Lent::wire(Json::parse_str(&answer).unwrap()).unwrap();
+    hears(&mut rt, screens::Heard::Phone("den".into(), Ok(answer)), 4.0);
+    assert_eq!(rt.state.toast.as_ref().map(|t| t.title()), Some("It is yours."));
+    assert!(reads(&rt, "In use") && reads(&rt, "You"));
+    assert!(rt.presented("phone.end/den").is_none());
+    phoned(&sent);
+    press(&mut rt, "phone.back/den", 5.0);
+    assert_eq!(phoned(&sent), [r#"Phone("den", HandBack)"#]);
+    let why = link::conn::CallError::offline();
+    hears(&mut rt, screens::Heard::Phone("den".into(), Err(why)), 6.0);
+    assert_eq!(rt.state.toast.as_ref().map(|t| t.title()), Some("Not done"));
+    // Who waits leaves the line by the same word, and what the setup lacks goes before who has it.
+    let waits = format!(r#"{named},"line":[{{"title":"Ada","you":true}}],"holder":{{"title":"Pay"}}"#);
+    hears(&mut rt, lending(&waits), 7.0);
+    assert!(rt.presented("phone.leave/den").is_some());
+    // Nothing can be done without the hub.
+    rt.update(|s, _| s.conn = Conn::Starting);
+    pass(&mut rt, 8.0, 8.5);
+    phoned(&sent);
+    press(&mut rt, "phone.leave/den", 9.0);
+    assert!(reads(&rt, "Lent") && phoned(&sent).is_empty());
+}
+
+#[test]
+fn a_lends_screen_opens_in_the_phones_tab_and_not_among_the_agents() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    rt.update(|s, _| s.features = vec!["browser_sessions".into()]);
+    pass(&mut rt, 1.0, 1.3);
+    let held = r#""name":"Ada's iPhone","connection":"usb","holder":{"title":"Pay","sessionId":"B1"},"line":[]"#;
+    hears(&mut rt, lending(held), 2.0);
+    hears(&mut rt, borrowed(true), 3.0);
+    assert!(rt.presented("screens.row.B2").is_none() && !reads(&rt, "Screens"), "the agents' tab leaves them out");
+    phoned(&sent);
+    press(&mut rt, "panel.Phone", 4.0);
+    assert!(rt.presented("screens.row.B2").is_some() && rt.presented("screens.row.B1").is_none());
+    press(&mut rt, "phone.watch/den", 5.0);
+    assert_eq!(frame::on_show(&rt.state), Some(Tab::Phone));
+    assert!(crate::screens::wide(&rt.state, Tab::Phone));
+    // The agents' tab has its own list still, and this one its screen.
+    rt.update(|s, _| frame::show(s, Tab::Agents));
+    pass(&mut rt, 6.0, 6.5);
+    assert!(!crate::screens::wide(&rt.state, Tab::Agents));
+    rt.update(|s, _| frame::show(s, Tab::Phone));
+    pass(&mut rt, 7.0, 7.5);
+    assert!(crate::screens::wide(&rt.state, Tab::Phone));
+    rt.update(frame::escape);
+    pass(&mut rt, 8.0, 8.5);
+    assert!(rt.presented("phone.watch/den").is_some(), "back to the phones");
+    hears(&mut rt, borrowed(false), 9.0);
+    assert!(rt.presented("phone.watch/den").is_none() && rt.presented("screens.row.B1").is_some());
+    // A link to one opens its tab too.
+    rt.update(|s, tx| {
+        frame::show(s, Tab::Plan);
+        go(s, Place::Live(bot(), "B2".into()), tx);
+    });
+    pass(&mut rt, 10.0, 10.5);
+    assert_eq!(frame::on_show(&rt.state), Some(Tab::Phone));
 }

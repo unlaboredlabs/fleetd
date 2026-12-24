@@ -122,11 +122,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(t.bg)
         .scroll(rune::ScrollSpec::default())
-        .on_window_focus(|s: &mut App, on, _| {
-            if on {
-                super::looked_again(s);
-            }
-        })
         .child(page)
 }
 

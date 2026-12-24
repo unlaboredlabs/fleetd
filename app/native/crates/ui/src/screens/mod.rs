@@ -2,11 +2,10 @@
 //! folder. What a folder can take part in is `Part`; what the link tells it comes through `heard`.
 
 use link::calls::Heard;
-use rune::{Cx, El, Tx, col, text};
+use rune::{Cx, El, Tx};
 
 use crate::State;
 use crate::commands::{Command, On};
-use crate::theme;
 
 pub mod cards;
 pub mod palette;
@@ -94,6 +93,10 @@ macro_rules! screens {
             let mut out = Vec::new();
             $(out.extend(<$all as Part>::layer(s, cx));)*
             out
+        }
+
+        pub(crate) fn front(s: &mut State, on: bool, tx: &mut Tx) {
+            $(<$all as Part>::front(s, on, tx);)*
         }
 
         pub(crate) fn on(s: &State, command: Command) -> On {
@@ -193,12 +196,4 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
 /// The screen on show. Without a workspace to show, or one this app can't talk to, that comes first.
 pub fn shown(s: &State) -> Screen {
     trouble::gate(s).unwrap_or(s.screen)
-}
-
-/// What isn't built yet says so.
-pub(crate) fn missing(cx: &Cx<State>, name: &str) -> El {
-    let t = theme::of(cx);
-    let says = format!("{name} isn't in this app yet. Open it in fleetd.");
-    let says = text(says).font(theme::md()).color(t.quiet);
-    col().w_full().h_full().center().child(says)
 }

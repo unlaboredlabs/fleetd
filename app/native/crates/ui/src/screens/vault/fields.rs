@@ -1,7 +1,7 @@
 //! What a form of the vault is made of beside the kit's one-line field: a field of several lines, the search, a value
 //! under its name, and how a field that held a secret is let go.
 
-use rune::{Cx, El, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{Cx, El, TextEdit, Tx, auto_grow, col, el, row, text, text_input};
 
 use crate::State as App;
 use crate::icons::{self, icon};
@@ -59,13 +59,19 @@ pub fn area(
         .on_input_change(changed)
         .w_full()
         .min_h(tall(it.rows.0))
-        .max_h(tall(it.rows.1));
-    input = framed(t, input, 10.0).px(12.0).py(8.0).disabled(it.off);
-    if it.off {
-        input = input.opacity(0.5);
-    }
+        .px(12.0)
+        .py(8.0)
+        .no_focus_ring()
+        .disabled(it.off);
     if it.describe.is_some() {
         input = input.described_by(line.clone());
+    }
+    // A field alone neither clips nor scrolls past its height: it does both in here, and the box is drawn around it.
+    let (least, most) = it.rows;
+    let input = auto_grow(input, least.into(), most.into()).min_h(tall(least)).max_h(tall(most));
+    let mut input = boxed(t, input, 10.0).key(format!("{}.box", it.key));
+    if it.off {
+        input = input.opacity(0.5);
     }
     let says = it.describe.map(|words| {
         text(words).key(line).font(theme::xs()).color(t.quiet).wrap()
@@ -88,6 +94,19 @@ fn framed(t: &Theme, input: El, corner: f32) -> El {
         .focus_border(t.field_border_focus)
         .focus_ring(3.0, 0.0, ring)
         .focus_ring_always()
+}
+
+/// `framed` for a field that scrolls in its box: the box shows that the field in it has the keyboard.
+fn boxed(t: &Theme, inside: El, corner: f32) -> El {
+    let ring = t.field_border_focus.alpha(if t.dark { 0.3 } else { 0.22 });
+    col()
+        .w_full()
+        .radius(corner)
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_within_ring(3.0, 0.0, ring)
+        .child(inside.radius(corner).focus_within_ring(1.0, -1.0, t.field_border_focus))
 }
 
 /// A search with its glyph and no name over it.

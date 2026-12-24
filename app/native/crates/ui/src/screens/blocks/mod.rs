@@ -1,7 +1,7 @@
 //! Charts, tables, diffs and the other blocks in chats and reports.
 
 pub(crate) mod cards;
-mod change;
+pub(crate) mod change;
 mod chart;
 mod checks;
 pub(crate) mod code;

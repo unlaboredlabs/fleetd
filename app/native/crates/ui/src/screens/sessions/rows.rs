@@ -19,7 +19,7 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let t = theme::of(cx);
     let bot = s.open.as_ref()?;
     let me = &s.screens.sessions;
-    let split = model::split(me.of(bot));
+    let split = model::split(me.of(bot).iter().filter(|x| !x.phone));
     let live: Vec<&Session> = split.asking.into_iter().chain(split.live).collect();
     let waits = me.lists.get(bot).map_or(&[][..], |l| &l.waits);
     let new = super::new::can(s);

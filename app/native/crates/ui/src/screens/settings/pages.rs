@@ -142,6 +142,7 @@ impl Entry {
     const fn finds(self, finds: &'static [Find]) -> Self {
         Self { finds, ..self }
     }
+    #[allow(dead_code, reason = "every page is written now; the next new one starts with it")]
     const fn unwritten(self) -> Self {
         Self {
             to_come: true,
@@ -311,8 +312,7 @@ pub static PAGES: [Entry; 25] = [
             find("hub.recordings", "Screen recordings", &["retention", "keep", "days", "screens"]),
             find("hub.update_speed", "Update speed", &["fast", "steady", "stable", "edge", "channel", "rollout"]),
             find("hub.updates", "Updates", &["upgrade", "update automatically", "auto update", "update now", "fleetd update", "release", "version", "build"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Browser, "Route browser traffic", At::Under(Page::Machines), cloud_admin, admin::browser)
         .about("Machines: your agents' browser traffic through one of your computers or your own proxy")
         .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),
@@ -373,9 +373,8 @@ pub static PAGES: [Entry; 25] = [
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
         .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
-    page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, |s, cx| automations::skills(s, cx).into())
-        .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"])
-        .unwritten(),
+    page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, automations::skills::page)
+        .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"]),
     page(Page::Automations, "Automations", At::Bot, has_bot, automations::page)
         .also(&["schedule", "cron", "webhook", "recurring", "run now", "trigger"])
         .finds(&[

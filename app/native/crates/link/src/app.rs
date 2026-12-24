@@ -17,7 +17,7 @@ use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{self, tries};
 use crate::model::{
-    AccountTakes, COLORS, Command, Conn, Event, PairStart, Person, SignInStep, Trouble,
+    AccountTakes, COLORS, Command, Conn, Event, KeyStore, PairStart, Person, SignInStep, Trouble,
 };
 use crate::net::{Wait, Waker};
 use crate::pair::{self, trouble};
@@ -49,7 +49,7 @@ enum Job {
 
 /// What a thread of its own came back with.
 enum Did {
-    Key(String, Result<Option<Secret>, String>),
+    Key(String, Result<Option<Secret>, String>, KeyStore),
     Look(PairStart),
     Paired(Result<Joined, Trouble>),
     Setup(Result<String, Trouble>),
@@ -59,7 +59,7 @@ enum Did {
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
     Finished(Result<Account, Trouble>),
     /// A workspace's new name and colour, taken or not where it is named.
-    Label(String, String, String, Result<(), Trouble>),
+    Label(String, Option<String>, Option<String>, Result<(), Trouble>),
     Takes(Result<AccountTakes, Trouble>),
     /// The cloud has deleted the account, or why it hasn't.
     Deleted(Result<(), Trouble>),
@@ -302,7 +302,8 @@ impl App {
         let keys = self.keys.clone();
         self.handle.aside("key", move || {
             let key = keys.get(&id);
-            Did::Key(id, key)
+            let store = keys.kept(&id);
+            Did::Key(id, key, store)
         });
     }
 
@@ -460,7 +461,7 @@ impl App {
                     self.go = Some(Go::Dial);
                 }
             }
-            Command::Label { id, name, color } => self.label(id, &name, color),
+            Command::Label { id, name, color } => self.label(id, name, color),
             Command::SignOut => match self.book.now() {
                 Some(entry) if entry.cloud => self.leave(self.brought(), true),
                 Some(entry) => self.leave(vec![entry.id.clone()], true),
@@ -548,23 +549,26 @@ impl App {
     }
 
     /// The cloud names its workspaces for everyone in them, so it is asked first; refused, nothing changes here.
-    fn label(&mut self, id: String, name: &str, color: String) {
+    fn label(&mut self, id: String, name: Option<String>, color: Option<String>) {
         let Some(entry) = self.book.all.iter().find(|e| e.id == id) else {
             return;
         };
-        let Some(name) = label(name).filter(|_| color.is_empty() || COLORS.contains(&&*color))
-        else {
+        let known = |c: &String| c.is_empty() || COLORS.contains(&&**c);
+        let fine = color.as_ref().is_none_or(known);
+        let named = name.as_deref().map(label);
+        if !fine || named == Some(None) {
             let why = trouble("", "Use a name of 1 to 40 characters.", "");
             return self.say(Event::Labelled(id, Some(why)));
-        };
-        if !entry.cloud || entry.name == name {
-            return self.did(Did::Label(id, name, color, Ok(())));
         }
+        let name = match named.flatten() {
+            Some(name) if entry.cloud && entry.name != name => name,
+            name => return self.did(Did::Label(id, name, color, Ok(()))),
+        };
         let (dir, hub) = (self.dir.clone(), entry.hub.clone());
         self.handle.aside("rename", move || {
             let body = Obj::new().str("name", &name).end();
             let got = cloud::team(&dir, &hub, TEAM, Some(&body));
-            Did::Label(id, name, color, got.map(drop))
+            Did::Label(id, Some(name), color, got.map(drop))
         });
     }
 
@@ -583,14 +587,17 @@ impl App {
     }
 
     /// Changes a workspace's line in the book, and tells the window.
-    fn relabel(&mut self, id: &str, name: &str, color: Option<Option<String>>) {
-        let entry = self.book.all.iter_mut().find(|e| e.id == id);
-        let (Some(entry), Some(name)) = (entry, label(name)) else {
+    fn relabel(&mut self, id: &str, name: Option<&str>, color: Option<String>) {
+        let Some(entry) = self.book.all.iter_mut().find(|e| e.id == id) else {
             return;
         };
         let was = entry.clone();
-        entry.name = name;
-        entry.color = color.unwrap_or(entry.color.take());
+        if let Some(name) = name.and_then(label) {
+            entry.name = name;
+        }
+        if let Some(color) = color {
+            entry.color = (!color.is_empty()).then_some(color);
+        }
         if *entry != was {
             self.book.save(&self.dir);
             if let Some(space) = &mut self.space {
@@ -696,7 +703,10 @@ impl App {
 
     fn did(&mut self, did: Did) {
         match did {
-            Did::Key(id, key) if id == self.book.current && self.key.is_none() => {
+            Did::Key(id, key, store) if id == self.book.current && self.key.is_none() => {
+                if matches!(key, Ok(Some(_))) {
+                    self.say(Event::Keys(store));
+                }
                 let name = self.book.now().map_or("", |e| &e.name);
                 let unread = key.is_err();
                 self.key = Some(match key {
@@ -756,11 +766,11 @@ impl App {
                 }));
             }
             Did::Label(id, name, color, Ok(())) => {
-                self.relabel(&id, &name, Some((!color.is_empty()).then_some(color)));
+                self.relabel(&id, name.as_deref(), color);
                 self.say(Event::Labelled(id, None));
             }
             Did::Label(id, _, _, Err(why)) => self.say(Event::Labelled(id, Some(why))),
-            Did::Name(id, name) => self.relabel(&id, &name, None),
+            Did::Name(id, name) => self.relabel(&id, Some(&name), None),
             Did::Takes(it) => self.say(Event::AccountTakes(it)),
             Did::Deleted(Err(why)) => self.say(Event::AccountDeleted(Some(why))),
             Did::Deleted(Ok(())) => {

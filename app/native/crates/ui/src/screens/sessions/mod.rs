@@ -45,7 +45,7 @@ use crate::commands::{Command, On};
 use crate::kit::Toast;
 use feed::Feed;
 use live::Here;
-use model::Stands;
+pub(super) use model::Stands;
 
 pub use asks::{Asked, ask, asks, live};
 pub use rows::{group, row, small};
@@ -91,8 +91,8 @@ pub struct State {
     front: bool,
     /// What it was last called.
     titled: String,
-    /// The panel shows the tab these rows are in.
-    tab: bool,
+    /// The panel's tab on show, where that is one with these rows in it: the agents', or the lent phone's.
+    tab: Option<Tab>,
     /// How many times more of the ended were asked for on the wall.
     more: usize,
     /// Of the watched one, as its last picture said.
@@ -172,7 +172,7 @@ fn large(s: &App) -> Option<&Open> {
     let me = &s.screens.sessions;
     me.open.as_ref().filter(|o| match o.at {
         Where::Page => on_page(s),
-        Where::Beside => me.tab,
+        Where::Beside => me.tab == Some(home(s, o)),
         Where::Window => true,
     })
 }
@@ -187,6 +187,12 @@ fn all(s: &mut App) {
 /// Whether a bot's couldn't be read.
 pub fn lost(s: &App, bot: &BotId) -> bool {
     s.screens.sessions.failed.contains_key(bot)
+}
+
+/// The panel's tab that a screen beside the chat stands in: a real phone has its own.
+fn home(s: &App, open: &Open) -> Tab {
+    let one = s.screens.sessions.find(&open.bot, &open.session);
+    super::panel::home(s, one.is_some_and(|x| x.phone))
 }
 
 /// Opens a screen: live while it runs, then its recording.
@@ -238,12 +244,13 @@ fn act(s: &mut App, act: Act) {
 fn sync(s: &mut App) {
     let page = on_page(s);
     let me = &s.screens.sessions;
+    let tab = me.tab.is_some();
     let open = large(s);
     let alone = open.filter(|o| o.at == Where::Window).map(|o| &o.bot);
     let open = open.filter(|_| alone.is_none());
     let one = match open {
         Some(open) => Some(&open.bot),
-        None => s.open.as_ref().filter(|_| me.tab && !page || super::shown(s) == Screen::Chat),
+        None => s.open.as_ref().filter(|_| tab && !page || super::shown(s) == Screen::Chat),
     };
     let wall = page && open.is_none();
     let can = has(s, "browser_sessions");
@@ -259,7 +266,7 @@ fn sync(s: &mut App) {
         (me.sent.bots.iter().eq(few()), few().count())
     };
     // The chat's cards and its pill say nothing of what an agent does.
-    let steps = count > 0 && (page || me.tab || other.is_some() || own::out(s));
+    let steps = count > 0 && (page || tab || other.is_some() || own::out(s));
     if !same || me.sent.steps != steps {
         let bots: Vec<_> = if wall {
             s.bots.iter().map(|b| b.id.clone()).collect()
@@ -273,7 +280,7 @@ fn sync(s: &mut App) {
     }
 
     let me = &s.screens.sessions;
-    let rows = me.tab && !page && me.open.as_ref().is_none_or(|o| o.at == Where::Window);
+    let rows = tab && !page && large(s).is_none_or(|o| o.at == Where::Window);
     let thumbs = (wall || rows || asks::pictures(s)) && has(s, "screen_thumbs");
     if thumbs != me.sent.thumbs {
         me.feed.wakes(s.screens.chat.pictures.waker.clone());
@@ -315,8 +322,8 @@ fn sync(s: &mut App) {
 
 impl Part for State {
     fn wide(s: &App, tab: Tab) -> bool {
-        let open = &s.screens.sessions.open;
-        tab == Tab::Agents && open.as_ref().is_some_and(|o| o.at == Where::Beside)
+        let open = s.screens.sessions.open.as_ref().filter(|o| o.at == Where::Beside);
+        open.is_some_and(|o| tab == home(s, o))
     }
 
     fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
@@ -339,7 +346,7 @@ impl Part for State {
     }
 
     fn tab(s: &mut App, tab: Option<Tab>) {
-        s.screens.sessions.tab = tab == Some(Tab::Agents);
+        s.screens.sessions.tab = tab.filter(|t| matches!(t, Tab::Agents | Tab::Phone));
     }
 
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -356,7 +363,7 @@ impl Part for State {
         let soon = hands::tick(s).into_iter().chain(next).chain(later.map(Duration::from_secs_f64)).min();
         // Its time runs while a live one shows; a held clock doesn't.
         let me = &s.screens.sessions;
-        let shows = on_page(s) || me.tab || own::out(s);
+        let shows = on_page(s) || me.tab.is_some() || own::out(s);
         if !shows || s.shell.now.is_some() || !me.all().any(|x| Stands::of(x).is_live()) {
             if let Some(soon) = soon {
                 tx.wake_after_key(crate::wake::SCREENS, soon);
@@ -406,7 +413,8 @@ impl Part for State {
         match place {
             // From a chat it opens beside it, where there is room.
             Place::Live(bot, session) if super::shown(s) == Screen::Chat && super::panel::holds_page(s) => {
-                super::go(s, Place::Tab(bot.clone(), Tab::Agents), tx);
+                let phone = s.screens.sessions.find(&bot, &session).is_some_and(|x| x.phone);
+                super::go(s, Place::Tab(bot.clone(), super::panel::home(s, phone)), tx);
                 s.screens.sessions.open(&bot, &session, Where::Beside);
             }
             Place::Live(bot, session) => show(s, &bot, &session),
@@ -497,6 +505,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Unread { session, file, why } => replay::unread(s, &session, file, why),
         Heard::Hosts(Err(_)) if matches!(me.hosts, Some(Ok(_))) => {}
         Heard::Hosts(hosts) => me.hosts = Some(hosts),
+        Heard::Phone(mac, how) => super::panel::lent(s, &mac, how),
         Heard::Builds(bot, list) => new::builds(s, &bot, list),
         Heard::Admins(names) => me.admins = names,
     }
@@ -614,8 +623,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     page.instant_changes().transition(rune::Transition::none())
 }
 
-/// The screen opened beside its bot's chat, in the place of the panel's list; none while none is.
-pub fn pane(s: &App, cx: &mut Cx<App>) -> Option<El> {
-    let open = s.screens.sessions.open.as_ref().filter(|o| o.at == Where::Beside);
-    open.is_some().then(|| live::view(s, cx, Where::Beside))
+/// The screen opened beside its bot's chat, in the place of that tab's list; none while none is.
+pub fn pane(s: &App, cx: &mut Cx<App>, tab: Tab) -> Option<El> {
+    <State as Part>::wide(s, tab).then(|| live::view(s, cx, Where::Beside))
 }

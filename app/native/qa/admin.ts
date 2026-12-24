@@ -8,6 +8,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LEFT_OUT } from "../../desktop/fixtures/cloud/index.ts";
+import { adding, computers, nothing } from "./machines.ts";
 
 const [out] = process.argv.slice(2);
 if (out === undefined) throw new Error("bun app/native/qa/admin.ts <empty folder>");
@@ -165,7 +166,7 @@ function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
 function without(f: Json): Json {
   const s = f.frames[0].snapshot;
   s.machines = [];
-  s.slots = [];
+  nothing(f, f.cloud !== undefined, answer);
   answer(f, "machine_roles", { ...said(f, "machine_roles"), machines: [] });
   answer(f, "usage_status", { machines: [] });
   answer(f, "share_links_list", { enabled: false, links: [] });
@@ -192,6 +193,10 @@ const all: Record<string, Json> = {
   "own-admin": seen("Alice", false),
   "own-member": seen("Bob", false),
   "own-none": without(seen("Sam", false)),
+  machines: computers(seen("Alice", true), true, answer, at),
+  "own-machines": computers(seen("Alice", false), false, answer, at),
+  "add-goes": adding(computers(seen("Alice", false), false, answer, at), false, answer, at),
+  "add-failed": adding(computers(seen("Alice", false), false, answer, at), true, answer, at),
   // Usage where little ran, where one model did, where nothing did, and while the workspace still counts.
   quiet: read("usage-quiet"),
   one: read("usage-one-model"),

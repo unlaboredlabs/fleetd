@@ -13,11 +13,13 @@ use crate::theme::{Theme, radius};
 const MEDIUM: f32 = 500.0;
 const STRONG: f32 = 600.0;
 
-/// How the next words look; what isn't said is as the rest.
-/// The spaces beside a code's chip and beside a mark's.
-const THIN: char = '\u{2009}';
-const HAIR: char = '\u{200a}';
+/// What stands beside a chip. Geist has no thinner space, and one from a system font shows as a box until it is found.
+const AIR: char = '\u{a0}';
+/// How much of `AIR` stands beside a code's chip, and beside a mark's: less, or a command reads as if it had a space there.
+const BY_CODE: f32 = 0.8;
+const BY_MARK: f32 = 0.4;
 
+/// How the next words look; what isn't said is as the rest.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     color: Option<Color>,
@@ -26,6 +28,8 @@ struct Look {
     mono: bool,
     mark: bool,
     struck: bool,
+    /// It is `AIR`, this much of it.
+    air: Option<f32>,
     /// It opens more: a line under it.
     link: bool,
 }
@@ -134,11 +138,16 @@ impl Say {
     }
 
     /// A chip is wider than its letters: a little space keeps it off its neighbours.
-    fn apart_from(&mut self, space: char) -> &mut Self {
-        if !self.text.is_empty() {
-            self.text.push(space);
+    fn air(&mut self, much: f32) -> &mut Self {
+        if self.text.is_empty() {
+            return self;
         }
-        self
+        self.with(
+            |l| l.air = Some(much),
+            |s| {
+                s.own(AIR.encode_utf8(&mut [0; 2]));
+            },
+        )
     }
 
     /// A text as written, with its marks. `lines`: a body or a block, whose line breaks break the line.
@@ -147,7 +156,7 @@ impl Say {
             match piece {
                 Piece::Text(text) => self.own(&text),
                 Piece::Mark(mark) => {
-                    self.apart_from(HAIR).with(
+                    self.air(BY_MARK).with(
                         |l| l.mark = true,
                         |s| {
                             s.isolated(Direction::Ltr, |s| {
@@ -155,7 +164,7 @@ impl Say {
                             });
                         },
                     );
-                    self.apart_from(HAIR)
+                    self.air(BY_MARK)
                 }
             };
         }
@@ -212,8 +221,8 @@ impl Say {
     }
 
     pub fn code(&mut self, say: impl FnOnce(&mut Self)) -> &mut Self {
-        self.apart_from(THIN).with(|l| l.code = true, say);
-        self.apart_from(THIN)
+        self.air(BY_CODE).with(|l| l.code = true, say);
+        self.air(BY_CODE)
     }
 
     /// A path, a tool or a variable in fleetd's sentence.
@@ -288,10 +297,12 @@ impl Say {
                 if let Some(color) = l.color.filter(|_| !dim) {
                     span = span.color(color);
                 }
-                if l.code {
+                if let Some(much) = l.air {
+                    // Never in the code's face, whose space is a whole letter wide.
+                    span = span.size(size * much);
+                } else if l.code {
                     span = span.mono().size(size * 0.92).bg(t.selected, 3.0);
-                }
-                if l.mono {
+                } else if l.mono {
                     span = span.mono();
                 }
                 if l.mark {
@@ -309,6 +320,10 @@ impl Say {
                 span
             })
             .collect();
+        let airs: Vec<_> = (self.looks.iter())
+            .filter(|(_, l)| l.air.is_some())
+            .map(|(r, _)| r.clone())
+            .collect();
         let turns = self.text.chars().any(turns);
         let mut el = rich(self.text, spans)
             .font(self.style)
@@ -318,6 +333,10 @@ impl Say {
             .wrap_anywhere();
         if !self.even {
             el = el.wrap_greedy();
+        }
+        // A copied command runs as it was asked for.
+        for air in airs {
+            el = el.uncopied(air);
         }
         // Isolates keep the last line from being evened out, and with one direction alone there is nothing to keep apart.
         let isolates = if turns { self.isolates } else { Vec::new() };
@@ -403,14 +422,28 @@ mod tests {
     fn a_hidden_character_is_its_mark_and_splits_the_isolate_around_it() {
         let mut s = say();
         s.own("on ").exact("ab\u{202e}cd", true);
-        assert_eq!(s.text, "on ab\u{200a}⟨U+202E⟩\u{200a}cd");
+        assert_eq!(s.text, "on ab\u{a0}⟨U+202E⟩\u{a0}cd");
         let ranges: Vec<_> = s.isolates.iter().map(|(r, _)| &s.text[r.clone()]).collect();
-        assert_eq!(ranges, ["ab\u{200a}", "⟨U+202E⟩", "\u{200a}cd"]);
+        assert_eq!(ranges, ["ab\u{a0}", "⟨U+202E⟩", "\u{a0}cd"]);
         assert!(
             s.looks
                 .iter()
                 .any(|(r, l)| l.mark && &s.text[r.clone()] == "⟨U+202E⟩")
         );
+    }
+
+    #[test]
+    fn a_marks_and_a_codes_spaces_are_known_as_added() {
+        let mut s = say();
+        s.own("on ").prose("a `b\u{200b}c` d");
+        let airs = s.looks.iter().filter(|(_, l)| l.air.is_some());
+        let airs: Vec<_> = airs.map(|(r, _)| r.clone()).collect();
+        let mut text = std::mem::take(&mut s.text);
+        for r in airs.into_iter().rev() {
+            assert_eq!(&text[r.clone()], "\u{a0}");
+            text.replace_range(r, "");
+        }
+        assert_eq!(text, "on a b⟨U+200B⟩c d");
     }
 
     #[test]
@@ -420,7 +453,7 @@ mod tests {
             s.own("“").prose("a `b\u{200b}` c").own("”");
         });
         assert!(s.looks.windows(2).all(|w| w[0].0.end <= w[1].0.start));
-        assert_eq!(s.text, "“a \u{2009}b\u{200a}⟨U+200B⟩\u{200a}\u{2009} c”");
+        assert_eq!(s.text, "“a \u{a0}b\u{a0}⟨U+200B⟩\u{a0}\u{a0} c”");
     }
 
     #[test]
