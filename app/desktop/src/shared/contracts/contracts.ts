@@ -1824,6 +1824,7 @@ export type KnownAuditKind =
   | "device.revoked"
   | "bot.settings"
   | "bot.erased"
+  | "bot.stopped"
   | "bot.read"
   | "vault.created"
   | "vault.changed"
@@ -3274,6 +3275,8 @@ export type ChatMessage = {
   /** A human message: the skills it named with `$name`, which the lead's copy lists. */
   skills?: SkillName[];
   state: ChatMessageState;
+  /** A system line saying why the bot's turn was stopped and, for a person's Stop, who pressed it ("Max stopped it"), or that a Stop didn't take: it stays in the chat. */
+  stop?: true;
   /** Markdown. Empty while a streamed message has no text yet, and for an inline `item`. */
   text: string;
   /**

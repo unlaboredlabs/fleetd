@@ -160,6 +160,9 @@ const DELTA_EVERY_MS = 100;
 const DISK_FULL_RETRY_MS = 250;
 const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
+/** Then how long an interrupt waits for that process to go: with the grace before it, inside the hub's wait for the answer
+ * (READ_TIMEOUT_MS). */
+const INTERRUPT_KILL_MS = 8_000;
 const STOP_GRACE_MS = 5_000;
 const EXIT_WAIT_MS = 20_000;
 /** How long a launch waits for its session's process to start (`SessionLaunch.confirmStart`), a first install of its
@@ -548,6 +551,12 @@ type Live = {
   /** What the process really runs on (`paidOf`), for its runs' spans; none for one a node from before this started. */
   paid?: "key" | "plan" | undefined;
 };
+
+/** Whether `done` holds within `ms`. */
+async function within(done: () => boolean, ms: number): Promise<boolean> {
+  for (const until = Date.now() + ms; !done(); await Bun.sleep(25)) if (Date.now() >= until) return false;
+  return true;
+}
 
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
 const preservesQueued = (cause: state.EndCause | undefined) =>
@@ -2635,6 +2644,8 @@ export class SessionService {
     const [live, note] = await this.#ensureLive(id, false, turn).finally(() => this.#dispatching.delete(runId));
     turn?.abort.signal.throwIfAborted();
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
+    // Stopped while the process started: it never goes.
+    if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return;
     live.lastActive = Date.now();
     if (alias) {
       const active = this.update(id, (c) => {
@@ -4745,16 +4756,18 @@ exec /bin/sh "$@"
     }
     live.ending = cause;
     if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
+    // Everything the stop ends: the turn, and what waits on it unless that goes on by itself.
+    const ending = preservesQueued(cause) ? [active.id] : this.store.runs(id).flatMap((r) => (isActive(r.status) ? [r.id] : []));
+    const ended = () => !this.store.runs(id).some((r) => ending.includes(r.id) && isActive(r.status));
     this.#stopTurn(id, live);
-    setTimeout(() => {
-      if (this.#live.get(id) !== live) return;
-      const still = this.store.runs(id).some((r) => r.id === active.id && isActive(r.status));
-      if (still) {
-        live.closing = true;
-        live.link.send(shutdown(0));
-      }
-    }, INTERRUPT_GRACE_MS);
-    return { kind: "done" };
+    // Answered once it has stopped, so whoever asked can say so. An agent that goes on is ended with its process.
+    if (await within(ended, INTERRUPT_GRACE_MS)) return { kind: "done" };
+    if (this.#live.get(id) === live) {
+      live.closing = true;
+      live.link.send(shutdown(0));
+    }
+    if (await within(ended, INTERRUPT_KILL_MS)) return { kind: "done" };
+    throw new Refusal("internal", "the agent did not stop");
   }
 
   /** The task ended: its agent's claude goes now unless it may still go on by itself (a run under way, a Monitor that

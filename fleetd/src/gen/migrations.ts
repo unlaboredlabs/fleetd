@@ -290,6 +290,7 @@ import m286 from "../hub/store/migrations/202612232035_ai_connections.sql" with 
 import m287 from "../hub/store/migrations/202612241210_usage_tokens.sql" with { type: "text" };
 import m288 from "../hub/store/migrations/202612241430_personal_computers.sql" with { type: "text" };
 import m289 from "../hub/store/migrations/202612242100_order_read_tokens.sql" with { type: "text" };
+import m290 from "../hub/store/migrations/202612242105_chat_stop_line.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -582,4 +583,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612241210_usage_tokens", sql: m287 },
   { name: "202612241430_personal_computers", sql: m288 },
   { name: "202612242100_order_read_tokens", sql: m289 },
+  { name: "202612242105_chat_stop_line", sql: m290 },
 ];

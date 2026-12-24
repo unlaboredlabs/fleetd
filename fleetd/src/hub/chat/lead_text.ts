@@ -145,6 +145,13 @@ function unquote(text: string): string {
 
 export const agents = (n: number) => (n === 1 ? "1 agent" : `${n} agents`);
 
+/** A Stop the lead's turn went on after: its computer didn't say it stopped. */
+export const NOT_STOPPED = "Couldn't stop it, it's still working.";
+
+/** The line a Stop keeps in the chat: who pressed it (`who`), and that the bot stopped, or didn't. */
+export const stopKept = (who: string, lead: boolean | undefined, cancelled: number): string =>
+  lead === undefined ? `${who} pressed Stop, but it's still working` : `${who} stopped ${!lead ? agents(cancelled) : cancelled === 0 ? "it" : `it and ${agents(cancelled)}`}`;
+
 /**
  * A stop's line: what stopped (the lead's turn, when it answered, and the agents cancelled), what still runs, and the
  * PRs left open off the train. `any` when something stopped.
@@ -152,8 +159,9 @@ export const agents = (n: number) => (n === 1 ? "1 agent" : `${n} agents`);
 export function stopLine(lead: boolean | undefined, cancelled: number, left: number, offTrain: number[]): { any: boolean; text: string } {
   const what = lead === true ? (cancelled === 0 ? "the lead" : `the lead and ${agents(cancelled)}`) : cancelled === 0 ? undefined : agents(cancelled);
   // "Nothing was running" only when it is true: the lead answered idle and no agent runs.
-  let text = what !== undefined ? `Stopped ${what}.` : left === 0 && lead !== undefined ? "Nothing was running." : "Nothing stopped.";
-  if (lead === undefined) text += " The lead's turn could not be stopped: its machine didn't answer.";
+  let text = what !== undefined ? `Stopped ${what}.` : left === 0 && lead !== undefined ? "Nothing was running." : "";
+  if (lead === undefined) text = text ? `${NOT_STOPPED} ${text}` : NOT_STOPPED;
+  else if (!text) text = "Nothing stopped.";
   if (left === 1) text += " 1 agent could not be stopped and is still working.";
   else if (left > 1) text += ` ${left} agents could not be stopped and are still working.`;
   if (offTrain.length > 0) text += ` Left open and taken out of the merge train: ${offTrain.map((n) => `#${n}`).join(", ")}.`;

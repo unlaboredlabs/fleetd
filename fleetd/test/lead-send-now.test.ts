@@ -136,7 +136,7 @@ test("only an acknowledged Stop retires the active request, even before the node
   busy([first.run]);
   const stop = (clientRequestId: string) => chatStop(hub, caller("operate", true), { projectRef: bot, clientRequestId });
   executors(hub).call = async () => { throw new Error("node offline"); };
-  expect((await stop("offline")).stopped).toBe(false);
+  await expect(stop("offline")).rejects.toThrow("Couldn't stop it, it's still working.");
   expect([...open()]).toEqual([first.message.messageId]);
   expect(leadOrigin(hub, bot).kind).toBe("person");
   executors(hub).call = async () => ({ kind: "done" });

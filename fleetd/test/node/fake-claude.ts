@@ -1,6 +1,7 @@
 // A stand-in for Claude Code's stream-json (`claude -p --input-format stream-json …`), for `claude_steer.test.ts`: how it
 // takes a message in while a turn runs, what a call it drops answers, and its ask, stop and withdraw frames. They are
 // 2.1.355's: with CLAUDE_TEST_BIN the same tests run on the real one, so keep the two alike.
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 type Wire = Record<string, any>;
@@ -106,6 +107,8 @@ for await (const raw of createInterface({ input: process.stdin })) {
       if (line.priority === "now") cut("now");
     }
   } else if (line.type === "control_response") answers.get(line.response.request_id)?.(line.response.response);
+  // With a file `deaf` in its folder it takes no stop or withdraw, as one that hangs.
+  else if (line.type === "control_request" && existsSync("deaf")) continue;
   else if (line.request?.subtype === "interrupt") {
     const { send_now } = line.request;
     put({ type: "control_response", response: { subtype: "success", request_id: line.request_id, response: { still_queued: queue.map((q) => q.uuid), ...(send_now ? { send_now: "stopped" } : {}) } } });

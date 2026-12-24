@@ -157,6 +157,6 @@ export function stopFailed(code: string): string {
     case "timeout":
       return "The workspace didn’t answer, so the bot and its agents may still be working. Try Stop again.";
     default:
-      return "Couldn’t stop the bot and its agents. Try Stop again.";
+      return "Couldn’t stop it, it’s still working. Try Stop again.";
   }
 }
