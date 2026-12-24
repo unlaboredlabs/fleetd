@@ -1,5 +1,4 @@
-//! A message's words read once into blocks, each hashed whole: while an answer streams only the block that changed is
-//! drawn again.
+//! A message's words read once into blocks, each hashed whole, so that only a block that changed is drawn again.
 
 use std::ops::Range;
 

@@ -111,13 +111,14 @@ const over = async (what: string, run: () => Promise<number>, per?: number) => {
 };
 await over("at rest", async () => (await Bun.sleep(Number(flag("rest", "20")) * 1000), 0));
 const pieces = Number(flag("pieces", "10000"));
-await over("streaming", async () => {
+// Today's client asks the hub for a reply's words as they are written; the native link doesn't, as no app shows them.
+await over("a reply being written", async () => {
   // In answers of 2,500 pieces: the rig closes a request it hasn't answered in ten seconds.
   for (let n = 0; n < pieces; n += 2500) await fetch(`http://127.0.0.1:${String(rig.control)}/lead?chars=20000&every=1&chunk=8`);
   return pieces;
 }, 1000);
 today.say("x");
-show("streaming", { heard: await today.until(/deltas (.*)/) });
+show("a reply being written", { heard: await today.until(/deltas (.*)/) });
 await Bun.sleep(3000);
 native.child.kill();
 today.child.kill();

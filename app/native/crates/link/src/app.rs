@@ -217,7 +217,7 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
         book: Book::read(&dir),
         config: Config::built(),
         cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
-        areas: Areas::new(handle.clone(), emit.clone()),
+        areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
         dir,
         emit,
         handle,
@@ -245,9 +245,11 @@ impl App {
     /// Opens the workspace on show from its store. `tell`: the window hasn't it yet.
     fn open(&mut self, tell: bool) {
         self.key = None;
-        let origin = self.book.now().and_then(|e| e.origin());
+        let now = self.book.now();
+        let origin = now.and_then(|e| e.origin());
+        let store = now.map(|e| Store::open(e.dir(&self.dir)));
         self.areas
-            .clear(origin.map(|o| o.to_string()).unwrap_or_default());
+            .clear(origin.map(|o| o.to_string()).unwrap_or_default(), store);
         let Some(entry) = self.book.now() else {
             if tell {
                 none_on_show(&*self.emit);
@@ -762,9 +764,9 @@ impl Owner for App {
         self.told(conn);
     }
 
-    fn ready(&mut self, io: &mut Io<Tag>, features: Vec<String>) {
+    fn ready(&mut self, _: &mut Io<Tag>, features: Vec<String>) {
         if let Some(space) = &mut self.space {
-            space.ready(io, features);
+            space.ready(features);
         }
     }
 
@@ -791,12 +793,6 @@ impl Owner for App {
 
     fn frame(&mut self, io: &mut Io<Tag>, kind: &str, frame: Json<'_>) {
         self.areas.frame(io, kind, frame);
-    }
-
-    fn delta(&mut self, _: &mut Io<Tag>, delta: Json<'_>) {
-        if let Some(space) = &mut self.space {
-            space.delta(delta);
-        }
     }
 
     fn answer(&mut self, io: &mut Io<Tag>, tag: Tag, answer: Result<Json<'_>, CallError>) {

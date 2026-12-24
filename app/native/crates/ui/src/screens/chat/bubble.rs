@@ -152,6 +152,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let menu_quote = quote.clone();
     let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
+        .label(quote.as_ref().map_or("On its way".into(), |q| q.text.clone()))
         .focusable(true)
         .tab_index(-1)
         .focus_ring(2.0, 2.0, t.focus)
@@ -162,10 +163,6 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     // Beside a wide block there is no room; its menu holds the same.
     if wide {
         return body;
-    }
-    // Still in a line of its own: by itself in the column a growing bubble is measured far too tall.
-    if m.streaming {
-        return row().max_w_full().child(body);
     }
     let time = text(words::clock(m.at, l.h24))
         .font(theme::xs().features("'tnum' 1"))
