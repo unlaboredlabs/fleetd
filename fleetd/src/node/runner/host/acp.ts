@@ -9,8 +9,8 @@
 // Run accounting, as the mapper's: every `send` opens a run, and every open run ends with exactly one RunEnded: from
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
-// turn on as the new one, so the running run ends superseded by it. A mode-`now` send cancels the turn, which ends
-// superseded by it too.
+// turn on as the new one. The first run completes if it already answered, otherwise the steer supersedes it.
+// A mode-`now` send cancels and supersedes the running turn.
 import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
@@ -926,20 +926,22 @@ export class AcpDriver {
       c.running = false;
       if (c.done) this.#compacting = undefined;
     }
+    // A steer can arrive as the model finishes its answer. Only text still buffered at the end is final:
+    // a tool call or thought already flushed any narration before it into #reply.
+    const hasFinalText = this.#text.text.trim() !== "";
     this.#flush(now, out);
     const own = this.#usageOf(result);
     const carried = this.#carried?.runId === runId ? this.#carried.usage : undefined;
     if (carried) this.#carried = undefined;
     const usage = carried && own ? addUsage(carried, own) : (own ?? carried);
-    // The running prompt answered because a steer took its turn over: the turn goes on as the steer's, a give-up
-    // notice of agy's included, as the steer's prompt asks the model again.
     const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
     if (this.#ranSubagent && this.#active === runId) outcome = { Failed: this.#failure(evidence({ isError: true, text: SUBAGENT_TEXT, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
     else if (failed) outcome = { Failed: this.#failure(evidence({ isError: true, text: failed, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
-    else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
+    else if (steer !== undefined && !hasFinalText) outcome = { Superseded: { by: steer } };
+    else outcome = this.#replied(now, steer);
     this.#superseding = undefined;
     if (this.#deliveringPromptRuns.delete(runId)) {
       if (typeof outcome === "object" && "Completed" in outcome) {
@@ -1027,9 +1029,11 @@ export class AcpDriver {
   }
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
-  #replied(now: Now): RunOutcome {
+  #replied(now: Now, steer?: string): RunOutcome {
     const notice = this.#agent.prompt === "session" ? gaveUp(this.#reply, this.#lastChunk) : undefined;
     if (notice === undefined) return { Completed: { text: this.#reply } };
+    // A steer's prompt asks the model again, so agy's give-up notice stays in the superseded run.
+    if (steer !== undefined) return { Superseded: { by: steer } };
     const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
     // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
     return { Failed: failure.class === "other" && !NO_CREDIT.test(notice.text) ? { ...failure, class: "network" } : failure };

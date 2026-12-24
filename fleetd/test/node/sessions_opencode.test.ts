@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { completedRuns, leadMessages } from "../../src/hub/chat/history.ts";
 import { applyConnectionKey } from "../../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { marker, readRegistration } from "../../src/node/runner/host.ts";
@@ -145,6 +146,25 @@ for (const kind of ["chat", "responses", "messages"] as const)
     await devbox.ok("stop", { sessionId: id });
     expect(filesWith(join(devbox.dir, "node"), KEY)).toEqual([join(devbox.dir, "node/connections", `${ID}.json`)]);
   });
+
+test("a steer during the lead's final answer keeps both unmarked replies in chat", async () => {
+  const id = "lead-finishing";
+  const first = Promise.withResolvers<Reply>();
+  const end = endpoint("chat", (_, n) => n === 1 ? first.promise : { text: "Second answer." });
+  devbox.key(end.url);
+  const group = { leadGroup: "ada" };
+  await devbox.launch(id, devbox.connection("chat", end.url), "[m1] First question", group);
+  await until("first question reached the model", () => end.asked.length === 1);
+  await devbox.send(id, 2, "[m2] Second question", { ...group, mode: "boundary" });
+  first.resolve({ text: "First answer." });
+  await devbox.ended(id, 2);
+  expect(end.asked).toHaveLength(2);
+  expect(end.asked[1]!.text).toContain("First answer.");
+  const store = devbox.service.store;
+  const [messages] = store.newestMessages(id, 10);
+  expect(leadMessages(id, messages, completedRuns(store.runs(id))).map(m => m.text)).toEqual(["First answer.", "Second answer."]);
+  await devbox.ok("stop", { sessionId: id });
+});
 
 test("killed with its host in the middle of a tool call, an agent goes on in the same conversation with the next message", async () => {
   const end = endpoint("chat", (a) => (a.text.includes("Go on.") ? { text: "Went on." } : { tool: "bash", input: { command: "echo begun > begun; sleep 60", description: "Wait" } }));
