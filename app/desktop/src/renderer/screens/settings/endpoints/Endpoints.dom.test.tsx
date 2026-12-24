@@ -10,6 +10,8 @@ import { UiProvider } from "../../../ui";
 import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../../dom.test-util";
 import { AiPage } from "../Ai";
 import { DetailHost } from "../ListDetail";
+import { openItem } from "../reveal";
+import { openOption, OPTIONS } from "../search";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -591,6 +593,54 @@ it("never fills the page with a long list: those on, then what a search finds, a
   expect(search().value).toBe("model 299");
 });
 
+it.each([false, true])("can switch on an exact ID in a list of fine tunes (others on: %s)", async (others) => {
+  endpoints = [endpoint(ACME, "Acme")];
+  lists = { [ACME]: [...Array.from({ length: 50 }, (_, i) => model(ACME, `ft:llama-3:${String(i)}`, { enabled: others && i < 3 })), model(ACME, "llama-3")] };
+  const calls = await render();
+  await openRow("Acme");
+  await type(search(), "Llama-3");
+  expect(rows()[0]).toBe("llama-3");
+  await type(search(), "llama-3");
+  expect(rows()).toHaveLength(40);
+  expect(rows()[0]).toBe("llama-3");
+  expect(said()).toContain("11 more match");
+  await click(toggle("llama-3"));
+  await rest();
+  expect(sent(calls, "ai_connection_model_set")).toEqual([{ connectionId: ACME, id: "llama-3", enabled: true }]);
+  expect(rows()[0]).toBe("llama-3");
+});
+
+it.each([
+  ["an endpoint's page", []],
+  ["a model's page", ["Kimi K3"]],
+])("can open Leads' model via settings search from %s, and AI & models from the sidebar", async (_from, deeper) => {
+  two();
+  await render();
+  const open = async () => {
+    await openRow("Acme");
+    for (const name of deeper) await press(name);
+    expect(screen()).not.toBe("settings.ai");
+  };
+  await open();
+  const option = OPTIONS.find((o) => o.key === "ai.leads");
+  if (option === undefined) throw new Error("no Leads' model in search");
+  await act(async () => {
+    openOption(option);
+    await Promise.resolve();
+  });
+  await rest();
+  expect(screen()).toBe("settings.ai");
+  expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Leads/u);
+  await open();
+  // What the sidebar's own row does for the page it is on.
+  await act(async () => {
+    openItem.close?.();
+    await Promise.resolve();
+  });
+  await rest();
+  expect(screen()).toBe("settings.ai");
+});
+
 it("shows a model without a name by its ID's last part, the whole ID on its own page, and finds it by both", async () => {
   const [kimi, glm, tuned] = ["accounts/acme/models/kimi-k3", "accounts/acme/models/glm-5p3", "accounts/me/models/glm-5p3"];
   endpoints = [endpoint(ACME, "Acme")];
@@ -659,6 +709,21 @@ it("asks for a model when testing again finds no list and none here to test with
   await press("Test and save");
   expect(handed.at(-1)).toMatchObject({ id: ACME, address: "https://acme.example/v1", model: { id: "acme/new", context: 128_000 } });
   expect(screen()).toBe("settings.ai.endpoint");
+});
+
+it("says on the endpoint itself that its saved key is refused, once Test and save found that", async () => {
+  two();
+  tried = { failure: { at: "key", text: "acme.example refuses this key" }, connection: { ...now(ACME), problem: { kind: "key", since: AT, text: "Acme refuses the key" } } };
+  await render();
+  await openRow("Acme");
+  expect(maybe("[aria-label='Works']")).toBe(true);
+  await menu("Acme", "Edit…");
+  await press("Test and save");
+  expect(screen()).toBe("settings.ai.edit");
+  expect(one("[data-field='key']").textContent).toContain("acme.example refuses this key");
+  await press("Back to Acme");
+  expect(maybe("[aria-label='Works']")).toBe(false);
+  expect(said()).toContain("Acme refuses the key");
 });
 
 it("lets an answer that comes after its page was left move nothing", async () => {

@@ -100,19 +100,21 @@ export function DetailHost({ children }: { children: ReactNode }) {
 
 /**
  * The item a list opened (`detail`), else null: its page in place of the page with the list. `back` names that page
- * for the arrow ("Vault": Back to Vault); `onBack` closes the item. Outside a DetailHost the item shows where it is.
+ * for the arrow ("Vault": Back to Vault); `onBack` closes the item. An item that opens items of its own goes back one
+ * at a time: its `onClose` closes them all, for what leads to the page itself. Outside a DetailHost the item shows
+ * where it is.
  */
-export function ListDetail({ back, detail, onBack }: { back: string; detail: Detail | null; onBack: () => void }) {
+export function ListDetail({ back, detail, onBack, onClose = onBack }: { back: string; detail: Detail | null; onBack: () => void; onClose?: () => void }) {
   const host = useContext(DetailContext);
   const open = detail !== null;
-  // The page's latest way back, for the host to close the item with.
-  const backTo = useRef(onBack);
+  // The latest way to the page, for the host to close the item with.
+  const close = useRef(onClose);
   useLayoutEffect(() => {
-    backTo.current = onBack;
+    close.current = onClose;
   });
   useLayoutEffect(() => {
     if (!open || host === null) return;
-    host.show(true, () => backTo.current());
+    host.show(true, () => close.current());
     return () => host.show(false);
   }, [open, host]);
   if (detail === null) return null;

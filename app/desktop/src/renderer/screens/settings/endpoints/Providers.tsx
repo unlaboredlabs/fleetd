@@ -133,6 +133,7 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
       <ListDetail
         back={under?.title ?? "AI & models"}
         onBack={back}
+        onClose={() => setStack([])}
         detail={
           detail === null
             ? null

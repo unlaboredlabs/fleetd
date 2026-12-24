@@ -87,5 +87,11 @@ export function inOrder<T>(list: readonly T[], of: (x: T) => { name: string; mak
   return { headed, list: list.toSorted((a, b) => (headed ? (of(a).maker ?? "").localeCompare(of(b).maker ?? "") : 0) || byName(a, b)) };
 }
 
+/** What a search found, with the model whose whole ID was typed on top: a long list is cut, and it must never be cut off. */
+export function exactFirst<T extends { id: string }>(list: readonly T[], typed: string): T[] {
+  const far = ({ id }: T) => (id === typed ? 0 : id.toLowerCase() === typed.toLowerCase() ? 1 : 2);
+  return list.toSorted((a, b) => far(a) - far(b));
+}
+
 /** Whether two sets of levels are the same. */
 export const sameLevels = (a: readonly Effort[], b: readonly Effort[]): boolean => a.length === b.length && a.every((x) => b.includes(x));

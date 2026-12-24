@@ -13,7 +13,7 @@ import { validEndpointModelId } from "../../../../shared/connections";
 import { modelName } from "../../../../shared/modelLabel";
 import { useMachineName } from "../GoogleSignIn";
 import { useEndpointActions, useModels } from "./data";
-import { FEW, finds, inOrder, problemText, wordsOf } from "./model";
+import { exactFirst, FEW, finds, inOrder, problemText, wordsOf } from "./model";
 import e from "./endpoints.module.css";
 
 /** An endpoint's menu, at its page's title. Removing one asks first, naming whose models go back to Auto. */
@@ -138,8 +138,8 @@ function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection;
   const few = all.length <= FEW;
   const found = words.length === 0 ? all.filter((m) => few || m.enabled || first?.has(m.id) === true || kept.has(m.id)) : all.filter((m) => finds(m, words));
   const { list: ordered, headed } = inOrder(found, (m) => ({ name: modelName(m, all), maker: m.maker }));
-  const list = ordered.slice(0, words.length === 0 ? undefined : SHOWN);
   const id = query.trim();
+  const list = words.length === 0 ? ordered : exactFirst(ordered, id).slice(0, SHOWN);
   const offered = canEdit && validEndpointModelId(id) && !all.some((m) => m.id === id);
   const flip = (m: AiConnectionModel, next: boolean) => {
     setKept((k) => new Set([...k, m.id]));

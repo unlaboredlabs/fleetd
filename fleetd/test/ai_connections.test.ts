@@ -351,6 +351,45 @@ test("re-enable a model entered in Test again after a second recovery", async ()
   expect((await switched(true)).connection!.models[0]).toMatchObject({ id: GPT, enabled: true });
 });
 
+test("Test and save checks the saved key when the address stays the same", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme");
+  // As the form sends it: the address as it is, no key typed.
+  const save = (name = "Acme") => k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name, address: s.address });
+  // It passes: what the endpoint lists now is read, and a machine that is offline keeps its key.
+  s.set.models = [...LISTED, { ...LISTED[0]!, id: "acme/new" }];
+  k.machines.get("lab-b")!.up = false;
+  const saved = (await save("Acme EU")).connection!;
+  expect(saved).toMatchObject({ name: "Acme EU", hasKey: true, models: [{ id: KIMI, enabled: true }] });
+  expect(saved.missingOn).toBeUndefined();
+  expect((await k.call<AiConnectionModelsGetOutput>("ai_connection_models_get", { connectionId: id })).models.map((m) => m.id)).toContain("acme/new");
+  k.machines.get("lab-b")!.up = true;
+  // The provider revokes the key: nothing is saved, and the endpoint's own row says so.
+  s.set.key = "rotated-key";
+  const refused = await save("Acme");
+  expect(refused.failure).toMatchObject({ at: "key" });
+  expect(refused.connection).toMatchObject({ name: "Acme EU", problem: { kind: "key", text: "Acme EU refuses the key" } });
+  expect((await k.get()).connections[0]).toMatchObject({ name: "Acme EU", problem: { kind: "key" } });
+  // A name alone asks for no test.
+  const asked = s.asked.length;
+  expect((await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme" })).connection!.name).toBe("Acme");
+  expect(s.asked.length).toBe(asked);
+  s.set.key = KEY;
+  expect((await save()).connection!.problem).toBeUndefined();
+  // One model the key may not use says nothing of the key.
+  s.set.refuses = { status: 403, body: { error: { message: "Not allowed" } } };
+  expect((await k.call<AiConnectionSetOutput>("ai_connection_model_add", { connectionId: id, id: "acme/tuned", context: 64_000 })).failure).toBeDefined();
+  expect((await k.get()).connections[0]!.problem).toBeUndefined();
+});
+
+test("a key typed anew and refused leaves the saved one's row as it was", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme");
+  const out = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, sealed: k.sealed("a-wrong-key") });
+  expect(out.failure).toMatchObject({ at: "key" });
+  expect(out.connection!.problem).toBeUndefined();
+});
+
 test("another key or address is tested before it is saved; a machine that joins later gets the key", async () => {
   const k = rig();
   const { id, s } = await added(k, "Acme");
