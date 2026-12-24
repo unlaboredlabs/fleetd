@@ -72,8 +72,8 @@ function site() {
 }
 
 /** Opens a session for `thread`, visits `url`, waits for `title`. */
-async function visit(r: Awaited<ReturnType<typeof rig>>, thread: string, url: string, title: string): Promise<void> {
-  const started = await r.call("session_start", { purpose: "a visit" }, thread);
+async function visit(r: Awaited<ReturnType<typeof rig>>, thread: string, url: string, title: string, asked: { clean?: boolean } = {}): Promise<void> {
+  const started = await r.call("session_start", { purpose: "a visit", ...asked }, thread);
   if (started.error) throw new Error(started.error.message);
   const d = await driver(String(started.result!.cdp));
   try {
@@ -115,8 +115,12 @@ test.skipIf(!chrome)("a bot's profile from before goes into the workspace once, 
   await visit(r, "t-worker", url, "Signed out");
   await r.call("session_end", {}, "t-worker");
   expect(existsSync(dir)).toBe(true);
-  // The lead's next session runs on it, signed in; its end saves the sign-ins to the workspace, and the profile goes.
+  // Nor does the lead's own clean browser.
   hooks.launched(THREAD, "assistant", "proj-1");
+  await visit(r, THREAD, url, "Signed out", { clean: true });
+  await r.call("session_end");
+  expect(existsSync(dir)).toBe(true);
+  // The lead's next session runs on it, signed in; its end saves the sign-ins to the workspace, and the profile goes.
   expect(r.broker.staysHere(THREAD)).toBe(true);
   await visit(r, THREAD, url, "Welcome back");
   await r.call("session_end");
