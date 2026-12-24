@@ -13,7 +13,7 @@ use crate::{fixture, settings as page};
 pub const ALL: &[crate::Scene] = &[
     ("automations-list", |s| {
         on(s);
-        heard(s, Ok(read()));
+        heard(s, Ok(read("typical")));
     }),
     ("automations-member", |s| {
         on(s);
@@ -23,7 +23,7 @@ pub const ALL: &[crate::Scene] = &[
             without: Vec::new(),
         };
         settings::heard(s, Settings::About(about));
-        heard(s, Ok(read()));
+        heard(s, Ok(read("typical")));
     }),
     ("automations-none", |s| {
         on(s);
@@ -42,7 +42,7 @@ pub const ALL: &[crate::Scene] = &[
     // What was read stays, and nothing can be changed.
     ("automations-offline", |s| {
         on(s);
-        heard(s, Ok(read()));
+        heard(s, Ok(read("typical")));
         page::offline(s);
     }),
 ];
@@ -66,9 +66,9 @@ fn heard(s: &mut State, list: Result<List, Trouble>) {
     s.apply(Event::Heard(Any::Automations(Heard::List { bot, list })));
 }
 
-/// What today's fixture answers for the open bot.
-fn read() -> List {
-    let bytes = fixture::read("typical");
+/// What this fixture of today's app answers for the open bot.
+pub fn read(name: &str) -> List {
+    let bytes = fixture::read(name);
     let out = Json::parse(&bytes).and_then(|j| {
         let calls = j.get("calls")?.items()?;
         let mut lists = calls

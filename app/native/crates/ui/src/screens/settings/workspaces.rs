@@ -231,6 +231,9 @@ fn workspace(s: &App, cx: &mut Cx<App>, w: &Workspace) -> Row {
     if let (Some(at), false) = (address(&s.conn), w.cloud) {
         out = out.points_at(at);
     }
+    if let Some(line) = crate::screens::admin::account_limit(s, cx) {
+        out = out.below(line);
+    }
     if let Some(why) = failed {
         out = out.below(notice(cx, Tone::Danger, why, None));
     }

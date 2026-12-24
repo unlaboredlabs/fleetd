@@ -19,6 +19,7 @@ mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod setup;
 mod skills;
 mod start;
 mod time;
@@ -109,6 +110,7 @@ fn main() {
             vault::ALL,
             pages::ALL,
             screens::ALL,
+            setup::ALL,
         ]
         .concat()
         .leak(),
