@@ -49,7 +49,8 @@ jobs:
       # The crash test opens the real window.
       - run: xvfb-run -a cargo test --locked --workspace
       - run: cargo build --locked --release -p fleetd-native -p bench-window -p probe
-      - run: xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/run.ts --json target/numbers.json
+      # Else the display starts over whenever its last window closes, and cuts off a program that connects just then.
+      - run: xvfb-run -a -s "-screen 0 1920x1200x24 -noreset" bun bench/run.ts --json target/numbers.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:

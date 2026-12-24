@@ -4358,6 +4358,10 @@
     "SessionStartCall": {
       "description": "`session_start`: a fresh Chrome with an empty profile (or with `kind` android, a fresh Android emulator), for this\nagent only, recorded until `session_end`. `ios` answers the way to `mac sim start` on a Mac machine, or how the team\nadds one while it has none.",
       "properties": {
+        "clean": {
+          "description": "A browser without the bot's saved sign-ins, which saves none of its own: for another account on a site the bot is\nsigned in to. The answer says `clean` too.",
+          "type": "boolean"
+        },
         "kind": {
           "$ref": "defs.json#/$defs/SessionKind",
           "description": "`android` for an Android emulator, driven with agent-device; `linux_desktop` for a Linux desktop, driven with the\n`desktop` tool; `mac` for the agents' Mac's screen, shared (one agent per app; pointer and keys one at a time), driven with the\n`desktop` tool and agent-desktop; absent for a browser. `ios` answers the way to `mac sim start` on a Mac machine, or how the team adds one."
@@ -5017,7 +5021,7 @@
       "type": "object"
     },
     "VaultShareCall": {
-      "description": "`vault_share` (leads only): which other bots of the workspace use one of its own bot's variables. `bots`\n(titles or bot ids) gain it, or lose it with `unshare`; `all` is every bot. Never a value. Answers `name` and\n`usedBy` (\"all\" or the bots).",
+      "description": "`vault_share` (leads only): which other bots of the workspace use one of its own bot's variables. `bots`\n(titles or bot ids) gain it, or lose it with `unshare`; `all` is every bot. Never a value. Answers `name` and\n`usedBy` (\"all\" or the bots). Or which of its own bot's agents get a secret variable: `ordersOnly` keeps it for\nthe orders that name it, `workstreamId` names it for one open order. Answers `name` and `orders`.",
       "properties": {
         "all": {
           "description": "Every bot of the workspace, instead of `bots`.",
@@ -5036,9 +5040,17 @@
         "name": {
           "$ref": "defs.json#/$defs/EnvName"
         },
+        "ordersOnly": {
+          "description": "true: its own bot's secret variable is kept for the orders that name it from now on. A lead never sets it\nback: a person does, in the bot's Vault.",
+          "type": "boolean"
+        },
         "unshare": {
           "description": "Stop sharing it with `bots` (or with every bot, with `all`).",
           "type": "boolean"
+        },
+        "workstreamId": {
+          "$ref": "defs.json#/$defs/WorkstreamId",
+          "description": "One of its bot's open orders names the variable: that order's agents get it until it closes."
         }
       },
       "required": [

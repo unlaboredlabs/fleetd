@@ -1,0 +1,118 @@
+diff --git a/crates/rune-cpu-boot/src/edge_coverage_tests.rs b/crates/rune-cpu-boot/src/edge_coverage_tests.rs
+index d2f36ef..9b84aae 100644
+--- a/crates/rune-cpu-boot/src/edge_coverage_tests.rs
++++ b/crates/rune-cpu-boot/src/edge_coverage_tests.rs
+@@ -16,7 +16,7 @@ use super::{CpuPainter, Report, Scene, Target, paint};
+ use rune_image::pixels::ImageAtlas;
+ use rune_paint::{
+     Instance, KIND_BACKDROP_BLUR, KIND_DASHED, KIND_INSET, KIND_RADIAL, KIND_RECT, KIND_SHADOW,
+-    LayerSpec, NO_CLIP, pack_clip_radii, pack_fade,
++    LayerSpec, NO_CLIP, SpatialNode, pack_clip_radii, pack_fade,
+ };
+ use rune_text::Atlas;
+ 
+@@ -883,3 +883,53 @@ fn vertical_radial_linear_gradient_row_span_matches_reference() {
+     paint(&sc_on, &mut Target::new(&mut on, dsize.0, dsize.1), 1).expect("CPU paints dithered");
+     assert_ne!(off, on, "vertical KIND_RADIAL must still dither when Scene::dither(true)");
+ }
++
++/// A box in a scrolled place is drawn like the same box standing there: where the place cuts nothing off, its
++/// middle takes the same row spans, and where it does, the same pixels are cut.
++#[test]
++fn a_box_in_a_scrolled_place_matches_the_same_box_without_one() {
++    let size = (256u32, 192u32);
++    let place = [16.0, 24.0, 240.0, 176.0];
++    let (atlas, images) = (Atlas::new(), ImageAtlas::default());
++    for offset in [[0.0, 0.0], [0.0, -37.0], [3.0, 0.5], [-12.25, -60.75]] {
++        let mut still = Vec::new();
++        for k in 0..14u32 {
++            let f = k as f32;
++            let mut b = rect_inst(
++                [20.0 + f * 5.0, 10.0 + f * 19.5, 150.0, 34.0],
++                [0.2 + f * 0.05, 0.5, 0.9 - f * 0.04, if k % 3 == 0 { 0.6 } else { 1.0 }],
++                [[0.0; 4], [6.0; 4], [9.0, 0.0, 3.0, 0.0]][k as usize % 3],
++                place,
++                [0; 4],
++            );
++            b.border = [0.9, 0.8, 0.1, 0.7];
++            b.params[0] = [0.0, 1.0, 2.5][k as usize % 3];
++            if k % 4 == 1 {
++                // A line under a row: a width for each side.
++                b.uv = [0.0, 0.0, 1.0, 0.0];
++            }
++            still.push(b);
++        }
++        let mut scrolled = still.clone();
++        for b in &mut scrolled {
++            b.rect[0] -= offset[0];
++            b.rect[1] -= offset[1];
++            b.clip = NO_CLIP;
++            *b = b.with_spatial_id(1);
++        }
++        let nodes = [SpatialNode::IDENTITY, SpatialNode { offset, clip: place, ..SpatialNode::IDENTITY }];
++        for threads in [1, 3] {
++            let draw = |boxes: &[Instance]| {
++                let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
++                let mut scene = Scene::new(boxes, &atlas, &images, size, CLEAR).srgb_blend(true);
++                scene.spatial_nodes = &nodes;
++                let rep = paint(&scene, &mut Target::new(&mut px, size.0, size.1), threads).expect("CPU paints");
++                (px, rep.span_px)
++            };
++            let ((a, spans), (b, scrolled_spans)) = (draw(&still), draw(&scrolled));
++            let off = a.iter().zip(&b).filter(|(a, b)| a != b).count();
++            assert_eq!(off, 0, "{off} bytes differ at offset {offset:?} with {threads} threads");
++            assert!(scrolled_spans * 2 > spans, "row spans: {scrolled_spans} scrolled, {spans} standing");
++        }
++    }
++}
+diff --git a/crates/rune-cpu-boot/src/raster/cold.rs b/crates/rune-cpu-boot/src/raster/cold.rs
+index 12f9b8c..8ffbaeb 100644
+--- a/crates/rune-cpu-boot/src/raster/cold.rs
++++ b/crates/rune-cpu-boot/src/raster/cold.rs
+@@ -69,11 +69,12 @@ impl Painter<'_, '_> {
+         }
+         let mut shifted = *raw;
+         shifted.translate(sn.offset[0], sn.offset[1]);
+-        let clip = Clip::of_spatial(self.scene.spatial_nodes, sid, &shifted, self.scene.fade_stops);
++        let clip = Clip::of_spatial(self.scene.spatial_nodes, sid, &shifted, self.scene.fade_stops).over(r);
++        let solid = if clip.has_spatial() { None } else { interior(&shifted) };
+         match kind {
+             Kind::Glyph => self.glyph(&shifted, r, &clip),
+             Kind::Image => self.image(&shifted, r, &clip),
+-            Kind::Rect | Kind::Gradient => self.shaded(&shifted, kind, r, &clip, None),
++            Kind::Rect | Kind::Gradient => self.shaded(&shifted, kind, r, &clip, solid),
+             Kind::Shadow => self.shadow(&shifted, r, &clip),
+             _ => self.draw_cold(&shifted, kind, sid, r, &clip),
+         }
+diff --git a/crates/rune-cpu-boot/src/shade/clip.rs b/crates/rune-cpu-boot/src/shade/clip.rs
+index edab58a..b4002e8 100644
+--- a/crates/rune-cpu-boot/src/shade/clip.rs
++++ b/crates/rune-cpu-boot/src/shade/clip.rs
+@@ -149,6 +149,27 @@ impl Clip {
+         self.spatial.is_some()
+     }
+ 
++    /// This clip over the pixels `r` alone: without the spatial masks when each of them is whole on
++    /// all of `r`, where they change no pixel.
++    pub(crate) fn over(mut self, r: [u32; 4]) -> Clip {
++        let Some(sp) = self.spatial else { return self };
++        let (x0, y0) = (r[0] as f32 + 0.5, r[1] as f32 + 0.5);
++        let (x1, y1) = (r[2] as f32 - 0.5, r[3] as f32 - 0.5);
++        let whole = (0..usize::from(sp.len)).all(|k| {
++            let c = Self::from_raw(sp.clips[k], sp.fades[k], sp.stops);
++            let n = c.inset();
++            c.radii.is_none()
++                && x0 >= c.rect[0] + n[0]
++                && y0 >= c.rect[1] + n[1]
++                && x1 <= c.rect[2] - n[2]
++                && y1 <= c.rect[3] - n[3]
++        });
++        if whole && sp.opacity == 1.0 {
++            self.spatial = None;
++        }
++        self
++    }
++
+     #[inline]
+     fn from_raw(rect: [f32; 4], f: [u32; 4], stops: [f32; 2]) -> Clip {
+         if f == [0; 4] {

@@ -33,8 +33,9 @@ Values are encrypted on your device before they're sent. Deleted items stay in *
 
 ## See a value {#reveal}
 
-Values show as dots. **Show** reveals them for 30 seconds, after Touch ID or Face ID where the device has it. **Copy**
-copies one field and clears the clipboard a minute later.
+Values show as dots. **Show** reveals them for 30 seconds, after the device's own check: Touch ID or the Mac's password
+on a Mac, Face ID, a fingerprint or the passcode on a phone, and a confirmation on other computers. The web app doesn't
+show values. **Copy** copies one field and clears the clipboard a minute later.
 
 Only an item's creator or an admin can show or change it. Everyone else's agents can still use it.
 
@@ -62,6 +63,27 @@ names are refused when a lead sets a plain variable for its bot. You can still s
 A variable set for one order wins over the bot's variable of the same name, until the order closes. See
 [Order variables](/docs/approvals-and-secrets#order-variables).
 
+## Keep a secret for the orders that name it {#given-to}
+
+Every agent of a bot gets the bot's variables. A secret only some work needs, such as a production key, can be kept
+for the orders that name it instead: turn on **Only for orders that name it** where you add or edit the variable.
+
+- **Every agent** (the default): each agent of the bot starts with it.
+- **Named orders only**: no agent has it until the bot's lead names it for an order. That order's agents get it at
+  their next command, and it leaves their machines when the order closes. A computer image the bot builds never
+  holds it.
+
+Each secret's row in a bot's Vault says which of the two it is, and the variable's own page says how many open orders
+name it now. You aren't asked when a lead names one for an order: the variable's activity says which order and when.
+
+A lead can name such a variable for an open order of its own bot, and can turn a variable every agent gets into one
+kept for named orders. Only a person gives it to every agent again. An agent that needs one it doesn't have is told it
+is kept for named orders, and says so to its lead by name. A lead that would ask you for a secret the Vault keeps this
+way names it for the order instead, and you aren't asked.
+
+A command you approve can still use such a variable: the card names the variable, the command and the computer, and
+the value goes with that one run only. It isn't saved on the computer.
+
 ## Share a variable with other bots {#used-by}
 
 A variable belongs to one bot. When other bots need the same key, set its **Used by** instead of pasting it again:
@@ -82,6 +104,9 @@ When two variables give the same name, an agent gets, in this order:
 1. its order's variable,
 2. its own bot's variable,
 3. a variable shared with its bot; between two shared ones, the one added first.
+
+A variable kept for the orders that name it takes its place in that order all the same: it reaches only the agents of
+orders that name it, and no variable below it takes its place for the others.
 
 A bot's Vault lists the variables shared with it beside its own, and marks one it doesn't get with **Not used here**
 and the variable that wins.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { VaultItemSummary } from "../../../shared/contracts";
-import { check, draftOf, emptyDraft } from "./vaultModel";
+import type { VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
+import { auditLine, check, draftOf, emptyDraft, givenTo, goneLine, hasReach, orderTag, pasteStopped, reachOf, reachSent, reachWords, secretLine, targetsWords, type VaultNames } from "./vaultModel";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
 
@@ -51,6 +51,40 @@ describe("logins, addresses and variables", () => {
   });
 });
 
+describe("given to", () => {
+  const variable = (meta: Omit<VaultItemSummary["meta"], "source">, over: Partial<VaultItemSummary> = {}) =>
+    item({ kind: "env", scope: "project", machineId: "devbox", projectId: "p1", label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: { ...meta, source: { kind: "typed" } }, ...over });
+
+  it("only a bot's own secret variable has one, and it reads in two words", () => {
+    const every = variable({ secret: true });
+    const named = variable({ secret: true, orders: ["W7"] });
+    expect([hasReach(every), reachOf(every), reachWords(reachOf(every))]).toEqual([true, "all", "Every agent"]);
+    expect([hasReach(named), reachOf(named), reachWords(reachOf(named))]).toEqual([true, "orders", "Named orders only"]);
+    expect(reachOf(variable({ secret: true, orders: [] }))).toBe("orders");
+    expect(hasReach(variable({ secret: false }))).toBe(false);
+    expect(hasReach(variable({ secret: true }, { scope: "order", workstreamId: "W7" }))).toBe(false);
+    expect(hasReach(variable({ secret: true, sink: { kind: "env", machineId: "devbox", path: "/srv/app.env" } }))).toBe(false);
+    expect(givenTo(every)).toBe("Every agent of the bots that use it.");
+    expect(givenTo(variable({ secret: true, orders: [] }))).toBe("Only the agents of orders that name it: none open now.");
+    expect(givenTo(named)).toBe("Only the agents of orders that name it: 1 open now.");
+  });
+
+  it("a new variable is every agent's unless said, an edit keeps what it had, and a plain one is every agent's", () => {
+    const typed = emptyDraft("env");
+    expect(reachSent(typed, undefined)).toBeUndefined();
+    expect(reachSent({ ...typed, reach: "orders" }, undefined)).toBe("orders");
+    expect(reachSent({ ...typed, reach: "orders", secret: false }, undefined)).toBeUndefined();
+    const named = variable({ secret: true, orders: ["W7"] });
+    expect(draftOf(named).reach).toBe("orders");
+    expect(reachSent(draftOf(named), named)).toBeUndefined();
+    expect(reachSent({ ...draftOf(named), reach: "all" }, named)).toBe("all");
+    expect(reachSent({ ...draftOf(named), secret: false }, named)).toBe("all");
+    const every = variable({ secret: true });
+    expect(reachSent(draftOf(every), every)).toBeUndefined();
+    expect(reachSent({ ...draftOf(every), reach: "orders" }, every)).toBe("orders");
+  });
+});
+
 describe("tokens", () => {
   const token = item({ scope: "hub", label: "Linear API key", meta: { source: { kind: "typed" }, sites: [], fields: ["password"] } });
 
@@ -63,5 +97,86 @@ describe("tokens", () => {
     expect(check({ ...emptyDraft("token"), fields: { password: "x" } }, false, NOW)).toEqual({ ok: false, problem: "Give it a name." });
     // An edit with the token left empty keeps it.
     expect(check({ ...draftOf(token), label: "Linear (work)" }, true, NOW)).toEqual({ ok: true, value: { fields: {}, label: "Linear (work)", sites: [] } });
+  });
+});
+
+// Made-up ids, as the hub gives them: none belongs in a line a person reads.
+const TASK = "T4242";
+const ORDER = "W77";
+const names: VaultNames = {
+  project: (m, p) => (m === "devbox" && p === "shop" ? "Shop" : undefined),
+  order: (w) => (w === ORDER ? "Checkout tests" : undefined),
+  agent: (t) => (t === TASK ? "Fix the cart total" : undefined),
+};
+const nobody: VaultNames = { project: () => undefined, order: () => undefined, agent: () => undefined };
+const entry = (over: Partial<VaultAuditEntry>): VaultAuditEntry => ({ n: 1, atMs: 0, action: "fill", outcome: "ok", data: {}, ...over });
+
+describe("an activity row", () => {
+  it("says a refused or failed outcome once, as its own word, and the title is what was tried", () => {
+    for (const outcome of ["refused", "failed"] as const) {
+      for (const action of ["fill", "reveal", "fill_refused", "reveal_refused", "purchase", "deliver"] as const) {
+        const line = auditLine(entry({ action, outcome }), names);
+        expect(line.outcome).toBe(outcome);
+        expect(`${line.title} ${line.outcome ?? ""}`).not.toMatch(/refused.*refused|failed.*failed|refused.*failed|failed.*refused/iu);
+      }
+    }
+    expect(auditLine(entry({ outcome: "refused", data: { site: "amazon.com", message: "amazon.com isn't one of its sites" } }), names)).toEqual({
+      title: "Fill",
+      outcome: "refused",
+      detail: "amazon.com · amazon.com isn't one of its sites",
+    });
+    expect(auditLine(entry({ data: { site: "amazon.com", fields: ["password"] } }), names)).toEqual({ title: "Filled", outcome: undefined, detail: "amazon.com · password" });
+  });
+
+  it("names the agent, the bot and the person's device, and never shows an id", () => {
+    const by = auditLine(entry({ taskId: TASK, machineId: "devbox", projectId: "shop", data: { site: "amazon.com", by: `task:${TASK}` } }), names);
+    expect(by.detail).toBe("amazon.com · Shop · Fix the cart total");
+    // An agent, a bot or a key this app has no name for: plain words, not its id.
+    const rows = [
+      entry({ taskId: TASK, machineId: "devbox", projectId: "p-9f3a", data: { by: `task:${TASK}` } }),
+      entry({ action: "reveal", data: { by: "key:K9f3a11" } }),
+      entry({ action: "reveal", data: { by: "P0000000000000000000000000000000001" } }),
+      entry({ action: "share", data: { to: ["devbox/p-9f3a"], by: "human:Sam's laptop" } }),
+    ].map((e) => auditLine(e, nobody));
+    expect(rows.map((r) => [r.title, r.detail])).toEqual([
+      ["Filled", "An agent"],
+      ["Shown", undefined],
+      ["Shown", undefined],
+      ["Shared with another bot", "Sam's laptop"],
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/T4242|K9f3a11|P0000|p-9f3a/u);
+  });
+});
+
+describe("the vault's words", () => {
+  it("tags an order's variable with the order's title, never its id", () => {
+    const v = { scope: "order", workstreamId: ORDER } as Pick<VaultItemSummary, "scope" | "workstreamId">;
+    expect(orderTag(v, names.order)).toEqual({ tag: "Checkout tests", line: "For the order Checkout tests" });
+    expect(orderTag(v, nobody.order)).toEqual({ tag: "One order", line: "For one order" });
+    expect(orderTag({ scope: "project" }, names.order)).toBeUndefined();
+    expect(targetsWords(["devbox/shop", "devbox/p-9f3a"], names.project)).toBe("Shop and another bot");
+  });
+
+  it("names Touch ID only on a Mac", () => {
+    expect(secretLine(true, false, true)).toBe("Masked in every list and log. You can show it again with Touch ID or your Mac's password.");
+    expect(secretLine(true, false, false)).toBe("Masked in every list and log. You can show it again after you confirm it.");
+    expect(secretLine(true, true, false)).toBe("Masked in every list and log. Showing it again needs the fleetd desktop or phone app.");
+    expect(secretLine(true, false, false) + secretLine(true, true, false) + secretLine(false, false, false)).not.toContain("Touch ID");
+  });
+
+  it("counts an item's time left in the trash in days", () => {
+    const DAY = 86_400_000;
+    const deleted = Date.parse("2026-11-09T12:00:00Z");
+    expect(goneLine(deleted, deleted)).toBe("Gone for good in 30 days.");
+    expect(goneLine(deleted, deleted + 28 * DAY + 1)).toBe("Gone for good in 2 days.");
+    // The last day, and a day past it: no "on today" or "on yesterday".
+    expect(goneLine(deleted, deleted + 29 * DAY + 1)).toBe("Gone for good within a day.");
+    expect(goneLine(deleted, deleted + 31 * DAY)).toBe("Its 30 days are over: it's gone for good at the next cleanup.");
+  });
+
+  it("says which pasted variables were saved when one stops the paste", () => {
+    expect(pasteStopped(["A", "B", "C", "D"], 2, "The vault is locked")).toBe("C wasn't saved: The vault is locked. Saved: A and B. Not saved yet: D.");
+    expect(pasteStopped(["A", "B"], 0, "The workspace didn't answer.")).toBe("A wasn't saved: The workspace didn't answer. Nothing was saved. Not saved yet: B.");
+    expect(pasteStopped(["A"], 0, "no")).toBe("A wasn't saved: no. Nothing was saved.");
   });
 });
