@@ -62,6 +62,9 @@ export function useUnsaved(): (prefix: string) => boolean {
   return (prefix) => Object.keys(all).some((key) => key.startsWith(prefix));
 }
 
+/** Every key something is kept under. */
+export const useKeptKeys = (): ReadonlyArray<string> => Object.keys(useStore(useKeptStore()));
+
 /** What a list's row says while its page holds what you haven't saved. */
 export const NOT_SAVED = { word: "not saved", tone: "warning" } as const;
 

@@ -53,7 +53,9 @@ async function mount(text: string, refuse?: HubError, extra: Partial<MemoryGetOu
         return new Promise((done) =>
           setTimeout(() => {
             hub.sets.push(set);
-            hub.text = set.text;
+            // A topic saved empty is gone, as on the hub.
+            if (set.topic === undefined) hub.text = set.text;
+            else extra.userFiles = (extra.userFiles ?? []).map((f) => (f.topic === set.topic ? { ...f, text: set.text } : f)).filter((f) => f.text !== "");
             done({ ok: true, output: { file: user() } });
           }, 0),
         );
@@ -213,6 +215,47 @@ it("keeps what you typed over a line the bot took out meanwhile, saying so", asy
   expect(document.body.textContent).toContain("no longer in it");
   await click("Cancel");
   expect(document.querySelector("textarea")).toBeNull();
+});
+
+const styleTopic = (): MemoryFile => ({ scope: "user", topic: "style", text: "- Plain words.\n- No emoji.\n", chars: 27, cap: 4000, notes: [] });
+
+/** Edit as text on the topic's own page, which is after the list's in the document. */
+const topicAsText = async () => {
+  act(() => {
+    Array.from(document.querySelectorAll("button")).findLast((b) => b.textContent === "Edit as text")?.click();
+  });
+  await settle();
+};
+
+it("drops a line's unsaved edit with the topic you delete, so nothing holds a reload", async () => {
+  await mount(FILE, undefined, { userFiles: [styleTopic()] });
+  await click("style");
+  await click("Edit “Plain words.”");
+  type(textarea("Edit the entry in style.md"), "Plain words, short ones.");
+  await topicAsText();
+  await click("Delete style.md");
+  expect(document.querySelector('[data-memory-topic="style"]')).toBeNull();
+  expect(heldOnReload()).toBe(false);
+});
+
+it.each(["a line", "the whole file"])("keeps what you typed over %s of a topic the bot deleted, to save or drop", async (over) => {
+  const extra: Partial<MemoryGetOutput> = { userFiles: [styleTopic()] };
+  const hub = await mount(FILE, undefined, extra);
+  const label = over === "a line" ? "Edit the entry in style.md" : "All of style.md";
+  await click("style");
+  await (over === "a line" ? click("Edit “Plain words.”") : topicAsText());
+  type(textarea(label), "- Plain words, short ones.");
+  await hub.show(false);
+  // The bot deletes the topic; the page reads the files again after a write.
+  extra.userFiles = [];
+  await hub.show(true);
+  await click("Delete “No npm.”");
+  expect(document.querySelector('[data-memory-topic="style"]')?.textContent).toContain("not saved");
+  await click("style");
+  expect(textarea(label).value).toBe("- Plain words, short ones.");
+  await click(over === "a line" ? "Cancel" : "Discard changes");
+  expect(document.querySelector('[data-memory-topic="style"]')).toBeNull();
+  expect(heldOnReload()).toBe(false);
 });
 
 it("shows a topic whole, not filtered by the search that led to it, and marks one with unsaved text", async () => {

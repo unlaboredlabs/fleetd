@@ -13,7 +13,7 @@ import { Button, ContextMenu, ContextMenuItem, cx, Field, Input, Text, Textarea,
 import { useActable, useToolQuery } from "../../src/data/react";
 import { projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
-import { NOT_SAVED, useKept, useKeptText, useUnsaved } from "./kept";
+import { NOT_SAVED, useKept, useKeptKeys, useKeptText, useUnsaved } from "./kept";
 import {
   authorWord,
   capState,
@@ -49,6 +49,17 @@ type Target = Omit<MemorySetInput, "text">;
 /** Where what you typed over a file is kept (kept.ts). */
 const keptKey = (t: Target): string => `memory/${t.projectRef ? scopeKey({ kind: "project", ref: t.projectRef }) : "user"}/${fileName(t)}`;
 
+/** `files`, one person's or bot's, with an empty one for each topic deleted while you had something unsaved over it: what
+ *  you typed is still there to copy, save or drop. `core` is where their always-read file is kept. */
+function withDeleted(files: ReadonlyArray<MemoryFile>, core: Target, keys: ReadonlyArray<string>, coreCap: number): ReadonlyArray<MemoryFile> {
+  const key = keptKey(core);
+  const folder = key.slice(0, -fileName(core).length);
+  const names = keys.filter((k) => k.startsWith(folder)).map((k) => k.slice(folder.length).replace(/#lines$/u, ""));
+  const lost = [...new Set(names)].filter((name) => folder + name !== key && !files.some((f) => fileName(f) === name));
+  const cap = files.find((f) => f.topic !== undefined)?.cap ?? coreCap;
+  return [...files, ...lost.map((name): MemoryFile => ({ scope: core.scope, topic: name.replace(/\.md$/u, ""), text: "", chars: 0, cap, notes: [] }))];
+}
+
 /** Memory, on a project's Memory: the project's own files. Yours is on You › Your memory. */
 export function Memory({ project }: { project: Scope | null }) {
   const live = useLive();
@@ -61,6 +72,7 @@ export function Memory({ project }: { project: Scope | null }) {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const unsaved = useUnsaved();
+  const keptKeys = useKeptKeys();
 
   const save = (input: MemorySetInput) => hubCall("memory_set", input).then(() => refetch(["memory_get"]));
   // A file's text as the hub has it now, not as last shown: what an undo puts its entry back into.
@@ -80,7 +92,7 @@ export function Memory({ project }: { project: Scope | null }) {
   }
 
   const d = read.data;
-  const files = ref && d?.files ? d.files : [];
+  const files = ref && d?.files ? withDeleted(d.files, { scope: "project", projectRef: ref }, keptKeys, d.files.find((f) => f.topic === undefined)?.cap ?? 0) : [];
   const searching = query.trim() !== "";
   const matches = (f: MemoryFile) => memoryLines(f).filter((l) => l.kind === "entry" && lineMatches(l, query)).length;
   const hits = files.reduce((n, f) => n + matches(f), 0);
@@ -192,10 +204,11 @@ export function YourMemory() {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const unsaved = useUnsaved();
+  const keptKeys = useKeptKeys();
   const [query, setQuery] = useState("");
   // The topic open as its own page in this one's place (ListDetail.tsx).
   const [opened, setOpened] = useState<string | null>(null);
-  const topics = read.data?.userFiles ?? [];
+  const topics = read.data ? withDeleted(read.data.userFiles ?? [], { scope: "user" }, keptKeys, read.data.user.cap) : [];
   const openedFile = topics.find((f) => f.topic === opened);
   const tidy = read.data?.tidied;
   const tidyRun = read.data?.tidyRun;
@@ -485,7 +498,7 @@ function MemoryGroup(props: {
           file={file}
           {...(props.project ? { project: props.project } : {})}
           onSave={writeWhole}
-          {...(props.deletable ? { onDelete: () => write(() => "") } : {})}
+          {...(props.deletable ? { onDelete: () => write(() => "").then(() => setTyped(() => null)) } : {})}
         />
       ) : (
         <>
