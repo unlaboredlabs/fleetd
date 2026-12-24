@@ -135,8 +135,6 @@ export type Input =
       parent_tool_use_id: null;
       session_id: string;
       uuid: string;
-      /** `now`: the running turn ends at its next tool boundary and this message gets its own turn. Absent = `next`. */
-      priority?: "now";
     }
   | { type: "control_request"; request_id: string; request: Record<string, unknown> }
   | { type: "control_response"; response: Record<string, unknown> };
