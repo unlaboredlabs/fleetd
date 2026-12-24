@@ -102,12 +102,15 @@ fn style(number: bool) -> TextStyle {
 /// its place wraps the first, then scrolls.
 fn widths(natural: Vec<f32>, wide: f32) -> Vec<f32> {
     let mut out = natural;
+    if let Some(first) = out.first_mut() {
+        *first = first.max(FIRST);
+    }
     let all: f32 = out.iter().sum();
     if all < wide {
         return out.iter().map(|w| w * wide / all.max(1.0)).collect();
     }
     if let Some(first) = out.first_mut() {
-        *first = (*first - (all - wide)).max(first.min(FIRST + PAD));
+        *first = (*first - (all - wide)).max(FIRST);
     }
     out
 }
@@ -213,7 +216,7 @@ mod tests {
     fn a_narrow_table_wraps_its_first_column_then_scrolls() {
         assert_eq!(widths(vec![100.0, 50.0], 300.0), [200.0, 100.0]);
         assert_eq!(widths(vec![300.0, 50.0], 250.0), [200.0, 50.0]);
-        assert_eq!(widths(vec![300.0, 150.0], 200.0), [108.0, 150.0]);
-        assert_eq!(widths(vec![60.0, 250.0], 200.0), [60.0, 250.0]);
+        assert_eq!(widths(vec![300.0, 150.0], 200.0), [96.0, 150.0]);
+        assert_eq!(widths(vec![60.0, 250.0], 200.0), [96.0, 250.0]);
     }
 }
