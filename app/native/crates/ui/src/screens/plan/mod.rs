@@ -166,7 +166,8 @@ fn wanted(s: &App) -> Option<Show> {
     Some(Show {
         bot: s.open.clone()?,
         asks: tab == Tab::Plan,
-        decisions: past,
+        // Also for a decision the plan names: only one that is known opens.
+        decisions: past || held.todo.decides,
         history: (past && !dms).then(|| History {
             only,
             types: types(only, &s.features).collect(),
@@ -189,6 +190,15 @@ impl Part for State {
             plan.settled = false;
         }
         plan.tab = tab;
+    }
+
+    /// From a decision being changed to the decisions, from there to what happened.
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
+        let here = tab == Tab::History && s.screens.plan.settled;
+        if here {
+            decided::escape(s, tx);
+        }
+        here
     }
 
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
@@ -314,7 +324,7 @@ fn pull(s: &mut App, bot: &BotId, url: &str, tx: &mut Tx) {
 /// Opens the bot's decisions at one.
 fn show_decision(s: &mut App, bot: &BotId, id: &str, tx: &mut Tx) {
     go(s, Place::Tab(bot.clone(), Tab::History), tx);
-    decided::open(s, bot, Some(id));
+    decided::open(s, bot, Some(id), tx);
 }
 
 /// Nothing to show of a bot that isn't there any more.
