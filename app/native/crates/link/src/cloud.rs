@@ -19,7 +19,7 @@ use crate::http::{escape, query};
 use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{TRY_FOR, tries};
-use crate::model::{Invitation, KeyStore, Trouble};
+use crate::model::{AccountTakes, Invitation, KeyStore, Taken, Trouble};
 use crate::net::{NetError, Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
@@ -29,6 +29,8 @@ use crate::{http, space::random_id};
 /// How long the browser has to come back.
 const WAIT: Duration = Duration::from_secs(600);
 const CALL_WITHIN: Duration = Duration::from_secs(20);
+const ACCOUNT: &str = "/accounts/v1/account";
+const ACCOUNT_DELETE: &str = "/accounts/v1/account/delete";
 const BACK: &str = "/signin/callback";
 /// Browsers open a few connections ahead of need.
 const CONNECTIONS: usize = 16;
@@ -55,7 +57,7 @@ impl Config {
         Self::new(ACCOUNTS?, CLIENT?, false)
     }
 
-    fn new(accounts: &str, client: &str, local: bool) -> Option<Self> {
+    pub(crate) fn new(accounts: &str, client: &str, local: bool) -> Option<Self> {
         let named = |c: u8| c.is_ascii_alphanumeric() || b"-_".contains(&c);
         let good = (1..=100).contains(&client.len()) && client.bytes().all(named);
         Some(Config {
@@ -147,6 +149,43 @@ fn team_at(
     Err(why)
 }
 
+/// Reads what deleting the account would take, asked at `address`, any workspace of it: the key says whose.
+pub fn takes(home: &Path, address: &str) -> Result<AccountTakes, Trouble> {
+    let body = team(home, address, ACCOUNT, None)?;
+    takes_of(&body).ok_or_else(|| {
+        let message = "fleetd answered in a way this app doesn't read.";
+        trouble("", message, "Update the app, then try again.")
+    })
+}
+
+/// Nothing is deleted on half an answer: a list or a workspace that can't be read is none.
+fn takes_of(body: &[u8]) -> Option<AccountTakes> {
+    let json = Json::parse(body)?;
+    let sent = |list: &str| Some(json.get(list)?.items()?.count());
+    let it = Preview::wire(json)?;
+    let whole = sent("deletes")? == it.deletes.len()
+        && sent("leaves")? == it.leaves.len()
+        && sent("blocked")? == it.blocked.len();
+    let one = |w: Going| Taken {
+        name: w.name,
+        plan: w.plan,
+        credits: w.credits.unwrap_or(0).max(0),
+        refundable: w.refundable,
+        paid: w.paid,
+    };
+    whole.then(|| AccountTakes {
+        deletes: it.deletes.into_iter().map(one).collect(),
+        leaves: it.leaves,
+        blocked: it.blocked,
+    })
+}
+
+/// Deletes the account, for good; answered, every key of it has ended already.
+pub fn delete(home: &Path, address: &str, email: &str) -> Result<(), Trouble> {
+    let body = Obj::new().str("email", email.trim()).end();
+    team(home, address, ACCOUNT_DELETE, Some(&body)).map(drop)
+}
+
 // ---- What the service answers ----
 
 crate::wire! {
@@ -171,6 +210,14 @@ crate::wire! {
         picked "picked": Option<String>,
     }
     Accepted = "AccountsAcceptOutput" { team "team": Team }
+    Going = "" {
+        name "name": String,
+        plan "plan": Option<String>,
+        credits "creditsCents": Option<i64>,
+        refundable "refundable": bool,
+        paid "paid": Option<bool>,
+    }
+    Preview = "" { deletes "deletes": Vec<Going>, leaves "leaves": Vec<String>, blocked "blocked": Vec<String> }
 }
 
 fn sized(text: &str, least: usize, most: usize) -> bool {
@@ -654,11 +701,14 @@ pub fn keep(
 ) -> Result<Joined, String> {
     let hub = hub.to_string();
     let was = book.at(&hub);
+    // One of the person's own keeps the name they gave it; the cloud's is called what the cloud says.
+    let theirs = was.filter(|e| !cloud && !e.cloud).map(|e| &*e.name);
     let entry = Entry {
         id: was.map_or_else(random_id, |e| e.id.clone()),
-        name: name.into(),
+        name: theirs.unwrap_or(name).into(),
         hub,
         cloud: cloud || was.is_some_and(|e| e.cloud),
+        color: was.and_then(|e| e.color.clone()),
     };
     let old = match was {
         Some(e) => keys.get(&e.id).ok().flatten(),
@@ -699,6 +749,19 @@ mod tests {
         let asked = asked.join().unwrap();
         assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
         assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
+    }
+
+    #[test]
+    fn half_an_answer_on_what_a_delete_takes_is_none() {
+        let read = |json: &str| takes_of(json.as_bytes());
+        let one = r#"{"name":"Shop","plan":"team","creditsCents":496,"refundable":true}"#;
+        let whole = format!(r#"{{"email":"a","deletes":[{one}],"leaves":["Docs"],"blocked":[]}}"#);
+        let it = read(&whole).unwrap();
+        assert_eq!((it.deletes[0].credits, it.deletes[0].paid), (496, None));
+        assert_eq!(it.leaves, ["Docs"]);
+        assert_eq!(read(r#"{"deletes":[],"leaves":[]}"#), None);
+        assert_eq!(read(r#"{"deletes":[{}],"leaves":[],"blocked":[]}"#), None);
+        assert_eq!(read(r#"{"deletes":[],"leaves":[],"blocked":[1]}"#), None);
     }
 
     #[test]

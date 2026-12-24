@@ -541,7 +541,17 @@ pub(crate) mod tests {
             let one = |answer: Vec<u8>| {
                 let (mut s, _) = door.accept().unwrap();
                 let (mut asked, mut b) = (Vec::new(), [0; 1024]);
-                while !asked.ends_with(b"\r\n\r\n") {
+                // The head, and as much after it as it says.
+                let whole = |asked: &[u8]| {
+                    let text = String::from_utf8_lossy(asked).to_ascii_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        return false;
+                    };
+                    let size = head.split_once("\r\ncontent-length: ");
+                    let size = size.and_then(|(_, rest)| rest.lines().next()?.parse().ok());
+                    body.len() >= size.unwrap_or(0)
+                };
+                while !whole(&asked) {
                     let n = s.read(&mut b).unwrap();
                     asked.extend_from_slice(&b[..n]);
                 }

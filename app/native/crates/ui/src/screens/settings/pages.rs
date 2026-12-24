@@ -209,8 +209,7 @@ pub static PAGES: [Entry; 24] = [
             find("notifications.test", "Send a test", &["test notification", "try", "alerts"]),
             find("general.updates", "Version", &["update", "check for updates", "edge", "stable", "up to date", "upgrade"]).about("Whether fleetd is up to date"),
             find("general.about", "About", &["privacy policy", "terms of service", "legal", "support", "help", "contact"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Account, "Account", At::Index(Section::Personal), all, account::page)
         .about("Your name, workspaces and devices")
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])
@@ -377,7 +376,7 @@ pub static PAGES: [Entry; 24] = [
 ];
 
 fn has_bot(s: &App) -> bool {
-    super::bot(s).is_some()
+    super::bot_id(s).is_some()
 }
 fn has_vault(s: &App) -> bool {
     has_bot(s) && with_vault(s)

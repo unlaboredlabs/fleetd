@@ -219,7 +219,10 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
     }
     let line = ink.link.alpha(0.4);
     for (r, _) in &w.links {
-        spans.push(Span::new(r.start, r.end).color(ink.link).underline(line));
+        let span = Span::new(r.start, r.end).color(ink.link).underline(line);
+        // The last span over a word is the one drawn: a link that is all code says both.
+        let code = w.marks.iter().any(|(m, k)| *k == Mark::Code && m == r);
+        spans.push(if code { span.mono().size(style.size * 0.87).bg(ink.code, 3.0) } else { span });
     }
     let mut out = rich(w.text.clone(), spans)
         .font(style)
@@ -243,7 +246,11 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
                 .href(to.clone());
             out = out.link(link);
         }
-        out = out.on_link(|_: &mut State, to: &str, tx: &mut Tx| open(to, tx));
+        out = out.on_link(|s: &mut State, to: &str, tx: &mut Tx| {
+            if !crate::screens::files::follow(s, to, tx) {
+                open(to, tx);
+            }
+        });
     }
     out
 }
