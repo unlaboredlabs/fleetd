@@ -10,6 +10,7 @@ pub mod field;
 mod keycap;
 pub(crate) mod light;
 pub mod menu;
+mod switch;
 pub(crate) mod toast;
 
 pub use avatar::{dot, person, workspace};
@@ -19,4 +20,5 @@ pub use code::{block, inline, said};
 pub use dialog::{Dialog, dialog, popover};
 pub use keycap::keycap;
 pub use menu::{At, Item, Menu, item, submenu};
+pub use switch::switch;
 pub use toast::Toast;
