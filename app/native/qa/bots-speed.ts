@@ -5,7 +5,7 @@
 //   cargo build --release -p fleetd-native -p probe      cargo build -p fleetd-native --features rune/tooling,rune/json,rune/headless
 //   (in app/desktop) pnpm build:test
 //   xvfb-run -a -s "-screen 0 1920x1200x24" bun app/native/qa/bots-speed.ts [rounds] [native|today]
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { write } from "./bots-data.mts";
@@ -69,4 +69,5 @@ if (only !== "native") {
   const electron = join(desktop, "node_modules/electron/dist/electron");
   await show("today", parts(13), [electron, desktop, `--user-data-dir=${home}/chromium`, "--no-sandbox", "--force-prefers-reduced-motion"], { FLEETD_HOME: join(home, "today"), FLEETD_FIXTURE: "bots", FLEETD_FIXTURE_DIR: join(home, "fixtures") });
 }
+rmSync(home, { recursive: true, force: true });
 process.exit(0);
