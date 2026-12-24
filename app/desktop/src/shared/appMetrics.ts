@@ -9,7 +9,7 @@ import type { AppAnalytics, AppErrorReport } from "./contracts";
 const exceptionOf = (report: AppErrorReport) => {
   const type = /\b(TypeError|RangeError|SyntaxError|ReferenceError|URIError|AggregateError):/u.exec(report.message)?.[1] ?? "Error";
   const frames = report.stack.split("\n").flatMap((line) => {
-    const found = /\/(?:assets|out\/main)\/([A-Za-z]+)(?:-[\w-]{8})?\.js:(\d{1,8}):(\d{1,8})\)?$/u.exec(line);
+    const found = /\/(?:assets|out\/main)\/([\w.-]+?)(?:-[\w-]{8})?\.js:(\d{1,8}):(\d{1,8})\)?$/u.exec(line);
     if (found === null) return [];
     const filename = `${found[1]}.js`;
     if (!bundle(filename)) return [];
@@ -62,7 +62,10 @@ export class AppMetrics {
 
   error(hub: string, report: AppErrorReport): void {
     if (this.#active?.hub !== hub) return;
-    this.#capture(hub, "$exception", { screen: this.#active.screen, $exception_list: exceptionOf(report) }, report.build);
+    // Workspace reports shorten a web commit to 32 characters. Keep the full build here,
+    // but preserve the exact page version of a desktop window after a hot update.
+    const release = this.#surface === "web" ? this.#build() : report.build;
+    this.#capture(hub, "$exception", { screen: this.#active.screen, $exception_list: exceptionOf(report) }, release);
   }
 
   #capture(hub: string, event: string, fields: Record<string, unknown> = {}, release = this.#build()): void {

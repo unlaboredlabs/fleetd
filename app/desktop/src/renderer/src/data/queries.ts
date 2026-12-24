@@ -132,9 +132,9 @@ export interface DataLayer {
 export const bindHub = (api: Window["fleetd"]["hub"], id: HubId): HubApi => ({
   call: (tool, input, options) => {
     const reply = api.call(id, tool, input, options);
-    if (tool !== "approval_answer" && tool !== "ai_connection_add") return reply;
+    if (tool !== "approval_answer") return reply;
     return reply.then((out) => {
-      if (out.ok) window.fleetd.app.metrics?.(id, tool === "approval_answer" ? "approval_answered" : "account_connected");
+      if (out.ok) window.fleetd.app.metrics?.(id, "approval_answered");
       return out;
     });
   },

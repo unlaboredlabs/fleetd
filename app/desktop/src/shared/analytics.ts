@@ -58,7 +58,38 @@ const app: Fields = {
   ...flags, surface: oneOf("web", "desktop", "phone"), workspace_id: uuid,
   release: pattern(/^(?:dev|web|unknown|[0-9a-f]{7,40}|\d{1,10}|\d+\.\d+\.\d+(?:\+\d{8}\.[0-9a-f]{7,12}|-edge\.[\d.]+)?)$/u),
 };
-export const bundle = pattern(/^(?:index|main|start|Shell|ChatScreen|SettingsScreen|FactoryScreen|TimeScreen|AgentsPane|InlineChatItem|SessionWindow|app|phone)\.js$/u);
+// Reviewed chunk stems from out/{web,renderer}/assets (strip the eight-character
+// build hash), plus the main process and phone. Unknown filenames never leave the app.
+const bundles = new Set(`
+AddProjectScreen AdminGithub AgentCard AgentRows Agents AgentsPane Ai Approvals Ask AuditLog Billing BotItem
+BotMemory BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
+ColorPick ConnectionsSheet ContextMenuPanel DeleteAccountDialog DeleteTeam Devices DialogPanel Diff DiffBlock
+EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate GitHosts Github GoogleSignIn Guide HubPages
+HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
+Mark Markdown.module MarkdownBody Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
+Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
+PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PrDetail ProjectList ProjectPanel Projects
+Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
+ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
+SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
+Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage Vault VaultForms VaultImportCard
+WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics
+arrow-left artifactLink artifactPage attachments auditModel automations base64 billing blocks.module
+browserAddress bubbles catalog check checks chevron-left chevron-right circle circle-check circle-dashed circle-x
+claudeEndpoint claudeModel claudeParts claudeToken clipboard clock cloud commands connections connector core
+counts createLucideIcon credit-card css data devicesModel diff dist editor efforts engine-javascript external-link
+feed files finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
+icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
+libsodium-wrappers live lock machineText mail main map-pin markdown message-square-text model modelChips
+navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
+profiles projectModel projects prose provided providers python queries reach react recorder removal reopen reveal
+role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
+setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
+spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
+tsx typescript ui under undo-2 useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
+wake web when whoMergesModel windows words workspaces yaml
+`.trim().split(/\s+/u).map((name) => `${name}.js`));
+export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
 const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });
 const serviceException = object({
   ...service, area: optional(serviceArea),

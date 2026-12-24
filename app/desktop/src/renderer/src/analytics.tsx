@@ -45,6 +45,10 @@ export function useAnalytics(hub: HubView) {
   return { available: key !== null, key, on, choose };
 }
 
+// A root crash unmounts the shell before the boundary logs the error. Keep the
+// window's session and opt-out listener until the grant, workspace or choice changes.
+let stopSession: (() => void) | undefined;
+
 export function AppAnalytics({ hub, route }: { hub: HubView; route: Screen }) {
   const { key, on } = useAnalytics(hub);
   const screen = route.id === "settings" ? route.tab : route.id === "project" ? (route.panel?.tab ?? "project") : route.id;
@@ -57,8 +61,16 @@ export function AppAnalytics({ hub, route }: { hub: HubView; route: Screen }) {
     return () => { cancelled = true; };
   }, [hub.id, key, on, screen]);
   useLayoutEffect(() => {
-    if (on) return () => window.fleetd.app.metrics?.(hub.id, null);
-    return undefined;
+    stopSession?.();
+    if (!on) return;
+    const unsubscribe = subscribe(() => {
+      if (!enabled()) stopSession?.();
+    });
+    stopSession = () => {
+      unsubscribe();
+      stopSession = undefined;
+      window.fleetd.app.metrics?.(hub.id, null);
+    };
   }, [hub.id, on, key]);
   return null;
 }

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { allowedEvent } from "./analytics";
 import { AppMetrics } from "./appMetrics";
+import { reportOf } from "./errorReport";
 import { analyticsKey, liveGrant } from "./metricsGrant";
 import type { AppAnalytics, AppErrorReport } from "./contracts";
 import type { HubState } from "./hub";
@@ -44,6 +45,26 @@ describe("the cloud and app event contract", () => {
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it.each(["abcdef1234", "abcd".repeat(10)])("keeps the web release %s and only known lazy chunk positions", (build) => {
+  vi.useFakeTimers();
+  const requests = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(new Response()));
+  vi.stubGlobal("fetch", requests);
+  const metrics = new AppMetrics("web", () => build, () => grant);
+  metrics.update("a", { key, screen: "hub.billing" });
+  const stack = ["Billing-CO2JtoI1", "Vault-Bo4Mz-eK", "shell-12345678", "Private-12345678"]
+    .map((name) => `at private (https://private.example/assets/${name}.js:12:34)`).join("\n");
+  metrics.error("a", reportOf({ what: "Uncaught error", error: { message: "private", stack }, window: { width: 1, height: 1 } }, { platform: "web", build }, 0));
+  vi.advanceTimersByTime(1000);
+  const body = requests.mock.calls[0]?.[1].body;
+  if (typeof body !== "string") throw new Error("Missing analytics batch");
+  expect(body).not.toMatch(/private|example|CO2JtoI1|Bo4Mz-eK/iu);
+  expect(JSON.parse(body)).toMatchObject({ batch: [{}, {}, {
+    event: "$exception", properties: { release: build, $exception_list: [{ stacktrace: {
+      frames: ["shell.js", "Vault.js", "Billing.js"].map((filename) => ({ filename, lineno: 12, colno: 34 })),
+    } }] },
+  }] });
+});
 
 describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
   it("sends only with a live cloud grant and stops on refusal, workspace change or grant loss", async () => {
