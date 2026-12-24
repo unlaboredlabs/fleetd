@@ -8,7 +8,7 @@ use link::calls::pulls::{Act, Ask, Changes, Diff, Files, Heard, List, One, Pull,
 use link::json::Json;
 use link::model::{Bot, BotId, Command, Conn, Event};
 use link::wire::Wire;
-use rune::{Cx, El, Env, Runtime, Tx, el, row};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime, Tx, el, row};
 
 use super::model::{Item, checks, items, meta, moving};
 use super::words::{self, Tone};
@@ -223,6 +223,7 @@ fn window(rows: &[String]) -> (Runtime<App>, Receiver<Command>) {
     let list = format!(r#"{{"at":"2026-12-11T10:05:00Z","prs":[{}]}}"#, rows.join(","));
     hear(&mut s, Heard::List(bot(), None, Ok(of::<List>(&list))));
     let view = |s: &App, cx: &mut Cx<App>| -> El {
+        cx.press_on_return();
         let (tab, over) = (super::tab(s, cx), super::reviewers::layer(s, cx));
         el().w_full()
             .h_full()
@@ -270,6 +271,23 @@ fn acts(sent: &Receiver<Command>) -> Vec<Act> {
         _ => None,
     };
     asked(sent).into_iter().filter_map(act).collect()
+}
+
+#[test]
+fn arrows_go_from_row_to_row_and_enter_opens_the_one_they_are_on() {
+    let (mut rt, _sent) = window(&[row_json(""), row_json(r#""number":234"#), row_json(r#""number":235"#)]);
+    for key in [Key::Tab, Key::Down, Key::Down, Key::Up, Key::Enter] {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        draw(&mut rt);
+    }
+    let next = super::Name::Known(Pull {
+        number: 234,
+        ..pull()
+    });
+    assert_eq!(rt.state.screens.pulls.bots[&bot()].route.open, Some(next));
 }
 
 #[test]
@@ -429,12 +447,21 @@ fn one_files_lines_show_in_a_page_of_somebody_elses() {
     draw(&mut rt);
     press(&mut rt, "diff.retry.src/pay.ts");
     assert_eq!(asked(&sent), [first()]);
-    let diff = r#"{"headSha":"abc","total":1,"lines":[{"kind":"add","new":1,"text":"const paid = true;"}]}"#;
-    hear(&mut rt.state, heard(Ok(of::<Diff>(diff))));
+    let diff = r#"{"headSha":"abc","total":1,"lines":[{"kind":"add","new":1,"text":"const paid = true;"},{"kind":"add","new":2,"text":"    LONG"},{"kind":"context","new":3,"text":"}"}]}"#;
+    // Longer than the room after its indent, and shorter than two lines of it.
+    let long = "word".repeat(12);
+    let diff = diff.replace("\"total\":1", "\"total\":3").replace("LONG", &long);
+    hear(&mut rt.state, heard(Ok(of::<Diff>(&diff))));
     draw(&mut rt);
     assert!(rt.presented("diff.retry.src/pay.ts").is_none());
-    assert!(rt.presented("diff.rows").is_some());
     assert_eq!(asked(&sent), []);
+    let [x, y, w, h] = rt.presented("diff.rows").expect("its lines").0;
+    assert_eq!(h, 4.0 * 18.0, "a long word starts on the line of its indent");
+    rt.pointer_down(x + 100.0, y + 4.0);
+    rt.pointer_move(x + w - 4.0, y + h - 4.0);
+    rt.pointer_up(x + w - 4.0, y + h - 4.0);
+    let copied = rt.selected_text().unwrap_or_default();
+    assert!(copied.ends_with(&format!(";\n    {long}\n}}")), "a copy has its indent: {copied}");
 }
 
 #[test]

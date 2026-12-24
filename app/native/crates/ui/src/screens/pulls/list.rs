@@ -177,10 +177,8 @@ fn key(s: &App, i: usize) -> String {
     match item {
         Item::Group(label, _) => format!("group.{label}"),
         Item::Card(at) => held.cards[at].key(),
-        Item::Row(at) => {
-            let r = &held.rows[at];
-            format!("row.{}#{}", r.repo, r.number)
-        }
+        // The list puts this key over the row's own: arrows and a card's Back find a row by it.
+        Item::Row(at) => focus_key(&held.rows[at].pull()),
         Item::Fold(..) => "fold".into(),
         Item::Nothing => "nothing".into(),
         Item::More => "more".into(),
