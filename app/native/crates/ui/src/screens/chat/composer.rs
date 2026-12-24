@@ -63,6 +63,9 @@ pub(super) fn go(
     let now = s.shell.now.unwrap_or_else(crate::now);
     let client_id = format!("native-{now:x}-{}", chat.sent);
     chat.new = None;
+    if !files.is_empty() {
+        chat.outbox.insert(client_id.clone(), files.clone());
+    }
     let message = Message {
         id: client_id.clone(),
         author: Author::Human,
@@ -84,7 +87,13 @@ pub(super) fn go(
     };
     s.put(message);
     super::refresh(s);
-    tx.scroll_to_bottom(format!("{}.{bot}", super::LIST));
+    // An answer to something further up leaves you there; the capsule says that it went.
+    let chat = &mut s.screens.chat;
+    if chat.away && reply_to.is_some() {
+        chat.went = true;
+    } else {
+        tx.scroll_to_bottom(format!("{}.{bot}", super::LIST));
+    }
     s.send(Command::Send {
         bot,
         client_id,
@@ -175,7 +184,7 @@ fn paste(s: &mut State, held: &ClipboardContent, _: &mut Tx) -> bool {
     false
 }
 
-fn pick(_: &mut State, tx: &mut Tx) {
+pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
     tx.open_files(rune::FileDialogOptions::default(), |s: &mut State, got, tx| {
         if let Ok(Some(paths)) = got {
             read(s, &paths);
@@ -195,7 +204,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .gap(8.0)
         .pb(8.0)
         .children(fleet(bot, l))
-        .children(latest(s, cx, t));
+        .children(latest(s, t));
     let shade = el()
         .absolute(0.0, 0.0)
         .w_full()
@@ -264,6 +273,16 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
                     with.reply = None;
                 }
                 return true;
+            }
+            // Up in an empty box brings back the last thing you sent.
+            let plain = !(e.mods.shift || e.mods.alt || e.mods.cmd || e.mods.ctrl);
+            if e.key == Key::Up && plain && s.screens.chat.edit.text.is_empty() {
+                let mut mine = s.messages.iter().rev().filter(|m| m.mine);
+                if let Some(m) = mine.find(|m| !m.text.trim().is_empty()) {
+                    s.screens.chat.edit = TextEdit::new(&m.text);
+                    typed(s);
+                    return true;
+                }
             }
             false
         });
