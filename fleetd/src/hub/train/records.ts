@@ -541,6 +541,23 @@ export class ChangeRecords {
       .run(repo.toLowerCase(), JSON.stringify(kinds), JSON.stringify(live));
   }
 
+  /** Starts a `kind` of wait on something of `repo` that is no Change, named `id`. */
+  startRepoWait(id: string, repo: string, kind: string, head: string, nowMs: number): void {
+    this.db.conn
+      .query("INSERT OR IGNORE INTO train_waits (change_id, kind, repo, head, since_ms, state) VALUES (?1, ?2, ?3, ?4, ?5, 'waiting')")
+      .run(id, kind, repo.toLowerCase(), head, nowMs);
+  }
+
+  /** `repo`'s waits of `kind`, each with the id it is on. */
+  repoWaits(repo: string, kind: string): (Wait & { id: string })[] {
+    return this.db.conn
+      .query<{ change_id: string; head: string; since_ms: number; state: string }, [string, string]>(
+        "SELECT change_id, head, since_ms, state FROM train_waits WHERE repo = ?1 AND kind = ?2 ORDER BY since_ms",
+      )
+      .all(repo.toLowerCase(), kind)
+      .map((r) => ({ id: r.change_id, head: r.head, sinceMs: r.since_ms, state: r.state }));
+  }
+
   /** Ends every `kind` of wait in `state`, of any repo. */
   endWaitsIn(kind: string, state: string): void {
     this.db.conn.query("DELETE FROM train_waits WHERE kind = ?1 AND state = ?2").run(kind, state);
