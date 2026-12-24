@@ -240,6 +240,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Run(it) => adding::run(&mut mine.adds, it),
         Heard::Plan(it) => adding::plan(&mut mine.adds, it),
         it @ (Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_)) => joins::heard(mine, it),
+        // Its page comes with the next change.
+        Heard::Move(_) | Heard::Targets(_) | Heard::Signed(_) | Heard::Made(_) => {}
         Heard::Done(act, how) => done(s, act, how),
     }
 }
