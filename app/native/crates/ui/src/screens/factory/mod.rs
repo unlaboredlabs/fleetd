@@ -9,7 +9,6 @@ mod list;
 mod model;
 mod page;
 mod parts;
-pub mod plot;
 mod requests;
 mod slow;
 mod tiles;
@@ -191,7 +190,7 @@ impl State {
     }
 }
 
-fn clock(s: &App) -> i64 {
+pub(crate) fn clock(s: &App) -> i64 {
     let ms = |d: Duration| d.as_millis() as i64;
     s.shell
         .now
@@ -500,7 +499,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     col()
         .w_full()
         .h_full()
-        .child(top(s, cx, name, "What came out, and what it cost you", end))
+        .child(top(
+            s,
+            cx,
+            Vec::new(),
+            name,
+            "What came out, and what it cost you",
+            end,
+        ))
         .child(bar::filters(s, cx))
         .child(scroll)
         .children(card(page, cx))
