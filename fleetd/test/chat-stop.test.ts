@@ -84,6 +84,8 @@ test("Max's Stop ends what Max asked and not what Ada did, whose request the lea
     // The turn had written nothing yet.
     expect((await k.press(MAX)).stopped).toBe(true);
     expect(await k.kept()).toEqual(["Max stopped it"]);
+    // The status that goes with it has the same words, so the apps show them once.
+    expect(k.activity().at(-1)).toMatchObject({ kind: "stop", label: "Max stopped it", endsWait: true });
     expect(k.logged()).toEqual([["Max", "ok"]]);
     await k.ends("thread.interrupted");
     expect([ada, max].map(k.stopped)).toEqual([false, true]);
@@ -122,7 +124,7 @@ test("a Stop the computer doesn't confirm is an error that says so, keeps saying
     const asked = [k.asks(ADA, "Write the price list"), k.asks(MAX, "Rename every page")];
     await expect(k.press(MAX)).rejects.toThrow(NOT_STOPPED);
     expect(await k.kept()).toEqual(["Max pressed Stop, but it's still working"]);
-    expect(k.activity()).toEqual([expect.objectContaining({ label: NOT_STOPPED, tone: "warning" })]);
+    expect(k.activity()).toEqual([expect.objectContaining({ label: "Max pressed Stop, but it's still working", tone: "warning" })]);
     expect(k.activity()[0]!.endsWait).toBeUndefined();
     expect(asked.map(k.stopped)).toEqual([false, false]);
     // It went on to its end: nothing says it was stopped.

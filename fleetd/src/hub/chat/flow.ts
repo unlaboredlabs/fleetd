@@ -1127,10 +1127,11 @@ export function bindUnlistedUsageInputs(hub: Hub, thread: ThreadRef, request: st
 /** Who pressed Stop, as the chat's line says it: a name, or "You" on a one-person hub. */
 const stopperName = (hub: Hub, by: PersonRef | undefined) => (roster(hub.db).length === 0 ? "You" : by?.name ?? "Someone");
 
-/** The line a Stop keeps in the chat, and its row in the audit log. */
-function keepStop(hub: Hub, r: ProjectRef, by: Caller, lead: boolean | undefined, cancelled: number): void {
+/** The line a Stop keeps in the chat, which it gives back, and its row in the audit log. */
+function keepStop(hub: Hub, r: ProjectRef, by: Caller, lead: boolean | undefined, cancelled: number): string {
   const { person } = by;
-  chat(hub).add(r, { author: "system", stop: true, text: stopKept(stopperName(hub, person), lead, cancelled), ...(person ? { person } : {}) });
+  const text = stopKept(stopperName(hub, person), lead, cancelled);
+  chat(hub).add(r, { author: "system", stop: true, text, ...(person ? { person } : {}) });
   const bot = botOf(hub, r);
   const failed = lead === undefined;
   auditLog(hub).record({
@@ -1141,6 +1142,7 @@ function keepStop(hub: Hub, r: ProjectRef, by: Caller, lead: boolean | undefined
     outcome: failed ? "failed" : "ok",
     summary: failed ? `Tried to stop the bot "${bot?.name}", which went on working` : `Stopped the bot "${bot?.name}"`,
   });
+  return text;
 }
 
 /** Stops no computer confirmed, by lead thread: what is left to do if the turn still ends stopped (`stopLanded`). */
@@ -1195,8 +1197,8 @@ export async function stopLead(hub: Hub, r: ProjectRef, by?: Caller): Promise<bo
       if ((events(hub).latestOf("thread.interrupted", thread)?.seq ?? 0) < seq) {
         unconfirmed(hub).set(threadKey(thread), () => {
           finish();
-          if (by) keepStop(hub, r, by, true, 0);
-          chat(hub).activity(r, { kind: "stop", label: stopLine(true, 0, 0, []).text, endsWait: true });
+          const label = by ? keepStop(hub, r, by, true, 0) : stopLine(true, 0, 0, []).text;
+          chat(hub).activity(r, { kind: "stop", label, endsWait: true });
         });
         throw error;
       }
@@ -1253,9 +1255,11 @@ async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string |
 
 /** The chat and Activity say what a stop did and who pressed it; one the lead went on after is the caller's error too. */
 function tellStopped(hub: Hub, r: ProjectRef, by: Caller, done: Stopped): void {
-  if (done.any || done.lead === undefined) keepStop(hub, r, by, done.lead, done.agents);
+  const kept = done.any || done.lead === undefined ? keepStop(hub, r, by, done.lead, done.agents) : undefined;
+  // With nothing to say beyond the kept line, the status has its words, and the apps show them once (`keptStop`).
+  const label = kept !== undefined && done.text === stopLine(done.lead, done.agents, 0, []).text ? kept : done.text;
   // An interrupted turn is never asked again, so it ends the wait on the person's message. One still working doesn't.
-  chat(hub).activity(r, { kind: "stop", label: done.text, ...(done.lead === undefined ? { tone: "warning" } : { endsWait: true }) });
+  chat(hub).activity(r, { kind: "stop", label, ...(done.lead === undefined ? { tone: "warning" } : { endsWait: true }) });
   state(hub, r);
   if (done.lead === undefined) throw new ToolError("failed", done.text, "Press Stop again. If it keeps working, check that its computer is online.");
 }
