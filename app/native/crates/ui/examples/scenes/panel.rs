@@ -227,7 +227,8 @@ fn pins(s: &mut State) {
 fn simple(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-simple".into());
     *s = fixture::load(&name, "Home");
-    s.features.push("chat_find_pins".into());
+    s.features
+        .extend(["chat_find_pins", "browser_sessions"].map(String::from));
     let bot = s.open.clone().expect("a bot");
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
