@@ -1,14 +1,16 @@
 // "Let bots use this computer": shared types and plain formatting used by main, preload and renderer.
 // Desktop-only (macOS and Linux); the web app hides the setting and exposes no-op stubs.
 import type { HubId } from "./hubs";
+import type { PersonalComputerInputMode } from "./macPersonalScreen";
 
-/** A command or file action a lead is running on this computer right now. */
+/** A command, file, screen, or pointer/keyboard action a lead is running on this computer right now. */
 export interface PersonalComputerRun {
   readonly runId: string;
   readonly hub: HubId;
   readonly bot: string;
   readonly command: string;
   readonly startedAt: string;
+  readonly inputMode?: PersonalComputerInputMode;
 }
 
 /** Where the switch stands for one workspace. */
@@ -50,14 +52,33 @@ export type PersonalComputerActionResult =
 export type DesktopPlatform = "darwin" | "linux" | "win32" | "other";
 
 /** Plain short lines for the one-step confirmation sheet when turning the switch on. */
-export const personalComputerSheetLines = (): readonly string[] => [
-  "Your bots can run commands as you, and read and change your files.",
-  "Only for things you ask for, and only while fleetd is open.",
-  "People who share a bot with you can steer what it does here and read what it finds. A bot misled by a web page or a mail could do harm.",
-];
+export const personalComputerSheetLines = (platform: DesktopPlatform = "linux"): readonly string[] =>
+  platform === "darwin"
+    ? [
+        "Your bots can run commands as you, read and change your files, see your screen, and use your apps.",
+        "They leave fleetd, password fields, and macOS sign-in prompts alone. Only for things you ask for, and only while fleetd is open.",
+        "People who share a bot with you can steer what it does here and read what it finds. A bot misled by a web page or a mail could do harm.",
+      ]
+    : [
+        "Your bots can run commands as you, and read and change your files.",
+        "Only for things you ask for, and only while fleetd is open.",
+        "People who share a bot with you can steer what it does here and read what it finds. A bot misled by a web page or a mail could do harm.",
+      ];
 
-/** Plain note under the switch while it is off. */
+/** Plain note under the switch while it is off (Linux default; use `personalComputerOffLine(platform)` for macOS). */
 export const PERSONAL_COMPUTER_OFF_LINE = "They run commands and work with your files here, for things you ask.";
+
+/** Plain note under the switch while it is off, matching what this platform supports. */
+export const personalComputerOffLine = (platform: DesktopPlatform): string =>
+  platform === "darwin"
+    ? "They run commands, work with your files, and can see your screen and use apps here, for things you ask."
+    : PERSONAL_COMPUTER_OFF_LINE;
+
+/** Plain hint for the switch in Settings › General. */
+export const personalComputerHint = (platform: DesktopPlatform): string =>
+  platform === "darwin"
+    ? "Lets the leads of your bots run commands, use files, see your screen, and use apps on this Mac when working on your requests."
+    : "Lets the leads of your bots run commands and use files on this computer when working on your requests.";
 
 /** Plain note under the switch while it is on and idle, matching how the app closes on each system. */
 export const personalComputerOnNote = (platform: DesktopPlatform): string =>

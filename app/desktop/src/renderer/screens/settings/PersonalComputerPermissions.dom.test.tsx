@@ -67,6 +67,9 @@ describe("PersonalComputerPermissions", () => {
     expect(document.body.textContent).toContain("Studio Bot asked to see your screen");
     expect(document.body.textContent).toContain("Lets bots see your screen and the windows on it.");
     expect(document.body.textContent).toContain("Commands and files keep working without these.");
+    expect(document.body.textContent).toContain(
+      "Commands run by bots on this Mac share the Screen Recording and Accessibility permissions you grant to fleetd.",
+    );
     expect(document.body.textContent).toContain("Not now");
 
     const screenRow = requireElement(dialog.querySelector('[data-permission="screen_recording"]'), "screen row");

@@ -28,6 +28,7 @@ import type { CallOutcome } from "../shared/hub";
 import {
   generatePersonalComputerKeyPair,
   PersonalComputerManager,
+  resolvePackagedMacScreenHelperPath,
   spawnUtilityPersonalComputerChild,
   workspaceDataDir,
   type KeySeal,
@@ -1280,5 +1281,68 @@ describe("the helper's own process", () => {
     expect(order).toEqual(["trust", "run"]);
     vi.doUnmock("./trust");
     vi.doUnmock("../../../../fleetd/src/personal_computer/child.ts");
+  });
+});
+
+describe("macOS screen helper wiring, permissions, and pointer/keys tray state", () => {
+  it("resolves the packaged macOS screen helper beside Resources and passes it only on macOS", async () => {
+    const bundle = makeTempDir();
+    const resources = path.join(bundle, "Contents", "Resources");
+    const helpers = path.join(bundle, "Contents", "Helpers");
+    const bin = path.join(helpers, "fleetd-mac-screen");
+    fs.mkdirSync(resources, { recursive: true });
+    fs.mkdirSync(helpers, { recursive: true });
+    fs.writeFileSync(bin, "");
+
+    expect(resolvePackagedMacScreenHelperPath(resources)).toBe(bin);
+
+    const mac = setup({
+      platform: "darwin",
+      ports: { macScreenHelperPath: () => bin, selfBundleId: "sh.fleetd.app" },
+    });
+    await mac.manager.enable("h1");
+    expect(must(mac.spawned[0]).config.macScreenHelperPath).toBe(bin);
+    expect(must(mac.spawned[0]).config.selfBundleId).toBe("sh.fleetd.app");
+
+    const lin = setup({
+      platform: "linux",
+      ports: { macScreenHelperPath: () => bin, selfBundleId: "sh.fleetd.app" },
+    });
+    await lin.manager.enable("h1");
+    expect(must(lin.spawned[0]).config.macScreenHelperPath).toBeUndefined();
+    expect(must(lin.spawned[0]).config.selfBundleId).toBeUndefined();
+  });
+
+  it("forwards macOS permission_needed messages and preserves inputMode into the tray", async () => {
+    const { manager, spawned } = setup({ platform: "darwin" });
+    const { tray, created, menus } = makeFakeTray();
+    manager.onActiveChange((active) => tray.update(active));
+    const prompts: unknown[] = [];
+    manager.onPermissionNeeded((p) => prompts.push(p));
+
+    await manager.enable("h1");
+    const child = must(spawned[0]).child;
+    child.emit({ t: "ready" });
+    child.emit({
+      t: "permission_needed",
+      missing: ["screen_recording"],
+      botTitle: "Studio Bot",
+      action: "screenshot",
+    });
+    expect(prompts).toEqual([{ missing: ["screen_recording"], botTitle: "Studio Bot", action: "screenshot" }]);
+
+    // When both a command and a pointer_keys run are active, the menu bar highlights Pointer & keys.
+    child.emit({
+      t: "state",
+      connected: true,
+      runs: [
+        { runId: "r_cmd", botTitle: "Build", summary: "npm test", startedAt: "2026-12-24T14:00:00.000Z", inputMode: "command" },
+        { runId: "r_ptr", botTitle: "Studio", summary: "Drag in Figma", startedAt: "2026-12-24T14:00:01.000Z", inputMode: "pointer_keys" },
+      ],
+    });
+    expect(manager.active().runs.find((r) => r.runId === "r_ptr")?.inputMode).toBe("pointer_keys");
+    expect(tray.state().title).toBe(" Studio · Pointer & keys +1");
+    expect(must(created[0]).tooltip).toContain("Studio is using your pointer and keyboard");
+    expect(menus.at(-1)?.some((m) => m.label === "Studio is using your pointer and keyboard")).toBe(true);
   });
 });

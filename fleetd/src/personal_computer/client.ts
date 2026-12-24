@@ -61,6 +61,8 @@ export type PersonalComputerClientOptions = {
   reconnectMaxMs?: number;
   /** Optional macOS screen controller override (used by tests to inject a stub helper transport). */
   macScreen?: MacScreenController;
+  /** Override idle release timeout for held mouse buttons / keys (ms). Default 30_000. */
+  heldIdleMs?: number;
   onState?: (state: { connected: boolean; runs: PcActiveWork[]; error?: string }) => void;
   onRevoked?: (reason: string) => void;
   /** After a Stop by the person: something these bots started may still be running. */
@@ -221,8 +223,15 @@ export class PersonalComputerClient {
         platform: this.config.platform,
         computerName: this.config.name,
         ...(this.config.macScreenHelperPath !== undefined ? { helperPath: this.config.macScreenHelperPath } : {}),
+        ...(this.config.parentPid > 1 ? { selfPid: this.config.parentPid } : {}),
+        ...(this.config.selfBundleId !== undefined ? { selfBundleId: this.config.selfBundleId } : {}),
+        ...(this.opts.heldIdleMs !== undefined ? { heldIdleMs: this.opts.heldIdleMs } : {}),
         onPermissionNeeded: (missing, botTitle, action) => {
           this.opts.onPermissionNeeded?.({ missing, botTitle, action });
+        },
+        onHeldReleased: () => {
+          this.heldInputMeta = undefined;
+          this.publishState();
         },
       });
     }
@@ -488,6 +497,17 @@ export class PersonalComputerClient {
           this.opts.onRevoked?.(reason || "personal computer access revoked");
         });
         return;
+      }
+
+      // Never leave a mouse button or key held down if the workspace link drops.
+      if (this.macScreen) {
+        this.heldInputMeta = undefined;
+        void this.macScreen
+          .releaseOnDisconnect()
+          .then((released) => {
+            if (released && !this.stopped) this.publishState();
+          })
+          .catch(() => {});
       }
 
       this.opts.onState?.({
@@ -787,6 +807,10 @@ export class PersonalComputerClient {
         : undefined;
     if (explicitTarget) this.lastScreenTarget = explicitTarget;
     const target = explicitTarget ?? this.lastScreenTarget;
+    const countLabel = (s: string): string => {
+      const n = Array.from(s).length;
+      return n === 1 ? "1 character" : `${n} characters`;
+    };
     const summary =
       frame.t === "pc_screen_input"
         ? pcScreenInputBannerSummary(frame.inputKind, {
@@ -799,7 +823,11 @@ export class PersonalComputerClient {
               ? [frame.app, frame.windowTitle].filter(Boolean).join(" · ")
               : frame.t === "pc_screen_tree"
                 ? [frame.app, frame.windowTitle, frame.root].filter(Boolean).join(" · ")
-                : `${frame.act} ${frame.ref}${frame.option ? ` (${frame.option})` : ""}`,
+                : frame.act === "choose" && frame.option !== undefined
+                  ? `${frame.act} ${frame.ref}: ${countLabel(frame.option)}`
+                  : frame.act === "type" && frame.text !== undefined
+                    ? `${frame.act} ${frame.ref}: ${countLabel(frame.text)}`
+                    : `${frame.act} ${frame.ref}`,
           );
     const inputMode: PcInputMode = frame.t === "pc_screen_input" ? "pointer_keys" : "screen";
     const controller = this.getMacScreen();
