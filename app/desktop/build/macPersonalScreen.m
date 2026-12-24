@@ -442,17 +442,6 @@ static NSArray<NSRunningApplication *> *liveRunningApps(void) {
   return byPid.allValues;
 }
 
-static BOOL appMatchesQuery(NSRunningApplication *app, NSString *query) {
-  if (!app || !query) return NO;
-  NSString *needle = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  if (needle.length == 0) return YES;
-  if (app.bundleIdentifier && [app.bundleIdentifier caseInsensitiveCompare:needle] == NSOrderedSame) return YES;
-  if (app.localizedName && [app.localizedName caseInsensitiveCompare:needle] == NSOrderedSame) return YES;
-  if (app.localizedName && [app.localizedName rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-  if (app.bundleIdentifier && [app.bundleIdentifier rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-  return NO;
-}
-
 static NSString *focusedWindowTitleForApp(NSRunningApplication *app) {
   if (!app || app.processIdentifier <= 0) return nil;
   AXUIElementRef appEl = AXUIElementCreateApplication(app.processIdentifier);
@@ -467,6 +456,159 @@ static NSString *focusedWindowTitleForApp(NSRunningApplication *app) {
   }
   CFRelease(appEl);
   return title;
+}
+
+static NSString *axWindowTitleForElement(AXUIElementRef el) {
+  if (!el) return nil;
+  NSString *role = axCopyString(el, kAXRoleAttribute);
+  if ([role isEqualToString:@"AXWindow"] || [role isEqualToString:@"AXSheet"] || [role isEqualToString:@"AXDialog"]) {
+    return axCopyString(el, kAXTitleAttribute);
+  }
+  CFTypeRef winRef = NULL;
+  if (AXUIElementCopyAttributeValue(el, kAXWindowAttribute, &winRef) == kAXErrorSuccess && winRef) {
+    NSString *title = nil;
+    if (CFGetTypeID(winRef) == AXUIElementGetTypeID()) {
+      title = axCopyString((AXUIElementRef)winRef, kAXTitleAttribute);
+    }
+    CFRelease(winRef);
+    if (title) return title;
+  }
+  AXUIElementRef cur = el;
+  CFRetain(cur);
+  for (int depth = 0; depth < 12; depth++) {
+    CFTypeRef parentRef = NULL;
+    if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parentRef) != kAXErrorSuccess || !parentRef) {
+      CFRelease(cur);
+      return nil;
+    }
+    CFRelease(cur);
+    if (CFGetTypeID(parentRef) != AXUIElementGetTypeID()) {
+      CFRelease(parentRef);
+      return nil;
+    }
+    cur = (AXUIElementRef)parentRef;
+    NSString *r = axCopyString(cur, kAXRoleAttribute);
+    if ([r isEqualToString:@"AXWindow"] || [r isEqualToString:@"AXSheet"] || [r isEqualToString:@"AXDialog"]) {
+      NSString *title = axCopyString(cur, kAXTitleAttribute);
+      CFRelease(cur);
+      return title;
+    }
+  }
+  CFRelease(cur);
+  return nil;
+}
+
+static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSString **outTitle) {
+  if (outPid) *outPid = 0;
+  if (outTitle) *outTitle = nil;
+  CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(
+    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+    kCGNullWindowID
+  );
+  if (!winInfosRef) return NO;
+  NSArray *winInfos = CFBridgingRelease(winInfosRef);
+  for (NSDictionary *info in winInfos) {
+    NSNumber *layerNum = info[(id)kCGWindowLayer];
+    if (layerNum && layerNum.intValue < 0) continue;
+    NSNumber *alphaNum = info[(id)kCGWindowAlpha];
+    if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
+    NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
+    if (!pidNum) continue;
+    pid_t pid = (pid_t)pidNum.intValue;
+    if (filterPid > 0 && pid != filterPid) continue;
+    NSDictionary *boundsDict = info[(id)kCGWindowBounds];
+    if (![boundsDict isKindOfClass:[NSDictionary class]]) continue;
+    CGRect rect = CGRectZero;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) continue;
+    if (!CGRectContainsPoint(rect, pt)) continue;
+    if (outPid) *outPid = pid;
+    if (outTitle) {
+      NSString *name = info[(id)kCGWindowName];
+      *outTitle = [name isKindOfClass:[NSString class]] ? name : nil;
+    }
+    return YES;
+  }
+  return NO;
+}
+
+static NSDictionary *checkFrontmostTarget(pid_t expectedPid, NSString *appQuery, NSString *winQuery) {
+  if (expectedPid <= 0 && winQuery.length == 0) return nil;
+  NSRunningApplication *front = liveFrontmostApp();
+  if (expectedPid > 0 && (!front || front.processIdentifier != expectedPid)) {
+    return @{
+      @"ok": @NO,
+      @"code": @"target_mismatch",
+      @"error": [NSString stringWithFormat:@"Cannot send input to \"%@\" because \"%@\" is currently in front. Focus the target app first or use screen_act.", appQuery ?: @"the requested app", front.localizedName ?: @"another app"],
+    };
+  }
+  if (winQuery.length > 0) {
+    NSString *focusedTitle = focusedWindowTitleForApp(front);
+    if (!focusedTitle || [focusedTitle rangeOfString:winQuery options:NSCaseInsensitiveSearch].location == NSNotFound) {
+      return @{
+        @"ok": @NO,
+        @"code": @"target_mismatch",
+        @"error": [NSString stringWithFormat:@"Cannot send input to window \"%@\" because \"%@\" is currently focused.", winQuery, focusedTitle ?: @"another window"],
+      };
+    }
+  }
+  return nil;
+}
+
+static NSDictionary *verifyPointInputTarget(CGPoint pt, pid_t expectedPid, NSString *appQuery, NSString *winQuery) {
+  if (expectedPid <= 0 && winQuery.length == 0) return nil;
+  pid_t hitPid = 0;
+  NSString *hitWinTitle = nil;
+  BOOL gotHit = NO;
+
+  AXUIElementRef sys = AXUIElementCreateSystemWide();
+  if (sys) {
+    AXUIElementRef hit = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(sys, (float)pt.x, (float)pt.y, &hit);
+    CFRelease(sys);
+    if (err == kAXErrorSuccess && hit) {
+      AXUIElementGetPid(hit, &hitPid);
+      if (winQuery.length > 0) {
+        hitWinTitle = axWindowTitleForElement(hit);
+      }
+      CFRelease(hit);
+      gotHit = (hitPid > 0);
+    }
+  }
+
+  if (!gotHit) {
+    gotHit = topmostWindowAtPoint(pt, 0, &hitPid, &hitWinTitle);
+  } else if (winQuery.length > 0 && hitWinTitle.length == 0) {
+    NSString *cgTitle = nil;
+    if (topmostWindowAtPoint(pt, hitPid, NULL, &cgTitle)) {
+      hitWinTitle = cgTitle;
+    }
+  }
+
+  if (!gotHit) {
+    return @{
+      @"ok": @NO,
+      @"code": @"target_mismatch",
+      @"error": [NSString stringWithFormat:@"Cannot send pointer input to \"%@\" because (%.0f, %.0f) does not hit that target.", appQuery ?: winQuery ?: @"the requested target", pt.x, pt.y],
+    };
+  }
+  if (expectedPid > 0 && hitPid != expectedPid) {
+    NSRunningApplication *hitApp = [NSRunningApplication runningApplicationWithProcessIdentifier:hitPid];
+    return @{
+      @"ok": @NO,
+      @"code": @"target_mismatch",
+      @"error": [NSString stringWithFormat:@"Cannot send pointer input to \"%@\" because (%.0f, %.0f) is over \"%@\".", appQuery ?: @"the requested app", pt.x, pt.y, hitApp.localizedName ?: @"another app"],
+    };
+  }
+  if (winQuery.length > 0) {
+    if (!hitWinTitle || [hitWinTitle rangeOfString:winQuery options:NSCaseInsensitiveSearch].location == NSNotFound) {
+      return @{
+        @"ok": @NO,
+        @"code": @"target_mismatch",
+        @"error": [NSString stringWithFormat:@"Cannot send pointer input to window \"%@\" because (%.0f, %.0f) is over \"%@\".", winQuery, pt.x, pt.y, hitWinTitle ?: @"another window"],
+      };
+    }
+  }
+  return nil;
 }
 
 static NSRunningApplication *findRunningApp(NSString *query) {
@@ -1429,11 +1571,7 @@ static NSDictionary *cmdAct(NSDictionary *req) {
         NSString *nextValue = [existing stringByAppendingString:text];
         err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)nextValue);
       }
-      if (err != kAXErrorSuccess) {
-        // Either reading the full value failed or setting kAXValueAttribute failed:
-        // insert at caret without overwriting existing text, and refuse otherwise.
-        err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)text);
-      }
+      // Never fall back to kAXSelectedTextAttribute on append: setting selected text overwrites any active selection.
     }
     if (err != kAXErrorSuccess) {
       return @{
@@ -1642,26 +1780,23 @@ static NSDictionary *cmdInput(NSDictionary *req) {
   NSString *winQuery = [req[@"windowTitle"] isKindOfClass:[NSString class]]
     ? [req[@"windowTitle"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
     : nil;
-  if (![kind isEqualToString:@"mouse_up"] && ![kind isEqualToString:@"key_up"] &&
-      (appQuery.length > 0 || winQuery.length > 0)) {
-    NSRunningApplication *front = liveFrontmostApp();
-    if (appQuery.length > 0 && (!front || !appMatchesQuery(front, appQuery))) {
-      return @{
-        @"ok": @NO,
-        @"code": @"target_mismatch",
-        @"error": [NSString stringWithFormat:@"Cannot send input to \"%@\" because \"%@\" is currently in front. Focus the target app first or use screen_act.", appQuery, front.localizedName ?: @"another app"],
-      };
-    }
-    if (winQuery.length > 0) {
-      NSString *focusedTitle = focusedWindowTitleForApp(front);
-      if (!focusedTitle || [focusedTitle rangeOfString:winQuery options:NSCaseInsensitiveSearch].location == NSNotFound) {
+  pid_t targetPid = 0;
+  BOOL isReleaseKind = [kind isEqualToString:@"mouse_up"] || [kind isEqualToString:@"key_up"];
+  if (!isReleaseKind && (appQuery.length > 0 || winQuery.length > 0)) {
+    if (appQuery.length > 0) {
+      NSRunningApplication *resolved = findRunningApp(appQuery);
+      if (!resolved) {
+        NSRunningApplication *front = liveFrontmostApp();
         return @{
           @"ok": @NO,
           @"code": @"target_mismatch",
-          @"error": [NSString stringWithFormat:@"Cannot send input to window \"%@\" because \"%@\" is currently focused.", winQuery, focusedTitle ?: @"another window"],
+          @"error": [NSString stringWithFormat:@"Cannot send input to \"%@\" because it is not running (\"%@\" is currently in front).", appQuery, front.localizedName ?: @"another app"],
         };
       }
+      targetPid = resolved.processIdentifier;
     }
+    NSDictionary *focusErr = checkFrontmostTarget(targetPid, appQuery, winQuery);
+    if (focusErr) return focusErr;
   }
 
   BOOL hasX = [req[@"x"] isKindOfClass:[NSNumber class]];
@@ -1672,7 +1807,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     return @{ @"ok": @NO, @"code": @"invalid", @"error": @"button must be left, right, or middle." };
   }
 
-  // Pointer actions: guard against clicking/dragging onto a password field or protected auth dialog.
+  // Pointer actions: guard against clicking/dragging onto a password field, protected auth dialog, or wrong target.
   if ([kind isEqualToString:@"click"] || [kind isEqualToString:@"double_click"] || [kind isEqualToString:@"right_click"] ||
       [kind isEqualToString:@"move"] || [kind isEqualToString:@"drag"] || [kind isEqualToString:@"mouse_down"] || [kind isEqualToString:@"mouse_up"]) {
     if (!hasX || !hasY) {
@@ -1687,6 +1822,10 @@ static NSDictionary *cmdInput(NSDictionary *req) {
           @"error": isSec ? @"Password and secure fields are left alone." : @"System login and security prompts are left alone.",
         };
       }
+    }
+    if (![kind isEqualToString:@"mouse_up"] && (targetPid > 0 || winQuery.length > 0)) {
+      NSDictionary *ptErr = verifyPointInputTarget(pt, targetPid, appQuery, winQuery);
+      if (ptErr) return ptErr;
     }
   }
 
@@ -1707,6 +1846,13 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       if (atomic_load(&gStopRequested)) {
         releaseAllHeldInput();
         return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+      }
+      if (c > 1 && (targetPid > 0 || winQuery.length > 0)) {
+        NSDictionary *ptErr = verifyPointInputTarget(pt, targetPid, appQuery, winQuery);
+        if (ptErr) {
+          releaseAllHeldInput();
+          return ptErr;
+        }
       }
       CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(useBtn), pt, cgMouseButton(useBtn));
       if (down) {
@@ -1767,6 +1913,10 @@ static NSDictionary *cmdInput(NSDictionary *req) {
         @"error": isSec ? @"Password and secure fields are left alone." : @"System login and security prompts are left alone.",
       };
     }
+    if (targetPid > 0 || winQuery.length > 0) {
+      NSDictionary *endErr = verifyPointInputTarget(endPt, targetPid, appQuery, winQuery);
+      if (endErr) return endErr;
+    }
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
@@ -1804,6 +1954,16 @@ static NSDictionary *cmdInput(NSDictionary *req) {
   }
 
   if ([kind isEqualToString:@"scroll"]) {
+    if (targetPid > 0 || winQuery.length > 0) {
+      CGPoint checkPt = pt;
+      if (!hasX || !hasY) {
+        CGEventRef posEv = CGEventCreate(NULL);
+        checkPt = posEv ? CGEventGetLocation(posEv) : CGPointZero;
+        if (posEv) CFRelease(posEv);
+      }
+      NSDictionary *ptErr = verifyPointInputTarget(checkPt, targetPid, appQuery, winQuery);
+      if (ptErr) return ptErr;
+    }
     if (hasX && hasY) {
       CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
       if (mv) {
@@ -1897,10 +2057,21 @@ static NSDictionary *cmdInput(NSDictionary *req) {
         releaseAllHeldInput();
         return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
       }
-      // Re-check secure focus on every chunk in case focus shifted into a password box mid-typing.
+      // Re-check protected app, secure focus, and explicit target on every chunk in case focus shifted mid-typing.
+      if (frontmostAppIsProtected()) {
+        releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+      }
       if (focusedElementIsSecure()) {
         releaseAllHeldInput();
         return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
+      }
+      if (targetPid > 0 || winQuery.length > 0) {
+        NSDictionary *midErr = checkFrontmostTarget(targetPid, appQuery, winQuery);
+        if (midErr) {
+          releaseAllHeldInput();
+          return midErr;
+        }
       }
       NSUInteger chunk = MIN((NSUInteger)16, len - idx);
       UniChar buf[16];
@@ -1920,7 +2091,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       idx += chunk;
       if (idx < len) usleep(15 * 1000);
     }
-    return @{ @"ok": @YES, @"inputKind": kind, @"length": @(len) };
+    return @{ @"ok": @YES, @"inputKind": kind, @"length": @(len), @"held": @(hasAnyHeldInput()) };
   }
 
   return @{ @"ok": @NO, @"code": @"invalid", @"error": [NSString stringWithFormat:@"Unknown inputKind \"%@\".", kind] };

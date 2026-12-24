@@ -452,4 +452,49 @@ describe("MacScreenController", () => {
     expect(r2.stoppedByPerson).toBeUndefined();
     expect(r2.error).toBe(PC_REFUSE.stoppedByLead);
   });
+
+  test("Node timeout escalation with queued input (M17)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-helper-sigkill-"));
+    try {
+      const bin = join(dir, "sigterm-ignore-helper.py");
+      writeFileSync(
+        bin,
+        [
+          "#!/usr/bin/env python3",
+          "import sys, signal, json",
+          "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+          "for line in sys.stdin:",
+          '    r = json.loads(line)',
+          '    if r["cmd"] == "tree":',
+          "        signal.pause()",
+          '    print(json.dumps({"id": r["id"], "ok": True}), flush=True)',
+          '    if r["cmd"] == "quit":',
+          "        break",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(bin, 0o755);
+
+      const transport = new ProcessMacScreenTransport(bin);
+      const ctrl = new MacScreenController({
+        platform: "macos",
+        computerName: "My Mac",
+        transport,
+        timeoutMs: 250,
+      });
+
+      const [first, second] = await Promise.all([
+        ctrl.handle({ t: "pc_screen_tree", id: "a", runId: "a", botTitle: "Docs", app: "TextEdit" }),
+        ctrl.handle({ t: "pc_screen_input", id: "b", runId: "b", botTitle: "Docs", inputKind: "click", x: 12, y: 14 }),
+      ]);
+      await ctrl.shutdown();
+
+      expect(first.error).toContain("Timed out");
+      expect(second.error).toBeUndefined();
+      expect(second.t).toBe("pc_screen_input_result");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -58,14 +58,16 @@ export function resolveMacScreenHelperPath(configured?: string): string | undefi
 export class ProcessMacScreenTransport implements MacScreenTransport {
   private readonly helperPath: string;
   private proc: ChildProcess | null = null;
-  private buf = "";
-  private pending = new Map<
-    string,
-    {
-      resolve: (res: MacScreenHelperResponse) => void;
-      reject: (err: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
-    }
+  private pendingByProc = new WeakMap<
+    ChildProcess,
+    Map<
+      string,
+      {
+        resolve: (res: MacScreenHelperResponse) => void;
+        reject: (err: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >
   >();
 
   constructor(helperPath: string) {
@@ -78,17 +80,26 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    const pending = new Map<
+      string,
+      {
+        resolve: (res: MacScreenHelperResponse) => void;
+        reject: (err: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >();
+    this.pendingByProc.set(child, pending);
     this.proc = child;
-    this.buf = "";
+    let buf = "";
 
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
-      this.buf += chunk;
+      buf += chunk;
       for (;;) {
-        const idx = this.buf.indexOf("\n");
+        const idx = buf.indexOf("\n");
         if (idx < 0) break;
-        const line = this.buf.slice(0, idx).trim();
-        this.buf = this.buf.slice(idx + 1);
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
         if (!line) continue;
         let parsed: MacScreenHelperResponse;
         try {
@@ -98,9 +109,9 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
         }
         const id = typeof parsed.id === "string" ? parsed.id : undefined;
         if (id) {
-          const entry = this.pending.get(id);
+          const entry = pending.get(id);
           if (entry) {
-            this.pending.delete(id);
+            pending.delete(id);
             clearTimeout(entry.timer);
             entry.resolve(parsed);
           }
@@ -110,8 +121,8 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
 
     const onEnd = (why: string) => {
       if (this.proc === child) this.proc = null;
-      for (const [id, entry] of this.pending) {
-        this.pending.delete(id);
+      for (const [id, entry] of pending) {
+        pending.delete(id);
         clearTimeout(entry.timer);
         entry.reject(new Error(why));
       }
@@ -126,22 +137,24 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
 
   send(req: MacScreenHelperRequest, timeoutMs: number): Promise<MacScreenHelperResponse> {
     const child = this.ensureProc();
-    if (!child.stdin || !child.stdin.writable) {
+    const pending = this.pendingByProc.get(child);
+    if (!pending || !child.stdin || !child.stdin.writable) {
       return Promise.reject(new Error("Mac screen helper stdin is closed."));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(req.id);
+        pending.delete(req.id);
+        if (this.proc === child) this.proc = null;
         void this.terminateChild(child).finally(() => {
           reject(new Error("Timed out waiting for the Mac screen helper."));
         });
       }, timeoutMs);
-      this.pending.set(req.id, { resolve, reject, timer });
+      pending.set(req.id, { resolve, reject, timer });
       child.stdin!.write(`${JSON.stringify(req)}\n`, "utf8", (err) => {
         if (err) {
-          const entry = this.pending.get(req.id);
+          const entry = pending.get(req.id);
           if (entry) {
-            this.pending.delete(req.id);
+            pending.delete(req.id);
             clearTimeout(entry.timer);
             reject(err);
           }
@@ -175,7 +188,8 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
   async close(): Promise<void> {
     const child = this.proc;
     if (!child || child.exitCode !== null) return;
-    if (child.stdin?.writable && this.pending.size === 0) {
+    const pendingCount = this.pendingByProc.get(child)?.size ?? 0;
+    if (child.stdin?.writable && pendingCount === 0) {
       try {
         await this.send({ id: `quit_${Date.now()}`, cmd: "quit" }, 1500);
       } catch {
@@ -186,10 +200,16 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
   }
 
   private terminateChild(child: ChildProcess): Promise<void> {
+    if (this.proc === child) this.proc = null;
     if (child.exitCode !== null) return Promise.resolve();
     return new Promise((resolve) => {
+      let settled = false;
+      let forceDoneTimer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(killTimer);
+        if (forceDoneTimer) clearTimeout(forceDoneTimer);
         resolve();
       };
       child.once("exit", done);
@@ -208,9 +228,11 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
         try {
           child.kill("SIGKILL");
         } catch {
-          // ignore
+          done();
+          return;
         }
-        resolve();
+        // Wait for the killed process to exit before resolving; fall back only if the OS never reaps it.
+        forceDoneTimer = setTimeout(done, 1000);
       }, 1500);
     });
   }
