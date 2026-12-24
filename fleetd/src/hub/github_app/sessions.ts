@@ -276,10 +276,11 @@ export async function deliver(hub: Hub, r: ProjectRef, order: WorkstreamId, repo
 
 /**
  * The access of the token a task of `kind` launched on `machine` gets: a writer's, or a read one for a task that only
- * reads or reviews. A node from before read tokens holds one an order, which that task reads as before.
+ * reads or reviews. A node from before read tokens holds one an order, which that task reads as before; a node that is
+ * offline now isn't taken for one.
  */
 export const accessFor = (hub: Hub, machine: MachineId, kind: TaskKind): RepoAccess =>
-  kind !== "write" && seams.nodeCan(hub, machine, CAP_REPO_ACCESS) ? "read" : "write";
+  kind !== "write" && !seams.nodeLacks(hub, machine, CAP_REPO_ACCESS) ? "read" : "write";
 
 /** `deliver`, for a task launched in the checkout `on`. */
 export async function deliverOn(
@@ -364,8 +365,9 @@ async function hand(
     } else if (writer) {
       throw new Error(`${GITHUB_CONNECT_REFUSAL} Its starter connects GitHub in Settings › Account › GitHub`);
     } else {
-      // A reader or reviewer opens no PR: it goes on, but never on a token of theirs taken back.
-      const k = keptAt(hub, pending);
+      // A reader or reviewer opens no PR: it goes on, but never on a token of theirs taken back. The order's first one
+      // that only reads, where its writer's was taken back, holds the same placeholder.
+      const k = keptAt(hub, pending) ?? (access === "read" && keptAt(hub, { ...pending, access: "write" }) ? { ...pending, blocked: false } : undefined);
       if (k) await blockAt(hub, k, { kind: "disconnected" });
       return true;
     }

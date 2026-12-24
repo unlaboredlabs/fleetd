@@ -17,6 +17,7 @@ import { TOKEN_PENDING, UNRENEWED_TOKEN } from "../src/hub/github_app/session_ru
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
 import { CAP_REPO_ACCESS } from "../src/shared/node_link.ts";
+import { seenBy } from "../src/shared/repo_access.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import type { Grant } from "../src/shared/contracts.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
@@ -484,6 +485,10 @@ test("an agent that only reads or reviews gets a token of its own that can only 
   await githubApps(l.hub).test();
   const n1 = node(l, "devbox");
   expect([accessFor(l.hub, "devbox", "write"), accessFor(l.hub, "devbox", "read"), accessFor(l.hub, "devbox", "review")]).toEqual(["write", "read", "read"]);
+  // A node offline at a launch isn't taken for one from before read tokens: its task still only reads.
+  n1.state.online = false;
+  expect([accessFor(l.hub, "devbox", "write"), accessFor(l.hub, "devbox", "read"), accessFor(l.hub, "devbox", "review")]).toEqual(["write", "read", "read"]);
+  n1.state.online = true;
   // The App's own token, for an order nobody's GitHub stands behind.
   const { r, w } = order(l, "devbox", "acme/web");
   await deliver(l.hub, r, w, undefined, true, "write");
@@ -574,6 +579,33 @@ test("a token GitHub made with more than was asked is revoked, never handed to a
   l.fake.widen = undefined;
   await deliver(l.hub, theirs.r, theirs.w, undefined, false, "read");
   expect(l.fake.scoped.get(n1.got.at(-1)!.token)?.permissions).toEqual(READER);
+});
+
+test("an order's first reviewer, launched after its starter disconnected, holds the placeholder GitHub refuses, as its writer does", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const { r, w } = order(l, "devbox", "acme/web", sam.person!.personId);
+  await deliverAtLaunch(l.hub, r, w, undefined, true, r);
+  await call(l, sam, "github_disconnect");
+  const access = accessFor(l.hub, "devbox", "review");
+  expect(access).toBe("read");
+  await deliverAtLaunch(l.hub, r, w, undefined, false, r, access);
+  const held: Record<string, string> = {};
+  for (const g of n1.got) held[g.name] = g.token;
+  expect(seenBy(held, true).GH_TOKEN).toBe(BLOCKED_TOKEN);
+  expect(seenBy(held, false).GH_TOKEN).toBe(BLOCKED_TOKEN);
+  expect(kept(l.hub).map((k) => [k.access, k.blocked])).toEqual([["write", true], ["read", true]]);
+  // Connected again, the sweep hands each its own back: the reviewer's only reads.
+  await call(l, sam, "github_connect", connectInput());
+  l.clock.advance(ASK_GAP_MS);
+  await renew(l.hub);
+  for (const g of n1.got) held[g.name] = g.token;
+  expect(l.fake.scoped.get(seenBy(held, true).GH_TOKEN!)?.permissions).toEqual(READER);
+  expect(l.fake.scoped.get(seenBy(held, false).GH_TOKEN!)?.permissions).toEqual(WRITER);
 });
 
 test("a token is asked with no more than the installation was given; a node from before read tokens keeps one an order", async () => {
