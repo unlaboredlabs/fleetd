@@ -121,7 +121,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
     writer: !!row.local.branch, model: spec.model, effort, args: codex.args(), config: driver.threadConfig() });
   const pid = await opened.promise;
   return HostLink.open({
-    registration: { protocol: PROTOCOL, pid, hostPid: pid, marker: dispatchId, leadGroup: true },
+    registration: { protocol: PROTOCOL, pid, hostPid: pid, marker: dispatchId, leadGroup: true, routineJoins: true },
     dial: async handlers => {
       host = handlers;
       if (socket.destroyed) throw new Error("Offline Bench host closed");

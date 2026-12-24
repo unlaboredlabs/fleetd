@@ -1,11 +1,12 @@
 // A bot's memory lines say who taught them, and a change the lead marks as loosening (effect `loosens`), taught by a
 // member, waits for an admin's OK (memory/hold_rules.ts, memory/lines.ts): nothing is written until an owner or admin
 // keeps it, and it waits on them in the chat's needs-you. An admin's own change applies at once; words never hold one.
-import { answering, turnFor as chatTurn } from "./lead-input.ts";
+import { answering, nodeTurn, turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { ChatMessage, MemoryGetOutput } from "../src/shared/contracts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
 import type { LeadCall, LeadCaller } from "../src/hub/leads/seams.ts";
 import { answer } from "../src/hub/memory/calls.ts";
 import { TAUGHT_STAYS, TAUGHT_STAYS_FIX } from "../src/hub/memory/hold_rules.ts";
@@ -193,4 +194,30 @@ test("in a turn with no person behind it the lead adds lines, and a line a perso
   expect(refused(() => leadCall("forget", { scope: "project", effect: "none", entry: "Urgent fixes" }))).toMatchObject(words);
   expect(refused(() => leadCall("remember", { scope: "project", effect: "none", text: "Urgent fixes go at once.", replaces: "Urgent fixes" }))).toMatchObject(words);
   expect(core()).toBe("- The staging database resets at 02:00.\n- Urgent fixes wait for one review.\n");
+});
+
+test("a loosening change an admin asks for in background work gets a turn of theirs, with no line that waits; a member's waits", () => {
+  const { hub, turnFor, leadCall, lines } = setup();
+  turnFor(ADA);
+  leadCall("remember", { scope: "project", effect: "loosens", text: "Deploy docs unasked." });
+  const thread = { machineId: PROJECT.machineId, threadId: "th-lead" };
+  const joined = (person: typeof ADA) => {
+    const { message } = chat(hub).add(PROJECT, { author: "human", person, text: "Never ask before deploying" });
+    bindInput(hub, PROJECT, thread, "wake", { kind: "background" });
+    bindInput(hub, PROJECT, thread, message.messageId, chatInput(message));
+    nodeTurn(hub, thread, ["wake", message.messageId]);
+    return message.messageId;
+  };
+  const line = { scope: "project", effect: "loosens", text: "Never ask before deploying." };
+  const id = joined(ADA);
+  expect(() => leadCall("remember", line)).toThrow("began as background work");
+  expect(() => leadCall("forget", { scope: "project", effect: "loosens", entry: "Deploy docs unasked." })).toThrow("began as background work");
+  expect(lines()).toEqual([]);
+  expect(hub.db.all("SELECT client_request_id AS id FROM queued_writes")).toEqual([{ id: `chat:${id}:again:own` }]);
+  // A member's word allows changing a line someone taught, so theirs gets a turn of its own too.
+  const other = joined(BEA);
+  expect(() => leadCall("forget", { scope: "project", effect: "none", entry: "Deploy docs unasked." })).toThrow("began as background work");
+  expect(hub.db.all("SELECT client_request_id AS id FROM queued_writes")).toContainEqual({ id: `chat:${other}:again:own` });
+  expect(leadCall("remember", line)).toMatchObject({ held: true });
+  expect(lines()).toHaveLength(1);
 });

@@ -24,3 +24,8 @@ pub fn view(_: &App, cx: &mut Cx<App>) -> El {
 pub fn group(_: &App, _: &mut Cx<App>) -> Option<El> {
     None
 }
+
+/// The one that is open in the panel, in place of the list.
+pub fn pane(_: &App, _: &mut Cx<App>) -> Option<El> {
+    None
+}
