@@ -80,7 +80,7 @@ pub fn main() -> Res<()> {
     let t0 = Instant::now();
     let mut command = Command::new(program.first().ok_or("no program after --")?);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let child = Kill(
+    let mut child = Kill(
         command
             .args(&program[1..])
             .stdin(Stdio::null())
@@ -102,7 +102,12 @@ pub fn main() -> Res<()> {
             None if t0.elapsed() > Duration::from_secs(60) => {
                 return Err("no window in 60 s".into());
             }
-            None => sleep(Duration::from_micros(200)),
+            None => {
+                if let Some(end) = child.0.try_wait()? {
+                    return Err(format!("the program ended before its window: {end}").into());
+                }
+                sleep(Duration::from_micros(200));
+            }
         }
     };
     let damage = x.generate_id()?;
