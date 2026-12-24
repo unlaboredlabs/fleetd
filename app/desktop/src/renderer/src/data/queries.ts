@@ -53,6 +53,9 @@ export const SCREEN_GC_MS = 30 * 60_000;
 
 export const callKey = <T extends ToolName>(tool: T, input: ToolInput<T>) => ["call", tool, input] as const;
 
+/** The commit the pages held of a pull request's files were read at; none from a workspace that doesn't say. */
+const headOfFiles = (files: Query): string | undefined => (files.state.data as { pages: readonly ToolOutput<"pr_files">[] } | undefined)?.pages[0]?.headSha;
+
 /** The slice of `window.fleetd.hub` the data layer uses, for one hub (`bindHub`). */
 export interface HubApi {
   readonly call: RawCall;
@@ -461,6 +464,7 @@ export const createDataLayer = (
       return;
     }
     if (scope !== "call") return;
+    if (tool === "pr_files") readMovedLines(q, input as ToolInput<"pr_files">);
     // An event changed these bots after this read of all of them went out: the store's cards are newer, and are read next.
     const late = whole && tool === "orders_board" ? fleet.owed.orders_board : new Set<ProjectKey>();
     const held = store.getState().orders;
@@ -491,6 +495,7 @@ export const createDataLayer = (
     });
     refetchWhere((q) => {
       const [scope, tool, input] = q.queryKey;
+      if (tool === "pr_diff" && q.state.data !== undefined && filesHead(input as ToolInput<"pr_diff">) !== undefined) return false;
       return scope === "call" && now.some((i) => i.tool === tool && (i.bots === undefined ? matches(input, i.where) : ofBots(input, i.bots)));
     });
     for (const tool of FLEET_TOOLS) {
@@ -498,6 +503,23 @@ export const createDataLayer = (
       // One naming no bots reads the whole fleet, these among them.
       if (of.every((i) => i.bots !== undefined)) fleet.owe(tool, of.flatMap((i) => i.bots ?? []));
     }
+  }
+
+  /** The commit a pull request's files on screen were read at. */
+  function filesHead({ repo, number }: ToolInput<"pr_files">): string | undefined {
+    const files = queryClient.getQueryCache().find({ queryKey: callKey("pr_files", { repo, number }) });
+    return files?.isActive() === true ? headOfFiles(files) : undefined;
+  }
+
+  /** A pull request's lines change only with its files' commit: an event reads the files again, and a new one the lines. */
+  function readMovedLines(files: Query, { repo, number }: ToolInput<"pr_files">): void {
+    const head = headOfFiles(files);
+    if (head === undefined) return;
+    refetchWhere((q) => {
+      const [scope, tool, input] = q.queryKey;
+      const held = q.state.data as ToolOutput<"pr_diff"> | undefined;
+      return scope === "call" && tool === "pr_diff" && matches(input, { repo }) && (input as ToolInput<"pr_diff">).number === number && held !== undefined && held.headSha !== head;
+    });
   }
 
   /** Whether a read of the board or status is of one of these bots; one of finished orders too is read whole. */
