@@ -340,4 +340,69 @@ describe("personal computer child process lifecycle", () => {
 
     await runPromise;
   }, 15_000);
+
+  test("writing to a named pipe (FIFO) fails immediately without freezing Stop or shutdown", async () => {
+    const rig = setupHub();
+    const { hub, root, hubUrl, enableComputer, callAsLead } = rig;
+    const comp = await enableComputer("Alice FIFO Box");
+    const sleeperPidFile = join(root, "fifo-sleeper.pid");
+    const fifoPath = join(root, "unopened.pipe");
+    expect(Bun.spawnSync(["mkfifo", fifoPath]).exitCode).toBe(0);
+
+    const child = Bun.spawn([process.execPath, "run", CHILD_SCRIPT], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    });
+
+    const startMsg: PcAppToChild = {
+      t: "start",
+      config: {
+        hubUrl,
+        computerId: comp.computerId,
+        name: comp.name,
+        platform: process.platform === "darwin" ? "macos" : "linux",
+        dataDir: comp.dataDir,
+        privateKeyB64: comp.privateKeyB64,
+        pubKey: comp.pubKey,
+        parentPid: process.pid,
+      },
+    };
+    child.stdin.write(`${JSON.stringify(startMsg)}\n`);
+    await child.stdin.flush();
+    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId), 8000, "child online");
+
+    const runPromise = callAsLead({
+      action: "run",
+      command: `sleep 60 & echo $! > ${JSON.stringify(sleeperPidFile)}; wait`,
+      timeoutSec: 60,
+    });
+    await waitFor(() => existsSync(sleeperPidFile) && readFileSync(sleeperPidFile, "utf8").trim().length > 0, 5000, "sleeper pid");
+    const sleeperPid = Number(readFileSync(sleeperPidFile, "utf8").trim());
+    expect(isAlive(sleeperPid)).toBe(true);
+
+    // Attempt to write to an unopened FIFO while the command runs: must fail immediately, never block the helper.
+    const writeRes = await callAsLead({ action: "write_file", path: fifoPath, content: "block me" });
+    expect(writeRes.error?.message).toContain("Not a regular file");
+
+    // Local Stop over IPC still kills the running command promptly and clean shutdown exits 0.
+    const stopMsg: PcAppToChild = { t: "stop_work" };
+    child.stdin.write(`${JSON.stringify(stopMsg)}\n`);
+    await child.stdin.flush();
+
+    await waitFor(() => !isAlive(sleeperPid), 5000, "sleeper dead after stop_work");
+    const runRes = await runPromise;
+    expect(runRes.error).toBeUndefined();
+    expect(runRes.result).toMatchObject({ stoppedByPerson: true, notice: PC_REFUSE.stoppedByPerson });
+
+    const shutdownMsg: PcAppToChild = { t: "shutdown", revoke: false };
+    child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
+    await child.stdin.flush();
+    expect(await child.exited).toBe(0);
+  }, 15_000);
 });
