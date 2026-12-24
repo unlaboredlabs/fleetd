@@ -260,8 +260,8 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "attachment_get"], { gcTime: ATTACHMENT_GC_MS });
   // The Factory's and Agent time's figures are kept cached across revisits rather than dropping after 5 minutes.
   queryClient.setQueryDefaults(["call", "metrics_get"], { gcTime: SCREEN_GC_MS });
-  queryClient.setQueryDefaults(["call", "time_breakdown"], { gcTime: SCREEN_GC_MS, retry: false });
-  queryClient.setQueryDefaults(["call", "time_insights"], { gcTime: SCREEN_GC_MS, retry: false });
+  queryClient.setQueryDefaults(["call", "time_breakdown"], { gcTime: SCREEN_GC_MS, retry: false, refetchOnMount: "always" });
+  queryClient.setQueryDefaults(["call", "time_insights"], { gcTime: SCREEN_GC_MS, retry: false, refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "ai_presets_get"], { staleTime: 0 });
   queryClient.setQueryDefaults(["call", "ai_chip_catalog"], { staleTime: 0 });

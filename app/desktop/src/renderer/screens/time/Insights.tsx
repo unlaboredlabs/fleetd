@@ -10,6 +10,8 @@ export interface InsightsProps {
   readonly insights: readonly Insight[];
   readonly compare: boolean;
   readonly onLinked: (linked: Linked, ids?: readonly number[]) => void;
+  /** True while the previous filter's findings stay visible during an unseen filter change. */
+  readonly dimmed?: boolean | undefined;
 }
 
 function Message({ text }: { text: string }) {
@@ -33,10 +35,10 @@ function Message({ text }: { text: string }) {
 
 const FIRED: Record<string, string | undefined> = { current: "new this period", compare: "only in the period before" };
 
-export function Insights({ insights, compare, onLinked }: InsightsProps) {
+export function Insights({ insights, compare, onLinked, dimmed }: InsightsProps) {
   if (insights.length === 0) {
     return (
-      <div className={cx(s.scroll)} data-screen="time.insights.empty">
+      <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.insights.empty" data-dimmed={dimmed === true ? "true" : undefined}>
         <div className={cx(s.empty)}>
           <Text strong>Nothing stands out</Text>
           <Text tone="quiet">
@@ -47,7 +49,7 @@ export function Insights({ insights, compare, onLinked }: InsightsProps) {
     );
   }
   return (
-    <div className={cx(s.scroll)} data-screen="time.insights">
+    <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.insights" data-dimmed={dimmed === true ? "true" : undefined}>
       <Text as="p" size="xs" tone="quiet" className={cx(s.intro)}>
         Found by fixed rules over the recorded steps, never by an AI model. Each one shows the numbers that set it off.
       </Text>

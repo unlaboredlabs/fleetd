@@ -1,17 +1,32 @@
 // What the time inspector reads, all through the app's one data layer (src/renderer/src/data): its queries wait for
 // a fresh connection and refetch when an event makes them stale (data/effects.ts names the time_* reads), so this
-// screen neither subscribes nor polls. Undefined means "not answered yet": the screen shows a skeleton.
-import { useInfiniteQuery } from "@tanstack/react-query";
+// screen neither subscribes nor polls. Cached answers in `queryClient` show immediately on reopen or when returning
+// to a filter already seen, and refresh in place; an unseen filter keeps the previous figures visible (dimmed) until
+// the new ones arrive, and a failed refresh keeps the last figures with a way to try again.
+import { useInfiniteQuery, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CallError } from "../../src/data/queries";
 import { selectOrderEvents } from "../../src/data/selectors";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import type { HubError, HubEvent } from "../../../shared/hub";
 import { spansInput, type TimeQuery } from "./filters";
-import type { Call, OrderCard, ProfileName, TimeSpansInput, TimeSpansOutput } from "../../../shared/contracts";
+import type { Call, OrderCard, ProfileName, TimeSpansInput, TimeSpansOutput, ToolInput, ToolOutput } from "../../../shared/contracts";
 import { NO_NAMES, numberCollisions, type Lane, type Names } from "./format";
 import type { DataState } from "../../src/data/store";
-import type { AgentRole, Coverage, InsightRule, Span, SpanKind, ThreadWindowOutput, TimeBreakdownOutput, TimeInsightsOutput } from "./types";
+import type {
+  AgentRole,
+  Coverage,
+  InsightRule,
+  Span,
+  SpanKind,
+  ThreadWindowOutput,
+  TimeBreakdownInput,
+  TimeBreakdownOutput,
+  TimeFilters,
+  TimeInsightsInput,
+  TimeInsightsOutput,
+  TimeScope,
+} from "./types";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
@@ -32,14 +47,119 @@ export const errorText = (error: HubError): string => {
   return error.fix === undefined ? said : `${said} ${error.fix}`;
 };
 
+const failureText = (error: unknown): string =>
+  error instanceof CallError ? errorText(error.error) : "The workspace couldn't answer.";
+
 const failure = (error: unknown): Answer<never> => ({
   ok: false,
-  error: error instanceof CallError ? errorText(error.error) : "The workspace couldn't answer.",
+  error: failureText(error),
 });
 
 /** A query's state as the screens read it: undefined while it is out. */
 const answerOf = <T>(q: { data?: T | undefined; error: unknown; isError: boolean }): Answer<T> | undefined =>
   q.isError ? failure(q.error) : q.data === undefined ? undefined : { ok: true, value: q.data };
+
+const HOUR_MS = 3_600_000;
+
+const sameScope = (a: TimeScope, b: TimeScope): boolean => {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "fleet":
+      return true;
+    case "machine":
+      return b.kind === "machine" && a.machineId === b.machineId;
+    case "order":
+      return b.kind === "order" && a.workstreamId === b.workstreamId;
+    case "project":
+      return b.kind === "project" && a.projectRef.machineId === b.projectRef.machineId && a.projectRef.projectId === b.projectRef.projectId;
+    case "task":
+      return b.kind === "task" && a.taskId === b.taskId;
+    default:
+      return false;
+  }
+};
+
+const sameFilters = (a: TimeFilters | undefined, b: TimeFilters | undefined): boolean =>
+  (a?.machineId ?? undefined) === (b?.machineId ?? undefined) && (a?.role ?? undefined) === (b?.role ?? undefined);
+
+const isLocalMidnight = (ms: number): boolean => {
+  const d = new Date(ms);
+  return d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0 && d.getMilliseconds() === 0;
+};
+
+/** Whether a cached query's [since, until] belongs to the same logical filter window (allowing clock drift on rolling ranges). */
+const sameWindow = (
+  query: TimeQuery,
+  wantSince: string,
+  wantUntil: string | undefined,
+  inSince: string,
+  inUntil: string | undefined,
+  isCompare: boolean,
+): boolean => {
+  if (query.scope.kind === "order") return inUntil === undefined;
+  if (query.range === "custom") return inSince === wantSince && inUntil === wantUntil;
+  const wantSinceMs = Date.parse(wantSince);
+  const inSinceMs = Date.parse(inSince);
+  if (!Number.isFinite(wantSinceMs) || !Number.isFinite(inSinceMs)) return false;
+  if (!isCompare) {
+    if (inUntil !== undefined) return false;
+    if (query.range === "today") return inSince === wantSince;
+    const diff = Math.abs(inSinceMs - wantSinceMs);
+    if (query.range === "hour") {
+      if (isLocalMidnight(inSinceMs) && !isLocalMidnight(wantSinceMs)) return false;
+      return diff <= 25 * 60_000;
+    }
+    if (query.range === "week") return diff <= 12 * HOUR_MS;
+    return diff <= 24 * HOUR_MS;
+  }
+  if (inUntil === undefined || wantUntil === undefined) return false;
+  const wantUntilMs = Date.parse(wantUntil);
+  const inUntilMs = Date.parse(inUntil);
+  if (!Number.isFinite(wantUntilMs) || !Number.isFinite(inUntilMs)) return false;
+  const inDur = inUntilMs - inSinceMs;
+  if (query.range === "today") return inUntil === wantUntil && Math.abs(inSinceMs - wantSinceMs) <= 12 * HOUR_MS;
+  if (query.range === "hour") return Math.abs(inUntilMs - wantUntilMs) <= 25 * 60_000 && Math.abs(inDur - HOUR_MS) <= 60_000;
+  if (query.range === "week") return Math.abs(inUntilMs - wantUntilMs) <= 12 * HOUR_MS && Math.abs(inDur - 7 * DAY_MS) <= 2 * HOUR_MS;
+  return Math.abs(inUntilMs - wantUntilMs) <= 24 * HOUR_MS && Math.abs(inDur - 30 * DAY_MS) <= 2 * HOUR_MS;
+};
+
+/** Whether a cached `time_breakdown` entry in `queryClient` answers the same logical filter (main or compare period). */
+export const matchesBreakdownCache = (query: TimeQuery, input: TimeBreakdownInput, isCompare: boolean): boolean => {
+  const want = isCompare ? query.compareBreakdown : query.breakdown;
+  if (want === undefined || input.compare !== undefined) return false;
+  return (
+    sameScope(want.scope, input.scope) &&
+    sameFilters(want.filters, input.filters) &&
+    sameWindow(query, want.since, want.until, input.since, input.until, isCompare)
+  );
+};
+
+/** Whether a cached `time_insights` entry in `queryClient` answers the same logical filter. */
+export const matchesInsightsCache = (query: TimeQuery, input: TimeInsightsInput): boolean => {
+  const want = query.insights;
+  if ((input.compare !== undefined) !== (want.compare !== undefined)) return false;
+  return sameScope(want.scope, input.scope) && sameWindow(query, want.since, want.until, input.since, input.until, false);
+};
+
+/** Finds the newest cached answer for `tool` in the app's `queryClient` matching `match` (no extra store beside it). */
+export const cachedTimeQuery = <T extends "time_breakdown" | "time_insights">(
+  queryClient: QueryClient,
+  tool: T,
+  match: (input: ToolInput<T>) => boolean,
+): ToolOutput<T> | undefined => {
+  let bestData: ToolOutput<T> | undefined;
+  let bestAt = -1;
+  for (const q of queryClient.getQueryCache().findAll({ queryKey: ["call", tool] })) {
+    if (q.state.data === undefined) continue;
+    const input = q.queryKey[2] as ToolInput<T> | undefined;
+    if (input === undefined || !match(input)) continue;
+    if (q.state.dataUpdatedAt >= bestAt) {
+      bestAt = q.state.dataUpdatedAt;
+      bestData = q.state.data as ToolOutput<T>;
+    }
+  }
+  return bestData;
+};
 
 /** Merges a page into spans kept sorted by id; a span sent again (it closed since) replaces the old copy. */
 export const mergeSpans = (spans: readonly Span[], page: readonly Span[]): Span[] => {
@@ -79,7 +199,21 @@ export interface TimeData {
   readonly retryInsights: () => void;
   readonly retrySpans: () => void;
   readonly breakdown?: Answer<TimeBreakdownOutput> | undefined;
+  /** True while fresh breakdown or comparison figures are in flight alongside shown figures. */
+  readonly breakdownRefreshing: boolean;
+  /** True while shown breakdown figures belong to the previous filter (an unseen filter is loading). */
+  readonly breakdownDimmed: boolean;
+  /** Non-empty when a refresh failed while keeping the last breakdown figures on screen. */
+  readonly breakdownRefreshError?: string | undefined;
+  /** True when compare is on and main totals are shown while the comparison period is still loading. */
+  readonly comparePending: boolean;
   readonly insights?: Answer<TimeInsightsOutput> | undefined;
+  /** True while fresh insights are in flight alongside shown findings. */
+  readonly insightsRefreshing: boolean;
+  /** True while shown insights belong to the previous filter (an unseen filter is loading). */
+  readonly insightsDimmed: boolean;
+  /** Non-empty when a refresh failed while keeping the last findings on screen. */
+  readonly insightsRefreshError?: string | undefined;
   /** The open order's spans, by id; pages keep arriving until `spansDone`. */
   readonly spans: readonly Span[];
   readonly spansDone: boolean;
@@ -129,12 +263,115 @@ export async function readSpanBatch(call: Call, base: TimeSpansInput, after: num
 }
 
 /** The breakdown, the insights and (for an order) every span, page by page. */
-export const useTimeData = (query: TimeQuery): TimeData => {
+export const useTimeData = (query: TimeQuery, activeTab: "timeline" | "breakdown" | "insights" = "breakdown"): TimeData => {
   const layer = useDataLayer();
   const fresh = useData((s) => s.fresh);
   const generation = useData((s) => s.generation);
-  const breakdown = useToolQuery("time_breakdown", query.breakdown);
-  const insights = useToolQuery("time_insights", query.insights);
+
+  // Main totals and comparison period are separate `time_breakdown` calls so main totals never wait for compare.
+  const main = useToolQuery("time_breakdown", query.breakdown);
+  const cmp = useToolQuery("time_breakdown", query.compareBreakdown ?? query.breakdown, { enabled: query.compareBreakdown !== undefined });
+
+  // Breakdown never waits for Insights: unless the user is on Insights, Insights starts once main breakdown settles.
+  const mainSettled = !main.isFetching && (main.data !== undefined || main.isError);
+  const insights = useToolQuery("time_insights", query.insights, { enabled: activeTab === "insights" || mainSettled });
+
+  // Reopen after a minute or return to a filter already seen: read the newest matching entry straight from `queryClient`.
+  const cachedMain = main.data ?? cachedTimeQuery(layer.queryClient, "time_breakdown", (input) => matchesBreakdownCache(query, input, false));
+  const cachedCompare =
+    query.compareBreakdown === undefined
+      ? undefined
+      : (cmp.data ?? cachedTimeQuery(layer.queryClient, "time_breakdown", (input) => matchesBreakdownCache(query, input, true)));
+  const insightsFilterKey = `${query.filterKey}:${query.insights.compare !== undefined ? "cmp" : "plain"}`;
+  const cachedInsights = insights.data ?? cachedTimeQuery(layer.queryClient, "time_insights", (input) => matchesInsightsCache(query, input));
+
+  // Keep the last shown value across an unseen filter change (dimmed) until the new filter lands.
+  const lastMain = useRef<{ generation: number; filterKey: string; value: TimeBreakdownOutput } | undefined>(undefined);
+  const lastCompare = useRef<{ generation: number; filterKey: string; since: string; until: string; value: TimeBreakdownOutput } | undefined>(undefined);
+  const lastInsights = useRef<{ generation: number; filterKey: string; value: TimeInsightsOutput } | undefined>(undefined);
+
+  useEffect(() => {
+    if (cachedMain !== undefined) lastMain.current = { generation, filterKey: query.filterKey, value: cachedMain };
+  }, [generation, query.filterKey, cachedMain]);
+  useEffect(() => {
+    if (cachedCompare !== undefined && query.compareBreakdown?.until !== undefined) {
+      lastCompare.current = {
+        generation,
+        filterKey: query.filterKey,
+        since: query.compareBreakdown.since,
+        until: query.compareBreakdown.until,
+        value: cachedCompare,
+      };
+    }
+  }, [generation, query.filterKey, query.compareBreakdown?.since, query.compareBreakdown?.until, cachedCompare]);
+  useEffect(() => {
+    if (cachedInsights !== undefined) lastInsights.current = { generation, filterKey: insightsFilterKey, value: cachedInsights };
+  }, [generation, insightsFilterKey, cachedInsights]);
+
+  const prevMain = lastMain.current?.generation === generation ? lastMain.current : undefined;
+  const breakdownDimmed = cachedMain === undefined && prevMain !== undefined;
+  const shownMain = cachedMain ?? prevMain?.value;
+
+  // Pair comparison data only with the matching filter's main figures so two filters' numbers never mix.
+  const shownCompare = (() => {
+    if (query.compareBreakdown === undefined || shownMain === undefined) return undefined;
+    if (!breakdownDimmed) {
+      if (cachedCompare === undefined) return undefined;
+      return {
+        since: query.compareBreakdown.since,
+        until: query.compareBreakdown.until ?? query.breakdown.since,
+        wallMs: cachedCompare.wallMs,
+        agentMs: cachedCompare.agentMs,
+        byCategory: cachedCompare.byCategory,
+      };
+    }
+    const prevCmp = lastCompare.current;
+    if (prevCmp !== undefined && prevCmp.generation === generation && prevCmp.filterKey === prevMain.filterKey) {
+      return {
+        since: prevCmp.since,
+        until: prevCmp.until,
+        wallMs: prevCmp.value.wallMs,
+        agentMs: prevCmp.value.agentMs,
+        byCategory: prevCmp.value.byCategory,
+      };
+    }
+    return undefined;
+  })();
+
+  const combinedBreakdown = useMemo((): TimeBreakdownOutput | undefined => {
+    if (shownMain === undefined) return undefined;
+    if (shownCompare === undefined) {
+      // Drop any stale embedded `compare` if Compare was toggled off.
+      if (shownMain.compare === undefined) return shownMain;
+      const { compare: _drop, ...rest } = shownMain;
+      return rest;
+    }
+    return { ...shownMain, compare: shownCompare };
+  }, [shownMain, shownCompare]);
+
+  const breakdownAnswer: Answer<TimeBreakdownOutput> | undefined =
+    combinedBreakdown !== undefined ? { ok: true, value: combinedBreakdown } : main.isError ? failure(main.error) : undefined;
+  const breakdownRefreshing =
+    combinedBreakdown !== undefined && (main.isFetching || (query.compareBreakdown !== undefined && cmp.isFetching));
+  const breakdownRefreshError =
+    combinedBreakdown !== undefined && !breakdownRefreshing
+      ? main.isError
+        ? failureText(main.error)
+        : query.compareBreakdown !== undefined && cmp.isError
+          ? failureText(cmp.error)
+          : undefined
+      : undefined;
+  const comparePending =
+    combinedBreakdown !== undefined && !breakdownDimmed && query.compareBreakdown !== undefined && shownCompare === undefined && cmp.isFetching;
+
+  const prevInsights = lastInsights.current?.generation === generation ? lastInsights.current : undefined;
+  const insightsDimmed = cachedInsights === undefined && prevInsights !== undefined;
+  const shownInsights = cachedInsights ?? prevInsights?.value;
+  const insightsAnswer: Answer<TimeInsightsOutput> | undefined =
+    shownInsights !== undefined ? { ok: true, value: shownInsights } : insights.isError ? failure(insights.error) : undefined;
+  const insightsRefreshing = shownInsights !== undefined && insights.isFetching;
+  const insightsRefreshError = shownInsights !== undefined && !insightsRefreshing && insights.isError ? failureText(insights.error) : undefined;
+
   const base = spansInput(query, undefined);
   const order = query.scope.kind === "order" ? query.scope.workstreamId : undefined;
   // An order's spans come 500 a time by `afterId`. Kept out of the data layer's "call" keys on purpose: an event
@@ -212,12 +449,26 @@ export const useTimeData = (query: TimeQuery): TimeData => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events, done, key]);
 
+  const retryBreakdown = () => {
+    const retryMain = main.isError || main.data === undefined;
+    const retryCmp = query.compareBreakdown !== undefined && (cmp.isError || cmp.data === undefined);
+    if (retryMain || !retryCmp) void main.refetch();
+    if (retryCmp) void cmp.refetch();
+  };
+
   return {
-    retryBreakdown: () => void breakdown.refetch(),
+    retryBreakdown,
     retryInsights: () => void insights.refetch(),
     retrySpans: () => void (pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()),
-    breakdown: answerOf(breakdown),
-    insights: answerOf(insights),
+    breakdown: breakdownAnswer,
+    breakdownRefreshing,
+    breakdownDimmed,
+    breakdownRefreshError,
+    comparePending,
+    insights: insightsAnswer,
+    insightsRefreshing,
+    insightsDimmed,
+    insightsRefreshError,
     spans,
     spansDone: isError || done,
     spansError: isError ? (failure(pages.error) as { error: string }).error : undefined,
@@ -359,7 +610,8 @@ export const useNames = (order: string | undefined): Names => {
   // it here when it is off the board (finished before the last day).
   const opened = useToolQuery("order_get", { workstreamId: order ?? "" }, { enabled: order !== undefined }).data?.order;
   // The board holds open orders only; the picker also lists the last day's finished work.
-  const [doneSince] = useState(() => new Date(Date.now() - DAY_MS).toISOString());
+  // Hour-bucketed so reopening Agent time reuses the cached board instead of refetching it every open.
+  const [doneSince] = useState(() => new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS - DAY_MS).toISOString());
   const lastDay = useToolQuery("orders_board", { includeDoneSince: doneSince }).data?.orders;
   const done = useMemo(() => (opened === undefined ? lastDay : [...(lastDay ?? []), opened]), [lastDay, opened]);
   const fresh = useData((s) => s.fresh);
