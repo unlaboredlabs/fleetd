@@ -82,6 +82,7 @@ impl State {
             Event::Conn(conn) => {
                 self.conn = conn;
                 crate::screens::chat::refresh(self);
+                crate::screens::chat::between(self);
             }
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
@@ -139,8 +140,19 @@ impl State {
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
                 self.screens.chat.page(&messages, unread);
+                let came = !messages.is_empty();
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
+                if came {
+                    crate::screens::chat::between(self);
+                }
+            }
+            Event::Gaps { bot, after } if self.open.as_ref() == Some(&bot) => {
+                self.screens.chat.gaps = after;
+                crate::screens::chat::refresh(self);
+            }
+            Event::NotFound { bot, message, why } if self.open.as_ref() == Some(&bot) => {
+                crate::screens::chat::not_found(self, &message, why);
             }
             Event::Message { bot, message } if self.open.as_ref() == Some(&bot) => {
                 self.put(*message);

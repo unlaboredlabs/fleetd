@@ -106,6 +106,14 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
             bot: bot()?,
             before: b.parse().ok()?,
         },
+        "newer" => Command::Newer {
+            bot: bot()?,
+            after: b.parse().ok()?,
+        },
+        "around" => Command::Around {
+            bot: bot()?,
+            message: b,
+        },
         "seen" => Command::Seen {
             bot: bot()?,
             seq: b.parse().ok()?,

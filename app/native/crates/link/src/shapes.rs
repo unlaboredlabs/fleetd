@@ -127,7 +127,7 @@ wire! {
         payer "payerWait": Option<String>,
     }
 
-    Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, state "state": ChatState }
+    Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, after "moreAfter": bool, state "state": ChatState }
     Sent = "ChatSendOutput" { message "message": Raw }
 
     Me = "HubInfoOutput" { me "me": Option<PersonIn>, version "version": String, protocol "protocol": u32 }

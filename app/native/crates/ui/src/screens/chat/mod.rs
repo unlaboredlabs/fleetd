@@ -36,6 +36,10 @@ use rows::Row;
 pub struct State {
     /// A message to bring into view once it is here.
     pub goto: Option<String>,
+    /// The one of those that the page around was asked for.
+    sought: Option<String>,
+    /// The seqs after which messages are missing.
+    pub(crate) gaps: Vec<u64>,
     /// The conversation's rows, derived anew when its messages change.
     rows: Vec<Row>,
     /// Counts what `rows` was derived from.
@@ -127,6 +131,8 @@ pub(crate) struct Look {
 const MEASURE: f32 = 720.0;
 const TOP: f32 = 48.0;
 const PAD: f32 = 16.0;
+/// Rows from those in sight to messages that are missing, when they are read.
+const AHEAD: usize = 12;
 /// Rows on either side of those in sight whose cards are made.
 const MARGIN: usize = 32;
 const DOCK: &str = "dock";
@@ -140,6 +146,8 @@ impl State {
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.heard = false;
         self.asked = false;
+        self.sought = None;
+        self.gaps.clear();
         self.new = None;
         self.away = false;
         self.missed = 0;
@@ -255,7 +263,7 @@ pub(crate) fn refresh(s: &mut App) {
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
-    let rows = rows::derive(&s.messages, chat.new.as_deref(), wake);
+    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake);
     if rows != chat.rows {
         let sign = chat.rows.len().wrapping_sub(1);
         let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
@@ -314,7 +322,14 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     let card = s.screens.chat.rows.contains(&Row::Card(at));
     let chat = &s.screens.chat;
     let row = if card { chat.place(format!("card.{key}")) } else { chat.row_of(&key) };
-    tx.scroll_center(row);
+    // One near by glides into view. Far off the way there says nothing, and would read all it passes.
+    let of = |r: &Row| matches!(*r, Row::Message { at: i, .. } | Row::Card(i) if i == at);
+    let to = chat.rows.iter().position(of);
+    let near = to.is_none_or(|i| i + MARGIN >= chat.sight.start && i < chat.sight.end + MARGIN);
+    match &s.open {
+        Some(bot) if !near => tx.scroll_center_in_instant(format!("{LIST}.{bot}"), row),
+        _ => tx.scroll_center(row),
+    }
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
 }
@@ -336,7 +351,7 @@ pub(crate) fn place(s: &mut App, tx: &mut Tx, then: fn(&mut App, Option<Place>))
 }
 
 pub(crate) fn back(s: &mut App, place: Place, tx: &mut Tx) {
-    s.screens.chat.goto = None;
+    (s.screens.chat.goto, s.screens.chat.sought) = (None, None);
     match (place, &s.open) {
         (Place::End, Some(bot)) => tx.scroll_to_bottom_instant(format!("{LIST}.{bot}")),
         (Place::At(row, from), _) => tx.scroll_key_to(row, from),
@@ -432,8 +447,7 @@ pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
     });
 }
 
-/// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
-/// it is.
+/// The message a search, a notification or a link named, once it is here: the page around it is asked for.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -442,11 +456,54 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
         return;
     };
     if s.messages.iter().any(|m| m.id == id) {
-        show(s, &id, tx);
-    } else if s.more {
-        older(s);
-        s.screens.chat.goto = Some(id);
+        s.screens.chat.sought = None;
+        return show(s, &id, tx);
     }
+    s.screens.chat.goto = Some(id.clone());
+    if s.screens.chat.sought.as_ref() == Some(&id) {
+        return;
+    }
+    s.screens.chat.sought = Some(id.clone());
+    if let Some(bot) = s.open.clone() {
+        s.send(Command::Around { bot, message: id });
+    }
+    if matches!(s.conn, link::model::Conn::Offline { .. }) {
+        s.toast = Some(crate::kit::Toast::new("That message opens once you’re connected", ""));
+    }
+}
+
+pub(crate) fn not_found(s: &mut App, message: &str, why: link::model::Trouble) {
+    let chat = &mut s.screens.chat;
+    if chat.goto.as_deref() != Some(message) {
+        return;
+    }
+    (chat.goto, chat.sought) = (None, None);
+    let why = why.fix.map_or(why.message.clone(), |fix| format!("{} {fix}", why.message));
+    s.toast = Some(crate::kit::Toast::new("Couldn’t open that message", why).bad());
+}
+
+/// Reads on where messages are missing near those in sight, from the side the reader comes from.
+pub(crate) fn between(s: &mut App) {
+    let chat = &s.screens.chat;
+    if chat.asked || chat.sight.is_empty() || chat.gaps.is_empty() {
+        return;
+    }
+    let sight = chat.sight.clone();
+    let near = sight.start.saturating_sub(AHEAD)..(sight.end + AHEAD).min(chat.rows.len());
+    let gap = near.clone().find_map(|i| match chat.rows.get(i) {
+        Some(Row::Gap(after)) => Some((i, *after)),
+        _ => None,
+    });
+    let (Some((i, after)), Some(bot)) = (gap, s.open.clone()) else {
+        return;
+    };
+    let next = s.messages.iter().find(|m| m.seq > after).map(|m| m.seq);
+    let ask = match next {
+        Some(before) if i < sight.start.midpoint(sight.end) => Command::Older { bot, before },
+        _ => Command::Newer { bot, after },
+    };
+    s.screens.chat.asked = true;
+    s.send(ask);
 }
 
 fn older(s: &mut App) {
@@ -553,12 +610,13 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
+            Row::Gap(_) => missing(s, &look),
             // The answer takes its place: it doesn't wait for the sign to fade.
             Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
         match at {
-            Row::Top => one.no_scroll_anchor(),
+            Row::Top | Row::Gap(_) => one.no_scroll_anchor(),
             _ => one,
         }
     };
@@ -587,6 +645,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             let moved = chat.near != (from..to);
             chat.sight = seen;
             chat.near = from..to;
+            between(s);
             moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_)))
         });
     let bot = s.open.as_ref().map(ToString::to_string).unwrap_or_default();
@@ -640,6 +699,7 @@ fn name_of(row: &Row, messages: &[Message]) -> String {
         Row::Stamp(at) => format!("stamp.{}", rows::key(&messages[*at])),
         Row::New => "new".into(),
         Row::Top => "top".into(),
+        Row::Gap(after) => format!("gap.{after}"),
         Row::Wake => "wake".into(),
     }
 }
@@ -684,6 +744,17 @@ fn new_line(t: &Theme) -> El {
             .font(rune::TextStyle::new(12.0, 600.0).lh(16.0))
             .color(t.quiet),
     )
+}
+
+/// Between two messages that aren't neighbours: tall, so that nobody reads on over it.
+fn missing(s: &App, l: &Look) -> El {
+    let live = matches!(s.conn, link::model::Conn::Live { .. });
+    let says = if live { "Loading messages…" } else { "The messages in between load once you’re connected." };
+    row()
+        .w_full()
+        .center()
+        .h(240.0)
+        .child(text(says).font(theme::xs()).color(l.t.quiet))
 }
 
 /// Over the oldest message: that more comes, or that this is where it began.

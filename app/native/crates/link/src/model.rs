@@ -543,6 +543,18 @@ pub enum Event {
         messages: Vec<Message>,
         more: bool,
     },
+    /// Where messages of `bot` are missing among those held: after each of these seqs. Whole each time, and told before
+    /// the page that changes it.
+    Gaps {
+        bot: BotId,
+        after: Vec<u64>,
+    },
+    /// `Command::Around` found no such message, or no way to it.
+    NotFound {
+        bot: BotId,
+        message: String,
+        why: Trouble,
+    },
     /// These are no longer in the chat.
     Gone {
         bot: BotId,
@@ -651,6 +663,16 @@ pub enum Command {
     Older {
         bot: BotId,
         before: u64,
+    },
+    /// The page after `seq`, where a gap begins.
+    Newer {
+        bot: BotId,
+        after: u64,
+    },
+    /// The page around a message of the open chat, however far back: what is between it and the rest is a gap.
+    Around {
+        bot: BotId,
+        message: String,
     },
     /// `client_id` is made by the app, once per message; the same one again is a retry, and never sends twice.
     Send {
