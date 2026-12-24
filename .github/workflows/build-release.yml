@@ -1,5 +1,5 @@
 # Builds every release asset and publishes them. Called by edge.yml (rolling `edge` prerelease, every push to main) and
-# release.yml (`v*` tags). Asset names carry no version, so releases/download/edge/<name> and
+# release.yml (a stable release, started by hand on main). Asset names carry no version, so releases/download/edge/<name> and
 # releases/latest/download/<name> stay stable for the installer and `fleetd update`. Edge was called nightly until
 # D203: publish.sh keeps the `nightly` release a copy of edge, for the builds from before that look there.
 name: Build release
@@ -29,6 +29,10 @@ on:
           push to main; false for one that CI already passed on
         type: boolean
         default: false
+      version:
+        description: stable only, the version to release, as 1.2.3 (release.yml's input). Edge numbers its own builds
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -72,6 +76,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           PUBLISH: ${{ inputs.publish }}
           FORCE_APP: ${{ inputs.force-app }}
+          STABLE_VERSION: ${{ inputs.version }}
         run: |
           build=""
           tmp="$(mktemp -d)"
@@ -79,7 +84,23 @@ jobs:
           # What edge holds now and the build-MINOR.* tags, fetched in parallel.
           edge='{}'
           if [ "$CHANNEL" = stable ]; then
-            version="${GITHUB_REF_NAME#v}"
+            # A stable release is named by the run's input and built from main (release.yml), and its tag is made by
+            # the publish job on this commit: a v<version> tag that already names another commit is another release.
+            version="$STABLE_VERSION"
+            if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::The version to release must look like 1.2.3 (digits and dots, no leading v)."
+              exit 1
+            fi
+            if ! git ls-remote --tags origin "refs/tags/v$version" "refs/tags/v$version^{}" > "$tmp/stable"; then
+              echo "::error::couldn't read whether the tag v$version exists; run it again"
+              exit 1
+            fi
+            # An annotated tag's own line comes first and its commit's (^{}) last.
+            held="$(tail -n 1 "$tmp/stable" | cut -f1)"
+            if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ]; then
+              echo "::error::The tag v$version already names commit ${held::9}, not this run's ${RELEASE_SHA::9}: release a new version."
+              exit 1
+            fi
           else
             minor="$(tr -d '[:space:]' < .github/release/minor)"
             (
@@ -184,7 +205,7 @@ jobs:
   ci:
     # Edge builds from the push on, beside CI, and publishes only once CI passed on the commit (wait-ci.sh): the build
     # no longer waits the 5 minutes CI takes before it starts, and nothing goes out from a commit whose CI failed.
-    # Without wait-for-ci (a tag, a dispatch, a CI pass edge.yml builds again) it is skipped, and the publishing jobs go
+    # Without wait-for-ci (a dispatch, a CI pass edge.yml builds again) it is skipped, and the publishing jobs go
     # on without it.
     needs: plan
     if: inputs.wait-for-ci && inputs.publish && needs.plan.outputs.skip != 'true'
@@ -255,6 +276,11 @@ jobs:
     needs: [plan, cli]
     # Like desktop-macos: builds that publish and manual dispatches, not pull request dry runs.
     if: inputs.publish || github.event_name == 'workflow_dispatch'
+    # The signing keys are the `release` environment's, which only main's jobs reach: on another branch the job names no
+    # environment, finds none of them and builds unsigned, as on a fork.
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -330,6 +356,10 @@ jobs:
     # The desktop app (app/desktop). Builds that publish, and manual dispatches from a branch (dry runs that also prove
     # signing, notarization and the update feed). Pull request dry runs skip it and build only the Linux packages.
     if: needs.plan.outputs.build-app == 'true' && (inputs.publish || github.event_name == 'workflow_dispatch')
+    # As cli-macos: main signs with the `release` environment's keys, another branch builds unsigned.
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: macos-latest
     timeout-minutes: 90
     # The secrets go only to the steps that use them, never to the install, the build or the launched app.
@@ -755,8 +785,12 @@ jobs:
     needs: [plan, ci, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
     # Skipped builds (no CLI yet, app unchanged) must not skip publishing; failed or cancelled ones must.
     if: >-
-      always() && inputs.publish && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      always() && inputs.publish && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
+      needs.plan.outputs.skip != 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    # Main only, with the `release` environment's keys.
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -885,7 +919,10 @@ jobs:
     # R2 (site/mobile-updates.mjs), where fleetd.sh's /updates routes serve them by request headers (site/cloudflare/worker.mjs).
     # Without the key, nothing is published and the job passes.
     needs: mobile-export
-    if: always() && needs.mobile-export.result == 'success'
+    if: always() && needs.mobile-export.result == 'success' && github.ref == 'refs/heads/main'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -936,8 +973,10 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
         run: |
-          tag="${GITHUB_REF_NAME:?}"
+          # The stable release publish.sh made for this version.
+          tag="v${VERSION:?}"
           tar -xzOf "$RUNNER_TEMP/mobile-updates.tar.gz" ./updates.txt > "$RUNNER_TEMP/updates.txt"
           cat "$RUNNER_TEMP/updates.txt"
           release_ok=false

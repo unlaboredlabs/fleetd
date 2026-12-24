@@ -20,6 +20,7 @@ import { administers } from "../people/roles.ts";
 import { people } from "../people/store.ts";
 import {
   forSession,
+  isOauthToken,
   type McpField,
   type McpSessionServer,
   MCP_SERVERS_MAX,
@@ -215,25 +216,64 @@ async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
     const place = scope.kind === "global" ? "for every bot" : "in this bot";
     throw new ToolError("invalid", `There are already ${MCP_SERVERS_MAX} MCP servers ${place}, the most fleetd takes.`, "Remove one first.");
   }
+  const savedSecret = (field: McpField, name: string): McpValue | undefined =>
+    before ? valuesOf(before).find(([f, v]) => f === field && v.name === name && v.kind === "secret")?.[1] : undefined;
+  // A saved value is for the address or command it was saved with: a save that changes either carries none over.
+  const movedFrom = before !== undefined && !sameTransport(before.transport, input.transport) ? before : undefined;
+  // A vault value saved before from the same item for the same address or command, which its machines keep until the
+  // sync seals it again.
+  const savedVault = (field: McpField, v: McpValueSet): McpValue | undefined =>
+    v.kind !== "vault" || !before || movedFrom
+      ? undefined
+      : valuesOf(before).find(([f, x]) => f === field && x.name === v.name && x.kind === "vault" && x.itemId === v.itemId && x.prefix === (v.prefix || undefined) && x.field === v.field)?.[1];
+  // A command reads its variables too: what it holds is steady while every one of them is as saved.
+  const asSaved = (v: McpValueSet) =>
+    v.kind === "keep"
+      ? savedSecret("env", v.name) !== undefined
+      : v.kind === "vault"
+        ? savedVault("env", v) !== undefined
+        : v.kind === "plain" && before !== undefined && valuesOf(before).some(([f, x]) => f === "env" && x.kind === "plain" && x.name === v.name && x.value === v.value);
+  const steady =
+    before === undefined ||
+    (!movedFrom && (input.transport.type !== "stdio" || ((input.env ?? []).length === valuesOf(before).filter(([f]) => f === "env").length && (input.env ?? []).every(asSaved))));
+  const vt = vault(hub);
+  const viewer = vt.viewer(caller);
+  for (const field of ["env", "header"] as const) {
+    for (const v of field === "env" ? (input.env ?? []) : (input.headers ?? [])) {
+      if (v.kind === "keep" && movedFrom) {
+        const what = movedFrom.transport.type === "stdio" ? "command" : "address";
+        const saved = savedSecret(field, v.name);
+        throw new ToolError(
+          "invalid",
+          `${v.name} stays with the ${what} it was saved for: a new ${what} doesn't get it.`,
+          saved && isOauthToken(movedFrom, field, saved) ? "Sign in again at the new address." : "Paste its value again.",
+        );
+      }
+      if (v.kind === "keep" && !steady && !viewer.admin && savedSecret(field, v.name)) {
+        throw new ToolError("forbidden", `${v.name} stays with the variables it was saved with: only an admin changes one and keeps it.`, "Paste its value again, or ask an admin.");
+      }
+      if (v.kind !== "vault") continue;
+      const item = vt.store.get(v.itemId);
+      const problem = vaultProblem(scope, item, v.field);
+      if (problem !== undefined) throw new ToolError("invalid", `${v.name}: ${problem}`);
+      // A team login goes to a server as its password is shown: by the one who added it or an admin (the vault's
+      // canShow). One the server holds already stays through a save that leaves its address, or its command and
+      // variables, alone.
+      if (item?.kind !== "login" || vt.canShow(viewer, item)) continue;
+      const held = savedVault(field, v) !== undefined;
+      if (held && steady) continue;
+      throw new ToolError(
+        "forbidden",
+        `${v.name}: ${item.label} was added to the vault by someone else: only they or an admin ${held ? "change the variables of a server that has it" : "give it to a server"}.`,
+        held ? "Ask them or an admin." : "Ask them or an admin, or paste a value of your own.",
+      );
+    }
+  }
   // A value pasted in the form goes into the team vault first, once every check above passed: from here on it is that
   // item's vault value, as if the person had picked it.
   const pastedEnv = await keepPasted(hub, caller, scope, input.name, "env", input.env);
   const pastedHeaders = await keepPasted(hub, caller, scope, input.name, "header", input.headers);
   input = { ...input, ...(pastedEnv !== undefined ? { env: pastedEnv } : {}), ...(pastedHeaders !== undefined ? { headers: pastedHeaders } : {}) };
-  const savedSecret = (field: McpField, name: string): McpValue | undefined =>
-    before ? valuesOf(before).find(([f, v]) => f === field && v.name === name && v.kind === "secret")?.[1] : undefined;
-  // A vault value saved before from the same item, which its machines keep until the sync seals it again.
-  const savedVault = (field: McpField, v: McpValueSet): McpValue | undefined =>
-    v.kind !== "vault" || !before
-      ? undefined
-      : valuesOf(before).find(([f, x]) => f === field && x.name === v.name && x.kind === "vault" && x.itemId === v.itemId && x.prefix === (v.prefix || undefined) && x.field === v.field)?.[1];
-  for (const field of ["env", "header"] as const) {
-    for (const v of field === "env" ? (input.env ?? []) : (input.headers ?? [])) {
-      if (v.kind !== "vault") continue;
-      const problem = vaultProblem(scope, vault(hub).store.get(v.itemId), v.field);
-      if (problem !== undefined) throw new ToolError("invalid", `${v.name}: ${problem}`);
-    }
-  }
   const env: McpValueSet[] = [...(input.env ?? [])];
   const headers: McpValueSet[] = [...(input.headers ?? [])];
   if (signsIn && savedSecret("header", OAUTH_HEADER)) headers.push({ kind: "keep", name: OAUTH_HEADER });

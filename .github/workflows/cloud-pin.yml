@@ -6,7 +6,8 @@
 # pin, then opens or moves its standing pull request, which the merge train lands and the canary deploys.
 #
 # CLOUD_PIN_TOKEN: a fine-grained token on unlaboredlabs/fleetd-cloud with Actions read and write only (this
-# workflow's own token can't reach another repository). The job never fails: the train reads a workflow_run's
+# workflow's own token can't reach another repository), kept in the `release` environment, which only main's jobs
+# reach (a workflow_run's job is main's). The job never fails: the train reads a workflow_run's
 # result on main as main's CI, and nothing here is about the merges. A missing secret or a refused dispatch leaves a
 # warning on the run, and the cloud's schedule moves the pin instead.
 name: Cloud pin on merge
@@ -23,8 +24,11 @@ jobs:
   dispatch:
     name: cloud pin on merge
     if: >-
-      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+      github.ref == 'refs/heads/main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.head_repository.full_name == github.repository
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
