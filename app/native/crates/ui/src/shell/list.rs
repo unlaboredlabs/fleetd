@@ -18,7 +18,7 @@ use crate::theme::{self, TRAVEL, Theme, Weight, radius};
 use crate::words;
 
 /// Everything a row is drawn from beside its bot.
-struct Look1<'a> {
+struct Drawn<'a> {
     s: &'a State,
     t: &'static Theme,
     now: i64,
@@ -65,7 +65,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         cx.wake_at_unix(words::midnight(now));
     }
     let input = Input(s, [t.dark, h24, stale], words::day(now));
-    let look = Look1 {
+    let look = Drawn {
         s,
         t,
         now,
@@ -75,7 +75,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
     memo("bots", &input, || build(&look))
 }
 
-fn build(l: &Look1) -> El {
+fn build(l: &Drawn) -> El {
     let s = l.s;
     let layout = place::layout(s);
     let numbers: Vec<_> = if s.shell.jump {
@@ -96,7 +96,7 @@ fn build(l: &Look1) -> El {
     let things = layout.things.iter().map(|p| {
         let el = match &p.what {
             Thing::Pin(bot) => pin(l, bot, number(bot), p),
-            Thing::Line(Line::Bot { bot, section }) => bot_row(l, bot, section, number(bot), p),
+            Thing::Line(Line::Bot { bot, .. }) => bot_row(l, bot, number(bot), p),
             Thing::Line(Line::Label {
                 id,
                 name,
@@ -147,48 +147,62 @@ fn along(what: &What, thing: &Thing) -> bool {
         || matches!((what, thing), (What::Section(id), Thing::Line(Line::Bot { section, .. })) if section == id)
 }
 
-/// Lets a thing be taken by the hand. A press that doesn't travel stays a press.
-fn grab(el: El, what: What, at: [f32; 2]) -> El {
-    el.on_drag(move |s: &mut State, d, tx| match d.phase {
-        rune::Phase::Down => {}
-        rune::Phase::Move => {
-            if s.shell.lift.is_none() {
-                if d.dx.hypot(d.dy) < 5.0 {
-                    return;
+/// Lets a thing be taken by the hand. Rune gives a draggable's presses to the drag, so one that never travelled runs
+/// `press` here; a key press runs it by itself.
+fn grab(
+    el: El,
+    what: What,
+    at: [f32; 2],
+    press: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
+    let pressed = press.clone();
+    el.on_press(press)
+        .on_drag(move |s: &mut State, d, tx| match d.phase {
+            rune::Phase::Down => {}
+            rune::Phase::Move => {
+                if s.shell.lift.is_none() {
+                    if d.dx.hypot(d.dy) < 5.0 {
+                        return;
+                    }
+                    s.shell.lift = Some(Lift {
+                        what: what.clone(),
+                        from: at,
+                        by: [0.0, 0.0],
+                        over: Over::None,
+                    });
                 }
-                s.shell.lift = Some(Lift {
-                    what: what.clone(),
-                    from: at,
-                    by: [0.0, 0.0],
-                    over: Over::None,
-                });
+                let Some(lift) = &mut s.shell.lift else {
+                    return;
+                };
+                lift.by = [d.dx, d.dy];
+                let point = [
+                    lift.from[0] + d.start_x + d.dx,
+                    lift.from[1] + d.start_y + d.dy,
+                ];
+                let over = place::over(s, &what, point);
+                if let Some(lift) = &mut s.shell.lift
+                    && lift.over != over
+                {
+                    lift.over = over;
+                    tx.animated();
+                }
             }
-            let Some(lift) = &mut s.shell.lift else {
-                return;
-            };
-            lift.by = [d.dx, d.dy];
-            let point = [
-                lift.from[0] + d.start_x + d.dx,
-                lift.from[1] + d.start_y + d.dy,
-            ];
-            let over = place::over(s, &what, point);
-            if let Some(lift) = &mut s.shell.lift
-                && lift.over != over
-            {
-                lift.over = over;
+            rune::Phase::Up if s.shell.lift.is_none() => {
+                let inside = (0.0..d.w).contains(&d.x) && (0.0..d.h).contains(&d.y);
+                if inside && !d.cancelled() {
+                    pressed(s, tx);
+                }
+            }
+            rune::Phase::Up => {
+                if d.cancelled() {
+                    s.shell.lift = None;
+                } else {
+                    place::drop(s);
+                }
+                s.shell.held = None;
                 tx.animated();
             }
-        }
-        rune::Phase::Up => {
-            if d.cancelled() {
-                s.shell.lift = None;
-            } else {
-                place::drop(s);
-            }
-            s.shell.held = None;
-            tx.animated();
-        }
-    })
+        })
 }
 
 fn mood(b: &Bot) -> Mood {
@@ -201,12 +215,12 @@ fn mood(b: &Bot) -> Mood {
     }
 }
 
-fn face(l: &Look1, b: &Bot, size: f32) -> El {
+fn face(l: &Drawn, b: &Bot, size: f32) -> El {
     let look = Look::new(&b.id.to_string(), &b.color, &b.shape);
     face::worn(l.t, &look, mood(b), size).a11y_hidden()
 }
 
-fn mark(l: &Look1, d: Dot, size: f32) -> Option<El> {
+fn mark(l: &Drawn, d: Dot, size: f32) -> Option<El> {
     match d {
         Dot::None => None,
         Dot::New => Some(dot(l.t.accent, size)),
@@ -215,7 +229,7 @@ fn mark(l: &Look1, d: Dot, size: f32) -> Option<El> {
 }
 
 /// What a row says to someone who hears it: its mark, its line, its time.
-fn said(l: &Look1, b: &Bot) -> String {
+fn said(l: &Drawn, b: &Bot) -> String {
     let mut parts = Vec::new();
     match order::dot(b) {
         Dot::You => parts.push("Needs you".to_string()),
@@ -245,7 +259,7 @@ fn name(content: &str, style: rune::TextStyle, tracking: f32) -> El {
     text(content.to_string()).font(style).truncate().min_w(0.0)
 }
 
-fn time(l: &Look1, b: &Bot, number: Option<usize>) -> Option<El> {
+fn time(l: &Drawn, b: &Bot, number: Option<usize>) -> Option<El> {
     let t = l.t;
     if let Some(n) = number {
         return Some(
@@ -265,11 +279,11 @@ fn row_line(t: &Theme) -> Color {
     t.quiet.mix(t.faint, 0.4)
 }
 
-fn bot_row(l: &Look1, b: &Bot, section: &str, number: Option<usize>, p: &Placed) -> El {
+fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
     let (s, t) = (l.s, l.t);
     let on = s.screen == Screen::Chat && s.open.as_ref() == Some(&b.id);
     let mark = mark(l, order::dot(b), 8.0);
-    let strong = b.unread > 0 || b.needs_you;
+    let strong = b.unread > 0;
     let lift = s
         .shell
         .lift
@@ -388,10 +402,10 @@ fn bot_row(l: &Look1, b: &Bot, section: &str, number: Option<usize>, p: &Placed)
     } else {
         el
     };
-    acts(grab(el, What::Bot(b.id.clone()), p.at), b, section)
+    acts(el, b, p.at)
 }
 
-fn pin(l: &Look1, b: &Bot, number: Option<usize>, p: &Placed) -> El {
+fn pin(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
     let (s, t) = (l.s, l.t);
     let on = s.screen == Screen::Chat && s.open.as_ref() == Some(&b.id);
     let lift = s
@@ -443,12 +457,11 @@ fn pin(l: &Look1, b: &Bot, number: Option<usize>, p: &Placed) -> El {
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
             .opacity(if lift.over == Over::Unpin { 0.6 } else { 1.0 });
     }
-    let section = order::section_of(&s.sections, &b.id);
-    acts(grab(el, What::Bot(b.id.clone()), p.at), b, section)
+    acts(el, b, p.at)
 }
 
 /// Where the first pin goes.
-fn zone(l: &Look1) -> El {
+fn zone(l: &Drawn) -> El {
     let t = l.t;
     let would = matches!(&l.s.shell.lift, Some(lift) if matches!(lift.over, Over::Pin(_)));
     row()
@@ -474,17 +487,13 @@ fn section_name(sections: &[Section], id: &str) -> String {
 }
 
 /// A press opens the chat, a right-click what can be done with the bot.
-fn acts(el: El, b: &Bot, section: &str) -> El {
-    let (open, id, title) = (b.id.clone(), b.id.clone(), b.title.clone());
-    let section = section.to_string();
-    el.on_press(move |s: &mut State, _: &mut Tx| {
-        // One in a folded section stays in sight once it is open.
-        if s.shell.is_folded(&section) {
-            s.shell.folded.insert(section.clone(), false);
-        }
+fn acts(el: El, b: &Bot, at: [f32; 2]) -> El {
+    let (id, title) = (b.id.clone(), b.title.clone());
+    let open = b.id.clone();
+    let el = grab(el, What::Bot(b.id.clone()), at, move |s, _| {
         s.open_chat(open.clone(), None);
-    })
-    .on_secondary_press(move |s: &mut State, p: PointerPress, _| {
+    });
+    el.on_secondary_press(move |s: &mut State, p: PointerPress, _| {
         let (id, name) = (id.clone(), title.clone());
         s.menu = Some(Menu::at(p, title.clone(), move |s| bot_menu(s, &id, &name)));
     })
@@ -552,7 +561,7 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
     out
 }
 
-fn label(l: &Look1, id: &str, title: &str, folded: bool, count: usize, d: Dot, p: &Placed) -> El {
+fn label(l: &Drawn, id: &str, title: &str, folded: bool, count: usize, d: Dot, p: &Placed) -> El {
     let (s, t) = (l.s, l.t);
     let own = id != BOTS && id != HIDDEN;
     let key = format!("label.{id}");
@@ -565,6 +574,11 @@ fn label(l: &Look1, id: &str, title: &str, folded: bool, count: usize, d: Dot, p
         0.0
     };
     let (fold, tools) = (id.to_string(), id.to_string());
+    let press = move |s: &mut State, tx: &mut Tx| {
+        s.shell.fold(&fold);
+        s.shell.held = None;
+        tx.animated();
+    };
     let mut el = row()
         .key(key.clone())
         .role("button")
@@ -578,11 +592,6 @@ fn label(l: &Look1, id: &str, title: &str, folded: bool, count: usize, d: Dot, p
         .fill(if target { t.hover } else { t.hover.alpha(0.0) })
         .hover_group()
         .focus_ring(2.0, -2.0, t.focus)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.shell.fold(&fold);
-            s.shell.held = None;
-            tx.animated();
-        })
         .child(
             text(title.to_string())
                 .font(theme::xs())
@@ -617,7 +626,7 @@ fn label(l: &Look1, id: &str, title: &str, folded: bool, count: usize, d: Dot, p
                 section::menu(s, &id)
             }));
         });
-        el = grab(el, What::Section(id.to_string()), p.at);
+        return grab(el, What::Section(id.to_string()), p.at, press);
     }
-    el
+    el.on_press(press)
 }

@@ -9,7 +9,7 @@ mod sidebar;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use link::model::{BotId, HIDDEN};
+use link::model::{BotId, HIDDEN, Section};
 use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 
 use crate::State;
@@ -75,6 +75,14 @@ impl Shell {
             .get(section)
             .copied()
             .unwrap_or(section == HIDDEN)
+    }
+
+    /// A bot that opens is in sight, its section with it.
+    pub(crate) fn unfold(&mut self, sections: &[Section], bot: &BotId) {
+        let section = order::section_of(sections, bot);
+        if self.is_folded(section) {
+            self.folded.insert(section.into(), false);
+        }
     }
 
     fn fold(&mut self, section: &str) {

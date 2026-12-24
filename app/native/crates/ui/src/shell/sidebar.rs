@@ -14,12 +14,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme::of(cx);
     s.shell.dark.set(t.dark);
     // The Mac's lights stand over the sidebar's first strip, which moves the window.
-    let lights = (cx.titlebar_inset() > 0.0).then(|| {
+    let lights = cfg!(target_os = "macos").then(|| {
         el().w_full()
             .h(cx.chrome_insets().height.max(28.0))
             .window_drag()
     });
-    let bots = if s.bots.is_empty() && !s.known() {
+    let bots = if s.bots.is_empty() && !s.known {
         ghosts(t)
     } else {
         list::view(s, cx, t)
@@ -34,6 +34,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(lights)
         .child(head(s, cx, t))
         .children(trouble::banner(s, cx))
+        .child(el().h(4.0).w_full())
         .child(bots)
         .child(foot(s, cx, t))
 }
@@ -61,7 +62,7 @@ fn head(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         .shrink()
         .min_w(0.0)
         .h(30.0)
-        .pl(6.0)
+        .pl(8.0)
         .pr(6.0)
         .gap(8.0)
         .items_center()

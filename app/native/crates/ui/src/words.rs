@@ -52,6 +52,7 @@ pub fn short(at: i64, now: i64, h24: bool) -> String {
 }
 
 /// Over the messages of a day: the day and the clock, "Today 8:21 AM".
+#[allow(dead_code)] // the chat takes it next
 pub fn day_line(at: i64, now: i64, h24: bool) -> String {
     let day = match day(now) - day(at) {
         ..=0 => "Today".into(),

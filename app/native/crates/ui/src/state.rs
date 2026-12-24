@@ -20,7 +20,8 @@ pub struct State {
     pub me: Person,
     pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
-    known: bool,
+    /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
+    pub known: bool,
     pub open: Option<BotId>,
     /// The open chat, oldest first, ordered by `seq`.
     pub messages: Vec<Message>,
@@ -44,15 +45,11 @@ impl State {
         }
     }
 
-    /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
-    pub fn known(&self) -> bool {
-        self.known
-    }
-
     /// Shows a bot's chat, at a message when one is named.
     pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
         self.screen = Screen::Chat;
         self.screens.chat.goto = message;
+        self.shell.unfold(&self.sections, &bot);
         if self.open.as_ref() == Some(&bot) {
             return;
         }
