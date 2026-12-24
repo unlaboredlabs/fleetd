@@ -9,6 +9,7 @@ mod look;
 mod order;
 mod page;
 pub mod pins;
+mod simple;
 mod steer;
 pub mod steps;
 #[cfg(test)]
@@ -66,6 +67,7 @@ pub struct State {
     pins: pins::Pins,
     /// The link was told to read them.
     pinned: bool,
+    simple: simple::Simple,
     /// The card with the agents, over the composer.
     card: bool,
     /// What an agent was told, over the window.
@@ -110,6 +112,7 @@ impl Part for State {
         s.screens.panel.page = None;
         s.screens.panel.card = false;
         s.screens.panel.agents.open.clear();
+        simple::left(s);
     }
 
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -123,7 +126,10 @@ impl Part for State {
             super::tab(s, tab);
         }
         // What the lead does shows in the chat too, so its bot is read with the panel closed as well.
-        let list = tab == Some(Tab::Agents);
+        let page = tab == Some(Tab::Agents);
+        let simple = simple::is(s);
+        let list = page && !simple;
+        simple::tick(s, page && simple);
         let chat = super::shown(s) == Screen::Chat;
         let show = s.open.clone().filter(|_| chat).map(|bot| (bot, list));
         if s.screens.panel.shown != show {
@@ -197,6 +203,10 @@ impl Part for State {
                 super::back(s, Tab::Agents, tx);
                 let page = s.screens.panel.page.take();
                 frame::show(s, Tab::Agents);
+                if simple::is(s) {
+                    // Its panel has no agents to open.
+                    return tx.animated();
+                }
                 s.screens.panel.page = page;
                 page::open(s, id, order);
                 tx.animated();
@@ -229,10 +239,16 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         }
         Heard::Also(_, Err(_)) => {}
         Heard::Orders(bot, mut orders) => {
+            simple::orders(s, bot.clone(), Some(&orders));
+            let mine = &mut s.screens.panel;
             let prs = orders.iter_mut().flat_map(|o| std::mem::take(&mut o.prs)).collect();
             mine.prs = Some((bot, prs));
             mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title)));
         }
+        Heard::NoOrders(bot) => simple::orders(s, bot, None),
+        Heard::Waiting(bot, got) => simple::waits(s, bot, got),
+        Heard::Coming(bot, got) => simple::coming(s, bot, got),
+        Heard::NotDismissed(why) => simple::not_dismissed(s, why),
         Heard::Letters(bot, count) => mine.letters = Some((bot, count)),
         Heard::Pins(bot, got) => pins::heard(s, bot, got),
         Heard::NotPinned { pinned, why } => pins::not_set(s, pinned, why),
@@ -312,9 +328,13 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
     if !frame::open(s) {
         return None;
     }
-    let body = match frame::Frame::of(s).tab {
+    let body = match frame::tab(s) {
         Tab::Agents => match super::sessions::pane(s, cx) {
             Some(screen) => screen,
+            None if simple::is(s) => {
+                let width = frame::width(s, cx);
+                simple::view(s, cx, look, width)
+            }
             None if s.screens.panel.page.is_some() => page::view(s, cx, look),
             None => list::view(s, cx, look),
         },
