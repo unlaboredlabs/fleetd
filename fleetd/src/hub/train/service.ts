@@ -33,7 +33,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, goneText, type History, lastSeen, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
+import { CI_HISTORY, goneText, type History, lastSeen, mayLack, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -1635,8 +1635,7 @@ export class Train {
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return undefined;
     if (ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci))) return undefined;
-    const { waits, gone } = await otherCi(this.history(change, heads), this.nowMs());
-    return waits ? undefined : gone;
+    return (await otherCi(this.history(change, heads), this.nowMs())).gone;
   }
 
   /** Whether a workflow file of `base` or of the PR's head `sha` that isn't switched off runs on the Change's PR (`prHasWorkflow`). */
@@ -1704,7 +1703,7 @@ export class Train {
       // Each PR merged into its branch is a push of its own: its head comes with the last one's files.
       const reads = { paths: () => files(members), pushed: () => files([last]), acts: async () => new Set(["opened"]) };
       if (await prHasWorkflow(copies, { base, head: branch }, reads)) return !cut;
-      return (await otherCi(this.history(first, prHeads(first)), this.nowMs())).waits !== undefined;
+      return (await otherCi(this.history(first, prHeads(first)), this.nowMs())).gone === undefined;
     } catch {
       return true;
     }
@@ -1723,7 +1722,7 @@ export class Train {
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
     };
-    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
+    const checksOf = async (sha: string) => ({ runs: await api.allCheckRuns(repo, sha), statuses: await api.statuses(repo, sha) });
     const branch = () => kept("branch", () => api.defaultBranch(repo));
     return {
       repo,
@@ -1736,12 +1735,13 @@ export class Train {
       acts: (n) => kept(`acts ${n}`, () => api.pullEvents(repo, n, 0)),
       main: () => kept("commits", async () => api.recentCommits(repo, await branch(), CI_HISTORY)),
       pulls: () => kept("pulls", () => api.recentPulls(repo)),
+      open: () => kept("open", async () => (await api.openPulls(repo)).map((p) => p.head.sha.toLowerCase())),
       pushes: () => kept("pushes", () => api.pushes(repo)),
       known: () => this.github.reported.get(repo),
       checks: async (sha, quiet) => {
         if (quiet !== undefined && this.silentHeads.get(`${repo}@${sha}`) === quiet) return { runs: [], statuses: [] };
         const shown = sha === heads[0] ? await checksOf(sha) : await kept(`checks ${sha}`, () => checksOf(sha));
-        if (quiet !== undefined && reports(shown).length === 0) this.silentHeads.set(`${repo}@${sha}`, quiet);
+        if (quiet !== undefined && reports(shown).length === 0 && !mayLack(shown)) this.silentHeads.set(`${repo}@${sha}`, quiet);
         return shown;
       },
     };

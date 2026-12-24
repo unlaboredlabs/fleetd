@@ -44,8 +44,8 @@ commit it reported on.
   heads.
 - **Doubt means waiting.** Heads of drafts and forks don't count as silent, nor do heads pushed before the provider
   first reported. When a PR was closed and reopened, only the time since then counts. When GitHub's list of 100 pushes
-  or 100 PRs is full, only heads pushed at least 45 minutes after its oldest entry count. A list the train can't read
-  means that the PR waits.
+  or 100 PRs is full, only heads pushed at least 45 minutes after its oldest entry count. A list the train can't read,
+  or one that can't be complete, means that the PR waits, even if no provider is known.
 
 If your CI skips some PRs on purpose and is then more than 15 minutes late on another, that PR can merge without it. To
 rule that out, make the check required on the base branch: the train always waits for a required check, for one your
