@@ -65,6 +65,10 @@ impl Drop for Toast {
 }
 
 impl Toast {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Toast {

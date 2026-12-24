@@ -1,0 +1,114 @@
+//! The administration pages as one of the workspace's people sees them: `qa/admin.ts` writes the file that
+//! `FLEETD_FIXTURE` names, and today's app reads the same one.
+
+use link::calls::Heard as Any;
+use link::calls::admin::{Heard, What, told};
+use link::calls::settings as about;
+use link::json::Json;
+use link::model::{Conn, Event, Machine, Person, Trouble, Workspace};
+use link::shapes::MachineIn;
+use link::wire::Wire;
+use ui::State;
+use ui::screens::settings::{self, Page};
+
+use crate::fixture;
+
+/// The hub's calls, and where the fixture has what fleetd cloud answers.
+const HUB: &[(What, &str)] = &[
+    (What::People, "people_list"),
+    (What::Claude, "claude_accounts_get"),
+    (What::Github, "github_app_get"),
+    (What::Pauses, "usage_status"),
+];
+const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
+
+fn machine(m: MachineIn) -> Machine {
+    Machine {
+        id: m.id,
+        name: m.name,
+        box_pub_key: m.box_pub_key.unwrap_or_default(),
+        status: m.status,
+        agents_mac: m.agents_mac,
+    }
+}
+
+pub fn on(s: &mut State, page: Page) {
+    let name = std::env::var("FLEETD_FIXTURE").expect("the file qa/admin.ts wrote");
+    *s = fixture::load(&name, "storefront");
+    let bytes = fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let calls: Vec<Json> = json
+        .get("calls")
+        .and_then(Json::items)
+        .expect("calls")
+        .collect();
+    let answer = |tool: &str| {
+        let mut all = calls.iter();
+        let call = all.find(|c| c.get("tool").and_then(Json::str).as_deref() == Some(tool));
+        call.and_then(|c| c.get("outcome")?.get("output"))
+    };
+    let snapshot = json
+        .get("frames")
+        .and_then(|f| f.items()?.next()?.get("snapshot"));
+    let machines = snapshot.and_then(|s| s.get("machines")?.items());
+    let machines = machines.into_iter().flatten().filter_map(MachineIn::wire);
+    s.apply(Event::Machines(machines.map(machine).collect()));
+    let cloud = json.get("cloud");
+    let hub = json.get("state").and_then(|s| s.get("hub")?.str());
+    let hub = hub.unwrap_or_default().into_owned();
+    s.apply(Event::Conn(Conn::Live {
+        hub,
+        protocol: link::PROTOCOL,
+    }));
+    let info = answer("hub_info").expect("hub_info");
+    let mine = |key| info.get("me").and_then(|me| me.get(key)?.str());
+    let me = Person {
+        id: mine("personId").unwrap_or_default().into(),
+        name: mine("name").unwrap_or_default().into(),
+        picture: None,
+    };
+    s.apply(Event::Workspaces {
+        all: vec![Workspace {
+            id: "acme".into(),
+            name: "acme".into(),
+            ..Workspace::default()
+        }],
+        current: "acme".into(),
+        me,
+    });
+    let without = info
+        .get("leftOut")
+        .and_then(Json::items)
+        .into_iter()
+        .flatten();
+    let info = about::About {
+        version: info
+            .get("version")
+            .and_then(Json::str)
+            .unwrap_or_default()
+            .into(),
+        admin: info.get("admin").and_then(Json::bool) == Some(true),
+        without: without.filter_map(Json::str).map(Into::into).collect(),
+    };
+    settings::heard(s, about::Heard::About(info));
+    let no = || Trouble {
+        message: "Not in the fixture.".into(),
+        ..Trouble::default()
+    };
+    let hub = HUB.iter().map(|(w, tool)| (*w, answer(tool)));
+    let team = CLOUD
+        .iter()
+        .map(|(w, key)| (*w, cloud.and_then(|c| c.get(key))));
+    let mut all: Vec<Heard> = hub
+        .chain(team)
+        .filter_map(|(what, got)| told(what, got.ok_or_else(no)))
+        .collect();
+    if let Some(cloud) = cloud {
+        // The fixture has the list alone.
+        all.extend(told(What::Invites, Ok(cloud)));
+    }
+    for heard in all {
+        s.apply(Event::Heard(Any::Admin(heard)));
+    }
+    settings::show(s, page);
+}

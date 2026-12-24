@@ -229,3 +229,36 @@ fn a_search_that_failed_keeps_what_is_at_hand() {
     // The next page is asked for only when there is one.
     assert_eq!(w.asked(), None);
 }
+
+#[test]
+fn a_hit_whose_page_never_comes_is_given_up_on() {
+    let mut w = Window::new();
+    let bot = w.rt.state.open.clone().expect("open");
+    let nothing = |bot: &BotId| Event::Page {
+        bot: bot.clone(),
+        messages: Vec::new(),
+        more: true,
+    };
+    w.rt.update(|s, _| s.more = true);
+    w.typed("older");
+    let (run, ..) = w.asked().expect("asked");
+    let far = Hit {
+        id: "far".into(),
+        ..hit(0)
+    };
+    let page = Page {
+        hits: vec![far],
+        ..Page::default()
+    };
+    w.hear(run, Ok(page));
+    w.key(Key::Enter, false);
+    let mut asked = 0;
+    for _ in 0..5 {
+        w.later(0.1);
+        let older = |c: &Command| matches!(c, Command::Older { .. });
+        asked += w.sent.try_iter().filter(older).count();
+        w.rt.update(|s, _| s.apply(nothing(&bot)));
+    }
+    assert_eq!(asked, 1);
+    assert!(w.rt.state.toast.is_some(), "it says so");
+}

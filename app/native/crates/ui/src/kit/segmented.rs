@@ -42,8 +42,8 @@ pub fn segmented(
         }
         let near = theme::drop(1.0, 2.0, 0.0, t.shadow.alpha(0.05));
         el.fill(t.raised)
-            .box_shadow(theme::ring(t.hairline))
             .box_shadow(near)
+            .box_shadow(theme::ring(t.hairline))
     };
     row()
         .padding(2.0)

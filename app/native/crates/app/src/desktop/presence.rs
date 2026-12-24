@@ -24,6 +24,7 @@ pub struct Presence {
     looked: bool,
 }
 
+/// What there is to do, and how long until there is more.
 #[derive(Debug, PartialEq)]
 enum Now {
     Wait(Duration),
@@ -57,24 +58,28 @@ impl Presence {
             self.looked = true;
             return Some(Now::Look(left));
         }
-        Some(Now::Wait(left))
+        Some(Now::Wait(if self.looked { left } else { left - EARLY }))
     }
 
     /// Runs with every frame and wake; does something twice a minute.
     pub fn poll(&mut self, s: &State, tx: &mut Tx) {
-        match self.at(Instant::now()) {
+        let wait = match self.at(Instant::now()) {
+            None => return,
+            // A wake counts from when its frame began, a little before now, so it can come a little early and is then
+            // spent: every look asks for the next one.
+            Some(Now::Wait(left)) => left,
             Some(Now::Look(left)) => {
                 rune::system_idle_time();
-                tx.wake_after_key(MINUTE, left);
+                left
             }
             Some(Now::Tell) => {
                 if let Some(ask) = word(s) {
                     s.send(ask.into());
                 }
-                self.focused(true, tx);
+                return self.focused(true, tx);
             }
-            Some(Now::Wait(_)) | None => {}
-        }
+        };
+        tx.wake_after_key(MINUTE, wait.max(Duration::from_millis(1)));
     }
 }
 
@@ -98,7 +103,7 @@ mod tests {
         let at = |s: u64| from + Duration::from_secs(s);
         assert_eq!(p.at(at(0)), None, "never in front: nothing to wake for");
         assert_eq!(p.front(true, at(0)), Some(Duration::from_secs(59)));
-        assert_eq!(p.at(at(30)), Some(Now::Wait(Duration::from_secs(30))));
+        assert_eq!(p.at(at(30)), Some(Now::Wait(Duration::from_secs(29))));
         assert_eq!(p.at(at(59)), Some(Now::Look(EARLY)));
         assert_eq!(p.at(at(59)), Some(Now::Wait(EARLY)));
         assert_eq!(p.at(at(60)), Some(Now::Tell));
@@ -106,6 +111,27 @@ mod tests {
         assert_eq!(p.front(false, at(70)), None);
         assert_eq!(p.at(at(200)), None);
         assert_eq!(p.front(true, at(210)), Some(Duration::from_secs(29)));
+    }
+
+    #[test]
+    fn a_wake_that_comes_a_little_early_asks_for_the_next() {
+        let ui = |_: &State, _: &mut rune::Cx<State>| rune::col();
+        let env = rune::Env::new(false, 1.0);
+        for (left, looked) in [
+            (EARLY + Duration::from_millis(500), false),
+            (EARLY / 2, true),
+        ] {
+            let mut rt = rune::Runtime::new(State::default(), ui, (100.0, 100.0), env);
+            let mut p = Presence {
+                due: Some(Instant::now() + left),
+                looked,
+                ..Presence::default()
+            };
+            rt.update(|s, tx| p.poll(s, tx));
+            rt.frame(1.0);
+            let due = rt.wake_deadline().expect("the next wake");
+            assert!((0.2..=0.5).contains(&(due - 1.0)), "{due}");
+        }
     }
 
     #[test]

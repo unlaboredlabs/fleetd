@@ -1,19 +1,17 @@
 //! One of them in the list's place: an artifact with its versions, or a file in the way its kind is read.
 
+use std::sync::Arc;
+
 use link::calls::files::{Doc, Looked, Sent, Show, To, Trouble};
 use link::model::BotId;
-use rune::{Cx, El, Image, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 
 use super::{Body, Open, What, again, grid, lines, list, open_report, save_as, say, take, tree};
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{Item, Kind, Menu, button, icon_button, item};
-use crate::screens::chat::markdown::Block;
-use crate::screens::chat::prose::{self, Ink};
+use crate::screens::blocks::document;
 use crate::theme::{self, Weight, radius};
-
-/// 72 characters of the page's text, no wider.
-const MEASURE: f32 = 620.0;
 
 pub(super) fn view(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     let back = button(cx, "files.back", "Artifacts", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
@@ -38,20 +36,12 @@ fn failed(cx: &Cx<App>, what: &str, trouble: &Trouble) -> El {
     list::note(t, says).child(button(cx, "files.again", "Try again", Kind::Secondary, retry).build())
 }
 
-/// Words on a page of their own, at a measure that reads well.
-fn page(s: &App, cx: &Cx<App>, id: &str, blocks: &[Block]) -> El {
-    let ink = Ink::page(theme::of(cx), &s.screens.files.flips);
-    let words = prose::blocks(ink, &format!("{id}."), blocks, theme::md());
-    col()
-        .key(format!("page.{id}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pt(16.0)
-        .px(16.0)
-        .pb(24.0)
-        .scroll(ScrollSpec::default())
-        .child(words.max_w(MEASURE).selection_group(true))
+/// Words on a page of their own, as wide as the tab.
+fn page(s: &App, cx: &mut Cx<App>, id: &str, words: &Arc<str>) -> El {
+    let wide = s.screens.files.across;
+    let place = col().key("files.page").w_full().grow(1.0).min_h(0.0);
+    let place = place.on_layout(|s: &mut App, [_, _, w, _]| s.screens.files.across = w);
+    place.children((wide > 0.0).then(|| document(s, cx, id, words, wide)))
 }
 
 fn head(cx: &Cx<App>) -> El {
@@ -132,7 +122,7 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     let words = if this.format == "html" {
         list::note(t, "This report is a web page. This app can’t show it yet.")
     } else {
-        page(s, cx, &format!("{name}.{}", this.version), &r.blocks)
+        page(s, cx, &format!("artifact.{name}"), &r.words)
     };
     let trouble = got.trouble.as_ref().map(|e| failed(cx, "that version", e));
     col().w_full().grow(1.0).min_h(0.0).child(head).children(trouble).child(words)
@@ -276,7 +266,7 @@ fn inside(s: &App, cx: &mut Cx<App>, bot: &BotId, file: &Sent, looked: &Looked, 
     });
     let with = |view: El| col().w_full().grow(1.0).min_h(0.0).children(start.clone()).child(view);
     match body {
-        Body::Page(blocks) => with(page(s, cx, id, blocks)),
+        Body::Page(words) => with(page(s, cx, id, words)),
         Body::Lines(l) => with(lines::view(s, cx, l, id, wraps(s, body))),
         Body::Tree(tree) => with(tree::view(s, cx, tree, id)),
         Body::Grid(g) => {
