@@ -150,6 +150,12 @@ export const IPC = {
   macSetupLeave: "mac-setup:leave",
   /** invoke() → void. Closes the setup window and opens the app's own (Welcome, on a Mac that is no agents' Mac). */
   macSetupExit: "mac-setup:exit",
+  /** invoke() → MacPersonalPermissionsStatus. Live Accessibility & Screen Recording permissions for this Mac app. */
+  macPersonalPermissions: "mac-personal:permissions",
+  /** invoke(MacPersonalPermissionKind) → MacPersonalPermissionsStatus. Prompts macOS and opens that Privacy pane if still off. */
+  macPersonalRequest: "mac-personal:request",
+  /** invoke(MacPersonalPermissionKind) → void. Opens that pane in System Settings › Privacy & Security. */
+  macPersonalOpenPane: "mac-personal:open-pane",
   /** invoke() → MacMenuBarRead | null. The menu bar popover's read of this Mac (src/main/menuBar.ts); null until joined. */
   menuBarRead: "menu-bar:read",
   /** invoke(height) → void. The popover's page laid out at this height: the popover takes it. */
