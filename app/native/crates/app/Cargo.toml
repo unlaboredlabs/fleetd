@@ -1,0 +1,11 @@
+[package]
+name = "fleetd-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+link.workspace = true
+ui.workspace = true
+rune.workspace = true
