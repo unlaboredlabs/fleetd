@@ -32,6 +32,8 @@ pub struct Shell {
     pub look: ColorScheme,
     /// What was run from the palette: the most used comes first.
     pub uses: Uses,
+    /// What a part keeps for its next start, as text under its own name.
+    kept: BTreeMap<String, String>,
     /// The clock, held still for pictures.
     pub now: Option<i64>,
     /// The rows as they were when the pointer came over them.
@@ -63,6 +65,7 @@ impl Default for Shell {
             folded: BTreeMap::new(),
             look: ColorScheme::System,
             uses: Uses::new(),
+            kept: BTreeMap::new(),
             now: None,
             held: None,
             jump: false,
@@ -76,6 +79,16 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// What `keep` was given under this name, here or before a restart.
+    pub fn kept(&self, name: &str) -> Option<&str> {
+        self.kept.get(name).map(String::as_str)
+    }
+
+    /// Keeps a part's own text, in every workspace alike: filters, a width. Not for what a workspace said.
+    pub fn keep(&mut self, name: &str, text: impl Into<String>) {
+        self.kept.insert(name.into(), text.into());
+    }
+
     pub fn is_folded(&self, section: &str) -> bool {
         self.folded
             .get(section)
@@ -118,6 +131,14 @@ impl Shell {
                     .end(),
             )
             .raw("uses", &uses.end())
+            .raw(
+                "kept",
+                &self
+                    .kept
+                    .iter()
+                    .fold(Obj::new(), |all, (name, text)| all.str(name, text))
+                    .end(),
+            )
             .end()
     }
 
@@ -153,6 +174,12 @@ impl Shell {
             ))
         };
         self.uses = uses.into_iter().flatten().filter_map(one).collect();
+        let kept = saved.get("kept").and_then(Json::entries);
+        self.kept = kept
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, text)| Some((name.into(), text.str()?.into())))
+            .collect();
     }
 
     fn fold(&mut self, section: &str) {
@@ -181,14 +208,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.bg)
         .children(top())
         .child(screens::view(s, cx));
+    let panel = (screens::shown(s) == Screen::Chat).then(|| screens::panel::beside(s, cx));
+    let panel = panel.flatten();
     let frame = row().w_full().h_full().fill(t.frame).items_stretch();
     let naming = section::dialog(s, cx);
     if s.shell.closed {
-        return frame.child(main).children(naming);
+        return frame.child(main).children(panel).children(naming);
     }
     frame
         .child(sidebar::view(s, cx))
         .child(main.border_sides([0.0, 0.0, 0.0, 1.0], t.hairline))
+        .children(panel)
         .child(edge(s, t))
         .children(naming)
 }
@@ -250,10 +280,12 @@ mod tests {
         (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
         left.fold("one");
         left.uses.insert("bot:devbox/a".into(), (3, 7));
+        left.keep("panel", r#"{"tab":"plan"}"#);
         let mut back = Shell::default();
         back.restore("nothing a sidebar wrote");
         back.restore(&left.saved());
         assert_eq!(back.saved(), left.saved());
+        assert_eq!(back.kept("panel"), Some(r#"{"tab":"plan"}"#));
         assert!(back.is_folded("one") && back.is_folded(HIDDEN));
     }
 }

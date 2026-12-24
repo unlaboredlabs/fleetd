@@ -26,12 +26,11 @@ const BOT = "lab-a/p1";
 const control = <T>(path: string) => fetch(`http://127.0.0.1:${String(rig.control)}${path}`).then((r) => r.json() as Promise<T>);
 interface Truth { messageId: string; seq: number; text: string; state: string }
 
-interface Message { seq: number; id: string; text: string; whole: boolean; streaming: boolean; clientId?: string; failed?: string }
+interface Message { seq: number; id: string; text: string; whole: boolean; clientId?: string; failed?: string }
 type Said =
   | { t: "conn"; at: string; protocol?: number; resumed?: boolean }
   | { t: "message"; bot: string; message: Message }
   | { t: "page"; bot: string; messages: Array<Message> }
-  | { t: "delta"; bot: string; id: string; append: string }
   | { t: "bytes"; down: number; up: number }
   | { t: "bots"; count: number }
   | { t: "other"; name: string };
@@ -48,7 +47,6 @@ const open = async (url: string) => {
   });
   const messages = new Map<string, Message>();
   const waiters: Array<{ match: (s: Said) => boolean; done: (at: number) => void }> = [];
-  const twice: Array<string> = [];
   const heard = (said: Said) => {
     if (said.t === "message") {
       // The hub's copy takes the place of the one shown while it was on its way.
@@ -56,11 +54,6 @@ const open = async (url: string) => {
       messages.set(said.message.id || (said.message.clientId ?? ""), said.message);
     }
     if (said.t === "page") for (const m of said.messages) messages.set(m.id, m);
-    if (said.t === "delta") {
-      const m = messages.get(said.id);
-      if (m === undefined) twice.push(`words for ${said.id}, which was never shown`);
-      else m.text += said.append;
-    }
     for (const w of [...waiters]) if (w.match(said)) (waiters.splice(waiters.indexOf(w), 1), w.done(performance.now()));
   };
   void (async () => {
@@ -93,7 +86,7 @@ const open = async (url: string) => {
     });
     const seqs = [...messages.values()].map((m) => m.seq).sort((a, b) => a - b);
     const gaps = seqs.filter((s, i) => i > 0 && s !== (seqs[i - 1] ?? 0) + 1);
-    return [...bad, ...twice, ...gaps.map((s) => `a gap before ${String(s)}`)];
+    return [...bad, ...gaps.map((s) => `a gap before ${String(s)}`)];
   };
   say(`key ${url} ${join(dir, "key")}`);
   return { child, say, next, messages, wrong, stop: () => { child.kill(); } };
@@ -101,10 +94,8 @@ const open = async (url: string) => {
 type Link = Awaited<ReturnType<typeof open>>;
 const live = (s: Said) => s.t === "conn" && s.at === "live";
 const away = (s: Said) => s.t === "conn" && s.at !== "live";
-const final = (c: Link, id: string) => {
-  const m = c.messages.get(id);
-  return m !== undefined && !m.streaming ? Promise.resolve(performance.now()) : c.next((s) => s.t === "message" && s.message.id === id && !s.message.streaming);
-};
+/** A reply shows once it is whole. */
+const final = (c: Link, id: string) => (c.messages.has(id) ? Promise.resolve(performance.now()) : c.next((s) => s.t === "message" && s.message.id === id));
 const report = (name: string, row: Record<string, unknown>) => { process.stdout.write(`${name}: ${JSON.stringify(row)}\n`); };
 const reply = (chars: number, every: number) => control<{ messageId: string; text: string }>(`/lead?chars=${String(chars)}&every=${String(every)}&chunk=40`);
 

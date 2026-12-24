@@ -1,9 +1,27 @@
+//! A bot's to-dos, and what happened.
+
+use link::calls::plan::Heard;
 use rune::{Cx, El};
 
-/// What this screen keeps while it is open.
+use super::Part;
+use crate::State as App;
+
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
-    super::missing(cx, "Plan and history")
+impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
+
+/// The panel's Plan tab.
+pub fn tab(_: &App, cx: &mut Cx<App>) -> El {
+    super::missing(cx, "The plan")
+}
+
+/// The panel's History tab.
+pub fn history(_: &App, cx: &mut Cx<App>) -> El {
+    super::missing(cx, "History")
 }

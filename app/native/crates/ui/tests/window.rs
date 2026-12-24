@@ -74,8 +74,8 @@ fn the_top_of_every_other_screen_moves_it_with_the_sidebar_or_without() {
     for screen in [
         Screen::Chat, // with no bot open
         Screen::Updates,
-        Screen::NewBot,
-        Screen::Connections,
+        Screen::Factory,
+        Screen::Sessions,
     ] {
         for closed in [false, true] {
             let (mut s, _) = with_a_bot();

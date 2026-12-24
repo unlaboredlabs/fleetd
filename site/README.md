@@ -131,6 +131,24 @@ first. A source that isn't listed counts as `other`; another unlisted tag is dro
 `node .github/site-visit-check.mjs --print` (CI's `site` job) proves all of this in Chrome and prints a visit's fields.
 `/privacy#analytics` says what is counted in words: change `visit.js` and the page together.
 
+## A page that answers a search
+
+A comparison, a use case or a guide that answers one search is a page of its own, such as `conductor-alternatives.html`
+(`/conductor-alternatives`) and `run-multiple-claude-code-agents.html`. They share `page.css` and `page.js`. To write one:
+
+1. Copy the closest of the two. Name the file after the search, and change the comment at the top, the title,
+   description, canonical and og tags, the JSON-LD and its dates.
+2. Make the one `h1` the search in plain words, and answer it whole in the `.answer` lines under it. Then a `.sec` per
+   question, using the parts there are: `.points`, `.code`, `.tree`, `.grid` in a `.sec.wide` (each cell's `data-label`
+   is its column's name on a phone), `.qa`, and a `.shot` from the `showcase-*` stills. End with `.src` and `.end`.
+   Add no styles for one page alone.
+3. Read every fact on its own source that day, link it under Sources and put the date under the answer. Say what fleetd
+   doesn't do, and who another product suits better.
+4. Link to it from `home.html` or another page where a reader would want it, add it to `sitemap.xml`, and look at it at
+   390 and 1440 px, dark and light.
+
+When a fact changes, change the page's text, its visible date and `dateModified` together.
+
 ## The comparison
 
 "What fleetd does, and who else does it" lists six plain claims beside T3 Code, Orca, Conductor, Cursor (now Grok Build), Devin, Capy and Factory, with no script: three capabilities only fleetd has (each marked "Only fleetd"), then three shared with some (each listing the matching logos under "Also"), and any partial support named in words on a "Partly" line underneath. Every claim was read on each product's own page, docs or repository: read them again, and change the month under the section and `fleetd.txt`, when you edit one. The logos are each product's own, inline and unaltered: T3 Code and Orca from their repositories, Conductor, Cursor and Devin from their brand pages, Capy and Factory from their sites. Orca publishes a white mark only, so on light it stays white on a small dark rounded backing.

@@ -185,14 +185,6 @@ wire! {
     }
     PersonEvent = "ChatPinsData" { person "personId": String }
     Clone = "CloneProgressData" { id "addId": String, phase "phase": String, percent "percent": Option<f64> }
-    /// `streaming`'s words, as they are written.
-    Delta = "ChatDelta" {
-        bot "projectRef": BotId,
-        id "messageId": String,
-        seq "seq": u64,
-        offset "offset": u64,
-        append "append": String,
-    }
 }
 
 names! {
