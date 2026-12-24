@@ -87,6 +87,9 @@ pub struct State {
     viewing: Option<String>,
     /// Your own message went while you read further up.
     went: bool,
+    /// The bot's turn answers a message of mine, and I have asked it to stop.
+    own: bool,
+    stopping: bool,
     pub pictures: picture::Pictures,
 }
 
@@ -135,6 +138,8 @@ impl State {
         self.away = false;
         self.missed = 0;
         self.went = false;
+        self.own = false;
+        self.stopping = false;
         self.viewing = None;
         self.pictures.leave();
         self.near = 0..0;
@@ -235,8 +240,11 @@ pub(crate) fn refresh(s: &mut App) {
     let unanswered = newest
         .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
         .is_some_and(|m| m.mine);
-    let wake = bot.is_some_and(|b| b.working) && unanswered;
+    let working = bot.is_some_and(|b| b.working);
+    let wake = working && unanswered;
     let chat = &mut s.screens.chat;
+    chat.own = working && (chat.own || unanswered);
+    chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
     let rows = rows::derive(&s.messages, chat.new.as_deref(), wake);
@@ -251,6 +259,20 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+}
+
+/// Ends the open bot's turn, and its agents'. It stays asked for until the turn is over.
+pub(crate) fn stop(s: &mut App) {
+    if let Some(bot) = open_bot(s).filter(|b| b.working).map(|b| b.id.clone())
+        && !std::mem::replace(&mut s.screens.chat.stopping, true)
+    {
+        s.send(Command::Stop(bot));
+    }
+}
+
+/// The open bot, while its turn can be stopped.
+pub(crate) fn stoppable(s: &App) -> Option<&Bot> {
+    open_bot(s).filter(|b| b.working && !s.screens.chat.stopping)
 }
 
 pub(super) fn open_bot(s: &App) -> Option<&Bot> {

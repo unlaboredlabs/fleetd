@@ -16,6 +16,7 @@ use rune::{
 use crate::State;
 use crate::commands::{self, Command, On};
 use crate::kit::{self, Kind, button};
+use crate::screens::chat;
 use crate::theme::{self, Theme, radius};
 pub use rank::Uses;
 
@@ -46,6 +47,7 @@ enum Do {
     Open(BotId),
     Run(Command),
     Workspace(String),
+    Stop,
     Look(ColorScheme),
     Offer(fn(&mut State, &mut Tx)),
 }
@@ -200,6 +202,17 @@ fn items(s: &State) -> Vec<Item> {
     command(C::Licences, Actions, "", &["license"], true);
     command(C::About, Actions, "", &["version"], true);
     command(C::Quit, Actions, "", &["exit"], true);
+    if let Some(bot) = chat::stoppable(s) {
+        out.push(Item {
+            id: "lead.stop".into(),
+            title: format!("Stop {} and its agents", bot.title),
+            detail: "Ends the bot’s turn and stops its agents".into(),
+            group: Actions,
+            also: Vec::new(),
+            typed_only: false,
+            does: Do::Stop,
+        });
+    }
     // As the sidebar has them, then those a folded section holds.
     let shown = crate::shell::order::shown(s);
     let folded = s.bots.iter().filter(|b| shown.iter().all(|o| o.id != b.id));
@@ -330,6 +343,7 @@ fn run(s: &mut State, item: Option<(String, Do)>, tx: &mut Tx) {
             commands::run(s, command, tx);
         }
         Do::Workspace(id) => s.send(link::model::Command::Switch(id)),
+        Do::Stop => chat::stop(s),
         Do::Look(look) => s.shell.look = look,
         Do::Offer(run) => run(s, tx),
     }

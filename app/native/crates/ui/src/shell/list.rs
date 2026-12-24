@@ -13,7 +13,7 @@ use crate::State;
 use crate::face::{self, Look, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{Item, Menu, dot, item, submenu};
-use crate::screens::Screen;
+use crate::screens::{Screen, chat};
 use crate::theme::{self, TRAVEL, Theme, Weight, radius};
 use crate::words;
 
@@ -549,12 +549,15 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
         .into(),
     );
     let (open, pin, hide) = (id.clone(), id.clone(), id.clone());
-    let mut out = vec![
-        item("Open", move |s, _| s.open_chat(open.clone(), None))
-            .icon(&icons::MESSAGE_SQUARE)
-            .into(),
-        Item::Line,
-    ];
+    let mut out = Vec::new();
+    if s.screen != Screen::Chat || s.open.as_ref() != Some(id) {
+        out.push(
+            item("Open", move |s, _| s.open_chat(open.clone(), None))
+                .icon(&icons::MESSAGE_SQUARE)
+                .into(),
+        );
+        out.push(Item::Line);
+    }
     let hidden = mine == HIDDEN;
     if !hidden {
         out.push(
@@ -577,6 +580,14 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
         .icon(if hidden { &icons::EYE } else { &icons::EYE_OFF })
         .into(),
     );
+    if chat::stoppable(s).is_some_and(|b| b.id == *id) {
+        out.push(Item::Line);
+        out.push(
+            item(format!("Stop {title} and its agents"), |s, _| chat::stop(s))
+                .icon(&icons::SQUARE)
+                .into(),
+        );
+    }
     out
 }
 
