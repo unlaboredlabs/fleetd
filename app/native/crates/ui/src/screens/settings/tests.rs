@@ -107,6 +107,21 @@ fn the_keys_walk_the_sidebar_and_back_up_to_the_search() {
 }
 
 #[test]
+fn down_from_the_search_is_the_first_it_found() {
+    let mut w = window(Page::General, of(true));
+    w.press(&[Key::Tab]);
+    w.types("mach");
+    w.press(&[Key::Down, Key::Enter]);
+    assert_eq!(w.mine().page, Page::Machines);
+    // General has a card of the same name on show: what was found is meant, not the card.
+    let mut w = window(Page::General, of(true));
+    w.press(&[Key::Tab]);
+    w.types("notify");
+    w.press(&[Key::Down, Key::Enter]);
+    assert_eq!(w.mine().typed.text, "", "opened, and the whole list is back");
+}
+
+#[test]
 fn escape_empties_the_search_then_closes() {
     let mut w = window(Page::General, of(true));
     w.press(&[Key::Tab]);
