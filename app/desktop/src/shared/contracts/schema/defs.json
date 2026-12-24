@@ -3678,7 +3678,7 @@
       "type": "object"
     },
     "ClaudeLogin": {
-      "description": "Whether claude is logged in on a machine, as its node last said.",
+      "description": "Whether claude is logged in on a machine, as its node last said; `unknown` when its check couldn't tell.",
       "enum": [
         "logged_in",
         "logged_out",
@@ -3698,7 +3698,7 @@
         },
         "claudeLogin": {
           "$ref": "#/$defs/ClaudeLogin",
-          "description": "Whether claude is logged in there, as its node last said, whatever its status: in a workspace that runs no Claude, a\nmachine logged out of it is online all the same. Absent: unknown (no answer yet, or an older hub)."
+          "description": "Whether claude is logged in there, as its node last said, whatever its status: in a workspace that runs no Claude, a\nmachine logged out of it is online all the same. `unknown`: checked, and it couldn't tell, so don't count on a login.\nAbsent: nothing said of it (no check answered yet, or an older hub)."
         },
         "degradedCause": {
           "$ref": "#/$defs/DegradedCause",

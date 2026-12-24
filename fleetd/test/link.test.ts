@@ -125,27 +125,28 @@ test("a machine's own Claude login is kept with it, and an event says each chang
   const local = serve(workspace.hub, workspace.tools, 0);
   const machineId = "devbox";
   const { token } = workspace.hub.auth.nodes.createEnrollToken(machineId, "test");
-  const join = { machineId, enrollToken: token, runner: "logged_out" } as const;
+  const join = { machineId, enrollToken: token, runner: "unknown" } as const;
   const node = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, join);
   const machine = () => store(workspace.hub).machineGet(machineId);
   const said = () => events(workspace.hub).page(0).events.filter((e) => e.type === "machine.claude_login").map((e) => (e.data as { claudeLogin: string }).claudeLogin);
   let back: FakeNode | undefined;
   try {
     await until(() => machine()?.status === "online");
-    expect(machine()?.claudeLogin).toBe("logged_out");
-    for (const login of ["logged_in", "logged_out"] as const) {
+    // Checked, and its Claude didn't start: said as that, not left out as if nothing had checked.
+    expect(machine()?.claudeLogin).toBe("unknown");
+    for (const login of ["logged_in", "logged_out", "logged_in", "unknown"] as const) {
       node.options.runner = login;
       link(workspace.hub).recheckRunners();
       await until(() => machine()?.claudeLogin === login);
       expect(machine()?.status).toBe("online");
     }
-    expect(said()).toEqual(["logged_out", "logged_in", "logged_out"]);
+    expect(said()).toEqual(["unknown", "logged_in", "logged_out", "logged_in", "unknown"]);
     // Linked again with the same login: kept, and nothing to say.
-    back = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, { machineId, key: node.key, runner: "logged_out" });
+    back = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, { machineId, key: node.key, runner: "unknown" });
     await back.tag("welcome");
-    expect(machine()?.claudeLogin).toBe("logged_out");
+    expect(machine()?.claudeLogin).toBe("unknown");
     await until(() => machine()?.status === "online");
-    expect(said()).toHaveLength(3);
+    expect(said()).toHaveLength(5);
   } finally {
     back?.close();
     node.close();

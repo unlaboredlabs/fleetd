@@ -396,11 +396,12 @@ export const claudeLoggedOut = (machine: { readonly status: string; readonly deg
 
 /**
  * The online machine whose own Claude login the agents run on. With another company or an added endpoint connected, one
- * logged out of Claude is online all the same; one whose login isn't known (an older hub) counts, after one that is.
+ * logged out of Claude is online all the same, as is one whose check couldn't tell ("unknown"): neither counts. One with
+ * nothing said of it (a workspace that doesn't send it yet) does, after one that is logged in.
  */
 export const claudeMachine = <M extends Pick<Machine, "status" | "claudeLogin">>(machines: readonly M[]): M | undefined => {
-  const online = machines.filter((m) => m.status === "online" && m.claudeLogin !== "logged_out");
-  return online.find((m) => m.claudeLogin === "logged_in") ?? online[0];
+  const online = machines.filter((m) => m.status === "online");
+  return online.find((m) => m.claudeLogin === "logged_in") ?? online.find((m) => m.claudeLogin === undefined);
 };
 
 /** A teammate's row of a bot: its agents at work, else when it was last busy. */

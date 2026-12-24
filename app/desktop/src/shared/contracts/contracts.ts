@@ -6400,7 +6400,7 @@ export type MacTool = {
  */
 export type DegradedCause = "claude_login" | "starting";
 
-/** Whether claude is logged in on a machine, as its node last said. */
+/** Whether claude is logged in on a machine, as its node last said; `unknown` when its check couldn't tell. */
 export type ClaudeLogin = "logged_in" | "logged_out" | "unknown";
 
 export type Machine = {
@@ -6416,7 +6416,8 @@ export type Machine = {
   boxPubKey?: BoxPublicKey;
   /**
    * Whether claude is logged in there, as its node last said, whatever its status: in a workspace that runs no Claude, a
-   * machine logged out of it is online all the same. Absent: unknown (no answer yet, or an older hub).
+   * machine logged out of it is online all the same. `unknown`: checked, and it couldn't tell, so don't count on a login.
+   * Absent: nothing said of it (no check answered yet, or an older hub).
    */
   claudeLogin?: ClaudeLogin;
   /**

@@ -358,13 +358,18 @@ export class Executors {
     }
   }
 
-  /** Keeps the machine's own Claude login with it, and says so when it changes: its status needn't (verdictOf). */
+  /** Keeps the machine's own Claude login with it, and says so when it changes: its status needn't (verdictOf). A first
+   * "unknown" is kept too: checked, and it couldn't tell, which isn't a machine nothing was said of. */
   private keepLogin(machineId: MachineId, claudeLogin: ClaudeLogin): void {
     const machine = store(this.hub).machineGet(machineId);
-    if (machine === undefined || (machine.claudeLogin ?? "unknown") === claudeLogin) return;
+    if (machine === undefined || machine.claudeLogin === claudeLogin) return;
     store(this.hub).machineUpsert({ ...machine, claudeLogin });
-    const words = { logged_in: "is logged in", logged_out: "is logged out", unknown: "may not be logged in" }[claudeLogin];
-    events(this.hub).append({ at: isoMs(this.hub.clock.now()), type: "machine.claude_login", machineId, summary: `Claude ${words} on ${machineId}`, data: { claudeLogin } });
+    const summary = {
+      logged_in: `Claude is logged in on ${machineId}`,
+      logged_out: `Claude is logged out on ${machineId}`,
+      unknown: `fleetd couldn't tell whether Claude is logged in on ${machineId}`,
+    }[claudeLogin];
+    events(this.hub).append({ at: isoMs(this.hub.clock.now()), type: "machine.claude_login", machineId, summary, data: { claudeLogin } });
   }
 
   /** Every session-side frame the node sends, as the link received it. */

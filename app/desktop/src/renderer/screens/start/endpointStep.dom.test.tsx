@@ -30,11 +30,13 @@ const dom = domRoot({
   },
 });
 
-type Login = "logged_in" | "logged_out" | undefined;
-/** An online machine and its own Claude login; undefined: not known, as from an older workspace. */
+type Login = "logged_in" | "logged_out" | "unknown" | undefined;
+/** An online machine and its own Claude login; undefined: not sent, as by an older workspace. */
 const machine = (name: string, claudeLogin: Login) => ({ machineId: name, name, nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [], boxPubKey: "k", ...(claudeLogin === undefined ? {} : { claudeLogin }) });
 const OUT = machine("devbox", "logged_out");
 const IN = machine("worker-2", "logged_in");
+const UNKNOWN = machine("devbox", "unknown");
+const UNSENT = machine("devbox", undefined);
 
 /** The page over the workspace's own state, and the view it shows. */
 const open = async (offered: object[], openaiKey: boolean, machines: readonly object[] = []) => {
@@ -114,13 +116,18 @@ it.each([
   ["an added endpoint alone", [KIMI], false, [], true, "Acme"],
   ["an endpoint with no model the pickers offer", [], false, [], false, "Claude"],
   ["a provider alone", [GPT], true, [], true, "OpenAI · Workspace key"],
-  // Its machine is online with no Claude login, which nothing there needs.
-  ["an added endpoint alone, on a machine logged out of Claude", [KIMI], false, [OUT], true, "Acme"],
-  ["no model on, on a machine logged out of Claude", [], false, [OUT], false, "Claude"],
-  ["a machine's Claude login alone", [], false, [IN], true, "Claude · Logged in on worker-2"],
+  // Each thing said of a machine's own Claude login, with an endpoint's model on and with all of them off. The machine is
+  // online whichever it is, as nothing there needs Claude.
+  ["an endpoint's model on, a machine logged in to Claude", [KIMI], false, [IN], true, "Claude · Logged in on worker-2"],
+  ["the endpoint's models off, a machine logged in to Claude", [], false, [IN], true, "Claude · Logged in on worker-2"],
+  ["an endpoint's model on, a machine logged out of Claude", [KIMI], false, [OUT], true, "Acme"],
+  ["the endpoint's models off, a machine logged out of Claude", [], false, [OUT], false, "Claude"],
+  ["an endpoint's model on, a machine whose Claude couldn't be checked", [KIMI], false, [UNKNOWN], true, "Acme"],
+  ["the endpoint's models off, a machine whose Claude couldn't be checked", [], false, [UNKNOWN], false, "Claude"],
+  ["an endpoint's model on, a machine with no Claude login sent", [KIMI], false, [UNSENT], true, "Claude · Logged in on devbox"],
+  ["the endpoint's models off, a machine with no Claude login sent", [], false, [UNSENT], true, "Claude · Logged in on devbox"],
   ["two machines, the second one logged in to Claude", [], false, [OUT, IN], true, "Claude · Logged in on worker-2"],
-  ["a machine whose Claude login isn't known", [], false, [machine("devbox", undefined)], true, "Claude · Logged in on devbox"],
-  ["a machine logged in after one that isn't known", [], false, [machine("devbox", undefined), IN], true, "Claude · Logged in on worker-2"],
+  ["a machine logged in after one with no Claude login sent", [], false, [UNSENT, IN], true, "Claude · Logged in on worker-2"],
 ] as const)("the model step with %s", async (_name, models, key, machines, done, what) => {
   const page = await open([...models], key, machines);
   expect(modelDone(page.model())).toBe(done);
@@ -145,10 +152,10 @@ it("the only machine logged in to Claude going offline leaves the step open, and
   expect(modelWhat(page.model())).toBe("Claude · Logged in on worker-2");
 });
 
-it("signing out of Claude and in again while the page is open changes the step", async () => {
+it.each(["logged_out", "unknown"])("Claude's login going to %s and back while the page is open changes the step", async (claudeLogin) => {
   const page = await open([], false, [machine("devbox", "logged_in")]);
   expect(modelDone(page.model())).toBe(true);
-  await page.change("machine.claude_login", { data: { claudeLogin: "logged_out" } });
+  await page.change("machine.claude_login", { data: { claudeLogin } });
   expect(modelDone(page.model())).toBe(false);
   await page.change("machine.claude_login", { data: { claudeLogin: "logged_in" } });
   expect(modelWhat(page.model())).toBe("Claude · Logged in on devbox");
