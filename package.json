@@ -346,6 +346,7 @@
     "./hub/train/other_ci": "./fleetd/src/hub/train/other_ci.ts",
     "./hub/train/pr_workflows": "./fleetd/src/hub/train/pr_workflows.ts",
     "./hub/train/prompts": "./fleetd/src/hub/train/prompts.ts",
+    "./hub/train/ready_text": "./fleetd/src/hub/train/ready_text.ts",
     "./hub/train/rules": "./fleetd/src/hub/train/rules.ts",
     "./hub/train/settings": "./fleetd/src/hub/train/settings.ts",
     "./hub/train/states": "./fleetd/src/hub/train/states.ts",
