@@ -167,7 +167,10 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         return None;
     }
     let body = match frame::Frame::of(s).tab {
-        Tab::Agents => list::view(s, cx, look),
+        Tab::Agents => match super::sessions::pane(s, cx) {
+            Some(screen) => screen,
+            None => list::view(s, cx, look),
+        },
         Tab::Shipping => super::pulls::tab(s, cx),
         Tab::Plan => super::plan::tab(s, cx),
         Tab::History => super::plan::history(s, cx),

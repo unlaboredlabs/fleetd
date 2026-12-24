@@ -136,6 +136,14 @@ impl State {
 }
 
 impl Part for State {
+    fn wide(s: &App, tab: Tab) -> bool {
+        tab == Tab::Artifacts && wide(s)
+    }
+
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
+        tab == Tab::Artifacts && back(s, tx)
+    }
+
     fn tab(s: &mut App, tab: Option<Tab>) {
         let on = tab == Some(Tab::Artifacts);
         if s.screens.files.on && !on {
