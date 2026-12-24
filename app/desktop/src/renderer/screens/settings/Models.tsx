@@ -7,11 +7,13 @@
 // switching, what still runs, or why it couldn't. Owners and admins change them; anyone else reads them in words.
 // Reads `ai_picks_get`, writes `ai_picks_set`.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AiCompany, AiModelRef, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
+import type { AiModelRef, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
+import { connectionCompany } from "../../../shared/connections";
 import { useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
 import { Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
+import { useEndpoints, useServesEndpoints } from "./endpoints/data";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
 import { autoWords, modelOf, offWords, pickWords, pinWords, speedOf, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
@@ -82,7 +84,7 @@ export function WorkspaceModels() {
     return {
       title: part === "leads" ? "Leads" : "Agents",
       hint: HINT[part].workspace,
-      ...rowLine(v, value, problem[part], unconnected),
+      ...rowLine(v, value, problem[part], unconnected, lostOf(v, part, false)),
       data: { "data-pick": part },
       control: admin ? (
         <PickMenu view={v} part={part} value={value} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p ?? { auto: true })} />
@@ -142,7 +144,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     return {
       title: part === "leads" ? "Lead" : "Agents",
       hint: `${HINT[part].bot}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`,
-      ...(part === "leads" ? leadLine(v, own, said, choosing, unconnected) : rowLine(v, own, said, unconnected)),
+      ...(part === "leads" ? leadLine(v, own, said, choosing, unconnected) : rowLine(v, own, said, unconnected, lostOf(v, part, true))),
       data: { "data-pick": part },
       control: pick,
     };
@@ -197,7 +199,7 @@ function leadLine(
   own: AiPick | undefined,
   problem: string | undefined,
   choosing: boolean,
-  unconnected: ReadonlySet<AiCompany>,
+  unconnected: ReadonlySet<string>,
 ): { line?: string; lineTone?: "danger" } {
   if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
   const target = leadTarget(view, own);
@@ -208,36 +210,49 @@ function leadLine(
     const from = running === undefined || (target !== undefined && sameModel(running, target)) ? "" : ` · ${pinWords(view.models, running)} answers until then`;
     return { line: `Switching${to}…${from}` };
   }
-  const note = rowLine(view, own, undefined, unconnected);
+  const note = rowLine(view, own, undefined, unconnected, lostOf(view, "leads", true));
   if (running === undefined) return note;
   const status = `Runs on ${pinWords(view.models, running)}`;
   return { line: note.line ? `${status} · ${note.line}` : status };
 }
 
+/** What a pick was on before its endpoint, or its model, was removed: "Kimi K3 on Acme". */
+const lostOf = (view: AiPicksGetOutput, part: AiPickPart, bot: boolean): string | undefined => view.lost?.find((x) => x.part === part && (x.bot === true) === bot)?.was;
+
 /**
  * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, why its model isn't offered
- * now (off in Settings › AI, or its company not connected), or that its Ultrafast runs in Fast here (no OpenAI API key).
+ * now (off in Settings › AI, or its company not connected), or that its Ultrafast runs in Fast here (no OpenAI API key), or
+ * which model it was on (`lost`) before that was removed.
  */
 function rowLine(
   view: AiPicksGetOutput,
   pick: AiPick | undefined,
   problem: string | undefined,
-  unconnected: ReadonlySet<AiCompany>,
+  unconnected: ReadonlySet<string>,
+  lost: string | undefined,
 ): { line?: string; lineTone?: "danger" } {
   if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
+  if (lost !== undefined && (pick === undefined || "auto" in pick)) return { line: `${lost} was removed` };
   const model = pick !== undefined && "model" in pick ? modelOf(view.models, pick) : undefined;
   if (model?.off === true) return { line: offWords(model, unconnected) };
   if (pick !== undefined && "model" in pick && pick.ultrafast === true && model !== undefined && !speedsOf(model).includes("ultrafast")) return { line: ULTRAFAST_AS_FAST };
   return {};
 }
 
-const NONE: ReadonlySet<AiCompany> = new Set();
-
-/** The companies Settings › AI says aren't connected (`ai_models_get`); none while it is read. */
-function useUnconnected(): ReadonlySet<AiCompany> {
+/** What can't run now though nobody switched it off (`offWords`): the companies that aren't connected (`ai_models_get`), and
+ * the endpoints' models that are on. None while they are read. */
+function useUnconnected(): ReadonlySet<string> {
   const live = useLive();
   const companies = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies;
-  return useMemo(() => (companies === undefined ? NONE : new Set(companies.filter((c) => !c.connected).map((c) => c.company))), [companies]);
+  const { endpoints } = useEndpoints(useServesEndpoints());
+  return useMemo(
+    () =>
+      new Set([
+        ...(companies ?? []).filter((c) => !c.connected).map((c) => c.company),
+        ...endpoints.flatMap((x) => x.models.filter((m) => m.enabled).map((m) => `${connectionCompany(x.id)}/${m.id}`)),
+      ]),
+    [companies, endpoints],
+  );
 }
 
 /** The menu for one of a view's picks. With `workspace` (a bot's), its first entry is Workspace's; `value` undefined is that one, and picking it gives null. */
@@ -246,7 +261,7 @@ function PickMenu(props: {
   part: AiPickPart;
   value: AiPick | undefined;
   workspace?: AiPick | undefined;
-  unconnected: ReadonlySet<AiCompany>;
+  unconnected: ReadonlySet<string>;
   disabled: boolean;
   again?: boolean;
   onChange: (p: AiPick | null) => void;

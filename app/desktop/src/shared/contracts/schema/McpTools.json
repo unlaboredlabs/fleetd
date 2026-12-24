@@ -29946,7 +29946,7 @@
         },
         "noPrice": {
           "const": true,
-          "description": "Runs on an added endpoint that publishes no price: `costUsd` leaves them out.",
+          "description": "Runs on an added endpoint that publishes no price, or left what they cost unknown: `costUsd` leaves them out.",
           "type": "boolean"
         },
         "outputTokens": {

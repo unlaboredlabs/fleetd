@@ -73,14 +73,14 @@ export const CREDIT = /insufficient[_ ](quota|credit|balance|fund)|out of credit
 const MODEL = /model/iu;
 const ABOUT_KEY = /authori[sz]|authenticat|api.?key|bearer|credential/iu;
 
-type Refusal = { why: ProbeFailure["why"]; said?: string; tellsNothing?: true };
+type Refusal = { why: ProbeFailure["why"]; said?: string; tellsNothing?: true; down?: number };
 
 /** Whether `words` name `model`, whole: "chat" isn't named by "/v1/chat/completions". */
 const names = (words: string, model: string) => words.split(/[^\w.:/@~+=#[\]-]+/u).some((w) => w === model || w.replace(/[.:]+$/u, "") === model);
 
 /** What an error answer says, by its status and the endpoint's words, which may name `model` alone ("No endpoints found
  * for x"). `tellsNothing`: of the key, as a path that isn't there, or any 4xx without a message it can read or with one
- * about signing in. */
+ * about signing in. `down`: the status of an outage without a message. */
 export function refusal(status: number, text: string, model?: string): Refusal {
   const body = record(parsed(text));
   const error = record(body?.error);
@@ -95,7 +95,7 @@ export function refusal(status: number, text: string, model?: string): Refusal {
   if (code === 429) return { why: "limit", ...shown };
   if (body !== undefined && (code === 404 || code === 400 || code === 422) && (MODEL.test(words) || (model !== undefined && names(words, model)))) return { why: "model", ...shown };
   const tellsNothing = code === 404 || code === 405 || (code < 500 && ABOUT_KEY.test(words)) || (code >= 400 && code < 500 && said === undefined);
-  return { why: "answer", ...shown, ...(tellsNothing ? { tellsNothing } : {}) };
+  return { why: "answer", ...shown, ...(tellsNothing ? { tellsNothing } : {}), ...(code >= 500 && said === undefined ? { down: code } : {}) };
 }
 
 /** Whether a path that refused the key in one header got past that in the other: whatever it says then, a redirect and an
@@ -119,8 +119,12 @@ const FAILED: Record<Exclude<ProbeFailure["why"], "unreachable" | "refused_addre
   model: (host, _, model) => ["model", `${host} doesn't know the model ${model}`],
   answer: (host) => ["address", `${host} answers, but not as a model endpoint. Most addresses end in /v1`],
 };
+/** An endpoint that is there, and down. */
+const outage = (host: string, status: number): { failure: ProbeFailure } => ({ failure: { at: "address", why: "answer", text: `${host} answers with an error of its own (HTTP ${status}). Try again later` } });
 /** The likeliest cause first: a path that isn't there says less than one that names what's wrong. */
 const CAUSES: ProbeFailure["why"][] = ["redirect", "credit", "limit", "model", "key", "answer"];
+/** Of several that failed alike: one with words of its own, then one that is down, then a path that isn't there. */
+const rank = (s: Partial<Refusal>) => (s.said !== undefined && s.tellsNothing !== true ? 0 : s.down !== undefined ? 1 : s.said !== undefined ? 2 : 3);
 
 /** Tests `address`. `model`: a typed one, which the test uses instead of a listed one. */
 export async function probeConnection(ask: Ask, input: { address: string; key?: string; model?: string }): Promise<ConnectionProbe> {
@@ -158,7 +162,7 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
   }
   if (listed.status >= 300 && listed.status < 400) return failure("redirect");
   if (listed.status === 401 || listed.status === 402 || listed.status === 403 || listed.status === 429) return failure(refusal(listed.status, listed.text).why as keyof typeof FAILED);
-  if (listed.status >= 500) return { failure: { at: "address", why: "answer", text: `${host} answers with an error of its own (HTTP ${listed.status}). Try again later` } };
+  if (listed.status >= 500) return outage(host, listed.status);
   const body = parsed(listed.text);
   if (listed.status < 300 && body === undefined && /^\s*</u.test(listed.text)) return failure("answer");
   const models = listed.status < 300 ? listedModels(body) : [];
@@ -199,11 +203,15 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     }
     const kinds = said.filter((s) => s.ok).map((s) => s.kind);
     if (kinds.length > 0) return { kinds, keyHeader: header, models, ...(standIn === undefined ? {} : { keyless: true }) };
-    // Of several, one with the endpoint's own words: a path that isn't there has none.
-    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
+    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => rank(a) - rank(b)))[0];
     // The first model's failure, but no refused key once a later model shows it was taken.
     const taken = took || (cause !== undefined && cause.why !== "key" && cause.why !== "answer");
-    if (last === undefined || (last.failure.why === "key" && taken)) last = cause === undefined ? unreached(said[0]!.error) : failure(cause.why as keyof typeof FAILED, about, cause.said);
+    if (last === undefined || (last.failure.why === "key" && taken)) {
+      if (cause === undefined) last = unreached(said[0]!.error);
+      // Down on every path it has: most endpoints have one or two of the three.
+      else if (cause.down !== undefined && said.every((s) => s.down !== undefined || s.tellsNothing === true)) last = outage(host, cause.down);
+      else last = failure(cause.why as keyof typeof FAILED, about, cause.said);
+    }
     // While some path neither took nor refused the key, the next model may tell.
     const refused = cause?.why === "key" && ![...said, ...again].some((s) => s.why === "answer");
     if (cause === undefined || refused || cause.why === "credit" || cause.why === "redirect") break;

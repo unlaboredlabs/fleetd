@@ -10,7 +10,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
-import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutput, ModelAccountsGetOutput, OpenaiStatusOutput, TailnetState } from "../../../desktop/src/shared/contracts";
+import type { AiChipCatalogOutput, AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutput, ModelAccountsGetOutput, OpenaiStatusOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { readTeamBilling, sells } from "../billing";
 import { tailnetWaits } from "../desktop";
 import { computersChoice, firstRunSteps, nextStep, providersConnected, type ComputersChoice, type ProviderId } from "../firstRun";
@@ -45,13 +45,15 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
   const openai = useRead(() => session.call("openai_status", {}), [session]);
   const openaiMine = useRead(() => session.call("model_accounts_get", { provider: "openai" }), [session]);
   const google = useRead(() => session.call("antigravity_status", {}), [session]);
+  const catalog = useRead(() => session.call("ai_chip_catalog", {}), [session]);
   const reload = useCallback(() => {
     billing.reload();
     claude.reload();
     openai.reload();
     openaiMine.reload();
     google.reload();
-  }, [billing.reload, claude.reload, openai.reload, openaiMine.reload, google.reload]);
+    catalog.reload();
+  }, [billing.reload, claude.reload, openai.reload, openaiMine.reload, google.reload, catalog.reload]);
   // Back from Settings: read again (the first focus is the mount's read).
   const shown = useRef(false);
   useFocusEffect(
@@ -69,7 +71,7 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
 
   // All read before any row shows, so none moves in late. Billing that can't be read is a team with nothing to buy; a
   // provider that can't be read is one not connected.
-  if (billing.value === undefined || claude.value === undefined || openai.value === undefined || openaiMine.value === undefined || google.value === undefined) {
+  if (billing.value === undefined || claude.value === undefined || openai.value === undefined || openaiMine.value === undefined || google.value === undefined || catalog.value === undefined) {
     return <ActivityIndicator style={styles.loading} color={t.secondary} />;
   }
   const team = billing.value.ok ? billing.value.value : null;
@@ -78,6 +80,7 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
     openai: openai.value.ok ? (openai.value.output as OpenaiStatusOutput) : undefined,
     openaiMine: openaiMine.value.ok ? (openaiMine.value.output as ModelAccountsGetOutput) : undefined,
     google: google.value.ok ? (google.value.output as AntigravityStatusOutput) : undefined,
+    catalog: catalog.value.ok ? (catalog.value.output as AiChipCatalogOutput) : undefined,
   });
   const steps = firstRunSteps(team, connected, sells(Platform.OS), machines);
   const next = nextStep(steps);

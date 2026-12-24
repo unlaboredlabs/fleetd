@@ -262,7 +262,7 @@ const PLANS: Record<AuditedTool, Plan> = {
       kind: "approval.answered",
       bot: botOf(hub, request?.projectRef),
       target: "secret",
-      summary: request?.text !== undefined ? `Dismissed: ${request.text}` : "Dismissed a sign-in form",
+      summary: request?.text === undefined ? "Skipped a secret asked for" : `${request.secureInput?.signIn ? "Dismissed" : "Skipped the secret asked for"}: ${request.text}`,
       data: { requestId: input.requestId },
     };
   },
@@ -347,7 +347,7 @@ const PLANS: Record<AuditedTool, Plan> = {
   vault_rotate: () => workspace("Made a new vault key", "Vault"),
 };
 
-function requestOf(hub: Hub, requestId: string): { projectRef: ProjectRef; text?: string; kind?: string } | undefined {
+function requestOf(hub: Hub, requestId: string): { projectRef: ProjectRef; text?: string; kind?: string; secureInput?: { signIn?: unknown } } | undefined {
   return approvals(hub).get(requestId);
 }
 

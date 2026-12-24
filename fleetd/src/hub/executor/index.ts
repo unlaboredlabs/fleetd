@@ -2,7 +2,7 @@
 // each welcomed socket over with `attach`, every session-side frame with `handleFrame`, and its close with
 // `detachLink`. The executor subscribes to the machine stream, keeps the hub's thread and project caches from it,
 // logs the transitions as events, and makes session calls, matching each reply to its call by frame id.
-import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { ClaudeLogin, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type {
   CloneProgressFrame,
   MachineEvent,
@@ -351,6 +351,25 @@ export class Executors {
 
   rememberRunner(machineId: MachineId, info: RunnerInfo): void {
     this.runners.set(machineId, info);
+    try {
+      this.keepLogin(machineId, info.login ?? "unknown");
+    } catch (error) {
+      console.error(`${machineId}'s Claude login was not kept:`, error);
+    }
+  }
+
+  /** Keeps the machine's own Claude login with it, and says so when it changes: its status needn't (verdictOf). A first
+   * "unknown" is kept too: checked, and it couldn't tell, which isn't a machine nothing was said of. */
+  private keepLogin(machineId: MachineId, claudeLogin: ClaudeLogin): void {
+    const machine = store(this.hub).machineGet(machineId);
+    if (machine === undefined || machine.claudeLogin === claudeLogin) return;
+    store(this.hub).machineUpsert({ ...machine, claudeLogin });
+    const summary = {
+      logged_in: `Claude is logged in on ${machineId}`,
+      logged_out: `Claude is logged out on ${machineId}`,
+      unknown: `fleetd couldn't tell whether Claude is logged in on ${machineId}`,
+    }[claudeLogin];
+    events(this.hub).append({ at: isoMs(this.hub.clock.now()), type: "machine.claude_login", machineId, summary, data: { claudeLogin } });
   }
 
   /** Every session-side frame the node sends, as the link received it. */

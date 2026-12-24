@@ -12,12 +12,14 @@
 // offline its watch waits: nothing is guessed, and the next scan catches up. When git there can't reach the remote,
 // the project's lead is told once. When git on a machine can't reach GitHub at all, `work(hub).onGithubReach` is told
 // once per flip (the tasks area tells the agents running there).
-import { githubRepoOfKey } from "../../shared/git_host.ts";
+import { repoOfKey } from "../../shared/git_host.ts";
+import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Database } from "bun:sqlite";
 import type { Change, Claim, LandingRoute, MachineId, ProjectRef } from "../../shared/contracts.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
+import { appHosts } from "../host_apps/clients.ts";
 import { link } from "../link/server.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -25,6 +27,7 @@ import { every } from "../sweep/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { systemGh } from "../train/gh.ts";
 import type { MergedPull } from "../train/github.ts";
+import type { GitLogin } from "../train/host.ts";
 import { hostApi, hostReaders } from "../train/host_api.ts";
 import { changeRecords } from "../train/index.ts";
 import { fresh } from "../train/seams.ts";
@@ -101,13 +104,14 @@ export type LandingPorts = NodeGit & {
 
 /** The hub's own: git over the node link, the repo's host as the train reads it. */
 export function hubLandingPorts(hub: Hub): LandingPorts {
-  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const { github } = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const host = (repo: string) => hostApi({ github, ...appHosts(hub) }, repo);
   return {
     ...nodeGit(hub),
     sleep: (ms) => Bun.sleep(ms),
     async mergedPulls(repo) {
       try {
-        return await hostApi(hosts, repo).mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
+        return await host(repo).mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
       } catch (error) {
         console.warn(`landings: merged PRs not read repo=${repo}: ${(error as Error).message}`);
         return undefined;
@@ -115,7 +119,7 @@ export function hubLandingPorts(hub: Hub): LandingPorts {
     },
     async mergedPullsOf(repo, sha) {
       try {
-        return await hostApi(hosts, repo).mergedPullsOf(repo, sha);
+        return await host(repo).mergedPullsOf(repo, sha);
       } catch (error) {
         console.warn(`landings: a commit's PRs not read repo=${repo} sha=${sha}: ${(error as Error).message}`);
         return undefined;
@@ -216,8 +220,8 @@ function note(reach: Map<MachineId, boolean>, machine: MachineId, reached: boole
 /** What one scan of a base read once and reuses for each commit. */
 type Context = {
   projects: ProjectRef[];
-  /** The scope's GitHub repo (`owner/name`), when it is on GitHub: where the train's Changes are. */
-  github?: string;
+  /** The scope's repo as fleetd names it, on a host whose merge train it can have: where the train's Changes are. */
+  repo?: string;
   merged: Change[];
   /** The train has been merging a Change on the repo for under MERGING_GRACE_MS: a commit not recorded yet waits. */
   merging: boolean;
@@ -237,8 +241,8 @@ class Scanner {
     private readonly reach: Map<MachineId, boolean>,
   ) {}
 
-  private git(args: string[]): Promise<GitOut | undefined> {
-    return this.ports.git(this.project.machineId, this.root, args);
+  private git(args: string[], login?: GitLogin): Promise<GitOut | undefined> {
+    return this.ports.git(this.project.machineId, this.root, args, login);
   }
 
   /** False when the node didn't answer (another project's root may). */
@@ -297,13 +301,18 @@ class Scanner {
     return true;
   }
 
-  /** `git`, run again after each of LOCK_RETRY_MS while another git in the checkout holds a lock it needs. */
+  /**
+   * `git` that talks to `origin`, with the bot's token where the host is GitCafe or Origin; run again after each of
+   * LOCK_RETRY_MS while another git in the checkout holds a lock it needs.
+   */
   private async settled(args: string[]): Promise<GitOut | undefined> {
-    let out = await this.git(args);
+    const repo = repoOfKey(this.scope.repoKey);
+    const login = repo && tokenHostOf(repo) ? { projectRef: this.project, repo } : undefined;
+    let out = await this.git(args, login);
     for (const ms of LOCK_RETRY_MS) {
       if (!out || gitOk(out) || fetchError(out.out).kind !== "busy") return out;
       await this.ports.sleep(ms);
-      out = await this.git(args);
+      out = await this.git(args, login);
     }
     return out;
   }
@@ -324,15 +333,15 @@ class Scanner {
 
   private context(): Context {
     const projects = projectsIn(this.hub.db.conn, this.scope);
-    const github = githubRepoOfKey(this.scope.repoKey);
-    if (github === undefined) return { projects, merged: [], merging: false };
+    const repo = repoOfKey(this.scope.repoKey);
+    if (repo === undefined) return { projects, merged: [], merging: false };
     const records = changeRecords(this.hub);
     const now = this.hub.clock.now();
     return {
       projects,
-      github,
-      merged: records.list({ repo: github, state: "merged", limit: MERGED_CHANGES }),
-      merging: records.inTrain(github, ["merging"]).some((c) => {
+      repo,
+      merged: records.list({ repo, state: "merged", limit: MERGED_CHANGES }),
+      merging: records.inTrain(repo, ["merging"]).some((c) => {
         const at = parseMs(c.updatedAt);
         return at !== undefined && now - at < MERGING_GRACE_MS;
       }),
@@ -385,8 +394,8 @@ class Scanner {
     const origin = originOf(commit.subject, commit.body);
     let change = cx.merged.find((c) => c.mergedSha === commit.sha);
     let route: LandingRoute = change ? "train" : origin.pr !== undefined ? "pr_outside" : "direct_push";
-    if (cx.github !== undefined) {
-      const repo = cx.github;
+    if (cx.repo !== undefined) {
+      const repo = cx.repo;
       if (origin.head === undefined || origin.pr === undefined) {
         cx.pulls ??= (await this.ports.mergedPulls(repo)) ?? [];
         let pull = cx.pulls.find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);

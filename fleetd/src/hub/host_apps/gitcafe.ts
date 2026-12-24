@@ -1,8 +1,7 @@
-// GitCafe as a workspace's own app sees it: every address, field name and pasted value in one place. None of it was
-// tried on a real account when this was written (it follows https://git.cafe/docs/integrations/apps.md and the API's
-// OpenAPI file), so what a live trial changes, changes here and nowhere else.
+// GitCafe as a workspace's own app sees it: every address, field name and pasted value in one place. It follows
+// https://git.cafe/docs/integrations/apps.md and the API's OpenAPI file, and was tried on a real account.
 //
-// The admin makes the app in their own organization (Settings › Apps › Your apps › New app) by filling in that form
+// The admin makes the app in their own organization or account (Settings › Apps › Your apps › New app) with that form
 // with the values below (the JSON manifest is only the body of the API's own create call, which an access token can't
 // make), makes a P-256 key pair on their own machine and registers its public half under a Key ID. The app proves itself with
 // a single-use ES256 JWT (`kid` the Key ID, `iss` and `sub` the App ID, `aud` the exact address called, a `jti` of its
@@ -81,7 +80,7 @@ export const GITCAFE: Kit = {
     app: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/,
     installation: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/,
     keyId: /^[A-Za-z0-9._-]{1,64}$/,
-    slug: /^[a-z0-9][a-z0-9-]{0,62}$/,
+    slug: /^[a-z0-9](?:-?[a-z0-9]){0,29}$/,
     organization: /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/,
   },
   key: p256,
@@ -96,7 +95,7 @@ export const GITCAFE: Kit = {
     const https = (url: string | undefined) => (url !== undefined && url.startsWith("https://") ? url : undefined);
     const setup = https(ask.redirect);
     return {
-      page: ask.organization === undefined ? `${ep.web}/settings/organizations` : `${ep.web}/orgs/${encodeURIComponent(ask.organization)}/settings/apps`,
+      page: ask.organization === undefined ? `${ep.web}/settings/apps` : `${ep.web}/orgs/${encodeURIComponent(ask.organization)}/settings/apps`,
       values: [
         { label: "App: Name", value: ask.name },
         { label: "App: Summary", value: "Lets this fleetd workspace's agents push branches, open pull requests, review them and merge them." },
@@ -135,6 +134,9 @@ export const GITCAFE: Kit = {
     else if (set(r.pausedAt)) out.held = `the app is paused on ${out.account}: resume it on ${NAME}`;
     return out;
   },
+  // GitCafe answers alike for an installation uninstalled, one of another app, a Key ID it doesn't know and a signature
+  // that isn't the key's. Its own refusal has this type; another 403 (a proxy's page) says nothing of the app.
+  shut: (status, body) => status === 403 && (body as { type?: unknown } | null)?.type === "https://cafe.sh/errors/forbidden",
   mintPath: (id) => `/api/apps/installations/${encodeURIComponent(id)}/access_tokens`,
   mintRequest(assertion, grant) {
     return {
@@ -158,9 +160,11 @@ export const GITCAFE: Kit = {
     const scopes = list(r.permissions, "the token's permissions").map(scopeOf);
     if (scopes.some((s) => !grant.scopes.includes(s))) throw new Error(`${NAME} gave a token with permissions it wasn't asked for`);
     if (grant.repoIds !== undefined) {
-      const ids = grant.repoIds;
-      const repos = list(r.repositories, "the token's repositories").map((x) => text(x, "a repository's id"));
-      if (r.repositorySelection !== "selected" || repos.some((id) => !ids.includes(id))) throw new Error(`${NAME} gave a token that reaches repos it wasn't asked for`);
+      // It names them bare ("shop"), all of the installation's one organization; where the names asked for aren't known
+      // here, no more of them than ids were asked for.
+      const names = grant.repos?.map((x) => x.slice(x.lastIndexOf("/") + 1).toLowerCase());
+      const repos = list(r.repositories, "the token's repositories").map((x) => text(x, "a repository's name").toLowerCase());
+      if (r.repositorySelection !== "selected" || repos.length > grant.repoIds.length || (names && repos.some((n) => !names.includes(n)))) throw new Error(`${NAME} gave a token that reaches repos it wasn't asked for`);
     }
     return { token, expiresMs };
   },

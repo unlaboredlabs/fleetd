@@ -27,7 +27,7 @@ import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
 import { CONNECT_MODEL_FIX } from "./ConnectModel";
 import { EmptyChat } from "./EmptyChat";
-import { foldRuns } from "./systemLines";
+import { foldRuns, localIdOf } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
 import { arrivalsOf, heldLabel, isMine, prepareRows, rowIndexOf, type Arrivals, type PreparedRows, type Row } from "./model";
 import { ChatComposer } from "./Composer";
@@ -37,6 +37,7 @@ import { listView, panelRoute } from "../shell/routes";
 import type { ProjectRef } from "./slots";
 import { useAsOfWords } from "../shell/offline";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
+import { staysCard } from "../inline/local";
 import { useJustDone } from "../projects/botState";
 import { navigate } from "../shell/navigation";
 import { usePanelHandle } from "../shell/panel";
@@ -184,10 +185,12 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   }
   const { times: screenTimes, live: screensLive } = useScreenTimes(project);
   const older = view?.hasOlder === true;
+  const hubName = useData((d) => (d.hub.phase === "unpaired" ? "" : d.hub.hub));
   const windowedRows = view?.window?.hasNewer === true;
   const displayRows = useCallback(
-    (rows: readonly Row[]) => foldRuns(withScreens(rows, screenTimes, { hasOlder: older, newer: windowedRows })),
-    [screenTimes, older, windowedRows],
+    (rows: readonly Row[]) =>
+      foldRuns(withScreens(rows, screenTimes, { hasOlder: older, newer: windowedRows }), (row) => staysCard(`${hubName}/${localIdOf(row) ?? ""}`)),
+    [screenTimes, older, windowedRows, hubName],
   );
   const input = useMemo(
     () =>

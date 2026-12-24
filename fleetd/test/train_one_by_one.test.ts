@@ -56,6 +56,13 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
     expect(git(k.origin, ["branch", "--list", "fleetd/train/*"])).toBe("");
   });
 
+  test("the base branch's own CI is read, and a red one is said", async () => {
+    const k = kit(id);
+    k.checks = (sha) => [k.check(sha, "ci", "failure")];
+    await k.train.mainCiPass(k.repo, PROJECT);
+    expect(k.train.mainCi(k.repo)).toMatchObject({ sha: k.gh.headOf("main")!, state: "red", failing: ["ci"] });
+  });
+
   test("a PR that conflicts with its base goes back to its writer, its branch as it was", async () => {
     const k = kit(id);
     k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });

@@ -1,5 +1,5 @@
 /* Settings › Vault: what the soft groups (parts.tsx, groups.module.css) don't hold. The search bar with its filter and
-   plus; a revealed value, kept as typed; the dialogs' forms and lists of ticks; and the lead's import card in a chat. */
+   plus; a revealed value, kept as typed; and the dialogs' forms and lists of ticks. */
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -47,23 +47,6 @@
   max-height: 22rem;
   overflow-y: auto;
 }
-/* A lead's import card in its chat: one thing that stands apart from the messages around it. */
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  max-width: 30rem;
-  padding: var(--space-4);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
-  background: var(--raised);
-}
-.cardHead {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
 /* The Used by menu's chevron, after its words. */
 .chevron {
   margin-inline-start: 4px;

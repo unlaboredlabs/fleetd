@@ -1,5 +1,6 @@
 import { repoText } from "../../../shared/gitHost";
 import { Minus } from "lucide-react";
+import { modelLabel } from "../../../shared/modelLabel";
 import { useMemo, useState } from "react";
 import type { ReviewAssignment, ReviewSlot } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -28,7 +29,7 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
     const offered = assignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined);
     return offered.map((model) => ({
       ...model,
-      name: offered.some((other) => other.id !== model.id && other.name === model.name) ? model.id : model.name,
+      name: model.connection !== undefined ? modelLabel(model, offered) : offered.some((other) => other.id !== model.id && other.name === model.name) ? model.id : model.name,
       speeds: [],
     }));
   }, [assignment.models]);
