@@ -217,7 +217,7 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
 }
 
 /// The ways to look on the left, and how the reading goes on the right: one row, so nothing under it moves.
-pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
+pub fn tabs(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let page = &s.screens.time;
     let found = page.found().and_then(|f| f.data.as_ref()).map(|f| f.len());
@@ -281,10 +281,7 @@ pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
             .color(t.quiet)
             .nowrap()
     };
-    let error = match page.tab {
-        Tab::Timeline => page.line.error.as_ref(),
-        _ => page.error(),
-    };
+    let (error, drawn) = page.status();
     let status = match error {
         Some(_) if away(s) && drawn => Some(vec![
             text(OFFLINE)
