@@ -2,8 +2,8 @@
 // edge.yml's one build slot or CI's whole run, gated only on the checks the page needs; renderer-plan.sh gives it the
 // number edge's next build takes, never above that of the build that carries it, and never lets it replace a newer
 // commit's page. The build that carries it lists its commit (rollout.ts `add`, rollout_release.test.ts).
-import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -14,14 +14,45 @@ const OLDER = "b".repeat(40);
 const NEWER = "d".repeat(40);
 const minor = readFileSync(join(ROOT, ".github/release/minor"), "utf8").trim();
 
+const scratch = () => `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-plan-${Math.random().toString(36).slice(2)}`;
+const gitEnv = (dir: string) => ({ PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" });
+const git = (dir: string, ...args: string[]) => {
+  const ran = Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv(dir) });
+  if (ran.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+  return ran.stdout.toString().trim();
+};
+
+/** A repository with the commits ONE and TWO, and an origin beside it that holds both: made once, copied for each run. */
+let made: { dir: string; one: string; two: string } | undefined;
+function repository(): { dir: string; one: string; two: string } {
+  if (made) return made;
+  const dir = scratch();
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  mkdirSync(join(dir, "rel"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "one");
+  const one = git(dir, "rev-parse", "HEAD");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "two");
+  const two = git(dir, "rev-parse", "HEAD");
+  git(dir, "init", "-q", "--bare", "origin.git");
+  git(dir, "remote", "add", "origin", "./origin.git");
+  git(dir, "push", "-q", "origin", "main");
+  return (made = { dir, one, two });
+}
+afterAll(() => {
+  if (made) rmSync(made.dir, { recursive: true, force: true });
+});
+
 /**
  * renderer-plan.sh run for MINE against stand-ins: curl answers edge's release.json (`edge`), gh the compare API by
  * `relations` ("<base>...<head>": its status, `ONE` standing for the commit the tags are on; any other pair is
  * "diverged"), and origin holds the build tags
- * `tags` and the desktop-page-<n> tags `pages`. gh's refs API creates a tag in origin unless it is there already, or
- * (`taken`) another run creates it just before, or (`refused`) the token can't write. Its status, stdout and stderr, the
- * tags it asked gh to create (`created`) and the desktop-page tags origin holds after it (`after`). `release: "ONE"` runs
- * it for the commit the tags are on instead of MINE.
+ * `tags` and the desktop-page-<n> tags `pages`, and main at `main`: ONE, or TWO, the commit after it. gh's refs API
+ * creates a tag in origin unless it is there already, or (`taken`) another run creates it just before, or (`refused`)
+ * the token can't write, or (`overtaken`) it is at another commit than main's newest, as when that one changed a
+ * workflow; `moves` lands TWO on main just before the first tag. Its status, stdout and stderr, the tags it asked gh to
+ * create (`created`) and the desktop-page tags origin holds after it (`after`). `release: "ONE"` runs it for the commit
+ * the tags are on instead of MINE.
  */
 function rendererPlan(
   args: string[],
@@ -33,34 +64,37 @@ function rendererPlan(
     pages = [],
     taken = [],
     refused = false,
+    overtaken = false,
+    moves = false,
+    main = "ONE",
     release = MINE,
-  }: { edge?: object; relations?: Record<string, string>; tags?: number[]; held?: string; pages?: Array<number | string>; taken?: number[]; refused?: boolean; release?: string },
+  }: { edge?: object; relations?: Record<string, string>; tags?: number[]; held?: string; pages?: Array<number | string>; taken?: number[]; refused?: boolean; overtaken?: boolean; moves?: boolean; main?: "ONE" | "TWO"; release?: string },
 ): { status: number; out: string; log: string; created: string[]; after: string[] } {
-  const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-plan-${Math.random().toString(36).slice(2)}`;
-  const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
-  const run = (a: string[]) => Bun.spawnSync(a, { cwd: dir, env }).stdout.toString().trim();
-  mkdirSync(join(dir, "bin"), { recursive: true });
-  mkdirSync(join(dir, "rel"), { recursive: true });
-  run(["git", "init", "-q", "-b", "main"]);
-  run(["git", "commit", "-q", "--allow-empty", "-m", "one"]);
-  const one = run(["git", "rev-parse", "HEAD"]);
-  run(["git", "init", "-q", "--bare", `${dir}/origin.git`]);
-  run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
-  const refs = [...tags.map(tag => `${one}:refs/tags/build-${minor}.${tag}`), ...pages.map(page => `${one}:refs/tags/desktop-page-${page}`)];
-  if (refs.length) run(["git", "push", "-q", "origin", ...refs]);
+  const dir = scratch();
+  const env = gitEnv(dir);
+  const { one, two } = repository();
+  cpSync(repository().dir, dir, { recursive: true });
+  const named = (text: string) => text.replace("ONE", one).replace("TWO", two);
+  const ref = (name: string, sha: string) => writeFileSync(join(dir, "origin.git/refs", name), `${sha}\n`);
+  ref("heads/main", named(main));
+  for (const tag of tags) ref(`tags/build-${minor}.${tag}`, one);
+  for (const page of pages) ref(`tags/desktop-page-${page}`, one);
+  if (moves) writeFileSync(join(dir, "moves"), "");
   writeFileSync(join(dir, "taken"), taken.map((n) => `refs/tags/desktop-page-${n}\n`).join(""));
   writeFileSync(join(dir, "created"), "");
   writeFileSync(join(dir, "bin/curl"), `#!/bin/sh\nprintf '%s' '${edge === undefined ? "" : JSON.stringify(edge)}'\n`);
-  for (const [pair, status] of Object.entries(relations)) writeFileSync(join(dir, "rel", pair.replace("ONE", one).replace("...", "_")), status);
+  for (const [pair, status] of Object.entries(relations)) writeFileSync(join(dir, "rel", named(pair).replace("...", "_")), status);
   writeFileSync(
     join(dir, "bin/gh"),
     `#!/bin/sh\n` +
       `if [ "$3" = POST ]; then\n` +
       `  ref=; sha=; for a in "$@"; do case "$a" in ref=*) ref="\${a#ref=}";; sha=*) sha="\${a#sha=}";; esac; done\n` +
       `  echo "$ref $sha" >> "${dir}/created"\n` +
+      `  if [ -f "${dir}/moves" ]; then rm "${dir}/moves"; git -C "${dir}" push -q origin "${two}:refs/heads/main"; fi\n` +
+      `  ${overtaken ? `[ "$sha" = "$(git -C "${dir}/origin.git" rev-parse refs/heads/main)" ] || { echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; }` : ""}\n` +
       `  ${refused ? `echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1\n` : ""}` +
       `  grep -qxF "$ref" "${dir}/taken" && git -C "${dir}" push -q origin "${one}:$ref" 2>/dev/null && { echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1; }\n` +
-      `  git -C "${dir}" ls-remote --exit-code -q origin "$ref" >/dev/null || { git -C "${dir}" push -q origin "${one}:$ref" 2>/dev/null && exit 0; }\n` +
+      `  git -C "${dir}" ls-remote --exit-code -q origin "$ref" >/dev/null || { git -C "${dir}" push -q origin "$sha:$ref" 2>/dev/null && exit 0; }\n` +
       `  echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1\n` +
       `fi\n` +
       `case "$2" in\n` +
@@ -71,10 +105,10 @@ function rendererPlan(
   if (held !== undefined) writeFileSync(join(dir, "held.json"), JSON.stringify({ payload: JSON.stringify({ version: held }) }));
   const ran = Bun.spawnSync(["bash", join(ROOT, ".github/release/renderer-plan.sh"), ...args.map((a) => a.replace("$DIR", dir))], {
     cwd: dir,
-    env: { ...env, RELEASE_SHA: release.replace("ONE", one), GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x" },
+    env: { ...env, RELEASE_SHA: named(release), GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x" },
   });
-  const created = readFileSync(join(dir, "created"), "utf8").split("\n").filter(Boolean);
-  const after = run(["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/desktop-page-*"])
+  const created = readFileSync(join(dir, "created"), "utf8").replaceAll(one, "ONE").replaceAll(two, "TWO").split("\n").filter(Boolean);
+  const after = git(dir, "ls-remote", "--tags", "--refs", "origin", "refs/tags/desktop-page-*")
     .split("\n")
     .filter(Boolean)
     .map((l) => l.replace(/^.*refs\/tags\//u, ""))
@@ -106,16 +140,36 @@ test("a renderer hot update never replaces a newer commit's page", () => {
 });
 
 test("each page main publishes takes a generation above every one before: the next desktop-page tag, never one reused", () => {
-  const generation = (o: Parameters<typeof rendererPlan>[1] = {}) => rendererPlan(["generation"], o);
+  const generation = (o: Parameters<typeof rendererPlan>[1] = {}) => rendererPlan(["generation"], { release: "ONE", ...o });
   // One past the highest by number, never by name; a tag that isn't a generation counts for nothing.
-  expect(generation({ pages: [3, 12, 7, "0", "013", "9x"] })).toMatchObject({ status: 0, out: "13", created: [`refs/tags/desktop-page-13 ${MINE}`] });
+  expect(generation({ pages: [3, 12, 7, "0", "013", "9x"] })).toMatchObject({ status: 0, out: "13", created: ["refs/tags/desktop-page-13 ONE"] });
   // Another run took the number first: the tags are read again and the next one taken, never the same one twice.
   const raced = generation({ pages: [4], taken: [5] });
   expect(raced).toMatchObject({ status: 0, out: "6", after: ["desktop-page-4", "desktop-page-5", "desktop-page-6"] });
-  expect(raced.created).toEqual([`refs/tags/desktop-page-5 ${MINE}`, `refs/tags/desktop-page-6 ${MINE}`]);
+  expect(raced.created).toEqual(["refs/tags/desktop-page-5 ONE", "refs/tags/desktop-page-6 ONE"]);
   // A tag it can't create (no write, a server error) stops the run: no page without a generation.
   const refused = generation({ pages: [4], refused: true });
+  expect(refused).toMatchObject({ status: 1, out: "", after: ["desktop-page-4"], created: ["refs/tags/desktop-page-5 ONE"] });
+});
+
+test("a page whose merge was overtaken by one that changed a workflow still takes its generation, and goes out", () => {
+  // As on Dec 24: ten seconds after the merge, another changed workflows, and GitHub refused the page's tag at the
+  // first. The tag goes on main's newest commit, so the page needs no newer run, which only app/desktop would start.
+  const relations = { "ONE...TWO": "ahead" };
+  const page = { release: "ONE", overtaken: true, relations };
+  expect(rendererPlan(["generation"], { ...page, main: "TWO", pages: [4] })).toMatchObject({ status: 0, out: "5", created: ["refs/tags/desktop-page-5 TWO"] });
+  // Main moved between the read and the tag: the tag is tried again where main is now.
+  expect(rendererPlan(["generation"], { ...page, moves: true, pages: [4] })).toMatchObject({
+    status: 0,
+    out: "5",
+    created: ["refs/tags/desktop-page-5 ONE", "refs/tags/desktop-page-5 TWO"],
+  });
+  // The publish takes a tag at a later commit of main as this page's.
+  expect(rendererPlan(["latest", "5"], { release: MINE, pages: [3, 5], relations: { [`${MINE}...ONE`]: "ahead" } }).status).toBe(0);
+  // A token that can't write is refused at main's newest commit too: an error, overtaken or not.
+  const refused = rendererPlan(["generation"], { ...page, main: "TWO", refused: true, pages: [4] });
   expect(refused).toMatchObject({ status: 1, out: "", after: ["desktop-page-4"] });
+  expect(refused.log).toContain("::error::couldn't create the desktop-page-5 tag");
 });
 
 test("a page goes out only while its generation is the newest reserved, whatever edge's renderer.json says", () => {
@@ -128,7 +182,7 @@ test("a page goes out only while its generation is the newest reserved, whatever
   const stale = latest(2, { pages: [2, 3, 4] });
   expect(stale.status).toBe(1);
   expect(stale.log).toContain("generation 2 isn't the newest reserved (desktop-page-4)");
-  // The newest tag, but another commit's.
+  // The newest tag, but at a commit that doesn't hold this one.
   expect(latest(5, { pages: [5], release: MINE }).status).toBe(1);
   expect(latest(5, { pages: [] }).status).toBe(1);
 });

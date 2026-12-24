@@ -52,8 +52,12 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
 
 /** publish.sh run for build 0.9.12 of `two` (a CLI build in dist/), on a repo whose origin has build-0.9.12 at `tagged`
  * (none when undefined), against a stand-in gh that logs each call and holds no release: its status, output and gh's
- * calls. */
-function publishAs(tagged: "one" | "two" | undefined): { status: number; log: string; calls: string[] } {
+ * calls. `refuses` is the write GitHub refuses the token, a release's creation or the edge and nightly tags' move, and
+ * `main` where main is by then: at `two`, or past it, with the same workflows or others. */
+function publishAs(
+  tagged: "one" | "two" | undefined,
+  { refuses, main = "two", channel = "edge" }: { refuses?: "create" | "push"; main?: "two" | "past" | "past, workflows changed"; channel?: "edge" | "stable" } = {},
+): { status: number; log: string; calls: string[] } {
   const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-edge-publish-${Math.random().toString(36).slice(2)}`;
   const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
   const run = (args: string[]) => Bun.spawnSync(args, { cwd: dir, env }).stdout.toString().trim();
@@ -71,13 +75,24 @@ function publishAs(tagged: "one" | "two" | undefined): { status: number; log: st
   // bun (rollout.ts) logged beside it.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\ncase "$*" in *--json*) exit 0;; esac\ncase "$2" in download|view) exit 1;; esac\n`,
+    `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\ncase "$*" in *--json*) exit 0;; esac\n` +
+      `case "$2" in\n` +
+      `  */commits/main) echo ${main === "two" ? two : "main"}; exit;;\n` +
+      `  */compare/${two}...main) echo ahead; exit;;\n  */compare/*) echo identical; exit;;\n` +
+      `  */contents/.github?ref=main) echo ${main === "past" ? "same" : "others"}; exit;;\n  */contents/*) echo same; exit;;\n` +
+      `  download|view) exit 1;;\n` +
+      `  create) ${refuses === "create" ? "echo 'HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/releases)' >&2; exit 1" : ""};;\n` +
+      `esac\n`,
   );
+  if (refuses === "push") {
+    const words = "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission";
+    writeFileSync(join(dir, "origin.git/hooks/pre-receive"), `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 });
+  }
   writeFileSync(join(dir, "bin/bun"), `#!/bin/sh\necho "bun $(basename "$1") $2" >> "${dir}/gh.log"\n`);
   Bun.spawnSync(["chmod", "+x", join(dir, "bin/gh"), join(dir, "bin/bun")]);
   const ran = Bun.spawnSync(["bash", join(import.meta.dir, "../../.github/release/publish.sh")], {
     cwd: dir,
-    env: { ...env, CHANNEL: "edge", VERSION: "0.9.12+20261127.6c77787", BUILD: "0.9.12", APP_BUILT: "false", CLI_PUBLISH: "true", RELEASE_SHA: two, GH_TOKEN: "x" },
+    env: { ...env, CHANNEL: channel, VERSION: channel === "edge" ? "0.9.12+20261127.6c77787" : "1.2.3", BUILD: channel === "edge" ? "0.9.12" : "", APP_BUILT: "false", CLI_PUBLISH: "true", RELEASE_SHA: two, GH_TOKEN: "x" },
   });
   const calls = Bun.file(join(dir, "gh.log")).size > 0 ? readFileSync(join(dir, "gh.log"), "utf8").trim().split("\n") : [];
   Bun.spawnSync(["rm", "-rf", dir]);
@@ -96,4 +111,37 @@ test("a publish never puts a build into another commit's build-<number> release"
     expect(own.log).not.toContain("is already");
     expect(own.calls).toContainEqual(expect.stringMatching(/^release upload build-0\.9\.12 /));
   }
+});
+
+test("a build GitHub refuses a release, as main has changed a workflow since, leaves it to the newer commit's build", () => {
+  const writes = (calls: string[]) => calls.filter((c) => /^(release (upload|edit)|bun )/.test(c));
+  // Nothing is up yet, and the newer commit's build waits for the slot: green, saying why, with nothing listed.
+  const overtaken = publishAs(undefined, { refuses: "create", main: "past, workflows changed" });
+  expect([overtaken.status, overtaken.log]).toEqual([0, expect.stringContaining("the newer commit's build goes out instead")]);
+  expect(writes(overtaken.calls)).toEqual([]);
+  // The same refusal at main's newest commit, or with the same workflows as it, is a missing permission: red.
+  for (const main of ["two", "past"] as const) {
+    const refused = publishAs(undefined, { refuses: "create", main });
+    expect([refused.status, refused.log]).toEqual([1, expect.stringContaining("Resource not accessible by integration")]);
+    expect(writes(refused.calls)).toEqual([]);
+  }
+  // A stable release is one a person started, and no other run brings it: red, saying what to do.
+  const stable = publishAs(undefined, { channel: "stable", refuses: "create", main: "past, workflows changed" });
+  expect([stable.status, stable.log]).toEqual([1, expect.stringContaining("start Release again, on main's newest commit")]);
+  expect(writes(stable.calls)).toEqual([]);
+});
+
+test("a build already listed goes up on edge though GitHub refuses to move the edge tag, as main has changed a workflow since", () => {
+  const overtaken = publishAs(undefined, { refuses: "push", main: "past, workflows changed" });
+  expect([overtaken.status, overtaken.log]).toEqual([0, expect.stringContaining("::warning::GitHub refused to move the edge tag")]);
+  expect(overtaken.calls).toContainEqual(expect.stringMatching(/^release upload edge .*release\.json/));
+  // Refused at main's newest commit: red.
+  const refused = publishAs(undefined, { refuses: "push" });
+  expect([refused.status, refused.calls.filter((c) => c.startsWith("release upload edge "))]).toEqual([1, []]);
+});
+
+test("the native app's release, which its tag only names, is never made at a commit main may have left", () => {
+  const publish = (yaml("native-release.yml").jobs.publish.steps as { name?: string; run?: string }[]).find((s) => s.name === "Publish")?.run ?? "";
+  expect(publish).toContain("gh release create native ");
+  expect(publish).not.toContain("--target");
 });

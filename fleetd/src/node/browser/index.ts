@@ -433,7 +433,7 @@ export function start(node: Node, given?: Broker): Broker {
   const agentOnly = () => new ToolError("forbidden", "A browser session belongs to an agent's session, and this call comes from none.");
   onLocal(node, "session_start", async (thread, call) => {
     if (!thread) throw agentOnly();
-    return { op: "session_start", ...(await b.open(thread, String(call.purpose ?? "a browser session"))) };
+    return { op: "session_start", ...(await b.open(thread, String(call.purpose ?? "a browser session"), undefined, call.clean === true)) };
   });
   onLocal(node, "session_end", async (thread) => {
     if (!thread) throw agentOnly();
