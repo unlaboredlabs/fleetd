@@ -353,7 +353,10 @@ impl Area {
         for part in PARTS {
             let now = subject(&show, part);
             let before = was.as_ref().and_then(|w| subject(w, part));
-            if same && now == before {
+            // The hub said what else it can do since: there is more to read of the same.
+            let types = |s: &Show| s.history.as_ref().map(|h| h.types.clone());
+            let more = part == Part::History && was.as_ref().map(types) != Some(types(&show));
+            if same && now == before && !(more && now.is_some()) {
                 continue;
             }
             self.turn[part as usize] += 1;
@@ -601,7 +604,13 @@ impl super::Area for Area {
                 }
             }
             Ask::Hide(bot, ids) => self.hide(desk, Off { bot, ids }),
-            Ask::Keep(bot, ids) => self.unhide(desk, &bot, &ids),
+            Ask::Keep(bot, ids) => {
+                self.unhide(desk, &bot, &ids);
+                // It may have been read without them meanwhile.
+                if self.shown() == Some(&bot) {
+                    self.read(desk, Part::List);
+                }
+            }
             Ask::Remove(bot, ids) => self.remove(desk, bot, ids),
             Ask::Overturn {
                 decision,
