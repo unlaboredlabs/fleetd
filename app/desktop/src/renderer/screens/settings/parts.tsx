@@ -135,7 +135,7 @@ const said = (hint: ReactNode): boolean => hint !== undefined && hint !== null &
  * The one way a Settings page explains itself: `hint` is what would otherwise be small text under a title. It shows
  * under the title, in the app's tooltip, while the pointer rests on `children` (a row's title and control, a
  * section's label, a list's row) or keyboard focus is inside it, and leaves on Escape, a press or the pointer going.
- * Screen readers get the same words from the page itself (`HintWords`), not from the tooltip.
+ * Screen readers get the same words from the page itself (`HintWords`), not from the tooltip, and so does a finger.
  */
 function Hinted(props: { hint: ReactNode; children: ReactElement }) {
   if (!said(props.hint)) return props.children;
@@ -172,7 +172,7 @@ export function HintLines(props: { lines: ReadonlyArray<readonly [name: string, 
 /** A hint's words in the page, unseen: what `aria-describedby` names, and what a screen reader reads after the title. */
 function HintWords(props: { id: string; hint: ReactNode }) {
   return said(props.hint) ? (
-    <span id={props.id} className={s.srOnly} data-hint="">
+    <span id={props.id} className={cx(s.srOnly, g.hint)} data-hint="">
       {props.hint}
     </span>
   ) : null;

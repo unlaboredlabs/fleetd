@@ -26,7 +26,7 @@ import type { ChatItem } from "../../src/data/chat";
 import { useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
 import { selectCanStop, selectLeadAtWork, selectLeadHeld, selectLeadParked, selectLeadWorking } from "../../src/data/selectors";
-import { Button, cx, IdChip, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
+import { Button, cx, IdChip, onTouch, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
 import { useCommands } from "../palette";
 import { fmtBytes, PASTE_AS_FILE, pastedName } from "./attachments";
 import { messagePlaceholder } from "../../../shared/wake";
@@ -218,7 +218,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     };
   }, [active, name]);
   useEffect(() => {
-    if (active && autoFocus === true) box.current?.focus({ preventScroll: true });
+    if (active && autoFocus === true && !onTouch()) box.current?.focus({ preventScroll: true });
   }, [active, autoFocus, projectKey]);
   // Attach native input/change listeners directly on the textarea so plain typing bypasses React's ChangeEventPlugin,
   // restoreControlledState (defaultValue mutation), and SelectEventPlugin completely.

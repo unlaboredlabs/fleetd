@@ -460,8 +460,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
     [serial],
   );
 
+  // No bots here yet: what to do first stands where they will be.
+  const bare = projects !== undefined && !projects.some((p) => p.hub === route.at);
   // On a phone one thing at a time, over the list, which stays as it was under it.
-  const on = !phone || !chrome ? undefined : panel.shown && !gone ? "panel" : shown.id === "home" ? "list" : "screen";
+  const on = !phone || !chrome ? undefined : panel.shown && !gone ? "panel" : bare && (shown.id === "home" || shown.id === "start") ? "empty" : shown.id === "home" ? "list" : "screen";
   const showSidebar = chrome && (phone || (!sidebar.hidden && !crowded));
   // Its width is the frame's variable: a drag moves it on the root alone, and only its end renders the frame again.
   const root = useRef<HTMLDivElement>(null);
@@ -494,7 +496,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
         sidebarTop={sidebarTop}
         phone={on}
         sidebarOpen={!sidebar.hidden && !crowded}
-        sidebarToggle={chrome && on !== "list" ? toggle : undefined}
+        sidebarToggle={chrome && on !== "list" && on !== "empty" ? toggle : undefined}
         sidebarEdge={phone ? undefined : <SidebarEdge root={root} width={sidebarPx} onSet={setSidebarPx} />}
         sidebar={
           !chrome ? undefined : showSidebar ? (
@@ -530,7 +532,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
             ) : null}
           </div>
           <div className={s.screen} data-held={held || undefined}>
-            {stray ? null : shown.id === "home" && projects !== undefined && !projects.some((p) => p.hub === route.at) ? (
+            {stray ? null : shown.id === "home" && bare ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
                 <Arriving fallback={null}>
                   <FirstRun onAddProject={() => go({ id: "projects.add" })} />

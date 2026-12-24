@@ -471,6 +471,13 @@ a.head:hover .fromName {
 .line:focus-within > .aside {
   opacity: 1;
 }
+/* A finger holds the bubble for its menu, which has them; what a turn did opens from its stamp, which shows. */
+:root[data-touch] :is(.line:not(:has(> .workedSlot)) > .aside, .aside > button, .workedSlot) {
+  display: none;
+}
+:root[data-touch] .line > .aside {
+  opacity: 1;
+}
 /* Under a captioned picture, the foot is the caption's one line (its 20 px, no bubble under it): the strip's middle on
    it. */
 .line:has(figcaption) > .aside {

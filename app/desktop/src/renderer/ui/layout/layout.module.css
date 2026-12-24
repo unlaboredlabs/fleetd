@@ -86,7 +86,11 @@
 .frame[data-on]::before {
   display: none;
 }
+.frame[data-on="empty"] > .main {
+  margin-block: var(--hub-row-height) var(--side-foot);
+}
 .frame[data-on="list"] > :is(.main, .topBar),
+.frame[data-on="empty"] > .topBar,
 .frame[data-on="screen"] > .side,
 .frame[data-on="panel"] > :is(.side, .main, .topBar) {
   visibility: hidden;

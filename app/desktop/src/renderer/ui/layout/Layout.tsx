@@ -53,8 +53,9 @@ export function AppFrame(props: {
   sidebarEdge?: ReactNode;
   /** The sidebar's show and hide button: what it runs, and the shortcut that does the same, for its tooltip. */
   sidebarToggle?: SidebarToggleProps | undefined;
-  /** On a phone, the one of the three that fills the window; the others stay as they were, unseen. */
-  phone?: "list" | "screen" | "panel" | undefined;
+  /** On a phone, the one of the three that fills the window; the others stay as they were, unseen. An `empty` list has
+      the screen in its rows' place. */
+  phone?: "list" | "empty" | "screen" | "panel" | undefined;
   aside?: ReactNode;
   /** Whether the aside's toggle has it open, as `sidebarOpen`. */
   asideOpen?: boolean;

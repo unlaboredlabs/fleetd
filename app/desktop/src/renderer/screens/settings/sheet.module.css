@@ -361,6 +361,15 @@
   }
 }
 
+/* On a phone it is the whole window, as every screen there. */
+:root[data-phone] .scrim {
+  padding: 0;
+}
+:root[data-phone] .sheet {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 /* ---- The controls, as Settings sets them: filled, no dark outline, one height, one focus ring ---- */
 .sheet [role="group"]:has(> button[aria-pressed]) {
   padding: 2px;

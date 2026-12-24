@@ -1,0 +1,35 @@
+/* What a finger needs of every screen, once: src/web/touch.ts sets the marks, ui/lib/touch.ts says when. */
+:root[data-touch] {
+  /* What shows on hover shows at rest. */
+  --at-rest: 1;
+  /* Big enough to hit, and to read at arm's length. */
+  --control: 36px;
+  --row: 40px;
+  --field: 44px;
+  --text-md: 15px;
+  --text-body: 16px;
+  --leading-body: 23px;
+  /* The page itself never moves, zooms on two quick taps or refreshes by a pull: what scrolls is inside it. */
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-touch] :is([role^="menuitem"], [role="option"]) {
+  min-height: 44px;
+}
+/* A press shows under the finger, there being no hover before it. */
+[data-touch] :is(button, a, [role^="menuitem"], [role="option"]):active:not(:disabled) {
+  opacity: 0.6;
+}
+/* Holding opens the app's own menu (ui/primitives/ContextMenu.tsx), which copies: not the browser's, nor a selection. */
+[data-touch] [data-context-menu],
+[data-touch] [data-context-menu] :is([data-text], [data-selectable]) {
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Over a keyboard the page is what is left of the window, and so is all that is fixed in it: a sheet, a menu, a toast. */
+:root[data-covered] body {
+  height: var(--window-h);
+  contain: layout;
+}
