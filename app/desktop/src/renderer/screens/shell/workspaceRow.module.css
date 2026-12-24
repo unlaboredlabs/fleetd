@@ -7,7 +7,7 @@
   min-width: 0;
   padding: var(--space-3);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -45,7 +45,7 @@
 .tag {
   flex-shrink: 0;
   padding: 0 var(--space-2);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--hover);
 }
 

@@ -21,7 +21,7 @@ import type {
   AutomationWatch,
   ChatMessage,
   HubEvent,
-  HubEventType,
+  KnownHubEventType,
   PersonRef,
   ProjectRef,
   ThreadRef,
@@ -204,7 +204,7 @@ export class Automations {
     this.wakeUp?.();
   }
 
-  private event(a: Automation, type: HubEventType, summary: string, data: Record<string, unknown>): void {
+  private event(a: Automation, type: KnownHubEventType, summary: string, data: Record<string, unknown>): void {
     try {
       events(this.hub).append({
         at: isoMs(this.now()),

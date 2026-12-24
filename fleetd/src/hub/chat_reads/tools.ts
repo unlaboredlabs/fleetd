@@ -6,7 +6,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows, isoMs } from "../auth/index.ts";
 import { me } from "../sidebar_order/store.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events } from "../store/events.ts";
 import { putRead, readOf, readsOf } from "./store.ts";
 
 const id = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
@@ -62,7 +62,7 @@ export function register(tools: Registry): void {
           type: "chat.reads",
           summary: "Read marks moved",
           data: { personId: person },
-        } as NewEvent);
+        });
       } catch (error) {
         console.warn(`chat.reads event not recorded for ${person}:`, error);
       }

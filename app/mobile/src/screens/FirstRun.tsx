@@ -266,7 +266,7 @@ const styles = StyleSheet.create({
   loading: { marginTop: 96 },
   wrap: { paddingTop: space.xl },
   head: { alignItems: "center", gap: space.sm, paddingHorizontal: space.xxl, paddingBottom: space.lg },
-  disc: { width: 76, height: 76, borderRadius: 38, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
+  disc: { width: 76, height: 76, borderRadius: 76 / 2, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
   center: { textAlign: "center" },
   line: { paddingHorizontal: space.lg, paddingVertical: space.md },
   code: { fontFamily: mono, fontSize: 13, lineHeight: 19 },

@@ -4,6 +4,7 @@ import type { Change, ChangeReview, PrCouncil, ProjectRef, ReviewAmendInput, Rev
 import { companyOf, autoGuide } from "../../shared/ai_models.ts";
 import { redact } from "../../shared/redact.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { endpointName } from "../connections/store.ts";
 import { listDecisions } from "../ledger/repo.ts";
 import { tellWriter } from "../train/back.ts";
 import { prNote } from "../train/events.ts";
@@ -868,7 +869,9 @@ export class Reviews implements ReviewGate {
       const v = report ? scopedVerdict(JSON.parse(report.data), report.n, slot) : undefined;
       const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) || v?.resolved?.some(a => a.status === "open");
       const verdict = !v ? "reviewing" as const : blocked ? "blocked" as const : "approved" as const;
-      return { company: companyOf(slot.model), model: slot.model, verdict };
+      const company = companyOf(slot.model);
+      const companyName = endpointName(this.db, company);
+      return { company, ...(companyName === undefined ? {} : { companyName }), model: slot.model, verdict };
     });
     const council = buildCouncil({ round: Math.max(1, rounds.length, rec?.round ?? 0), extraRounds: rec?.extraRounds ?? 0, lanes, rounds,
       retained: run.retained, ...(run.settled ? {} : { currentFindings: run.earlier }),

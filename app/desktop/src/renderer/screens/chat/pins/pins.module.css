@@ -11,7 +11,7 @@
   height: 28px;
   padding: 0 10px 0 9px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   box-shadow:
@@ -68,7 +68,7 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--selected);
   font-size: 11px;
   font-weight: 600;
@@ -93,7 +93,7 @@
   width: 100%;
   padding: 8px 10px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: none;
   font: inherit;
   text-align: left;

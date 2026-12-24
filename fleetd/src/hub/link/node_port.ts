@@ -48,6 +48,10 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   gemini_key: ["project", 15_000],
   openai_key: ["project", 15_000],
   xai_key: ["project", 15_000],
+  connection_key: ["project", 15_000],
+  connection_key_reseal: ["project", 15_000],
+  // A list, then up to three rounds of tiny requests (`PROBE_MS`).
+  connection_probe: ["read", 110_000],
   onepassword_token: ["project", 15_000],
   claude_account_test: ["read", 100_000],
   // A first sign-in may install agy, then waits for its page (node/actions/model_signin.ts).

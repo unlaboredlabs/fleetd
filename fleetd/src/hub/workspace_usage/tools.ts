@@ -8,6 +8,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
 import { dateText, localDate, zone } from "../metrics/zone.ts";
 import { administrator } from "../people/tools.ts";
+import { connections } from "../connections/index.ts";
 import { people } from "../people/store.ts";
 import { isoMs } from "../store/time.ts";
 import { catchUp } from "./fold.ts";
@@ -327,7 +328,8 @@ export function register(tools: Registry): void {
            (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS run,
            (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS w,
            (SELECT COALESCE(MAX(seq), 0) FROM events WHERE type = 'usage.key_fallback') AS fb,
-           (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(name || ':' || COALESCE(model, ''), ','), '') FROM profiles) AS pr`,
+           (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(name || ':' || COALESCE(model, ''), ','), '') FROM profiles)
+             || (SELECT COALESCE(GROUP_CONCAT(id || name || tested_at), '') FROM ai_connections) AS pr`,
       )
       .get()!;
     const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
@@ -390,7 +392,7 @@ export function register(tools: Registry): void {
         : undefined;
     const { out, history, recent, rollups, perDayHistory, perDayRecent, merges, keyFallbacks } = await readWithFacts(
       <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
-      { now, tz, days, people: peopleList, bots },
+      { now, tz, days, people: peopleList, bots, endpointModel: (model) => connections(hub).usageOf(model) },
       {
         cutoff,
         frame,

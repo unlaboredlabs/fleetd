@@ -9,8 +9,8 @@
 // change of the setting reaches an agent at its next start.
 //
 // Where it is refused: a Claude agent by a PreToolUse hook (`hook`) whose matcher is the connection and the words a
-// held name must hold, so a call of any other name starts no process; an agent on Codex, Antigravity or Grok by
-// fleetd's own gateway, which all its calls to the bot's connections go through (cli/mcp_gateway.ts `call`).
+// held name must hold, so a call of any other name starts no process; an agent on any other program by fleetd's
+// own gateway, which all its calls to the bot's connections go through (cli/mcp_gateway.ts `call`).
 import { CUSTOM_ASK_WORDS, customAsks } from "../hub/integrations/policy.ts";
 import type { ToolAction } from "../shared/contracts.ts";
 import type { McpAgentRole, McpSessionConfig } from "../shared/sessions.ts";

@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { EventLog, type NewEvent } from "../src/hub/store/events.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import type { HubEventType } from "../src/shared/contracts.ts";
+import type { KnownHubEventType } from "../src/shared/contracts.ts";
 
 const DAY = 86_400_000;
 
@@ -11,7 +11,7 @@ function manual(at = 0) {
   return clock;
 }
 
-const event = (type: HubEventType, machine: string, extra: Partial<NewEvent> = {}): NewEvent => ({
+const event = (type: KnownHubEventType, machine: string, extra: Partial<NewEvent> = {}): NewEvent => ({
   at: "2026-10-17T10:00:00.000Z",
   type,
   machineId: machine,

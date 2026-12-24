@@ -7,6 +7,7 @@
 // What is checked is a person's own word where it enters an order: their direct steer, review round or scheduled wake
 // (`direct`), and the lead's spawn or message in a turn only people's own words started (`requireTurnAccount`). A
 // personal order takes these only from its starter; a shared one on the workspace's key, from whoever may use that key.
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { Change, ProjectRef, Task, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isHuman } from "../api/grants.ts";
@@ -41,7 +42,8 @@ function sharedPlan(hub: Hub, w: Workstream, task?: Task, at?: LaunchAt): string
     return payer === undefined || payer === "hub" ? undefined : payer;
   }
   const launch = at ?? (task ? { model: profileModel(hub, task.profile), machine: task.projectRef.machineId } : undefined);
-  if (launch === undefined) return undefined;
+  // An added endpoint's key is the workspace's.
+  if (launch === undefined || isConnectionModel(launch.model)) return undefined;
   const node = () => "runs" as const;
   const on = providerOf(launch.model) === undefined
     ? forTask(hub.db, node, w.projectRef, w.workstreamId, launch.machine)

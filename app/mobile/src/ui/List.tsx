@@ -133,11 +133,11 @@ export const listStyles = StyleSheet.create({
   plainRow: { paddingHorizontal: 0, minHeight: TOUCH + 4 },
   plainWrap: { marginHorizontal: space.lg },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 11 },
-  tile: { width: 29, height: 29, borderRadius: 7, alignItems: "center", justifyContent: "center" },
+  tile: { width: 29, height: 29, borderRadius: shape.tile, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   title: { flexShrink: 0, maxWidth: "60%" },
   grow: { flex: 1 },
   value: { flex: 1, textAlign: "right" },
   shortValue: { maxWidth: "40%", flexShrink: 1 },
-  dot: { width: 7, height: 7, borderRadius: 3.5, marginLeft: "auto", marginRight: -space.xs },
+  dot: { width: 7, height: 7, borderRadius: 7 / 2, marginLeft: "auto", marginRight: -space.xs },
 });
 const styles = listStyles;

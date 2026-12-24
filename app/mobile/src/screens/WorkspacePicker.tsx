@@ -158,7 +158,7 @@ const styles = StyleSheet.create({
   grow: { flex: 1, gap: 2 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: space.sm },
   shrink: { flexShrink: 1 },
-  tag: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
+  tag: { borderRadius: shape.tag, borderCurve: "continuous", paddingHorizontal: 6, paddingVertical: 1 },
   tagText: { fontWeight: "600" },
   help: { paddingHorizontal: space.lg },
   buttons: { paddingHorizontal: space.lg, paddingTop: space.sm },

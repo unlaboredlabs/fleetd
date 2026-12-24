@@ -69,12 +69,14 @@ Origin, whoever merges it:
 
 - `dismissStaleReviewsOnPush`
 - `requireLastPushApproval`
-- `requiredReviewThreadResolution`
+- `requiredReviewThreadResolution` (Origin's page calls it **Require conversation resolution**)
 
 When a bot's branch has one, Origin's page in Settings names it and its ruleset. Turn it off on Origin.
 
 People can still merge on Origin's own page, past fleetd's reviews and checks, unless the branch's rules stop them. To
-close that, require the `fleetd/train` check on the branch. The page advises it for each repo that lacks it.
+close that, require the `fleetd/train` check on the branch. The page advises it for each repo that lacks it. On Origin,
+open the repo's settings, then **Rules and Protections**, add a ruleset with **Require status checks to pass**, and choose
+**Add a check that hasn't run yet**: your fleetd app, group key `fleetd`, run key `train`.
 
 ## What the app can do {#permissions}
 

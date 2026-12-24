@@ -153,7 +153,7 @@ const styles = StyleSheet.create({
   page: { padding: space.xl, gap: space.xxl },
   group: { gap: space.lg },
   status: { flexDirection: "row", alignItems: "center", gap: space.md },
-  dot: { width: 8, height: 8, borderRadius: 4 },
+  dot: { width: 8, height: 8, borderRadius: 8 / 2 },
   request: { gap: space.sm },
   choice: { maxWidth: "100%", minHeight: TOUCH, justifyContent: "center", paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: TOUCH / 2 },
   label: { fontWeight: "600", textAlign: "center" },

@@ -7,7 +7,7 @@ import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { G, Rect } from "react-native-svg";
 import { formatFull, formatValue, heatExtent, SEQUENTIAL, sequentialColor, shownColumns, textWidth, type ReportHeatmap } from "../../report";
-import { space, type } from "../../theme";
+import { shape, space, type } from "../../theme";
 import { haptics } from "../haptics";
 import { dur, ease } from "../motion";
 import { BlockCard, Heading, useLook } from "./parts";
@@ -146,9 +146,9 @@ const styles = StyleSheet.create({
   colName: { width: 40, textAlign: "center" },
   // The picked cell's ring draws a little past the grid's edge: the drawing bleeds SPILL past it on every side.
   spill: { margin: -SPILL },
-  readout: { position: "absolute", borderRadius: 8, borderCurve: "continuous", borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
+  readout: { position: "absolute", borderRadius: shape.quote, borderCurve: "continuous", borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
   strong: { fontWeight: "600", fontVariant: ["tabular-nums"] },
   legend: { gap: 4, marginTop: space.xs },
-  ramp: { height: 6, borderRadius: 3 },
+  ramp: { height: 6, borderRadius: 6 / 2 },
   ends: { flexDirection: "row", justifyContent: "space-between" },
 });

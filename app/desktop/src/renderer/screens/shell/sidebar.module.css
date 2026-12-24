@@ -5,10 +5,6 @@
    and both themes follow. */
 
 .sidebar {
-  /* A row's rounding, a box's corners as your own row's at the foot are, in every state of it (under the pointer,
-     open, focused, lifted, gliding). A pin's, lifted or focused, and the pins' own when a chat is dragged over them. */
-  --row-round: var(--radius-sm);
-  --pin-round: var(--radius-pill, 999px);
   /* The rows' lines and the sections' names: a step lighter than the quiet text, still readable in both themes. */
   --row-line: color-mix(in srgb, var(--quiet) 60%, var(--faint));
   display: flex;
@@ -90,7 +86,7 @@
 .rows > [data-gliding="up"] {
   position: relative;
   z-index: 1;
-  border-radius: var(--row-round);
+  border-radius: var(--radius-row);
 }
 /* The tone only where the sidebar paints it. On macOS the sidebar is the window's own material (layout.module.css),
    which no colour of the page's matches: there the tone was a dark box around every row going up, a whole block of
@@ -114,7 +110,7 @@
   min-height: 50px;
   padding: 0 10px 0 var(--space-2);
   border: none;
-  border-radius: var(--row-round);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -403,7 +399,7 @@
   margin-left: var(--space-1);
   padding: 0 var(--space-2);
   border: none;
-  border-radius: var(--row-round);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -491,7 +487,7 @@
   justify-content: center;
   gap: 2px 0;
   margin-bottom: var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   transition: background-color var(--dur-quick) var(--ease-snap);
 }
 /* A pin's place: a share of the row (Sidebar.tsx pinColumns: three across, two for four), so the group is a
@@ -527,7 +523,7 @@
 .rows > [data-lifted],
 .rows > [data-carried] {
   z-index: 2;
-  border-radius: var(--row-round);
+  border-radius: var(--radius-row);
 }
 /* With nothing pinned, the first pin's place while a chat is dragged: a slim, quiet capsule over the list, shaded as
    the pins are once a drop would pin. */
@@ -538,7 +534,7 @@
   gap: var(--space-2);
   height: 40px;
   margin-bottom: var(--space-2);
-  border-radius: var(--radius-pill, 999px);
+  border-radius: var(--radius-pill);
   background: var(--hover);
   color: var(--quiet);
   font-size: var(--text-xs);
@@ -568,7 +564,7 @@
   min-width: 0;
   padding: var(--space-2) 2px 6px;
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -639,7 +635,7 @@
   height: 24px;
   padding: 0 14px 0 var(--space-2);
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   background: none;
   color: var(--row-line);
   font: inherit;

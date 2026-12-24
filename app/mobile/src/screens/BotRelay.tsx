@@ -11,7 +11,7 @@ import { bubble as metrics } from "../bubble";
 import { fullTime, senderOf, type RelayRun } from "../chatView";
 import { botNamed, type ChatItem } from "../desktop";
 import { useHubSelect } from "../hubContext";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { haptics } from "../ui/haptics";
 import { HoldMenu } from "../ui/HoldMenu";
@@ -24,8 +24,8 @@ import { useNow } from "./time";
 /** The bot avatar beside the name in the label: 16 pt, about its words' height. */
 export const RELAY_AVATAR = 16;
 
-/** Small corners for the opened quiet block, clearly distinct from speech bubbles' 18 pt radius. */
-const RELAY_RADIUS = 10;
+/** The opened quiet block's corners: a block's, tighter than a speech bubble's. */
+const RELAY_RADIUS = shape.block;
 
 /** Expanded state that survives inverted-list recycling while the app runs. */
 const opened = new Set<string>();

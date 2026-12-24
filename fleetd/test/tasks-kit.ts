@@ -12,7 +12,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { type CmdOutput, type LaunchRequest, PortError, type TaskPorts, type ThreadChanges, type WakeKind } from "../src/hub/tasks/ports.ts";
 import type { SpawnAsk } from "../src/hub/tasks/resolve.ts";
-import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
+import type { KnownHubEventType, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
 import type { SessionLaunch, WorktreeBase } from "../src/shared/sessions.ts";
 import { kit, project, workstream } from "./work-kit.ts";
 
@@ -193,7 +193,7 @@ export function tasksKit() {
     wakes.push(trigger);
   };
   /** A thread event, as the node link appends one. */
-  const thread = (type: HubEvent["type"], threadId: string, data: Record<string, unknown> = {}) =>
+  const thread = (type: KnownHubEventType, threadId: string, data: Record<string, unknown> = {}) =>
     events(hub).append({ at: new Date(k.clock.ms).toISOString(), type, machineId: "lab-a", projectId: P.projectId, threadId, summary: type, data });
   /** The hub's row of a thread, as the executor keeps it. */
   const threadRow = (threadId: string, status: string, tail = "", extra: Record<string, unknown> = {}) =>

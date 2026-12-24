@@ -178,7 +178,7 @@ export const DeviceStrip = memo(function DeviceStrip({
 });
 
 const styles = StyleSheet.create({
-  strip: { flexDirection: "row", alignItems: "center", height: 44, borderRadius: 22, paddingHorizontal: 6, marginBottom: 10 },
+  strip: { flexDirection: "row", alignItems: "center", height: 44, borderRadius: 44 / 2, paddingHorizontal: 6, marginBottom: 10 },
   group: { flexDirection: "row", alignItems: "center" },
   apart: { marginLeft: 6 },
   hit: { width: 36, height: 44, alignItems: "center", justifyContent: "center" },

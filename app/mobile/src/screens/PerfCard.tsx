@@ -8,7 +8,7 @@ import Svg, { Line, Path } from "react-native-svg";
 import { GRAPH_H, GRAPH_W, graphOf, type GraphSecond, type PerfNow } from "../desktop";
 import { stripOf } from "../perfStrip";
 import { MAX_FPS } from "../screen";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { Glass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 
@@ -73,8 +73,8 @@ export function PerfStrip({ now, kind, open, onOpen }: { now: PerfNow | undefine
 }
 
 const styles = StyleSheet.create({
-  strip: { borderRadius: 18, borderCurve: "continuous", paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, gap: 6 },
-  stripOpen: { borderRadius: 22, paddingBottom: space.md },
+  strip: { borderRadius: shape.highlight, borderCurve: "continuous", paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, gap: 6 },
+  stripOpen: { borderRadius: shape.float, paddingBottom: space.md },
   line: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
   strong: { fontWeight: "600" },
   brief: { flex: 1, textAlign: "right", fontVariant: ["tabular-nums"] },

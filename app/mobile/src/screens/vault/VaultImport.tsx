@@ -203,7 +203,7 @@ const CandidateRow = memo(function CandidateRow({
 });
 
 const styles = StyleSheet.create({
-  search: { flexDirection: "row", alignItems: "center", gap: space.sm, marginHorizontal: space.lg, marginTop: space.md, paddingHorizontal: 10, minHeight: 40, borderRadius: shape.capsule ? 20 : 10, borderCurve: "continuous" },
+  search: { flexDirection: "row", alignItems: "center", gap: space.sm, marginHorizontal: space.lg, marginTop: space.md, paddingHorizontal: 10, minHeight: 40, borderRadius: shape.capsule ? 40 / 2 : shape.field, borderCurve: "continuous" },
   input: { flex: 1, paddingVertical: 8 },
   note: { marginHorizontal: space.lg * 2, marginTop: space.md },
 });

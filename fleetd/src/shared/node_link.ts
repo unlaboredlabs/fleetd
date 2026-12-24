@@ -152,6 +152,10 @@ export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 export const CAP_XAI_KEY = "xai_key";
 export const CAP_GROK_SIGNIN = "grok_signin";
 export const CAP_XAI_KEY_TEST = "xai_key_test";
+/** `connection_key`, `connection_key_reseal`, `connection_probe`: the node keeps added endpoints' keys and tests them. */
+export const CAP_CONNECTIONS = "connections";
+/** The node runs a launch with `connection` on OpenCode, its calls kept to `connection.reach`. */
+export const CAP_OPENCODE = "opencode";
 /** OpenAI sessions run on the pinned Codex app-server. */
 export const CAP_CODEX = "codex";
 export const CAP_USAGE_TAGS = "usage_tags";

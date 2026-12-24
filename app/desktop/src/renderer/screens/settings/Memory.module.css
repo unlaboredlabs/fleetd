@@ -91,7 +91,7 @@
   margin: 2px 0 0 -6px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   background: none;
   color: var(--faint);
   cursor: pointer;
@@ -198,7 +198,7 @@
   place-items: center;
   width: var(--control);
   height: var(--control);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   color: var(--quiet);
 }
 .source:hover {

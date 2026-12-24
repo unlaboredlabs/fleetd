@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
 import type { GitTools } from "../../shared/git_agent.ts";
+import type { SessionConnection } from "../../shared/connections.ts";
 import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { BenchState } from "./bench.ts";
@@ -122,6 +123,8 @@ export type SessionLocal = {
   /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */
   ultrafast?: boolean;
   systemPrompt?: string;
+  /** The added endpoint the session runs on, as it was launched. */
+  connection?: SessionConnection;
   queuedPrompts?: PendingPermission[];
   /** The Monitors the agent armed, until it has been told each ended: `ended` once claude's watch of it is over (its
    * notice is queued, or its claude went) and only a turn that starts or completes after that tells the agent.

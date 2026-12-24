@@ -22,7 +22,7 @@
   display: grid;
   --settings-gap: 22px;
   --settings-inset: 22px;
-  --settings-radius: 9px;
+  --settings-radius: var(--radius-group);
   --settings-shadow: 0 1px 2px #12151c08;
   --settings-padding: 32px 54px;
   --field-border: color-mix(in srgb, var(--text) 16%, transparent);
@@ -34,7 +34,7 @@
   height: min(758px, 100%);
   min-height: 0;
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-sheet);
   background: var(--settings-canvas);
   box-shadow: var(--settings-lift);
   animation: sheetIn 240ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
@@ -150,7 +150,7 @@
   min-height: 33px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: color-mix(in srgb, var(--text) 86%, var(--sheet));
   font: inherit;
@@ -187,7 +187,7 @@
   background: transparent;
   border: none;
   color: var(--quiet);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .returnLink:hover {
   background: var(--hover);
@@ -253,7 +253,7 @@
   height: 33px;
   padding: 0 var(--space-2) 0 32px;
   border: 1px solid var(--field-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-field);
   background: var(--sheet);
   box-shadow: var(--field-shadow);
   color: var(--text);
@@ -364,7 +364,7 @@
 /* ---- The controls, as Settings sets them: filled, no dark outline, one height, one focus ring ---- */
 .sheet [role="group"]:has(> button[aria-pressed]) {
   padding: 2px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-track);
   background: var(--settings-fill);
   box-shadow: none;
 }
@@ -408,7 +408,7 @@
 .page input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .page textarea {
   border: 1px solid var(--field-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-field);
   background-color: var(--field-bg);
   box-shadow: var(--field-shadow);
   transition:

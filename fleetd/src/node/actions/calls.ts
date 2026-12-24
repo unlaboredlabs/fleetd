@@ -20,6 +20,8 @@ import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, applyXaiKey,
 import { testModel } from "./model_test.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { commitDiff } from "./commit_diff.ts";
+import { applyConnectionKey, connectionKey, connectionShown, testConnection } from "./connections.ts";
+import { endpointFetch } from "./endpoint_fetch.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
@@ -32,10 +34,9 @@ import { applyToken, importedFields, importKind, OnePassword, readToken, TOKEN_E
 import { CallRefusal, invalid, notFound } from "./refusal.ts";
 import { repoSkills } from "./skills.ts";
 import { hostDir, isRunner, placeAt } from "../place/index.ts";
-import { hostedHint, PROBE_SEC, privateByName } from "../place/endpoint.ts";
+import { hostedHint, privateByName } from "../place/endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
-import { dialFetch, type Fetcher } from "../sandbox/tailnet_fetch.ts";
-import { tailnetIp, tailnetName } from "../../shared/tailnet.ts";
+import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import { VERSION } from "../../shared/version.ts";
 import { dirname } from "node:path";
 import { downloadPath } from "../browser/downloads.ts";
@@ -75,6 +76,9 @@ export const OPS = [
   "xai_key",
   "xai_key_reseal",
   "xai_key_test",
+  "connection_key",
+  "connection_key_reseal",
+  "connection_probe",
   "onepassword_token_reseal",
   "model_signin",
   "claude_signin",
@@ -110,22 +114,6 @@ const siteHost = (url: string) => {
     return undefined;
   }
 };
-
-/** How the node calls a Claude endpoint `url` for a Test: the hub's runner isn't on the team's tailnet, so it calls a
- * tailnet address or name through the team's gateway while it is on, given the box's own check's time; elsewhere as
- * set. */
-function endpointFetch(url: string): { fetcher: Fetcher; ms?: number } {
-  const t = nodeTailnet();
-  if (!isRunner() || !t?.on) return { fetcher: fetch };
-  let host: string;
-  try {
-    host = new URL(url).hostname.replace(/^\[(.*)\]$/u, "$1").toLowerCase();
-  } catch {
-    return { fetcher: fetch };
-  }
-  if (!tailnetIp(host) && !tailnetName(host, t.suffix)) return { fetcher: fetch };
-  return { fetcher: dialFetch((h, p) => t.dial(h, p)), ms: PROBE_SEC * 1000 };
-}
 
 /** What to do about an endpoint `url` the Test didn't reach: the hosted side's words on the runner, else this machine's
  * for one that isn't on the internet; none for the rest. */
@@ -254,6 +242,18 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "xai_key_reseal": {
       const sealed = asInvalid(() => resealTo(keyFileOf(home, "xai")?.value, call.to, "the workspace's xAI key"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "connection_key": {
+      const fingerprint = asInvalid(() => applyConnectionKey(home, call.connectionId, call.set, ctx.boxKey));
+      return { kind: "connection_key_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "connection_key_reseal": {
+      const sealed = asInvalid(() => resealTo(connectionKey(home, call.connectionId)?.value, call.to, connectionShown(call.connectionId)));
+      return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "connection_probe": {
+      const key = asInvalid(() => (call.trial ? opened(call.trial.sealed, "the endpoint's key", ctx.boxKey) : call.connectionId === undefined ? undefined : connectionKey(home, call.connectionId)?.value));
+      return { kind: "connection_probed", ...(await testConnection(call.address, key, call.model)) };
     }
     case "xai_key_test":
     case "openai_key_test": {

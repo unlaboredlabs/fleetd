@@ -250,6 +250,7 @@ const GIVEN: Readonly<Record<string, unknown>> = {
   ai_preset_rename: { name: "areas-pick", newName: "areas-renamed" },
   ai_preset_delete: { name: "areas-renamed" },
   // Well-formed: what refuses it is that no machine joins to test it (REFUSALS).
+  ai_connection_add: { name: "areas", address: "https://areas.invalid/v1" },
   ai_model_add: { company: "claude", model: "claude-areas-test" },
 };
 
@@ -284,6 +285,14 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   phone_set: [["invalid", "not_found", "machine_offline"], "no Mac joins, so none has its iPhone turned on for agents"],
   ai_model_add: [["machine_offline"], "no node joins, so no machine makes the call that tests a model ID"],
   ai_model_remove: [["invalid"], "a run adds no model ID, as ai_model_add needs a machine to test one"],
+  ai_connection_add: [["machine_offline"], "no node joins, so no machine makes the calls that test an endpoint"],
+  ai_connection_models_get: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_set: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_test: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_remove: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_model_add: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_model_set: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
+  ai_connection_model_remove: [["not_found"], "a run adds no endpoint, as ai_connection_add needs a machine to test one"],
   ai_setup_preview: [["invalid"], "no node joins, so no provider is connected and no recommended setup fits"],
   ai_setup_set: [["invalid"], "no node joins, so no provider is connected and no recommended setup fits"],
 };

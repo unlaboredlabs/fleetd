@@ -14,6 +14,8 @@ import type {
   SessionWorkspace,
   SkillBundle,
 } from "../../shared/sessions.ts";
+import type { SessionConnection } from "../../shared/connections.ts";
+import { nearestBelow } from "../../shared/efforts.ts";
 import type { Chosen } from "../projects/chosen.ts";
 import { uuidFrom } from "./ids.ts";
 
@@ -103,6 +105,8 @@ export type LaunchGot = {
   mcp?: McpSessionConfig;
   prompt: string;
   systemPrompt?: string;
+  /** The added endpoint the model is on. */
+  connection?: SessionConnection;
 };
 
 /** The first run of this launch; subsequent sends use `sendRunId`. */
@@ -118,10 +122,12 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt } = got;
   const { sessionId, runId } = launchIds(m, input.clientRequestId);
   const model = options.model?.[0] ?? chosen?.model;
-  const effort = options.model?.[1] ?? chosen?.effort;
+  const asked = options.model?.[1] ?? chosen?.effort;
+  // An added endpoint's model takes the levels it has now, which a pick from before may not name.
+  const effort = asked !== undefined && got.connection ? nearestBelow(got.connection.model.levels, asked) : asked;
   // A speed is the pick's: a launch on a model of its own (the approval checker's) runs at Standard, never at a paid
   // speed the bot's pick chose for another model.
-  const speed = options.model === undefined || (options.exactReview && model === chosen?.model && effort === chosen?.effort) ? chosen : undefined;
+  const speed = options.model === undefined || (options.exactReview && model === chosen?.model && asked === chosen?.effort) ? chosen : undefined;
   // Kept on the wire for older nodes that still read launch.helperModel for ANTHROPIC_DEFAULT_HAIKU_MODEL.
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {
@@ -162,6 +168,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(options.setup !== undefined ? { setup: options.setup } : {}),
     ...(options.claudeAccount !== undefined ? { claudeAccount: options.claudeAccount } : {}),
     ...(options.modelAccount !== undefined ? { modelAccount: options.modelAccount } : {}),
+    ...(got.connection !== undefined ? { connection: got.connection } : {}),
     ...(options.keyFallback ? { keyFallback: true as const } : {}),
     ...(options.onepassword !== undefined ? { onepassword: options.onepassword } : {}),
     ...(options.place !== undefined ? { place: options.place } : {}),

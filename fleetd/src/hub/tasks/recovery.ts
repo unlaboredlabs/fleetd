@@ -119,8 +119,11 @@ const CAPACITY =
 export const capacityText = (klass: string, message: string) =>
   (klass === "overloaded" || klass === "network" || klass === "other" || klass === "") && CAPACITY.test(message);
 
+/** Who serves a model, in words; the hub's names an added endpoint too (connections `servedBy`). */
+export type ServedBy = (model: string) => string;
+
 /** The provider a parked agent waits on: who serves `model`, as `apiWords` names it. */
-export const providerOf = (model: string | undefined) => (model === undefined ? "Claude" : endpointNameOf(model));
+export const providerOf = (model: string | undefined, served: ServedBy = endpointNameOf) => (model === undefined ? "Claude" : served(model));
 
 /** Whether a run's failure message is the provider blocking its request. */
 export const blockedText = (message: string) => BLOCKED.test(message);
@@ -136,8 +139,8 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  * server-side issue…" read raw on the card, W791), naming who serves `model` (Claude when it isn't known); undefined
  * for any other failure, which keeps its own words.
  */
-export function apiWords(klass: string, message: string, model?: string): string | undefined {
-  const who = model === undefined ? "Claude" : endpointNameOf(model);
+export function apiWords(klass: string, message: string, model?: string, served?: ServedBy): string | undefined {
+  const who = providerOf(model, served);
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\b(?:API )?Error:? 5(?!29)\d\d\b/.test(message) ? `${who}'s API failed` : `${who} was overloaded`;
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return `${who}'s rate limit was reached`;
   if (klass === "network") return `${who} couldn't be reached`;
@@ -147,7 +150,7 @@ export function apiWords(klass: string, message: string, model?: string): string
 }
 
 /** Reads a `thread.failed` or `thread.interrupted` event. `lastTool` is the run's last action, for the signature. */
-export function death(type: HubEventType, data: Data, machine: string, lastTool: string | undefined): Death {
+export function death(type: HubEventType, data: Data, machine: string, lastTool: string | undefined, served?: ServedBy): Death {
   const error = (data?.error ?? undefined) as Data;
   const message = str(error?.message) ?? "";
   const klass = str(error?.class) ?? "";
@@ -203,7 +206,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
         break;
       case "failed":
         [kind, cause] = byClass();
-        text = apiWords(klass, message, model) ?? message;
+        text = apiWords(klass, message, model, served) ?? message;
         break;
       // The steer's own run carries on from a superseded one; only one that never ran leaves it as the end.
       case "superseded":
@@ -221,21 +224,21 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
         else if (type === "thread.interrupted") [kind, cause, text] = ["NotDead", "requested", message];
         else {
           [kind, cause] = byClass();
-          text = apiWords(klass, message, model) ?? message;
+          text = apiWords(klass, message, model, served) ?? message;
         }
     }
   }
   // A failure no class covers (`other`, or `invalid_request` for its 400), by its words, from any node release.
   if ((kind === "Unreachable" || kind === "Fatal") && cause === "failed" && capacityText(klass, message)) {
     kind = "Overloaded";
-    text = `${providerOf(model)} was overloaded`;
+    text = `${providerOf(model, served)} was overloaded`;
   }
   if (kind === "Fatal" && blockedText(message)) {
     kind = "Blocked";
     // What the node recorded of the refused request: its tool results' kinds and sizes and where key-like values
     // showed, never a value (node/runner/host/codex.ts). Kept with the recovery, for its lead and the next thread.
     const carried = blockedCarried(message);
-    text = `${model === undefined ? "the provider" : endpointNameOf(model)} blocked its request ("Request blocked", nothing spent)${carried ? `. ${carried}` : ""}`;
+    text = `${model === undefined ? "the provider" : providerOf(model, served)} blocked its request ("Request blocked", nothing spent)${carried ? `. ${carried}` : ""}`;
   }
   const trimmed = text.trim();
   text = trimmed === "" ? (kind === "Exited" ? "the agent exited" : "it failed without saying why") : oneLine(trimmed, 200);
@@ -252,7 +255,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
       kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" || kind === "Blocked"
         ? kind
         : kind === "Overloaded"
-          ? `${OVERLOADED_SIGNATURE}${providerOf(model)}`
+          ? `${OVERLOADED_SIGNATURE}${providerOf(model, served)}`
           : oneLine(`${kind}: ${same}${tool}`, 400),
     text,
   };

@@ -7,6 +7,7 @@ import { effortOn } from "../../shared/efforts.ts";
 import type { LeadOnly } from "../lead_only.ts";
 import type { SessionRole } from "../sessions/types.ts";
 import { compactAt } from "./claude/compact.ts";
+import type { OpencodeSpec } from "./opencode_spec.ts";
 export { signInUrl } from "./sign_in_url.ts";
 
 type Env = Record<string, string>;
@@ -14,7 +15,9 @@ type Env = Record<string, string>;
 /** What the node gives an ACP session's host, as JSON in the file `FLEETD_ACP` names (`spec` writes it). */
 export type AcpSpec = {
   exactReview?: true;
-  agent?: "antigravity" | "grok";
+  agent?: "antigravity" | "grok" | "opencode";
+  /** An OpenCode session's own part (./opencode_spec.ts). */
+  opencode?: OpencodeSpec;
   cwd: string;
   addDirs: string[];
   /** ACP `mcpServers`: fleetd's own server and the project's of the session's role. */

@@ -110,7 +110,7 @@ const styles = StyleSheet.create({
   loading: { marginTop: 64 },
   list: { paddingHorizontal: space.lg, paddingTop: space.xl, paddingBottom: space.xxl },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 10 },
-  mark: { width: 29, height: 29, borderRadius: 14.5, alignItems: "center", justifyContent: "center" },
+  mark: { width: 29, height: 29, borderRadius: 29 / 2, alignItems: "center", justifyContent: "center" },
   grow: { flex: 1, gap: 1 },
   number: { fontVariant: ["tabular-nums"] },
 });

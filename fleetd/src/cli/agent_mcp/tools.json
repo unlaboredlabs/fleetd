@@ -1164,7 +1164,7 @@
          "description": "`{}` clears it.",
          "properties": {
           "pr": {
-           "pattern": "^https://github\\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$",
+           "pattern": "^https://(github\\.com|git\\.cafe|cursor\\.com/\\w+)/[^/]+/[^/]+/pull/\\d+$",
            "type": "string"
           },
           "taskId": {
@@ -1772,9 +1772,9 @@
    "inputSchema": {
     "properties": {
      "after": {
-      "description": "Enqueuing a PR already on the train adds these, unless it is being merged.",
+      "description": "Enqueuing a PR already on the train adds these unless it is merging.",
       "items": {
-       "pattern": "^https://github\\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$",
+       "pattern": "^https://(github\\.com|git\\.cafe|cursor\\.com/\\w+)/[^/]+/[^/]+/pull/\\d+$",
        "type": "string"
       },
       "maxItems": 20,
@@ -1782,7 +1782,7 @@
       "uniqueItems": true
      },
      "prUrl": {
-      "pattern": "^https://github\\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$",
+      "pattern": "^https://(github\\.com|git\\.cafe|cursor\\.com/\\w+)/[^/]+/[^/]+/pull/\\d+$",
       "type": "string"
      },
      "taskId": {
@@ -2227,7 +2227,7 @@
     "properties": {
      "requestedBy": { "type": "string", "pattern": "^(writer|m[1-9][0-9]*)$" },
      "repo": {
-      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "pattern": "^(git\\.cafe/|origin\\.cursor\\.com/)?[\\w-]+/[\\w.-]+$",
       "type": "string"
      },
      "number": {
@@ -2337,7 +2337,7 @@
    "inputSchema": {
     "properties": {
      "repo": {
-      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "pattern": "^(git\\.cafe/|origin\\.cursor\\.com/)?[\\w-]+/[\\w.-]+$",
       "type": "string"
      },
      "number": {
@@ -4012,7 +4012,7 @@
    },
    "/items/*/link/pr": {
     "expected": "a string",
-    "pattern": "expected a PR URL https://github.com/<owner>/<name>/pull/<n>, got {got}"
+    "pattern": "expected a PR URL such as https://github.com/<owner>/<name>/pull/<n>, got {got}"
    },
    "/items/*/link/taskId": {
     "expected": "a string",
@@ -4149,11 +4149,11 @@
    },
    "/after/*": {
     "expected": "a string",
-    "pattern": "expected a PR URL https://github.com/<owner>/<name>/pull/<n>, got {got}"
+    "pattern": "expected a PR URL such as https://github.com/<owner>/<name>/pull/<n>, got {got}"
    },
    "/prUrl": {
     "expected": "a string",
-    "pattern": "expected a PR URL https://github.com/<owner>/<name>/pull/<n>, got {got}"
+    "pattern": "expected a PR URL such as https://github.com/<owner>/<name>/pull/<n>, got {got}"
    },
    "/taskId": {
     "expected": "a string",
@@ -4181,7 +4181,7 @@
   "review_choose": {
    "/repo": {
     "expected": "a string",
-    "pattern": "expected owner/repo, got {got}"
+    "pattern": "expected owner/repo, with its host first when that isn't GitHub (git.cafe/owner/repo), got {got}"
    },
    "/number": {
     "expected": "a positive integer",
@@ -4765,7 +4765,7 @@
   "review_plan": {
    "/repo": {
     "expected": "a string",
-    "pattern": "expected owner/repo, got {got}"
+    "pattern": "expected owner/repo, with its host first when that isn't GitHub (git.cafe/owner/repo), got {got}"
    },
    "/number": {
     "expected": "a positive integer",
