@@ -4,7 +4,8 @@
 // - a project's file (`project_env`): its project variables, then the variables of every project whose repo checkout
 //   it is (W79);
 // - an order's file (`secret_deliver` to `order:<machine>:<W>`): its order variables, at the order's bot and at each
-//   checkout of that bot's repos, where its agents in that repo read them;
+//   checkout of that bot's repos, where its agents in that repo read them; and the bot's variables kept for the orders
+//   that name them (share.ts), which are in no project's file;
 // - a `request_secret` env:/file: sink: the item's value, written where the sink says.
 // `vault_deliveries` records which version each machine holds. `reconcile` sends what's missing or older and takes back
 // what went, on each change and each time a node links, so setting a variable no longer needs its machine online.
@@ -26,7 +27,7 @@ import { isoMs } from "../store/time.ts";
 import { fingerprintOf } from "./fields.ts";
 import { type ItemRow, type Vault, vault } from "./index.ts";
 import { sinkSettled } from "./sink_delivery.ts";
-import { layered, sharedLayer } from "./share.ts";
+import { forEveryAgent, layered, namedFor, namedOnly, sharedLayer } from "./share.ts";
 
 /** The node operations a delivery uses; tests give their own. */
 export type DeliveryPort = {
@@ -78,22 +79,50 @@ export const sharedVars = (v: Vault) =>
   envOf(v, "scope = 'project' AND json_extract(meta, '$.sink') IS NULL AND json_extract(meta, '$.usedBy') IS NOT NULL", []);
 
 /**
- * Each project's variables as its sessions get them: its own, then its repo holders', then those shared to it, then
- * those shared to its holders (a bot's agents in its other repos get what is shared to the bot).
+ * The variables that reach a project by name: its own, then its repo holders', then those shared to it, then those
+ * shared to its holders (a bot's agents in its other repos get what is shared to the bot).
  */
-export function projectSet(hub: Hub, r: ProjectRef, shared: ItemRow[] = sharedVars(vault(hub))): Map<string, ItemRow> {
+export function reaching(hub: Hub, r: ProjectRef, shared: ItemRow[] = sharedVars(vault(hub))): Map<string, ItemRow> {
+  return layered(projectVars(vault(hub), r), ...fromOthers(hub, r, shared));
+}
+
+/** The layers under a project's own variables: its repo holders', those shared to it, those shared to its holders. */
+function fromOthers(hub: Hub, r: ProjectRef, shared: ItemRow[]): ItemRow[][] {
   const v = vault(hub);
   const holders = holdersOf(hub, r);
-  return layered(projectVars(v, r), ...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h)));
+  return [...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h))];
+}
+
+/** The variables other bots give a project, by name, whatever its own are. */
+export function given(hub: Hub, r: ProjectRef): Map<string, ItemRow> {
+  return layered(...fromOthers(hub, r, sharedVars(vault(hub))));
+}
+
+/** Each project's variables as every session of it gets them: those that reach it, but for the ones kept for named orders. */
+export function projectSet(hub: Hub, r: ProjectRef, shared?: ItemRow[]): Map<string, ItemRow> {
+  return forEveryAgent(reaching(hub, r, shared));
 }
 
 const orderVars = (v: Vault, r: ProjectRef, order: string) =>
   envOf(v, "scope = 'order' AND machine_id = ? AND project_id = ? AND workstream_id = ?", [r.machineId, r.projectId, order]);
 
-/** An order's variables as its sessions in `r` get them: the order's own, whether `r` is its bot or a repo checkout of it. */
-export function orderSet(hub: Hub, r: ProjectRef, order: string): Map<string, ItemRow> {
+/** Whether `order` is an open order of `r` or of a bot `r` is a repo checkout of: the orders whose agents work in `r`. */
+function worksIn(hub: Hub, r: ProjectRef, order: string): boolean {
+  if (!/^W[1-9][0-9]{0,9}$/.test(order)) return false;
+  const w = hub.db.conn
+    .query<{ machine_id: string; project_id: string }, [number]>("SELECT machine_id, project_id FROM workstreams WHERE n = ? AND state = 'open'")
+    .get(Number(order.slice(1)));
+  return w != null && [r, ...holdersOf(hub, r)].some((b) => b.machineId === w.machine_id && b.projectId === w.project_id);
+}
+
+/**
+ * An order's variables as its sessions in `r` get them: the order's own, whether `r` is its bot or a repo checkout of
+ * it, then the variables reaching `r` that are kept for named orders and that this order, while open, names.
+ */
+export function orderSet(hub: Hub, r: ProjectRef, order: string, winners?: Map<string, ItemRow>): Map<string, ItemRow> {
   const v = vault(hub);
-  return layered(orderVars(v, r, order), ...holdersOf(hub, r).map((h) => orderVars(v, h, order)));
+  const named = worksIn(hub, r, order) ? namedFor(winners ?? reaching(hub, r), order) : [];
+  return layered(orderVars(v, r, order), ...holdersOf(hub, r).map((h) => orderVars(v, h, order)), named);
 }
 
 export class Deliveries {
@@ -111,11 +140,12 @@ export class Deliveries {
       .map((x) => ({ itemId: x.item_id, target: x.target, version: x.version, fingerprint: x.fingerprint, error: x.error }));
   }
 
+  /** A delivery that failed (no fingerprint) keeps the last one on record: the target still holds that value. */
   private record(itemId: string, m: string, target: string, version: number, fingerprint: string | null, error: string | null): void {
     this.hub.db.conn
       .query(
         `INSERT INTO vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (item_id, machine_id, target) DO UPDATE SET version = excluded.version, fingerprint = excluded.fingerprint,
+         ON CONFLICT (item_id, machine_id, target) DO UPDATE SET version = excluded.version, fingerprint = COALESCE(excluded.fingerprint, fingerprint),
            at_ms = excluded.at_ms, error = excluded.error`,
       )
       .run(itemId, m, target, version, fingerprint, this.hub.clock.now(), error);
@@ -172,12 +202,13 @@ export class Deliveries {
     const addBot = (nodeProjectId: string, r: ProjectRef) => {
       if (seen.has(nodeProjectId)) return;
       seen.add(nodeProjectId);
-      out.set(projectTarget(nodeProjectId), projectSet(hub, r, shared));
+      const winners = reaching(hub, r, shared);
+      out.set(projectTarget(nodeProjectId), forEveryAgent(winners));
       // Its own open orders, and those of the bots it is a repo checkout of: their agents there read the order's file
       // under this checkout.
       const open = new Set([r, ...holdersOf(hub, r)].flatMap(openOf));
       for (const n of open) {
-        const set = orderSet(hub, r, `W${n}`);
+        const set = orderSet(hub, r, `W${n}`, winners);
         if (set.size > 0) out.set(orderTarget(nodeProjectId, `W${n}`), set);
       }
     };
@@ -354,4 +385,11 @@ export function envRows(hub: Hub, r: ProjectRef, order: string | undefined): Ite
   const all = new Map(projectSet(hub, r));
   if (order !== undefined) for (const [n, row] of orderSet(hub, r, order)) all.set(n, row);
   return [...all.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, row]) => row);
+}
+
+/** The variables reaching `r` that a session of it (order `order`) doesn't start with, kept for orders that name them: their names. */
+export function notNamed(hub: Hub, r: ProjectRef, order: string | undefined): string[] {
+  const winners = reaching(hub, r);
+  const held = order === undefined ? new Map<string, ItemRow>() : orderSet(hub, r, order, winners);
+  return [...winners.values()].filter((row) => namedOnly(row) && !held.has(row.envName!)).map((row) => row.envName!).sort();
 }

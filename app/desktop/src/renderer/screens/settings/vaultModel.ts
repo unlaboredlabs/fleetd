@@ -342,6 +342,8 @@ export interface Draft {
   readonly sites: string;
   readonly envName: string;
   readonly secret: boolean;
+  /** A bot's secret variable: who gets it (Given to). */
+  readonly reach: Reach;
   readonly fields: Readonly<Record<string, string>>;
   /** Sealed fields an edit clears: sent as "", which the hub drops, apart from a field left empty, which stays. */
   readonly cleared: readonly string[];
@@ -349,7 +351,7 @@ export interface Draft {
   readonly plainBefore: boolean;
 }
 
-export const emptyDraft = (kind: ItemKind): Draft => ({ kind, label: "", sites: "", envName: "", secret: true, fields: {}, cleared: [], plainBefore: false });
+export const emptyDraft = (kind: ItemKind): Draft => ({ kind, label: "", sites: "", envName: "", secret: true, reach: "all", fields: {}, cleared: [], plainBefore: false });
 
 /**
  * The fields an edit may clear, each a form field's key: the optional ones. A card's number and expiry, and an
@@ -372,6 +374,7 @@ export const draftOf = (item: VaultItemSummary): Draft => ({
   sites: sitesMeta(item).join("\n"),
   envName: item.kind === "env" ? titleOf(item) : "",
   secret: isSecretEnv(item),
+  reach: reachOf(item),
   fields: item.kind === "env" && !isSecretEnv(item) && item.value !== undefined ? { value: item.value } : {},
   cleared: [],
   plainBefore: item.kind === "env" && !isSecretEnv(item),
@@ -502,6 +505,9 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
   restore: "Restored",
   share: "Shared",
   unshare: "No longer shared",
+  kept_for_orders: "Kept for named orders",
+  for_every_agent: "Given to every agent",
+  named_for_order: "Named for an order",
   import: "Imported from 1Password",
   purchase: "Paid",
   rotate: "Key rotated",
@@ -552,6 +558,36 @@ export const secretLine = (secret: boolean, web: boolean): string =>
 /** Whether a variable has a Used by: a bot's own variable, not an order's and not a request's file. */
 export const shareable = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean =>
   item.kind === "env" && item.scope === "project" && item.meta.sink === undefined && item.deletedMs === undefined;
+
+// ——— Given to: which agents of a bot get its secret variable (vault_save's reach) ———
+
+/** Who gets a bot's secret variable: every agent of the bot, or only the agents of the orders that name it. */
+export type Reach = "all" | "orders";
+
+/** Whether a variable has a Given to: a bot's own secret variable. A plain one, an order's and a file's have none. */
+export const hasReach = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean => shareable(item) && isSecretEnv(item);
+
+export const reachOf = (item: Pick<VaultItemSummary, "meta">): Reach => (Array.isArray(item.meta.orders) ? "orders" : "all");
+
+/** Given to in two words, as a list's row says it. */
+export const reachWords = (reach: Reach): string => (reach === "orders" ? "Named orders only" : "Every agent");
+
+/** What the switch that sets it says it means, on or off. */
+export const reachLine = (reach: Reach): string =>
+  reach === "orders" ? "Only the agents of orders the bot's lead names it for get it. Until then, no agent has it." : "Every agent of this bot gets it.";
+
+/** What a save sends as a variable's Given to: nothing unless it changes. A plain one, shown in every list, is every agent's. */
+export const reachSent = (d: Pick<Draft, "secret" | "reach">, item: Pick<VaultItemSummary, "meta"> | undefined): Reach | undefined => {
+  const next: Reach = d.secret ? d.reach : "all";
+  return next === (item === undefined ? "all" : reachOf(item)) ? undefined : next;
+};
+
+/** Given to as a variable's own page says it: who gets it, and how many open orders name it now. */
+export const givenTo = (item: Pick<VaultItemSummary, "meta">): string => {
+  if (reachOf(item) === "all") return "Every agent of the bots that use it.";
+  const n = item.meta.orders?.length ?? 0;
+  return `Only the agents of orders that name it: ${n === 0 ? "none open now" : n === 1 ? "1 open now" : `${String(n)} open now`}.`;
+};
 
 /** A variable's Used by: its own bot only, every bot, or the bots it names. */
 export type UsedBy = "bot" | "all" | readonly ProjectRef[];

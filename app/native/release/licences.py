@@ -28,9 +28,10 @@ while todo:
 texts, missing = {}, []
 for i in sorted(seen, key=lambda i: packages[i]["name"]):
     p = packages[i]
-    if p["source"] is None:
-        continue
     folder = pathlib.Path(p["manifest_path"]).parent
+    # Without a source it is a folder here: ours, or Rune's (rune.sh).
+    if p["source"] is None and root / ".rune" not in folder.parents:
+        continue
     # A crate of a repository of many keeps its licence at the top of it.
     for place in (folder, folder.parent, folder.parent.parent):
         files = sorted(f for f in place.iterdir() if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")))
@@ -38,7 +39,7 @@ for i in sorted(seen, key=lambda i: packages[i]["name"]):
         mit = [f for f in files if "MIT" in f.name.upper()]
         if mit and "MIT" in (p["license"] or "") and " AND " not in (p["license"] or ""):
             files = mit[:1]
-        if files or place == folder and p["source"].startswith("registry"):
+        if files or place == folder and (p["source"] or "").startswith("registry"):
             break
     text = "\n".join(f.read_text(errors="replace").strip() for f in files)
     if not text:

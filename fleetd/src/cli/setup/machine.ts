@@ -120,7 +120,7 @@ export interface Runner {
 }
 export const ssh: Runner = { run: runSsh };
 
-/** The fleetd build for a machine of another OS or CPU: this version's release asset, checked against SHA256SUMS. */
+/** The fleetd build for a machine of another OS or CPU: this version's release asset, checked against its signed release. */
 export interface Builds {
   digest(version: string, asset: string): Promise<string>;
   build(version: string, asset: string): Promise<Uint8Array>;
@@ -146,7 +146,7 @@ export const releases: Builds = {
 };
 
 /** `version`'s release and its checksums: on edge, which republishes its names in place, the build and its checksums
- * from one read of its release.json; elsewhere its SHA256SUMS. */
+ * from one read of its signed release.json (release.signed), there and elsewhere. */
 async function buildOf(version: string, asset: string): Promise<[HttpFeed, Sums]> {
   const [feed, edge] = feedOf(version);
   let now: { cliVersion?: string; sums: Sums };
@@ -574,7 +574,7 @@ export async function prepare(
     const has = facts.digests.get(factsLayout(facts).bin) === wanted;
     const step: Begin = {
       stage: { kind: "hub" },
-      title: `download fleetd ${VERSION} for ${target[0]}-${target[1]} (this workspace's is a ${input.binaryTarget[0]}-${input.binaryTarget[1]} build), checked against its release's SHA256SUMS`,
+      title: `download fleetd ${VERSION} for ${target[0]}-${target[1]} (this workspace's is a ${input.binaryTarget[0]}-${input.binaryTarget[1]} build), checked against its signed release`,
     };
     if (!has && fetch) {
       progress.begin(step);

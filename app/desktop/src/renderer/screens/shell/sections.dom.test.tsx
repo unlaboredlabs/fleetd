@@ -122,7 +122,7 @@ function Bar({ jumpHints }: { jumpHints: boolean }) {
 // Newest first: new, docs, garden, web, api; old last.
 const PROJECTS = [project("api", "09:01"), project("web", "09:02"), project("garden", "09:03"), project("docs", "09:04"), project("new", "09:05"), project("old", "08:00")];
 
-const mount = async (jumpHints = false) => {
+const mount = async (jumpHints = false, projects = PROJECTS) => {
   act(() =>
     root.render(
       <UiProvider>
@@ -134,7 +134,7 @@ const mount = async (jumpHints = false) => {
   );
   act(() => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: PROJECTS } });
+    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects } });
   });
   await settle();
 };
@@ -219,4 +219,15 @@ describe("a change made before the hub has said what your sections are", () => {
     await settle();
     expect(sets.map(said)).toEqual([["Work: api docs", "Home: garden"]]);
   });
+});
+
+it("offers a bot's path only where its folder is on a machine of one's own", async () => {
+  await mount(false, [project("api"), { ...project("garden"), machineId: "hosted" }]);
+  rightClick(row("api"));
+  expect(menu().map((i) => i.textContent)).toContain("Copy path");
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await settle();
+  rightClick(row("garden"));
+  expect(menu().map((i) => i.textContent)).toContain("Open settings");
+  expect(menu().map((i) => i.textContent)).not.toContain("Copy path");
 });

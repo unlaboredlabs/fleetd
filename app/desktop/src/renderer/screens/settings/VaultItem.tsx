@@ -27,6 +27,9 @@ import {
   rowLine,
   sealedFields,
   shareable,
+  givenTo,
+  hasReach,
+  reachOf,
   shownFields,
   sitesMeta,
   titleOf,
@@ -198,6 +201,7 @@ export function VaultItemPanel({
       ) : shareable(item) ? (
         <UsedByRow item={item} notUsed={notUsed} />
       ) : null}
+      {hasReach(item) ? <SettingsRow title="Given to" line={givenTo(item)} data={{ "data-vault-reach": reachOf(item) }} /> : null}
       {sink === undefined ? null : (
         <SettingsRow
           title="Also written to"

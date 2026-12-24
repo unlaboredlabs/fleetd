@@ -4,6 +4,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
 import { boxPublic } from "../auth/box_key.ts";
 import { leadCalls } from "../lead_calls/index.ts";
+import { vault } from "../vault/index.ts";
 import { jobs } from "./index.ts";
 
 export function register(tools: Registry): void {
@@ -30,7 +31,9 @@ export function register(tools: Registry): void {
 export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   calls.register("job_key", () => ({ sealTo: boxPublic(hub) }));
-  calls.register("job_run", async ({ projectRef }, call) => ({ job: await jobs(hub).run(projectRef, call) }));
+  calls.register("job_run", async ({ projectRef, agent }, call) => ({
+    job: await jobs(hub).run(projectRef, call, agent.kind === "task" ? vault(hub).orderOfTask(agent.taskId) : undefined),
+  }));
   calls.register("job_show", ({ projectRef }, call) => ({ job: jobs(hub).show(projectRef, call.jobId, call.attemptRef) }));
   calls.register("job_list", ({ projectRef }) => ({ jobs: jobs(hub).list(projectRef) }));
   calls.register("job_cancel", async ({ projectRef }, call) => ({ job: await jobs(hub).cancel(projectRef, String(call.jobId)) }));

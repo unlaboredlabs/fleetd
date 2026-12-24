@@ -42,3 +42,29 @@ test("people remove hands what waited on them to the owner and forgets their sub
     tmp.done();
   }
 });
+
+test("people role and people remove keep the only owner who can get in, until another owner has a device", async () => {
+  const tmp = tempHome();
+  try {
+    const home = seedHubDb(join(tmp.dir, "hub"));
+    const open = () => new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, HubDb.open(home), { now: () => Date.now() });
+    const before = open();
+    const owner = people(before).ensureOwner();
+    before.auth.keys.createKeyFor("desk", [{ role: "admin", machines: "*" }], "human", owner.personId);
+    const hal = people(before).create("Hal", "owner");
+    before.db.conn.close();
+
+    expect(await peopleCommand(["role", owner.personId, "admin"], home)).toMatchObject({ code: 1, stderr: `fleetd: ${owner.name} is the workspace's only owner: make someone who has joined an owner first\n` });
+    expect(await peopleCommand(["remove", owner.personId], home)).toMatchObject({ code: 1, stderr: `fleetd: ${owner.name} is the workspace's only owner\n` });
+
+    const paired = open();
+    paired.auth.keys.createKeyFor("laptop", [{ role: "admin", machines: "*" }], "human", hal.personId);
+    paired.db.conn.close();
+    expect(await peopleCommand(["role", owner.personId, "admin"], home)).toMatchObject({ code: 0 });
+    const after = open();
+    expect(people(after).list(false).map((p) => [p.name, p.role])).toEqual([[owner.name, "admin"], ["Hal", "owner"]]);
+    after.db.conn.close();
+  } finally {
+    tmp.done();
+  }
+});
