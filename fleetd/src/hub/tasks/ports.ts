@@ -186,8 +186,8 @@ export interface TaskPorts {
   paused(machineId: MachineId): string | undefined;
   /** The machine's node runs read and review tasks in worktrees of their own. */
   detachedWorktrees(machineId: MachineId): boolean;
-  /** Each action's summary and output tail, newest first; empty when unreadable. */
-  actionTexts(thread: ThreadRef, limit: number): Promise<[string, string | undefined][]>;
+  /** Each step's summary, output tail and time, newest first; empty when unreadable. */
+  actionTexts(thread: ThreadRef, limit: number): Promise<[string, string | undefined, string?][]>;
   /** The default branch at `cwd`; undefined when it has no branch with a commit. Throws a PortError. */
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
@@ -469,7 +469,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     detachedWorktrees: (m) => link(hub).can(m, CAP_DETACHED),
     actionTexts: async (thread, limit) => {
       try {
-        return (await ex().views.actions(thread, limit, false)).map((a) => [a.summary, a.outputTail]);
+        return (await ex().views.actions(thread, limit, false, true)).map((a) => [a.summary, a.outputTail, a.at]);
       } catch {
         return [];
       }

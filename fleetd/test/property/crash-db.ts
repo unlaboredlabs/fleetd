@@ -24,6 +24,8 @@ export type CrashSwitch = {
   readonly writes: number;
   /** Whether it has crashed. */
   readonly dead: boolean;
+  /** While true the disk is full: every write is refused as SQLite refuses it, and reads go on. */
+  full: boolean;
   /** The `k`-th write from now (1 = the next) crashes; undefined disarms. */
   arm(k: number | undefined): void;
   /** Crashes now. */
@@ -51,6 +53,7 @@ export function crashable(conn: Database, onDeath: () => void = () => {}): { con
   let writes = 0;
   let at: number | undefined;
   let dead = false;
+  let full = false;
   function die() {
     if (dead) return;
     dead = true;
@@ -63,6 +66,12 @@ export function crashable(conn: Database, onDeath: () => void = () => {}): { con
     get dead() {
       return dead;
     },
+    get full() {
+      return full;
+    },
+    set full(to) {
+      full = to;
+    },
     arm(k) {
       at = k === undefined ? undefined : writes + k;
     },
@@ -72,6 +81,7 @@ export function crashable(conn: Database, onDeath: () => void = () => {}): { con
   const live = (sql: string): boolean => {
     if (dead) return false;
     if (!WRITES.test(sql)) return true;
+    if (full) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
     writes += 1;
     if (at !== undefined && writes >= at) {
       die();

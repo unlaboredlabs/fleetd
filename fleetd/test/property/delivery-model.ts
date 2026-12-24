@@ -1,7 +1,7 @@
 // The delivery model: any interleaving of a person's messages, agents' messages to each other,
 // wakes (once and repeating), the agent's own Monitor wakes, turns starting, joining at a boundary, ending and being
-// cut (a box move), a slow node, link drops and relinks, and hub restarts (a crash between steps or at any write of
-// one), run against the hub's real write queue, wakes, steers and executor and a stand-in node (delivery-node.ts).
+// cut (a box move), a slow node, link drops and relinks, a full disk, and hub restarts (a crash between steps or at any
+// write of one), run against the hub's real write queue, wakes, steers and executor and a stand-in node (delivery-node.ts).
 //
 // Checked against a simple model, at every step and once everything has settled:
 // - every message the hub took (its send answered) reaches exactly one turn, in the order sent per thread, unless the
@@ -12,6 +12,7 @@
 // - each queued write ends in exactly one final event (write.delivered or write.expired), and it is true.
 import { jest } from "bun:test";
 import { sendRunId } from "../../src/hub/steer/index.ts";
+import { diskFull } from "../../src/shared/errors.ts";
 import { Crashed } from "./crash-db.ts";
 import { MACHINE, START, TASK_B, THREADS, World } from "./delivery-world.ts";
 
@@ -23,7 +24,7 @@ export type Act =
   | { k: "wake"; t: Thread; inSec: number; every: boolean }
   | { k: "boundary" | "end" | "monitor" | "move"; t: Thread }
   | { k: "wait"; ms: number }
-  | { k: "slow" | "fast" | "drop" | "relink" | "restart" }
+  | { k: "slow" | "fast" | "drop" | "relink" | "restart" | "full" | "room" }
   | { k: "crash"; at: number };
 
 /** A message the test sent, as the model follows it. */
@@ -143,6 +144,8 @@ export async function run(acts: Act[]): Promise<void> {
             ws.wakeId = out.wakeId;
             inFlight.delete(id);
           } catch (error) {
+            // Refused: the person is told, and no wake is set.
+            if (diskFull(error)) return void set.splice(set.indexOf(ws), 1);
             if (!(error instanceof Crashed)) throw error;
             inFlight.set(id, { retry: setWake });
           }
@@ -184,6 +187,12 @@ export async function run(acts: Act[]): Promise<void> {
       case "crash":
         w.crash.arm(a.at);
         break;
+      case "full":
+        w.crash.full = true;
+        break;
+      case "room":
+        w.crash.full = false;
+        break;
     }
     await w.wait(tick);
     // A crash at a write: the process is gone; it starts again.
@@ -204,6 +213,7 @@ export async function run(acts: Act[]): Promise<void> {
     for (const a of acts) await step(a);
     // Settle: the hub up, the node fast and linked, every turn run to its end, until nothing waits anywhere.
     w.crash.arm(undefined);
+    w.crash.full = false;
     if (w.crash.dead) {
       w.restart();
       restarted();

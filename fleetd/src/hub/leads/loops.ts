@@ -32,14 +32,16 @@ import { ran } from "../skills/versions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
+import { providerOf as unansweredBy, unansweredWaitMs } from "../tasks/recovery.ts";
 import { trainDigest } from "../train/index.ts";
 import { capacityLost } from "../usage/classify.ts";
 import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
+import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine, unansweredLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
+import { runInput } from "./inputs.ts";
 import { beginRecovery, pendingRecoveries } from "./recovery.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
@@ -309,6 +311,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   };
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
+  // Turns in a row each lead lost to a provider that doesn't answer, until one completes: it carries on after each.
+  const unanswered = new Map<string, { run: string; n: number }>();
   for (const lead of area.records.leadsList()) {
     if (lead.removed) continue;
     for (const trigger of pendingRecoveries(hub, lead)) {
@@ -359,6 +363,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     const key = `${found.project.machineId}/${found.project.projectId}`;
     if (found.end.kind === "completed") {
       carriedOn.delete(key);
+      unanswered.delete(key);
       restarts.delete(key);
       return switchLead(found.project);
     }
@@ -418,9 +423,20 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       return;
     }
     if (found.end.kind === "own") {
-      const carries = !carriedOn.has(key);
+      const failure = e.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown } } | undefined;
+      const model = typeof failure?.model === "string" ? failure.model : undefined;
+      // Its provider failed, or went silent until the watchdog stopped the turn (which names the model only then).
+      const noAnswer = failure?.error?.class === "overloaded" || failure?.error?.class === "network" || (failure?.reason === "stalled" && model !== undefined);
+      const carries = noAnswer || !carriedOn.has(key);
+      const lost = unanswered.get(key);
+      const n = (lost?.n ?? 0) + 1;
+      if (noAnswer) {
+        const run = typeof failure?.runId === "string" ? failure.runId : String(e.seq);
+        // Said twice of one run (a node back on its link).
+        if (lost?.run === run) return;
+        unanswered.set(key, { run, n });
+      }
       // A turn the stall watchdog stopped: status + Activity say so, once per run, never "working" with nothing.
-      const failure = e.data as { reason?: unknown; runId?: unknown; error?: { class?: unknown } } | undefined;
       if (e.type === "thread.failed" && failure?.reason === "stalled") {
         const run = typeof failure.runId === "string" ? failure.runId : String(e.seq);
         const r = found.project;
@@ -435,23 +451,30 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
           chatStateUpdate(hub, r);
           return;
         }
-        chat(hub).activity(r, { kind: "lead", tone: "warning", label: stalledLine(carries), source: `lead_stalled:${run}` });
+        if (!noAnswer || n === 1) chat(hub).activity(r, { kind: "lead", tone: "warning", label: stalledLine(carries), source: `lead_stalled:${run}` });
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));
-      } else if (typeof failure?.runId === "string" && (failure.error?.class === "overloaded" || failure.error?.class === "network")) {
+      } else if (typeof failure?.runId === "string" && noAnswer) {
         const lead = area.records.leadGet(found.project);
         if (!lead) return;
         const thread = threadOf(lead);
         const runId = failure.runId;
-        carriedOn.add(key);
-        void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then((trigger) => {
-          if (trigger) area.wakes.trigger(found.project, trigger);
+        // A run that carried on after such a failure is the same spell, over a hub restart too.
+        const input = runInput(hub, found.project, thread, runId);
+        const first = n === 1 && !(input?.kind === "unknown" && input.cutOff !== undefined);
+        void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then(async (trigger) => {
+          if (!trigger) return;
+          // While its node tried again the chat's status said so; once a spell, that nothing is asked of the person.
+          if (first) chat(hub).activity(found.project, { kind: "lead", tone: "warning", label: unansweredLine(unansweredBy(model, (m) => servedBy(hub, m))), source: `lead_unanswered:${runId}` });
+          // The node tries for an hour before a run fails; from the second on it waits too, should they fail at once.
+          else await sleep(unansweredWaitMs(Math.max(n - 1, 1)));
+          if (!hub.shutdown.signal.aborted) area.wakes.trigger(found.project, trigger);
         }).catch((error) => console.warn("interrupted lead's messages not read:", error));
         return;
       }
       if (!carries) return;
-      carriedOn.add(key);
+      if (!noAnswer) carriedOn.add(key);
     }
     area.wakes.trigger(found.project, { kind: "line", line: "cut_off", text: found.end.text });
   });

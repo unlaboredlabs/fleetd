@@ -12,6 +12,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { minFreeBytes, noRoom } from "../src/node/load/index.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { computerSize } from "../src/shared/sandbox.ts";
+import { crashable } from "./property/crash-db.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 describe("sizing", () => {
@@ -329,6 +330,22 @@ describe("the service", () => {
     observe(30_000);
     expect(wakes).toEqual([undefined, LOCAL]);
     expect(ask("last").granted).toBe(false);
+  });
+
+  test("a slot freed while the disk is full is stored as free once there is room", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    expect(s.acquire({ holder: "first", projectRef: r, priority: "work" })).toEqual(GRANTED);
+    const held = () => f.db.all<{ holder: string }>("SELECT holder FROM slot_claims").map((c) => c.holder);
+    expect(held()).toEqual(["first"]);
+    wrapped.crash.full = true;
+    expect(() => s.release("first")).toThrow("disk is full");
+    wrapped.crash.full = false;
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    expect(held()).toEqual(["second"]);
   });
 });
 

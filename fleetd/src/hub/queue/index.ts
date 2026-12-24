@@ -2,6 +2,7 @@
 // machine without a live node link wait here, in order, and go out when it comes back; each ends as one
 // write.delivered or write.expired event. Interrupts and launches are not additive, so they never come through here.
 import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
+import { diskFull } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { allows } from "../auth/allows.ts";
 import { chat } from "../chat/index.ts";
@@ -21,6 +22,7 @@ import * as steers from "../steer/store.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
+import { keepRunning, pause } from "../serve/every.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { redExpired, withoutRed } from "../train/main_red.ts";
@@ -103,18 +105,6 @@ const optsOf = (r: Row): SendOpts => ({
 
 /** JS `Math.round` for the non-negative values used here. */
 const ago = (ms: number) => (ms < 90 * 60_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : `${Math.round(ms / 3_600_000)} h`);
-
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
 
 const TIMED_OUT = Symbol("timed out");
 function within<T>(ms: number, p: Promise<T>): Promise<T | typeof TIMED_OUT> {
@@ -691,12 +681,12 @@ export class WriteQueue {
   private async flush(machineId: string): Promise<void> {
     const signal = this.stopped.signal;
     try {
-      while (!signal.aborted) {
+      await keepRunning(`write queue: the flusher for ${machineId}`, signal, async () => {
         // Armed before the read, so a change between the read and the wait still ends the wait.
         const wait = new AbortController();
         this.waits.set(machineId, wait);
         const heads = this.heads(machineId);
-        if (heads.length === 0) return;
+        if (heads.length === 0) return "done";
         const row = heads.find((h) => this.writer.isConnected(machineId, h.thread_id));
         if (!row) {
           // Until one can go, or the queue changes (a new write, one expired): then it is read again.
@@ -705,21 +695,21 @@ export class WriteQueue {
           await Promise.race(heads.map((h) => this.writer.awaitLive(machineId, wait.signal, h.thread_id)));
           wait.abort();
           signal.removeEventListener("abort", stop);
-          continue;
+          return;
         }
         // One handed to the node before may have reached it: it goes again (the node answers for a run it has), never
         // expired as undelivered.
         if (row.expires_ms <= this.now() && row.sent_ms === null) {
           this.expired(row, "ttl");
-          continue;
+          return;
         }
         // Withdrawn between the read and now: nothing to send.
-        if (!this.stillQueued(row.write_id)) continue;
+        if (!this.stillQueued(row.write_id)) return;
         const target = { machineId: row.machine_id, threadId: row.thread_id };
         if (((row.wake_id || row.steer_id) && !currentTaskThread(this.hub, target)) ||
             (row.sent_ms === null && (!this.steerCurrent(row) || !this.currentWake(row)))) {
           this.expired(row, "refused");
-          continue;
+          return;
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
         const { message, accepted, keptOriginal } = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);
@@ -733,15 +723,16 @@ export class WriteQueue {
         } finally {
           this.inFlight.delete(row.write_id);
         }
-        if (result === TIMED_OUT) await sleep(RETRY_DELAY_MS, signal);
+        if (result === TIMED_OUT) await pause(RETRY_DELAY_MS, signal);
+        else if (diskFull(result)) throw result;
         else if (result instanceof Error) {
           // Lost the connection mid-send: wait for it again. Refused on a live connection: retrying won't help.
           if (result instanceof WriteError && result.kind === "MachineNotConnected") {
             // It never left: as unsent as before.
             if (!result.handed && row.sent_ms === null) this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = NULL WHERE write_id = ?").run(row.write_id);
-            continue;
+            return;
           }
-          if (!this.writer.isConnected(machineId, row.thread_id)) continue;
+          if (!this.writer.isConnected(machineId, row.thread_id)) return;
           console.warn(`write queue: the node on ${machineId} refused a queued message to ${row.thread_id}: ${result.message}`);
           this.expired(row, "refused");
         } else {
@@ -749,13 +740,13 @@ export class WriteQueue {
             try {
               await keptOriginal();
             } catch {
-              await sleep(RETRY_DELAY_MS, signal);
-              continue;
+              await pause(RETRY_DELAY_MS, signal);
+              return;
             }
           }
           this.delivered(row, result, accepted);
         }
-      }
+      });
     } finally {
       this.flushers.delete(machineId);
       this.waits.delete(machineId);
@@ -773,9 +764,8 @@ export class WriteQueue {
    * before never expires here: the node may have it, and says so when it is sent again. Past its TTL it is reported as
    * waiting for its machine instead (`overdue`).
    */
-  private async expiryLoop(): Promise<void> {
-    const signal = this.stopped.signal;
-    while (!signal.aborted) {
+  private expiryLoop(): Promise<void> {
+    return keepRunning("write queue: the expiry", this.stopped.signal, async () => {
       const now = this.now();
       for (const row of this.hub.db.all<Row>("SELECT * FROM queued_writes WHERE expires_ms <= ? AND sent_ms IS NULL ORDER BY write_id", [now])) {
         if (this.inFlight.has(row.write_id)) continue;
@@ -798,7 +788,7 @@ export class WriteQueue {
       });
       clearTimeout(this.expiryTimer);
       this.expiryWake = undefined;
-    }
+    });
   }
 }
 

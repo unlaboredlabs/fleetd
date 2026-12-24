@@ -6,7 +6,7 @@ import { approvals } from "../src/hub/approvals/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { FROZEN_CARRIES_LINE, FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/loops.ts";
+import { FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/loops.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
@@ -312,10 +312,8 @@ test("a lead that stalls on every run is started again twice for the same messag
   expect(said()).toEqual([
     "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
     FROZEN_LINE,
-    // Its restart's turn stalled too, with no completed turn between: it would wait for the person, but their message
-    // still waits for an answer, so it starts with a turn again.
-    "The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.",
-    FROZEN_CARRIES_LINE,
+    // Its restart's turn went silent too, as when its provider doesn't answer: it carries on again, with no new line.
+    FROZEN_LINE,
     stuckLine("devbox"),
   ]);
   // Started again twice, never a third time.

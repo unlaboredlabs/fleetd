@@ -11,6 +11,7 @@ import type { HubEventType, MachineId, ProjectRef, SlotState, TaskKind, ThreadRe
 import type { NodeLoad, SandboxTrouble } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
+import { keepRunning } from "../serve/every.ts";
 import { type EventLog, events } from "../store/events.ts";
 import { type HubStore, store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -242,6 +243,8 @@ export class Slots {
   private readonly listeners: ReleaseListener[] = [];
   /** The event log's head when the board was loaded; `run` follows from here. */
   private cursor: number;
+  /** The board's changes not stored yet. */
+  private unsaved: Op[] = [];
 
   /**
    * Loads the board and rebuilds held claims from each bound thread's stored status; `run` then follows thread events
@@ -269,19 +272,11 @@ export class Slots {
   }
 
   /** Follows thread events until `signal` aborts: a task's thread running holds its slot, stopping frees it. */
-  async run(log: EventLog, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      let page: Awaited<ReturnType<EventLog["wait"]>>;
-      try {
-        page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
-      } catch (error) {
-        console.warn("slots: event wait failed:", error);
-        await Bun.sleep(1000);
-        continue;
-      }
-      if (signal.aborted) return;
-      this.apply(page);
-    }
+  run(log: EventLog, signal: AbortSignal): Promise<void> {
+    return keepRunning("slots: following events", signal, async () => {
+      const page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
+      if (!signal.aborted) this.apply(page);
+    });
   }
 
   catchUp(): void {
@@ -316,7 +311,10 @@ export class Slots {
     const freed = freedByBody || settled;
     if (freed) board.evaluate();
     board.noteMoves(held);
-    persist(this.db, board.takeOps());
+    // Kept until they are stored: a full disk refuses them, and the next change stores them first.
+    this.unsaved.push(...board.takeOps());
+    persist(this.db, this.unsaved);
+    this.unsaved = [];
     if (freed) this.notify();
     return result;
   }

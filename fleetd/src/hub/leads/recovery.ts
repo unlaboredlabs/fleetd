@@ -72,9 +72,7 @@ export async function resolveRecovery(hub: Hub, project: ProjectRef, run: Interr
       return;
     }
     const inputs = [...turn].map((id) => runInput(hub, project, thread, id));
-    if (inputs.some((input) => input?.kind === "unknown" && input.cutOff !== undefined)) {
-      endWait(hub, project, runId, held, "The model request failed again. Check what ran before asking the lead to continue.");
-    } else if (inputs.some((input) => input?.kind === "chat") ? held.length > 0 : run.carries) {
+    if (inputs.some((input) => input?.kind === "chat") ? held.length > 0 : run.carries) {
       result = { ...run, messageIds: held.map((message) => message.messageId) };
     }
   });

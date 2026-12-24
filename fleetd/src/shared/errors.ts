@@ -37,11 +37,14 @@ export class ToolError extends Error {
   }
 }
 
+/** Whether SQLite refused a write because the disk is full: the same write goes through once there is room. */
+export const diskFull = (error: unknown): boolean => String((error as { code?: unknown } | undefined)?.code ?? "").startsWith("SQLITE_FULL");
+
 /** Store failures and crashes: logged, and answered with this. A full disk or a damaged database (`cause`, as SQLite
  * names it), which no retry gets past, says so. */
 export const internalError = (cause?: unknown) => {
   const code = String((cause as { code?: unknown } | undefined)?.code ?? "");
-  if (code.startsWith("SQLITE_FULL")) {
+  if (diskFull(cause)) {
     return new ToolError(
       "failed",
       "The workspace's disk is full, so it can't save anything.",
