@@ -5,9 +5,10 @@
 // Security invariants enforced unconditionally in native code:
 // - Never reads the value of, exposes refs for, or acts on AXSecureTextField elements (by role or subrole).
 // - Refuses every screen, accessibility, and input operation while the Mac's screen is locked or off-console.
-// - Refuses interacting with system login, lock, screen saver, and authentication prompt processes.
-// - Tracks every held mouse button and keyboard key/modifier and releases all of them on release_all, Stop,
-//   SIGTERM/SIGINT, or stdin EOF (including if the parent app crashes or is killed).
+// - Refuses interacting with fleetd's own app/helpers and system login, lock, screen saver, and auth prompt processes,
+//   and excludes their windows from whole-screen captures.
+// - Tracks every held mouse button and keyboard key/modifier under a mutex and releases all of them on release_all,
+//   Stop, SIGTERM/SIGINT (from an off-main-thread GCD signal source even while a slow call is in flight), or stdin EOF.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -16,6 +17,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <dlfcn.h>
 #include <libproc.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -24,22 +26,42 @@
 #include <unistd.h>
 
 static atomic_bool gStopRequested = false;
+static dispatch_source_t gSigTermSource = NULL;
+static dispatch_source_t gSigIntSource = NULL;
+static pid_t gSelfAppPid = 0;
+static NSString *gSelfBundleId = nil;
 
-static void handleSignal(int sig) {
-  (void)sig;
-  atomic_store(&gStopRequested, true);
-}
+static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSString **outTitle);
 
 // ---------------------------------------------------------------------------
 // Protected processes, lock screen, and secure-field guards
 // ---------------------------------------------------------------------------
 
+static void initSelfProtection(void) {
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    const char *pidEnv = getenv("FLEETD_SELF_PID");
+    if (pidEnv && pidEnv[0] != '\0') {
+      long parsed = strtol(pidEnv, NULL, 10);
+      if (parsed > 0 && parsed <= INT_MAX) {
+        gSelfAppPid = (pid_t)parsed;
+      }
+    }
+    const char *bundleEnv = getenv("FLEETD_SELF_BUNDLE_ID");
+    if (bundleEnv && bundleEnv[0] != '\0') {
+      gSelfBundleId = [NSString stringWithUTF8String:bundleEnv];
+    }
+  });
+}
+
 static BOOL isProtectedBundleId(NSString *bundleId) {
+  initSelfProtection();
   if (bundleId.length == 0) return NO;
   static NSSet<NSString *> *protectedIds = nil;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     protectedIds = [NSSet setWithArray:@[
+      @"sh.fleetd.app",
       @"com.apple.loginwindow",
       @"com.apple.ScreenSaver.Engine",
       @"com.apple.SecurityAgent",
@@ -50,15 +72,52 @@ static BOOL isProtectedBundleId(NSString *bundleId) {
     ]];
   });
   if ([protectedIds containsObject:bundleId]) return YES;
+  if ([bundleId hasPrefix:@"sh.fleetd.app."]) return YES;
   if ([bundleId hasPrefix:@"com.apple.ScreenSaver"]) return YES;
+  if (gSelfBundleId.length > 0) {
+    if ([bundleId isEqualToString:gSelfBundleId]) return YES;
+    if ([bundleId hasPrefix:[gSelfBundleId stringByAppendingString:@"."]]) return YES;
+  }
+  return NO;
+}
+
+static BOOL pidBelongsToSelfTree(pid_t pid) {
+  initSelfProtection();
+  if (pid <= 0) return NO;
+  if (pid == getpid() || pid == getppid()) return YES;
+  if (gSelfAppPid > 0) {
+    if (pid == gSelfAppPid) return YES;
+    pid_t cur = pid;
+    for (int hop = 0; hop < 8 && cur > 1; hop++) {
+      struct proc_bsdinfo bsd;
+      int sz = proc_pidinfo(cur, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+      if (sz != (int)sizeof(bsd)) break;
+      pid_t parent = (pid_t)bsd.pbi_ppid;
+      if (parent == gSelfAppPid) return YES;
+      if (parent <= 1 || parent == cur) break;
+      cur = parent;
+    }
+  }
   return NO;
 }
 
 static BOOL isProtectedPid(pid_t pid) {
   if (pid <= 0) return NO;
+  if (pidBelongsToSelfTree(pid)) return YES;
   NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  if (app && isProtectedBundleId(app.bundleIdentifier)) return YES;
+  char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(pid, pathBuf, sizeof(pathBuf)) > 0) {
+    if (strstr(pathBuf, "/fleetd.app/") != NULL || strstr(pathBuf, "/Fleetd.app/") != NULL) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static BOOL isProtectedApp(NSRunningApplication *app) {
   if (!app) return NO;
-  return isProtectedBundleId(app.bundleIdentifier);
+  return isProtectedBundleId(app.bundleIdentifier) || isProtectedPid(app.processIdentifier);
 }
 
 static BOOL isScreenLocked(void) {
@@ -158,7 +217,7 @@ static NSRunningApplication *liveFrontmostApp(void) {
 static BOOL frontmostAppIsProtected(void) {
   NSRunningApplication *front = liveFrontmostApp();
   if (!front) return NO;
-  return isProtectedBundleId(front.bundleIdentifier);
+  return isProtectedApp(front);
 }
 
 static BOOL focusedElementIsSecure(void) {
@@ -179,6 +238,12 @@ static BOOL focusedElementIsSecure(void) {
 
 static BOOL elementAtPointIsProtectedOrSecure(double x, double y, BOOL *outIsSecure) {
   if (outIsSecure) *outIsSecure = NO;
+  // Always check topmost on-screen window first so AX hit-test failures or click-throughs
+  // over fleetd or system auth prompts fail closed.
+  pid_t topPid = 0;
+  if (topmostWindowAtPoint(CGPointMake(x, y), 0, &topPid, NULL) && isProtectedPid(topPid)) {
+    return YES;
+  }
   AXUIElementRef sys = AXUIElementCreateSystemWide();
   if (!sys) return NO;
   AXUIElementRef hit = NULL;
@@ -193,7 +258,7 @@ static BOOL elementAtPointIsProtectedOrSecure(double x, double y, BOOL *outIsSec
 }
 
 // ---------------------------------------------------------------------------
-// Held input tracking and unconditional release
+// Held input tracking and unconditional release (thread-safe for off-main signal release)
 // ---------------------------------------------------------------------------
 
 typedef struct {
@@ -201,12 +266,14 @@ typedef struct {
   CGPoint pos;
 } HeldButton;
 
+static pthread_mutex_t gHeldLock = PTHREAD_MUTEX_INITIALIZER;
 static HeldButton gHeldButtons[3] = { { NO, {0, 0} }, { NO, {0, 0} }, { NO, {0, 0} } };
-static NSMutableSet<NSNumber *> *gHeldKeyCodes = nil;
+static CGKeyCode gHeldKeyCodes[64];
+static int gHeldKeyCount = 0;
 static CGEventFlags gHeldModifiers = 0;
 
 static void initHeldState(void) {
-  if (!gHeldKeyCodes) gHeldKeyCodes = [NSMutableSet set];
+  // Static mutex and fixed C array require no dynamic initialization.
 }
 
 static CGEventFlags modifierMaskForKeyCode(CGKeyCode kc) {
@@ -219,26 +286,53 @@ static CGEventFlags modifierMaskForKeyCode(CGKeyCode kc) {
   }
 }
 
-static CGEventFlags heldModifierFlags(void) {
-  initHeldState();
+static BOOL heldKeyContainsLocked(CGKeyCode kc) {
+  for (int i = 0; i < gHeldKeyCount; i++) {
+    if (gHeldKeyCodes[i] == kc) return YES;
+  }
+  return NO;
+}
+
+static void heldKeyAddLocked(CGKeyCode kc) {
+  if (heldKeyContainsLocked(kc)) return;
+  if (gHeldKeyCount < 64) {
+    gHeldKeyCodes[gHeldKeyCount++] = kc;
+  }
+}
+
+static void heldKeyRemoveLocked(CGKeyCode kc) {
+  for (int i = 0; i < gHeldKeyCount; i++) {
+    if (gHeldKeyCodes[i] == kc) {
+      gHeldKeyCodes[i] = gHeldKeyCodes[gHeldKeyCount - 1];
+      gHeldKeyCount--;
+      return;
+    }
+  }
+}
+
+static CGEventFlags heldModifierFlagsLocked(void) {
   CGEventFlags flags = 0;
-  for (NSNumber *num in gHeldKeyCodes) {
-    flags |= modifierMaskForKeyCode((CGKeyCode)num.unsignedShortValue);
+  for (int i = 0; i < gHeldKeyCount; i++) {
+    flags |= modifierMaskForKeyCode(gHeldKeyCodes[i]);
   }
   return flags;
 }
 
 static BOOL hasAnyHeldInput(void) {
-  initHeldState();
-  for (int b = 0; b < 3; b++) {
-    if (gHeldButtons[b].held) return YES;
+  pthread_mutex_lock(&gHeldLock);
+  BOOL any = (gHeldKeyCount > 0 || gHeldModifiers != 0);
+  for (int b = 0; b < 3 && !any; b++) {
+    if (gHeldButtons[b].held) any = YES;
   }
-  return gHeldKeyCodes.count > 0 || gHeldModifiers != 0;
+  pthread_mutex_unlock(&gHeldLock);
+  return any;
 }
 
 static void applyHeldEventFlags(CGEventRef ev, CGEventFlags extra) {
   if (!ev) return;
-  CGEventFlags flags = gHeldModifiers | heldModifierFlags() | extra;
+  pthread_mutex_lock(&gHeldLock);
+  CGEventFlags flags = gHeldModifiers | heldModifierFlagsLocked() | extra;
+  pthread_mutex_unlock(&gHeldLock);
   if (flags != 0) {
     CGEventSetFlags(ev, flags);
   }
@@ -275,27 +369,45 @@ static int parseMouseButton(NSString *name) {
   return -1;
 }
 
-static NSDictionary *releaseAllHeldInput(void) {
-  initHeldState();
+// Pure C / CoreGraphics release safe to call from an off-main-thread GCD signal source even while the
+// main thread is blocked inside ScreenCaptureKit or an Accessibility call.
+static void releaseAllHeldInputCounts(int *outButtons, int *outKeys) {
+  HeldButton btns[3];
+  CGKeyCode keys[64];
+  int keyCount = 0;
+  CGEventFlags mods = 0;
+
+  pthread_mutex_lock(&gHeldLock);
+  for (int b = 0; b < 3; b++) {
+    btns[b] = gHeldButtons[b];
+    gHeldButtons[b].held = NO;
+  }
+  keyCount = gHeldKeyCount;
+  for (int i = 0; i < keyCount; i++) {
+    keys[i] = gHeldKeyCodes[i];
+  }
+  gHeldKeyCount = 0;
+  mods = gHeldModifiers;
+  gHeldModifiers = 0;
+  pthread_mutex_unlock(&gHeldLock);
+
   int releasedButtons = 0;
   int releasedKeys = 0;
 
   for (int b = 0; b < 3; b++) {
-    if (gHeldButtons[b].held) {
-      CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(b), gHeldButtons[b].pos, cgMouseButton(b));
+    if (btns[b].held) {
+      CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(b), btns[b].pos, cgMouseButton(b));
       if (up) {
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
-      gHeldButtons[b].held = NO;
       releasedButtons++;
     }
   }
 
   CGEventFlags releasedModMask = 0;
-  NSArray<NSNumber *> *codes = [gHeldKeyCodes allObjects];
-  for (NSNumber *num in codes) {
-    CGKeyCode kc = (CGKeyCode)num.unsignedShortValue;
+  for (int i = 0; i < keyCount; i++) {
+    CGKeyCode kc = keys[i];
     releasedModMask |= modifierMaskForKeyCode(kc);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
     if (up) {
@@ -305,20 +417,19 @@ static NSDictionary *releaseAllHeldInput(void) {
     }
     releasedKeys++;
   }
-  [gHeldKeyCodes removeAllObjects];
 
-  if (gHeldModifiers != 0) {
+  if (mods != 0) {
     // Post keyUp for any held modifier flags not already released above (Command=55, Shift=56, Option=58, Control=59).
-    const struct { CGEventFlags flag; CGKeyCode code; } mods[] = {
+    const struct { CGEventFlags flag; CGKeyCode code; } modList[] = {
       { kCGEventFlagMaskCommand, 55 },
       { kCGEventFlagMaskShift, 56 },
       { kCGEventFlagMaskAlternate, 58 },
       { kCGEventFlagMaskControl, 59 },
     };
-    CGEventFlags remainingMods = gHeldModifiers & ~releasedModMask;
-    for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
-      if (remainingMods & mods[i].flag) {
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, mods[i].code, false);
+    CGEventFlags remainingMods = mods & ~releasedModMask;
+    for (size_t i = 0; i < sizeof(modList) / sizeof(modList[0]); i++) {
+      if (remainingMods & modList[i].flag) {
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, modList[i].code, false);
         if (up) {
           CGEventSetFlags(up, 0);
           CGEventPost(kCGHIDEventTap, up);
@@ -327,9 +438,16 @@ static NSDictionary *releaseAllHeldInput(void) {
         releasedKeys++;
       }
     }
-    gHeldModifiers = 0;
   }
 
+  if (outButtons) *outButtons = releasedButtons;
+  if (outKeys) *outKeys = releasedKeys;
+}
+
+static NSDictionary *releaseAllHeldInput(void) {
+  int releasedButtons = 0;
+  int releasedKeys = 0;
+  releaseAllHeldInputCounts(&releasedButtons, &releasedKeys);
   return @{
     @"ok": @YES,
     @"releasedButtons": @(releasedButtons),
@@ -825,7 +943,7 @@ typedef struct {
 } WalkState;
 
 static NSDictionary *walkAxNode(AXUIElementRef el, int depth, RefSnapshot *snap, WalkState *st) {
-  if (!el) return nil;
+  if (!el || atomic_load(&gStopRequested)) return nil;
   if (st->nodeCount >= st->maxNodes) {
     st->truncated = YES;
     return nil;
@@ -948,7 +1066,7 @@ static NSDictionary *cmdApps(void) {
   for (NSRunningApplication *app in liveRunningApps()) {
     if (app.terminated || app.processIdentifier <= 0) continue;
     if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
-    if (isProtectedBundleId(app.bundleIdentifier)) continue;
+    if (isProtectedApp(app)) continue;
     NSMutableDictionary *entry = [NSMutableDictionary dictionary];
     entry[@"name"] = app.localizedName ?: @"";
     if (app.bundleIdentifier) entry[@"bundleId"] = app.bundleIdentifier;
@@ -1035,6 +1153,56 @@ static NSData *encodeJpegScaled(CGImageRef srcImage, int maxWidth, int *outImgW,
   return ok ? jpegData : nil;
 }
 
+static CGImageRef redactProtectedWindowsOnImage(CGImageRef srcImage, CGRect displayBounds) {
+  if (!srcImage || displayBounds.size.width <= 0 || displayBounds.size.height <= 0) return srcImage;
+  CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(
+    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+    kCGNullWindowID
+  );
+  if (!winInfosRef) return srcImage;
+  NSArray *winInfos = CFBridgingRelease(winInfosRef);
+  NSMutableArray<NSValue *> *redactRects = [NSMutableArray array];
+  for (NSDictionary *info in winInfos) {
+    NSNumber *alphaNum = info[(id)kCGWindowAlpha];
+    if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
+    NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
+    if (!pidNum || !isProtectedPid((pid_t)pidNum.intValue)) continue;
+    CGRect wb = CGRectZero;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &wb)) continue;
+    CGRect inter = CGRectIntersection(wb, displayBounds);
+    if (!CGRectIsEmpty(inter)) {
+      [redactRects addObject:[NSValue valueWithRect:NSRectFromCGRect(inter)]];
+    }
+  }
+  if (redactRects.count == 0) return srcImage;
+
+  size_t w = CGImageGetWidth(srcImage);
+  size_t h = CGImageGetHeight(srcImage);
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGColorSpaceRelease(cs);
+  if (!ctx) return srcImage;
+
+  CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), srcImage);
+  CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 1.0);
+  double sx = (double)w / displayBounds.size.width;
+  double sy = (double)h / displayBounds.size.height;
+  for (NSValue *val in redactRects) {
+    CGRect r = NSRectToCGRect(val.rectValue);
+    // CGWindow bounds have top-left origin; CGBitmapContext has bottom-left origin.
+    double rx = (r.origin.x - displayBounds.origin.x) * sx;
+    double ry = (displayBounds.size.height - ((r.origin.y - displayBounds.origin.y) + r.size.height)) * sy;
+    double rw = r.size.width * sx;
+    double rh = r.size.height * sy;
+    CGContextFillRect(ctx, CGRectMake(rx, ry, rw, rh));
+  }
+  CGImageRef redacted = CGBitmapContextCreateImage(ctx);
+  CGContextRelease(ctx);
+  if (!redacted) return srcImage;
+  CGImageRelease(srcImage);
+  return redacted;
+}
+
 static CGImageRef captureWindowOrDisplayLegacy(CGWindowID windowId, CGRect *outLogicalBounds) {
   // Dynamic lookup avoids compile-time deprecation errors on macOS 15+ SDK while remaining available on macOS 12–13.
   if (windowId != kCGNullWindowID) {
@@ -1048,10 +1216,12 @@ static CGImageRef captureWindowOrDisplayLegacy(CGWindowID windowId, CGRect *outL
   CGDisplayCreateImageFn dispFn = (CGDisplayCreateImageFn)dlsym(RTLD_DEFAULT, "CGDisplayCreateImage");
   if (dispFn) {
     CGDirectDisplayID mainDisp = CGMainDisplayID();
+    CGRect dispBounds = CGDisplayBounds(mainDisp);
     if (outLogicalBounds && CGRectIsEmpty(*outLogicalBounds)) {
-      *outLogicalBounds = CGDisplayBounds(mainDisp);
+      *outLogicalBounds = dispBounds;
     }
-    return dispFn(mainDisp);
+    CGImageRef raw = dispFn(mainDisp);
+    return redactProtectedWindowsOnImage(raw, dispBounds);
   }
   return NULL;
 }
@@ -1081,8 +1251,8 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
     if (!targetApp) {
       return @{ @"ok": @NO, @"code": @"not_found", @"error": [NSString stringWithFormat:@"No running app matches \"%@\".", appQuery] };
     }
-    if (isProtectedBundleId(targetApp.bundleIdentifier)) {
-      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+    if (isProtectedApp(targetApp)) {
+      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
     }
   }
 
@@ -1107,6 +1277,9 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
         dispatch_semaphore_signal(sem);
       }];
       dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)));
+      if (atomic_load(&gStopRequested)) {
+        return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+      }
 
       if (content) {
         SCContentFilter *filter = nil;
@@ -1116,7 +1289,7 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
             if (targetApp && w.owningApplication.processID != targetApp.processIdentifier) continue;
             if (!targetApp) {
               if (w.windowLayer != 0) continue;
-              if (isProtectedBundleId(w.owningApplication.bundleIdentifier)) continue;
+              if (isProtectedBundleId(w.owningApplication.bundleIdentifier) || isProtectedPid(w.owningApplication.processID)) continue;
             }
             if (w.frame.size.width < 20 || w.frame.size.height < 20) continue;
             if (winQuery.length > 0) {
@@ -1158,7 +1331,13 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
           }
           if (!chosenDisp && content.displays.count > 0) chosenDisp = content.displays[0];
           if (chosenDisp) {
-            filter = [[SCContentFilter alloc] initWithDisplay:chosenDisp excludingWindows:@[]];
+            NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+            for (SCWindow *w in content.windows) {
+              if (isProtectedBundleId(w.owningApplication.bundleIdentifier) || isProtectedPid(w.owningApplication.processID)) {
+                [excluded addObject:w];
+              }
+            }
+            filter = [[SCContentFilter alloc] initWithDisplay:chosenDisp excludingWindows:excluded];
             logicalBounds = CGDisplayBounds(chosenDisp.displayID);
           }
         }
@@ -1199,6 +1378,10 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
             dispatch_semaphore_signal(imgSem);
           }];
           dispatch_semaphore_wait(imgSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)));
+          if (atomic_load(&gStopRequested)) {
+            if (imgOut) CGImageRelease(imgOut);
+            return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+          }
           if (imgOut) {
             captured = imgOut;
           } else if (imgErr) {
@@ -1345,7 +1528,7 @@ static NSDictionary *cmdTree(NSDictionary *req) {
       return @{ @"ok": @NO, @"code": @"stale_ref", @"error": @"That element ref is no longer available; run screen_tree again." };
     }
     if (axElementBelongsToProtectedApp(rootEl)) {
-      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
     }
     if (axIsSecureOrInsideSecure(rootEl)) {
       return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
@@ -1359,8 +1542,8 @@ static NSDictionary *cmdTree(NSDictionary *req) {
     if (!app) {
       return @{ @"ok": @NO, @"code": @"not_found", @"error": [NSString stringWithFormat:@"No running app matches \"%@\".", appQuery] };
     }
-    if (isProtectedBundleId(app.bundleIdentifier)) {
-      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+    if (isProtectedApp(app)) {
+      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
     }
     resolvedAppName = app.localizedName;
     resolvedBundleId = app.bundleIdentifier;
@@ -1522,7 +1705,7 @@ static NSDictionary *cmdAct(NSDictionary *req) {
     return @{ @"ok": @NO, @"code": @"stale_ref", @"error": @"That element ref is no longer available; run screen_tree again." };
   }
   if (axElementBelongsToProtectedApp(el)) {
-    return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+    return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
   }
   if (axIsSecureOrInsideSecure(el)) {
     return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
@@ -1597,7 +1780,7 @@ static NSDictionary *cmdAct(NSDictionary *req) {
       if (!match) {
         // Cancel open popup if we opened one.
         AXUIElementPerformAction(el, kAXCancelAction);
-        return @{ @"ok": @NO, @"code": @"not_found", @"error": [NSString stringWithFormat:@"No option matching \"%@\" was found under %@.", option, role] };
+        return @{ @"ok": @NO, @"code": @"not_found", @"error": [NSString stringWithFormat:@"No matching option was found under %@.", role] };
       }
       if (axIsSecureOrInsideSecure(match)) {
         return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
@@ -1607,7 +1790,7 @@ static NSDictionary *cmdAct(NSDictionary *req) {
         err = AXUIElementSetAttributeValue(match, kAXSelectedAttribute, kCFBooleanTrue);
       }
       if (err != kAXErrorSuccess) {
-        return @{ @"ok": @NO, @"code": @"ax_action_failed", @"error": [NSString stringWithFormat:@"Could not choose \"%@\" (AXError %d).", option, (int)err] };
+        return @{ @"ok": @NO, @"code": @"ax_action_failed", @"error": [NSString stringWithFormat:@"Could not choose that option (AXError %d).", (int)err] };
       }
       return @{ @"ok": @YES, @"ref": ref, @"op": op, @"option": option, @"role": role, @"label": label, @"app": app.localizedName ?: @"", @"background": @YES };
     } else {
@@ -1765,7 +1948,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     };
   }
   if (frontmostAppIsProtected()) {
-    return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+    return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
   }
 
   NSString *kind = [req[@"inputKind"] isKindOfClass:[NSString class]] ? req[@"inputKind"] : nil;
@@ -1793,6 +1976,9 @@ static NSDictionary *cmdInput(NSDictionary *req) {
           @"error": [NSString stringWithFormat:@"Cannot send input to \"%@\" because it is not running (\"%@\" is currently in front).", appQuery, front.localizedName ?: @"another app"],
         };
       }
+      if (isProtectedApp(resolved)) {
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
+      }
       targetPid = resolved.processIdentifier;
     }
     NSDictionary *focusErr = checkFrontmostTarget(targetPid, appQuery, winQuery);
@@ -1807,7 +1993,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     return @{ @"ok": @NO, @"code": @"invalid", @"error": @"button must be left, right, or middle." };
   }
 
-  // Pointer actions: guard against clicking/dragging onto a password field, protected auth dialog, or wrong target.
+  // Pointer actions: guard against clicking/dragging onto a password field, fleetd, protected auth dialog, or wrong target.
   if ([kind isEqualToString:@"click"] || [kind isEqualToString:@"double_click"] || [kind isEqualToString:@"right_click"] ||
       [kind isEqualToString:@"move"] || [kind isEqualToString:@"drag"] || [kind isEqualToString:@"mouse_down"] || [kind isEqualToString:@"mouse_up"]) {
     if (!hasX || !hasY) {
@@ -1819,7 +2005,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
         return @{
           @"ok": @NO,
           @"code": @"forbidden",
-          @"error": isSec ? @"Password and secure fields are left alone." : @"System login and security prompts are left alone.",
+          @"error": isSec ? @"Password and secure fields are left alone." : @"fleetd and system login/security prompts are left alone.",
         };
       }
     }
@@ -1858,8 +2044,10 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       if (down) {
         CGEventSetIntegerValueField(down, kCGMouseEventClickState, c);
         applyHeldEventFlags(down, 0);
+        pthread_mutex_lock(&gHeldLock);
         gHeldButtons[useBtn].held = YES;
         gHeldButtons[useBtn].pos = pt;
+        pthread_mutex_unlock(&gHeldLock);
         CGEventPost(kCGHIDEventTap, down);
         CFRelease(down);
       }
@@ -1871,7 +2059,9 @@ static NSDictionary *cmdInput(NSDictionary *req) {
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
+      pthread_mutex_lock(&gHeldLock);
       gHeldButtons[useBtn].held = NO;
+      pthread_mutex_unlock(&gHeldLock);
       if (c < clicks) usleep(40 * 1000);
     }
     return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
@@ -1881,8 +2071,10 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
       applyHeldEventFlags(down, 0);
+      pthread_mutex_lock(&gHeldLock);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
+      pthread_mutex_unlock(&gHeldLock);
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
@@ -1896,7 +2088,9 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
+    pthread_mutex_lock(&gHeldLock);
     gHeldButtons[btn].held = NO;
+    pthread_mutex_unlock(&gHeldLock);
     return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
@@ -1910,7 +2104,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       return @{
         @"ok": @NO,
         @"code": @"forbidden",
-        @"error": isSec ? @"Password and secure fields are left alone." : @"System login and security prompts are left alone.",
+        @"error": isSec ? @"Password and secure fields are left alone." : @"fleetd and system login/security prompts are left alone.",
       };
     }
     if (targetPid > 0 || winQuery.length > 0) {
@@ -1921,8 +2115,10 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
       applyHeldEventFlags(down, 0);
+      pthread_mutex_lock(&gHeldLock);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
+      pthread_mutex_unlock(&gHeldLock);
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
@@ -1934,7 +2130,9 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       }
       double t = (double)i / (double)steps;
       CGPoint cur = CGPointMake(pt.x + (endPt.x - pt.x) * t, pt.y + (endPt.y - pt.y) * t);
+      pthread_mutex_lock(&gHeldLock);
       gHeldButtons[btn].pos = cur;
+      pthread_mutex_unlock(&gHeldLock);
       CGEventRef dragEv = CGEventCreateMouseEvent(NULL, mouseDragTypeForButton(btn), cur, cgMouseButton(btn));
       if (dragEv) {
         applyHeldEventFlags(dragEv, 0);
@@ -1949,18 +2147,28 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
+    pthread_mutex_lock(&gHeldLock);
     gHeldButtons[btn].held = NO;
+    pthread_mutex_unlock(&gHeldLock);
     return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"toX": @(endPt.x), @"toY": @(endPt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"scroll"]) {
+    CGPoint checkPt = pt;
+    if (!hasX || !hasY) {
+      CGEventRef posEv = CGEventCreate(NULL);
+      checkPt = posEv ? CGEventGetLocation(posEv) : CGPointZero;
+      if (posEv) CFRelease(posEv);
+    }
+    BOOL isSec = NO;
+    if (elementAtPointIsProtectedOrSecure(checkPt.x, checkPt.y, &isSec)) {
+      return @{
+        @"ok": @NO,
+        @"code": @"forbidden",
+        @"error": isSec ? @"Password and secure fields are left alone." : @"fleetd and system login/security prompts are left alone.",
+      };
+    }
     if (targetPid > 0 || winQuery.length > 0) {
-      CGPoint checkPt = pt;
-      if (!hasX || !hasY) {
-        CGEventRef posEv = CGEventCreate(NULL);
-        checkPt = posEv ? CGEventGetLocation(posEv) : CGPointZero;
-        if (posEv) CFRelease(posEv);
-      }
       NSDictionary *ptErr = verifyPointInputTarget(checkPt, targetPid, appQuery, winQuery);
       if (ptErr) return ptErr;
     }
@@ -1995,15 +2203,18 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     CGKeyCode kc = 0;
     CGEventFlags flags = 0;
     if (!parseKeyCombo(keySpec, &kc, &flags)) {
-      return @{ @"ok": @NO, @"code": @"invalid", @"error": [NSString stringWithFormat:@"Unrecognized key \"%@\".", keySpec ?: @""] };
+      return @{ @"ok": @NO, @"code": @"invalid", @"error": @"Unrecognized key." };
     }
 
     if ([kind isEqualToString:@"key_down"]) {
       CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
       if (down) {
-        [gHeldKeyCodes addObject:@(kc)];
-        gHeldModifiers = gHeldModifiers | heldModifierFlags() | flags;
-        CGEventSetFlags(down, gHeldModifiers);
+        pthread_mutex_lock(&gHeldLock);
+        heldKeyAddLocked(kc);
+        gHeldModifiers = gHeldModifiers | heldModifierFlagsLocked() | flags;
+        CGEventFlags postFlags = gHeldModifiers;
+        pthread_mutex_unlock(&gHeldLock);
+        CGEventSetFlags(down, postFlags);
         CGEventPost(kCGHIDEventTap, down);
         CFRelease(down);
       }
@@ -2012,9 +2223,12 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     if ([kind isEqualToString:@"key_up"]) {
       CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
       if (up) {
-        [gHeldKeyCodes removeObject:@(kc)];
-        gHeldModifiers = (gHeldModifiers & ~flags) | heldModifierFlags();
-        CGEventSetFlags(up, gHeldModifiers);
+        pthread_mutex_lock(&gHeldLock);
+        heldKeyRemoveLocked(kc);
+        gHeldModifiers = (gHeldModifiers & ~flags) | heldModifierFlagsLocked();
+        CGEventFlags postFlags = gHeldModifiers;
+        pthread_mutex_unlock(&gHeldLock);
+        CGEventSetFlags(up, postFlags);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
@@ -2022,14 +2236,17 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     }
 
     // key press (down + up): attach any currently held modifiers and restore them afterward.
-    BOOL wasAlreadyHeld = [gHeldKeyCodes containsObject:@(kc)];
-    CGEventFlags baseHeld = gHeldModifiers | heldModifierFlags();
+    pthread_mutex_lock(&gHeldLock);
+    BOOL wasAlreadyHeld = heldKeyContainsLocked(kc);
+    CGEventFlags baseHeld = gHeldModifiers | heldModifierFlagsLocked();
     CGEventFlags combined = baseHeld | flags;
+    heldKeyAddLocked(kc);
+    gHeldModifiers = combined;
+    pthread_mutex_unlock(&gHeldLock);
+
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
     if (down) {
       CGEventSetFlags(down, combined);
-      [gHeldKeyCodes addObject:@(kc)];
-      gHeldModifiers = combined;
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
@@ -2040,10 +2257,12 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
+    pthread_mutex_lock(&gHeldLock);
     if (!wasAlreadyHeld) {
-      [gHeldKeyCodes removeObject:@(kc)];
+      heldKeyRemoveLocked(kc);
     }
     gHeldModifiers = baseHeld;
+    pthread_mutex_unlock(&gHeldLock);
     return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
   }
 
@@ -2060,7 +2279,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       // Re-check protected app, secure focus, and explicit target on every chunk in case focus shifted mid-typing.
       if (frontmostAppIsProtected()) {
         releaseAllHeldInput();
-        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"System login and security prompts are left alone." };
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
       }
       if (focusedElementIsSecure()) {
         releaseAllHeldInput();
@@ -2115,16 +2334,33 @@ static void writeJsonLine(NSDictionary *dict) {
   fflush(stdout);
 }
 
+static dispatch_source_t installSignalReleaseSource(int sig) {
+  signal(sig, SIG_IGN);
+  dispatch_source_t src = dispatch_source_create(
+    DISPATCH_SOURCE_TYPE_SIGNAL,
+    (uintptr_t)sig,
+    0,
+    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)
+  );
+  if (src) {
+    dispatch_source_set_event_handler(src, ^{
+      atomic_store(&gStopRequested, true);
+      releaseAllHeldInputCounts(NULL, NULL);
+      _exit(0);
+    });
+    dispatch_resume(src);
+  }
+  return src;
+}
+
 int main(int argc, const char *argv[]) {
   (void)argc;
   (void)argv;
-  struct sigaction sa;
-  memset(&sa, 0, sizeof(sa));
-  sa.sa_handler = handleSignal;
-  sigemptyset(&sa.sa_mask);
-  sa.sa_flags = 0; // Do not set SA_RESTART so SIGTERM/SIGINT interrupts getline() immediately.
-  sigaction(SIGTERM, &sa, NULL);
-  sigaction(SIGINT, &sa, NULL);
+  initSelfProtection();
+  // Off-main-thread GCD signal sources release every held mouse button and key immediately on
+  // SIGTERM/SIGINT even while the main thread is blocked in ScreenCaptureKit or Accessibility.
+  gSigTermSource = installSignalReleaseSource(SIGTERM);
+  gSigIntSource = installSignalReleaseSource(SIGINT);
   signal(SIGPIPE, SIG_IGN);
 
   initHeldState();
