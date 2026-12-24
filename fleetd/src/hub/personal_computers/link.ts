@@ -45,7 +45,16 @@ export class PcLinkError extends Error {
 
 type PendingRequest = {
   id: string;
-  tag: "pc_run" | "pc_read_file" | "pc_write_file" | "pc_fetch_file" | "pc_stop";
+  tag:
+    | "pc_run"
+    | "pc_read_file"
+    | "pc_write_file"
+    | "pc_fetch_file"
+    | "pc_stop"
+    | "pc_screenshot"
+    | "pc_screen_tree"
+    | "pc_screen_act"
+    | "pc_screen_input";
   runId?: string;
   stoppedByPerson?: boolean;
   timer: Timer;
@@ -175,7 +184,14 @@ export class PersonalComputerLink {
     if (!entry || entry.state.phase !== "linked" || entry.state.revoked) return false;
     if (byPerson) {
       for (const req of entry.state.pending.values()) {
-        if (req.tag === "pc_run" && (runId === undefined || req.runId === runId)) {
+        if (
+          (req.tag === "pc_run" ||
+            req.tag === "pc_screenshot" ||
+            req.tag === "pc_screen_tree" ||
+            req.tag === "pc_screen_act" ||
+            req.tag === "pc_screen_input") &&
+          (runId === undefined || req.runId === runId)
+        ) {
           req.stoppedByPerson = true;
         }
       }
@@ -215,7 +231,7 @@ export class PersonalComputerLink {
       const pending: PendingRequest = {
         id: frame.id,
         tag: frame.t,
-        ...(frame.t === "pc_run" ? { runId: frame.runId } : {}),
+        ...("runId" in frame && typeof frame.runId === "string" ? { runId: frame.runId } : {}),
         timer,
         resolve,
         reject,
@@ -442,7 +458,11 @@ export class PersonalComputerLink {
       case "pc_read_file_result":
       case "pc_write_file_result":
       case "pc_fetch_file_result":
-      case "pc_stop_result": {
+      case "pc_stop_result":
+      case "pc_screenshot_result":
+      case "pc_screen_tree_result":
+      case "pc_screen_act_result":
+      case "pc_screen_input_result": {
         const pending = state.pending.get(frame.id);
         if (!pending) {
           // Reconcile offline Stop notices flushed when a computer reconnects after a disconnect.
@@ -474,6 +494,21 @@ export class PersonalComputerLink {
             truncated: false,
             stoppedByPerson: true,
           });
+          return;
+        }
+        if (
+          pending.stoppedByPerson &&
+          (frame.t === "pc_screenshot_result" ||
+            frame.t === "pc_screen_tree_result" ||
+            frame.t === "pc_screen_act_result" ||
+            frame.t === "pc_screen_input_result")
+        ) {
+          pending.resolve({
+            t: frame.t,
+            id: frame.id,
+            runId: frame.runId,
+            stoppedByPerson: true,
+          } as PcClientFrame);
           return;
         }
         pending.resolve(frame);

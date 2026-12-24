@@ -1,7 +1,8 @@
 import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
-const COUNTS = "https://eu.i.posthog.com/i/v0/e/";
+const POSTHOG = "https://eu.i.posthog.com";
+const POSTHOG_ASSETS = "https://eu-assets.i.posthog.com";
 const REVALIDATE = "public, max-age=0, must-revalidate";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const FONT_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
@@ -182,27 +183,47 @@ async function partial(response, headers, range, head) {
   return new Response(head ? null : bytes.subarray(start, end + 1), { status: 206, headers });
 }
 
-/** The most a count may weigh: an error with its twenty frames is some 5 KB. */
+/** The most a count may weigh (an error with its twenty frames is some 5 KB), and a piece of a replay. */
 const COUNT_MAX = 32 * 1024;
+const REPLAY_MAX = 8 * 1024 * 1024;
 
 /**
- * Passes one of visit.js's counts to PostHog in the EU, with the visitor's address, which PostHog needs for the day's
- * hash and doesn't keep. No cookie or other header of the visitor's goes along. Answers at once: the page never waits for
- * PostHog, and a count it can't take is lost.
+ * Passes what visit.js and replay.js send on to PostHog in the EU; no cookie or other header of the visitor's goes along.
+ *   /visit/count           a plain count, with the visitor's address, which PostHog needs for the day's hash and drops
+ *   /visit/event           the same after a yes, under the browser's own id: no address
+ *   /visit/s/              a piece of a replay
+ *   /visit/array/<token>/config   whether PostHog's project records replays, and how many
+ * A count is answered at once: the page never waits for PostHog, and one it can't take is lost. The recorder hears
+ * PostHog's own answer, as it tries again.
  */
-async function count(request, context, fetcher) {
-  const answer = (status) => new Response(null, { status, headers: { ...SECURITY, "cache-control": "no-store" } });
+async function visit(request, { pathname, search }, context, fetcher) {
+  const answer = (status, body = null, type = undefined) =>
+    new Response(body, { status, headers: { ...SECURITY, "cache-control": "no-store", ...(type && { "content-type": type }) } });
+  const signal = AbortSignal.timeout(pathname === "/visit/s/" ? 20_000 : 5000);
+  if (/^\/visit\/array\/phc_\w{1,80}\/config$/u.test(pathname)) {
+    if (request.method !== "GET") return answer(405);
+    const config = await fetcher(POSTHOG_ASSETS + pathname.slice("/visit".length), { signal }).catch(() => undefined);
+    return config?.ok ? answer(200, config.body, "application/json") : answer(502);
+  }
+  const replay = pathname === "/visit/s/";
+  if (!replay && pathname !== "/visit/count" && pathname !== "/visit/event") return answer(404);
   if (request.method !== "POST") return answer(405);
   // Only the site's own pages: not a preview's, nor another site's.
   if (request.headers.get("origin") !== "https://fleetd.sh") return answer(403);
-  if (Number(request.headers.get("content-length")) > COUNT_MAX) return answer(413);
+  const most = replay ? REPLAY_MAX : COUNT_MAX;
+  if (Number(request.headers.get("content-length")) > most) return answer(413);
   const body = await request.arrayBuffer();
-  if (body.byteLength > COUNT_MAX) return answer(413);
+  if (body.byteLength > most) return answer(413);
+  if (replay) {
+    const headers = { "content-type": request.headers.get("content-type") ?? "text/plain" };
+    const sent = await fetcher(`${POSTHOG}/s/${search}`, { method: "POST", headers, body, signal }).catch(() => undefined);
+    return sent ? answer(sent.status, sent.body, "application/json") : answer(502);
+  }
   const headers = { "content-type": "application/json" };
   const address = request.headers.get("cf-connecting-ip");
-  if (address) headers["x-forwarded-for"] = address;
+  if (address && pathname === "/visit/count") headers["x-forwarded-for"] = address;
   context.waitUntil(
-    fetcher(COUNTS, { method: "POST", headers, body, signal: AbortSignal.timeout(5000) }).then(
+    fetcher(`${POSTHOG}/i/v0/e/`, { method: "POST", headers, body, signal }).then(
       (response) => response.body?.cancel(),
       () => {},
     ),
@@ -260,7 +281,7 @@ export async function serve(request, env, context, fetcher = fetch) {
     });
   }
   if (url.hostname === "www.fleetd.sh") return redirect(request, `https://fleetd.sh${pathname}${search}`);
-  if (pathname === "/visit/count") return count(request, context, fetcher);
+  if (pathname.startsWith("/visit/")) return visit(request, url, context, fetcher);
   const clean = pathname.replace(/\/$/u, "");
   if (clean === "/api/download-mac.mjs") return redirect(request, "/api/download-mac" + redirectQuery(search), 308, SECURITY);
   if (clean === "/home" || clean === "/home.html") return redirect(request, "/" + search);

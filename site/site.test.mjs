@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { assemble } from "./build.mjs";
+import { assemble, copyPosthog, POSTHOG_FILES } from "./build.mjs";
 import { changedPages } from "./cloudflare/indexnow.mjs";
 import { MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
 
@@ -233,4 +233,14 @@ test("IndexNow sends only changed public pages once the new HTML and sitemaps ar
   assert.deepEqual(await changedPages(changed, live, dir), ["https://fleetd.sh/", "https://fleetd.sh/docs", "https://fleetd.sh/new"]);
   assert.deepEqual(await changedPages([], live, dir), []);
   await assert.rejects(changedPages(changed, async () => new Response("outdated"), dir), /not live/u);
+});
+
+test("site/build.mjs serves PostHog's recorder from the site itself, with its license and no pointer to a source map", () => {
+  const from = tempDir("site-posthog-");
+  const outDir = tempDir("site-posthog-dist-");
+  fs.mkdirSync(path.join(from, "dist"));
+  for (const [name, file] of Object.entries(POSTHOG_FILES)) fs.writeFileSync(path.join(from, file), `${name} here;\n//# sourceMappingURL=${name}.map\n`);
+  copyPosthog(outDir, from);
+  assert.deepEqual(fs.readdirSync(path.join(outDir, "posthog")).sort(), ["LICENSE", "module.js", "recorder.js"]);
+  for (const name of Object.keys(POSTHOG_FILES)) assert.equal(fs.readFileSync(path.join(outDir, "posthog", name), "utf8"), `${name} here;\n`);
 });
