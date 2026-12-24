@@ -101,7 +101,7 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
       <div className={s.view} data-screen="sessions.missing">
         {back === undefined ? null : (
           <div className={s.head}>
-            <Button variant="quiet" size="sm" icon={<ChevronLeft aria-hidden />} onClick={back}>
+            <Button className={s.back} variant="quiet" size="sm" icon={<ChevronLeft aria-hidden />} onClick={back}>
               All screens
             </Button>
           </div>
@@ -159,7 +159,7 @@ function Head({ session: x, windowed, back, controls }: { session: BrowserSessio
     <div className={s.head}>
       {back === undefined ? null : (
         <Tooltip content="All screens">
-          <Button variant="quiet" size="sm" iconOnly icon={<ChevronLeft aria-hidden />} aria-label="All screens" onClick={back} />
+          <Button className={s.back} variant="quiet" size="sm" iconOnly icon={<ChevronLeft aria-hidden />} aria-label="All screens" onClick={back} />
         </Tooltip>
       )}
       <h2 className={s.title}>

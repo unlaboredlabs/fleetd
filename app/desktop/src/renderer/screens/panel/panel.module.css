@@ -35,6 +35,17 @@
 :root[data-phone] .head ~ * .back {
   display: none;
 }
+/* One screen's own line (sessions.module.css) leaves the way back to it too, and is the top row where no tabs are over
+   it: a simple bot's. */
+:root[data-phone] .flush {
+  --line-back: none;
+  --line-start: var(--after-controls);
+  --line-height: var(--top-bar-height);
+}
+:root[data-phone] .head ~ * .flush {
+  --line-start: initial;
+  --line-height: initial;
+}
 /* The project's settings, at the tab row's end (it left the top bar for here). */
 .head > .headTool {
   flex: none;
