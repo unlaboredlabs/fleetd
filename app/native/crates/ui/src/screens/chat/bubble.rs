@@ -510,7 +510,7 @@ pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
 }
 
 /// The words as they read, without their Markdown.
-fn plain(words: &str) -> String {
+pub(crate) fn plain(words: &str) -> String {
     use markdown::Block;
     fn put(out: &mut String, blocks: &[Block], lead: &str) {
         for (i, b) in blocks.iter().enumerate() {
