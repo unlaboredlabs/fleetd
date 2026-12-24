@@ -196,6 +196,13 @@ pub fn main() -> Res<()> {
         w.press(4, 5, 1)?;
         sleep(Duration::from_secs(1));
     }
+    if has("end") {
+        w.point(chat)?;
+        for _ in 0..40 {
+            w.press(4, 5, 5)?;
+            sleep(Duration::from_millis(16));
+        }
+    }
     if has("rest") {
         sleep(Duration::from_secs(10));
         while w.changed(Duration::ZERO)? {}
@@ -231,6 +238,12 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
         out.push(frames("list", &drawn, took, cpu_ms(pid)? - before));
         out.push(format!("\"listPssMb\":{:.1}", memory(pid).0));
+    }
+    if has("down") {
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part

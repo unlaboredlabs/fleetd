@@ -9,11 +9,11 @@ use rune::{
     Align, Cx, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
 };
 
-use super::look::{Look, empty, fold, group, note};
+use super::look::Look;
 use super::words::{self, Line, Tone};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
-use crate::kit::{self, Kind, Menu, dot, item};
+use crate::kit::{self, Kind, Menu, dot, empty, fold, group, item, note};
 use crate::screens::{Place, go};
 use crate::theme::{self, QUICK, Weight, radius};
 
@@ -21,6 +21,9 @@ use crate::theme::{self, QUICK, Weight, radius};
 const HOLD: f64 = 1.0;
 /// How long an agent only thinks before the line says so: less is the gap between two tool calls.
 const GAP: f64 = 0.6;
+
+/// A longer model's name is cut, so that the title keeps the line; its level never is.
+const MODEL: f32 = 176.0;
 
 /// What is known of agents, by whose they are.
 #[derive(Default)]
@@ -61,7 +64,7 @@ impl Agents {
         }
     }
 
-    fn know(&self, bot: &BotId) -> bool {
+    pub fn know(&self, bot: &BotId) -> bool {
         self.all || self.by.contains_key(bot)
     }
 
@@ -192,6 +195,20 @@ fn agent_menu(s: &App, bot: &BotId, id: &str) -> Vec<kit::Item> {
     let place = Place::Agent(bot.clone(), id.into());
     let mut out = vec![item("Open", move |s, tx| go(s, place.clone(), tx)).into()];
     let agent = s.screens.panel.agents.find(bot, id);
+    let steers = agent.is_some_and(|a| {
+        let l = &a.lane;
+        l.task.is_some() && l.thread.is_some() && a.of.order.is_some() && !l.status.settled()
+    });
+    if steers {
+        let place = Place::Agent(bot.clone(), id.into());
+        out.push(
+            item("Steer", move |s, tx| {
+                go(s, place.clone(), tx);
+                tx.focus(super::steer::FIELD, false);
+            })
+            .into(),
+        );
+    }
     if let Some(branch) = agent.and_then(|a| a.lane.branch.clone()) {
         out.push(item("Copy branch", move |_, tx| tx.copy(branch.clone())).into());
     }
@@ -211,17 +228,9 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
     let look = *look;
     memo(format!("a.{}", lane.id), (state, level, look.env()), || {
         let t = look.t;
-        let bold = lane.status == Status::Waiting;
-        let back = matches!(lane.status, Status::Queued | Status::Parked);
-        let style = theme::md().lh(18.0);
-        let style = match (bold, back) {
-            (true, _) => style.strong(),
-            (_, true) => style,
-            _ => style.medium(),
-        };
         let title = text(lane.title.clone())
-            .font(style)
-            .color(if back { t.quiet } else { t.text })
+            .font(theme::md().medium().lh(18.0))
+            .color(t.text)
             .truncate()
             .min_w(0.0)
             .grow(1.0);
@@ -229,7 +238,7 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
             let word = |w: String| text(w).font(theme::xs()).color(t.faint);
             row()
                 .min_w(0.0)
-                .max_w(160.0)
+                .max_w(MODEL)
                 .child(word(m.name).truncate().min_w(0.0).shrink())
                 .children(m.level.map(|l| word(format!("\u{a0}· {l}"))))
         });
@@ -447,7 +456,7 @@ fn bones(look: &Look, busy: bool) -> El {
 }
 
 /// The one line that may stand over the rows: that they aren't live, or couldn't be read.
-fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
+pub fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
     let live = matches!(s.conn, Conn::Live { .. });
     let failed = live && s.screens.panel.agents.failed;
     if !failed && (live || !known) {
@@ -494,7 +503,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if agents.is_empty() && others.is_empty() && also.is_empty() && screens.is_none() {
         let title = "No agents are working";
         let line = "The agents the lead starts show here as they work.";
-        return page.child(empty(&look, title, line, None));
+        return page.child(empty(cx, title, line, Vec::new()));
     }
     let timed = agents.iter().any(|a| line(s, &a.lane).since.is_some());
     if (timed || !also.is_empty() || held.open.contains("bots")) && s.shell.now.is_none() {
@@ -510,7 +519,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         .focus_group()
         .focus_group_memory(true);
     if agents.is_empty() {
-        rows = rows.child(note(&look, "No agents are working."));
+        rows = rows.child(note(look.t, "No agents are working."));
     }
     rows = rows
         .children(agents.iter().map(|a| agent_row(s, &look, a)))
@@ -518,7 +527,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if !also.is_empty() {
         let open = held.open.contains("repo");
         rows = rows.child(fold(
-            &look,
+            look.t,
             "panel.repo",
             "Also on this repo",
             also.len(),
@@ -532,10 +541,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if !others.is_empty() {
         let open = held.open.contains("bots");
         let count = others.iter().map(|(_, agents)| agents.len()).sum();
-        rows = rows.child(fold(&look, "panel.bots", "Other bots", count, open, toggle("bots")));
+        rows = rows.child(fold(look.t, "panel.bots", "Other bots", count, open, toggle("bots")));
         if open {
             for (id, agents) in others {
-                let label = group(&look, &agents[0].of.bot_title, Some(agents.len()));
+                let label = group(look.t, &agents[0].of.bot_title, agents.len(), None);
                 rows = rows
                     .child(label.key(format!("bot.{}/{}", id.machine, id.project)))
                     .children(agents.iter().map(|a| agent_row(s, &look, a)));

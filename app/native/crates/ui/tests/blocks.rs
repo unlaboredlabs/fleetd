@@ -1,0 +1,301 @@
+//! The blocks of a report and of a chat in a real window: read with the pointer and the keys, sorted, switched, copied.
+
+use std::cell::Cell;
+use std::sync::Arc;
+
+use link::json::Json;
+use link::model::{Author, Bot, BotId, Event, Message, Part};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use ui::State;
+use ui::screens::blocks;
+
+const REPORT: &str = r#"# Orders
+
+```chart
+{"type": "bar", "title": "Refunds", "unit": "%", "x": ["Late", "Lost", "Size"], "series": [{"name": "Share", "values": [22, 9, 34]}]}
+```
+
+```chart
+{"type": "line", "title": "A day", "x": ["2026-10-01", "2026-10-02"], "series": [{"name": "Web", "values": [1204, 1310]}, {"name": "App", "values": [12, 14]}]}
+```
+
+```heatmap
+{"rows": ["Mon", "Tue"], "columns": ["Early", "Late"], "values": [[1, 2], [3, 4]]}
+```
+
+```chart
+{"type": "line", "title": "Broken", "x": ["Mon", "Tue"], "series": [{"name": "Web", "values": [412]}]}
+```
+
+```checks
+[]
+```
+"#;
+
+fn view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    blocks::document(s, cx, "r", &Arc::from(REPORT), cx.window_size().0)
+}
+
+fn window() -> Runtime<State> {
+    let mut rt = Runtime::new(
+        State::default(),
+        view,
+        (720.0, 1800.0),
+        Env::new(false, 1.0),
+    );
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    thread_local!(static NOW: Cell<f64> = const { Cell::new(0.0) });
+    for _ in 0..3 {
+        NOW.set(NOW.get() + 1.0);
+        rt.frame(NOW.get());
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+}
+
+fn key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle(rt);
+}
+
+/// What the readout says.
+fn said(rt: &Runtime<State>) -> Option<String> {
+    let status = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "status" && !e.exiting);
+    status.and_then(|e| e.label)
+}
+
+/// A table's words, a line each.
+fn lines(rt: &Runtime<State>, table: &str) -> Vec<String> {
+    let [x, y, w, h] = rect(rt, table);
+    let inside = |r: [f32; 4]| r[0] >= x - 1.0 && r[0] < x + w && r[1] >= y - 1.0 && r[1] < y + h;
+    let mut words: Vec<(i32, i32, String)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| inside(e.rect) && e.opacity > 0.5)
+        .filter_map(|e| Some(((e.rect[1] / 8.0) as i32, e.rect[0] as i32, e.text?)))
+        .collect();
+    words.sort();
+    let mut out: Vec<(i32, String)> = Vec::new();
+    for (y, _, w) in words {
+        match out.last_mut() {
+            Some((at, line)) if y - *at <= 1 => *line = format!("{line} {w}"),
+            _ => out.push((y, w)),
+        }
+    }
+    out.into_iter().map(|(_, l)| l).collect()
+}
+
+/// A bot's message of these blocks, in its chat: the parts of row `m`, from 0.
+fn chat(blocks: &str) -> Runtime<State> {
+    let bot = BotId {
+        machine: "devbox".into(),
+        project: "shop".into(),
+    };
+    let part = |b: Json| Part {
+        block: link::blocks::read(b),
+        ..Part::default()
+    };
+    let parts: Vec<Part> = Json::parse_str(blocks)
+        .unwrap()
+        .items()
+        .unwrap()
+        .map(part)
+        .collect();
+    assert!(parts.iter().all(|p| p.block.is_some()));
+    let message = Message {
+        id: "m".into(),
+        seq: 1,
+        author: Author::Lead,
+        parts,
+        ..Message::default()
+    };
+    let mut s = State::default();
+    s.apply(Event::Bots(vec![Bot {
+        id: bot.clone(),
+        title: "Shop".into(),
+        ..Bot::default()
+    }]));
+    s.apply(Event::Opened(bot.clone()));
+    s.apply(Event::Page {
+        bot,
+        messages: vec![message],
+        more: false,
+    });
+    let mut rt = Runtime::new(s, ui::view, (1000.0, 1600.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    rt
+}
+
+fn texts(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
+}
+
+#[test]
+fn a_chats_chart_is_a_reports() {
+    let mut rt = chat(
+        r#"[{"v":1,"kind":"chart","chart":"bar","title":"Days","x":["Mon","Tue"],"series":[{"name":"Runs","values":[3,4]}]},
+        {"v":1,"kind":"chart","x":["a"],"series":[{"name":"n","values":[7]},{"name":"n","values":[8]}]}]"#,
+    );
+    let [x, y, w, h] = rect(&rt, "m.0/plot");
+    rt.pointer_move(x + w * 0.9, y + h / 2.0);
+    settle(&mut rt);
+    assert_eq!(said(&rt).as_deref(), Some("Tue, 4"));
+    rt.pointer_move(1.0, 1.0);
+    settle(&mut rt);
+    assert!(rt.presented("m.0/said").is_none());
+    press(&mut rt, "m.0/view/table");
+    assert_eq!(lines(&rt, "m.0/table")[1..], ["Mon 3", "Tue 4"]);
+
+    let all = texts(&rt);
+    assert!(
+        all.iter()
+            .any(|t| t == "Couldn't draw this chart: two series are named \"n\"."),
+        "{all:#?}"
+    );
+    assert_eq!(
+        lines(&rt, "m.1/table").last().map(String::as_str),
+        Some("a 7 8")
+    );
+}
+
+#[test]
+fn a_chats_table_fills_its_card_and_copies_as_cells() {
+    let mut rt = chat(
+        r#"[{"v":1,"kind":"table","columns":["Check","Runs"],"rows":[["unit","1,204"],["e2e","212"]]}]"#,
+    );
+    let [x, y, w, h] = rect(&rt, "m.0/table");
+    let of = |rt: &Runtime<State>, s: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(s))
+            .unwrap()
+            .rect
+    };
+    let last = of(&rt, "212");
+    assert!(
+        (last[0] + last[2] - (x + w - 12.0)).abs() < 1.5,
+        "a number stands at the end of its column"
+    );
+    rt.pointer_down(x + 1.0, y + h * 0.5);
+    rt.pointer_move(x + w / 2.0, y + h * 0.7);
+    rt.pointer_move(x + w - 1.0, y + h * 0.85);
+    rt.pointer_up(x + w - 1.0, y + h * 0.85);
+    settle(&mut rt);
+    assert_eq!(rt.selected_text().as_deref(), Some("unit\t1,204\ne2e\t212"));
+}
+
+#[test]
+fn each_card_says_what_it_stands_for() {
+    let rt = chat(
+        r#"[{"v":1,"kind":"checklist","items":[{"text":"One","done":true},{"text":"Two","done":false}]},
+        {"v":1,"kind":"diff","pr":{"repo":"acme/shop","number":4}},
+        {"v":1,"kind":"preview","name":"a1","port":5173}]"#,
+    );
+    let all = texts(&rt);
+    for says in [
+        "Checklist",
+        "1 of 2 done",
+        "Pull request 4",
+        "acme/shop #4",
+        "Preview of port 5173",
+        "Port 5173",
+    ] {
+        assert!(all.iter().any(|t| t == says), "{says}: {all:#?}");
+    }
+}
+
+#[test]
+fn the_pointer_reads_a_chart_and_lets_go_of_it() {
+    let mut rt = window();
+    let [x, y, w, h] = rect(&rt, "r.1./plot");
+    rt.pointer_move(x + w * 0.9, y + h / 2.0);
+    settle(&mut rt);
+    assert_eq!(said(&rt).as_deref(), Some("Size, 34%"));
+    assert!(rt.presented("r.1./said").is_some());
+    rt.pointer_move(x + w * 0.9, y + h + 60.0);
+    settle(&mut rt);
+    assert_eq!(said(&rt), None);
+}
+
+#[test]
+fn the_keys_read_a_chart_and_a_heatmap() {
+    let mut rt = window();
+    rt.update(|_, tx| tx.focus("r.2./plot", true));
+    settle(&mut rt);
+    let day = said(&rt).expect("the last day");
+    assert!(day.contains("Web 1,310") && day.contains("App 14"), "{day}");
+    key(&mut rt, Key::Left);
+    assert!(said(&rt).unwrap().contains("Web 1,204"));
+    key(&mut rt, Key::Escape);
+    assert_eq!(said(&rt), None);
+
+    rt.update(|_, tx| tx.focus("r.3./plot", true));
+    settle(&mut rt);
+    assert_eq!(said(&rt).as_deref(), Some("Mon · Early, 1"));
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::End);
+    assert_eq!(said(&rt).as_deref(), Some("Tue · Late, 4"));
+}
+
+#[test]
+fn a_chart_turns_into_its_table_which_sorts_and_copies() {
+    let mut rt = window();
+    press(&mut rt, "r.1./view/table");
+    assert!(rt.presented("r.1./plot").is_none());
+    let table = "r.1./table";
+    assert_eq!(lines(&rt, table)[1..], ["Late 22%", "Lost 9%", "Size 34%"]);
+    press(&mut rt, "r.1./by1");
+    assert_eq!(lines(&rt, table)[1..], ["Size 34%", "Late 22%", "Lost 9%"]);
+    press(&mut rt, "r.1./by1");
+    assert_eq!(lines(&rt, table)[1..], ["Lost 9%", "Late 22%", "Size 34%"]);
+    press(&mut rt, "r.1./by1");
+    assert_eq!(lines(&rt, table)[1..], ["Late 22%", "Lost 9%", "Size 34%"]);
+
+    // From the first cell to the last, as a sheet takes it.
+    let [x, y, w, h] = rect(&rt, table);
+    let line = h / 4.0;
+    rt.pointer_down(x + 1.0, y + line * 1.5);
+    rt.pointer_move(x + w / 2.0, y + line * 2.5);
+    rt.pointer_move(x + w - 1.0, y + line * 3.5);
+    rt.pointer_up(x + w - 1.0, y + line * 3.5);
+    settle(&mut rt);
+    assert_eq!(
+        rt.selected_text().as_deref(),
+        Some("Late\t22%\nLost\t9%\nSize\t34%")
+    );
+
+    press(&mut rt, "r.1./view/chart");
+    assert!(rt.presented("r.1./plot").is_some());
+}
+
+#[test]
+fn a_broken_block_says_why_over_what_it_held() {
+    let rt = window();
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let has = |s: &str| texts.iter().any(|t| t.contains(s));
+    assert!(
+        has("Couldn't draw this chart: series \"Web\" has 1 value for 2 x labels."),
+        "{texts:#?}"
+    );
+    assert!(has("412"));
+    assert!(has("Couldn't draw these checks: items is empty."));
+}

@@ -54,11 +54,13 @@ pub fn named(dark: bool) -> &'static Theme {
 }
 
 impl Theme {
+    // The last shadow lies on top here, the first in CSS: the hairline comes last, or the others would darken it.
+
     /// Under a menu, a popover: a hairline and one soft, close shadow.
     pub fn menu_lift(&self, el: El) -> El {
-        el.box_shadow(ring(self.menu_edge))
+        el.box_shadow(drop(8.0, 20.0, -6.0, self.shadow))
             .box_shadow(drop(1.0, 2.0, 0.0, self.shadow.alpha(self.shadow.a / 2.0)))
-            .box_shadow(drop(8.0, 20.0, -6.0, self.shadow))
+            .box_shadow(ring(self.menu_edge))
     }
 
     /// Under a dialog or a sheet.
@@ -68,19 +70,19 @@ impl Theme {
         } else {
             (hex(0x0f17_200d), drop(12.0, 32.0, -16.0, hex(0x0f17_2024)))
         };
-        el.box_shadow(ring(self.sheet_edge))
+        el.box_shadow(far)
             .box_shadow(drop(1.0, 2.0, 0.0, near))
-            .box_shadow(far)
+            .box_shadow(ring(self.sheet_edge))
     }
 
     /// Under what floats over a chat (the composer, a capsule).
     pub fn glass_lift(&self, el: El) -> El {
         if self.dark {
-            el.box_shadow(drop(1.0, 2.0, 0.0, hex(0x0000_004d)))
-                .box_shadow(drop(8.0, 22.0, -6.0, hex(0x0000_0080)))
+            el.box_shadow(drop(8.0, 22.0, -6.0, hex(0x0000_0080)))
+                .box_shadow(drop(1.0, 2.0, 0.0, hex(0x0000_004d)))
         } else {
-            el.box_shadow(drop(1.0, 2.0, 0.0, hex(0x0f17_200a)))
-                .box_shadow(drop(12.0, 32.0, -12.0, hex(0x0f17_2029)))
+            el.box_shadow(drop(12.0, 32.0, -12.0, hex(0x0f17_2029)))
+                .box_shadow(drop(1.0, 2.0, 0.0, hex(0x0f17_200a)))
         }
     }
 }

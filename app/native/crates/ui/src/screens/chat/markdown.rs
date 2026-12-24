@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use link::calls::plan::refs;
 use rune_markdown::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -10,6 +11,8 @@ pub enum Mark {
     Italic,
     Struck,
     Code,
+    /// What an agent's or an order's id is called; its link opens it.
+    Name,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -18,6 +21,70 @@ pub struct Words {
     pub text: String,
     pub marks: Vec<(Range<usize>, Mark)>,
     pub links: Vec<(Range<usize>, String)>,
+}
+
+impl Words {
+    /// Each id that `name` knows, as its name.
+    fn name(&mut self, name: &impl Fn(&str) -> Option<String>) {
+        let all = &self.text;
+        let taken = |r: &Range<usize>| {
+            let within = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+            let code = self.marks.iter().any(|(o, m)| *m == Mark::Code && within(o));
+            code || self.links.iter().any(|(o, _)| within(o))
+        };
+        let found = refs::split(all).into_iter().filter_map(|part| match part {
+            refs::Part::Id(kind, id) if kind.named() => {
+                let at = id.as_ptr() as usize - all.as_ptr() as usize;
+                let range = at..at + id.len();
+                name(id).filter(|_| !taken(&range)).map(|n| (range, n))
+            }
+            _ => None,
+        });
+        let found: Vec<(Range<usize>, String)> = found.collect();
+        if found.is_empty() {
+            return;
+        }
+        let mut text = String::with_capacity(all.len() + 32 * found.len());
+        let (mut from, mut put) = (0, Vec::with_capacity(found.len()));
+        for (at, name) in &found {
+            text.push_str(&all[from..at.start]);
+            let start = text.len();
+            text.push_str(name);
+            put.push((start..text.len(), all[at.clone()].to_string()));
+            from = at.end;
+        }
+        text.push_str(&all[from..]);
+        let moved = |i: usize| {
+            let before = found.partition_point(|(r, _)| r.end <= i);
+            match found.get(before).filter(|(r, _)| r.start < i) {
+                Some(_) => put[before].0.start,
+                None if before == 0 => i,
+                None => put[before - 1].0.end + (i - found[before - 1].0.end),
+            }
+        };
+        let ranges = self.marks.iter_mut().map(|(r, _)| r);
+        for r in ranges.chain(self.links.iter_mut().map(|(r, _)| r)) {
+            *r = moved(r.start)..moved(r.end);
+        }
+        self.marks.extend(put.iter().map(|(r, _)| (r.clone(), Mark::Name)));
+        self.links.extend(put);
+        self.text = text;
+    }
+}
+
+/// The agents and orders the words speak of by id, by their names, each a link to its page.
+pub fn name(blocks: &mut [Block], by: &impl Fn(&str) -> Option<String>) {
+    for block in blocks {
+        match block {
+            Block::Para(w) | Block::Head(w) => w.name(by),
+            Block::List { items, .. } => items.iter_mut().for_each(|i| name(&mut i.blocks, by)),
+            Block::Quote(inner) => name(inner, by),
+            Block::Table { head, rows, .. } => {
+                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(|w| w.name(by));
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -238,9 +305,11 @@ fn span(events: &mut OffsetIter, tag: Tag, out: &mut Words) {
         Tag::Emphasis => out.marks.push((range, Mark::Italic)),
         Tag::Strikethrough => out.marks.push((range, Mark::Struck)),
         Tag::Link { dest_url, .. } => {
-            // A link's words may be shaped as code by themselves; a link reads as a link.
-            out.marks
-                .retain(|(r, m)| *m != Mark::Code || r.start < range.start);
+            // Words only shaped like code read as a link; words written as code stay code.
+            let text = &out.text;
+            out.marks.retain(|(r, m)| {
+                *m != Mark::Code || r.start < range.start || !is_machine(&text[r.clone()])
+            });
             out.links.push((range, dest_url.into_owned()));
         }
         _ => {}
@@ -380,6 +449,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_agents_name_stands_where_its_id_was() {
+        let by = |id: &str| (id == "T5").then(|| "Write the share route".to_string());
+        let mut blocks = read("T5 has **all of** it, T9 not, and `T5` is code; T5 [ends](https://x.dev).");
+        name(&mut blocks, &by);
+        let Block::Para(w) = &blocks[0] else { panic!("{blocks:?}") };
+        assert_eq!(
+            w.text,
+            "Write the share route has all of it, T9 not, and T5 is code; Write the share route ends."
+        );
+        let names = w.marks.iter().filter(|(_, m)| *m == Mark::Name).map(|(r, _)| &w.text[r.clone()]);
+        assert_eq!(names.collect::<Vec<_>>(), ["Write the share route"; 2]);
+        // What stood after a name is still what it was.
+        let of = |mark: Mark| w.marks.iter().find(|(_, m)| *m == mark).map(|(r, _)| &w.text[r.clone()]);
+        assert_eq!((of(Mark::Strong), of(Mark::Code)), (Some("all of"), Some("T5")));
+        let links: Vec<_> = w.links.iter().map(|(r, to)| (&w.text[r.clone()], to.as_str())).collect();
+        assert!(links.contains(&("ends", "https://x.dev")) && links.contains(&("Write the share route", "T5")));
+    }
+
+    #[test]
     fn a_message_is_read_into_its_blocks() {
         let blocks = read(
             "## Plan\nFirst line\nsecond, with `code`, **bold** and [a link](https://x.dev).\n\n- [x] done\n- two\n  1. nested\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| x | 12% |\n\n> said",
@@ -424,6 +512,7 @@ mod tests {
         };
         assert_eq!(code("commit 3f9ab21c, see chat_history."), ["3f9ab21c", "chat_history"]);
         assert_eq!(code("run <id> now"), ["<id>"]);
+        assert_eq!(code("[`artifact:a`](artifact:a) [chat_history](https://x.dev)"), ["artifact:a"]);
         assert!(code("up-to-date, README.md, 1.2.3, e.g. e-mail, well-known 1234567").is_empty());
     }
 }

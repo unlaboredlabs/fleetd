@@ -5,12 +5,15 @@ use std::cell::RefCell;
 
 use link::chat::{Answer, People, answer, message};
 use link::json::Json;
-use link::model::{Bot, BotId, Conn, Event, Person, Section, Workspace};
+use link::model::{
+    Author, Bot, BotId, Conn, Event, Message, Notice, Person, Section, Tone, Turn, Workspace,
+};
 use link::row::{Row, latest_of};
 use link::shapes::{ChatState, MessageIn, PersonIn, ProjectIn, StatusRow};
 use link::wire::{Time, Wire};
 use rune::Tx;
 use ui::State;
+use ui::screens::chat::turn::Step;
 
 struct Known(Vec<PersonIn>);
 
@@ -215,6 +218,11 @@ pub fn load(name: &str, open: &str) -> State {
     s
 }
 
+/// The hub's answers to what the window asks for once it is up, each at its time in milliseconds.
+pub fn answers(events: Vec<(f64, Event)>) {
+    LATER.set((None, events));
+}
+
 /// Gives the window what has come due. The clock starts with the first call.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     LATER.with_borrow_mut(|(start, later)| {
@@ -306,7 +314,93 @@ fn many() -> State {
     s
 }
 
+/// A question just asked, and what stands beside the bot while its answer waits.
+fn waits(s: &mut State, change: impl FnOnce(&mut Turn, i64) -> Option<Step>) {
+    *s = load("typical", "storefront");
+    let now = s.shell.now.unwrap_or_default();
+    let open = s.open.clone().unwrap_or_default();
+    let mut turn = Turn::default();
+    let step = change(&mut turn, now);
+    let mut bots = s.bots.clone();
+    for b in bots.iter_mut().filter(|b| b.id == open) {
+        b.working = step.is_some();
+    }
+    s.screens.chat.beside.step = step;
+    s.apply(Event::Turns(vec![(open.clone(), turn)]));
+    s.apply(Event::Bots(bots));
+    let last = s.messages.last().map_or(1, |m| m.seq);
+    let message = Message {
+        id: "asked".into(),
+        seq: last + 1,
+        at: now - 60_000,
+        author: Author::Human,
+        mine: true,
+        text: "Can you make the gift card field accept codes with spaces?".into(),
+        ..Message::default()
+    };
+    s.apply(Event::Message {
+        bot: open,
+        message: Box::new(message),
+    });
+}
+
 pub const ALL: &[crate::Scene] = &[
+    ("turn-thinking", |s| waits(s, |_, _| Some(Step::Thinking))),
+    ("turn-step", |s| {
+        waits(s, |_, _| Some(Step::Doing("Editing discounts.ts".into())));
+    }),
+    ("turn-writing", |s| {
+        waits(s, |_, _| Some(Step::Writing(1240)))
+    }),
+    ("turn-starting", |s| {
+        waits(s, |_, now| {
+            Some(Step::Starting(Some("files".into()), Some(now - 4000)))
+        });
+    }),
+    ("turn-slow", |s| {
+        waits(s, |_, now| Some(Step::Starting(None, Some(now - 65_000))));
+    }),
+    ("turn-failed", |s| {
+        waits(s, |_, now| {
+            Some(Step::Failed {
+                why: "no computer was free".into(),
+                retry: Some(now + 24_000),
+                free: None,
+            })
+        });
+    }),
+    ("turn-retrying", |s| {
+        waits(s, |_, now| {
+            Some(Step::Retrying("overloaded".into(), now - 40_000, None))
+        });
+    }),
+    ("turn-held", |s| {
+        waits(s, |turn, _| {
+            turn.blocked = Some("No machine that runs agents is online".into());
+            None
+        });
+    }),
+    ("turn-model", |s| {
+        waits(s, |turn, _| {
+            turn.blocked = Some("Connect a model to start".into());
+            None
+        });
+    }),
+    ("turn-stopped", |s| {
+        waits(s, |turn, now| {
+            turn.over = Some(now);
+            turn.notice = Some(Notice {
+                label:
+                    "The bot stopped: its account is signed out. Sign in again under AI & models."
+                        .into(),
+                tone: Tone::Danger,
+                ends: true,
+                at: now,
+                ..Notice::default()
+            });
+            None
+        });
+    }),
     ("typical", |s| *s = load("typical", "storefront")),
     ("long", |s| *s = load("chat-long", "storefront")),
     // `bench/answers.ts` writes it.

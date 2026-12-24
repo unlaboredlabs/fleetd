@@ -58,6 +58,11 @@ impl Held {
         self.pages.get(&self.of)
     }
 
+    /// One agent's, as far as they were read.
+    pub fn with(&self, agent: &str) -> &[Letter] {
+        self.pages.get(&Some(agent.into())).map_or(&[], |p| &p.all)
+    }
+
     pub fn hear(&mut self, of: Who, before: Option<&str>, got: Got<Letters>) {
         let got = got.map(|page| {
             let last = page.messages.iter().map(Letter::number).min();
@@ -437,14 +442,16 @@ pub fn card(s: &App, look: &Look, m: &Letter, me: &str) -> El {
         }
     };
     let arrow = if sent { &icons::ARROW_UP_RIGHT } else { &icons::ARROW_DOWN_LEFT };
+    // Beside the first line of the names when they take more.
+    let first = |el: El| row().h(18.0).items_center().child(el);
     let head = row()
-        .items_center()
+        .items_start()
         .gap(8.0)
         .mb(2.0)
-        .child(icon(arrow, 13.0, t.faint))
-        .child(quiet(if sent { "To" } else { "From" }))
+        .child(first(icon(arrow, 13.0, t.faint)))
+        .child(first(quiet(if sent { "To" } else { "From" })))
         .child(row().flex_wrap().gap(4.0).grow(1.0).min_w(0.0).children(peers))
-        .child(parts::clock(look, m.at.0));
+        .child(first(parts::clock(look, m.at.0)));
     let id = m.id.clone();
     let words = parts::said(s, &bot, &m.text, theme::md(), t.text)
         .wrap_anywhere()

@@ -15,7 +15,9 @@ use crate::calls::approvals::Done;
 use crate::chat::{self, Answer, People as _, Stamp};
 use crate::conn::{CALL_TIMEOUT, CallError, Io};
 use crate::json::{Json, Obj};
-use crate::model::{self, Bot, BotId, Command, Event, Machine, Message, Section};
+use crate::model::{
+    self, Bot, BotId, Command, Event, Machine, Message, Notice, Section, Tone, Turn,
+};
 use crate::outbox::{Outbox, Step};
 use crate::row::{Row, id_json, latest_of, lineless};
 use crate::shapes::*;
@@ -39,7 +41,6 @@ const PINS: usize = 9;
 /// The longest side of a picture as it is shown.
 const PREVIEW: u64 = 720;
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
-const FILE_PIECE: u64 = 512 * 1024;
 
 /// What a call's answer is for.
 pub enum Tag {
@@ -55,8 +56,9 @@ pub enum Tag {
     Send(String),
     Piece(String),
     Image(String),
-    Save(BotId, String, PathBuf, u64),
     Stop(BotId),
+    StartNow(BotId),
+    Restart(BotId),
     Work(BotId),
     Agents(BotId, Vec<model::Order>),
     /// A call made through a `Handle`; the requests' list is read by the rows too.
@@ -147,6 +149,8 @@ pub struct Space {
     pub features: Vec<String>,
     machines: Vec<Machine>,
     rows: Vec<Row>,
+    turns: BTreeMap<BotId, Turn>,
+    turned: bool,
     pins: Vec<BotId>,
     sections: Vec<Section>,
     requests: Option<Vec<Request>>,
@@ -211,6 +215,8 @@ impl Space {
             features: Vec::new(),
             machines: Vec::new(),
             rows: Vec::new(),
+            turns: BTreeMap::new(),
+            turned: false,
             pins: Vec::new(),
             sections: Vec::new(),
             requests: None,
@@ -351,6 +357,18 @@ impl Space {
                     .end();
                 io.call("chat_stop", &input, CALL_TIMEOUT, Tag::Stop(bot));
             }
+            Command::StartNow(bot) => {
+                let input = format!(r#"{{"projectRef":{}}}"#, id_json(&bot));
+                io.call("chat_start_now", &input, CALL_TIMEOUT, Tag::StartNow(bot));
+            }
+            Command::Restart(bot) => {
+                let input = Obj::new()
+                    .str("machineId", &bot.machine)
+                    .str("projectId", &bot.project)
+                    .raw("leadRestart", "true")
+                    .end();
+                io.call("project_set", &input, CALL_TIMEOUT, Tag::Restart(bot));
+            }
             Command::Send {
                 bot,
                 client_id,
@@ -377,11 +395,6 @@ impl Space {
                     self.images.entry(attachment).or_insert(false);
                 }
             },
-            Command::Save {
-                bot,
-                attachment,
-                to,
-            } => self.save_from(io, bot, attachment, to, 0),
             _ => {}
         }
     }
@@ -498,6 +511,7 @@ impl Space {
             self.rows.push(row);
         }
         for state in list("chats").filter_map(ChatState::wire) {
+            self.turn(&state, None);
             if let Some(row) = self.row(&state.bot) {
                 row.chat(state);
             }
@@ -594,6 +608,26 @@ impl Space {
                     io.resync();
                 }
                 return self.state(state, at.0);
+            }
+            "chat.activity" => {
+                let Some(said) = Said::wire(data) else { return };
+                let at = word("at").and_then(|t| Time::parse(&t));
+                let at = at.unwrap_or(Time::now()).0;
+                let turn = self.turns.entry(said.bot).or_default();
+                if said.ends {
+                    turn.over = turn.over.max(Some(at));
+                }
+                turn.notice = Some(Notice {
+                    label: said.label,
+                    detail: said.detail.unwrap_or_default(),
+                    tone: tone(said.tone.as_deref()),
+                    ends: said.ends,
+                    at,
+                    live: true,
+                });
+                self.turned = true;
+                self.changed = true;
+                return;
             }
             "chat.pins" | "chat.sections" | "chat.reads" => {
                 let theirs = data.get("personId").and_then(Json::str);
@@ -738,9 +772,41 @@ impl Space {
         }
     }
 
+    /// What a chat's state says of its turn. `at`: it is news of that time, in which a turn seen to stop has ended.
+    fn turn(&mut self, state: &ChatState, at: Option<i64>) {
+        let ran = self.rows.iter().any(|r| r.bot == state.bot && r.working);
+        let stopped = at.filter(|_| ran && !state.working);
+        let turn = self.turns.entry(state.bot.clone()).or_default();
+        turn.asleep = state.asleep;
+        turn.said = state.idle.is_some();
+        turn.ended = state
+            .idle
+            .as_ref()
+            .map(|t| t.0)
+            .max(stopped)
+            .max(turn.ended);
+        turn.over = state.over.as_ref().map(|t| t.0).max(turn.over);
+        turn.order.clone_from(&state.order);
+        if let Some(n) = &state.notice
+            && turn.notice.as_ref().is_none_or(|was| was.at < n.at.0)
+        {
+            turn.notice = Some(Notice {
+                label: n.label.clone(),
+                detail: String::new(),
+                tone: tone(Some(&n.tone)),
+                ends: true,
+                at: n.at.0,
+                live: false,
+            });
+        }
+        self.turned = true;
+        self.changed = true;
+    }
+
     fn state(&mut self, state: ChatState, at: i64) {
         let bot = state.bot.clone();
         let working = state.working;
+        self.turn(&state, Some(at));
         if let Some(row) = self.row(&bot) {
             row.chat(state);
             if row.stale() {
@@ -882,9 +948,14 @@ impl Space {
                     return;
                 };
                 for s in status.rows.into_iter().chain(status.row) {
+                    let blocked = (s.state == "blocked").then(|| s.reason.unwrap_or_default());
+                    let turn = self.turns.entry(s.bot.clone()).or_default();
+                    turn.moved = s.moved;
+                    turn.blocked.clone_from(&blocked);
+                    self.turned = true;
                     if let Some(row) = self.row(&s.bot) {
                         row.running = s.running;
-                        row.blocked = (s.state == "blocked").then(|| s.reason.unwrap_or_default());
+                        row.blocked = blocked;
                     }
                 }
                 self.touch();
@@ -921,6 +992,11 @@ impl Space {
                     if let (Some(raw), Some(bot)) = (json.get("message"), bot)
                         && let Some(m) = MessageIn::wire(raw)
                     {
+                        let held = json.get("leadWaiting").and_then(Json::str);
+                        let turn = self.turns.entry(bot.clone()).or_default();
+                        turn.held = held.map(|why| (m.id.clone(), why.into_owned()));
+                        self.turned = true;
+                        self.changed = true;
                         self.message(bot, raw, m);
                     }
                 }
@@ -934,11 +1010,24 @@ impl Space {
                 self.unsent(failed);
             }
             Tag::Image(name) => self.image(name, answer, dropped),
-            Tag::Save(bot, id, to, at) => self.saved(io, bot, id, to, at, answer),
             Tag::Stop(bot) => {
                 if let Err(e) = answer {
                     self.say(Event::NotStopped(bot, e.message));
                 }
+            }
+            Tag::StartNow(bot) => {
+                let result = answer.map_err(|e| e.message).map(|json| {
+                    let started = json.get("started").is_some_and(|v| v.raw() == "true");
+                    let next = json.get("next").and_then(Json::str);
+                    let next = next.map(|n| n.trim().to_string());
+                    let next = next.filter(|n| !n.is_empty());
+                    (!started).then(|| next.unwrap_or_else(|| "Nothing to retry".into()))
+                });
+                self.say(Event::Asked(bot, result));
+            }
+            Tag::Restart(bot) => {
+                let result = answer.map(|_| None).map_err(|e| e.message);
+                self.say(Event::Asked(bot, result));
             }
             Tag::Work(bot) => {
                 let Some(board) = answer.ok().and_then(Board::wire) else {
@@ -1267,68 +1356,14 @@ impl Space {
         });
     }
 
-    fn save_from(&mut self, io: &mut Io<Tag>, bot: BotId, id: String, to: PathBuf, at: u64) {
-        let input = Obj::new()
-            .raw("projectRef", &id_json(&bot))
-            .str("attachmentId", &id)
-            .num("offset", at)
-            .num("length", FILE_PIECE)
-            .end();
-        let tag = Tag::Save(bot, id, to, at);
-        io.call("attachment_get", &input, FILE_TIMEOUT, tag);
-    }
-
-    /// A piece of a file the person saves: written beside its place, and put there once it is whole.
-    fn saved(
-        &mut self,
-        io: &mut Io<Tag>,
-        bot: BotId,
-        attachment: String,
-        to: PathBuf,
-        at: u64,
-        answer: Result<Json<'_>, CallError>,
-    ) {
-        use std::io::{Seek, Write};
-        let mut part = to.clone().into_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let words = |e: std::io::Error| e.to_string();
-        let write = |json: Json<'_>| -> Result<Option<u64>, String> {
-            let got = Bytes::wire(json).ok_or("The workspace sent no file.")?;
-            let bytes = b64::decode(&got.data).ok_or("The workspace sent no file.")?;
-            // Without an offset it is the whole file, from a hub that knows no pieces.
-            let from = got.offset.map_or(0, |_| at);
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(from == 0)
-                .open(&part)
-                .map_err(words)?;
-            file.seek(std::io::SeekFrom::Start(from)).map_err(words)?;
-            file.write_all(&bytes).map_err(words)?;
-            let next = from + bytes.len() as u64;
-            if next < got.bytes && !bytes.is_empty() && got.offset.is_some() {
-                return Ok(Some(next));
-            }
-            drop(file);
-            std::fs::rename(&part, &to).map_err(words)?;
-            Ok(None)
-        };
-        let result = match answer.map_err(|e| e.message).and_then(write) {
-            Ok(Some(next)) => return self.save_from(io, bot, attachment, to, next),
-            Ok(None) => Ok(()),
-            Err(why) => {
-                let _ = std::fs::remove_file(&part);
-                Err(why)
-            }
-        };
-        self.say(Event::Saved { attachment, result });
-    }
-
     // ---- Its own work ----
 
     /// Everything that had come is in: the window hears what is different.
     pub fn settled(&mut self) {
+        if std::mem::take(&mut self.turned) {
+            let turns = self.turns.iter().map(|(b, t)| (b.clone(), t.clone()));
+            self.say(Event::Turns(turns.collect()));
+        }
         if std::mem::take(&mut self.changed) {
             let bots = self.bots();
             if bots != self.shown {
@@ -1594,6 +1629,14 @@ fn history(bot: &BotId, with: &[(&str, u64)]) -> String {
             o.num(k, *v)
         })
         .end()
+}
+
+fn tone(word: Option<&str>) -> Tone {
+    match word {
+        Some("warning") => Tone::Warning,
+        Some("danger") => Tone::Danger,
+        _ => Tone::Quiet,
+    }
 }
 
 /// Events after which a bot's row in `status_get` can read differently.
