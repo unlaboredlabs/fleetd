@@ -124,6 +124,23 @@ pub fn typed(input: &str) -> Result<Origin, &'static str> {
     Ok(origin(parts, tls))
 }
 
+/// A file's address: where it is, and what to ask for there. https, or http on this computer alone.
+pub fn file(input: &str) -> Option<(Origin, String)> {
+    let parts = split(input)?;
+    let tls = match parts.scheme? {
+        "https" => true,
+        "http" if matches!(&*parts.host, "127.0.0.1" | "localhost") => false,
+        _ => return None,
+    };
+    let rest = parts.rest.split('#').next()?;
+    if parts.user || !rest.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+        return None;
+    }
+    let slash = if rest.starts_with('/') { "" } else { "/" };
+    let path = format!("{slash}{rest}");
+    Some((origin(parts, tls), path))
+}
+
 /// Exactly an origin, as a service's own answers name one: https, nothing after the host. `local`: a test build, which
 /// takes http on 127.0.0.1 too.
 pub fn service(input: &str, local: bool) -> Option<Origin> {
