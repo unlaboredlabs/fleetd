@@ -45,7 +45,7 @@ pub enum Sign {
 static NO_WAY_BACK: Icon = Icon {
     name: "no-way-back",
     view: 24.0,
-    body: r#"<path d="M3.5 4.5v4.75h4.75"/><path d="M3.9 9.2a8.6 8.6 0 1 1-.4 4.3"/><path d="m9.75 9.75 4.75 4.75m0-4.75-4.75 4.75"/>"#,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5v4.75h4.75"/><path d="M3.9 9.2a8.6 8.6 0 1 1-.4 4.3"/><path d="m9.75 9.75 4.75 4.75m0-4.75-4.75 4.75"/></g>"#,
 };
 
 impl Sign {
@@ -160,7 +160,9 @@ impl Paper<'_> {
         let face = self.s.asking().map(|bot| {
             let look = face::Look::new(&bot.id.project, &bot.color, &bot.shape);
             // A bot's face sits high in its box: down to the middle of the words.
-            face::bot(cx, &look, Mood::Idle, 20.0).mt(1.0)
+            rune::el()
+                .size(20.0, 20.0)
+                .child(face::bot(cx, &look, Mood::Idle, 20.0).absolute(0.0, 1.0))
         });
         row()
             .w_full()
@@ -239,6 +241,7 @@ impl Paper<'_> {
             .clip_rounded(radius::CARD)
             .fill(t.raised)
             .border(1.0, t.border)
+            .padding(1.0)
     }
 
     /// The bot's own words, as the bot's. A long one reads as a page does, its first sentence over the rest.
@@ -679,7 +682,7 @@ impl Line<'_> {
                 .min(p.wide * 0.6)
                 .ceil();
             let el = text(words)
-                .font(theme::md().mono().medium())
+                .font(theme::md().mono())
                 .color(if p.done { t.quiet } else { t.text })
                 .w(wide)
                 .truncate()

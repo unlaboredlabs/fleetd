@@ -22,8 +22,7 @@ macro_rules! screens {
         }
 
         pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
-            // Without a workspace to show, or one this app can't talk to, that comes first.
-            match trouble::gate(s).unwrap_or(s.screen) {
+            match shown(s) {
                 $(Screen::$name => $folder::view(s, cx),)*
             }
         }
@@ -52,6 +51,11 @@ screens! {
     time: Time,
     sessions: Sessions,
     machines: Machines,
+}
+
+/// The screen on show. Without a workspace to show, or one this app can't talk to, that comes first.
+pub fn shown(s: &crate::State) -> Screen {
+    trouble::gate(s).unwrap_or(s.screen)
 }
 
 /// A screen that isn't built yet says so.

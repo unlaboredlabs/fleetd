@@ -134,13 +134,16 @@ mod tests {
         assert_eq!(linux(Menu::Edit), "Find in Chat");
         assert_eq!(
             linux(Menu::Help),
-            "fleetd on GitHub, Docs, -, Report a Problem…, Reveal Logs, Copy Diagnostics, -, Check for Updates…, About fleetd native"
+            "fleetd on GitHub, Docs, -, Report a Problem…, Reveal Logs, Copy Diagnostics, -, Open Source Licences, -, Check for Updates…, About fleetd native"
         );
     }
 
     #[test]
     fn whats_missing_leaves_no_line_behind() {
-        let some = now(&State::default());
+        let some = std::array::from_fn(|i| match ALL[i].command {
+            Command::Quit | Command::FullScreen => On::Yes,
+            _ => On::Hidden,
+        });
         assert_eq!(read(&some, false, Menu::File), "Quit");
         assert_eq!(read(&some, false, Menu::View), "Toggle Full Screen");
         assert_eq!(read(&some, false, Menu::Edit), "");

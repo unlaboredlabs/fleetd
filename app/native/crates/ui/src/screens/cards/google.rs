@@ -60,7 +60,7 @@ pub fn sheet(p: &Paper, ask: &GoogleAsk) -> El {
                 style.weight = theme::md().weight;
                 style
             }
-            TitleAs::Id => theme::md().mono().medium(),
+            TitleAs::Id => theme::md().mono().medium().lh(24.0),
         };
         let quiet = *how == TitleAs::Quiet;
         let title = p.title(style, |s| p.long(s, "title", words, false));

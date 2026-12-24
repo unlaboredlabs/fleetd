@@ -257,7 +257,9 @@ pub fn card(s: &State, message: &Message, cx: &mut Cx<State>) -> Option<El> {
         now,
         wide: cards.wide.unwrap_or(WIDTH),
     };
-    let folded = (how.filter(|_| !p.stays))
+    // A proposed bot's card stays as it is answered, and becomes the bot.
+    let folds = !p.stays && !matches!(item.about, About::Bot(_));
+    let folded = (how.filter(|_| folds))
         .map(|(tone, words)| frame::folded(p.t, p.request, tone, words, own.opened));
     if folded.is_some() && !own.opened {
         return folded;

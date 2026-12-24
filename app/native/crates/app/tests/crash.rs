@@ -53,7 +53,11 @@ fn both_kinds_of_crash_say_why_and_keep_the_draft() {
     run(&home, "panic");
     let log = read("app.log");
     assert!(log.contains("crash: SIGSEGV"), "{log}");
-    assert!(log.contains("in libc"), "{log}");
+    // Where it broke, and the call of ours that led there.
+    assert!(log.contains(" in lib"), "{log}");
+    let crash = log.split("crash: ").nth(1).unwrap_or_default();
+    let crash = crash.split("panic: ").next().unwrap_or_default();
+    assert!(crash.contains("frame fleetd-native+"), "{log}");
 
     for secret in [
         "own words",

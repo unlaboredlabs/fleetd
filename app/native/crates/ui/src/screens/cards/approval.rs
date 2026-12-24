@@ -572,7 +572,7 @@ fn sends(p: &Paper, call: &Call) -> Vec<El> {
         };
         let mut rest: Vec<El> = (call.rest.iter())
             .map(|(name, value)| {
-                p.line(style.clone(), |s| {
+                p.line(style, |s| {
                     s.quiet(|s| {
                         s.exact(&spoken(name), false).own(" ");
                     })

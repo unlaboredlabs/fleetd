@@ -72,7 +72,7 @@ pub fn picture(p: &Paper, attachment: &str) -> El {
     };
     col()
         .w_full()
-        .gap(4.0)
+        .gap(6.0)
         .child(picture)
         .child(text("What the page shows").font(theme::xs()).color(t.quiet))
 }

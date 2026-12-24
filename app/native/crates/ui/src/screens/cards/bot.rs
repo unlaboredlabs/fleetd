@@ -238,7 +238,7 @@ fn words(p: &Paper, made: &Proposal, line: Option<(Option<Tone>, String)>) -> El
                 .split('/')
                 .next()
                 .is_some_and(|host| host.contains('.'));
-            let mut name = Say::new(t, quiet.clone(), t.text, false);
+            let mut name = Say::new(t, quiet, t.text, false);
             name.exact(&words, true);
             sub.children((p.wide > 400.0).then(|| text("New bot on").font(quiet).color(t.quiet)))
                 .children(github.then(|| rune::icon(&GITHUB, 14.0).color(t.text).a11y_hidden()))

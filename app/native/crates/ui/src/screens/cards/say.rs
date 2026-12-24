@@ -14,6 +14,10 @@ const MEDIUM: f32 = 500.0;
 const STRONG: f32 = 600.0;
 
 /// How the next words look; what isn't said is as the rest.
+/// The spaces beside a code's chip and beside a mark's.
+const THIN: char = '\u{2009}';
+const HAIR: char = '\u{200a}';
+
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     color: Option<Color>,
@@ -120,19 +124,30 @@ impl Say {
         )
     }
 
+    /// A chip is wider than its letters: a little space keeps it off its neighbours.
+    fn apart_from(&mut self, space: char) -> &mut Self {
+        if !self.text.is_empty() {
+            self.text.push(space);
+        }
+        self
+    }
+
     /// A text as written, with its marks. `lines`: a body or a block, whose line breaks break the line.
     pub fn marks(&mut self, text: &str, lines: bool) -> &mut Self {
         for piece in pieces(text, lines) {
             match piece {
                 Piece::Text(text) => self.own(&text),
-                Piece::Mark(mark) => self.with(
-                    |l| l.mark = true,
-                    |s| {
-                        s.isolated(Direction::Ltr, |s| {
-                            s.own(&mark);
-                        });
-                    },
-                ),
+                Piece::Mark(mark) => {
+                    self.apart_from(HAIR).with(
+                        |l| l.mark = true,
+                        |s| {
+                            s.isolated(Direction::Ltr, |s| {
+                                s.own(&mark);
+                            });
+                        },
+                    );
+                    self.apart_from(HAIR)
+                }
             };
         }
         self
@@ -188,7 +203,8 @@ impl Say {
     }
 
     pub fn code(&mut self, say: impl FnOnce(&mut Self)) -> &mut Self {
-        self.with(|l| l.code = true, say)
+        self.apart_from(THIN).with(|l| l.code = true, say);
+        self.apart_from(THIN)
     }
 
     /// A path, a tool or a variable in fleetd's sentence.
@@ -351,9 +367,9 @@ mod tests {
     fn a_hidden_character_is_its_mark_and_splits_the_isolate_around_it() {
         let mut s = say();
         s.own("on ").exact("ab\u{202e}cd", true);
-        assert_eq!(s.text, "on ab⟨U+202E⟩cd");
+        assert_eq!(s.text, "on ab\u{200a}⟨U+202E⟩\u{200a}cd");
         let ranges: Vec<_> = s.isolates.iter().map(|(r, _)| &s.text[r.clone()]).collect();
-        assert_eq!(ranges, ["ab", "⟨U+202E⟩", "cd"]);
+        assert_eq!(ranges, ["ab\u{200a}", "⟨U+202E⟩", "\u{200a}cd"]);
         assert!(
             s.looks
                 .iter()
@@ -368,7 +384,7 @@ mod tests {
             s.own("“").prose("a `b\u{200b}` c").own("”");
         });
         assert!(s.looks.windows(2).all(|w| w[0].0.end <= w[1].0.start));
-        assert_eq!(s.text, "“a b⟨U+200B⟩ c”");
+        assert_eq!(s.text, "“a \u{2009}b\u{200a}⟨U+200B⟩\u{200a}\u{2009} c”");
     }
 
     #[test]
