@@ -39,13 +39,17 @@ describe("macPersonalScreen.m security invariants", () => {
     expect(helperSrc).toContain("layer >= mainMenuWindowLevel");
   });
 
-  it("refuses clicks on protected layer-0 windows beneath non-layer-0 system overlays (macOS 27 Dock layer 20)", () => {
+  it("refuses clicks on protected windows beneath pass-through system overlays without blocking other apps' menus or floating panels", () => {
     const structStart = helperSrc.indexOf("typedef struct {\n  int layer;");
     const structEnd = helperSrc.indexOf("static BOOL hitListBlocksPoint(");
     expect(structStart).toBeGreaterThan(0);
     expect(structEnd).toBeGreaterThan(structStart);
     const windowStruct = helperSrc.slice(structStart, structEnd);
     const hitListFn = extractCFunction(helperSrc, "static BOOL hitListBlocksPoint(");
+
+    // Ensure topmostWindowAtPoint skips only pass-through system overlays, not interactive floating panels.
+    expect(helperSrc).toContain("if (filterPid == 0 && isPassThroughSystemOverlay(info, layer, pid, rect)) continue;");
+    expect(helperSrc).not.toContain("if (filterPid == 0 && layer != 0) continue;");
 
     const harness = [
       "#include <stddef.h>",
@@ -56,25 +60,32 @@ describe("macPersonalScreen.m security invariants", () => {
       hitListFn,
       "int main(void) {",
       "  BOOL anyProt = NO;",
-      "  // 1. macOS 27: full-screen Dock overlay at layer 20 above fleetd at layer 0 -> must block.",
-      "  const WindowAtPoint macos27Fleetd[] = { { 20, NO }, { 0, YES } };",
-      "  if (!hitListBlocksPoint(macos27Fleetd, 2, YES, 24, &anyProt) || !anyProt) return 1;",
-      "  if (!hitListBlocksPoint(macos27Fleetd, 2, NO, 24, &anyProt) || !anyProt) return 2;",
-      "  // 2. Unprotected app at layer 0 in front of fleetd at layer 0 beneath Dock layer 20 -> allow, but record anyProt=YES for AX-error fail-closed.",
-      "  const WindowAtPoint otherOnTop[] = { { 20, NO }, { 0, NO }, { 0, YES } };",
+      "  // 1. macOS 27: full-display Dock overlay (layer 20, pass-through) and cursor sprite above fleetd (layer 0) -> must block.",
+      "  const WindowAtPoint macos27Fleetd[] = { { 2147483630, NO, YES }, { 20, NO, YES }, { 0, YES, NO } };",
+      "  if (!hitListBlocksPoint(macos27Fleetd, 3, YES, 24, &anyProt) || !anyProt) return 1;",
+      "  if (!hitListBlocksPoint(macos27Fleetd, 3, NO, 24, &anyProt) || !anyProt) return 2;",
+      "  // 2. Unprotected app at layer 0 in front of fleetd beneath Dock overlay -> allow, anyProt=YES for AX-error fail-closed.",
+      "  const WindowAtPoint otherOnTop[] = { { 20, NO, YES }, { 0, NO, NO }, { 0, YES, NO } };",
       "  if (hitListBlocksPoint(otherOnTop, 3, YES, 24, &anyProt) || !anyProt) return 3;",
-      "  // 3. Unprotected app alone beneath Dock layer 20 -> allow, anyProt=NO.",
-      "  const WindowAtPoint otherOnly[] = { { 20, NO }, { 0, NO } };",
-      "  if (hitListBlocksPoint(otherOnly, 2, YES, 24, &anyProt) || anyProt) return 4;",
-      "  // 4. Empty menu bar (layer 24) blocks when fleetd is frontmost, allows when another app is frontmost.",
-      "  const WindowAtPoint menuBar[] = { { 24, NO }, { 20, NO }, { 0, NO } };",
-      "  if (!hitListBlocksPoint(menuBar, 3, YES, 24, &anyProt)) return 5;",
-      "  if (hitListBlocksPoint(menuBar, 3, NO, 24, &anyProt)) return 6;",
-      "  // 5. Protected status/tray icon or floating/auth panel above layer 0 always blocks even beneath an overlay.",
-      "  const WindowAtPoint trayIcon[] = { { 25, NO }, { 25, YES }, { 24, NO } };",
-      "  if (!hitListBlocksPoint(trayIcon, 3, NO, 24, &anyProt) || !anyProt) return 7;",
-      "  const WindowAtPoint floatingAuth[] = { { 20, NO }, { 3, YES }, { 0, NO } };",
-      "  if (!hitListBlocksPoint(floatingAuth, 3, NO, 24, &anyProt) || !anyProt) return 8;",
+      "  // 3. Unprotected app's popup menu (layer 101) or floating panel (layer 3) over background fleetd -> allow (AX resolves it), anyProt=YES for AX-error fail-closed.",
+      "  const WindowAtPoint popupOverFleetd[] = { { 101, NO, NO }, { 20, NO, YES }, { 0, YES, NO } };",
+      "  if (hitListBlocksPoint(popupOverFleetd, 3, NO, 24, &anyProt) || !anyProt) return 4;",
+      "  const WindowAtPoint panelOverFleetd[] = { { 20, NO, YES }, { 3, NO, NO }, { 0, YES, NO } };",
+      "  if (hitListBlocksPoint(panelOverFleetd, 3, NO, 24, &anyProt) || !anyProt) return 5;",
+      "  // 4. Unprotected app alone beneath Dock overlay -> allow, anyProt=NO.",
+      "  const WindowAtPoint otherOnly[] = { { 20, NO, YES }, { 0, NO, NO } };",
+      "  if (hitListBlocksPoint(otherOnly, 2, YES, 24, &anyProt) || anyProt) return 6;",
+      "  // 5. Empty menu bar (layer 24) blocks when fleetd is frontmost, allows when another app is frontmost.",
+      "  const WindowAtPoint menuBar[] = { { 24, NO, NO }, { 20, NO, YES }, { 0, NO, NO } };",
+      "  if (!hitListBlocksPoint(menuBar, 3, YES, 24, &anyProt)) return 7;",
+      "  if (hitListBlocksPoint(menuBar, 3, NO, 24, &anyProt)) return 8;",
+      "  // 6. Protected status/tray icon (layer 25) or floating auth dialog (layer 8) always blocks, even beneath another window.",
+      "  const WindowAtPoint trayIcon[] = { { 25, NO, NO }, { 25, YES, NO }, { 24, NO, NO } };",
+      "  if (!hitListBlocksPoint(trayIcon, 3, NO, 24, &anyProt) || !anyProt) return 9;",
+      "  const WindowAtPoint authSheet[] = { { 20, NO, YES }, { 8, YES, NO }, { 0, NO, NO } };",
+      "  if (!hitListBlocksPoint(authSheet, 3, NO, 24, &anyProt) || !anyProt) return 10;",
+      "  const WindowAtPoint coveredAuthSheet[] = { { 10, NO, NO }, { 8, YES, NO }, { 0, NO, NO } };",
+      "  if (!hitListBlocksPoint(coveredAuthSheet, 3, NO, 24, &anyProt) || !anyProt) return 11;",
       '  puts("OK");',
       "  return 0;",
       "}",

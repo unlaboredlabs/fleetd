@@ -255,6 +255,7 @@ static BOOL focusedElementIsSecure(void) {
 typedef struct {
   int layer;
   BOOL isProtected;
+  BOOL isPassThroughOverlay;
 } WindowAtPoint;
 
 static BOOL hitListBlocksPoint(
@@ -265,32 +266,57 @@ static BOOL hitListBlocksPoint(
   BOOL *outAnyProtected
 ) {
   if (outAnyProtected) *outAnyProtected = NO;
-  BOOL checkedTopNormal = NO;
+  BOOL checkedTop = NO;
   BOOL blocked = NO;
   for (size_t i = 0; i < count; i++) {
     int layer = windows[i].layer;
     BOOL isProtected = windows[i].isProtected;
     if (layer < 0) continue;
     if (isProtected && outAnyProtected) *outAnyProtected = YES;
-    // Any protected window above the normal app layer (floating panels, auth sheets,
-    // fleetd's tray/status icon, or popup menus) always refuses clicks at this point.
+    if (windows[i].isPassThroughOverlay) continue;
+    if (!checkedTop) {
+      checkedTop = YES;
+      if (isProtected) blocked = YES;
+      // When a protected app (e.g. fleetd) is frontmost, the top menu bar belongs to it.
+      if (frontProtected && layer >= mainMenuWindowLevel) blocked = YES;
+    }
+    // Always protect any protected window above the normal app layer (floating/auth sheets,
+    // fleetd's popover, tray/status icon, or popup menus), even if another window sits above it.
     if (layer > 0 && isProtected) {
       blocked = YES;
-      continue;
-    }
-    // When a protected app (e.g. fleetd) is frontmost, the top menu bar belongs to it.
-    if (frontProtected && layer >= mainMenuWindowLevel) {
-      blocked = YES;
-      continue;
-    }
-    // For normal windows (layer == 0), inspect the topmost one at this point, skipping
-    // non-layer-0 system overlays (such as macOS 27's full-screen Dock overlay at layer 20).
-    if (layer == 0 && !checkedTopNormal) {
-      checkedTopNormal = YES;
-      if (isProtected) blocked = YES;
     }
   }
   return blocked;
+}
+
+static BOOL isPassThroughSystemOverlay(NSDictionary *info, int layer, pid_t pid, CGRect rect) {
+  // Window Server's cursor sprite and status indicator live at kCGCursorWindowLevel and never
+  // intercept clicks.
+  if (layer >= kCGCursorWindowLevel) return YES;
+  // On macOS 27, Dock owns a full-screen alpha-1 transparent window at kCGDockWindowLevel (20)
+  // above every normal app window. Skip only that full-display Dock overlay so interactive
+  // floating panels and popup menus from other apps are still respected.
+  if (layer == kCGDockWindowLevel) {
+    NSString *owner = info[(id)kCGWindowOwnerName];
+    BOOL isDock = ([owner isKindOfClass:[NSString class]] && [owner isEqualToString:@"Dock"]);
+    if (!isDock && pid > 0) {
+      NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+      isDock = [app.bundleIdentifier isEqualToString:@"com.apple.dock"];
+    }
+    if (isDock) {
+      CGDirectDisplayID disp = 0;
+      uint32_t dispCount = 0;
+      CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+      if (CGGetDisplaysWithPoint(center, 1, &disp, &dispCount) == kCGErrorSuccess && dispCount > 0) {
+        CGRect dispBounds = CGDisplayBounds(disp);
+        if (rect.size.width >= dispBounds.size.width - 1.0 &&
+            rect.size.height >= dispBounds.size.height - 1.0) {
+          return YES;
+        }
+      }
+    }
+  }
+  return NO;
 }
 
 static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt, BOOL *outAnyProtected) {
@@ -337,6 +363,7 @@ static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt, BOOL *outAnyProtected)
     }
     windows[count].layer = layer;
     windows[count].isProtected = (pid > 0 && isProtectedPid(pid));
+    windows[count].isPassThroughOverlay = isPassThroughSystemOverlay(info, layer, pid, rect);
     count += 1;
   }
   BOOL blocked = hitListBlocksPoint(windows, count, frontProtected, kCGMainMenuWindowLevel, outAnyProtected);
@@ -772,9 +799,6 @@ static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSS
     NSNumber *layerNum = info[(id)kCGWindowLayer];
     int layer = layerNum ? layerNum.intValue : 0;
     if (layer < 0) continue;
-    // Skip non-layer-0 system overlays (e.g. macOS 27's full-screen Dock overlay at layer 20)
-    // when looking up the topmost normal app window at a point.
-    if (filterPid == 0 && layer != 0) continue;
     NSNumber *alphaNum = info[(id)kCGWindowAlpha];
     if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
     NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
@@ -786,6 +810,10 @@ static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSS
     CGRect rect = CGRectZero;
     if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) continue;
     if (!CGRectContainsPoint(rect, pt)) continue;
+    // Skip only non-interactive pass-through overlays (e.g. cursor sprite and macOS 27's
+    // full-display Dock overlay) so intervening floating panels from other apps still trigger
+    // target_mismatch when AX hit-testing falls back to CGWindowList.
+    if (filterPid == 0 && isPassThroughSystemOverlay(info, layer, pid, rect)) continue;
     if (outPid) *outPid = pid;
     if (outTitle) {
       NSString *name = info[(id)kCGWindowName];
