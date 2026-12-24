@@ -1,5 +1,7 @@
 //! Beside the chat: agents and orders at work, and the tabs that others fill.
 
+pub mod steps;
+
 use link::calls::agents::Heard;
 use rune::{Cx, El};
 

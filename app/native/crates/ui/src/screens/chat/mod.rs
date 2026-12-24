@@ -163,6 +163,11 @@ impl State {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
     }
 
+    /// It wasn't asked to stop after all: it can be again.
+    pub(crate) fn unstopped(&mut self) {
+        self.stopping = false;
+    }
+
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);
@@ -304,6 +309,31 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_center(row);
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
+}
+
+/// Where a conversation stands: at its end, or this row this far below the top.
+pub(crate) enum Place {
+    End,
+    At(String, f32),
+}
+
+/// Where the open one stands, for `back`; none before it was drawn.
+pub(crate) fn place(s: &mut App, tx: &mut Tx, then: fn(&mut App, Option<Place>)) {
+    if !s.screens.chat.away {
+        return then(s, Some(Place::End));
+    }
+    tx.read_anchor("rows", move |s: &mut App, at, _| {
+        then(s, at.map(|(row, from)| Place::At(row, from)));
+    });
+}
+
+pub(crate) fn back(s: &mut App, place: Place, tx: &mut Tx) {
+    s.screens.chat.goto = None;
+    match (place, &s.open) {
+        (Place::End, Some(bot)) => tx.scroll_to_bottom_instant(format!("{LIST}.{bot}")),
+        (Place::At(row, from), _) => tx.scroll_key_to(row, from),
+        _ => {}
+    }
 }
 
 /// What Show brought here wears a ring for a moment.
