@@ -563,6 +563,7 @@ impl App {
         match did {
             Did::Key(id, key) if id == self.book.current && self.key.is_none() => {
                 let name = self.book.now().map_or("", |e| &e.name);
+                let unread = key.is_err();
                 self.key = Some(match key {
                     Ok(Some(key)) => Ok(key),
                     Ok(None) => Err(format!("This app has no key for {name} any more.")),
@@ -573,6 +574,7 @@ impl App {
                     self.told(Conn::Refused {
                         hub,
                         message: message.clone(),
+                        unread,
                     });
                 } else {
                     self.go = Some(Go::Dial);

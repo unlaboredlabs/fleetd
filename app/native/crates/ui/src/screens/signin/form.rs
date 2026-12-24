@@ -57,6 +57,8 @@ pub struct Form {
     by_link: bool,
     /// app-pair.json was already tried: a used code is never sent again when the window comes back to the front.
     tried: bool,
+    /// The keyring stayed locked before that code was used: Connect tries it again, with nothing to type.
+    unspent: bool,
 }
 
 /// How a form opens.
@@ -68,6 +70,10 @@ pub enum Open {
     Refused {
         address: String,
         message: String,
+    },
+    /// The key is there and couldn't be read: the form is only the second way out.
+    Unread {
+        address: String,
     },
 }
 
@@ -85,6 +91,10 @@ impl Form {
                     message,
                     "Pair again with a code from `fleetd pair` on the workspace, or use another key.",
                 )),
+                ..Self::blank()
+            },
+            Open::Unread { address } => Self {
+                address: TextEdit::new(address),
                 ..Self::blank()
             },
         }
@@ -173,6 +183,7 @@ impl Form {
     }
 
     pub fn edited(&mut self, field: Field) {
+        self.unspent = false;
         match field {
             Field::Address => {
                 self.typed = true;
@@ -194,7 +205,13 @@ impl Form {
         self.by_link
     }
 
+    /// Connect sends the code `fleetd init` left rather than one from the form.
+    pub fn unspent(&self) -> bool {
+        self.unspent
+    }
+
     pub fn toggle_key(&mut self) {
+        self.unspent = false;
         self.use_key = !self.use_key;
         self.error = None;
         // A key is a long-lived secret: never sent to an address a link chose; the person types it.
@@ -228,7 +245,7 @@ impl Form {
             let fix = format!("On the workspace, run `{KEY_CREATE}` and paste the key it prints.");
             return Some((Field::Key, trouble("Paste a key for this device.", fix)));
         }
-        if !self.use_key && empty(&self.code) {
+        if !self.use_key && !self.unspent && empty(&self.code) {
             // Where a code comes from is the hint just under the form.
             return Some((Field::Code, trouble("Enter a pairing code.", "")));
         }
@@ -243,6 +260,11 @@ impl Form {
 
     pub fn failed(&mut self, failure: Trouble) {
         self.busy = false;
+        // Only the code from app-pair.json is ever sent with the field empty.
+        self.unspent = self.tried
+            && !self.use_key
+            && self.code.text.is_empty()
+            && failure.code == "keyring";
         self.error = Some(failure);
     }
 
