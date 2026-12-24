@@ -200,7 +200,8 @@ pub fn main() -> Res<()> {
     for part in parts.iter().filter_map(|p| p.strip_prefix("open:")) {
         let (at, name) = part.split_once(':').ok_or("open:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;
-        let whole = Area(0, 0, w.size.0, w.size.1);
+        // All but the list of bots and the box to write in, whose caret never rests.
+        let whole = Area(262, 0, w.size.0.saturating_sub(262), w.size.1.saturating_sub(100));
         while w.changed(Duration::from_millis(300))? {}
         let (before, cpu) = (w.picture(whole)?, cpu_ms(pid)?);
         let from = Instant::now();
@@ -208,7 +209,7 @@ pub fn main() -> Res<()> {
         let mut seen = vec![(0.0, before)];
         let mut last = Instant::now();
         // What takes long to come says so in one small moving sign, which isn't waited for forever.
-        while last.elapsed() < Duration::from_secs(4) && from.elapsed() < Duration::from_secs(60) {
+        while last.elapsed() < Duration::from_secs(3) && from.elapsed() < Duration::from_secs(60) {
             if !w.changed(Duration::from_millis(1))? {
                 continue;
             }

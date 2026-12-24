@@ -35,7 +35,7 @@ for (const [bot, title] of [[shop, "Storefront"], [atlas, "Atlas"]] as const) {
 
 /** Numbers that are the same on every run. */
 let seed = 7;
-const some = (below: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % below;
+const some = (below: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % below;
 const pick = <T>(of: readonly T[]) => of[some(of.length)] as T;
 const cities = ["Lisbon", "Osaka", "Tromsø", "Quito", "Nairobi", "Kraków", "Hobart", "Reykjavík"];
 const words = "order parcel route driver depot label weight signature window return customs pallet scan delay weather".split(" ");
@@ -82,6 +82,8 @@ const big: Kept[] = [
 ];
 tell(atlas, "every-route", "Every route of the year", "md", report);
 for (const file of big) send(atlas, `Here is ${file[0]}`, [await keep(atlas, file)]);
+// Answered, or its bot goes on thinking and neither window ever stands still.
+reply(atlas, "Thank you, all of them are here.");
 
 // The everyday ones: today's app's own made-up reports, and a file of each kind.
 const fixture = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../desktop/fixtures/artifacts-published.json"), "utf8")) as {
