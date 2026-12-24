@@ -151,13 +151,22 @@ fn cards(s: &State) -> Vec<Message> {
         done,
         active,
     };
+    let sheet = |name: &str, bytes| File {
+        attachment: name.into(),
+        name: name.into(),
+        mime: "text/csv".into(),
+        bytes,
+    };
     let agent = |title: &str, state: &str| Block::Agent {
         id: title.into(),
         title: title.into(),
         state: state.into(),
     };
     vec![
-        mine(s, 9, "Where are we?"),
+        Message {
+            files: vec![sheet("orders.csv", 4_310)],
+            ..mine(s, 9, "Where are we?")
+        },
         sends(
             s,
             8,
@@ -169,6 +178,10 @@ fn cards(s: &State) -> Vec<Message> {
                     state: "open".into(),
                 },
                 agent("Invoice email in the new format", "working"),
+                Block::File {
+                    file: sheet("receipts-december.csv", 48_200),
+                    caption: String::new(),
+                },
                 Block::Checklist {
                     title: "Receipts".into(),
                     items: vec![
