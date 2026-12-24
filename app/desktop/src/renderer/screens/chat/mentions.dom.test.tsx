@@ -187,7 +187,7 @@ it("reads who @ can name as the box gets the focus, so the first @ lists them wi
     retryNow: () => Promise.resolve(),
   };
   const layer = createDataLayer(hub);
-  const settled = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  const settled = () => act(() => new Promise<void>((r) => { setTimeout(r, 20); }));
   root = createRoot(host);
   act(() => root?.render(<DataProvider layer={layer}><TooltipProvider><ChatScreen project={project} /></TooltipProvider></DataProvider>));
   await settled();

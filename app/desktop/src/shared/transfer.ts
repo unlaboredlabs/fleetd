@@ -117,8 +117,8 @@ const answered = async (
 };
 
 /** `tool` called one time, whatever the link does. */
-const once: typeof answered = async (call, tool, input, _wait, now = Date.now) => {
-  const asked = now();
+const once: typeof answered = async (call, tool, input, _wait, now) => {
+  const asked = (now ?? Date.now)();
   return { outcome: await call(tool, input, PIECE_TIMEOUT_MS), again: false, asked };
 };
 
