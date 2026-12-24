@@ -592,6 +592,7 @@ mod tests {
         Remote {
             repo: repo.into(),
             about: Some(about.into()),
+            pushed: None,
             checkouts: on.iter().map(copy).collect(),
         }
     }
@@ -600,6 +601,7 @@ mod tests {
         Ok(Found {
             best: Some("devbox".into()),
             github: GitHub {
+                on: None,
                 problem: None,
                 repos: vec![
                     remote("acme/ledger", "The books", &[("devbox", None)]),
