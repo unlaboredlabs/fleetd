@@ -189,7 +189,7 @@ test("an older rollout than one the machine has read changes nothing; the same o
   expect(readFileSync(me.serialAt, "utf8")).toBe("2000\n");
   // The rollout from before the pull, correctly signed, served again: 0.9.21 is not installed.
   feed.files["rollout.signed"] = before;
-  const older = "the release's rollout.signed is an older one than this machine has read: nothing was changed, it is read again at the next check";
+  const older = "the release's rollout.signed is an older one than this machine has read: nothing was changed, try again in a few minutes (a workspace reads it again by itself)";
   expect(await said(choose(feed, me, v("0.9.20"), NOW, shelves.of))).toBe(older);
   expect(await said(readRollout(feed, me.serialAt))).toBe(older);
   // One with no serial at all is older than any.
@@ -224,7 +224,7 @@ test("a release that had a rollout and has none now changes nothing; one that ne
   // Its rollout.signed is away (a file is, for a moment, while it is replaced): 0.9.22 isn't taken past the rollout.
   delete feed.files["rollout.signed"];
   feed.files["rollout.json"] = rolloutJson(5000, [{ build: "0.9.22", version: v("0.9.22") }]);
-  expect(await said(choose(feed, me, v("0.9.20"), NOW, shelves.of))).toBe("the release has no rollout.signed right now, and had one before: nothing was changed, it is read again at the next check");
+  expect(await said(choose(feed, me, v("0.9.20"), NOW, shelves.of))).toBe("the release has no rollout.signed right now, and had one before: nothing was changed, try again in a few minutes (a workspace reads it again by itself)");
   expect(feed.reads).not.toContain("rollout.json");
   // A machine that never read a rollout (a release without one): the signed release's newest build.
   const c = await choose(feed, who(), v("0.9.20"), NOW, shelves.of);
@@ -356,4 +356,55 @@ test("a node asked onto a build of a release that isn't signed keeps the build i
     expect(readFileSync(exe, "utf8")).toBe("old build");
   }
   expect(started).toEqual([]);
+});
+
+test("a node sent a build with its checksums takes the checksums the signed rollout lists for that build, never the ones it was sent", async () => {
+  const dir = join(home.dir, "node-named");
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  const exe = join(dir, "bin", "fleetd");
+  const p: Place = { home: join(dir, "node"), exe, services: [{ name: "fleetd-node", unit: "node" }], running: v("0.9.20"), releaseBuild: true, flavour: "bun", asset: ASSET };
+  const started: unknown[] = [];
+  const to = v("0.9.21");
+  const sent = (bytes: Uint8Array) => ({ version: to, channel: "edge", build: "0.9.21", sha256: { [ASSET]: sha256Hex(bytes) } });
+  const run = (update: ReturnType<typeof sent>, feed: Feed) => {
+    writeFileSync(exe, "old build");
+    return said(nodeRun(update, p.home, { place: p, feed, previous: () => new TextEncoder().encode("old build"), startWatcher: (plan) => started.push(plan) }));
+  };
+  // Another file than fleetd's build, under the name its own checksum gives it, with that checksum sent.
+  const other = new TextEncoder().encode("not fleetd's build");
+  const otherName = `${ASSET}-${sha256Hex(other).slice(0, 16)}`;
+  const listing = rolloutJson(1000, [{ build: "0.9.21", version: to }, { build: "0.9.20", version: v("0.9.20") }]);
+  const refusals: [string, Record<string, Uint8Array | string>, string][] = [
+    ["no signed rollout", { "rollout.json": listing }, "the release's rollout.signed doesn't list 0.9.21 · Dec 24, the build the workspace named: nothing was installed"],
+    ["another key's", { "rollout.signed": signFile("rollout", listing, OTHER.key) }, "the release's rollout.signed isn't signed by fleetd's release key: nothing was installed"],
+    [
+      "the build not listed",
+      { "rollout.signed": signFile("rollout", rolloutJson(1000, [{ build: "0.9.20", version: v("0.9.20") }]), KEY.key) },
+      "the release's rollout.signed doesn't list 0.9.21 · Dec 24, the build the workspace named: nothing was installed",
+    ],
+    [
+      "the number listed for another version",
+      { "rollout.signed": signFile("rollout", rolloutJson(1000, [{ build: "0.9.21", version: v("0.9.22") }]), KEY.key) },
+      "the release's rollout.signed doesn't list 0.9.21 · Dec 24, the build the workspace named: nothing was installed",
+    ],
+  ];
+  for (const [what, files, why] of refusals) {
+    const feed = shelf({ ...files, [otherName]: other, [pin(to)]: bytesOf(to) });
+    expect([what, await run(sent(other), feed)]).toEqual([what, why]);
+    expect([what, feed.reads]).toEqual([what, ["rollout.signed"]]);
+    expect(readFileSync(exe, "utf8")).toBe("old build");
+  }
+  expect(started).toEqual([]);
+  // Listed: fleetd's build is installed, by the checksum in the signed rollout, whichever was sent.
+  for (const update of [sent(other), sent(bytesOf(to))]) {
+    const feed = shelf({ "rollout.signed": signFile("rollout", listing, KEY.key), [otherName]: other, [pin(to)]: bytesOf(to) });
+    expect(await run(update, feed)).toBe("taken");
+    expect(feed.reads).toEqual(["rollout.signed", pin(to)]);
+    expect(readFileSync(exe, "utf8")).toBe(`fleetd ${to}`);
+  }
+  expect(started).toHaveLength(2);
+  // A program that lists no signer (a fork that signs nothing) takes what its workspace sent, as before.
+  const fork = shelf({ [pin(to)]: bytesOf(to) }, []);
+  expect(await run(sent(bytesOf(to)), fork)).toBe("taken");
+  expect(fork.reads).toEqual([pin(to)]);
 });

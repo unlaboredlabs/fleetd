@@ -10,8 +10,9 @@
 // under names that never change, so a reader never gets half a build. A hub reads it and decides alone; it never tells
 // anyone what it runs. A release without rollout.json (a fork's) is followed as before: its newest build.
 //
-// A machine reads it out of rollout.signed (signed.ts), and keeps the serial of the newest one it read: an older
-// rollout than that, or none where there was one, changes nothing on it, and it looks again at its next check.
+// A hub and `fleetd update` read it out of rollout.signed (signed.ts), and keep the serial of the newest one they
+// read: an older rollout than that, or none where there was one, changes nothing, and a hub looks again at its next
+// check. A node looks up there the build its hub names (node/update), and keeps no serial.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -187,7 +188,7 @@ export async function readRollout(feed: Feed, kept?: string): Promise<Rollout | 
   } catch (e) {
     if (e instanceof Failure) throw e;
     if (notThere(e)) {
-      if (before > 0) throw new Failure("download", `the release has no ${name} right now, and had one before: nothing was changed, it is read again at the next check`);
+      if (before > 0) throw new Failure("download", `the release has no ${name} right now, and had one before: nothing was changed, try again in a few minutes (a workspace reads it again by itself)`);
       return undefined;
     }
     const said = (e as Error).message;
@@ -201,7 +202,7 @@ export async function readRollout(feed: Feed, kept?: string): Promise<Rollout | 
   }
   if (signs && kept !== undefined) {
     const serial = r.serial ?? 0;
-    if (serial < before) throw new Failure("download", `the release's ${name} is an older one than this machine has read: nothing was changed, it is read again at the next check`);
+    if (serial < before) throw new Failure("download", `the release's ${name} is an older one than this machine has read: nothing was changed, try again in a few minutes (a workspace reads it again by itself)`);
     if (serial > before) {
       try {
         mkdirSync(dirname(kept), { recursive: true });
