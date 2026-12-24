@@ -34,8 +34,10 @@ use rows::Row;
 /// What this screen keeps while it is open.
 #[derive(Default)]
 pub struct State {
-    /// A message to bring into view once it is here.
+    /// A message to bring into view once it is here, by its own id or that of the request it carries.
     pub goto: Option<String>,
+    /// The pages looked through for a request.
+    looked: u8,
     /// The conversation's rows, derived anew when its messages change.
     rows: Vec<Row>,
     /// Counts what `rows` was derived from.
@@ -126,6 +128,8 @@ const TOP: f32 = 48.0;
 const PAD: f32 = 16.0;
 /// Rows on either side of those in sight whose cards are made.
 const MARGIN: usize = 32;
+/// How many pages back a request is looked for.
+const LOOKED: u8 = 5;
 const DOCK: &str = "dock";
 const LIST: &str = "messages";
 pub(crate) const ROWS: &str = "rows";
@@ -216,6 +220,10 @@ impl State {
         if !self.flips.remove(id) {
             self.flips.insert(id.to_string());
         }
+    }
+
+    pub(crate) fn seek(&mut self, message: Option<String>) {
+        (self.goto, self.looked) = (message, 0);
     }
 
     /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
@@ -434,7 +442,7 @@ pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
 }
 
 /// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
-/// it is.
+/// it is. What waits on a request stands near the end, and one that is over may be in no page: a few are looked through.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -442,11 +450,23 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.screens.chat.goto.take() else {
         return;
     };
-    if s.messages.iter().any(|m| m.id == id) {
-        show(s, &id, tx);
-    } else if s.more {
-        older(s);
+    let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
+    if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
+        s.screens.chat.looked = 0;
+        return show(s, &id, tx);
+    }
+    // A message's own id is an `m` and a number.
+    let request = !id.strip_prefix('m').is_some_and(|n| n.parse::<u64>().is_ok());
+    if s.screens.chat.asked {
         s.screens.chat.goto = Some(id);
+    } else if s.more && (!request || s.screens.chat.looked < LOOKED) {
+        s.screens.chat.looked += u8::from(request);
+        s.screens.chat.goto = Some(id);
+        older(s);
+    } else if request {
+        s.screens.chat.looked = 0;
+        let why = "It is over, or too far back.";
+        s.toast = Some(crate::kit::Toast::new("Couldn’t find that request in the chat", why));
     }
 }
 

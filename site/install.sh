@@ -10,8 +10,8 @@
 # /Applications: mac_apps), or an AppImage in ~/.local/share/fleetd/app on Linux (only with a display, or
 # --app); the app then updates itself. The CLI needs macOS 13 (Bun's floor): on an older Mac the installer stops before
 # changing anything. It replaces the earlier GPUI app in the same place; the new app takes over its
-# workspace key when it first opens. Every download is checked against the release's checksums. Safe to run again; it
-# replaces what it installed.
+# workspace key when it first opens. Every download is checked against the release's checksums, which come out of its
+# release.signed, a file fleetd's release key signed (signed). Safe to run again; it replaces what it installed.
 # With a terminal it then runs `fleetd init` (the setup wizard) on it; --no-init, or no terminal, only installs.
 # With --join and a code (the command `fleetd pair --worker` prints) it runs `fleetd init --join` instead, which
 # makes this machine a worker of that workspace without asking for its address or code, with or without a terminal.
@@ -25,7 +25,8 @@
 #
 # FLEETD_CHANNEL=edge|stable picks the release (default edge, the newest build of main; nightly, its name until
 # D203, is edge too). Every build goes out on edge (D701); stable, a tagged release, has none yet, and says so.
-# FLEETD_BASE_URL points at another directory of release assets.
+# FLEETD_BASE_URL points at another directory of release assets: its release.signed is checked the same way, and a
+# directory without one (someone's own build) is read by its release.json or SHA256SUMS.
 #
 # Everything runs from main at the end, so a partly downloaded script does nothing.
 set -eu
@@ -607,10 +608,20 @@ PICK
 # network, which asking for another file or release doesn't get past.
 offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; esac; }
 
-# lists: the release's release.json, else (a release from before it) its SHA256SUMS, into $tmp. With no network it
-# stops at the first: each further try waited up to 90 s on one that never answers.
+# lists: the release's release.signed into $tmp: fleetd's releases all hold one, and nothing else of theirs says what a
+# release is. A directory of someone's own (FLEETD_BASE_URL) without one, and a script that lists no certificate (a
+# fork that signs nothing), give release.json, else (a release from before it) SHA256SUMS. With no network it stops at
+# the first: each further try waited up to 90 s on one that never answers.
 lists() {
   rc=0
+  if release_certs | grep -q '^-----BEGIN '; then
+    get -o "$tmp/release.signed" "$base/release.signed" 2>/dev/null || rc=$?
+    [ "${rc}" != 0 ] || return 0
+    rm -f "$tmp/release.signed"
+    ! offline "${rc}" || return "${rc}"
+    [ -n "${FLEETD_BASE_URL:-}" ] || return "${rc}"
+    rc=0
+  fi
   get -o "$tmp/release.json" "$base/release.json" 2>/dev/null || rc=$?
   [ "${rc}" != 0 ] || return 0
   rm -f "$tmp/release.json"
@@ -715,9 +726,9 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
 
 # fetch <asset> <dest> <what>: download one release asset and check it. Edge republishes its names in place, and a
 # reader can get one build's checksums and another's bytes under them, so a release.json that pins <asset> names its
-# build's own copy, which never changes: its checksum and bytes are always one build's. A release without pins is
-# checked against SHA256SUMS: one going up replaces its assets first and SHA256SUMS last, so a mismatch reads both
-# again, twice, 10 s apart, before it refuses.
+# build's own copy, which never changes: its checksum and bytes are always one build's. A signed release has no
+# <asset> its release.signed doesn't pin. A release without pins is checked against SHA256SUMS: one going up replaces
+# its assets first and SHA256SUMS last, so a mismatch reads both again, twice, 10 s apart, before it refuses.
 fetch() {
   if consume_prefetch "$1" "$2" "$3"; then
     return 0
@@ -736,6 +747,7 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
     checked "$actual"
     return 0
   fi
+  [ ! -f "$tmp/release.signed" ] || return 1
   [ -f "$tmp/SHA256SUMS" ] || get -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "could not download $base/SHA256SUMS
 Check this machine's connection and run the installer again."
   tries=0
@@ -1520,15 +1532,15 @@ Install it with this machine's package manager (sudo apt install curl, say), the
   trap '[ -z "$job" ] || kill "$job" 2>/dev/null; kill_pids "$dc_pids $app_bg_pid"; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
   trap 'exit 1' INT TERM
   as_root
-  # release.json first: it names the channel's build and pins its assets (fetch). A release without one has SHA256SUMS.
+  # The release's own list first (lists): it names the channel's build and pins its assets (fetch).
   found=0
   spin Release "looking for the $channel release" lists || found=$?
   # No answer at all: the network, which no other release or file gets past.
-  ! offline "${found}" || fetch_failed "${found}" "$base/release.json" "$tmp/release.json"
+  ! offline "${found}" || fetch_failed "${found}" "$base/release.signed" "$tmp/release.signed"
   if [ "${found}" != 0 ]; then
-    # Until the first edge build is out, the nightly release has the newest; from then on it is a copy of edge.
+    # A build going up replaces edge's release.signed, which isn't there for that moment: the second look is 10 s on.
     if [ "$base" = "https://github.com/$REPO/releases/download/edge" ]; then
-      base="https://github.com/$REPO/releases/download/nightly"
+      sleep 10
     fi
     # A workspace built from source runs a version no release was made for: the newest stable build joins it.
     if [ "$base" = "https://github.com/$REPO/releases/download/v${hub_version#v}" ]; then
@@ -1541,9 +1553,15 @@ Install it with this machine's package manager (sudo apt install curl, say), the
         die "fleetd has no stable release yet
 Every build goes out on the edge release, with a staged rollout: run the installer without FLEETD_CHANNEL."
       fi
-      die "could not download $base/release.json or $base/SHA256SUMS
+      die "could not download $base/release.signed${FLEETD_BASE_URL:+, release.json or SHA256SUMS}
 Check this machine's connection, and that the $channel channel has a release, then run the installer again."
     fi
+  fi
+  if [ -f "$tmp/release.signed" ]; then
+    signed release "$tmp/release.signed" "$tmp/release.json" || die "$why; nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+    build="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    at_least "$build" || too_old "${build:-a build with no number}"
   fi
   version=""
   [ ! -f "$tmp/release.json" ] ||

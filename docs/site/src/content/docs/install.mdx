@@ -53,7 +53,10 @@ fleetd init
 - On Linux (x64) with a display: the desktop app as an AppImage, with an entry in your app menu. On Linux arm64 you get
   the CLI alone: agents and a workspace run there, and you use the app from another computer or your phone.
 
-Every download is checked against the release's checksums. Running the installer again replaces what it installed.
+Every download is checked against the release's checksums, which the installer reads out of the release's
+[signed file](/docs/releases#signed): a release fleetd's updates key didn't sign installs nothing. The check needs
+`openssl`, which a Mac and most Linux systems have; where it is missing the installer stops and says so. Running the
+installer again replaces what it installed.
 To read the script first, open [fleetd.sh/install.sh](https://fleetd.sh/install.sh).
 
 ## Run it on a server or VPS {#server}
