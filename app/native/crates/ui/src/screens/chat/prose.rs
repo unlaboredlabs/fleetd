@@ -50,10 +50,10 @@ impl<'a> Ink<'a> {
             mine: true,
             flips,
             text: on,
-            quiet: on.alpha(0.72),
+            quiet: on.alpha(0.82),
             link: on,
             code: rune::Color::BLACK.alpha(0.16),
-            hair: on.alpha(0.24),
+            hair: on.alpha(0.35),
             select: on.alpha(0.3),
         }
     }
