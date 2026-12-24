@@ -55,7 +55,7 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
       `Android session ${id} is open (${startMs} ms): a fresh Android emulator, thrown away at session_end, recorded. ` +
         "Drive it with agent-device in Bash; it is already pointed at this emulator, so pass no --serial or " +
         "--platform. Start with `agent-device open <app>` (`agent-device open settings`). " +
-        "Plain `adb` is this emulator's too. " +
+        (at(result, "adb") === true ? "Plain `adb` is this emulator's too. " : "") +
         (typeof host === "string"
           ? `In the phone, a server on your computer is at ${host}:<port>, or at ` +
             "localhost:<port> after `adb reverse tcp:<port> tcp:<port>`. "

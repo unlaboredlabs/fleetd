@@ -267,7 +267,8 @@ export class AndroidSessions {
       // `host`: where an app in the phone finds a server on the agent's computer. An emulator in a box of its own has
       // that box there, so nothing is promised.
       const host = this.agentOf(thread, box) === box ? { host: "10.0.2.2" } : {};
-      return { ...session, startMs: Math.round(performance.now() - started), ...host, ...(offline === undefined ? {} : { offline }) };
+      // `adb`: plain `adb` in the agent's shell is this emulator's (toolsScript), which a machine's own sessions don't have.
+      return { ...session, startMs: Math.round(performance.now() - started), adb: true, ...host, ...(offline === undefined ? {} : { offline }) };
     } finally {
       this.starting.delete(thread);
     }

@@ -198,6 +198,8 @@ test("session_start waits until the phone reaches the internet, and says in one 
   expect(apart).toContain("Plain `adb` is this emulator's too.");
   expect(apart).not.toContain("10.0.2.2");
   expect(apart).not.toContain("adb reverse");
+  // A machine's own session has no such `adb`.
+  expect(JSON.stringify(browserResult({ result: { op: "session_start", sessionId: "s", serial: SERIAL, startMs: 1 } }))).not.toContain("Plain `adb`");
 
   expect(await networkIn(phone({ JOINS: "9999" }), 1_000)).toBe("its Wi-Fi hasn't connected");
   expect(await networkIn(phone({ NC_SAYS: "nc: www.google.com:443: No address associated with hostname" }), 1_000)).toBe("nc: www.google.com:443: No address associated with hostname");
