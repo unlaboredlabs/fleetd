@@ -140,6 +140,7 @@ mod tests {
 
     #[test]
     fn whats_missing_leaves_no_line_behind() {
+        // Whatever the screens can do by now: only these two are there.
         let some = std::array::from_fn(|i| match ALL[i].command {
             Command::Quit | Command::FullScreen => On::Yes,
             _ => On::Hidden,
