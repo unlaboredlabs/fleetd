@@ -5,6 +5,7 @@
 // stand-in that keeps what it is sent, anything else refused. So it proves, on the shipped code and without a network:
 //   - a visit is counted with its source, exactly the fields of FIELDS, and nothing is stored on the device;
 //   - the source goes along to the next page and to sign-up, and off the address;
+//   - an id or a token in the referring site's name or in a tag never leaves the device;
 //   - the clicks that matter count, each under its name;
 //   - an error in the site's own code is sent scrubbed, and not at all with Global Privacy Control;
 //   - a policy page opened inside the phone app (?app=1), a preview, and a robot send nothing;
@@ -24,7 +25,7 @@ const FIELDS = {
   utm_source: "x",
   utm_medium: "post",
   utm_campaign: "launch-1",
-  $referring_domain: "news.ycombinator.com",
+  $referring_domain: "ycombinator.com",
   $host: "fleetd.sh",
   $pathname: "/",
   $current_url: "https://fleetd.sh/",
@@ -154,6 +155,8 @@ async function visitor({ agent = AGENT, posthog = () => new Response("{}"), bloc
   await on("Page.enable");
   await on("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   await on("Emulation.setUserAgentOverride", { userAgent: agent });
+  // Newer Chromes say here that a program drives them, and visit.js counts no robot.
+  await on("Page.addScriptToEvaluateOnNewDocument", { source: "Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false })" });
   if (before) await on("Page.addScriptToEvaluateOnNewDocument", { source: before });
   const run = async (expression) => {
     const { result, exceptionDetails } = await on("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
@@ -219,14 +222,58 @@ const checks = {
     for (const { properties } of v.counted) {
       assert.deepEqual(
         [properties.utm_source, properties.utm_medium, properties.utm_campaign, properties.$referring_domain],
-        ["x", "post", "launch-1", "news.ycombinator.com"],
+        ["x", "post", "launch-1", "ycombinator.com"],
       );
     }
-    await v.open("https://fleetd.sh/pricing?utm_source=x&from=news.ycombinator.com");
+    await v.open("https://fleetd.sh/pricing?utm_source=x&from=ycombinator.com");
     await v.run("document.querySelector('header a.up').click()");
-    assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), "https://app.fleetd.dev/?sign-up&utm_source=x&from=news.ycombinator.com");
+    assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), "https://app.fleetd.dev/?sign-up&utm_source=x&from=ycombinator.com");
     await v.counts(7);
     assert.equal(v.events().at(-1), "sign_up");
+    await v.close();
+  },
+  async "an id, a token, a repo or a branch in the source isn't sent, nor taken along"() {
+    for (const [query, referrer, sent] of [
+      ["?utm_source=launch", "https://a1b2c3d4e5f6.preview.example.com/", { utm_source: "launch", from: "example.com" }],
+      ["", "https://shop-git-fix-login-acme.vercel.app/", { from: "vercel.app" }],
+      ["", "https://www.example.co.uk/", { from: "example.co.uk" }],
+      ["", "http://10.0.0.7:4310/", {}],
+      ["", "http://some-laptop.local/", {}],
+      ["?ref=0123456789abcdef0123456789abcdef&from=a1b2c3d4e5f6.preview.example.com", undefined, { from: "example.com" }],
+      ["?utm_source=x&utm_campaign=3f2b8c1e-9d4a-4c6b-8e21-7a5d0f9b1c34&utm_content=tok_AbCdEf0123456789AbCdEf", undefined, { utm_source: "x" }],
+    ]) {
+      const v = await visitor();
+      await v.open(`https://fleetd.sh/${query}`, referrer);
+      await v.run("document.querySelector('header a.up').click()");
+      const tags = new URLSearchParams(sent).toString();
+      assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), `https://app.fleetd.dev/?sign-up${tags && `&${tags}`}`);
+      await v.counts(2);
+      const { from: site = "$direct", ...utm } = sent;
+      for (const { properties } of v.counted) {
+        assert.deepEqual(Object.fromEntries(Object.entries(properties).filter(([key]) => /^utm_|referring/u.test(key))), { ...utm, $referring_domain: site });
+      }
+      await v.close();
+    }
+  },
+  async "copying the uninstall command isn't an install, by its button or by hand"() {
+    const v = await visitor();
+    const copy = (flag) => `(() => {
+      const button = [...document.querySelectorAll("button[data-code]")].find(({ dataset: { code } }) => code.includes("https://fleetd.sh") && code.includes("--uninstall") === ${flag});
+      getSelection().selectAllChildren(button.closest("figure, .expressive-code").querySelector("pre"));
+      document.dispatchEvent(new ClipboardEvent("copy", { bubbles: true }));
+      return button;
+    })()`;
+    await v.open("https://fleetd.sh/docs/updating-and-uninstall");
+    await v.run(`${copy(true)}.click()`);
+    await v.quiet();
+    assert.deepEqual(v.events(), ["$pageview /docs/updating-and-uninstall"]);
+    await v.open("https://fleetd.sh/docs/install");
+    await v.run(`${copy(false)}; 1`);
+    await v.counts(3);
+    await v.open("https://fleetd.sh/docs/install");
+    await v.run("document.querySelector('button[data-code*=\"https://fleetd.sh\"]').click()");
+    await v.counts(5);
+    assert.deepEqual(v.events().slice(1), ["$pageview /docs/install", "copy_install", "$pageview /docs/install", "copy_install"]);
     await v.close();
   },
   async "a visit with no source is direct, its links stay as they are, and a test link marks it"() {

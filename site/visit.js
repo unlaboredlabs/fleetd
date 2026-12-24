@@ -25,7 +25,14 @@
   // ---- What may be sent -----------------------------------------------------------------------------------------------
 
   const UTM = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
-  const tag = (v) => typeof v === "string" && /^[a-z0-9._-]{1,64}$/.test(v);
+  // A tag is up to six words or short numbers ("launch-1", "2026.12"): what a person writes, and no token, hash or id.
+  const tag = (v) => typeof v === "string" && /^(?:[a-z]{1,16}\d{0,2}|\d{1,4})(?:[._-](?:[a-z]{1,16}\d{0,2}|\d{1,4})){0,5}$/.test(v);
+  // A site goes by the name it is registered under: what stands before that can be a private preview's id, or name a
+  // repo or a branch. An address in numbers or a name on someone's own network is none.
+  const site = (host) => {
+    if (!/^([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$/.test(host) || /\.(local|localhost|internal|lan|home|corp|test|arpa)$/.test(host)) return undefined;
+    return host.split(".").slice(/\.(ac|co|com|edu|gov|ne|net|or|org)\.[a-z]{2}$/.test(host) ? -3 : -2).join(".");
+  };
   const oneOf = (...words) => (v) => words.includes(v);
   const path = (v) => typeof v === "string" && /^\/[a-z0-9/._-]{0,120}$/.test(v);
   const EVERY = {
@@ -37,7 +44,7 @@
     utm_campaign: tag,
     utm_content: tag,
     utm_term: tag,
-    $referring_domain: (v) => v === "$direct" || tag(v),
+    $referring_domain: (v) => v === "$direct" || (typeof v === "string" && site(v) === v),
     $host: oneOf(HOST),
     $pathname: path,
     $current_url: (v) => typeof v === "string" && v.startsWith(`https://${HOST}/`) && path(v.slice(`https://${HOST}`.length)),
@@ -73,7 +80,7 @@
   function referrer() {
     try {
       const host = new URL(document.referrer).hostname;
-      return host === location.hostname ? undefined : clean(host);
+      return host === location.hostname ? undefined : site(host);
     } catch {
       return undefined;
     }
@@ -82,7 +89,7 @@
   const source = {};
   for (const name of UTM) source[name] = clean(params.get(name));
   source.utm_source ??= clean(params.get("ref"));
-  source.from = referrer() ?? clean(params.get("from"));
+  source.from = referrer() ?? site(params.get("from") ?? "");
   for (const name of Object.keys(source)) if (source[name] === undefined) delete source[name];
 
   // Off the address, so a copied link doesn't pass this visit's source on to the next reader.
@@ -155,6 +162,8 @@
 
   // ---- Clicks ----------------------------------------------------------------------------------------------------------
 
+  /** Whether `text` has the command that installs fleetd: the one that uninstalls it starts the same. */
+  const installs = (text) => text.split(/[\n\x7f]/).some((line) => /https:\/\/fleetd\.sh\s*\|(\s*\w+=\S*)*\s*sh\b/.test(line) && !line.includes("--uninstall"));
   let copied = false;
   function copiedInstall() {
     if (!copied) send("site_click", { target: "copy_install" });
@@ -174,7 +183,7 @@
     if (e.type === "auxclick" && e.button !== 1) return;
     const at = e.target instanceof Element ? e.target : e.target?.parentElement;
     const copy = at?.closest('[data-copy="cmd"], button[data-code]');
-    if (copy && (copy.dataset.copy || copy.dataset.code.includes(`https://${HOST}`))) copiedInstall();
+    if (copy && (copy.dataset.copy || installs(copy.dataset.code))) copiedInstall();
     const link = at?.closest("a[href]");
     if (!link) return;
     const url = new URL(link.href, location.href);
@@ -188,7 +197,7 @@
   }
   addEventListener("click", clicked, true);
   addEventListener("auxclick", clicked, true);
-  addEventListener("copy", () => String(getSelection()).includes(`https://${HOST}`) && copiedInstall());
+  addEventListener("copy", () => installs(String(getSelection())) && copiedInstall());
 
   // ---- Errors ----------------------------------------------------------------------------------------------------------
 
