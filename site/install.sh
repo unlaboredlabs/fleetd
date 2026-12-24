@@ -549,6 +549,60 @@ too_old() {
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
 }
 
+# reached_everyone: the newest build in rollout.json (the signed file's, newest first) that passed its tests at least 3
+# hours ago, when the staged rollout has it with everyone (fleetd/src/update/rollout.ts), and was neither halted nor
+# pulled, as "<build> <version> <sha256 of this machine's CLI>"; nothing when there is none. Times compare as text.
+reached_everyone() {
+  re_until=$(($(date +%s) - 3 * 60 * 60))
+  re_until="$(date -u -d "@$re_until" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$re_until" +%Y-%m-%dT%H:%M:%SZ)"
+  tr -d ' \t\r\n' <"$tmp/rollout.json" | awk -v until="$re_until" -v asset="fleetd-bun-$os-$arch" '
+    function text(entry, name) {
+      if (!match(entry, "\"" name "\":\"[^\"]*\"")) return ""
+      return substr(entry, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
+    }
+    {
+      n = split($0, entries, /[{]"build":/)
+      for (i = 2; i <= n; i++) {
+        entry = "\"build\":" entries[i]
+        passed = text(entry, "passedAt")
+        sha = text(entry, asset)
+        if (passed == "" || passed > until || text(entry, "haltedAt") text(entry, "pulledAt") != "" || length(sha) != 64) continue
+        print text(entry, "build"), text(entry, "version"), sha
+        exit
+      }
+    }'
+}
+
+# pick_build: edge's newest build is still going out in stages, so the CLI is the newest one that has reached everyone:
+# cli_base, cli_sha and version name it. A machine whose fleetd is newer already keeps the release's newest, never an
+# older one than it has. A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build.
+pick_build() {
+  pb_rc=0
+  spin Release "looking for the newest build that has reached everyone" get -o "$tmp/rollout.signed" "$base/rollout.signed" 2>/dev/null || pb_rc=$?
+  ! offline "$pb_rc" || fetch_failed "$pb_rc" "$base/rollout.signed" "$tmp/rollout.signed"
+  if [ "$pb_rc" != 0 ]; then
+    [ -z "${FLEETD_BASE_URL:-}" ] || return 0
+    fetch_failed "$pb_rc" "$base/rollout.signed" "$tmp/rollout.signed"
+  fi
+  signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+  pb_pick="$(reached_everyone)"
+  [ -n "$pb_pick" ] || die "no build of fleetd for $os $arch has reached everyone yet; nothing was changed
+Check this machine's clock (it says $(date -u '+%Y-%m-%d %H:%M') UTC), then run the installer again in a few hours."
+  IFS=' ' read -r pb_build pb_version pb_sha <<PICK
+$pb_pick
+PICK
+  at_least "$pb_build" || too_old "$pb_build"
+  if [ -e "$bin_dir/fleetd" ]; then
+    pb_have="$("$bin_dir/fleetd" --version 2>/dev/null </dev/null | sed -n 's/^\(fleetd \)\{0,1\}\([0-9][0-9.]*\).*/\2/p' | head -n 1)" || pb_have=""
+    # shellcheck disable=SC2030 # this one comparison's own floor
+    [ -n "$pb_have" ] && (min_build="$pb_have" && at_least "$pb_build") || return 0
+  fi
+  if [ -n "${FLEETD_BASE_URL:-}" ]; then cli_base="$base/build-$pb_build"; else cli_base="${base%/*}/build-$pb_build"; fi
+  cli_sha="$pb_sha"
+  version="$pb_version"
+}
+
 # offline <curl's exit status>: curl got no answer at all (no DNS, no connection, a timeout, TLS cut off): this machine's
 # network, which asking for another file or release doesn't get past.
 offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; esac; }
@@ -669,11 +723,13 @@ fetch() {
     return 0
   fi
   expected="$(pin "$1")"
+  from="$base"
+  case "$1" in fleetd-bun-*) if [ -n "$cli_sha" ]; then expected="$cli_sha" from="$cli_base"; fi ;; esac
   if [ -n "$expected" ]; then
     file="$(pinned "$1" "$expected")"
     rc=0
-    download "$base/$file" "$2" "$3" || rc=$?
-    [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$file" "$2"
+    download "$from/$file" "$2" "$3" || rc=$?
+    [ "${rc}" = 0 ] || fetch_failed "${rc}" "$from/$file" "$2"
     actual="$(sha256 "$2")"
     [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual); not installing
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
@@ -1492,6 +1548,10 @@ Check this machine's connection, and that the $channel channel has a release, th
   version=""
   [ ! -f "$tmp/release.json" ] ||
     version="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"cliVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  cli_base=""
+  cli_sha=""
+  # A worker takes the workspace's own version (--version), and stable has no stages.
+  if [ "$channel" = edge ] && [ -z "$hub_version" ]; then pick_build; fi
   done_step Release "$channel${version:+ · $version}"
 
   # The edge release holds the workspace's build until main moves on: then this machine gets the newer one, and says so.
