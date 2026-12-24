@@ -290,12 +290,12 @@ pub struct Reads {
     pub picks: bool,
 }
 
-/// A chart that the pointer and the arrow keys go through. `hit` is the mark under the pointer, `at` where a mark's
-/// card goes.
+/// A chart that the pointer and the arrow keys go through. `aimed` is the mark a press would be on, `hit` the one under
+/// the pointer, `at` where a mark's card goes.
 pub fn reads(
     body: El,
     t: &'static Theme,
-    over: Option<usize>,
+    aimed: Option<usize>,
     how: Reads,
     hit: impl Fn(f32, f32) -> Option<usize> + 'static,
     at: impl Fn(usize) -> [f32; 2] + 'static,
@@ -316,7 +316,6 @@ pub fn reads(
         }
     });
     let marked = mark.clone();
-    let on = move |s: &App| s.screens.factory.over.filter(|o| o.chart == key);
     let gone = move |s: &mut App, on: bool, _: &mut Tx| {
         if !on {
             s.screens.factory.point(key, None);
@@ -329,7 +328,7 @@ pub fn reads(
         .focusable(true)
         .focus_ring(2.0, 2.0, t.focus)
         .radius(radius::XS)
-        .cursor(if picks && over.is_some() {
+        .cursor(if picks && aimed.is_some() {
             Cursor::Pointer
         } else {
             Cursor::Default
@@ -343,11 +342,11 @@ pub fn reads(
         .on_focus_change(gone)
         .on_key(move |s: &mut App, e: &KeyEvent, tx: &mut Tx| {
             let last = n.saturating_sub(1);
-            let at = on(s).map(|o| o.at);
+            let shown = s.screens.factory.over.is_some_and(|o| o.chart == key);
             let picked = s.screens.factory.picked.filter(|_| picks);
-            let from = at.or(picked);
+            let from = s.screens.factory.aimed(key).or(picked);
             let to = match e.key {
-                Key::Escape if from.is_some() => {
+                Key::Escape if shown || picked.is_some() => {
                     s.screens.factory.point(key, None);
                     if let Some(i) = picked {
                         super::pick(s, i, tx);
@@ -369,8 +368,8 @@ pub fn reads(
         return body;
     }
     body.on_press(move |s: &mut App, tx: &mut Tx| {
-        if let Some(o) = on(s) {
-            super::pick(s, o.at, tx);
+        if let Some(i) = s.screens.factory.aimed(key) {
+            super::pick(s, i, tx);
         }
     })
 }

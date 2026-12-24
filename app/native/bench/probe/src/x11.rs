@@ -143,7 +143,7 @@ pub fn main() -> Res<()> {
         // Nor does one whose agents are at work.
         .or(parts
             .iter()
-            .any(|p| p.starts_with("scroll:"))
+            .any(|p| p.starts_with("scroll:") || p.starts_with("beside:"))
             .then_some(Duration::from_secs(6)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
@@ -200,6 +200,9 @@ pub fn main() -> Res<()> {
         } else if let Some(part) = part.strip_prefix("open:") {
             let (press, name) = part.split_once(':').ok_or("open:<press>:<name>")?;
             out.push(w.open(pid, press, name)?);
+        } else if let Some(part) = part.strip_prefix("beside:") {
+            let (at, name) = part.split_once(':').ok_or("beside:<x>,<y>:<name>")?;
+            out.push(w.beside(pid, at, name)?);
         } else if let Some(name) = part.strip_prefix("turn:") {
             w.point(chat)?;
             let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
@@ -290,12 +293,16 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
         out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
     }
-    for part in parts.iter().filter_map(|p| p.strip_prefix("wheel:")) {
+    let wheels = parts.iter().filter_map(|p| {
+        let down = p.strip_prefix("wheel:").map(|part| (part, 5));
+        down.or_else(|| p.strip_prefix("up:").map(|part| (part, 4)))
+    });
+    for (part, turn) in wheels {
         let (at, name) = part.split_once(':').ok_or("wheel:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;
         let before = cpu_ms(pid)?;
         let took = Duration::from_secs(4);
-        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, turn))?;
         out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
@@ -317,6 +324,9 @@ pub fn main() -> Res<()> {
     println!("{{{}}}", out.join(","));
     Ok(())
 }
+
+/// More pixels than the small signs of agents at work, a caret and a clock change between two pictures.
+const MOVES: usize = 1500;
 
 impl Win {
     /// Keeps the window's picture where `BENCH_SHOT` says.
@@ -531,6 +541,42 @@ impl Win {
         Ok(format!(
             "\"{name}FirstMs\":{first:.1},\"{name}Ms\":{at:.1},\"{name}CpuMs\":{cpu:.0},\"{name}Pictures\":{}",
             seen.len()
+        ))
+    }
+
+    /// Presses a spot beside the chat, where the signs of agents at work never stand still: ms until the whole window
+    /// shows what it settles on, but for such signs, and the processor time of that and the seconds after it.
+    fn beside(&self, pid: u32, press: &str, name: &str) -> Res<String> {
+        self.point(spot(press)?)?;
+        let whole = Area(0, 0, self.size.0, self.size.1);
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(2) && self.changed(Duration::from_millis(300))? {
+        }
+        let (before, cpu) = (self.picture(whole)?, cpu_ms(pid)?);
+        let from = Instant::now();
+        self.press(4, 5, 1)?;
+        let mut seen = vec![(0.0, before)];
+        let mut last = Instant::now();
+        while last.elapsed() < Duration::from_secs(4) && from.elapsed() < Duration::from_secs(60) {
+            if !self.changed(Duration::from_millis(1))? {
+                continue;
+            }
+            let (at, picture) = (ms(from.elapsed()), self.picture(whole)?);
+            if differ(&seen[seen.len() - 1].1, &picture) > MOVES {
+                seen.push((at, picture));
+                last = Instant::now();
+                // Only the first and the latest are looked at again.
+                if seen.len() > 60 {
+                    seen.remove(1);
+                }
+            }
+        }
+        let end = seen[seen.len() - 1].1.clone();
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= MOVES);
+        Ok(format!(
+            "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
+            shown.map_or(0.0, |(at, _)| *at),
+            cpu_ms(pid)? - cpu
         ))
     }
 

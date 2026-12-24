@@ -70,6 +70,8 @@ pub struct State {
     picked: Option<usize>,
     listed: Listed,
     over: Option<Over>,
+    /// The mark last pointed at in a chart: a press is on it also once its card is gone.
+    aim: Option<(&'static str, usize)>,
     /// The folds that are open, and the lists shown whole.
     open: BTreeSet<String>,
     dialog: Option<Dialog>,
@@ -120,9 +122,14 @@ impl State {
 
     /// `None` lets go of a mark of this chart only: another may have taken over already.
     fn point(&mut self, chart: &'static str, at: Option<Over>) {
-        if at.is_some() || self.over.is_some_and(|o| o.chart == chart) {
+        if at.is_some() || self.aim.is_some_and(|a| a.0 == chart) {
+            self.aim = at.map(|o| (chart, o.at));
             self.over = at;
         }
+    }
+
+    fn aimed(&self, chart: &'static str) -> Option<usize> {
+        self.aim.filter(|a| a.0 == chart).map(|a| a.1)
     }
 
     fn scroller(&self) -> String {
@@ -142,6 +149,11 @@ impl State {
         let page = Page::of(want.clone(), data.clone());
         self.picked = on.and_then(|from| page.columns.iter().position(|c| c.from == from));
         self.over = None;
+        // A column aimed at stays so in figures of the same days.
+        let days = |p: &Page| p.columns.iter().map(|c| c.from).collect::<Vec<_>>();
+        if self.page.as_ref().map(days) != Some(days(&page)) {
+            self.aim = None;
+        }
         self.page = Some(page);
         self.list();
     }
@@ -206,6 +218,7 @@ fn look(s: &mut App) {
     page.now = now;
     if page.want.as_ref() != Some(want) {
         (page.picked, page.over, page.page) = (None, None, None);
+        page.aim = None;
         page.open.clear();
         page.turns += 1;
     }
@@ -262,7 +275,8 @@ impl Part for State {
     }
 
     fn left(s: &mut App) {
-        s.screens.factory.over = None;
+        let page = &mut s.screens.factory;
+        (page.over, page.aim, page.dialog) = (None, None, None);
         s.send(Ask::Show(None).into());
     }
 
