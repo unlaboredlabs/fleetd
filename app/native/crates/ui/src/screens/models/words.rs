@@ -576,11 +576,10 @@ pub fn on_tailnet(typed: &str) -> bool {
     let Some(host) = host(typed) else {
         return false;
     };
-    let mut parts = host.split('.').map(str::parse::<u8>);
-    let v4 = matches!(
-        (parts.next(), parts.next()),
-        (Some(Ok(100)), Some(Ok(64..=127)))
-    ) && host.split('.').count() == 4;
+    let v4 = host.parse().is_ok_and(|ip: std::net::Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        a == 100 && (64..=127).contains(&b)
+    });
     v4 || host.starts_with("fd7a:115c:a1e0:") || host.ends_with(".ts.net")
 }
 
@@ -591,7 +590,7 @@ pub fn context(typed: &str) -> Result<u64, &'static str> {
         .filter(|c| !c.is_whitespace() && !",.".contains(*c))
         .collect();
     match digits.parse::<u64>() {
-        Ok(n) if n >= LEAST && n < 1 << 53 => Ok(n),
+        Ok(n) if (LEAST..1 << 53).contains(&n) => Ok(n),
         Ok(n) if n > 0 && n < LEAST => Err("At least 32,000"),
         _ => Err("Type a number"),
     }
@@ -606,7 +605,7 @@ pub fn tokens(n: u64) -> String {
             t => format!("{}.{t}M", tenths / 10),
         };
     }
-    let unit = if n % 1000 == 0 { 1000 } else { 1024 };
+    let unit = if n.is_multiple_of(1000) { 1000 } else { 1024 };
     format!("{}K", (n + unit / 2) / unit)
 }
 

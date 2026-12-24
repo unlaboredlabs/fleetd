@@ -289,7 +289,8 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> El {
     let name = was.map_or("Add an endpoint".into(), |e| format!("Edit {}", e.name));
     let body = col()
         .w_full()
-        .py(4.0)
+        .pt(4.0)
+        .pb(13.0)
         .gap(20.0)
         .role("form")
         .label(name)
@@ -297,5 +298,5 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> El {
     let body = body
         .child(col().w_full().gap(16.0).children(fields))
         .child(foot);
-    super::endpoints::lone(plain_card(cx).child(body))
+    plain_card(cx).child(body).into()
 }

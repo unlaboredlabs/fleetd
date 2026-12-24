@@ -272,12 +272,15 @@ fn endpoint(s: &App, cx: &mut Cx<App>, e: &Endpoint) -> Leaf {
                 let again = kit::button(cx, "ai.endpoint.test", label, Kind::Secondary, go);
                 again.busy(busy).disabled(!live(s)).into()
             });
-            at = at.below(notice(
-                cx,
-                Tone::Warning,
-                words::problem(e, problem, now(cx)),
-                action,
-            ));
+            at = at.below(
+                notice(
+                    cx,
+                    Tone::Warning,
+                    words::problem(e, problem, now(cx)),
+                    action,
+                )
+                .mt(4.0),
+            );
         }
     }
     if !e.missing_on.is_empty() {
@@ -288,7 +291,7 @@ fn endpoint(s: &App, cx: &mut Cx<App>, e: &Endpoint) -> Leaf {
         let names: Vec<String> = e.missing_on.iter().map(name).collect();
         let have = if names.len() == 1 { "doesn't" } else { "don't" };
         let words = format!("{} {have} have the key yet", names.join(", "));
-        at = at.below(notice(cx, Tone::Warning, words, None));
+        at = at.below(notice(cx, Tone::Warning, words, None).mt(4.0));
     }
     out = out
         .child(lone(plain_card(cx).child(at)))

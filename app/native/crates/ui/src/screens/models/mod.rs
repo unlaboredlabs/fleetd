@@ -98,6 +98,12 @@ pub struct State {
     changed: u64,
 }
 
+/// Settings opens its Models page anew, from its list or its search: on the page itself, not on what was open over it.
+pub fn shown(s: &mut App) {
+    close_forms(s);
+    s.screens.models.at.clear();
+}
+
 /// The companies come on show in a place of their own, or go from it. What was typed there and not saved goes too.
 pub fn stand(s: &mut App, on: bool) {
     if s.screens.models.standing != on {
@@ -121,6 +127,29 @@ fn has(s: &App, feature: &str) -> bool {
 /// Whether the workspace has endpoints of its own, and with them a page for each provider.
 fn endpointed(s: &App) -> bool {
     has(s, "ai_connections")
+}
+
+/// What the search of Settings may name: only what its page shows.
+pub fn with_setups(s: &App) -> bool {
+    has(s, "ai_setups")
+}
+
+pub fn with_presets(s: &App) -> bool {
+    has(s, "ai_chips")
+}
+
+/// The switches stand on a page of their own provider once there are endpoints.
+pub fn with_own_list(s: &App) -> bool {
+    !endpointed(s)
+}
+
+pub fn with_plans(s: &App) -> bool {
+    Company::ALL.iter().any(|c| {
+        s.screens
+            .models
+            .accounts(*c)
+            .is_some_and(|a| a.me.is_some())
+    })
 }
 
 fn admin(s: &App) -> bool {

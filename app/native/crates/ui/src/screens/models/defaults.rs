@@ -348,6 +348,14 @@ fn shut(s: &mut App) {
     s.screens.models.menu.0 = None;
 }
 
+/// Shut, with the keyboard back on the field it hung from.
+fn shut_to_field(s: &mut App) {
+    if let Some(menu) = &s.screens.models.menu.0 {
+        s.screens.models.focus = Some(field_key(&menu.part).into());
+    }
+    shut(s);
+}
+
 fn change(s: &mut App, how: impl FnOnce(&mut Menu)) {
     if let Some(menu) = &mut s.screens.models.menu.0 {
         how(menu);
@@ -392,7 +400,7 @@ fn choose(s: &mut App, at: usize, level: Option<Effort>, tx: &mut Tx) {
     };
     let same = pick == c.pick && !c.again;
     let (bot, part) = (c.menu.bot.clone(), c.menu.part);
-    shut(s);
+    shut_to_field(s);
     if !same {
         act(s, Act::Pick(bot, part, pick));
     }
@@ -785,9 +793,8 @@ pub fn menu(s: &App, cx: &mut Cx<App>) -> Option<El> {
         .hit()
         .on_press(TxHandler::any(|tx: &mut Tx| tx.live_only()))
         .preserve_focus_on_press(true)
-        .on_escape_handler(TxHandler::new(close))
+        .on_escape_handler(TxHandler::new(|s: &mut App, _: &mut Tx| shut_to_field(s)))
         .anchored_fit(anchor, Side::Bottom, Align::End, 6.0)
-        .focus_return(anchor)
         .transition(theme::pop(cx.is_reduced_motion()))
         .child(search)
         .child(list);
@@ -985,10 +992,10 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> Card {
         .hint(LEAD_NOTE)
         .children(unread(s, cx, None));
     let kept = s.screens.models.picks(None);
-    let Some(picks) = kept.and_then(|k| k.last.as_deref()) else {
-        let waits = kept.is_none_or(|k| k.trouble.is_none());
-        return out.children(waits.then(|| loading(cx)));
-    };
+    let picks = kept.and_then(|k| k.last.as_deref());
+    if picks.is_none() && kept.is_some_and(|k| k.trouble.is_some()) {
+        return out;
+    }
     let half = |part: Which| {
         let (key, title, hint) = match part {
             Which::Leads => ("ai.leads", "Leads", LEADS),
@@ -1004,14 +1011,20 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> Card {
             .radius(radius::XS)
             .focus_ring(2.0, 2.0, t.focus)
             .self_start();
-        let control = if admin(s) {
-            field(s, cx, None, part, picks).w_full()
-        } else {
-            let pick = s.screens.models.picked(None, part).unwrap_or(Pick::Auto);
-            text(words::pick(picks, part, &pick))
-                .font(theme::md())
-                .color(t.quiet)
-                .wrap()
+        let control = match picks {
+            // Their room is kept until it is known what they are on.
+            None => select(cx, field_key(&part), title, "", "", false, |_, _| {})
+                .w_full()
+                .disabled(true)
+                .opacity(0.5),
+            Some(picks) if admin(s) => field(s, cx, None, part, picks).w_full(),
+            Some(picks) => {
+                let pick = s.screens.models.picked(None, part).unwrap_or(Pick::Auto);
+                text(words::pick(picks, part, &pick))
+                    .font(theme::md())
+                    .color(t.quiet)
+                    .wrap()
+            }
         };
         let out = col()
             .key(key)
@@ -1022,7 +1035,7 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> Card {
             .gap(6.0);
         out.child(name)
             .child(control)
-            .children(line(s, cx, picks, None, part))
+            .children(picks.and_then(|p| line(s, cx, p, None, part)))
     };
     out.child(
         row()

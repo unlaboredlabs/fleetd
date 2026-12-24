@@ -473,7 +473,9 @@ fn changes(s: &App, cx: &mut Cx<App>, p: &Preview, off: bool, lined: bool, busy:
             };
             let key = format!("ai.setup.line.{}", c.id);
             let all = [(false, "Keep"), (true, "Replace")];
-            let keep = choice(cx, &key, &format!("“{}”", c.text), &all, gone, pick).my(-4.0);
+            let keep = choice(cx, &key, &format!("“{}”", c.text), &all, gone, pick)
+                .mt(-6.0)
+                .mb(-4.0);
             let keep = if busy {
                 keep.disabled(true).opacity(0.5)
             } else {

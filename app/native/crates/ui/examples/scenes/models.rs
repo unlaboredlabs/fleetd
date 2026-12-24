@@ -72,7 +72,7 @@ fn same(a: Json, b: Json) -> bool {
                 && a.entries()
                     .into_iter()
                     .flatten()
-                    .all(|(key, one)| b.get(&key).is_some_and(|two| same(one, two)))
+                    .all(|(key, one)| b.get(key).is_some_and(|two| same(one, two)))
         }
         _ => a.raw() == b.raw(),
     }
@@ -153,15 +153,9 @@ fn on(s: &mut State, name: &str, page: Page) {
     *s = load(&name, "storefront");
     let fixture = read(&name);
     let json = Json::parse(&fixture).expect("JSON");
-    let words = |j: Option<Json>| {
-        j.and_then(Json::items)
-            .into_iter()
-            .flatten()
-            .filter_map(Json::str)
-            .map(String::from)
-            .collect()
-    };
-    s.features = words(json.get("state").and_then(|s| s.get("features")));
+    let features = json.get("state").and_then(|s| s.get("features"));
+    let features = features.and_then(Json::items).into_iter().flatten();
+    s.features = features.filter_map(Json::str).map(String::from).collect();
     let snapshot = json
         .get("frames")
         .and_then(Json::items)

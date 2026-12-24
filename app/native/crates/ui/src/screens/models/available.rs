@@ -108,7 +108,7 @@ pub fn page(s: &App, cx: &mut Cx<App>, c: Company) -> Leaf {
     sub(s, out, format!("ai.models.{}", c.id()))
 }
 
-fn wrong<'a>(s: &'a App, c: Company) -> Option<&'a link::model::Trouble> {
+fn wrong(s: &App, c: Company) -> Option<&link::model::Trouble> {
     s.screens
         .models
         .wrong(|a| matches!(a, Act::AddModel(of, _) if *of == c))
