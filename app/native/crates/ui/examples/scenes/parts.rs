@@ -5,13 +5,96 @@ use ui::State;
 use ui::face::{self, Look, Mood};
 use ui::glyph::{Glyph, glyph};
 use ui::icons::{self, icon};
-use ui::kit::{Kind, button, icon_button};
+use ui::kit::{
+    Dialog, Item, Kind, Menu, block, button, check, dialog, icon_button, item, said, submenu,
+};
 use ui::theme::{self, Weight};
 
-thread_local!(pub static ON: Cell<bool> = const { Cell::new(false) });
+thread_local!(pub static ON: Cell<&'static str> = const { Cell::new("") });
 
-pub fn view(cx: &mut Cx<State>) -> El {
+/// The menu, open with its submenu; the pointer's own way in is `scripts/menu.json`.
+pub fn menu(s: &mut State) {
+    ON.set("menu");
+    s.menu = Some(Menu::under("s", "Bot", |_| {
+        vec![
+            Item::Label("Workspaces".into()),
+            item("Halden", |_, _| {}).checked(true).into(),
+            item("Night shift", |_, _| {})
+                .checked(false)
+                .more("Offline since 9:02 AM")
+                .into(),
+            Item::Line,
+            item("Pin to top", |_, _| {})
+                .icon(&icons::PAPERCLIP)
+                .hint("⌘P")
+                .into(),
+            submenu(
+                "Move to section",
+                vec![
+                    item("Work", |_, _| {}).checked(true).into(),
+                    item("Home", |_, _| {}).checked(false).into(),
+                    item("New section…", |_, _| {}).icon(&icons::PLUS).into(),
+                ],
+            )
+            .icon(&icons::ARCHIVE)
+            .into(),
+            item("Rename…", |_, _| {})
+                .icon(&icons::SETTINGS)
+                .disabled(true)
+                .into(),
+            Item::Line,
+            item("Delete…", |_, _| {}).icon(&icons::X).danger().into(),
+        ]
+    }));
+}
+
+pub fn view(part: &str, _: &State, cx: &mut Cx<State>) -> El {
     let t = theme::of(cx);
+    if part != "parts" {
+        let page = col()
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .padding(40.0)
+            .gap(16.0)
+            .items_start()
+            .child(icon_button(cx, "s", &icons::SEARCH, "Search", 30.0, |_: &mut State| {}).help("Search").help_keys(["Ctrl", "K"]))
+            .child(check(cx, "c1", "Send me a mail", Some("Once a day, at nine".into()), true, false, |_: &mut State| {}))
+            .child(check(cx, "c2", "Keep it running", None, false, false, |_: &mut State| {}))
+            .child(said(t, "Run `fleetd pair` on the devbox, then paste the code. 你好 `rm -rf`", theme::body(), t.text))
+            .child(block(t, "code", Some("bash"), "fleetd pair --hub https://hub.example --name \"the devbox under the desk\" --port 7717 --verbose\necho done"));
+        if part == "menu" {
+            return page;
+        }
+        let foot = vec![
+            button(cx, "no", "Cancel", Kind::Quiet, |_: &mut State| {}).build(),
+            button(
+                cx,
+                "yes",
+                "Delete storefront",
+                Kind::Danger,
+                |_: &mut State| {},
+            )
+            .build(),
+        ];
+        let d = Dialog {
+            title: "Delete storefront?".into(),
+            words: Some("Its chat, its agents and its files on the devbox go with it.".into()),
+            body: vec![check(
+                cx,
+                "c3",
+                "Keep the folder",
+                None,
+                true,
+                false,
+                |_: &mut State| {},
+            )],
+            foot,
+            width: 440.0,
+        };
+        let layer = dialog(cx, "d", d, |_: &mut State| {});
+        return page.child(layer);
+    }
     let moods = [
         Mood::Idle,
         Mood::Thinking,

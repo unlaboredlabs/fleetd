@@ -1,40 +1,20 @@
 //! The connect form's state: what it shows and when it pairs by itself. No drawing here, so the decisions are tested.
 
+use link::model::{PairStart, Trouble};
+use link::{PROTOCOL, address};
 use rune::TextEdit;
 
 /// Where `fleetd init` puts a workspace unless told otherwise.
 pub const LOCAL: &str = "http://127.0.0.1:4790";
 pub const KEY_CREATE: &str = "fleetd workspace key create --human --name <device>";
-/// The hub protocol this app speaks (`PROTOCOL_VERSION` in app/desktop/src/shared/contracts).
-pub const PROTOCOL: u32 = 1;
 
-/// What went wrong and how to fix it, in the hub's words when it answered. `commands` stand in backticks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Failure {
-    pub message: String,
-    pub fix: Option<String>,
-}
-
-impl Failure {
-    pub fn new(message: impl Into<String>, fix: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            fix: Some(fix.into()),
-        }
+/// One of this app's own, with the fix when there is one to name.
+pub fn trouble(message: impl Into<String>, fix: impl Into<String>) -> Trouble {
+    Trouble {
+        message: message.into(),
+        fix: Some(fix.into()).filter(|fix: &String| !fix.is_empty()),
+        ..Trouble::default()
     }
-}
-
-/// What this computer offers a first run: the `app-pair.json` that `fleetd init` leaves, and whether a workspace answers.
-/// The file's code stays with the link: the form learns only which address it names and whether it is still fresh.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found {
-    /// The address app-pair.json names, and whether its code has expired.
-    pub left: Option<(String, bool)>,
-    /// app-pair.json was there but not to be trusted, and why.
-    pub problem: Option<Failure>,
-    /// The address looked at, and the protocol of the workspace that answered there.
-    pub at: String,
-    pub protocol: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +46,7 @@ pub struct Form {
     pub status: Option<String>,
     /// First run with no workspace on this computer: the welcome offers to set fleetd up here.
     pub setup_here: bool,
-    pub error: Option<Failure>,
+    pub error: Option<Trouble>,
     /// Why there is no key, when the link knows (a saved key it couldn't read).
     pub notice: Option<String>,
     /// No key saved yet: the only time app-pair.json may pair by itself.
@@ -74,16 +54,21 @@ pub struct Form {
     /// The person typed the address: nothing found later replaces it.
     typed: bool,
     /// The address came from a pairing link, which any web page can open.
-    from_link: bool,
+    by_link: bool,
     /// app-pair.json was already tried: a used code is never sent again when the window comes back to the front.
     tried: bool,
 }
 
 /// How a form opens.
 pub enum Open {
-    FirstRun { note: Option<String> },
+    FirstRun {
+        note: Option<String>,
+    },
     /// The workspace refused the key it had, in its words.
-    Refused { address: String, message: String },
+    Refused {
+        address: String,
+        message: String,
+    },
 }
 
 impl Form {
@@ -96,7 +81,7 @@ impl Form {
             },
             Open::Refused { address, message } => Self {
                 address: TextEdit::new(address),
-                error: Some(Failure::new(
+                error: Some(trouble(
                     message,
                     "Pair again with a code from `fleetd pair` on the workspace, or use another key.",
                 )),
@@ -119,68 +104,65 @@ impl Form {
             code: TextEdit::new(format_code(code)),
             status: Some("Check this is your workspace, then connect.".into()),
             first_run: self.first_run,
-            from_link: true,
+            by_link: true,
             tried: self.tried,
             ..Self::blank()
         };
     }
 
-    /// What was found on this computer. True: pair now from app-pair.json, with no typing.
-    pub fn found(&mut self, found: Found) -> bool {
+    /// What was found on this computer. True: pair now with the code `fleetd init` left, with no typing.
+    pub fn found(&mut self, start: PairStart) -> bool {
         // A link or something typed already says what to do.
-        if !self.code.text.is_empty() || self.busy || self.use_key || self.from_link {
+        if !self.code.text.is_empty() || self.busy || self.use_key || self.by_link {
             return false;
         }
-        if let Some((address, false)) = &found.left
+        let left = start.app_pair;
+        if let Some(left) = left.as_ref().filter(|left| !left.expired)
             && self.first_run
             && !self.tried
         {
-            self.fill(address);
+            self.fill(&left.hub);
             self.tried = true;
             return true;
         }
         if self.error.is_none() {
-            self.error = found.problem;
+            self.error = start.problem;
         }
-        if let Some((address, true)) = &found.left {
-            self.fill(address);
+        if let Some(left) = left.as_ref().filter(|left| left.expired) {
+            self.fill(&left.hub);
             self.status = Some(
                 "The code `fleetd init` left on this computer has expired. Run `fleetd pair` on the workspace for a new one."
                     .into(),
             );
             return false;
         }
+        let at = start.answers.as_ref().map(|a| a.hub.as_str());
         if self.first_run {
-            self.setup_here = found.protocol.is_none();
+            self.setup_here = at.is_none();
             // With nothing here the form is for a workspace elsewhere, so it starts empty.
-            self.fill(if self.setup_here { "" } else { &found.at });
+            self.fill(at.unwrap_or(""));
         } else {
-            if let Some((address, _)) = &found.left {
-                self.fill(address);
-            }
             // A refused key's form: what was found says nothing about another address than the one in the field.
-            if origin(&self.address.text).as_deref() != Ok(found.at.as_str()) {
+            let typed = address::typed(&self.address.text).map(|o| o.to_string());
+            if typed.as_deref() != Ok(at.unwrap_or(LOCAL)) {
                 return false;
             }
         }
-        match found.protocol {
-            Some(protocol) if protocol != PROTOCOL => {
-                self.error = Some(mismatch(protocol, &found.at));
+        self.status = match start.answers {
+            Some(found) if found.protocol != PROTOCOL => {
+                self.error = Some(mismatch(found.protocol, &found.hub));
+                None
             }
-            Some(_) => {
-                self.status = Some(format!(
-                    "Found your workspace at {}. Enter the code from `fleetd pair` to connect.",
-                    found.at
-                ));
-            }
-            None if !self.first_run => {
-                self.status = Some(
-                    "No workspace answers on this computer. Enter your workspace's address and a code from `fleetd pair` run there, or set one up here with `fleetd init`."
-                        .into(),
-                );
-            }
-            None => {}
-        }
+            Some(found) => Some(format!(
+                "Found your workspace at {}. Enter the code from `fleetd pair` to connect.",
+                found.hub
+            )),
+            None if self.first_run => None,
+            None => Some(
+                "No workspace answers on this computer. Enter your workspace's address and a code from `fleetd pair` run there, or set one up here with `fleetd init`."
+                    .into(),
+            ),
+        };
         false
     }
 
@@ -194,7 +176,7 @@ impl Form {
         match field {
             Field::Address => {
                 self.typed = true;
-                self.from_link = false;
+                self.by_link = false;
             }
             Field::Code => {
                 let (code, caret) = format_code_at(&self.code.text, self.code.focus);
@@ -208,38 +190,47 @@ impl Form {
         }
     }
 
+    pub fn by_link(&self) -> bool {
+        self.by_link
+    }
+
     pub fn toggle_key(&mut self) {
         self.use_key = !self.use_key;
         self.error = None;
         // A key is a long-lived secret: never sent to an address a link chose; the person types it.
-        if self.use_key && self.from_link {
+        if self.use_key && self.by_link {
             self.address = TextEdit::new("");
-            self.from_link = false;
+            self.by_link = false;
             self.status = None;
         }
     }
 
     /// What it refuses before anything is sent, and the field to go back to.
-    pub fn missing(&self) -> Option<(Field, Failure)> {
+    pub fn missing(&self) -> Option<(Field, Trouble)> {
         let empty = |edit: &TextEdit| edit.text.trim().is_empty();
         if empty(&self.address) {
             let fix = format!("For a workspace on this computer, that's {LOCAL}.");
-            return Some((Field::Address, Failure::new("Enter your workspace's address.", fix)));
+            return Some((
+                Field::Address,
+                trouble("Enter your workspace's address.", fix),
+            ));
         }
-        if let Err(failure) = origin(&self.address.text) {
-            return Some((Field::Address, failure));
+        if let Err(why) = address::typed(&self.address.text) {
+            // The refusal that already says how to write one needs no second line.
+            let fix = if why == address::TYPE_ONE {
+                ""
+            } else {
+                address::TYPE_ONE
+            };
+            return Some((Field::Address, trouble(why, fix)));
         }
         if self.use_key && empty(&self.key) {
             let fix = format!("On the workspace, run `{KEY_CREATE}` and paste the key it prints.");
-            return Some((Field::Key, Failure::new("Paste a key for this device.", fix)));
+            return Some((Field::Key, trouble("Paste a key for this device.", fix)));
         }
         if !self.use_key && empty(&self.code) {
             // Where a code comes from is the hint just under the form.
-            let failure = Failure {
-                message: "Enter a pairing code.".into(),
-                fix: None,
-            };
-            return Some((Field::Code, failure));
+            return Some((Field::Code, trouble("Enter a pairing code.", "")));
         }
         None
     }
@@ -250,7 +241,7 @@ impl Form {
         self.error = None;
     }
 
-    pub fn failed(&mut self, failure: Failure) {
+    pub fn failed(&mut self, failure: Trouble) {
         self.busy = false;
         self.error = Some(failure);
     }
@@ -286,48 +277,20 @@ fn format_code_at(input: &str, caret: usize) -> (String, usize) {
     (code, caret)
 }
 
-/// The workspace's origin from what someone typed: `hub:4790`, `http://…`, or the `wss://…/app` a key was saved with.
-/// The link checks it again; this only says at once what can't be an address.
-pub fn origin(input: &str) -> Result<String, Failure> {
-    let fail = |message: String| Failure::new(message, format!("Use the workspace's address, e.g. {LOCAL}."));
-    let input = input.trim();
-    if input.is_empty() {
-        return Err(fail("Enter your workspace's address.".into()));
-    }
-    let (scheme, rest) = match input.split_once("://") {
-        None => ("http", input),
-        Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
-            "http" | "ws" => ("http", rest),
-            "https" | "wss" => ("https", rest),
-            _ => return Err(fail("Use an http:// or https:// address.".into())),
-        },
-    };
-    let host = crate::screens::trouble::explain::host(rest).to_ascii_lowercase();
-    if host.is_empty() || host.starts_with(':') {
-        return Err(fail("The address needs a host.".into()));
-    }
-    let port = match host.rsplit_once(':') {
-        Some((_, port)) if !host.ends_with(']') => port.parse::<u16>().is_ok(),
-        _ => true,
-    };
-    if !port || host.contains(|c: char| c.is_whitespace() || "<>\"\\^`{|}%".contains(c)) {
-        return Err(fail(format!("\"{input}\" isn't an address.")));
-    }
-    let standard = if scheme == "http" { ":80" } else { ":443" };
-    let host = host.strip_suffix(standard).unwrap_or(&host);
-    Ok(format!("{scheme}://{host}"))
-}
-
 /// A workspace this app can't talk to, with the side that needs updating.
-pub fn mismatch(protocol: u32, address: &str) -> Failure {
+pub fn mismatch(protocol: u32, address: &str) -> Trouble {
     if protocol < PROTOCOL {
-        Failure::new(
-            format!("The workspace at {address} runs an older fleetd than this app, so they can't work together."),
+        trouble(
+            format!(
+                "The workspace at {address} runs an older fleetd than this app, so they can't work together."
+            ),
             "Update the workspace: run `fleetd update` on it, then connect again.",
         )
     } else {
-        Failure::new(
-            format!("This app is older than the workspace at {address}, so they can't work together."),
+        trouble(
+            format!(
+                "This app is older than the workspace at {address}, so they can't work together."
+            ),
             "Update this app, then open it again.",
         )
     }
@@ -335,14 +298,24 @@ pub fn mismatch(protocol: u32, address: &str) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use link::model::{Answers, AppPair};
+
     use super::*;
 
-    fn fresh() -> Found {
-        Found {
-            left: Some(("http://100.64.0.1:4790".into(), false)),
-            at: "http://100.64.0.1:4790".into(),
-            protocol: Some(PROTOCOL),
-            ..Found::default()
+    const HERE: &str = "http://100.64.0.1:4790";
+
+    fn fresh() -> PairStart {
+        PairStart {
+            app_pair: Some(AppPair {
+                hub: HERE.into(),
+                expired: false,
+            }),
+            answers: Some(Answers {
+                hub: HERE.into(),
+                protocol: PROTOCOL,
+                ..Answers::default()
+            }),
+            ..PairStart::default()
         }
     }
 
@@ -364,10 +337,10 @@ mod tests {
     fn pairs_by_itself_only_from_a_fresh_code_on_a_first_run_and_only_once() {
         let mut form = first_run();
         assert!(form.found(fresh()));
-        assert_eq!(form.address.text, "http://100.64.0.1:4790");
+        assert_eq!(form.address.text, HERE);
         assert!(form.code.text.is_empty());
         form.sending();
-        form.failed(Failure::default());
+        form.failed(Trouble::default());
         assert!(!form.found(fresh()));
 
         let mut refused = Form::open(Open::Refused {
@@ -377,8 +350,11 @@ mod tests {
         assert!(!refused.found(fresh()));
 
         let mut expired = first_run();
-        let old = Found {
-            left: Some(("http://100.64.0.1:4790".into(), true)),
+        let old = PairStart {
+            app_pair: Some(AppPair {
+                hub: HERE.into(),
+                expired: true,
+            }),
             ..fresh()
         };
         assert!(!expired.found(old));
@@ -408,8 +384,8 @@ mod tests {
     fn what_is_found_later_never_replaces_a_typed_address() {
         let mut form = first_run();
         type_into(&mut form, Field::Address, "devbox:4790");
-        form.found(Found {
-            left: None,
+        form.found(PairStart {
+            app_pair: None,
             ..fresh()
         });
         assert_eq!(form.address.text, "devbox:4790");
@@ -420,19 +396,5 @@ mod tests {
         assert_eq!(format_code_at("abcd2", 5), ("ABCD-2".into(), 6));
         assert_eq!(format_code_at("abXcd-2345", 3), ("ABXC-D234-5".into(), 3));
         assert_eq!(format_code("abcd 2345 wxyz-6789"), "ABCD-2345-WXYZ-6789");
-    }
-
-    #[test]
-    fn an_address_is_read_as_people_type_it() {
-        for (typed, read) in [
-            ("devbox:4790", "http://devbox:4790"),
-            (" wss://Team.example.com/app?x ", "https://team.example.com"),
-            ("http://[::1]:4790/", "http://[::1]:4790"),
-        ] {
-            assert_eq!(origin(typed).as_deref(), Ok(read));
-        }
-        for typed in ["", "ftp://devbox", "http://", "dev box", "devbox:port"] {
-            assert!(origin(typed).is_err(), "{typed}");
-        }
     }
 }

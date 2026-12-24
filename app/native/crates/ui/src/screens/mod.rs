@@ -22,7 +22,8 @@ macro_rules! screens {
         }
 
         pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
-            match s.screen {
+            // Without a workspace to show, or one this app can't talk to, that comes first.
+            match trouble::gate(s).unwrap_or(s.screen) {
                 $(Screen::$name => $folder::view(s, cx),)*
             }
         }

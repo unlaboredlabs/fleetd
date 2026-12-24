@@ -26,6 +26,8 @@ pub struct State {
     pub more: bool,
     /// What is typed and not sent, by bot, as the composers show it.
     pub drafts: BTreeMap<BotId, String>,
+    /// The menu that is open, over everything.
+    pub menu: Option<crate::kit::Menu>,
     /// To the link; `None` in tests and scenes.
     pub link: Option<Sender<Command>>,
 }
@@ -51,6 +53,8 @@ impl State {
     }
 
     pub fn apply(&mut self, event: Event) {
+        crate::screens::signin::heard(self, &event);
+        crate::screens::trouble::heard(self, &event);
         match event {
             Event::Conn(conn) => self.conn = conn,
             Event::Workspaces { all, current, me } => {
