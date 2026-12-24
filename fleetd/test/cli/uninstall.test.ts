@@ -109,6 +109,8 @@ test("uninstall deletes what fleetd downloaded and installed, puts Claude Code's
   put(join(m.home, ".local/bin/gh"));
   put(join(m.fleetd, "installed.json"), JSON.stringify({ claude: true, files: [join(m.home, ".local/bin/gh")], updatesOff: [settings(m)] }));
   put(join(m.fleetd, "node/browser/ms-playwright/chromium-1/chrome"), "c".repeat(3_000_000));
+  put(join(m.fleetd, "node/browser/npm-cache/_cacache/x"));
+  put(join(m.fleetd, "node/bin/fleetd-bun-1"));
   put(join(m.fleetd, "tools/node/bin/node"));
   mkdirSync(join(m.fleetd, "bin"), { recursive: true });
   symlinkSync(join(m.fleetd, "tools/node/bin/node"), join(m.fleetd, "bin/node"));
@@ -122,12 +124,13 @@ test("uninstall deletes what fleetd downloaded and installed, puts Claude Code's
   for (const path of kept) expect(existsSync(path), path).toBe(true);
   expect(readdirSync(m.fleetd).sort()).toEqual(["bin", "hub", "node", "vault"]);
   expect(readdirSync(join(m.fleetd, "bin"))).toEqual([]);
+  expect(readdirSync(join(m.fleetd, "node")).sort()).toEqual(["browser", "worktrees"]);
   expect(readdirSync(join(m.fleetd, "node/browser"))).toEqual(["kept"]);
   expect(readdirSync(join(m.home, ".local/bin"))).toEqual([]);
   expect(existsSync(join(m.home, ".local/share/claude"))).toBe(false);
   expect(existsSync(join(m.home, ".claude/projects/chat.jsonl")), "chats stay").toBe(true);
   expect(JSON.parse(readFileSync(settings(m), "utf8"))).toEqual({ model: "x" });
-  expect(out.said).toContain("deleted what fleetd downloaded for its agents: Chrome, Node.js and Codex (3.0 MB)");
+  expect(out.said).toContain("deleted what fleetd downloaded for its agents: Chrome, Node.js, Codex and copies of fleetd (3.0 MB)");
   expect(out.said).toContain("removed Claude Code, which fleetd had installed");
   expect(out.said).toContain("turned Claude Code's own updates on again in ~/.claude/settings.json");
   expect(out.said).toContain(`kept the workspace's data in ${join(m.fleetd, "hub")}`);

@@ -123,7 +123,7 @@ const callAs = (client: McpClient, waitMs = 120_000) => async (tool: string, inp
 /** What a save answered; a Failure where it was refused. */
 const answered = (out: CallOutcome): any => {
   if (out.ok) return out.output;
-  throw { message: out.error.message, fix: out.error.fix ?? "fleetd init --step claude" } satisfies Failure;
+  throw { message: out.error.message, fix: out.error.fix ?? "try it again" } satisfies Failure;
 };
 
 /** Runs one connection; a Failure is its line. */
@@ -181,7 +181,7 @@ export function companyKey(ui: Ui, list: Checklist, client: McpClient, admin: As
       }
       list.start("Testing the key");
       const { test } = await callFor(owner, kind.test, {}, 120_000);
-      if (test?.ok !== true) throw { message: `${saved}, but it doesn't work: ${String(test?.error ?? "no answer").replace(/\.+$/u, "")}`, fix: "fleetd init --step claude, with another key" } satisfies Failure;
+      if (test?.ok !== true) throw { message: `${saved}, but it doesn't work: ${String(test?.error ?? "no answer").replace(/\.+$/u, "")}`, fix: "try it again with another key" } satisfies Failure;
       list.done(title, `${saved}, and it works`);
       return true;
     });
@@ -256,7 +256,7 @@ export function ownEndpoint(ui: Ui, list: Checklist, client: McpClient, admin: A
       const add = async (model?: { id: string; context: number }) => {
         list.start("Testing the endpoint");
         const out = answered(await keys.submitConnection({ name, address, boxes, ...(key === "" ? {} : { key }), ...(model === undefined ? {} : { model }) }, callAs(owner)));
-        if (out.failure !== undefined) throw { message: String(out.failure.text).replace(/\.+$/u, ""), fix: "fleetd init --step claude, with what it needs" } satisfies Failure;
+        if (out.failure !== undefined) throw { message: String(out.failure.text).replace(/\.+$/u, ""), fix: "try it again with what it needs" } satisfies Failure;
         return out;
       };
       const context = async (id: string) => {
@@ -265,7 +265,7 @@ export function ownEndpoint(ui: Ui, list: Checklist, client: McpClient, admin: A
           return c.ok ? undefined : c.text;
         });
         const read = contextOf(typed);
-        if (!read.ok) throw { message: `no context size for ${id}`, fix: "fleetd init --step claude" } satisfies Failure;
+        if (!read.ok) throw { message: `no context size for ${id}`, fix: "try it again" } satisfies Failure;
         return read.tokens;
       };
       const typeModel = () => ui.input(list, "Model ID", "", "", (s) => (s === "" ? "type the model's ID" : undefined));
@@ -274,7 +274,7 @@ export function ownEndpoint(ui: Ui, list: Checklist, client: McpClient, admin: A
         list.note("It works without a list of its models, so name the one to use.");
         const id = await typeModel();
         out = await add({ id, context: await context(id) });
-        if (out.connection === undefined) throw { message: `${name} didn't answer as ${id}`, fix: "fleetd init --step claude, with another model" } satisfies Failure;
+        if (out.connection === undefined) throw { message: `${name} didn't answer as ${id}`, fix: "try it again with another model" } satisfies Failure;
         list.done(name, `connected, with ${id} on`);
         return true;
       }

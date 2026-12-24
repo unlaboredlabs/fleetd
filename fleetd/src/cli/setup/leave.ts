@@ -5,18 +5,22 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdir
 import { dirname, join } from "node:path";
 import { claudeFiles, installedFile, readInstalled } from "../../shared/installed.ts";
 import { autoupdaterOff, turnAutoupdaterOn } from "../../node/runner/install.ts";
+import { npmCacheDir } from "../../node/browser/npm.ts";
 import { size } from "../transfer.ts";
 import { nodeDirs } from "./node_install.ts";
 
 /** What fleetd fetches into its own folders, by the name a person knows it by. The next start fetches it again. */
 export const downloads = (fleetd: string, nodeHome: string): [name: string, paths: string[]][] => [
-  ["Chrome", ["ms-playwright", "install-tmp", "agent-browser", "onepassword"].map((d) => join(nodeHome, "browser", d))],
+  ["Chrome", ["ms-playwright", "install-tmp", "agent-browser", "onepassword"].map((d) => join(nodeHome, "browser", d)).concat(npmCacheDir(nodeHome))],
   ["Node.js", [nodeDirs(fleetd).dir]],
   ["Codex", [join(fleetd, "codex")]],
   ["OpenCode", [join(fleetd, "opencode")]],
   ["Grok Build", [join(fleetd, "grok")]],
   ["the Android emulator", [join(nodeHome, "device")]],
   ["Mac tools", [join(nodeHome, "mac"), join(nodeHome, "desktop", "mac")]],
+  // The program its sessions ran from, pinned at each start (node/self_exe.ts): an uninstall that only removed
+  // bin/fleetd would free nothing.
+  ["copies of fleetd", [join(nodeHome, "bin")]],
 ];
 
 /** The bytes under `path`, links counted as links; 0 when it isn't there. */

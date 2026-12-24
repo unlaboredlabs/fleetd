@@ -683,30 +683,36 @@ async function inviteStep(opts: InitOptions, ui: Ui, list: Checklist) {
 export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: import("../mcp_client.ts").McpClient, step: any, admin: AsAdmin = (use) => asOwner(opts.home, use)): Promise<string> {
   const steps = await import("./steps.ts");
   if (ui.interactive && step.id === "claude") {
-    const picked = await ui.select<Company | "endpoint" | "later">(list, "Connect a model", [
-      ["claude", COMPANY.claude.name, ""],
-      ["openai", COMPANY.openai.name, ""],
-      ["google", COMPANY.google.name, ""],
-      ["xai", COMPANY.xai.name, ""],
-      ["endpoint", "Your own endpoint", "a gateway, or models on your own server"],
-      ["later", "Later", ""],
-    ], "claude");
-    if (picked === "later") {
-      keepAnswer(opts.home, { claudeLogin: "skipped" });
-      return step.status === "done" ? "done" : "later";
+    for (;;) {
+      const picked = await ui.select<Company | "endpoint" | "later">(list, "Connect a model", [
+        ["claude", COMPANY.claude.name, ""],
+        ["openai", COMPANY.openai.name, ""],
+        ["google", COMPANY.google.name, ""],
+        ["xai", COMPANY.xai.name, ""],
+        ["endpoint", "Your own endpoint", "a gateway, or models on your own server"],
+        ["later", "Later", ""],
+      ], "claude");
+      if (picked === "later") {
+        keepAnswer(opts.home, { claudeLogin: "skipped" });
+        return step.status === "done" ? "done" : "later";
+      }
+      const how = picked === "endpoint" ? "endpoint" : await ui.select(list, `Connect ${COMPANY[picked].name}`, [
+        ["login", COMPANY[picked].signIn, "your subscription"],
+        ["key", "Use an API key", "billed to your account there"],
+      ], "login");
+      const tries = list.items.length;
+      const connected = picked === "endpoint"
+        ? await ownEndpoint(ui, list, client, admin)
+        : how === "key"
+          ? await companyKey(ui, list, client, admin, picked)
+          : picked === "claude"
+            ? await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin)
+            : await companySignIn(ui, list, admin, picked);
+      if (connected) break;
+      // A mistyped address or key asks again here; one left empty goes on, for later.
+      if (!list.items.slice(tries).some((item) => item.state === "failed")) return "todo";
+      list.settle((_, at) => at >= tries);
     }
-    const how = picked === "endpoint" ? "endpoint" : await ui.select(list, `Connect ${COMPANY[picked].name}`, [
-      ["login", COMPANY[picked].signIn, "your subscription"],
-      ["key", "Use an API key", "billed to your account there"],
-    ], "login");
-    const connected = picked === "endpoint"
-      ? await ownEndpoint(ui, list, client, admin)
-      : how === "key"
-        ? await companyKey(ui, list, client, admin, picked)
-        : picked === "claude"
-          ? await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin)
-          : await companySignIn(ui, list, admin, picked);
-    if (!connected) return "todo";
   } else if (ui.interactive && step.id === "github") {
     const { githubOneTrip } = await import("../github_app.ts");
     list.note("Connect the workspace's GitHub App for pull requests. Private clones use gh on this machine.");

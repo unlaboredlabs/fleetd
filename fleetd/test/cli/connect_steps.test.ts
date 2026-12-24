@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { type AsAdmin, boxesOf, companyKey, companySignIn, endpointProblem, ownEndpoint, sealTo } from "../../src/cli/setup/connect_steps.ts";
 import type { McpClient } from "../../src/cli/mcp_client.ts";
 import { Checklist } from "../../src/cli/setup/checklist.ts";
-import { Ui } from "../../src/cli/setup/wizard.ts";
+import { Ui, walk } from "../../src/cli/setup/wizard.ts";
 import { openSealed, publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { Fleet } from "./fleet.ts";
 
@@ -56,19 +56,22 @@ test("the save speaks for the workspace's owner, as only a person who administer
   }
 }, 60_000);
 
-/** A person at the terminal who answers each prompt in turn: `answers` by the start of the prompt's words. */
+/** A person at the terminal who answers each prompt in turn: `answers` by the start of the prompt's words, a list one
+ * answer each time it is asked. */
 class Typed extends Ui {
   readonly asked: string[] = [];
-  constructor(private readonly answers: Record<string, string>) {
+  constructor(private readonly answers: Record<string, string | string[]>) {
     super(true);
   }
   private take(prompt: string, check?: (s: string) => string | undefined): string {
     this.asked.push(prompt);
     const found = Object.entries(this.answers).find(([start]) => prompt.startsWith(start));
     if (found === undefined) throw new Error(`nobody answers "${prompt}"`);
-    const problem = check?.(found[1]);
+    const typed = Array.isArray(found[1]) ? found[1].shift() : found[1];
+    if (typed === undefined) throw new Error(`"${prompt}" was asked once too often`);
+    const problem = check?.(typed);
     if (problem !== undefined) throw new Error(`${prompt}: ${problem}`);
-    return found[1];
+    return typed;
   }
   override input(_: Checklist, prompt: string, fallback: string, __: string, check: (s: string) => string | undefined): Promise<string> {
     const typed = Object.keys(this.answers).some((start) => prompt.startsWith(start));
@@ -171,4 +174,23 @@ test("an own endpoint is tested, added and one of its models switched on; one th
   const list = new Checklist();
   expect(await ownEndpoint(new Typed({ Address: "http://localhost:1/v1", "API key": "" }), list, wrong.client, wrong.admin)).toBe(false);
   expect(lines(list).at(-1)).toContain("Nothing answers there");
+});
+
+test("a try that fails comes back to the choice of provider, and leaves nothing to fix once another works", async () => {
+  const hub = standIn({
+    ai_connection_add: (i) => (i.address.includes(":1/") ? { failure: { at: "address", text: "Nothing answers there." } } : { connection: { id: "c_1", name: "gateway" } }),
+    ai_connection_models_get: () => ({ models: [{ id: "qwen", name: "Qwen", context: 64_000 }] }),
+    ai_connection_model_set: () => ({}),
+    setup_test: () => ({ step: { id: "claude", title: "Connect a model", status: "done", said: "a model is on" } }),
+  });
+  const ui = new Typed({
+    "Connect a model": ["Your own endpoint", "Your own endpoint"],
+    Address: ["http://localhost:1/v1", "http://localhost:11434/v1"],
+    "API key": "",
+    "Model to use": "Qwen",
+  });
+  const list = new Checklist();
+  expect(await walk({ home: "/nowhere" } as Parameters<typeof walk>[0], ui, list, hub.client, { id: "claude", status: "todo" }, hub.admin)).toBe("done");
+  expect(lines(list)[0]).toContain("Nothing answers there");
+  expect(list.needsYou()).toEqual([]);
 });
