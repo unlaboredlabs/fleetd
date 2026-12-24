@@ -2606,6 +2606,10 @@
    "description": "Open recorded Chrome with sealed sign-ins; drive via agent-browser in Bash (no --cdp/own browser), restart if idle-closed. Give one-line purpose. android: Android 15 via agent-device (no --serial/--platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop/agent-desktop (5m idle); `mac sim start`, `mac phone start`.",
    "inputSchema": {
     "properties": {
+     "clean": {
+      "description": "For another account: no saved sign-ins in or out.",
+      "type": "boolean"
+     },
      "kind": {
       "description": "Absent: a browser.",
       "enum": [
@@ -4374,6 +4378,9 @@
    }
   },
   "session_start": {
+   "/clean": {
+    "expected": "a boolean"
+   },
    "/kind": {
     "variants": [
      "browser",

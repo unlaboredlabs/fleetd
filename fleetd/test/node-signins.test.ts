@@ -52,8 +52,8 @@ function site(name = "session") {
 
 /** Opens a session for `thread`, visits `url`, waits for `title`; the driver, its page, the session's id and what its
  * start said of the bot's sign-ins. */
-async function visit(r: Rig, thread: string, url: string, title: string) {
-  const started = await r.call("session_start", { purpose: "a visit" }, thread);
+async function visit(r: Rig, thread: string, url: string, title: string, asked: { clean?: boolean } = {}) {
+  const started = await r.call("session_start", { purpose: "a visit", ...asked }, thread);
   if (started.error) throw new Error(started.error.message);
   const d = await driver(String(started.result!.cdp));
   cleanups.push(() => d.close());
@@ -115,6 +115,39 @@ test.skipIf(!chrome)("a bot signs in once, and its next session, on this machine
       for (const file of ["actions", "dom"]) expect(uploaded(r.link, id, file)).not.toContain(COOKIE);
     }
   }
+}, 60_000);
+
+test.skipIf(!chrome)("a clean browser starts without the bot's sign-ins and saves none: not as it runs, at its end, nor when its Chrome exits", async () => {
+  const ws = signinsWorkspace();
+  const url = site();
+  const r = await machine(ws);
+  await visit(r, "t-lead", `${url}/login`, "Signed in");
+  await end(r, "t-lead");
+  const kept = structuredClone(ws.state);
+
+  // The bot is signed in to the site; the clean browser isn't, and signs in there as somebody else.
+  const clean = await visit(r, "t-worker", url, "Signed out", { clean: true });
+  expect(clean.said).toBe("It starts without your bot's saved sign-ins: you asked for a clean browser. What you sign in to now isn't saved.");
+  await clean.d.ok("Page.navigate", { url: `${url}/login?as=throwaway` }, clean.page);
+  await clean.d.until(clean.page, "document.title", "Signed in");
+  // Past the periodic save's time, and at its end: the workspace is neither asked for the sign-ins nor given any.
+  await r.broker.housekeep(Date.now() + 6 * 60_000);
+  expect(r.broker.live("t-worker")).toBeDefined();
+  expect(ws.state).toEqual(kept);
+  expect(await end(r, "t-worker")).toBe("Its sign-ins were not saved: it started without them: you asked for a clean browser.");
+  expect(ws.state).toEqual(kept);
+
+  // Nor when its Chrome exits under it.
+  await visit(r, "t-worker", `${url}/login?as=throwaway`, "Signed in", { clean: true });
+  void r.broker.sessions.get("t-worker")!.session.cdp.call(undefined, "Browser.close").catch(() => {});
+  for (let i = 0; i < 200 && r.broker.live("t-worker"); i++) await Bun.sleep(20);
+  expect(r.broker.live("t-worker")).toBeUndefined();
+  await r.broker.finished("t-worker");
+  expect(ws.state).toEqual(kept);
+
+  // The bot's own sign-in is as it was, in the same agent's next browser too.
+  await visit(r, "t-worker", url, "Welcome back ada");
+  await end(r, "t-worker");
 }, 60_000);
 
 test.skipIf(!chrome)("an agent's browser has the bot's sign-ins, and never reads their cookies back, by a call or an event", async () => {

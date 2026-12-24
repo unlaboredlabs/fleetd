@@ -6,16 +6,17 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
-  appendFileSync,
   closeSync,
   constants as fsConstants,
+  fstatSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
   statSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -137,11 +138,20 @@ export function findClientPids(clientId: string): number[] {
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     return code === "EPERM";
   }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      if (closeParen !== -1 && stat[closeParen + 2] === "Z") return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sendSignalSafe(target: number, sig: NodeJS.Signals): void {
@@ -194,19 +204,22 @@ export async function killRunTree(rootPid: number | undefined, runId: string): P
  * Used by Stop, switch-off, and app quit to sweep anything left behind with this client's tag.
  */
 export async function killClientRuns(clientId: string): Promise<boolean> {
-  const initial = findClientPids(clientId);
-  if (initial.length === 0) return false;
-  for (const pid of initial) sendSignalSafe(pid, "SIGTERM");
+  let targets = findClientPids(clientId);
+  if (targets.length === 0) return false;
+  for (const pid of targets) sendSignalSafe(pid, "SIGTERM");
   const deadline = Date.now() + 250;
   while (Date.now() < deadline) {
-    if (findClientPids(clientId).length === 0) return true;
+    const alive = targets.some((pid) => isPidAlive(pid)) || findClientPids(clientId).length > 0;
+    if (!alive) return true;
     await delay(25);
   }
-  const survivors = findClientPids(clientId);
-  for (const pid of survivors) sendSignalSafe(pid, "SIGKILL");
+  const survivors = new Set<number>([...targets.filter((pid) => isPidAlive(pid)), ...findClientPids(clientId)]);
+  targets = [...survivors];
+  for (const pid of targets) sendSignalSafe(pid, "SIGKILL");
   const killDeadline = Date.now() + 200;
   while (Date.now() < killDeadline) {
-    if (findClientPids(clientId).length === 0) return true;
+    const alive = targets.some((pid) => isPidAlive(pid)) || findClientPids(clientId).length > 0;
+    if (!alive) return true;
     await delay(20);
   }
   return true;
@@ -434,6 +447,43 @@ function isLikelyBinary(buf: Buffer, allowLeadingContinuation = false): boolean 
   }
 }
 
+const NON_REGULAR_OPEN_CODES = new Set(["EISDIR", "ENXIO", "EOPNOTSUPP"]);
+
+function openRegularForRead(
+  resolved: string,
+  verb: "read" | "open",
+): { fd: number; totalBytes: number } | { error: string } {
+  try {
+    const st = statSync(resolved);
+    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
+  } catch (err) {
+    return { error: `Cannot ${verb} ${resolved}: ${(err as Error).message}` };
+  }
+  let fd: number | undefined;
+  try {
+    fd = openSync(resolved, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      try {
+        closeSync(fd);
+      } catch {}
+      return { error: `Not a regular file: ${resolved}` };
+    }
+    return { fd, totalBytes: fst.size };
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code && NON_REGULAR_OPEN_CODES.has(code)) {
+      return { error: `Not a regular file: ${resolved}` };
+    }
+    return { error: `Cannot ${verb} ${resolved}: ${(err as Error).message}` };
+  }
+}
+
 export type ReadPersonalFileResult = {
   content?: string;
   bytesRead?: number;
@@ -452,28 +502,21 @@ export function readPersonalFile(opts: {
   homeDir?: string;
 }): ReadPersonalFileResult {
   const resolved = resolveHomePath(opts.path, opts.homeDir);
-  let totalBytes: number;
-  try {
-    const st = statSync(resolved);
-    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
-    totalBytes = st.size;
-  } catch (err) {
-    return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
-  }
+  const opened = openRegularForRead(resolved, "read");
+  if ("error" in opened) return { error: opened.error };
+  const { fd, totalBytes } = opened;
 
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
   const maxBytes = Math.max(1, Math.min(Math.floor(opts.limit ?? PC_READ_FILE_BYTES), PC_READ_FILE_BYTES));
-  if (offset >= totalBytes) {
-    return { content: "", bytesRead: 0, totalBytes, truncated: false };
-  }
 
-  const toRead = Math.min(maxBytes, totalBytes - offset);
-  const buf = Buffer.allocUnsafe(toRead);
   let bytesRead = 0;
-  let slice: Buffer = buf;
-  let fd: number | undefined;
+  let slice: Buffer = Buffer.alloc(0);
   try {
-    fd = openSync(resolved, "r");
+    if (offset >= totalBytes) {
+      return { content: "", bytesRead: 0, totalBytes, truncated: false };
+    }
+    const toRead = Math.min(maxBytes, totalBytes - offset);
+    const buf = Buffer.allocUnsafe(toRead);
     while (bytesRead < toRead) {
       const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
       if (n === 0) break;
@@ -509,11 +552,9 @@ export function readPersonalFile(opts: {
   } catch (err) {
     return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {}
-    }
+    try {
+      closeSync(fd);
+    } catch {}
   }
 
   if (isLikelyBinary(slice, offset > 0)) {
@@ -548,36 +589,66 @@ export function writePersonalFile(opts: {
   append?: boolean;
   homeDir?: string;
 }): WritePersonalFileResult {
-  const bytes = Buffer.byteLength(opts.content, "utf8");
+  const data = Buffer.from(opts.content, "utf8");
+  const bytes = data.length;
   if (bytes > PC_WRITE_FILE_BYTES) {
     return { error: `Content exceeds the ${PC_WRITE_FILE_BYTES}-byte limit for write_file.` };
   }
   const resolved = resolveHomePath(opts.path, opts.homeDir);
   try {
+    const st = statSync(resolved);
+    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      return { error: `Cannot write ${resolved}: ${(err as Error).message}` };
+    }
+  }
+  let fd: number | undefined;
+  try {
     mkdirSync(dirname(resolved), { recursive: true });
-    if (opts.append) {
-      appendFileSync(resolved, opts.content, "utf8");
-    } else {
-      writeFileSync(resolved, opts.content, "utf8");
+    // Open non-blocking without O_TRUNC first, then re-verify with fstatSync so a FIFO/socket/device
+    // swapped in after statSync can never block the helper thread or get truncated/written.
+    const flags =
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_NONBLOCK | (opts.append ? fsConstants.O_APPEND : 0);
+    fd = openSync(resolved, flags, 0o666);
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      return { error: `Not a regular file: ${resolved}` };
+    }
+    if (!opts.append) {
+      ftruncateSync(fd, 0);
+    }
+    let written = 0;
+    while (written < data.length) {
+      const n = writeSync(fd, data, written, data.length - written);
+      if (n === 0) break;
+      written += n;
     }
     return { path: resolved, bytesWritten: bytes };
   } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code && NON_REGULAR_OPEN_CODES.has(code)) {
+      return { error: `Not a regular file: ${resolved}` };
+    }
     return { error: `Cannot write ${resolved}: ${(err as Error).message}` };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
   }
 }
 
-function sha256File(path: string): string {
+function sha256Fd(fd: number): string {
   const hash = createHash("sha256");
   const buf = Buffer.allocUnsafe(64 * 1024);
-  const fd = openSync(path, "r");
-  try {
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      hash.update(buf.subarray(0, n));
-    }
-  } finally {
-    closeSync(fd);
+  let pos = 0;
+  for (;;) {
+    const n = readSync(fd, buf, 0, buf.length, pos);
+    if (n === 0) break;
+    hash.update(buf.subarray(0, n));
+    pos += n;
   }
   return hash.digest("hex");
 }
@@ -599,35 +670,27 @@ export function fetchPersonalFileChunk(opts: {
   homeDir?: string;
 }): FetchPersonalFileChunkResult {
   const resolved = resolveHomePath(opts.path, opts.homeDir);
-  let totalBytes: number;
+  const opened = openRegularForRead(resolved, "open");
+  if ("error" in opened) return { error: opened.error };
+  const { fd, totalBytes } = opened;
+
   try {
-    const st = statSync(resolved);
-    if (!st.isFile()) return { error: `Not a regular file: ${resolved}` };
-    totalBytes = st.size;
-  } catch (err) {
-    return { error: `Cannot open ${resolved}: ${(err as Error).message}` };
-  }
-  if (totalBytes > PC_FETCH_FILE_BYTES) {
-    return {
-      error: `File is ${totalBytes} bytes, larger than the ${PC_FETCH_FILE_BYTES}-byte limit for fetch_file.`,
-    };
-  }
-  const offset = Math.max(0, Math.floor(opts.offset));
-  const length = Math.max(1, Math.min(Math.floor(opts.length), PC_FETCH_CHUNK_BYTES));
-  const toRead = offset >= totalBytes ? 0 : Math.min(length, totalBytes - offset);
-  const buf = Buffer.allocUnsafe(toRead);
-  let bytesRead = 0;
-  let fd: number | undefined;
-  try {
-    if (toRead > 0) {
-      fd = openSync(resolved, "r");
-      while (bytesRead < toRead) {
-        const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
-        if (n === 0) break;
-        bytesRead += n;
-      }
+    if (totalBytes > PC_FETCH_FILE_BYTES) {
+      return {
+        error: `File is ${totalBytes} bytes, larger than the ${PC_FETCH_FILE_BYTES}-byte limit for fetch_file.`,
+      };
     }
-    const sha256 = offset === 0 ? sha256File(resolved) : undefined;
+    const offset = Math.max(0, Math.floor(opts.offset));
+    const length = Math.max(1, Math.min(Math.floor(opts.length), PC_FETCH_CHUNK_BYTES));
+    const toRead = offset >= totalBytes ? 0 : Math.min(length, totalBytes - offset);
+    const buf = Buffer.allocUnsafe(toRead);
+    let bytesRead = 0;
+    while (bytesRead < toRead) {
+      const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
+      if (n === 0) break;
+      bytesRead += n;
+    }
+    const sha256 = offset === 0 ? sha256Fd(fd) : undefined;
     return {
       name: basename(resolved),
       bytes: totalBytes,
@@ -638,10 +701,8 @@ export function fetchPersonalFileChunk(opts: {
   } catch (err) {
     return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {}
-    }
+    try {
+      closeSync(fd);
+    } catch {}
   }
 }

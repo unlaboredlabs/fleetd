@@ -8,13 +8,17 @@
 #       held page holds RELEASE_SHA already. Run right before the upload: a build can land while this one built.
 #   renderer-plan.sh generation
 #       reserves and prints the page's generation (app/desktop/src/main/renderer-bundle.ts): one past the highest
-#       desktop-page-<n> tag, taken by creating that tag at RELEASE_SHA. A tag that already exists (another run took
-#       the number) is read again and the next one tried; a number is never reused. A page that then doesn't go out
-#       leaves a gap, which the app doesn't mind: it takes only a page above the highest generation it took.
+#       desktop-page-<n> tag, taken by creating that tag at main's newest commit, which holds RELEASE_SHA. Not at
+#       RELEASE_SHA itself: GitHub can refuse a tag at a commit main has left when a later one changed a workflow
+#       (overtaken.sh), and no newer run would bring the page if that one didn't touch app/desktop. The page's own
+#       commit is in what it signs. A tag that already exists (another run took the number) is read again and the next
+#       one tried, as is a refusal while main moved; a refusal at main's newest commit is an error. A number is never
+#       reused. A page that then doesn't go out leaves a gap, which the app doesn't mind: it takes only a page above
+#       the highest generation it took.
 #   renderer-plan.sh latest <generation>
-#       exits 0 when desktop-page-<generation> is the highest desktop-page tag and is at RELEASE_SHA: no run reserved
-#       a generation since, so none can have published above it. Run right before the upload: a re-run of only failed
-#       jobs keeps its first attempt's generation, and the tags last when edge's renderer.json doesn't.
+#       exits 0 when desktop-page-<generation> is the highest desktop-page tag and its commit holds RELEASE_SHA: no
+#       run reserved a generation since, so none can have published above it. Run right before the upload: a re-run of
+#       only failed jobs keeps its first attempt's generation, and the tags last when edge's renderer.json doesn't.
 #
 # The version is the build number edge's next build takes (build-release.yml's plan: one past the highest
 # build-MINOR.* tag, or edge's own build when its tag is missing) with the same `+day.commit` metadata. Every build after
@@ -55,6 +59,9 @@ holds() {
   r="$(relation "$RELEASE_SHA" "$1")"
   [ "$r" = ahead ] || [ "$r" = identical ]
 }
+
+# main_of <ls-remote's lines>: main's newest commit among them.
+main_of() { sed -n 's|^\([0-9a-f]*\)[[:space:]]*refs/heads/main$|\1|p' <<< "$1"; }
 
 # Edge's release.json: the commit its build holds, and its number.
 edge="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
@@ -128,18 +135,26 @@ case "${1:-}" in
     ;;
   generation)
     for _ in 1 2 3 4 5; do
-      if ! tags="$(git ls-remote --tags --refs origin 'refs/tags/desktop-page-*')"; then
+      if ! tags="$(git ls-remote --refs origin refs/heads/main 'refs/tags/desktop-page-*')"; then
         echo "::error::couldn't list the desktop-page-* tags; run it again" >&2
         exit 1
       fi
+      at="$(main_of "$tags")"
+      # A read that lags behind this commit's own merge: this commit is the newer of the two.
+      if [ "$at" != "$RELEASE_SHA" ] && { [ -z "$at" ] || ! holds "$at"; }; then at="$RELEASE_SHA"; fi
       last="$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/desktop-page-\([1-9][0-9]\{0,14\}\)$|\1|p' <<< "$tags" | sort -n | tail -1)"
       next=$((${last:-0} + 1))
-      if out="$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/desktop-page-$next" -f "sha=$RELEASE_SHA" 2>&1)"; then
-        echo "generation $next: desktop-page-$next at $RELEASE_SHA" >&2
+      if out="$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/desktop-page-$next" -f "sha=$at" 2>&1)"; then
+        echo "generation $next: desktop-page-$next at $at, for the page of $RELEASE_SHA" >&2
         echo "$next"
         exit 0
       fi
       if ! grep -q "Reference already exists" <<< "$out"; then
+        now="$(main_of "$(git ls-remote --refs origin refs/heads/main)")"
+        if [ -n "$now" ] && [ "$now" != "$at" ]; then
+          echo "main moved from $at to $now while desktop-page-$next was made: trying there" >&2
+          continue
+        fi
         echo "::error::couldn't create the desktop-page-$next tag: $(tail -1 <<< "$out")" >&2
         exit 1
       fi
@@ -156,7 +171,7 @@ case "${1:-}" in
     fi
     last="$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/desktop-page-\([1-9][0-9]\{0,14\}\)$|\1|p' <<< "$tags" | sort -n | tail -1)"
     at="$(sed -n "s|^\([0-9a-f]*\)[[:space:]]*refs/tags/desktop-page-$generation\$|\1|p" <<< "$tags")"
-    if [ "${last:-}" != "$generation" ] || [ "$at" != "$RELEASE_SHA" ]; then
+    if [ "${last:-}" != "$generation" ] || { [ "$at" != "$RELEASE_SHA" ] && ! holds "$at"; }; then
       echo "::error::generation $generation isn't the newest reserved (desktop-page-${last:-none}): not publishing; re-run all jobs, which takes a fresh generation" >&2
       exit 1
     fi

@@ -2,7 +2,7 @@
 // Stop & switch-off late-result blocking, Activity & local history, secret masking, fetch_file through agent-mcp,
 // coexistence without touching machines, and conditional tool/digest visibility).
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handle as handleAgentMcp, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
@@ -34,7 +34,7 @@ import { HIDDEN, Masker } from "../src/node/mask.ts";
 import { agentTools, answerLine, LeadRelay } from "../src/node/lead/channel.ts";
 import { isAgentMcpArgv, isSessionToolServer } from "../src/node/lead/peer.ts";
 import { PersonalComputerClient } from "../src/personal_computer/client.ts";
-import { readPersonalFile, writePersonalFile } from "../src/personal_computer/exec.ts";
+import { fetchPersonalFileChunk, readPersonalFile, writePersonalFile } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey } from "../src/personal_computer/key.ts";
 import {
   PC_FETCH_CHUNK_BYTES,
@@ -1438,7 +1438,7 @@ describe("security regression tests", () => {
         silenceMs: 3000,
         reconnectBaseMs: 50,
         reconnectMaxMs: 200,
-        onState: (s) => observedActive.push(s.active ? { botTitle: s.active.botTitle, summary: s.active.summary } : null),
+        onState: (s) => observedActive.push(s.runs[0] ? { botTitle: s.runs[0].botTitle, summary: s.runs[0].summary } : null),
       },
     );
     cleanups.push(() => client.shutdown(false));
@@ -1714,5 +1714,44 @@ describe("security regression tests", () => {
     expect(JSON.stringify(actEvents[0])).toContain("started");
     expect(JSON.stringify(actEvents[1])).toContain("finished, output withheld");
     expect(JSON.stringify(actEvents[1])).not.toContain("switch off");
+  });
+
+  test("writePersonalFile, readPersonalFile, and fetchPersonalFileChunk refuse named pipes, symlinks to pipes, and directories without blocking", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-pc-fifo-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const fifo = join(dir, "blocked.pipe");
+    const mk = Bun.spawnSync(["mkfifo", fifo]);
+    expect(mk.exitCode).toBe(0);
+
+    const fifoLink = join(dir, "link-to.pipe");
+    symlinkSync(fifo, fifoLink);
+
+    const subdir = join(dir, "folder");
+    mkdirSync(subdir);
+
+    for (const target of [fifo, fifoLink, subdir]) {
+      const overwriteRes = writePersonalFile({ path: target, content: "hello", homeDir: dir });
+      expect(overwriteRes.error).toContain("Not a regular file");
+
+      const appendRes = writePersonalFile({ path: target, content: "hello", append: true, homeDir: dir });
+      expect(appendRes.error).toContain("Not a regular file");
+
+      const readRes = readPersonalFile({ path: target, homeDir: dir });
+      expect(readRes.error).toContain("Not a regular file");
+
+      const fetchRes = fetchPersonalFileChunk({ path: target, offset: 0, length: 64, homeDir: dir });
+      expect(fetchRes.error).toContain("Not a regular file");
+    }
+
+    // Regular files (create, overwrite-truncate, and append) continue to work normally.
+    const regular = join(dir, "ok.txt");
+    const created = writePersonalFile({ path: regular, content: "first-longer\n", homeDir: dir });
+    expect(created.error).toBeUndefined();
+    const overwritten = writePersonalFile({ path: regular, content: "short\n", homeDir: dir });
+    expect(overwritten.error).toBeUndefined();
+    const appended = writePersonalFile({ path: regular, content: "second\n", append: true, homeDir: dir });
+    expect(appended.error).toBeUndefined();
+    expect(readFileSync(regular, "utf8")).toBe("short\nsecond\n");
   });
 });
