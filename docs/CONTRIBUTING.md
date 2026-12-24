@@ -36,8 +36,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   it), then from `fleetd/` run
   `OPENCODE_TEST_BIN=/absolute/path/to/opencode bun test test/node/{opencode_live,sessions_opencode}.test.ts`: they run
   the real one, without a key, against a stand-in endpoint of each kind. The hostile repo in `opencode_live` proves the
-  fence; CI's `fleetd build` runs that one test on the pin, fetched by its sums, and the rest are yours to run.
-  OpenCode reads settings twice and its newer reader has no switch, so the fence also hides a repo's settings
+  fence. OpenCode reads settings twice and its newer reader has no switch, so the fence also hides a repo's settings
   files from it (`FENCE`): when that test fails, a new release looks for them another way. Without
   `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
   A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that

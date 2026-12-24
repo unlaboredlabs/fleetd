@@ -23,8 +23,6 @@ import {
   emptyDraft,
   isKeyHeader,
   isTailnetHost,
-  movedFrom,
-  movedLine,
   nameOf,
   needsSignIn,
   pasteValue,
@@ -91,9 +89,6 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   const command = draft.kind === "command";
   const team = saved === null || saved.scope.kind === "global";
   const onTailnet = !command && isTailnetHost(draft.url);
-  // The address or command is no longer the saved one: its saved values are given again, and the form says so.
-  const moved = movedFrom(draft, saved);
-  const movedText = movedLine(draft, saved);
 
   const test = (server: McpServer) => {
     setPhase({ kind: "testing", server });
@@ -182,7 +177,6 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
                   key={ix}
                   value={v}
                   command={command}
-                  moved={moved}
                   server={nameOf(draft)}
                   items={items}
                   onChange={(next) => putValue(ix, next)}
@@ -202,11 +196,6 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
                 </span>
               </Tooltip>
             </div>
-          )}
-          {movedText === null ? null : (
-            <span className={c.line} data-tone="warning" role="status" data-moved>
-              {movedText}
-            </span>
           )}
           {team && props.bots.length > 0 ? (
             <div className={c.botsField}>
@@ -278,19 +267,17 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
  * (Replace pastes another), or typed plain. The key button beside it picks a saved token or variable instead, and
  * turns a value that isn't a key into plain text and back.
  */
-function ValueRow(props: { value: DraftValue; command: boolean; moved: boolean; server: string; items: ReadonlyArray<VaultItemSummary>; onChange: (v: DraftValue) => void; onRemove: () => void }) {
+function ValueRow(props: { value: DraftValue; command: boolean; server: string; items: ReadonlyArray<VaultItemSummary>; onChange: (v: DraftValue) => void; onRemove: () => void }) {
   const { value: v, command, onChange } = props;
   const name = v.name.trim();
   const key = !command && isKeyHeader(name);
-  const mode = valueMode(v, props.moved);
-  // A saved value given again after the address or command changed: nothing of it stays, so it isn't a Replace.
-  const again = props.moved && v.saved === true;
-  const replacing = mode === "paste" && !again && (v.itemId !== "" || v.keep === true);
+  const mode = valueMode(v);
+  const replacing = mode === "paste" && (v.itemId !== "" || v.keep === true);
   const picked = props.items.find((i) => i.itemId === v.itemId);
   // A token the hub made from a pasted value is named after the server and the header: "Set" says it all.
   const from = picked === undefined ? v.label : itemName(picked);
   const shownFrom = from !== undefined && from !== `${props.server} ${name}` ? from : undefined;
-  const { paste: _p, plain: _t, keep: _k, label: _l, saved: _s, ...base } = v;
+  const { paste: _p, plain: _t, keep: _k, label: _l, ...base } = v;
   return (
     <div className={c.value} data-value={mode}>
       <Input mono aria-label={command ? "Variable" : "Header"} placeholder={command ? "API_TOKEN" : "Authorization"} value={v.name} onChange={(e) => onChange({ ...v, name: e.target.value })} />
@@ -315,7 +302,7 @@ function ValueRow(props: { value: DraftValue; command: boolean; moved: boolean; 
           mono
           aria-label={`${name || "Value"}'s value`}
           className={c.item}
-          placeholder={again ? "Paste it again" : replacing ? "Paste the new one" : key || name === "" ? "Paste token" : "Paste value"}
+          placeholder={replacing ? "Paste the new one" : key || name === "" ? "Paste token" : "Paste value"}
           autoFocus={replacing}
           value={v.paste ?? ""}
           onChange={(e) => onChange({ ...v, paste: e.target.value })}

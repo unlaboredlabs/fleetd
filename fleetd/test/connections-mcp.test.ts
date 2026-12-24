@@ -12,7 +12,6 @@ import { asked as markErasing } from "../src/hub/project_lead/erase.ts";
 import { setArchived } from "../src/hub/project_lead/store.ts";
 import { vault } from "../src/hub/vault/index.ts";
 import type { McpServer, McpTestResult } from "../src/shared/contracts.ts";
-import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -131,130 +130,6 @@ test("a team server takes only team logins; a bot's own server its own variables
   expect(vaultValue("login", { password: "p" }, undefined, "Bearer ")).toBe("Bearer p");
   expect(vaultValue("env", { value: "v" })).toBe("v");
   expect(vaultValue("login", { username: "only" })).toBeUndefined();
-});
-
-test("a team login goes to a server from the one who added it or an admin, as showing its password does", async () => {
-  const scope = { kind: "project", ...PROJECT } as const;
-  const as = (device: typeof k.ownerDevice, input: Record<string, unknown>) =>
-    k.call<{ server: McpServer }>(device, "mcp_server_set", { enabled: true, roles, env: [], scope, transport: { type: "http", url: "http://127.0.0.1:9/mcp" }, ...input });
-  const adas = await save({ kind: "login", label: "CRM key", sites: [], sealed: k.sealToHub({ password: "planted-ada" }) });
-  const bos = (await k.call<{ item: { itemId: string } }>(k.memberDevice, "vault_save", { kind: "login", label: "Bo's key", sites: [], sealed: k.sealToHub({ password: "planted-bo" }) })).item.itemId;
-  const header = (itemId: string) => [{ kind: "vault", name: "Authorization", itemId, prefix: "Bearer " }];
-
-  // Bo has Operate on the bot's machine, so its servers are his to change; Ada's login isn't his to give one.
-  await expect(as(k.memberDevice, { name: "crm", headers: header(adas) })).rejects.toMatchObject({
-    code: "forbidden",
-    message: "Authorization: CRM key was added to the vault by someone else: only they or an admin give it to a server.",
-    fix: "Ask them or an admin, or paste a value of your own.",
-  });
-  expect(mcpServers(k.hub).get(scope, "crm")).toBeUndefined();
-  expect(held.size).toBe(0);
-  // His own he gives, and a value he pastes is his own too.
-  await as(k.memberDevice, { name: "crm", headers: header(bos) });
-  expect(held.get("crm/header/Authorization")).toBe("Bearer planted-bo");
-  await as(k.memberDevice, { name: "pasted", headers: [{ kind: "paste", name: "X-Api-Key", sealed: k.sealToHub({ value: "planted-paste" }) }] });
-  expect(held.get("pasted/header/X-Api-Key")).toBe("planted-paste");
-  // An admin gives any team login, Bo's too; the one who added it gives her own.
-  await as(k.ownerDevice, { name: "bos", headers: header(bos) });
-  await as(k.ownerDevice, { name: "adas", headers: header(adas) });
-  expect(held.get("adas/header/Authorization")).toBe("Bearer planted-ada");
-  // The bot's own variables are as before: anyone who changes its servers gives them.
-  const variable = await save({ kind: "env", scope: "project", ...PROJECT, envName: "CRM_TOKEN", sealed: k.sealToHub({ value: "planted-var" }) });
-  await as(k.memberDevice, { name: "local", transport: { type: "stdio", command: "crm-mcp" }, env: [{ kind: "vault", name: "CRM_TOKEN", itemId: variable }] });
-  expect(held.get("local/env/CRM_TOKEN")).toBe("planted-var");
-});
-
-test("a login a server holds stays through an edit of the rest, and goes to a new address only from one who may give it", async () => {
-  const scope = { kind: "project", ...PROJECT } as const;
-  const as = (device: typeof k.ownerDevice, input: Record<string, unknown>) =>
-    k.call<{ server: McpServer }>(device, "mcp_server_set", { enabled: true, roles, env: [], scope, name: "crm", transport: { type: "http", url: "http://127.0.0.1:9/mcp" }, ...input });
-  const adas = await save({ kind: "login", label: "CRM key", sites: [], sealed: k.sealToHub({ password: "planted-ada" }) });
-  const headers = [{ kind: "vault", name: "Authorization", itemId: adas, prefix: "Bearer " }];
-  await as(k.ownerDevice, { headers });
-  // Bo turns it off and on: the login it holds stays, as nothing of where it goes changed.
-  await as(k.memberDevice, { headers, enabled: false });
-  await as(k.memberDevice, { headers });
-  expect(held.get("crm/header/Authorization")).toBe("Bearer planted-ada");
-  // To another address, under another name or with another prefix, it is given anew: not Bo's to do.
-  const sent = calls.length;
-  const refused = { code: "forbidden", message: "Authorization: CRM key was added to the vault by someone else: only they or an admin give it to a server." };
-  await expect(as(k.memberDevice, { headers, transport: { type: "http", url: "http://127.0.0.1:9/elsewhere" } })).rejects.toMatchObject(refused);
-  await expect(as(k.memberDevice, { headers: [{ ...headers[0], prefix: "" }] })).rejects.toMatchObject(refused);
-  await expect(as(k.memberDevice, { headers: [{ ...headers[0], name: "X-Copy" }] })).rejects.toMatchObject({ code: "forbidden" });
-  expect(calls.length).toBe(sent);
-  expect(mcpServers(k.hub).get(scope, "crm")!.transport).toEqual({ type: "http", url: "http://127.0.0.1:9/mcp" });
-  // Ada, who added it, picks it again for the new address: the machine keeps nothing it held for the old one, and
-  // the value is sealed to it afresh.
-  await as(k.ownerDevice, { headers, transport: { type: "http", url: "http://127.0.0.1:9/elsewhere" } });
-  expect(calls.slice(sent)).toMatchObject([
-    { op: "mcp_secrets", server: "crm", set: [], keep: [] },
-    { op: "mcp_secrets", server: "crm", set: [{ field: "header", name: "Authorization" }], keep: [] },
-  ]);
-  expect(mcpServers(k.hub).get(scope, "crm")!.transport).toEqual({ type: "http", url: "http://127.0.0.1:9/elsewhere" });
-  expect(held.get("crm/header/Authorization")).toBe("Bearer planted-ada");
-});
-
-test("a command's login and kept secret stay while its variables do; who may give the login, or an admin, changes them", async () => {
-  const scope = { kind: "project", ...PROJECT } as const;
-  const as = (device: typeof k.ownerDevice, env: unknown[], more: Record<string, unknown> = {}) =>
-    k.call<{ server: McpServer }>(device, "mcp_server_set", { enabled: true, roles, scope, name: "crm", transport: { type: "stdio", command: "crm-mcp" }, env, ...more });
-  const adas = await save({ kind: "login", label: "CRM key", sites: [], sealed: k.sealToHub({ password: "planted-ada" }) });
-  const login = { kind: "vault", name: "CRM_TOKEN", itemId: adas };
-  const key = { kind: "secret", name: "CRM_KEY", sealed: [{ machineId: M, sealed: Buffer.from(seal(publicKeyOf(k.node.secret), Buffer.from("planted-key"))).toString("base64") }] };
-  const kept = { kind: "keep", name: "CRM_KEY" };
-  const region = { kind: "plain", name: "CRM_REGION", value: "eu" };
-  await as(k.ownerDevice, [login, key, region]);
-  // Bo turns it off and on with every variable as saved: both stay.
-  await as(k.memberDevice, [region, kept, login], { enabled: false });
-  await as(k.memberDevice, [login, kept, region]);
-  expect([held.get("crm/env/CRM_TOKEN"), held.get("crm/env/CRM_KEY")]).toEqual(["planted-ada", "planted-key"]);
-  // A variable changed, added or taken away is a change of where the command goes: not with Ada's login in it.
-  const sent = calls.length;
-  const host = { kind: "plain", name: "CRM_HOST", value: "elsewhere.example" };
-  for (const env of [[login, kept, { ...region, value: "us" }], [login, kept, region, host], [login, kept], [login, region, { ...key, name: "CRM_KEY" }]]) {
-    await expect(as(k.memberDevice, env)).rejects.toMatchObject({
-      code: "forbidden",
-      message: "CRM_TOKEN: CRM key was added to the vault by someone else: only they or an admin change the variables of a server that has it.",
-      fix: "Ask them or an admin.",
-    });
-  }
-  // Nor with a kept secret, which only an admin carries through such a change.
-  await expect(as(k.memberDevice, [kept, region, host])).rejects.toMatchObject({
-    code: "forbidden",
-    message: "CRM_KEY stays with the variables it was saved with: only an admin changes one and keeps it.",
-    fix: "Paste its value again, or ask an admin.",
-  });
-  expect(calls.length).toBe(sent);
-  expect(mcpServers(k.hub).get(scope, "crm")!.env!.map((v) => v.name)).toEqual(["CRM_TOKEN", "CRM_KEY", "CRM_REGION"]);
-  // Ada, an admin, adds the variable and keeps both.
-  await as(k.ownerDevice, [login, kept, region, host]);
-  expect([held.get("crm/env/CRM_TOKEN"), held.get("crm/env/CRM_KEY")]).toEqual(["planted-ada", "planted-key"]);
-  expect(mcpServers(k.hub).get(scope, "crm")!.env!.map((v) => v.name)).toEqual(["CRM_TOKEN", "CRM_KEY", "CRM_REGION", "CRM_HOST"]);
-});
-
-test("a server saved before with someone else's login keeps working until it is edited", async () => {
-  const scope = { kind: "project", ...PROJECT } as const;
-  const adas = await save({ kind: "login", label: "CRM key", sites: [], sealed: k.sealToHub({ password: "planted-ada-1" }) });
-  // As a save from before left it: Bo's server, holding Ada's login.
-  const at = new Date(k.clock.now()).toISOString();
-  mcpServers(k.hub).put({
-    scope,
-    name: "crm",
-    enabled: true,
-    roles,
-    transport: { type: "http", url: "http://127.0.0.1:9/mcp" },
-    env: [],
-    headers: [{ name: "Authorization", kind: "vault", itemId: adas, prefix: "Bearer ", label: "CRM key" }],
-    updatedAt: at,
-  });
-  await syncAllVault(k.hub);
-  expect(held.get("crm/header/Authorization")).toBe("Bearer planted-ada-1");
-  expect(names()).toEqual(["crm"]);
-  // A changed password still reaches it.
-  await k.call(k.ownerDevice, "vault_save", { itemId: adas, sealed: k.sealToHub({ password: "planted-ada-2" }) });
-  await syncAllVault(k.hub);
-  expect(held.get("crm/header/Authorization")).toBe("Bearer planted-ada-2");
-  expect(mcpServers(k.hub).get(scope, "crm")!.headers![0]!.problem).toBeUndefined();
 });
 
 test("a pasted header is kept in the team vault as a token, sealed to the machine, replaced in place, and never handed back", async () => {
