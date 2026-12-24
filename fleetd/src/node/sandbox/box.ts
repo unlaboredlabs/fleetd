@@ -27,7 +27,7 @@ import type { TailnetHooks } from "./tailnet.ts";
 export type { TailnetHooks } from "./tailnet.ts";
 
 const HELLO_MS = 5_000;
-const ANSWER_MS = 15_000;
+export const ANSWER_MS = 15_000;
 /** How long a dial from inside the box may take, the guest's own wait (guest.ts DIAL_MS) and its answer. */
 const DIAL_WAIT_MS = 15_000;
 const GONE_MS = 30_000;

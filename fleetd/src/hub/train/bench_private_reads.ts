@@ -69,6 +69,7 @@ export function privateRead(call: ApiCall, state: PrivateSnapshot, objects: Obje
     // No push list is kept: a check seen before is waited for, as on hosts that tell none.
     case "/activity?per_page=100": return answer([]);
     case "/pulls?state=all&per_page=100": return answer([...prs].reverse().map(pull));
+    case "/pulls?state=all&sort=updated&direction=desc&per_page=100": return answer([...prs].sort((a, b) => b.updatedAtMs - a.updatedAtMs).map(pull));
     case "/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1":
       return answer(prs.filter(row => row.state === "closed").reverse().map(pull));
   }

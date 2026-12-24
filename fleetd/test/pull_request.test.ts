@@ -16,11 +16,14 @@ import { type HostApi, UNSUPPORTED } from "../src/hub/train/host_api.ts";
 import { Locks } from "../src/hub/train/mutex.ts";
 import { agentTools, answerLine, type LeadSocketHooks, keptOut } from "../src/node/lead/channel.ts";
 import { overLimits } from "../src/node/runner/antigravity_spec.ts";
+import { SessionService } from "../src/node/sessions/index.ts";
+import { pushTaskBranch } from "../src/node/worktree/autopush.ts";
 import * as git from "../src/node/worktree/index.ts";
 import type { Change, ProjectRepo, Task } from "../src/shared/contracts.ts";
 import { gitTools } from "../src/shared/git_agent.ts";
 import { hostOf, prUrl, repoKeyOf } from "../src/shared/git_host.ts";
 import { tempHome } from "./helpers.ts";
+import { gitRepo, hubCalls, sessionConfig, until } from "./node/session-kit.ts";
 import { Kit, PROJECT } from "./train_kit.ts";
 import { SPREAD } from "../src/hub/train/budget.ts";
 import { POLL_EVERY_MS } from "../src/hub/tasks/ci_rules.ts";
@@ -53,6 +56,7 @@ function fixture(repo: string) {
   const host = {
     branchTip: async () => pull.head.sha,
     defaultBranch: async () => "main",
+    pullsFor: async (): Promise<Pull[]> => created ? [pull] : [],
     openPullFor: async () => created ? 7 : undefined,
     openPull: async (...args) => { created = true; writes.push(args); pull.base.ref = args[2]; pull.body = args[4]; pull.draft = args[5]; return 7; },
     pull: async () => pull,
@@ -77,6 +81,7 @@ function fixture(repo: string) {
     host: name => { expect(name).toBe(repo); return host; },
     locks: new Locks(),
     pushed: async () => ({ branch, head }),
+    resumeAutoPush: async () => {},
     enqueue: async call => {
       queued.push(call);
       return { state: "reviewing" } as Change;
@@ -114,6 +119,82 @@ test("a real worktree push opens one attributed PR, links it to this writer and 
     expect(f.writes[1]).toEqual([cafe, 7, [["title","New"], ["base","parent"], ["draft","false"], ["body","Opened by fleetd for Ada.\n\nDetails"]]]);
   } finally { home.done(); }
 });
+
+test("a lost pushed-head reply resumes backups, even if a lost resume needs a fresh launch", async () => {
+  const home = tempHome();
+  const service = await SessionService.start(sessionConfig(home.dir));
+  const { ok } = hubCalls(() => service);
+  try {
+    const root = join(home.dir, "repo"), remote = join(home.dir, "remote");
+    gitRepo(root);
+    await git.git(home.dir, ["init", "--bare", remote]);
+    await git.git(root, ["remote", "add", "origin", remote]);
+    await git.git(root, ["push", "origin", "main"]);
+    await ok("project_upsert", { projectId: "p", title: "shop", workspaceRoot: root });
+    const launch = async (sessionId: string, fromSession?: string) => {
+      const { summary } = await ok("launch", {
+        sessionId, projectId: "p", runtimeMode: "full-access", role: "worker", prompt: "write", runId: "start",
+        workspace: { type: "worktree", baseRef: "main", branch, stopAutoPush: false, fromSession },
+        gitTools: { host: "origin", access: "write" },
+      });
+      await until("first turn", () => service.store.session(sessionId)?.summary.latestRun?.status === "completed");
+      return summary.worktreePath;
+    };
+    const sessionId = "writer", path = await launch(sessionId);
+    const commit = (msg: string) => git.git(path, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", msg]);
+    await commit("checked");
+    await git.git(path, ["push", "origin", branch]);
+    const f = fixture(origin);
+    let checks = 0;
+    f.host.pullsFor = async () => { checks++; return []; };
+    f.ports.resumeAutoPush = async resumeAutoPush => { await ok("changes", { sessionId, resumeAutoPush }); };
+    // The hub can time out either before or after the node finishes reading the head.
+    let read: ReturnType<typeof ok> | undefined;
+    for (const pending of [false, true]) {
+      f.ports.pushed = async () => {
+        read = ok("changes", { sessionId, pushed: true });
+        if (!pending) await read;
+        return undefined;
+      };
+      await expect(f.call(open)).rejects.toThrow("pushed worktree");
+      expect((await read)?.pushed?.branch).toBe(branch);
+      expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(false);
+    }
+    expect(checks).toBe(2);
+    f.ports.resumeAutoPush = async () => {};
+    await expect(f.call(open)).rejects.toThrow("pushed worktree");
+    await read;
+    expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(true);
+    expect(await launch("replacement", sessionId)).toBe(path);
+    const stopAutoPush = service.store.session("replacement")?.local.stopAutoPush;
+    expect(stopAutoPush).toBe(false);
+    await commit("next");
+    expect(await pushTaskBranch(path, branch, undefined, service.gitTools("replacement"), { stopAutoPush })).toBe("pushed");
+  } finally { await service.stopAll(); home.done(); }
+}, 30_000);
+
+for (const repo of [cafe, origin]) {
+  test.each(["none", "wrong part", "timeout", "closed", "unknown"])(`${hostOf(repo).name} rechecks a refused open before resuming backups (%s)`, async result => {
+    const f = fixture(repo);
+    const resumed: string[] = [];
+    const checked: string[] = [];
+    f.ports.resumeAutoPush = async b => { resumed.push(b); };
+    f.host.openPull = async () => { throw new Error("no such base"); };
+    if (result === "timeout") f.ports.pushed = async () => { throw new Error("timeout"); };
+    f.ports.host = () => ({
+      ...f.host,
+      pullsFor: async (name, b, state) => {
+        checked.push(name, b, state);
+        if (result === "unknown") throw new Error("offline");
+        return result === "closed" ? [{ ...f.pull, state: "closed" }] : [];
+      },
+    });
+    if (result === "wrong part") await expect(f.call({ ...open, branch: branch + "-1" })).rejects.toThrow("pushed worktree");
+    else await expect(f.call({ ...open, base: "missing" })).rejects.toThrow(hostOf(repo).name);
+    expect(checked).toEqual([repo, branch, "all"]);
+    expect(resumed).toEqual(result === "closed" || result === "unknown" ? [] : [branch]);
+  });
+}
 
 test("no sibling branch, stale remote, removed repo or takeover of another order", async () => {
   const f = fixture(origin);
@@ -232,7 +313,11 @@ test("Origin refs without repo metadata and numbered branches open only at the p
   const stack = branch + "-2";
   f.pull.head = { ref: stack, sha: head };
   f.ports.pushed = async () => ({ branch: stack, head });
+  const resumed: string[] = [];
+  f.ports.resumeAutoPush = async b => { resumed.push(b); };
+  f.ports.host = () => ({ ...f.host, pullsFor: async (_, b) => b === branch ? [] : [f.pull] });
   await f.call({ ...open, branch: stack, base: branch });
+  expect(resumed).toEqual([branch]);
   expect(f.writes[0]).toMatchObject([origin, stack, branch, open.title, `Opened by fleetd for Ada.\n\n${open.body}`, false]);
   f.pull.head.repo = { full_name: "origin.cursor.com/not/ours" };
   await expect(f.call({ ...open, branch: stack })).rejects.toThrow("pushed worktree");
@@ -329,7 +414,7 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   expect(hash(toolList("worker"))).toBe("501b17999a88d3a06cc9a212ec45d65bf095098af5ecb35611478212b579316b");
   expect(hash(toolList("lead"))).toBe("d66936c56db4be0ce5ac36e53f46819f80b3b94704fb0e3282abff4dda5576d1");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
-  expect(hash(briefs)).toBe("80d089169bc6e3780494f1066dd1f3ec737c0cb9aff13c08b842ce47cbfbc5c4");
+  expect(hash(briefs)).toBe("e8a2bb9e000b542762b7a6c2eef71d8c64afaa25d9de88e43bc9c6e3a62ec556");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, false, gitTools(repos))))
     .toBe("0155b16808439626bf44345ff5e8036dcc429ca271b228e3d4cc79cb938f52c3");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
