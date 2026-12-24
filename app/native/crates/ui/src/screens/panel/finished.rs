@@ -261,7 +261,7 @@ fn files(
     for f in files {
         let shown = open == Some(&*f.path);
         let changes = pull.filter(|_| shown).map(|(repo, number)| pulls::diff(s, cx, repo, number, &f.path));
-        let changes = changes.map(|d| col().w_full().pl(INDENT).pr(8.0).pt(2.0).pb(8.0).child(d));
+        let changes = changes.map(|d| col().w_full().px(8.0).pt(2.0).pb(8.0).child(d));
         list = list.child(col().w_full().role("listitem").child(file(look, f, pull, shown)).children(changes));
     }
     Some(group(look, "Files changed", Some(count(look, says)), list))

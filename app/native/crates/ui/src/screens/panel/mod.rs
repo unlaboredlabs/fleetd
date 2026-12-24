@@ -25,7 +25,7 @@ use super::{Part, Place, Screen};
 use crate::State as App;
 use crate::commands::{Command, On};
 use crate::wake::PANEL;
-pub use frame::door;
+pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
 #[allow(unused_imports)]
 pub(crate) use list::{agent_row, line};

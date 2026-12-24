@@ -158,6 +158,19 @@ struct Fit {
     glass: f32,
 }
 
+/// One without buttons, in the middle of `room`.
+fn alone((w, h): (f32, f32), aspect: f32) -> Fit {
+    let dw = (h * aspect).min(w).max(60.0);
+    Fit {
+        rail: 0.0,
+        under: false,
+        w: dw,
+        h: dw / aspect,
+        wide: w,
+        glass: w,
+    }
+}
+
 fn fit((w, h): (f32, f32), aspect: f32) -> Fit {
     let rail = if h < 510.0 || w < 490.0 {
         36.0
@@ -207,7 +220,8 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> 
     let front = body::front(x, live::size(s, x));
     let line = live::below(t, x);
     let tall = room.1 - if line.is_some() { BELOW } else { 0.0 };
-    let fit = fit((room.0, tall), front.aspect);
+    let live = Stands::of(x).is_live();
+    let fit = if live { fit } else { alone }((room.0, tall), front.aspect);
     let zoom = me.here.look;
     let hands = hands::takes(s) && !zoom.inspect;
     let name = x.model.clone().unwrap_or_else(|| {
@@ -230,7 +244,6 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> 
     if !hands {
         glass = closer(glass, &name, fit.glass, high, size, zoom);
     }
-    let live = Stands::of(x).is_live();
     let rail = live.then(|| rail(s, cx, x, &fit, tall, size));
     let whole = if fit.under {
         col().w(fit.wide).h(tall).items_center().gap(GAP).child(glass).children(rail)

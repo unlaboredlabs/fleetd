@@ -338,7 +338,7 @@ pub fn origin(s: &App, look: &Look, bot: &BotId, id: Option<&str>, size: Option<
     });
     let size = size.map(|size| text(size).font(theme::xs()).color(t.quiet).nowrap());
     // Under each other: beside it, a long title would be left a few letters.
-    Some(col().w_full().gap(2.0).items_start().children(link).children(size))
+    Some(col().w_full().gap(2.0).children(link.map(|l| row().w_full().min_w(0.0).child(l))).children(size))
 }
 
 /// The bar of a page's words and buttons over what scrolls.
