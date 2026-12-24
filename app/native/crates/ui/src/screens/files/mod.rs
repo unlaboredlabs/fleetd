@@ -1,7 +1,7 @@
 //! Files, pictures and artifacts, opened and saved: the panel's Artifacts tab, with the list of both, and one of them
 //! in the list's place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use rune::{Cx, El, Tx};
 
 use super::panel::Tab;
 use super::part::Place;
-use super::{Part, chat::markdown};
+use super::Part;
 use crate::State as App;
 use crate::kit::{Item, Toast, item};
 
@@ -56,10 +56,10 @@ impl<T> Got<T> {
     }
 }
 
-/// An artifact with its words read, so that a frame reads nothing.
+/// An artifact with its words as its page takes them; none for a web page.
 struct Report {
     of: Arc<Artifact>,
-    blocks: Vec<markdown::Block>,
+    words: Arc<str>,
 }
 
 enum What {
@@ -82,7 +82,7 @@ enum What {
 enum Body {
     #[default]
     None,
-    Page(Vec<markdown::Block>),
+    Page(Arc<str>),
     Lines(lines::Lines),
     Tree(tree::Tree),
     Grid(grid::Grid),
@@ -120,8 +120,8 @@ pub struct State {
     ready: Vec<PathBuf>,
     /// Whether text wraps, once the person said.
     wrap: Option<bool>,
-    /// What a report's page remembers of its code; empty until the page is `blocks::document`.
-    flips: BTreeSet<String>,
+    /// How wide a page has it, once it was laid out.
+    across: f32,
     /// The chat's pictures that are on show large or being copied.
     originals: Vec<picture::Original>,
     cache: Option<Arc<rune::ImageCache>>,
@@ -233,9 +233,8 @@ pub fn heard(s: &mut App, heard: Heard) {
                 && *v == version
             {
                 held.came(got.map(|of| {
-                    let words = of.this.format != "html";
-                    let blocks = if words { markdown::read(&of.content) } else { Vec::new() };
-                    Report { of, blocks }
+                    let words = if of.this.format == "html" { "" } else { &of.content };
+                    Report { words: words.into(), of }
                 }));
             }
         }
@@ -273,7 +272,7 @@ impl Body {
     fn of(looked: &Looked, cache: &rune::ImageCache) -> Body {
         use link::calls::files::Doc;
         match (&looked.doc, looked.show) {
-            (Doc::Text(text), Show::Markdown) => Body::Page(markdown::read(text)),
+            (Doc::Text(text), Show::Markdown) => Body::Page(text.clone()),
             (Doc::Text(text), Show::Code(lang)) => Body::Lines(lines::Lines::of(text, lang)),
             (Doc::Text(text), _) => Body::Lines(lines::Lines::of(text, "")),
             (Doc::Json(text), _) => Body::Tree(tree::Tree::of(text)),

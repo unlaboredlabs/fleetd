@@ -1,7 +1,8 @@
 //! A conversation with one of everything a message can hold, none of which today's fixtures have.
 
 use link::model::*;
-use ui::State;
+use rune::{Cx, El, col};
+use ui::{State, theme};
 
 use crate::fixture;
 
@@ -483,7 +484,21 @@ fn viewer(s: &mut State, at: &str) {
     ui::screens::files::picture::wait(s);
 }
 
+/// One of every block, as today's app draws them in the same report.
+const REPORT: &str = include_str!("report.md");
+
+pub fn report(s: &State, cx: &mut Cx<State>) -> El {
+    let wide = cx.window_size().0;
+    let page = ui::screens::blocks::document(s, cx, "report@1", &REPORT.into(), wide);
+    col()
+        .w_full()
+        .h_full()
+        .fill(theme::of(cx).panel)
+        .child(page)
+}
+
 pub const ALL: &[crate::Scene] = &[
+    ("report", |_| crate::parts::ON.set("report")),
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
     ("cards", |s| *s = chat(cards)),
