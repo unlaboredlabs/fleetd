@@ -21,7 +21,7 @@ pub use avatar::{dot, person, workspace};
 pub use button::{Button, Kind, button, icon_button};
 pub use check::check;
 pub use chip::chip;
-pub use code::{block, inline, said};
+pub use code::{AIR, block, inline, said};
 pub use dialog::{Dialog, dialog, popover};
 pub use empty::empty;
 pub use group::{fold, group, note};

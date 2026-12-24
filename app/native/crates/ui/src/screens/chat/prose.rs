@@ -13,6 +13,7 @@ use super::{code, names};
 use super::markdown::{Block, Item, Mark, Words};
 use crate::State;
 use crate::icons::{self, icon};
+use crate::kit::AIR;
 use crate::kit::menu::{self, Menu, item};
 use crate::screens::{self, Place};
 use crate::theme::{self, Theme, Weight, radius};
@@ -177,10 +178,6 @@ fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle)
         .child(row().w(ink.list[0]).child(mark.a11y_hidden()))
         .child(body)
 }
-
-/// The space beside code. Not a thin one: the app's own type has none, so a box would stand there until the system's
-/// fonts are read. No line ends at it, so code stays with the comma after it.
-const AIR: &str = "\u{a0}";
 
 /// Words with a hair of space at both ends of each run of code, where its ground goes, and where those spaces are.
 fn aired(w: &Words) -> (Cow<'_, Words>, Vec<usize>) {
