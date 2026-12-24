@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
-use link::model::{Bot, BotId, Command, Conn, Event, Message};
+use link::model::{Bot, BotId, Command, Conn, Event, Message, Person, Section, Workspace};
 
 use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
@@ -12,11 +13,19 @@ pub struct State {
     pub screens: Screens,
     pub cards: Cards,
     pub conn: Conn,
+    pub workspaces: Vec<Workspace>,
+    /// The one on show, by its id.
+    pub workspace: String,
+    /// Who is signed in there.
+    pub me: Person,
+    pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
     pub open: Option<BotId>,
     /// The open chat, oldest first, ordered by `seq`.
     pub messages: Vec<Message>,
     pub more: bool,
+    /// What is typed and not sent, by bot, as the composers show it.
+    pub drafts: BTreeMap<BotId, String>,
     /// To the link; `None` in tests and scenes.
     pub link: Option<Sender<Command>>,
 }
@@ -28,9 +37,28 @@ impl State {
         }
     }
 
+    /// Shows a bot's chat, at a message when one is named.
+    pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
+        self.screen = Screen::Chat;
+        self.screens.chat.goto = message;
+        if self.open.as_ref() == Some(&bot) {
+            return;
+        }
+        self.messages.clear();
+        self.more = false;
+        self.open = Some(bot.clone());
+        self.send(Command::Open(bot));
+    }
+
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Conn(conn) => self.conn = conn,
+            Event::Workspaces { all, current, me } => {
+                self.workspaces = all;
+                self.workspace = current;
+                self.me = me;
+            }
+            Event::Sections(sections) => self.sections = sections,
             Event::Bots(bots) => self.bots = bots,
             Event::Opened(bot) => self.open = Some(bot),
             Event::Page {
