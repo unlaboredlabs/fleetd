@@ -6,13 +6,15 @@ import { approvals } from "../src/hub/approvals/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { FROZEN_CARRIES_LINE, FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/loops.ts";
+import { FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/loops.ts";
+import { pendingRecoveries } from "../src/hub/leads/recovery.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
 import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import type { MachineEvent, RunInfo, SessionCall, SessionSummary, ThreadEvent, ThreadItem } from "../src/shared/sessions.ts";
 import { eventsOf } from "./people-kit.ts";
+import { until } from "./tasks-kit.ts";
 import { AT, kit } from "./work-kit.ts";
 
 const MIN = 60_000;
@@ -312,14 +314,49 @@ test("a lead that stalls on every run is started again twice for the same messag
   expect(said()).toEqual([
     "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
     FROZEN_LINE,
-    // Its restart's turn stalled too, with no completed turn between: it would wait for the person, but their message
-    // still waits for an answer, so it starts with a turn again.
-    "The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.",
-    FROZEN_CARRIES_LINE,
+    // Its restart's turn went silent too, as when its provider doesn't answer: it carries on again, with no new line.
+    FROZEN_LINE,
     stuckLine("devbox"),
   ]);
   // Started again twice, never a third time.
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
+  n.end();
+});
+
+test("a lead stopped for its silence again waits before it carries on, and not at all once a newer turn ran", async () => {
+  const n = await standIn();
+  const r = { machineId: "devbox", projectId: "app" };
+  leads(n.hub).records.leadPut({ projectRef: r, threadId: "s1", startedAt: AT, sessionGeneration: 1 });
+  const slept: { ms: number; wake: () => void }[] = [];
+  startLeads(n.hub, { sleep: (ms) => new Promise<void>((wake) => void slept.push({ ms, wake })) });
+  await n.link();
+  const wakes: string[] = [];
+  leads(n.hub).wakes.trigger = (_r, t) => void wakes.push(t.kind);
+  // The watchdog's interrupt ends each run, so nothing is frozen.
+  const silent = async (run: string) => {
+    await n.set("s1", running(run));
+    await n.minutes(10);
+    await n.set("s1", ended(run, { status: "interrupted", end: "requested" }));
+  };
+  await silent("r1");
+  await until(() => wakes.length === 1);
+  await silent("r2");
+  await until(() => slept.length >= 3);
+  expect(wakes).toHaveLength(1);
+  // Kept over a restart of the hub meanwhile, and only until it carried on.
+  const kept = () => pendingRecoveries(n.hub, leads(n.hub).records.leadGet(r)!).length;
+  expect(kept()).toBe(1);
+  slept.at(-1)!.wake();
+  await until(() => wakes.length === 2);
+  expect(kept()).toBe(0);
+  await silent("r3");
+  await until(() => slept.length >= 5);
+  expect(slept.at(-1)!.ms).toBe(2 * MIN);
+  // The person wrote meanwhile, and that turn is under way.
+  await n.set("s1", running("r4"));
+  slept.at(-1)!.wake();
+  await Bun.sleep(20);
+  expect(wakes).toHaveLength(2);
   n.end();
 });
 

@@ -42,6 +42,10 @@ const listed = (dir: string): string[] =>
   fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(ROOT, path.join(e.parentPath, e.name)).split(path.sep).join("/"));
 
 need(fs.existsSync(path.join(contents, "MacOS/fleetd")), "no Contents/MacOS/fleetd");
+if (process.platform === "darwin") {
+  need(fs.existsSync(path.join(contents, "Helpers/fleetd-mac-screen")), "no Contents/Helpers/fleetd-mac-screen");
+  need(fs.existsSync(path.join(resources, "macPersonalTcc.node")), "no Resources/macPersonalTcc.node");
+}
 for (const helper of ["fleetd Helper.app", "fleetd Helper (GPU).app", "fleetd Helper (Renderer).app", "fleetd Helper (Plugin).app"]) {
   need(fs.existsSync(path.join(contents, "Frameworks", helper)), `no ${helper}`);
 }

@@ -31,7 +31,7 @@ export interface HubSource {
   woke(): void;
   /** The screen unlocked or the network came back: the socket may be fine, or half-open. */
   probe(): void;
-  /** A window came to the front: a live link is pinged, and given up when it doesn't answer. */
+  /** A window came to the front: a live link is pinged, and replaced when a new one opens before it answers. */
   check(): void;
   /** This minute's app presence, sent only on a live link and never answered. */
   presence(frame: PresenceFrame): void;

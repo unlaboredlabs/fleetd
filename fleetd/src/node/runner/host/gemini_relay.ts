@@ -15,8 +15,9 @@ type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 /** Thinking levels, lowest first, as agy's `thought_level` and such an endpoint's model suffixes name them. */
 const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** How long the endpoint has to list its models before agy starts without the relay. */
-const LIST_MS = 10_000;
+/** How long the endpoint has to list its models before agy starts without the relay: well inside the node's wait for a
+ * host (host.ts `START_TIMEOUT_MS`), or an endpoint that hangs fails the launch. */
+export const LIST_MS = 5_000;
 /** The most pages of models read: a proxy lists a few dozen, Google a few hundred. */
 const PAGES = 10;
 

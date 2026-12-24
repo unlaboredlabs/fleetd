@@ -54,7 +54,9 @@ has no limit.
 
 In **Settings › Workspace › People**, each person's row has their role, devices and Claude account. Change a role or remove someone from there.
 
-Removing someone signs out every device of theirs at once. What they did keeps their name, and their bots stay.
+Removing someone signs out every device of theirs at once, and ends the open invites they made: someone they invited
+who hasn't joined yet needs a new invite. Changing a role ends no invite. What they did keeps their name, and their
+bots stay.
 
 From a terminal on the workspace machine, or on any computer after `fleetd login`:
 
@@ -95,7 +97,7 @@ if members may use it. Both are connected in **Settings › AI & models**.
 2. Open the page it shows, sign in with the Claude account you want your work to use, and paste the code that page
    shows back into the row.
 
-One of the workspace's machines makes the sign-in, and fleetd brings it to every machine that runs your agents. To
+One of the workspace's machines, or one of fleetd's computers, makes the sign-in, and fleetd brings it wherever your agents run. To
 sign in with another account, use **Sign in with another account** in the row's **⋯** menu.
 
 If the sign-in fails (a machine's fleetd too old for it, say), the row offers **Sign in with Claude Code instead**: run

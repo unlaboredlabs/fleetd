@@ -8,7 +8,7 @@ small team that trusts each other.
 
 ## The short version
 
-- Agents run as your OS user, with no sandbox. On their machine, they can reach what you can.
+- On your own machines, agents run as your OS user with no sandbox: they can reach what you can.
 - So run agents on machines with nothing on them you'd mind them reading.
 - Give a workspace only to people you trust with every bot on it, and each other's vault logins.
 - fleetd keeps secrets out of agents' tools, transcripts and logs, and limits what its own keys can open.
@@ -77,7 +77,8 @@ Agents reach the workspace through their machine's socket, `~/.fleetd/node/node.
 who is calling from the process tree, not from anything the caller says:
 
 - A process started by an agent's session acts as that agent, on its own bot only.
-- Any other process acts as you.
+- Any other process acts as you, but with no identity on the workspace: it starts or continues no work and answers no
+  review. Do those from the signed-in app.
 
 :::caution[Known limit]
 A process that deliberately leaves its session's process tree (for example with `setsid`) is treated as you. Run
@@ -169,7 +170,12 @@ files on that computer as your OS user, without a card per command.
 
 ## On fleetd cloud {#cloud}
 
-On fleetd cloud, fleetd runs the workspace for you. What that means for who can see what:
+On fleetd cloud, fleetd runs the workspace for you.
+
+Agents on [fleetd's computers](/docs/cloud-machines) can't reach your own files or logins, only what their bot was given:
+its repos, secrets and connections. The machine advice above is for agents on your own machines.
+
+Who can see what:
 
 - **What fleetd staff see day to day.** fleetd's staff tools show counts only: people, machines, storage used
   and last activity, never chats, files or secrets.

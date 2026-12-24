@@ -160,6 +160,66 @@ test("saved variables never appear in CLAUDE_ENV_FILE or a shell's cmdline (loca
   expect(mirrored).toContain(join(nodeHome, "order-env", "p1", "W7.sh"));
 });
 
+test("a session that only reads or reviews takes its order's read tokens, never its writer's", async () => {
+  const WRITE = "ghs_writers0token0Secr3t0001";
+  const READ = "ghs_readers0token0Secr3t0002";
+  const HOST_WRITE = "gct_writers0host0token0003";
+  const HOST_READ = "gct_readers0host0token0004";
+  const ctx = { machineId: "devbox", roots: [repo], home: nodeHome, boxKey };
+  const hand = (order: string, name: string, value: string) =>
+    deliverSecret({ id: `d-${order}-${name}`, sink: `order:devbox:${order}`, sealed: sealed(value), secretKey: `vault.${name}`, envName: name, projectId: "p2" } as never, ctx);
+  // As the hub hands them: the writer's under the usual names, the read ones under fleetd's own.
+  for (const [name, value] of [["GH_TOKEN", WRITE], ["FLEETD_GIT_TOKEN", HOST_WRITE], ["FLEETD_READ_GH_TOKEN", READ], ["FLEETD_READ_GIT_TOKEN", HOST_READ], ["DEPLOY_TOKEN", ORDER_SECRET]] as const) {
+    expect(hand("W21", name, value).error).toBeUndefined();
+  }
+  // A read token's place takes only a token of the host, as the writer's does.
+  expect(hand("W21", "FLEETD_READ_GIT_TOKEN", "not-a-host-token").error).toBeDefined();
+  // An order whose read token hasn't come holds its writer's alone.
+  expect(hand("W22", "GH_TOKEN", WRITE).error).toBeUndefined();
+  expect(hand("W22", "FLEETD_GIT_TOKEN", HOST_WRITE).error).toBeUndefined();
+  const launch = (sessionId: string, orderId: string, read: boolean) =>
+    ok("launch", { sessionId, projectId: "p2", orderId, runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: `typed ${WRITE} and ${READ}`, runId: `r-${sessionId}`, ...(read ? { repoAccess: "read" } : {}) });
+  await launch("s-writer", "W21", false);
+  await launch("s-reader", "W21", true);
+  await launch("s-early-reader", "W22", true);
+  for (const id of ["s-writer", "s-reader", "s-early-reader"]) await until(`${id}'s run`, () => summary(id)?.latestRun?.status === "completed");
+  // By what each is, never the value: this machine's own login may stand behind a name the order sets nothing for.
+  const kind = (v: string | undefined) => (v === WRITE || v === HOST_WRITE ? "writer's" : v === READ || v === HOST_READ ? "read" : v === ORDER_SECRET ? "order's" : v === undefined ? "none" : "not the order's");
+  const seen = (id: string) => shellEnvOf(id, ["GH_TOKEN", "FLEETD_GIT_TOKEN", "FLEETD_READ_GH_TOKEN", "FLEETD_READ_GIT_TOKEN", "DEPLOY_TOKEN"]).map(kind);
+  expect(seen("s-writer")).toEqual(["writer's", "writer's", "none", "none", "order's"]);
+  expect(seen("s-reader")).toEqual(["read", "read", "none", "none", "order's"]);
+  // While the order holds no read token, a reader's script sets none: never the writer's in its place.
+  expect(seen("s-early-reader").slice(0, 2).includes("writer's")).toBe(false);
+  expect(seen("s-early-reader")[1]).toBe("none");
+  const script = (order: string, read: boolean) => readFileSync(join(nodeHome, "order-env", "p2", `${order}${read ? ".read" : ""}.sh`), "utf8");
+  for (const order of ["W21", "W22"]) {
+    expect(statSync(join(nodeHome, "order-env", "p2", `${order}.read.sh`)).mode & 0o777).toBe(0o600);
+    for (const value of [WRITE, HOST_WRITE]) expect(script(order, true).includes(value)).toBe(false);
+  }
+  expect(script("W22", true)).toBe("");
+  expect(script("W21", false).includes(READ) || script("W21", false).includes(HOST_READ)).toBe(false);
+  // What a reader's own process, its files and the wrappers' script name hold no writer's token either.
+  const proc = envOf("s-reader");
+  expect(JSON.stringify(proc).includes(WRITE) || JSON.stringify(proc).includes(HOST_WRITE)).toBe(false);
+  expect(proc.FLEETD_ORDER_ENV).toBe(join(nodeHome, "order-env", "p2", "W21.read.sh"));
+  expect(envOf("s-writer").FLEETD_ORDER_ENV).toBe(join(nodeHome, "order-env", "p2", "W21.sh"));
+  // A box mirrors the reader's script, never the writer's.
+  const mirrored = named([], { CLAUDE_ENV_FILE: proc.CLAUDE_ENV_FILE! }, [nodeHome], []);
+  expect(mirrored).toContain(join(nodeHome, "order-env", "p2", "W21.read.sh"));
+  expect(mirrored).not.toContain(join(nodeHome, "order-env", "p2", "W21.sh"));
+  // Either token is masked in what any session of the order reports.
+  for (const id of ["s-writer", "s-reader"]) expect(summary(id)?.latestAssistantTail).toBe("ok: typed ***GH_TOKEN*** and ***FLEETD_READ_GH_TOKEN***");
+  // A renewed read token reaches the reader at its next command, and the writer's script stays the writer's.
+  const RENEWED = "ghs_readers0token0Secr3t0005";
+  expect(hand("W21", "FLEETD_READ_GH_TOKEN", RENEWED).error).toBeUndefined();
+  expect(shellEnvOf("s-reader", ["GH_TOKEN"])[0] === RENEWED).toBe(true);
+  expect(seen("s-writer")[0]).toBe("writer's");
+  // Taken back, it is gone from the reader, which never falls back to the writer's.
+  await ok("order_env_drop", { projectId: "p2", orderId: "W21", name: "FLEETD_READ_GH_TOKEN" });
+  expect(seen("s-reader")[0] === "writer's" || seen("s-reader")[0] === "read").toBe(false);
+  expect(seen("s-writer")[0]).toBe("writer's");
+});
+
 test("a node update replaces only Claude order hosts without live request masking", async () => {
   const pid = (id: string) => service.store.session(id)!.local.pid;
   for (const sessionId of ["old-claude", "current-claude"]) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Publishes the assets in dist/ to a GitHub release: the rolling `edge` prerelease (CHANNEL=edge) or the release of
-# the pushed v* tag (CHANNEL=stable).
+# Publishes the assets in dist/ to a GitHub release: the rolling `edge` prerelease (CHANNEL=edge) or the stable
+# release v<VERSION> (CHANNEL=stable), whose tag it makes on the commit built (release.yml, started by hand on main).
 #
 # Next to the assets it uploads SHA256SUMS (plain `sha256sum` output, one line per asset), release.json
 # ({channel, version, build, commit, date, cliVersion, appVersion, appCommit, sha256}), which `fleetd update`, the app's update
@@ -8,6 +8,10 @@
 # the previous release's commit (changes.sh). An edge build that skipped the app (unchanged) or the CLI keeps the
 # previous run's assets, checksums and versions for it. These files go up last, so a reader never sees checksums for
 # assets that are not there yet.
+#
+# release.json also goes up signed, as release.signed (sign.sh, with the updates key): the one file fleetd's programs
+# and site/install.sh take a build and its checksums from (fleetd/src/update/signed.ts). release.json and SHA256SUMS
+# stay as they are beside it, for the builds from before it. The nightly copy has none: only those builds read it.
 #
 # Edge replaces its assets in place, and GitHub's downloads can hand one reader files of two builds (a cache's older
 # SHA256SUMS beside the next build's binary). So each CLI build and desktop app package also goes up pinned, under a
@@ -48,7 +52,7 @@
 # no longer waits the 2 minutes they take.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
-# built; GITHUB_SHA without it), GITHUB_REF_NAME.
+# built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
 set -euo pipefail
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -71,7 +75,7 @@ for target in linux-x64 darwin-arm64 darwin-x64; do
   fi
 done
 
-if [ "$CHANNEL" = edge ]; then tag=edge; else tag="${GITHUB_REF_NAME:?}"; fi
+if [ "$CHANNEL" = edge ]; then tag=edge; else tag="v$VERSION"; fi
 # One line for whoever updates from before the Electron app (see the retired zip above).
 upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
 
@@ -81,7 +85,7 @@ fetch_pids=()
 if [ "$CHANNEL" = edge ]; then
   (
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-    gh release download edge -p SHA256SUMS -p release.json -p changes.json -D "$prev" 2>/dev/null ||
+    gh release download edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -D "$prev" 2>/dev/null ||
       gh release download nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" --clobber 2>/dev/null ||
       echo "no previous edge build"
   ) &
@@ -108,6 +112,15 @@ fi
 cli_built=false
 if [ -n "$(compgen -G 'fleetd-bun-linux-*')" ]; then cli_built=true; fi
 
+# What carries on from the previous build (the pins and versions of what this run didn't build) is what was signed:
+# once edge has a release.signed, its JSON, checked, and a file that doesn't check stops the publish. The release.json
+# beside it is read only while the release has no signed file yet.
+if [ -f "$prev/release.signed" ]; then
+  "$here/sign.sh" verify release "$prev/release.signed" "$prev/release.json" || {
+    echo "::error::edge's release.signed doesn't check against fleetd's release certificates: nothing is carried on from it, and nothing was published" >&2
+    exit 1
+  }
+fi
 [ -s "$prev/release.json" ] || echo '{}' > "$prev/release.json"
 touch "$prev/SHA256SUMS"
 
@@ -178,6 +191,10 @@ jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --a
     appVersion: (if $app == "true" then $version else $p.appVersion end),
     appCommit: (if $app == "true" then $commit else $p.appCommit end)
   } + (if ($sha | length) > 0 then {sha256: $sha} else {} end) | with_entries(select(.value != null))' > release.json
+# Signed before anything goes up: a key that isn't the one fleetd's programs check with stops the publish here.
+"$here/sign.sh" release release.json release.signed
+signed=()
+if [ -f release.signed ]; then signed=(./release.signed); fi
 cat SHA256SUMS release.json
 jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
 
@@ -228,7 +245,9 @@ upload() {
   shift 2
   upload_many "$to" "${assets[@]}"
   if [ $# -gt 0 ]; then upload_many "$to" "$@"; fi
-  upload_many "$to" "$lists/SHA256SUMS" "$lists/release.json" changes.json
+  local listed=("$lists/SHA256SUMS" "$lists/release.json" changes.json)
+  if [ -f "$lists/release.signed" ]; then listed+=("$lists/release.signed"); fi
+  upload_many "$to" "${listed[@]}"
   for name in "${retired[@]}"; do gh release delete-asset "$to" "$name" -y 2>/dev/null || true; done
   echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/$to"
 }
@@ -276,7 +295,7 @@ if [ "$CHANNEL" = edge ]; then
     # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
     upload_many edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
     if [ ${#feeds[@]} -gt 0 ]; then upload_many edge "${feeds[@]}"; fi
-    upload_many edge ./SHA256SUMS ./release.json changes.json
+    upload_many edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
     keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
       pin="$(pinned "$name" "$sum")"
       printf '%s\n%s\n' "$pin" "$pin.blockmap"
@@ -328,7 +347,7 @@ if [ "$CHANNEL" = edge ]; then
   wait "$nightly_pid" || nightly_rc=$?
   [ "$edge_rc" -eq 0 ] && [ "$nightly_rc" -eq 0 ]
 else
-  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
+  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$RELEASE_SHA" --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
   # The pins first: the release.json that names them goes up after them.
   if [ ${#pins[@]} -gt 0 ]; then upload_many "$tag" "${pins[@]}"; fi
   upload "$tag" . ${feeds[@]+"${feeds[@]}"}

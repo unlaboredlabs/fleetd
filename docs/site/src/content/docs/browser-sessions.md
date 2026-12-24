@@ -10,9 +10,9 @@ agent opens one when it needs it, works in it, and closes it when done. Every sc
 
 | Kind | Runs on | Agents drive it with |
 |---|---|---|
-| Browser | Any machine | agent-browser |
-| Linux desktop | Linux | the desktop tool |
-| Android | Linux with KVM | agent-device |
+| Browser | fleetd's computers, or any machine | agent-browser |
+| Linux desktop | fleetd's computers, or Linux | the desktop tool |
+| Android | fleetd's computers, or Linux with KVM | agent-device |
 | iOS simulator | [The agents' Mac](/docs/agents-mac#sim), or [a Mac that runs agents](/docs/agents-mac#one-mac) | agent-device |
 | Agents' Mac | The agents' Mac | the desktop tool, agent-desktop |
 
