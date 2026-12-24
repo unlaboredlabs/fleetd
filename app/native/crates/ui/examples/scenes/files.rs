@@ -23,9 +23,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(files::tab(s, cx))
 }
 
+/// Today's app's own, or a file made for a bench (`bench/report.ts`).
+fn published() -> String {
+    std::env::var("FLEETD_FIXTURE").unwrap_or("artifacts-published".into())
+}
+
 /// What the fixture answers a call with, for the input that says `has`.
 fn answer<T: Wire>(tool: &str, has: &str) -> T {
-    let bytes = fixture::read("artifacts-published");
+    let bytes = fixture::read(&published());
     let calls = Json::parse(&bytes)
         .and_then(|j| j.get("calls"))
         .and_then(Json::items);
@@ -69,7 +74,7 @@ fn list() -> Listing {
 }
 
 fn start(s: &mut State) {
-    *s = fixture::load("artifacts-published", "storefront");
+    *s = fixture::load(&published(), "storefront");
     parts::ON.set("files");
 }
 
@@ -232,7 +237,7 @@ const DOWN: &str = "The workspace took too long to answer.";
 
 /// The chat with a card for each file and for each report its words link; one file is on its way.
 fn chat(s: &mut State) {
-    *s = fixture::load("artifacts-published", "storefront");
+    *s = fixture::load(&published(), "storefront");
     let all = list();
     let bot = s.open.clone().expect("a bot");
     if let Some(b) = s.bots.iter_mut().find(|b| b.id == bot) {
@@ -343,6 +348,11 @@ pub const ALL: &[Scene] = &[
         listed(s, Err(Trouble::Says(DOWN.into())));
     }),
     ("files-report", |s| report(s, "dependency-sweep", None)),
+    // In the panel of the whole window, a click on its Artifacts tab away.
+    ("files-report-beside", |s| {
+        report(s, "dependency-sweep", None);
+        parts::ON.set("");
+    }),
     ("files-report-older", |s| {
         report(s, "dependency-sweep", Some(1))
     }),

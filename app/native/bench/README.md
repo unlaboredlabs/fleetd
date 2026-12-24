@@ -14,6 +14,7 @@ What is measured here, on one machine and with the same made-up data as today's 
 - `probe/`: starts any X11 program and looks at it only from outside, so both apps are measured alike: when its first
   picture shows, when the last known chat does, when a pressed key changes the box, how often it draws.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
+- `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a
