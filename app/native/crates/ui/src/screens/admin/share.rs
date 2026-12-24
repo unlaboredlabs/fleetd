@@ -178,7 +178,7 @@ fn link(s: &App, cx: &Cx<App>, it: &Share) -> El {
     if let Some((a, why)) = s.screens.admin.failed.iter().find(|(a, _)| of(&it.name)(a)) {
         let what = if matches!(a, Act::Stop(_)) { "stopped" } else { "renewed" };
         let why = settings::parts::said(why);
-        let words = format!("The link wasn’t {what}: {why}");
+        let words = format!("The link wasn't {what}: {why}");
         out = out.below(notice(cx, Tone::Danger, words, None));
     }
     out.into()
@@ -235,7 +235,7 @@ fn port(s: &App, cx: &Cx<App>) -> El {
     let out = title.control(pick).control(field).control(go);
     let out = match failed(s, of) {
         Some(why) => {
-            out.below(notice(cx, Tone::Danger, format!("The port wasn’t shared: {why}"), None))
+            out.below(notice(cx, Tone::Danger, format!("The port wasn't shared: {why}"), None))
         }
         None => out,
     };

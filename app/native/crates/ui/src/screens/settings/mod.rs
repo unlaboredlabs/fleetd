@@ -31,7 +31,7 @@ pub mod parts;
 mod qr;
 #[cfg(test)]
 mod tests;
-mod version;
+pub(crate) mod version;
 mod workspaces;
 
 use link::calls::settings::{About, Ask, Heard};

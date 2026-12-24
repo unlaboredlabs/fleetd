@@ -8,6 +8,7 @@ mod list;
 mod look;
 mod order;
 mod page;
+mod phone;
 pub mod pins;
 pub(crate) mod simple;
 mod steer;
@@ -27,7 +28,7 @@ use rune::{Cx, El, Tx};
 use super::{Part, Place, Screen};
 use crate::State as App;
 use crate::commands::{Command, On};
-use crate::wake::PANEL;
+use crate::wake::{PANEL, PHONE};
 pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
 pub(crate) use list::{agent_row, agent_seen, line, mine};
@@ -68,6 +69,7 @@ pub struct State {
     /// The link was told to read them.
     pinned: bool,
     simple: simple::Simple,
+    phones: phone::Phones,
     /// The card with the agents, over the composer.
     card: bool,
     /// What an agent was told, over the window.
@@ -105,6 +107,8 @@ pub enum Tab {
     Artifacts,
     /// Pinned messages (here).
     Pinned,
+    /// The real iPhone that a Mac lends (here), and the screen of who borrows it (`sessions::pane`).
+    Phone,
 }
 
 impl Part for State {
@@ -155,6 +159,9 @@ impl Part for State {
             s.screens.panel.card = false;
         }
         let draw = page::tick(s, list);
+        if let Some(due) = phone::tick(s, now) {
+            tx.wake_at_key(PHONE, due);
+        }
         let mine = &mut s.screens.panel;
         if !std::mem::take(&mut mine.fresh) && mine.due.is_none_or(|due| now < due) {
             return draw;
@@ -267,6 +274,15 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
     }
 }
 
+/// The tab a live screen or a recording opens in: that of a real phone has its own.
+pub(super) fn home(s: &App, phone: bool) -> Tab {
+    // A simple bot's panel is one page.
+    if phone && !simple::is(s) { Tab::Phone } else { Tab::Agents }
+}
+
+/// What came of what a person did with a Mac's phone.
+pub(super) use phone::heard as lent;
+
 /// The run of the agent whose page is open.
 pub fn agent(s: &App) -> Option<&str> {
     page::agent(s)
@@ -329,7 +345,7 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         return None;
     }
     let body = match frame::tab(s) {
-        Tab::Agents => match super::sessions::pane(s, cx) {
+        Tab::Agents => match super::sessions::pane(s, cx, Tab::Agents) {
             Some(screen) => screen,
             None if simple::is(s) => {
                 let width = frame::width(s, cx);
@@ -343,6 +359,10 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         Tab::History => super::plan::history(s, cx),
         Tab::Artifacts => super::files::tab(s, cx),
         Tab::Pinned => pins::tab(s, cx, look),
+        Tab::Phone => match super::sessions::pane(s, cx, Tab::Phone) {
+            Some(screen) => screen,
+            None => phone::tab(s, cx, look),
+        },
     };
     Some(frame::view(s, cx, look, body))
 }
