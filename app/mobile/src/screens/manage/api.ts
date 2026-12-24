@@ -5,7 +5,7 @@
 // and name (person_avatar_set, person_name_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
 // Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
-import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HostApp, type HostAppReposOutput, type HubError, type HubEvent, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
+import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, linesOf, mergeLines, PROJECT_TOOLS, rulesText, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HostApp, type HostAppReposOutput, type HubError, type HubEvent, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
 import { upload, UPLOAD_TIMEOUT_MS } from "../../upload";
 import { MERGES_DAYS } from "./model";
@@ -347,6 +347,26 @@ export const turnOffUpToDate = async (hub: Hub, p: ProjectRef, repo: string): Pr
 export const setRules = async (hub: Hub, p: ProjectRef, mergeRules: RiskRules): Promise<Result<null>> => {
   const r = await hub.call("project_settings_set", { ...ref(p), mergeRules });
   return r.ok ? { ok: true, value: null } : r;
+};
+
+/** The two lists of rules as typed, over the ones they were opened on. */
+export interface TypedRules {
+  readonly from: RiskRules;
+  readonly itself: string;
+  readonly person: string;
+}
+
+/**
+ * Saves the rules as typed, null once done. When someone else changed them since they were opened nothing is written:
+ * it answers both changes together, over the rules as they are now, to look at and save again.
+ */
+export const saveRules = async (hub: Hub, p: ProjectRef, typed: TypedRules): Promise<Result<TypedRules | null>> => {
+  const read = await readMergeSettings(hub, p);
+  if (!read.ok) return read;
+  const now = read.value.rules ?? typed.from;
+  const both = (list: keyof RiskRules) => mergeLines(rulesText(typed.from[list]), typed[list], rulesText(now[list]));
+  const changed = rulesText(now.itself) !== rulesText(typed.from.itself) || rulesText(now.person) !== rulesText(typed.from.person);
+  return changed ? { ok: true, value: { from: now, itself: both("itself"), person: both("person") } } : setRules(hub, p, { itself: linesOf(typed.itself), person: linesOf(typed.person) });
 };
 
 /** Its settings fresh from its machine, so the confirm names every worktree with uncommitted changes. */

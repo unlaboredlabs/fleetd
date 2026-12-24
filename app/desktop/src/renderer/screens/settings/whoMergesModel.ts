@@ -47,6 +47,9 @@ export const newBotMerges = (host: string): Readonly<Record<Merger, string>> => 
 export const RULES_WORDS =
   "One a line: a path such as docs/** or *.sql, or a kind. Merges itself: docs, tests, lockfile-bumps (lockfile-only patch or minor bumps), formatting (blank lines and spaces at a line's end only). Always a person: auth, billing, migrations, infra, ci, secrets.";
 
+/** Said when someone else saved rules while you typed yours: nothing is written until you save again. */
+export const RULES_CHANGED = "Not saved yet: these rules changed since you opened them. Those changes are now in the lists with yours. Check them, then save again.";
+
 /** The rules as lines of text. */
 export const rulesText = (rules: readonly string[]) => rules.join("\n");
 
