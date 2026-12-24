@@ -19,6 +19,7 @@ struct Look {
     color: Option<Color>,
     weight: Option<f32>,
     code: bool,
+    mono: bool,
     mark: bool,
     struck: bool,
     /// It opens more: a line under it.
@@ -52,10 +53,6 @@ impl Say {
             isolates: Vec::new(),
             links: Vec::new(),
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
     }
 
     /// fleetd's own words.
@@ -201,6 +198,16 @@ impl Say {
         })
     }
 
+    /// The same on a line of its own, with no chip behind it.
+    pub fn plain_mono(&mut self, text: &str) -> &mut Self {
+        self.with(
+            |l| l.mono = true,
+            |s| {
+                s.exact(text, true);
+            },
+        )
+    }
+
     /// A name fleetd knows, in its own sentence.
     pub fn name(&mut self, text: &str) -> &mut Self {
         self.medium(|s| {
@@ -258,6 +265,9 @@ impl Say {
                 }
                 if l.code {
                     span = span.mono().size(size * 0.92).bg(t.selected, 3.0);
+                }
+                if l.mono {
+                    span = span.mono();
                 }
                 if l.mark {
                     let tone = if dim { t.quiet } else { t.warning };
@@ -344,7 +354,11 @@ mod tests {
         assert_eq!(s.text, "on ab⟨U+202E⟩cd");
         let ranges: Vec<_> = s.isolates.iter().map(|(r, _)| &s.text[r.clone()]).collect();
         assert_eq!(ranges, ["ab", "⟨U+202E⟩", "cd"]);
-        assert!(s.looks.iter().any(|(r, l)| l.mark && &s.text[r.clone()] == "⟨U+202E⟩"));
+        assert!(
+            s.looks
+                .iter()
+                .any(|(r, l)| l.mark && &s.text[r.clone()] == "⟨U+202E⟩")
+        );
     }
 
     #[test]

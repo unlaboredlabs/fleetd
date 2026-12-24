@@ -9,6 +9,7 @@ mod google;
 mod own;
 mod say;
 mod secret;
+mod shot;
 mod signin;
 #[cfg(test)]
 mod tests;
@@ -17,8 +18,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use link::calls::approvals::proposal::clone_percent;
-use link::calls::approvals::words::{Tone, Tried, outcome, went};
-use link::calls::approvals::{About, Act, Heard, Item, Now, Picker, Request, State as Stands};
+use link::calls::approvals::words::{Tried, outcome, went};
+use link::calls::approvals::{About, Act, Heard, Item, Request, State as Stands};
 use link::model::{Bot, Command, Conn, Machine, Message};
 use rune::{Cx, El, Tx, col};
 
@@ -47,6 +48,8 @@ pub struct Cards {
     long: BTreeSet<String>,
     /// The cards shown while they waited, with what they said then: answered, they stay as they were.
     seen: RefCell<BTreeMap<String, Seen>>,
+    /// The pictures of pages the cards asked for, by attachment.
+    shots: RefCell<BTreeMap<String, shot::Shot>>,
     /// How wide the chat leaves a card; none before the first is laid out.
     wide: Option<f32>,
 }
@@ -195,6 +198,15 @@ fn keep_focus(request: &str, tx: &mut Tx) {
     tx.focus(card_key(request), tx.by_keys());
 }
 
+/// How wide the chat leaves a card; the page is drawn again only where a card's layout changes.
+fn measured(s: &mut State, [_, _, wide, _]: [f32; 4], tx: &mut Tx) {
+    let was = s.cards.wide.map(Cards::shape);
+    s.cards.wide = Some(wide);
+    if was == Some(Cards::shape(wide)) {
+        tx.live_only();
+    }
+}
+
 fn card_key(request: &str) -> String {
     format!("card:{request}")
 }
@@ -245,9 +257,8 @@ pub fn card(s: &State, message: &Message, cx: &mut Cx<State>) -> Option<El> {
         now,
         wide: cards.wide.unwrap_or(WIDTH),
     };
-    let folded = (how.filter(|_| !p.stays)).map(|(tone, words)| {
-        frame::folded(p.t, p.request, tone, words, own.opened)
-    });
+    let folded = (how.filter(|_| !p.stays))
+        .map(|(tone, words)| frame::folded(p.t, p.request, tone, words, own.opened));
     if folded.is_some() && !own.opened {
         return folded;
     }

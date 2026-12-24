@@ -4,10 +4,10 @@
 use link::calls::approvals::hidden::{HIDDEN_WARNING, has_hidden, unquoted};
 use link::calls::approvals::words::{Tone, Tried, failure};
 use link::calls::approvals::{Item, Now, Run};
-use rune::{Color, Cursor, Cx, El, Icon, Tx, col, el, row, text};
+use rune::{Color, Cursor, Cx, El, Icon, TextEdit, Tx, col, row, text, text_input};
 
+use super::Own;
 use super::say::Say;
-use super::{Cards, Own};
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
@@ -125,13 +125,7 @@ impl Paper<'_> {
             .gap(8.0)
             .focusable(true)
             .on_key(keys)
-            .on_layout_tx(|s: &mut State, at: rune::Rect, tx: &mut Tx| {
-                let was = s.cards.wide.map(Cards::shape);
-                s.cards.wide = Some(at.w);
-                if was == Some(Cards::shape(at.w)) {
-                    tx.live_only();
-                }
-            })
+            .on_layout_tx(super::measured)
             .children(parts)
     }
 
@@ -656,7 +650,73 @@ fn first_sentence(text: &str) -> Option<usize> {
     None
 }
 
-/// A hairline between two fields.
-pub fn split(t: &Theme) -> El {
-    el().w(1.0).self_stretch().fill(t.raised)
+/// One line to type on, edge to edge at a sheet's foot: its own lower edge says it has the focus.
+pub struct Line<'a> {
+    pub part: &'a str,
+    pub label: &'a str,
+    pub place: &'a str,
+    pub edit: &'a TextEdit,
+    /// The variable it sets, before what is typed.
+    pub sets: Option<&'a str>,
+    pub high: f32,
+}
+
+impl Line<'_> {
+    /// `submit`: what Enter does; none while nothing can be given. Once it is answered nothing can be typed, and
+    /// nothing that was shows.
+    pub fn build(
+        self,
+        p: &Paper,
+        at: impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static,
+        submit: Option<impl Fn(&mut State, &mut Tx) + 'static>,
+    ) -> El {
+        let t = p.t;
+        let style = theme::body();
+        let sets = self.sets.map(|name| {
+            let words = format!("{name}=");
+            // Every letter of the mono font is 0.6 of its size wide.
+            let wide = (words.chars().count() as f32 * 8.4)
+                .min(p.wide * 0.6)
+                .ceil();
+            let el = text(words)
+                .font(theme::md().mono().medium())
+                .color(if p.done { t.quiet } else { t.text })
+                .w(wide)
+                .truncate()
+                .absolute(16.0, (self.high - 20.0) / 2.0);
+            (el, wide)
+        });
+        let left = 16.0 + sets.as_ref().map_or(0.0, |(_, wide)| *wide);
+        let up = (self.high - 22.0) / 2.0;
+        let line = if p.open {
+            let off = submit.is_none();
+            let input = text_input(self.edit, style)
+                .key(p.key(self.part))
+                .label(self.label)
+                .single_line()
+                .placeholder(self.place, t.quiet)
+                .color(t.text)
+                .caret(t.text, t.link.alpha(0.28))
+                .no_focus_ring()
+                .focus_ring_always()
+                .border_sides([0.0, 0.0, 2.0, 0.0], Color::TRANSPARENT)
+                .focus_border(t.text)
+                .on_edit(at);
+            match submit {
+                Some(submit) => input.on_submit(submit),
+                None => input.disabled(off),
+            }
+        } else {
+            text(self.place)
+                .label(self.label)
+                .font(style)
+                .color(t.quiet)
+                .truncate()
+        };
+        rune::el()
+            .w_full()
+            .h(self.high)
+            .child(line.w_full().h(self.high).py(up).pl(left).pr(16.0))
+            .children(sets.map(|(el, _)| el))
+    }
 }

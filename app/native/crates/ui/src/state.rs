@@ -100,11 +100,22 @@ impl State {
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Card(heard) => self.cards.apply(heard),
+            Event::Machines(all) => self.cards.machines(all),
+            Event::Features(all) => self.cards.features(all),
+            Event::Clone {
+                add_id,
+                phase,
+                percent,
+            } => self.cards.clone(add_id, &phase, percent),
+            Event::Image { attachment, bytes } => self.cards.image(&attachment, &bytes),
             _ => {}
         }
     }
 
     fn put(&mut self, message: Message) {
+        if let Some(item) = &message.card {
+            self.cards.posted(item);
+        }
         match self.messages.binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
             Err(i) => self.messages.insert(i, message),

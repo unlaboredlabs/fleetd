@@ -3,13 +3,12 @@
 
 use std::time::{Duration, Instant};
 
+use link::calls::approvals::call::Call;
 use link::calls::approvals::hidden::{shell_word, unquoted};
 use link::calls::approvals::words::{
     APPROVE_OFFLINE, Tone, Tried, machine, money, runs_on, sentence,
 };
-use link::calls::approvals::{
-    About, Act, Action, Call, Class, FileTool, Purchase, Run, State as Stands,
-};
+use link::calls::approvals::{About, Act, Action, Class, FileTool, Purchase, Run, State as Stands};
 use rune::{Cx, El, Key, KeyEvent, Tx, TxHandler, col, row, text};
 
 use super::frame::{self, Decide, More, Paper, Sign};
@@ -17,7 +16,7 @@ use super::say::Say;
 use super::{card_key, google, keep_focus};
 use crate::State;
 use crate::kit::Kind;
-use crate::theme::{self, Weight};
+use crate::theme;
 
 /// "Yes" takes no press for this long after it shows: the second click of a double click lands on it.
 const SETTLES: Duration = Duration::from_millis(400);
@@ -76,7 +75,10 @@ impl Ways {
         });
     }
 
-    fn press(&self, then: fn(&Self, &mut State, &mut Tx)) -> impl Fn(&mut State, &mut Tx) + 'static {
+    fn press(
+        &self,
+        then: fn(&Self, &mut State, &mut Tx),
+    ) -> impl Fn(&mut State, &mut Tx) + 'static {
         let ways = self.clone();
         move |s, tx| then(&ways, s, tx)
     }
@@ -110,10 +112,15 @@ impl Ways {
 pub fn card(p: &Paper, cx: &mut Cx<State>) -> El {
     let on = computer(p);
     let ask = p.item.confirm(p.run, &on);
-    let confirmation = p.run.and_then(|r| r.confirmation.as_ref()).map(|c| c.0.clone());
+    let confirmation = p
+        .run
+        .and_then(|r| r.confirmation.as_ref())
+        .map(|c| c.0.clone());
     let ways = Ways {
         request: p.request.into(),
-        twice: ask.as_ref().map(|_| confirmation.clone().unwrap_or_default()),
+        twice: ask
+            .as_ref()
+            .map(|_| confirmation.clone().unwrap_or_default()),
         confirmation,
     };
     let decide = answers(p, &on, ask, &ways, cx);
@@ -158,7 +165,10 @@ fn answers(
     cx: &Cx<State>,
 ) -> Decide {
     if !p.open {
-        let refused = p.item.refused().filter(|_| p.stays && p.now.state == Stands::Denied);
+        let refused = p
+            .item
+            .refused()
+            .filter(|_| p.stays && p.now.state == Stands::Denied);
         return match refused {
             Some(words) => Decide::only(None, words),
             None => Decide::over(&p.went),
@@ -172,7 +182,14 @@ fn answers(
         return Decide {
             answers: vec![
                 p.button(cx, "sure", yes, Kind::Danger, off, ways.press(Ways::sure)),
-                p.button(cx, "cancel", "Cancel", Kind::Quiet, off, ways.press(Ways::cancel)),
+                p.button(
+                    cx,
+                    "cancel",
+                    "Cancel",
+                    Kind::Quiet,
+                    off,
+                    ways.press(Ways::cancel),
+                ),
             ],
             words: Some((Some(Tone::Danger), question)),
         };
@@ -235,7 +252,7 @@ fn toggle(p: &Paper, show: &'static str, hide: &'static str) -> More {
         words: if p.own.more { hide } else { show },
         open: Some(p.own.more),
         off: false,
-        press: TxHandler::typed(move |s: &mut State, _: &mut Tx| {
+        press: TxHandler::new(move |s: &mut State, _: &mut Tx| {
             let own = s.cards.own(&request);
             own.more = !own.more;
         }),
@@ -262,7 +279,7 @@ const COMMAND: (&str, &str) = ("Show command", "Hide command");
 const DETAILS: (&str, &str) = ("Show details", "Hide details");
 
 fn ordinary(p: &Paper, on: &str, notes: Vec<El>, decide: Decide, cx: &mut Cx<State>) -> Vec<El> {
-    let told = told(p, on, cx);
+    let told = told(p, on);
     let sign = if p.item.blocked() {
         Some(Sign::Blocked)
     } else {
@@ -278,7 +295,11 @@ fn ordinary(p: &Paper, on: &str, notes: Vec<El>, decide: Decide, cx: &mut Cx<Sta
     let mut parts = vec![
         p.head(cx, told.wants),
         p.sheet(sign, None, about, None),
-        p.foot(decide, None, words.map(|(show, hide)| toggle(p, show, hide))),
+        p.foot(
+            decide,
+            None,
+            words.map(|(show, hide)| toggle(p, show, hide)),
+        ),
     ];
     // What it wrote as it ran: with the command, so a card that stays where it was answered never grows by itself.
     let output = (p.now.output.as_deref()).filter(|o| !o.trim().is_empty());
@@ -293,7 +314,7 @@ fn ordinary(p: &Paper, on: &str, notes: Vec<El>, decide: Decide, cx: &mut Cx<Sta
     parts
 }
 
-fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
+fn told<'a>(p: &'a Paper, on: &'a str) -> Told<'a> {
     let verb = if p.open { "wants" } else { "asked" };
     let to = move |what: &'static str| -> Box<dyn FnOnce(&mut Say) + 'a> {
         Box::new(move |s| {
@@ -306,7 +327,8 @@ fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
             Told {
                 wants: to("run a command"),
                 sign: Some(match run.class {
-                    Class::Irreversible => Sign::Undo,
+                    // A newer hub's class this app doesn't know: the most careful one.
+                    Class::Irreversible | Class::Other(_) => Sign::Undo,
                     Class::Money => Sign::Money,
                     Class::Credential => Sign::Secret,
                 }),
@@ -321,7 +343,7 @@ fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
             input,
         } => {
             let mut sheet: Vec<El> = (screenshot.as_deref())
-                .map(|id| super::shot::picture(p, id, cx))
+                .map(|id| super::shot::picture(p, id))
                 .into_iter()
                 .collect();
             sheet.push(p.title(frame::title(), |s| {
@@ -401,7 +423,9 @@ fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
             })),
             behind: None,
         },
-        About::Site { site, whole: all, .. } => Told {
+        About::Site {
+            site, whole: all, ..
+        } => Told {
             wants: to("open a site"),
             sign: Some(Sign::Site),
             sheet: vec![p.title(frame::code_title(), |s| {
@@ -427,7 +451,11 @@ fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
                 },
                 FileTool::File(path) => {
                     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                    let folder = if folder.is_empty() { &path[..1.min(path.len())] } else { folder };
+                    let folder = if folder.is_empty() {
+                        &path[..1.min(path.len())]
+                    } else {
+                        folder
+                    };
                     Told {
                         wants: to("change a file"),
                         sign: Some(Sign::Write),
@@ -442,7 +470,9 @@ fn told<'a>(p: &'a Paper, on: &'a str, cx: &mut Cx<State>) -> Told<'a> {
                 }
                 FileTool::Other => Told {
                     wants: Box::new(move |s| {
-                        (s.own(verb).own(" to use ").mono(&tool.name)).own(" on ").name(on);
+                        (s.own(verb).own(" to use ").mono(&tool.name))
+                            .own(" on ")
+                            .name(on);
                     }),
                     sign: Some(Sign::Write),
                     sheet: vec![p.title(frame::code_title(), |s| {
@@ -512,16 +542,21 @@ fn command_whole(p: &Paper, run: &Run) -> Vec<El> {
 fn sends(p: &Paper, call: &Call) -> Vec<El> {
     let mut all = Vec::new();
     if !call.to.is_empty() {
-        all.push(col().w_full().gap(2.0).children(call.to.iter().map(|(word, values)| {
-            p.line(theme::md(), |s| {
-                s.quiet(|s| {
-                    s.own(word).own(" ");
-                });
-                for (i, value) in values.iter().enumerate() {
-                    s.own(if i == 0 { "" } else { ", " }).exact(value, false);
-                }
-            })
-        })));
+        all.push(
+            col()
+                .w_full()
+                .gap(2.0)
+                .children(call.to.iter().map(|(word, values)| {
+                    p.line(theme::md(), |s| {
+                        s.quiet(|s| {
+                            s.own(word).own(" ");
+                        });
+                        for (i, value) in values.iter().enumerate() {
+                            s.own(if i == 0 { "" } else { ", " }).exact(value, false);
+                        }
+                    })
+                })),
+        );
     }
     if let Some(title) = &call.title {
         all.push(p.title(frame::title(), |s| p.long(s, "title", title, false)));
@@ -562,7 +597,11 @@ fn sends(p: &Paper, call: &Call) -> Vec<El> {
 /// "due_date" as "Due date".
 fn spoken(name: &str) -> String {
     let mut chars = name.chars();
-    let first: String = chars.next().into_iter().flat_map(char::to_uppercase).collect();
+    let first: String = chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
     format!("{first}{}", chars.as_str().replace('_', " "))
 }
 

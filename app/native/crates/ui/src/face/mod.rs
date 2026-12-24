@@ -82,6 +82,11 @@ pub fn color_named(name: &str) -> &'static str {
         .unwrap_or("grey")
 }
 
+/// The colour of a bot's body, for a ground tinted with it.
+pub fn body(color: &str, dark: bool) -> Color {
+    paint(color, dark).0
+}
+
 /// A body's and its eyes' colours, and how strongly the eyes can glow.
 fn paint(color: &str, dark: bool) -> (Color, Color, f64) {
     // Lightness, chroma, hue, and whether it is light enough to need dark eyes.

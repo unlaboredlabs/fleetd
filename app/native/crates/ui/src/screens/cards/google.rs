@@ -21,7 +21,7 @@ static MARKS: [LazyLock<Option<Pixels>>; 3] = [
 ];
 
 fn drawn(png: &[u8]) -> Option<Pixels> {
-    let (w, h, rgba) = rune::image::decode::png_rgba_bytes(png)?;
+    let (w, h, rgba) = rune::image::png_rgba_bytes(png)?;
     Some(Pixels::from_rgba(w, h, rgba))
 }
 
@@ -205,6 +205,7 @@ fn people(p: &Paper, s: &mut Say, place: &str, line: &Line) {
     }
     if first < line.people.len() {
         let more = format!("and {} more", line.people.len() - first);
-        s.own(" ").link(p.place(place), if all { "Show less" } else { &more });
+        s.own(" ")
+            .link(p.place(place), if all { "Show less" } else { &more });
     }
 }
