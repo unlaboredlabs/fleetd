@@ -440,7 +440,7 @@ impl Paper<'_> {
         }
         if !self.open {
             // Two lines at most, the rest where the pointer rests.
-            word = word.max_lines(2).help(words);
+            word = word.max_lines(2).help_when_truncated(words);
         }
         if under {
             return col()

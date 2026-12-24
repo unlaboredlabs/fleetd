@@ -242,14 +242,14 @@ fn words(p: &Paper, made: &Proposal, line: Option<(Option<Tone>, String)>) -> El
             name.exact(&words, true);
             sub.children((p.wide > 400.0).then(|| text("New bot on").font(quiet).color(t.quiet)))
                 .children(github.then(|| rune::icon(&GITHUB, 14.0).color(t.text).a11y_hidden()))
-                .child(name.build().max_lines(1).min_w(0.0).shrink().help(words))
+                .child(name.build().max_lines(1).min_w(0.0).shrink().help_when_truncated(words))
         }
     };
     let title = title
         .build()
         .role("heading")
         .max_lines(if line.is_some() { 1 } else { 2 })
-        .help(made.title.clone());
+        .help_when_truncated(made.title.clone());
     col()
         .w_full()
         .child(title)
@@ -257,7 +257,7 @@ fn words(p: &Paper, made: &Proposal, line: Option<(Option<Tone>, String)>) -> El
         .children(line.map(|(tone, words)| {
             let mut say = Say::new(t, theme::sm(), p.tone(tone), false);
             say.marks(&words, false);
-            let el = say.build().max_lines(2).help(words);
+            let el = say.build().max_lines(2).help_when_truncated(words);
             if tone == Some(Tone::Danger) {
                 el.role("alert")
             } else {
