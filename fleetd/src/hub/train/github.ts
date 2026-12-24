@@ -25,6 +25,7 @@ export { MERGED_PAGES, type MergedPull } from "../work/landing_rules.ts";
 
 export { BATCH_MARKER, batchHeads } from "./text.ts";
 import { type CheckRun, type CommitStatus, workflowRun } from "./checks.ts";
+import { type Known, remember, type Shown } from "./other_ci.ts";
 import { Budget, limitNote, limitReset, limitText, noRulesOnPlan, rateLimited } from "./budget.ts";
 import {
   type BaseConfig,
@@ -379,6 +380,8 @@ export class TrainGitHub implements HostApi {
   /** Answers to GETs with their ETags, oldest first. */
   private readonly answers = new Map<string, { etag: string; text: string }>();
   private keptText = 0;
+  /** Per repo, the newest report of each check read here (other_ci.ts `remember`), kept as long as this client. */
+  readonly reported = new Map<string, Map<string, Known>>();
 
   constructor(
     readonly gh: GhRunner,
@@ -580,22 +583,33 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The latest run of each check on `sha`. */
-  async checkRuns(repo: string, sha: string): Promise<CheckRun[]> {
-    return latest(await this.allCheckRuns(repo, sha));
+  async checkRuns(repo: string, sha: string, base?: string, on?: string): Promise<CheckRun[]> {
+    return latest(await this.allCheckRuns(repo, sha, base, on));
   }
 
   /** The check runs on `sha` as GitHub lists them. */
-  async allCheckRuns(repo: string, sha: string): Promise<CheckRun[]> {
-    return this.json("GET", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, [], (v) =>
+  async allCheckRuns(repo: string, sha: string, _base?: string, on?: string): Promise<CheckRun[]> {
+    const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
+    this.remember(repo, sha, { runs, statuses: [] }, on);
+    return runs;
+  }
+
+  /** `asked`: the commit, or the branch, that `shown` was read of; `on`: the branch that commit is on, if known. */
+  private remember(repo: string, asked: string, shown: Shown, on: string | undefined): void {
+    const known = this.reported.get(repo) ?? new Map<string, Known>();
+    this.reported.set(repo, known);
+    remember(known, asked, shown, on);
   }
 
   /** Every run of check `name` on `sha`, each attempt of its job too: GitHub's own list holds the newest only. */
-  async checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]> {
-    return this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
+  async checkAttempts(repo: string, sha: string, name: string, on?: string): Promise<CheckRun[]> {
+    const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
+    this.remember(repo, sha, { runs, statuses: [] }, on);
+    return runs;
   }
 
   /** The finished runs on `base` that a schedule started, newest first: one page of 50. */
@@ -639,10 +653,14 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The newest commit status of each context on `sha`. */
-  statuses(repo: string, sha: string): Promise<CommitStatus[]> {
-    return this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) =>
-      Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined,
-    );
+  async statuses(repo: string, sha: string, on?: string): Promise<CommitStatus[]> {
+    let commit: string | undefined;
+    const statuses = await this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) => {
+      commit = str((v as any)?.sha);
+      return Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined;
+    });
+    this.remember(repo, sha, { runs: [], statuses, sha: commit }, on);
+    return statuses;
   }
 
   /** Re-runs Actions job `job` and the jobs that need it, and nothing else of its workflow run. */
@@ -1103,13 +1121,22 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
-  /** The push that made `sha` the head of `branch`: when, and the head before it (undefined: it made the branch); undefined when GitHub doesn't list it. */
+  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). `more`: the page was full. */
+  async pushes(repo: string, branch?: string): Promise<{ pushes: { sha: string; at: number; before?: string }[]; more: boolean }> {
+    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+    const pushes = list.flatMap((a) => {
+      const [sha, before] = [String(a.after).toLowerCase(), String(a.before).toLowerCase()];
+      const at = Date.parse(String(a.timestamp));
+      // One with no commit after it took the branch away.
+      if (Number.isNaN(at) || !isSha(sha) || !isSha(before) || /^0+$/.test(sha)) return [];
+      return [/^0+$/.test(before) ? { sha, at } : { sha, at, before }];
+    });
+    return { pushes, more: list.length >= 100 };
+  }
+
+  /** The push that made `sha` the head of `branch`; undefined when GitHub doesn't list it. */
   async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
-    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
-    const push = list.find((a) => String(a.after).toLowerCase() === sha);
-    const at = Date.parse(String(push?.timestamp));
-    if (!push?.before || Number.isNaN(at) || !isSha(push.before.toLowerCase())) return undefined;
-    return /^0+$/.test(push.before) ? { at } : { at, before: push.before.toLowerCase() };
+    return (await this.pushes(repo, branch)).pushes.find((p) => p.sha === sha);
   }
 
   /**

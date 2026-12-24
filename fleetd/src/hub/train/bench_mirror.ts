@@ -160,7 +160,7 @@ export class BenchMirror {
         ]));
       } else {
         requireBench(call.method === "GET" && !call.fields.length && (call.path === repo || call.path.startsWith(`${repo}/`)) &&
-          (call.path === repo || /^\/(?:pulls|commits|compare|git\/(?:ref|commits)|branches\/main|rules\/branches\/main|actions\/(?:workflows|runs)|contents\/\.(?:github\/workflows|fleetd))(?:[/?]|$)/.test(call.path.slice(repo.length))) &&
+          (call.path === repo || /^\/(?:pulls|commits|activity|compare|git\/(?:ref|commits)|branches\/main|rules\/branches\/main|actions\/(?:workflows|runs)|contents\/\.(?:github\/workflows|fleetd))(?:[/?]|$)/.test(call.path.slice(repo.length))) &&
           !/(?:\\|#|%2e|%5c|\/\.\.?\/|\/comments|\/reviews|\/issues|\/logs)/i.test(call.path) &&
           new URL(call.path, "https://api.github.com/").pathname === `/${call.path.split("?")[0]}`);
       }
