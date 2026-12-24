@@ -76,6 +76,7 @@ function requestCells(r: any): [string, string] {
   if (r.open > 0) parts.push(`${r.open} open${has(r.oldestOpenMs) ? ` (oldest ${dur(r.oldestOpenMs)})` : ""}`);
   else parts.push("0 open");
   if (r.stopped > 0) parts.push(`${r.stopped} cancelled`);
+  if (r.betweenBots > 0) parts.push(`${r.betweenBots} between bots`);
   if (r.automated > 0) parts.push(`${r.automated} automated apart`);
   return [has(r.medianMs) ? dur(r.medianMs) : "—", parts.join(" · ")];
 }
@@ -132,7 +133,7 @@ export function render(scope: string, days: number, out: any, zone: string): str
       lines.push("", `open requests (${out.requests.open}, longest first)`);
       const orows = openOrders.slice(0, LISTED).map((x) => [
         `  ${dur(x.durationMs)}`,
-        `asked ${local(x.requestedAt, zone)}`,
+        `${x.requestedBasis === "opened" ? "opened" : "asked"} ${local(x.requestedAt, zone)}`,
         has(x.title) ? oneLine(x.title, 60) : "Untitled request",
       ]);
       const ow = [0, 1].map((c) => Math.max(0, ...orows.map((r) => [...r[c]!].length)));
