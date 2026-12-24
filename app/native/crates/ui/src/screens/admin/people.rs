@@ -246,7 +246,6 @@ fn paused(s: &App, cx: &Cx<App>, pause: &Pause) -> El {
 }
 
 /// Why a machine's agents wait, on its own page: its own pause before one of a person's sign-in there.
-#[allow(dead_code)] // Machines shows it, once it is here.
 pub(crate) fn paused_on(s: &App, cx: &Cx<App>, machine: &str) -> Option<El> {
     let mut all: Vec<_> = s.screens.admin.pauses.iter().filter(|p| p.machine == machine).collect();
     all.sort_by_key(|p| p.whose != Whose::Machine);
