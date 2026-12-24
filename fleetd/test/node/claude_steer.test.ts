@@ -4,7 +4,7 @@
 // CLAUDE_TEST_BIN=/absolute/path/to/claude the same tests run on the real Claude Code: no sign-in, a made-up key, a
 // throwaway home, and a stand-in for the model on 127.0.0.1; a request to anywhere else fails the test.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -241,7 +241,9 @@ test("an interrupting message stops the running call and gets a turn of its own"
   expect(r.readAfterResults(1)).toBe(true);
 }, 30_000);
 
-test.skipIf(!!bin)("through the node and its session host, a message mid-call joins the turn: one answer, one receipt, no stop", async () => {
+/** A turn of two calls through the node and its session host, with a teammate's message sent while the first runs.
+ * `updated`: an older fleetd started the host, and the node was updated while that call ran. */
+async function throughNode(updated: boolean, play: (t: { service: SessionService; ok: ReturnType<typeof hubCalls>["ok"]; asked: string[]; finishCall: () => void }) => Promise<void>) {
   const home = tempHome();
   const repo = join(home.dir, "repo");
   gitRepo(repo);
@@ -254,29 +256,58 @@ test.skipIf(!!bin)("through the node and its session host, a message mid-call jo
   const claudeBin = join(home.dir, "claude");
   writeFileSync(claudeBin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' "$@"\n`, { mode: 0o755 });
   writeFileSync(join(home.dir, "claude.env"), `ANTHROPIC_BASE_URL=http://127.0.0.1:${model.port}\nANTHROPIC_API_KEY=made-up\n`);
-  const service = await SessionService.start(sessionConfig(home.dir, { claudeBin, fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")] }));
+  const start = (main: string) => SessionService.start(sessionConfig(home.dir, { claudeBin, fleetd: [process.execPath, join(import.meta.dir, main)] }));
+  let service = await start(updated ? "old-host.ts" : "../../src/main.ts");
   const { ok } = hubCalls(() => service);
   try {
     service.attach(() => {});
     await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
     await ok("launch", { sessionId: "worker", projectId: "p1", prompt: "the task", runId: "task", runtimeMode: "full-access", workspace: { type: "root" } });
     await until("the call to run", () => existsSync(join(repo, "started")));
+    if (updated) {
+      const { pid } = service.store.session("worker")!.local;
+      await service.shutdown();
+      const file = join(home.dir, "node", "hosts", "worker", "host.json");
+      const { boundaryJoins: _, ...registration } = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify(registration));
+      service = await start("../../src/main.ts");
+      service.attach(() => {});
+      expect(service.store.session("worker")!.local.pid).toBe(pid);
+    }
     await ok("send", { sessionId: "worker", runId: "note", text: "a teammate's note", mode: "boundary", steer: { id: "S1" } });
     await Bun.sleep(100);
-    writeFileSync(join(repo, "go"), "");
-    await until("the turn to end", () => service.store.runs("worker").every((r) => r.status === "completed"));
-    expect(asked).toHaveLength(2);
-    // As sent, with nothing added to it, beside both calls' real results.
-    const last = (JSON.parse(asked[1]!).messages as Wire[]).at(-1)!.content as Wire[];
-    expect(last.map((b) => b.content ?? b.text)).toEqual(["one", "two", expect.stringMatching(/a teammate's note$/)]);
-    expect(service.store.runs("worker").find((r) => r.id === "note")).toMatchObject({ joinedTo: "task" });
-    expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([
-      { runId: "note", stage: "delivered", how: "joined" },
-      { runId: "note", stage: "acknowledged", excerpt: "Answer 2." },
-    ]);
+    await play({ service, ok, asked, finishCall: () => writeFileSync(join(repo, "go"), "") });
   } finally {
     await service.stopAll();
     model.stop(true);
     home.done();
   }
-}, 30_000);
+}
+
+for (const [updated, name] of [[false, "through the node and its session host"], [true, "to a session an older fleetd started before the node's update"]] as const) {
+  test.skipIf(!!bin)(`${name}, a message mid-call joins the turn: one answer, one receipt, no stop`, async () => {
+    await throughNode(updated, async ({ service, asked, finishCall }) => {
+      finishCall();
+      await until("the turn to end", () => service.store.runs("worker").every((r) => r.status === "completed"));
+      expect(asked).toHaveLength(2);
+      // As sent, with nothing added to it, beside both calls' real results.
+      const last = (JSON.parse(asked[1]!).messages as Wire[]).at(-1)!.content as Wire[];
+      expect(last.map((b) => b.content ?? b.text)).toEqual(["one", "two", expect.stringMatching(/a teammate's note$/)]);
+      expect(service.store.runs("worker").find((r) => r.id === "note")).toMatchObject({ joinedTo: "task" });
+      expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([
+        { runId: "note", stage: "delivered", how: "joined" },
+        { runId: "note", stage: "acknowledged", excerpt: "Answer 2." },
+      ]);
+    });
+  }, 30_000);
+
+  test.skipIf(!!bin)(`${name}, a stop ends the turn and withdraws the message that waited on it`, async () => {
+    await throughNode(updated, async ({ service, ok, asked }) => {
+      await ok("interrupt", { sessionId: "worker" });
+      await until("both runs to end", () => service.store.runs("worker").every((r) => r.status === "interrupted"));
+      expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([{ runId: "note", stage: "withdrawn", reason: expect.stringContaining("was stopped") }]);
+      await Bun.sleep(200);
+      expect(asked).toHaveLength(1);
+    });
+  }, 30_000);
+}

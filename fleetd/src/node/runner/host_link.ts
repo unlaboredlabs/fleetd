@@ -18,6 +18,8 @@ export type Registration = {
   protocol: number;
   leadGroup?: true;
   liveOrderMask?: true;
+  /** Its Claude takes a `boundary` message into the running turn. A host without it cuts the turn's calls for one. */
+  boundaryJoins?: true;
   hostPid: number;
   hostStart?: number | null;
   scope?: string;
