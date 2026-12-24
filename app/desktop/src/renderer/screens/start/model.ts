@@ -26,7 +26,7 @@
 //     sign-in, which leads run on when there is no key);
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
-import type { Profile } from "../../../shared/contracts";
+import type { Machine, Profile } from "../../../shared/contracts";
 import { providerOf } from "../../../shared/agentProviders";
 
 /** A repository GitHub lets fleetd's App reach, newest push first. */
@@ -94,6 +94,8 @@ export interface ModelStep {
   readonly google: CompanyStep;
   readonly openai: CompanyStep;
   readonly xai: CompanyStep;
+  /** An added endpoint with a model the pickers offer, by its name: agents run on it with none of the companies. */
+  readonly endpoint?: string;
   /** Opened again with Change after it ticked: it ticks again with Continue. */
   readonly open?: true;
   /** On the cloud before paying: a plan's sign-in has nowhere to run yet, so it comes after Start's checkout. */
@@ -109,13 +111,16 @@ export const pickedStep = (m: ModelStep): CompanyStep => m[m.picked];
 export const connectedProvider = (m: ModelStep): ModelProvider | undefined =>
   m[m.picked].at === "done" ? m.picked : (["claude", "google", "openai", "xai"] as const).find((p) => m[p].at === "done");
 
-/** Whether the step ticked: the picked company reaches the agents (and the step wasn't opened again). */
-export const modelDone = (m: ModelStep): boolean => m.open !== true && pickedStep(m).at === "done";
+/** Whether the agents have a model: the picked company reaches them, or an added endpoint does. */
+export const modelReady = (m: ModelStep): boolean => pickedStep(m).at === "done" || m.endpoint !== undefined;
 
-/** What the step ended on: "Claude · Your plan", "Google Antigravity · Workspace key". */
+/** Whether the step ticked: the agents have a model (and the step wasn't opened again). */
+export const modelDone = (m: ModelStep): boolean => m.open !== true && modelReady(m);
+
+/** What the step ended on: "Claude · Your plan", "Google Antigravity · Workspace key", else the added endpoint's name. */
 export const modelWhat = (m: ModelStep): string => {
   const step = pickedStep(m);
-  return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : PROVIDER_NAMES[m.picked];
+  return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : (m.endpoint ?? PROVIDER_NAMES[m.picked]);
 };
 
 /**
@@ -388,6 +393,16 @@ export const lineWithIdentity = (line: string, github: { readonly login: string;
 /** The hub's words for a machine whose claude isn't logged in (the node's runner_info problem, kept as degradedReason). */
 export const claudeLoggedOut = (machine: { readonly status: string; readonly degradedReason?: string | undefined }): boolean =>
   machine.status === "degraded" && /not logged in/iu.test(machine.degradedReason ?? "");
+
+/**
+ * The online machine whose own Claude login the agents run on. With another company or an added endpoint connected, one
+ * logged out of Claude is online all the same, as is one whose check couldn't tell ("unknown"): neither counts. One with
+ * nothing said of it (a workspace that doesn't send it yet) does, after one that is logged in.
+ */
+export const claudeMachine = <M extends Pick<Machine, "status" | "claudeLogin">>(machines: readonly M[]): M | undefined => {
+  const online = machines.filter((m) => m.status === "online");
+  return online.find((m) => m.claudeLogin === "logged_in") ?? online.find((m) => m.claudeLogin === undefined);
+};
 
 /** A teammate's row of a bot: its agents at work, else when it was last busy. */
 export const projectLine = (running: number, working: boolean, lastActivityAt: string, now: number, timeZone?: string): string => {

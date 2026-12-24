@@ -246,8 +246,12 @@ export class FakeGh implements GhRunner {
     });
   }
 
-  /** The pushes to `ref`, newest first: the first as its PR opened (`created_at`), each other an hour after the one before. */
-  private activity(ref: string): unknown[] {
+  /** The pushes to `ref`, or to every branch, newest first and 100 at most: a branch's first as its PR opened (`created_at`), each other an hour after the one before. */
+  private activity(ref?: string): { timestamp: string }[] {
+    if (ref === undefined) {
+      const branches = git(this.origin, ["for-each-ref", "--format=%(refname)", "refs/heads"]).trim().split("\n");
+      return branches.flatMap((b) => this.activity(b)).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 100);
+    }
     let log: string;
     try {
       log = readFileSync(join(this.origin, "logs", ref), "utf8");
@@ -255,7 +259,7 @@ export class FakeGh implements GhRunner {
       return [];
     }
     const opened = Date.parse("2026-10-16T09:00:00Z");
-    return log.trim().split("\n").map((l, i) => ({ ref, before: l.slice(0, 40), after: l.slice(41, 81), timestamp: new Date(this.pushedAt.get(l.slice(41, 81)) ?? opened + i * 3_600_000).toISOString() })).reverse();
+    return log.trim().split("\n").map((l, i) => ({ ref, before: l.slice(0, 40), after: l.slice(41, 81), timestamp: new Date(this.pushedAt.get(l.slice(41, 81)) ?? opened + i * 3_600_000).toISOString() })).reverse().slice(0, 100);
   }
 
   private red(sha: string): boolean {
@@ -634,12 +638,12 @@ export class FakeGh implements GhRunner {
     if (a === "commits" && c === "status") {
       const own = this.statuses.filter(([s]) => s === b).map(([, context, state]) => ({ context, state }));
       const onMain = this.mainProvider.length > 0 && this.mainCommits().has(b!);
-      const theirs = ([...(this.provider?.(b!) ?? []), ...(onMain ? this.mainProvider : [])] as [string, string, number?][]).map(([context, state, at]) => ({ context, state, target_url: `https://ci.example.invalid/${context}`, ...(at !== undefined && { updated_at: new Date(at).toISOString() }) }));
-      return ok({ statuses: [...own, ...theirs] });
+      const theirs = ([...(this.provider?.(this.headOf(b!) ?? b!) ?? []), ...(onMain ? this.mainProvider : [])] as [string, string, number?][]).map(([context, state, at]) => ({ context, state, target_url: `https://ci.example.invalid/${context}`, ...(at !== undefined && { updated_at: new Date(at).toISOString() }) }));
+      return ok({ sha: this.headOf(b!) ?? b!, statuses: [...own, ...theirs] });
     }
     if (a === "commits" && parts.length === 2 && diff) return { exitCode: 0, stdout: `${git(this.origin, ["diff", `${b}^`, b!])}\n`, stderr: "" };
     if (a === "commits" && parts.length === 2) return ok({ files: gitOut(this.origin, ["rev-parse", "--verify", "-q", `${b}^`]) === undefined ? [] : this.changed(`${b}^`, b!) });
-    if (a === "activity") return ok(this.activity(decodeURIComponent(q("ref") ?? "")));
+    if (a === "activity") return ok(this.activity(q("ref") && decodeURIComponent(q("ref")!)));
     if (a === "issues" && c === "events") return ok(q("page") === "1" ? this.pullEvents.filter(([n]) => n === Number(b)).map(([, event, at]) => ({ event, created_at: at })) : []);
     if (a === "statuses" && method === "POST") {
       this.statuses.push([b!, fields.get("context") ?? "", fields.get("state") ?? ""]);

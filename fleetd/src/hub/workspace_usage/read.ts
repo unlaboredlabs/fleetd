@@ -695,8 +695,9 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
     };
     const est = added ? endpointCostUsd(added.price, tokens) : estimateReviewCostUsd(model, tokens);
     const reported = typeof extra.costUsd === "number" && Number.isFinite(extra.costUsd) && extra.costUsd >= 0 ? extra.costUsd : undefined;
-    // An endpoint that publishes no price has no cost to show: a 0 its runner reported is none either.
-    const unpriced = added !== undefined && added.price === undefined && !reported;
+    // A run on an added endpoint reports its cost, a free one's 0 included, already at the list's price where that is all
+    // there is. One that used the model and reports none has calls nobody told the tokens of: those told aren't priced here.
+    const unpriced = added !== undefined && reported === undefined && (added.price === undefined || extra.inputTokens !== undefined);
     acc.runs += 1;
     acc.agentMs += Math.max(0, Math.round(r.ms));
     acc.inputTokens += Math.round(est.totalInputTokens);

@@ -9,6 +9,7 @@
 // (person.ts) and PRs merge one at a time, updated by a merge of the base where a push would drop the approval; where
 // the repo allows no squash, the train merges by rebase or with a merge commit. Rules it can't read change nothing.
 import { githubPrExample, type HostId, hostOf, parsePrUrl as parseAnyPr, prUrl as buildPrUrl } from "../../shared/git_host.ts";
+import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
@@ -32,7 +33,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, type History, lastSeen, seenText, waitsFor } from "./other_ci.ts";
+import { CI_HISTORY, type History, type Known, lastSeen, seenText, waitsFor } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -1689,28 +1690,34 @@ export class Train {
     }
   }
 
-  /** What other_ci.ts reads of the Change's repo: `heads`, its PR's, and the default branch's commits, kept `CI_CONFIG_TTL_MS`. */
+  /**
+   * What other_ci.ts reads of the Change's repo, for its PR with `heads`. What other commits than its current head show
+   * is kept `CI_CONFIG_TTL_MS`.
+   */
   private history(change: Change, heads: string[]): History {
     const repo = change.repo;
     const api = hostApi(this, repo);
-    let main: string[] = [];
     const kept = async <T>(what: string, read: () => Promise<T>): Promise<T> => {
       let known = this.ciHistory.get(repo);
       if (!known || this.nowMs() - known[0] >= CI_CONFIG_TTL_MS) this.ciHistory.set(repo, (known = [this.nowMs(), new Map()]));
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
     };
-    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
+    const checksOf = async (sha: string, on?: string) => ({ runs: await api.checkRuns(repo, sha, undefined, on), statuses: await api.statuses(repo, sha, on) });
+    const branch = () => kept("branch", () => api.defaultBranch(repo));
     return {
       heads,
-      main: async () => (main = await kept("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY))),
-      checks: (sha) => (main.includes(sha) ? kept(`checks ${sha}`, () => checksOf(sha)) : checksOf(sha)),
-      pushed: async (sha, onMain) => {
-        if (onMain) return await kept(`push ${sha}`, async () => (await api.headPush(repo, await api.defaultBranch(repo), sha))?.at);
-        const { head } = await api.pull(repo, change.prNumber);
+      pr: async () => {
+        const { head, created_at } = await api.pull(repo, change.prNumber);
         // A fork's pushes are its own repo's: not told here.
-        return head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.headPush(repo, head.ref, sha))?.at : undefined;
+        return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, head.ref)).pushes : [] };
       },
+      branch,
+      main: () => kept("commits", async () => api.recentCommits(repo, await branch(), CI_HISTORY)),
+      mainPushes: () => kept("pushes", async () => (await api.pushes(repo, await branch())).pushes),
+      others: () => kept("others", () => api.pushes(repo)),
+      known: () => [...(this.github.reported.get(repo)?.values() ?? [])],
+      checks: (sha, on) => (sha === heads[0] ? checksOf(sha, on) : kept(`checks ${sha} ${on ?? ""}`, () => checksOf(sha, on))),
     };
   }
 
@@ -3088,7 +3095,9 @@ export class Train {
     }
     let runs: CheckRun[];
     try {
-      runs = await hostApi(this, repo).checkRuns(repo, base, base);
+      const host = hostApi(this, repo);
+      // GitHub takes the branch's name for its last commit; the other hosts only a commit's id.
+      runs = await host.checkRuns(repo, tokenHostOf(repo) ? await host.branchSha(repo, base) : base, base);
     } catch (error) {
       return this.warnHourly([`train: main CI of ${repo} not read`], ghMessage(error), `train: main CI of ${repo} not read: ${ghMessage(error)}`);
     }

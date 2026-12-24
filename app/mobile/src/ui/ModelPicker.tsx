@@ -2,6 +2,7 @@ import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { Fragment, useEffect, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeSyntheticEvent } from "react-native";
 import { useSession } from "../hubContext";
+import { modelName } from "../desktop";
 import { choices, opensPicker, type Catalog, type Choice, type DraftChip, type Step } from "../modelChips";
 import { shape, space, TOUCH, type, useTheme } from "../theme";
 import { Glass } from "./Glass";
@@ -76,7 +77,7 @@ function ModelPicker({ rows, menu, pick, close }: { rows: Choice[]; menu: Menu; 
     <Glass appear style={[styles.sheet, { borderColor: theme.separator }]}>
       <View style={styles.header}>
         <Text style={[type.footnote, styles.title, { color: theme.secondary }]} accessibilityRole="header" numberOfLines={1}>
-          {step.kind === "model" ? rows[0]!.group : `${rows[0]!.group} for ${step.model.name}`}
+          {step.kind === "model" ? rows[0]!.group : `${rows[0]!.group} for ${modelName(step.model, menu.catalog?.models ?? [])}`}
         </Text>
         <Pressable onPress={close} accessibilityRole="button" accessibilityLabel="Dismiss picker" hitSlop={10}>
           <Icon name="close" size={14} weight="semibold" color={theme.secondary} />

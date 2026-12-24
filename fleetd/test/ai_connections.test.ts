@@ -7,19 +7,22 @@ import { join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
 import { noteRun } from "../src/hub/connections/follow.ts";
 import { connections, launchConnection, servedBy } from "../src/hub/connections/index.ts";
+import { modelChecks } from "../src/hub/doctor/checks.ts";
+import { doctor } from "../src/hub/doctor/index.ts";
 import { launchCall } from "../src/hub/executor/launch_call.ts";
 import { joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { localUsageKey } from "../src/hub/model_accounts/index.ts";
 import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { guides, read as readSteps } from "../src/hub/setup/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { death } from "../src/hub/tasks/recovery.ts";
 import { applyConnectionKey, connectionKey, testConnection } from "../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../src/node/identity.ts";
-import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, HubEvent } from "../src/shared/contracts.ts";
+import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, DoctorCheck, HubEvent } from "../src/shared/contracts.ts";
 import { connectionCompany } from "../src/shared/connections.ts";
 import { CAP_CONNECTIONS, CAP_OPENCODE } from "../src/shared/node_link.ts";
 import { seal } from "../src/shared/sealed_box.ts";
@@ -321,6 +324,75 @@ test("removing an endpoint a bot is pinned to: the pick goes to Auto and says wh
   expect((await k.call<AiPicksGetOutput>("ai_picks_get", PROJECT)).lost).toBeUndefined();
 });
 
+test("a saved endpoint that lists no models now takes a typed one with its address and key as they are", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme", {});
+  s.set = { key: KEY, kinds: ["chat"], unlisted: ["house-model"] };
+  expect(await k.call<AiConnectionSetOutput>("ai_connection_test", { connectionId: id })).toMatchObject({ needsModel: true });
+  const set = (model: string) => k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, model: { id: model, context: 64_000 } });
+  expect((await set("other")).failure).toMatchObject({ at: "model" });
+  expect((await set("house-model")).connection).toMatchObject({ hasKey: true, models: [{ id: "house-model", enabled: true, context: 64_000 }] });
+  expect(connectionKey(k.machines.get("lab-a")!.home, id)).toEqual({ value: KEY, endpoint: s.address });
+});
+
+test("re-enable a model entered in Test again after a second recovery", async () => {
+  const k = rig();
+  const { id, s, ref } = await added(k, "Acme", { [GPT]: 64_000 });
+  const limit = () => noteRun(k.hub, { seq: 1, at: "2026-11-08T11:00:00.000Z", type: "thread.usage_limited", summary: "", data: { model: ref(GPT), error: { class: "rate_limit", message: "429" } } } as unknown as HubEvent);
+  const switched = (enabled: boolean) => k.call<AiConnectionSetOutput>("ai_connection_model_set", { connectionId: id, id: GPT, enabled });
+  const again = () => k.call<AiConnectionSetOutput>("ai_connection_test", { connectionId: id });
+  limit();
+  await switched(false);
+  s.set = { key: KEY, kinds: ["chat"], unlisted: [GPT] };
+  expect(await again()).toMatchObject({ needsModel: true });
+  const typed = (await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, model: { id: GPT, context: 64_000 } })).connection!;
+  expect(typed).toMatchObject({ listed: 0, models: [{ id: GPT, enabled: true, typed: true }] });
+  limit();
+  expect((await k.get()).connections[0]!.problem).toMatchObject({ kind: "limit" });
+  expect((await again()).connection!.models[0]!.gone).toBeUndefined();
+  await switched(false);
+  expect((await switched(true)).connection!.models[0]).toMatchObject({ id: GPT, enabled: true });
+});
+
+test("Test and save checks the saved key when the address stays the same", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme");
+  // As the form sends it: the address as it is, no key typed.
+  const save = (name = "Acme") => k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name, address: s.address });
+  // It passes: what the endpoint lists now is read, and a machine that is offline keeps its key.
+  s.set.models = [...LISTED, { ...LISTED[0]!, id: "acme/new" }];
+  k.machines.get("lab-b")!.up = false;
+  const saved = (await save("Acme EU")).connection!;
+  expect(saved).toMatchObject({ name: "Acme EU", hasKey: true, models: [{ id: KIMI, enabled: true }] });
+  expect(saved.missingOn).toBeUndefined();
+  expect((await k.call<AiConnectionModelsGetOutput>("ai_connection_models_get", { connectionId: id })).models.map((m) => m.id)).toContain("acme/new");
+  k.machines.get("lab-b")!.up = true;
+  // The provider revokes the key: nothing is saved, and the endpoint's own row says so.
+  s.set.key = "rotated-key";
+  const refused = await save("Acme");
+  expect(refused.failure).toMatchObject({ at: "key" });
+  expect(refused.connection).toMatchObject({ name: "Acme EU", problem: { kind: "key", text: "Acme EU refuses the key" } });
+  expect((await k.get()).connections[0]).toMatchObject({ name: "Acme EU", problem: { kind: "key" } });
+  // A name alone asks for no test.
+  const asked = s.asked.length;
+  expect((await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme" })).connection!.name).toBe("Acme");
+  expect(s.asked.length).toBe(asked);
+  s.set.key = KEY;
+  expect((await save()).connection!.problem).toBeUndefined();
+  // One model the key may not use says nothing of the key.
+  s.set.refuses = { status: 403, body: { error: { message: "Not allowed" } } };
+  expect((await k.call<AiConnectionSetOutput>("ai_connection_model_add", { connectionId: id, id: "acme/tuned", context: 64_000 })).failure).toBeDefined();
+  expect((await k.get()).connections[0]!.problem).toBeUndefined();
+});
+
+test("a key typed anew and refused leaves the saved one's row as it was", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme");
+  const out = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, sealed: k.sealed("a-wrong-key") });
+  expect(out.failure).toMatchObject({ at: "key" });
+  expect(out.connection!.problem).toBeUndefined();
+});
+
 test("another key or address is tested before it is saved; a machine that joins later gets the key", async () => {
   const k = rig();
   const { id, s } = await added(k, "Acme");
@@ -395,6 +467,21 @@ test("an added model is offered only where a machine online can run it", async (
   k.machines.get("lab-b")!.runs = true;
   expect(await offers()).toBe(true);
   await pick();
+});
+
+test("setup's model step is done with an added endpoint alone, once a machine online can run a model of it that is on", async () => {
+  const k = rig();
+  const read = (checks: DoctorCheck[]) => readSteps(guides("http://devbox:4790"), checks).find((s) => s.id === "claude")!;
+  const step = () => read(doctor(k.hub).setupChecks());
+  const { id } = await added(k, "Acme", {});
+  expect(step().status).not.toBe("done");
+  await k.call("ai_connection_model_set", { connectionId: id, id: KIMI, enabled: true });
+  expect(step()).toMatchObject({ status: "done", way: "an added endpoint", said: "Acme has a model switched on that a machine here can run." });
+  for (const m of k.machines.values()) m.runs = false;
+  expect(step().status).not.toBe("done");
+  // A provider alone does it as before.
+  const key = { updatedAt: "x", sealedOn: MACHINES.map((machineId) => ({ machineId, fingerprint: "ab" })), lastTest: { at: "x", machineId: "lab-a", ok: true } };
+  expect(read(modelChecks({ configured: true, machines: MACHINES, hubApi: key }))).toMatchObject({ status: "done", way: "the workspace's API key" });
 });
 
 test("the built-in providers' switch refuses an endpoint's model", async () => {

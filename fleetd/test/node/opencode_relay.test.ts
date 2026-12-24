@@ -4,7 +4,7 @@ import { modelGone } from "../../src/hub/connections/rules.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
 import { REFUSED } from "../../src/node/runner/opencode_spec.ts";
-import { KIND_PATH, KINDS, type SessionConnection } from "../../src/shared/connections.ts";
+import { KIND_PATH, KINDS, saysDollars, type SessionConnection } from "../../src/shared/connections.ts";
 import { type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
 
 const KEY = "sk-marked-key-0123456789";
@@ -53,9 +53,100 @@ for (const kind of KINDS) {
 }
 
 test("an endpoint without a price gets tokens and no cost", async () => {
-  const { relay, post } = setup("chat", () => ({ text: "hi" }), { connection: { model: { id: "maker/model:free", name: "M", context: 64_000, images: false, levels: [] } } });
+  const { relay, post } = setup("chat", () => ({ text: "hi" }), { connection: { model: UNPRICED } });
   await post();
   expect(relay.take()).toEqual({ inputTokens: 800, outputTokens: 20, cacheReadInputTokens: 200, cacheCreationInputTokens: 0 });
+});
+
+const UNPRICED = { id: "maker/model:free", name: "M", context: 64_000, images: false, levels: [] };
+
+const realFetch = globalThis.fetch;
+
+/** A relay whose endpoint is known by OpenRouter's address, and answered by the stand-in. */
+function router(kind: EndpointKind, reply: (n: number) => Reply, connection: Partial<SessionConnection> = {}) {
+  const address = "https://openrouter.ai/api/v1";
+  const s = setup(kind, reply, { connection, key: () => ({ value: KEY, endpoint: address }) });
+  const spy = spyOn(globalThis, "fetch").mockImplementation(((url: string, init?: RequestInit) => realFetch(url.startsWith(address) ? s.ep.url + url.slice(address.length) : url, init)) as typeof fetch);
+  done.push(() => spy.mockRestore());
+  return s;
+}
+
+test("a cost the answers state in dollars is the turn's, before the list's price", async () => {
+  const usage = { input: 1_000_000, output: 100_000, cached: 200_000 };
+  for (const kind of KINDS) {
+    const { relay, post } = router(kind, (n) => ({ text: "hi", usage: { ...usage, ...(n === 1 ? { cost: 4.5 } : n === 2 ? { cost: 0 } : {}) } }));
+    await post();
+    expect(relay.take()?.costUsd).toBe(4.5);
+    // Nothing billed is a cost too; the third call states none, so it is counted at the list's price.
+    await post();
+    await post();
+    expect(relay.take()?.costUsd).toBeCloseTo(1.82, 10);
+  }
+});
+
+test("a cost stated by a host that isn't known to bill in dollars is left out: the list's price, or none", async () => {
+  const reply = (): Reply => ({ text: "hi", usage: { input: 1_000_000, output: 100_000, cached: 200_000, cost: 4.5 } });
+  for (const kind of KINDS) {
+    const priced = setup(kind, reply);
+    await priced.post();
+    expect(priced.relay.take()?.costUsd).toBeCloseTo(1.82, 10);
+    const { relay, post } = setup(kind, reply, { connection: { model: UNPRICED } });
+    await post();
+    expect(relay.take()).toEqual({ inputTokens: 800_000, outputTokens: 100_000, cacheReadInputTokens: 200_000, cacheCreationInputTokens: 0 });
+  }
+  expect(["https://openrouter.ai/api/v1", "https://eu.openrouter.ai/api/v1", "https://openrouter.ai.example.com/v1", "https://polza.ai/api/v1"].map(saysDollars)).toEqual([true, true, false, false]);
+});
+
+test("behind the service's relay, whose address tells nothing, the launch says whether a stated cost is in dollars", async () => {
+  for (const kind of KINDS) {
+    for (const [dollars, cost] of [[true, 4.5], [false, 1.82], [undefined, 1.82]] as const) {
+      const { relay, post } = setup(kind, () => ({ text: "hi", usage: { input: 1_000_000, output: 100_000, cached: 200_000, cost: 4.5 } }), { connection: { dollars }, spec: { hostedRelay: true, auth: { kind: "key", key: KEY } } });
+      await post();
+      expect(relay.take()?.costUsd).toBeCloseTo(cost, 10);
+    }
+  }
+});
+
+test("a turn with an answered call of unknown cost has its tokens and no cost; a call that failed before any answer takes none away", async () => {
+  const told = { text: "hi", usage: { input: 1_000, output: 20, cost: 0.5 } };
+  const tokens = { inputTokens: 1_000, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+  const silent: Record<string, unknown> = { choices: [{ message: { role: "assistant", content: "hi" } }] };
+  const chat = (...lines: unknown[]): Reply => ({ lines: lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))) });
+  const delta = (d: object) => ({ choices: [{ index: 0, delta: d }] });
+  const busy = { error: { code: 429, message: "Try again soon" } };
+  for (const [first, cost] of [
+    [chat(delta({ role: "assistant", content: "hi" }), "[DONE]"), undefined],
+    [{ status: 200, body: silent }, undefined],
+    // It said something before it broke off: what that cost isn't known.
+    [chat(delta({ role: "assistant", content: "hi" }), busy), undefined],
+    [chat(delta({ role: "assistant", content: "" }), busy), 0.5],
+    [{ status: 429, body: busy }, 0.5],
+  ] as [Reply, number | undefined][]) {
+    // A price in the list doesn't make up for tokens nobody told.
+    for (const connection of [{}, { model: UNPRICED }]) {
+      const { relay, post } = router("chat", (n) => (n === 1 ? first : told), connection);
+      await post();
+      await post();
+      expect(relay.take()).toEqual({ ...tokens, ...(cost === undefined ? {} : { costUsd: cost }) });
+      // Alone, one of unknown cost is still told apart from a turn that got no answer.
+      const one = router("chat", () => first, connection);
+      await one.post();
+      expect(one.relay.take()).toEqual(cost === undefined ? { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } : undefined);
+    }
+  }
+});
+
+test("a call that told its prompt's tokens and failed before any answer is no free one: neither they nor a cost of 0 are the turn's", async () => {
+  const began = { type: "message_start", message: { role: "assistant", content: [], usage: { input_tokens: 10_000, output_tokens: 1 } } };
+  const failed: Reply = { lines: [began, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }].map((l) => JSON.stringify(l)) };
+  for (const [connection, cost] of [[{}, 0.0012], [{ model: UNPRICED }, undefined]] as const) {
+    const { relay, post } = setup("messages", (n) => (n < 3 ? failed : { text: "hi", usage: { input: 1_000, output: 20 } }), { connection });
+    await post();
+    expect(relay.take()).toBeUndefined();
+    await post();
+    await post();
+    expect(relay.take()).toEqual({ inputTokens: 1_000, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, ...(cost === undefined ? {} : { costUsd: cost }) });
+  }
 });
 
 test("the key and its address are read at each call: replaced ones hold, and a removed key never goes out", async () => {
