@@ -3,9 +3,8 @@
 // it; every SAVE_EVERY_MS while it runs, and as it ends, what changed since goes back, sealed to the workspace.
 //
 // Cookies go in and out through DevTools (Storage.setCookies, Storage.getCookies), never Chrome's own Cookies file,
-// which is sealed to the OS it was written on. A site's localStorage goes in through a hidden page of the broker's own,
-// made before the agent's browser is its (its request answered here, never sent: the site sees nothing); it comes out
-// of the pages open at each save (DOMStorage, on the broker's own session on each).
+// which is sealed to the OS it was written on. A site's localStorage goes in as the site is first opened (./origins.ts); it
+// comes out of the pages open at each save (DOMStorage, on the broker's own session on each).
 //
 // Each cookie keeps when it last changed (`at`): one the session didn't change keeps the `at` it came with, so the
 // workspace's merge (newest wins) never lets a session that only held an old copy undo what another changed. One the
@@ -24,12 +23,11 @@ import {
   type SavedSignins,
   webOrigin,
 } from "../../shared/signins.ts";
-import { by, type Cdp, closePage, NoAnswer } from "./cdp.ts";
+import { type Cdp, NoAnswer } from "./cdp.ts";
+import { FirstVisits, restoreCall as call, restoreTiming, setOrigins, type SitesWaiting } from "./origins.ts";
 
-/** How long the restore may take before the agent gets its browser anyway, with what went in by then; and how long
- * one command of it may wait for its answer: the first the browser doesn't answer ends the restore there, since the
- * ones after it would wait in vain too (a test's own). */
-export const restoreTiming = { ms: 15_000, callMs: 5_000 };
+export { restoreTiming };
+
 /** How long a session's end waits for its last save. */
 export const SAVE_END_MS = 10_000;
 
@@ -93,10 +91,6 @@ function cookieParam(c: SavedCookie): Record<string, unknown> {
   };
 }
 
-/** One command of the restore's, answered by `until` and within its own wait, or a `NoAnswer`. */
-const call = (cdp: Cdp, until: number, session: string | undefined, method: string, params: Record<string, unknown> = {}) =>
-  by(cdp.call(session, method, params), Math.min(until, Date.now() + restoreTiming.callMs), method);
-
 /** The cookies the browser holds now. */
 async function cookiesNow(cdp: Cdp, now: number, until?: number): Promise<SavedCookie[]> {
   const asked = until === undefined ? cdp.call(undefined, "Storage.getCookies") : call(cdp, until, undefined, "Storage.getCookies");
@@ -117,112 +111,6 @@ async function setCookies(cdp: Cdp, cookies: SavedCookie[], until: number): Prom
       });
     }
   }
-}
-
-/** Concurrent hidden tabs used to restore multiple origins' localStorage in parallel. */
-const ORIGIN_WORKERS = 4;
-
-/** `v` as a script's literal inside a page: nothing in it ends the script element or the line. */
-const scriptLiteral = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
-
-/** A line that puts `items` into its page's site's localStorage. */
-const storageLine = (items: [string, string][]) => `try{for(const [k,v] of ${scriptLiteral(items)})localStorage.setItem(k,v)}catch{}`;
-
-/** The page a hidden tab gets for a site: it puts `items` into the site's localStorage and then asks for `done`,
- * which says here that it ran. */
-const storagePage = (items: [string, string][], done: string) =>
-  `<!doctype html><script>${storageLine(items)}fetch(${scriptLiteral(done)}).catch(()=>{})</script>`;
-
-const base64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
-
-/**
- * Each site's localStorage into the browser, through hidden pages of the broker's own whose every request is
- * answered here, so no site is asked for anything: a site's own address gets a page that puts its storage in and then
- * asks for one more address, answered here too, that says it did. Made and closed before the agent has the browser.
- * Its tabs open at once, each taking the next site as it finishes one: a hosted box's browser is a round trip away,
- * so the restore waits on as few of them, one after another, as it can.
- */
-async function setOrigins(cdp: Cdp, origins: SavedOrigin[], until: number): Promise<void> {
-  const todo = origins.filter((o) => o.items.length > 0 && webOrigin(o.origin));
-  if (todo.length === 0) return;
-  let nextIdx = 0;
-  let fatal: unknown;
-  /** What a tab waits on: the page it gives its site, and the address that says the page ran. */
-  type Hop = { doc: string; done: string; page: string; ran: () => void };
-  const runOne = async (page: string, o: SavedOrigin, at: { hop?: Hop }): Promise<void> => {
-    const doc = new URL("/", o.origin).href;
-    const done = new URL(`/.fleetd-restored-${crypto.randomUUID()}`, doc).href;
-    const ran = new Promise<"ran">((resolve) => {
-      at.hop = { doc, done, page: storagePage(o.items, done), ran: () => resolve("ran") };
-    });
-    try {
-      const navigated = call(cdp, until, page, "Page.navigate", { url: doc }) as Promise<{ errorText?: string }>;
-      // Its page ran, or it never will: the site didn't open (its storage stays out) or the browser stopped answering.
-      // Once it opened, the same line goes in by DevTools too, whichever comes first: a page that isn't this one (a
-      // kept profile's service worker answered for the site) never asks for `done`.
-      const opened = navigated.then((n) =>
-        n.errorText
-          ? "failed"
-          : Promise.race([
-              ran,
-              call(cdp, until, page, "Runtime.evaluate", { expression: storageLine(o.items), returnByValue: true, silent: true }).then(
-                () => "ran",
-                () => ran,
-              ),
-            ]),
-      );
-      await by(Promise.race([ran, opened]), Math.min(until, Date.now() + restoreTiming.callMs), "localStorage");
-    } catch (e) {
-      // A site whose storage doesn't go in: it goes on without it. A browser that stopped answering takes no more.
-      if (e instanceof NoAnswer) {
-        fatal ??= e;
-        throw e;
-      }
-    } finally {
-      at.hop = undefined;
-    }
-  };
-  const withTab = async (): Promise<void> => {
-    if (fatal !== undefined || Date.now() > until) return;
-    const { targetId } = (await call(cdp, until, undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
-    // Gone before the agent has the browser, however the restore ended: its agent never takes it for its page.
-    const stop = () => closePage(cdp, targetId, Date.now() + restoreTiming.callMs);
-    try {
-      const page = await by(cdp.attach(targetId), Math.min(until, Date.now() + restoreTiming.callMs), "Target.attachToTarget");
-      const at: { hop?: Hop } = {};
-      const off = cdp.events((e) => {
-        if (e.sessionId !== page || e.method !== "Fetch.requestPaused") return;
-        const url = (e.params.request as { url?: unknown } | undefined)?.url;
-        const hop = at.hop;
-        const answer = hop && url === hop.doc ? hop.page : "";
-        cdp.post(page, "Fetch.fulfillRequest", {
-          requestId: e.params.requestId,
-          responseCode: 200,
-          // UTF-8 said, or a value's every character past ASCII goes in as Latin-1's.
-          responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
-          body: base64(answer),
-        });
-        if (hop && url === hop.done) hop.ran();
-      });
-      try {
-        await call(cdp, until, page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-        for (;;) {
-          if (fatal !== undefined || Date.now() > until) break;
-          const o = todo[nextIdx++];
-          if (!o) break;
-          await runOne(page, o, at);
-        }
-      } finally {
-        off();
-      }
-    } finally {
-      await stop();
-    }
-  };
-  const results = await Promise.allSettled(Array.from({ length: Math.min(ORIGIN_WORKERS, todo.length) }, withTab));
-  if (fatal !== undefined) throw fatal;
-  const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-  if (rejected) throw rejected.reason;
 }
 
 /** What a session holds of the bot's sign-ins: the epoch they came under, the key a save is sealed to, and what the
@@ -266,25 +154,32 @@ export class SessionSignins {
   }
 
   /** Puts `f`'s sign-ins into the browser on `cdp`, before its agent has it; what the browser then holds of them is
-   * what later saves are measured against. */
-  static async restore(cdp: Cdp, f: Fetched, now = Date.now()): Promise<SessionSignins> {
+   * what later saves are measured against. Each site's storage waits for its first visit, unless `atOnce` (a profile
+   * from before, whose service workers may answer for a site with no request to wait for). */
+  static async restore(cdp: Cdp, f: Fetched, now = Date.now(), atOnce = false): Promise<SessionSignins> {
     const until = Date.now() + restoreTiming.ms;
     const live = f.set.cookies.filter((c) => c.expires <= 0 || c.expires * 1000 > now);
     let problem: string | undefined;
     // What the browser holds once the cookies went in, read while the sites' storage still goes in: no page of the
     // restore's sets a cookie.
     let holds: SavedCookie[] | undefined;
+    let visits: FirstVisits | undefined;
     if (hasSignins(f.set)) {
       // What doesn't go in by then stays out; the agent gets its browser either way, told how much went in.
       // A read that fails here is read again below, once the sites' storage is all in.
       const cookiesIn = setCookies(cdp, live, until).then(async () => {
         holds = await cookiesNow(cdp, now, until).catch(() => undefined);
       });
-      // Both settle before the browser is handed on: no restore tab still writes once the agent has it.
-      const failed = (await Promise.allSettled([cookiesIn, setOrigins(cdp, f.set.origins, until)])).find((r) => r.status === "rejected");
+      const originsIn = (atOnce ? Promise.resolve(undefined) : FirstVisits.start(cdp, f.set.origins, until)).then(async (v) => {
+        visits = v;
+        if (!v) await setOrigins(cdp, f.set.origins, until);
+      });
+      // Both settle before the browser is handed on.
+      const failed = (await Promise.allSettled([cookiesIn, originsIn])).find((r) => r.status === "rejected");
       if (failed) problem = (failed.reason as Error).message;
     }
     const s = new SessionSignins(f.epoch, f.sealTo);
+    s.visits = visits;
     await s.baseline(cdp, f.set, now, Math.max(until, Date.now() + restoreTiming.callMs), holds);
     const held = [...s.cookies.values()];
     const sites = new Set(held.map((c) => siteOf(c.domain)));
@@ -296,10 +191,29 @@ export class SessionSignins {
   /** What the restore put in, for the session's start to say. */
   restored: Restored | undefined;
 
-  /** A session taken over from another holder: its browser has the sign-ins already; saves are measured against
-   * what it holds of `f`'s. */
-  static async adopt(cdp: Cdp, f: Fetched, now = Date.now()): Promise<SessionSignins> {
+  /** The sites whose storage waits for their first visit. */
+  private visits: FirstVisits | undefined;
+
+  /** Calls `fn` as a site's first visit has its storage in (`waiting` has it no more). */
+  onVisit(fn: () => void): void {
+    if (this.visits) this.visits.onVisit = fn;
+  }
+
+  /** What a next holder needs to wait for the sites not visited yet. */
+  waiting(): SitesWaiting | undefined {
+    return this.visits?.waiting();
+  }
+
+  /** A session taken over from another holder: its browser has the sign-ins already, but for the storage of the sites
+   * still `waiting`; saves are measured against what it holds of `f`'s. */
+  static async adopt(cdp: Cdp, f: Fetched, now = Date.now(), waiting?: string[]): Promise<SessionSignins> {
     const s = new SessionSignins(f.epoch, f.sealTo);
+    const left = f.set.origins.filter((o) => waiting?.includes(o.origin));
+    if (left.length > 0) {
+      const until = Date.now() + restoreTiming.ms;
+      s.visits = await FirstVisits.start(cdp, left, until);
+      if (!s.visits) await setOrigins(cdp, left, until);
+    }
     await s.baseline(cdp, f.set, now);
     return s;
   }
@@ -347,7 +261,8 @@ export class SessionSignins {
       } catch {
         continue;
       }
-      if (!webOrigin(origin) || done.has(origin)) continue;
+      // One whose storage isn't in yet: its saved copy stands.
+      if (!webOrigin(origin) || done.has(origin) || this.visits?.isWaiting(origin)) continue;
       done.add(origin);
       let items: [string, string][];
       try {

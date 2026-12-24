@@ -43,6 +43,7 @@ import { type Meta, type Recording, type RecordingStore, Steps } from "./recordi
 import { requestSignIn } from "./sign_in.ts";
 import { deliver as deliverSecureInput, fillApproved, request as requestSecureInput, type Waiting, waitingKey } from "./secure_input.ts";
 import { Session, type DownloadList, type SessionState } from "./session.ts";
+import { FirstVisits, type SitesWaiting } from "./origins.ts";
 import { endWords, type Fetched, SAVE_END_MS, type SaveOutcome, SessionSignins, type SigninsCall, startWords } from "./signins.ts";
 import { SAVE_EVERY_MS } from "../../shared/signins.ts";
 import { toBrowserFrame } from "../screen/live.ts";
@@ -155,6 +156,12 @@ export type BrokerHost = {
   idleMinutes?: () => number;
   /** A session changed in what its `snapshot` holds (it started, filled a value, changed hands, ended). */
   changed?: (thread: string) => void;
+  /**
+   * A session's end answers once its sign-ins are saved, and closes its browser and finishes and stores its video after
+   * (`finished`). Only for a host that keeps what the end still needs until then: the session's computer, and what it
+   * kept of its `snapshot`. Else the end answers once all of it is done.
+   */
+  answersEarly?: boolean;
   /** Tells the hub a screen it sent a frame for isn't here (`browser_gone`), when it takes that word. */
   gone?: (sessionId: string) => void;
   /**
@@ -179,7 +186,7 @@ export type BrokerHost = {
 
 /** The keys `browserTiming` sends: milliseconds unless named a count. At the start: its whole time, the browser's
  * launch, its page check, the parallel restore (sign-ins, policy, recording) and each of its three parts (the policy's
- * from the launch, which it goes alongside), following its page, setting up the driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
+ * from the launch, which it goes alongside), following its page, setting up the driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, how long its caller waited for the answer, the DOM captures'
  * flush, the sign-ins' save, the browser's close, the recording's end, and the driver's counts. */
 export type BrowserTiming = {
   startMs: number;
@@ -194,6 +201,7 @@ export type BrowserTiming = {
   fastPath: number;
 } | {
   endMs: number;
+  answerMs: number;
   capturesMs: number;
   saveMs: number;
   closeMs: number;
@@ -203,6 +211,9 @@ export type BrowserTiming = {
   localRefusals: number;
   pageRequests: number;
 };
+
+/** What a session's end answers: `files`, its recording's, where the end waited for it. */
+export type EndedSession = { sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string };
 
 /** What carries a session to another holder (`BrowserBroker.snapshot`, `adopt`): plain JSON, its filled values in it,
  * so whoever keeps it seals it. */
@@ -220,6 +231,9 @@ export type BrowserSnapshot = {
    * only once the person gave a sign-in form's fields and the agent hasn't used them yet (`Held`), as `filled` holds
    * the ones typed in. Absent in a snapshot from before they were carried. */
   waiting?: Waiting[];
+  /** The saved sites whose storage still waits for their first visit (origins.ts); no value of theirs. Absent in a
+   * snapshot from before they waited. */
+  sites?: SitesWaiting;
   /** It goes out through its workspace's own address: enough to resume answering the gate, never its token. */
   egress?: EgressKept;
 };
@@ -506,6 +520,7 @@ export class BrowserBroker {
       const sessionId = newId();
       const timing = { launchMs: 0, pageCheckMs: 0, restoreMs: 0, signinsMs: 0, policyMs: 0, recordingOpenMs: 0, followMs: 0, fastPathMs: 0, fastPath: 0 };
       const since = (t: number) => Math.round(performance.now() - t);
+      let checkClosed: Promise<void> = Promise.resolve();
       try {
         try {
           // A browser that opens no page is let go before anything goes into it, and another taken in its place: the
@@ -515,7 +530,7 @@ export class BrowserBroker {
             ({ browser, egress } = await this.launchFor(thread, inside, legacy?.dir, sessionId));
             timing.launchMs += since(t);
             t = performance.now();
-            const why = await opensPage(browser.cdp, pageCheck.ms);
+            const why = await opensPage(browser.cdp, pageCheck.ms, (closed) => (checkClosed = closed));
             timing.pageCheckMs += since(t);
             if (why === undefined) break;
             console.warn(`${new Date().toISOString()} WARN a browser that opens no page was let go {"try":${tries},"error":${JSON.stringify(why)}}`);
@@ -563,9 +578,10 @@ export class BrowserBroker {
       };
       // Write agent-browser's policy, restore saved sign-ins into Chrome, and open the recording in parallel.
       const restorePromise = fetched
-        ? SessionSignins.restore(browser.cdp, fetched).then(
+        ? SessionSignins.restore(browser.cdp, fetched, undefined, legacy !== undefined).then(
             (s) => {
               entry.signins = s;
+              s.onVisit(() => this.host.changed?.(thread));
               entry.savedAt = Date.now();
             },
             (e: unknown) => {
@@ -629,6 +645,8 @@ export class BrowserBroker {
       try {
         await Promise.all([
           inBox,
+          // The check's page is gone before the agent has the browser.
+          checkClosed,
           session.start().then(() => this.pagesInBox(entry)),
           downloads !== undefined
             ? session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`))
@@ -876,8 +894,9 @@ export class BrowserBroker {
 
   /** The agent's `session_end`, or the end of a session under it: closes the browser and reports the session ended.
    * `note`: why it ended when the agent didn't end it (idle, its Chrome went, the node stopped), which the agent is
-   * told at its next browser command (the proxy's answer) or session_end. */
-  async end(thread: string, note?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string }> {
+   * told at its next browser command (the proxy's answer) or session_end. Where the host says so (`answersEarly`), it
+   * answers once the sign-ins are saved, with no files yet. */
+  async end(thread: string, note?: string): Promise<EndedSession> {
     const open = this.sessions.get(thread);
     if (!open) throw this.noSession(thread);
     this.sessions.delete(thread);
@@ -886,23 +905,38 @@ export class BrowserBroker {
     this.setEnded(thread, note ? { sessionId: session.id, at: new Date().toISOString(), why: note } : undefined);
     // Out of the map but not yet ended: housekeeping's sweep leaves its recording alone until it is.
     this.ending.add(session.id);
-    const closing = this.close(open, note);
-    this.closing.add(closing);
-    try {
-      return await closing;
-    } finally {
-      await cleared;
+    const early = Promise.withResolvers<EndedSession>();
+    const closing = this.close(open, note, this.host.answersEarly ? early.resolve : undefined).finally(() => {
       this.closing.delete(closing);
       this.ending.delete(session.id);
       this.host.changed?.(thread);
+    });
+    this.closing.set(closing, thread);
+    let answered = false;
+    closing.catch((e: unknown) => {
+      if (answered) console.warn(`browser ${session.id}: its end after its answer failed: ${(e as Error).message}`);
+    });
+    try {
+      const answer = await Promise.race([early.promise, closing]);
+      answered = true;
+      return answer;
+    } finally {
+      await cleared;
     }
+  }
+
+  /** Settles once every browser session of agent session `thread` that ended is over whole: its browser closed, its
+   * recording stored (or reported lost). Until then its computer has to stay. */
+  async finished(thread: string): Promise<void> {
+    await Promise.allSettled([...this.closing].filter(([, t]) => t === thread).map(([closing]) => closing));
   }
 
   /** Sessions out of the map whose end is still under way (their video, their DOM captures), and those being taken
    * over: not yet a recording to send, nor one a stopped node left. */
   private readonly ending = new Set<string>();
-  /** Those ends' closes, which a node stopping waits for: a Chrome still closing writes into its profile. */
-  private readonly closing = new Set<Promise<unknown>>();
+  /** Those ends' closes, each with its agent session, which a node stopping waits for: a Chrome still closing writes
+   * into its profile. */
+  private readonly closing = new Map<Promise<unknown>, string>();
 
   /** The last session of each agent session that ended under it (`end`'s note), until its next session_start: kept
    * where the broker runs says (`endedChanged`), so a node that restarts still tells the agent. */
@@ -946,11 +980,12 @@ export class BrowserBroker {
     open.session.cdp.shut();
   }
 
-  private async close(open: Open, why?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string }> {
+  /** `answer`: told the end's answer as soon as nothing the agent waits for is left; the rest goes on. */
+  private async close(open: Open, why?: string, answer?: (a: EndedSession) => void): Promise<EndedSession> {
     const { session } = open;
     const started = performance.now();
     const since = (t: number) => Math.round(performance.now() - t);
-    const timing = { capturesMs: 0, saveMs: 0, closeMs: 0, recordingMs: 0, localCommands: 0, upstreamCommands: 0, localRefusals: 0, pageRequests: 0 };
+    const timing = { answerMs: 0, capturesMs: 0, saveMs: 0, closeMs: 0, recordingMs: 0, localCommands: 0, upstreamCommands: 0, localRefusals: 0, pageRequests: 0 };
     // The agent's connections in its box go to the proxy here again, which says the session ended.
     const counts = open.driverIn !== undefined ? this.driveHere(open) : Promise.resolve(undefined);
     // Every step's DOM capture queued so far lands first, while the page is still there.
@@ -972,8 +1007,15 @@ export class BrowserBroker {
     for (const key of [...this.waiting.keys()]) if (key.startsWith(`${session.id}/`)) this.waiting.delete(key);
     open.egress?.end();
     Object.assign(timing, (await counts) ?? {});
+    // The recording ends here, however long the browser takes to close.
+    const endedAt = new Date().toISOString();
+    const offsetMs = session.offsetMs();
+    const early = why ?? open.note;
+    answer?.({ sessionId: session.id, kind: "browser", files: [], signins, ...(early ? { note: early } : {}) });
+    timing.answerMs = since(started);
     t = performance.now();
-    await open.browser.close?.();
+    // One that doesn't close cleanly still has its recording stored.
+    await open.browser.close?.().catch((e: unknown) => console.warn(`browser ${session.id}: it didn't close cleanly: ${(e as Error).message}`));
     timing.closeMs = since(t);
     if (open.legacy) {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
@@ -981,16 +1023,17 @@ export class BrowserBroker {
     }
     open.browser.rtcLink?.recordPort(null);
     const r = session.recording;
-    const endedAt = new Date().toISOString();
     if (!r) {
       const note = why ?? open.note;
       await this.report(session, "recorded", { endedAt, ...(note ? { note } : {}) }, open.purpose);
+      if (!answer) timing.answerMs = since(started);
       this.timing({ endMs: since(started), ...timing }, session.threadId);
       return { sessionId: session.id, kind: "browser", files: [], signins, ...(note ? { note } : {}) };
     }
     t = performance.now();
-    const done = await r.to.end({ endedAt, credentialsFilled: session.credentialsFilled, ...(why ? { note: why } : {}) }, session.scrub(), session.offsetMs());
+    const done = await r.to.end({ endedAt, credentialsFilled: session.credentialsFilled, ...(why ? { note: why } : {}) }, session.scrub(), offsetMs);
     timing.recordingMs = since(t);
+    if (!answer) timing.answerMs = since(started);
     this.timing({ endMs: since(started), ...timing }, session.threadId);
     return { sessionId: session.id, kind: "browser", files: done.files, signins, ...(done.note ? { note: done.note } : {}) };
   }
@@ -1365,6 +1408,7 @@ export class BrowserBroker {
   snapshot(thread: string): BrowserSnapshot | undefined {
     const open = this.sessions.get(thread);
     if (!open?.box || !open.browser.handle) return undefined;
+    const sites = open.signins?.waiting();
     return {
       v: 1,
       session: open.session.state(),
@@ -1373,6 +1417,7 @@ export class BrowserBroker {
       handle: open.browser.handle,
       owned: open.session.cdp.owned(),
       gen: open.gen,
+      ...(sites ? { sites } : {}),
       ...(open.egress ? { egress: open.egress.kept() } : {}),
       filled: this.credentials.filledSince(thread, 0) ?? [],
       waiting: [...this.waiting].filter(([key]) => key.startsWith(`${open.session.id}/`)).map(([, w]) => ({ ...w })),
@@ -1465,9 +1510,12 @@ export class BrowserBroker {
     // profile from before it ran on is imported by the next session that runs on it.
     const { fetched } = await this.fetchSignins(thread);
     if (fetched) {
-      const signins = await SessionSignins.adopt(browser.cdp, fetched).catch(() => undefined);
+      const signins = await SessionSignins.adopt(browser.cdp, fetched, undefined, snapshot.sites?.origins).catch(() => undefined);
       if (signins) Object.assign(entry, { signins, savedAt: Date.now() });
+      signins?.onVisit(() => this.host.changed?.(thread));
     }
+    // What the holder before paused goes on: to a site still waiting, it is paused here now.
+    if (snapshot.sites) await FirstVisits.release(browser.cdp, snapshot.sites.session);
     let recording: Recording;
     try {
       recording = await this.host.recordings.open(this.meta(session, snapshot.purpose, true));
@@ -1524,7 +1572,7 @@ export class BrowserBroker {
     clearInterval(this.housekeeping);
     for (const thread of [...this.sessions.keys()]) await this.end(thread, "this machine's fleetd node stopped").catch(() => {});
     // Ends begun before (an agent's session_end, a lead's claude that exited) finish first.
-    await Promise.allSettled([...this.closing]);
+    await Promise.allSettled([...this.closing.keys()]);
     this.proxy.stop();
   }
 }

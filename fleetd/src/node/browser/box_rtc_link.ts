@@ -75,6 +75,21 @@ function pack(type: number, body: Buffer | Uint8Array): Buffer {
 
 const shq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
+/** What a bridge's start line prints once it started. */
+export const BRIDGE_STARTED = "box-browser-rtc:started";
+
+/** A bridge to start in a box: the line that does, what that line needs in its environment (never in its text, which
+ * the box's process list shows), and where the bridge then waits for whom. */
+export type BridgeStart = { script: string; env: Record<string, string>; at: number; cookie: string };
+
+export function bridgeStart(chromePort: number, sessionId: string): BridgeStart {
+  const at = 41_000 + Math.floor(Math.random() * 8_999);
+  const cookie = randomBytes(16).toString("hex");
+  const bin = shq(`${BOX_DIR}/fleetd`);
+  const script = `if [ ! -x ${bin} ]; then exit 127; fi; setsid ${bin} box-browser-rtc --chrome-port ${chromePort} --port ${at} --session ${shq(sessionId)} </dev/null >/dev/null 2>&1 & echo ${BRIDGE_STARTED}`;
+  return { script, env: { FLEETD_RTC_COOKIE: cookie }, at, cookie };
+}
+
 /** Starts `fleetd box-browser-rtc` in `box` and dials it; throws if the box doesn't support it. */
 export async function startAndDialBrowserRtc(
   box: ScreenBox,
@@ -83,30 +98,27 @@ export async function startAndDialBrowserRtc(
   events: BrowserRtcEvents,
   ms = 8_000,
 ): Promise<BrowserRtcLink> {
-  const at = 41_000 + Math.floor(Math.random() * 8_999);
-  const cookie = randomBytes(16).toString("hex");
-  const cmd = `if [ ! -x ${shq(`${BOX_DIR}/fleetd`)} ]; then exit 127; fi; setsid ${shq(`${BOX_DIR}/fleetd`)} box-browser-rtc --chrome-port ${chromePort} --port ${at} --session ${shq(sessionId)} </dev/null >/dev/null 2>&1 & echo box-browser-rtc:started`;
-  const r = await box.run({
-    argv: ["sh", "-c", cmd],
-    cwd: "/",
-    env: { FLEETD_RTC_COOKIE: cookie },
-    timeoutSec: 15,
-  });
-  if (r.notRun || r.exitCode !== 0 || !r.outputTail.includes("box-browser-rtc:started")) {
+  const start = bridgeStart(chromePort, sessionId);
+  const r = await box.run({ argv: ["sh", "-c", start.script], cwd: "/", env: start.env, timeoutSec: 15 });
+  if (r.notRun || r.exitCode !== 0 || !r.outputTail.includes(BRIDGE_STARTED)) {
     throw new Error(r.notRun ?? `box-browser-rtc launch exited ${r.exitCode}`);
   }
+  return dialBrowserRtc(box, start, events, ms);
+}
 
+/** Dials the bridge that `start`'s line started; throws when it doesn't answer. */
+export async function dialBrowserRtc(box: ScreenBox, { at, cookie }: BridgeStart, events: BrowserRtcEvents, ms = 8_000): Promise<BrowserRtcLink> {
   const deadline = Date.now() + Math.min(ms, 8_000);
   let sock: Duplex | undefined;
   let lastErr: unknown;
-  while (Date.now() < deadline) {
+  for (let wait = 10; Date.now() < deadline; wait = Math.min(wait * 2, 100)) {
     try {
       sock = await box.dial("127.0.0.1", at);
       (sock as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
       break;
     } catch (e) {
       lastErr = e;
-      await Bun.sleep(100);
+      await Bun.sleep(wait);
     }
   }
   if (!sock) throw new Error(`box-browser-rtc didn't answer: ${(lastErr as Error | undefined)?.message ?? "timeout"}`);

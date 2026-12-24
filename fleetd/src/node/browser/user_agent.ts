@@ -270,15 +270,12 @@ export async function applyUserAgentOverride(
     await cdp.call(undefined, "Target.detachFromTarget", { sessionId: previousSession }).catch(() => {});
     cdp.releaseSession(previousSession);
   }
-  const version = await cdp.call(undefined, "Browser.getVersion").catch(() => undefined);
+  const [version, browserTarget] = await Promise.all([
+    cdp.version().catch(() => undefined),
+    cdp.browserTarget().catch(() => undefined),
+  ]);
   const override = version ? userAgentFromVersion(version, host) : undefined;
-  if (!override) return undefined;
-
-  const info = (await cdp.call(undefined, "Target.getTargetInfo").catch(() => undefined)) as
-    | { targetInfo?: { targetId?: string; type?: string } }
-    | undefined;
-  const browserTarget = info?.targetInfo?.type === "browser" ? info.targetInfo.targetId : undefined;
-  if (!browserTarget) return undefined;
+  if (!override || !browserTarget) return undefined;
 
   const browserSession = await cdp.attach(browserTarget);
   const owned = new Set<string>([browserSession]);
@@ -342,10 +339,11 @@ export async function applyUserAgentOverride(
   });
 
   try {
-    await cdp.call(browserSession, "Fetch.enable", {
+    // Sent together: Chrome runs a session's commands in order.
+    const fetching = cdp.call(browserSession, "Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document" }],
     });
-    await cdp.call(browserSession, "Target.setAutoAttach", {
+    const attaching = cdp.call(browserSession, "Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
       flatten: true,
@@ -358,6 +356,7 @@ export async function applyUserAgentOverride(
         { exclude: true },
       ],
     });
+    await Promise.all([fetching, attaching]);
     // Wait until every target already open when setAutoAttach ran has received its override.
     if (pending.size > 0) await Promise.all([...pending]);
   } catch {

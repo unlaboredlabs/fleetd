@@ -248,8 +248,7 @@ function sameOrigin(said: string | undefined, ours: string): boolean {
 
 /** A session of the broker's own on the browser target, hidden from the driver. */
 async function attachBrowser(cdp: Cdp): Promise<string> {
-  const info = (await cdp.call(undefined, "Target.getTargetInfo")) as { targetInfo?: { targetId?: string; type?: string } };
-  const target = info.targetInfo?.targetId;
-  if (!target || info.targetInfo?.type !== "browser") throw new Error("the browser named no target of its own");
+  const target = await cdp.browserTarget();
+  if (!target) throw new Error("the browser named no target of its own");
   return cdp.attach(target);
 }

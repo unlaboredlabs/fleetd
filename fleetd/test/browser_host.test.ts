@@ -392,7 +392,7 @@ test("a connection that dropped mid-frame doesn't swallow the next one's first c
   const again = await reattachChrome(box, { dir: "/tmp/fleetd-browser-standin", port: chrome.port }, 200_000_001);
   cleanups.push(() => again.cdp.shut());
   expect(chrome.unread).toEqual(['{"id":7,"method":"Input.dispatchMou']);
-  expect(chrome.seen.map((s) => s.method)).toEqual(["Browser.getVersion"]);
+  expect(chrome.seen[0]?.method).toBe("Browser.getVersion");
 });
 
 test("a hosted browser starts a new video even after setup takes time, and only the next holder continues it", async () => {

@@ -27,7 +27,7 @@
 import { randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { Cdp, type Transport } from "../browser/cdp.ts";
-import { type BrowserRtcEvents, type BrowserRtcLink, startAndDialBrowserRtc } from "../browser/box_rtc_link.ts";
+import { type BridgeStart, bridgeStart, type BrowserRtcEvents, type BrowserRtcLink, BRIDGE_STARTED, dialBrowserRtc, startAndDialBrowserRtc } from "../browser/box_rtc_link.ts";
 import { ADB_SERVER_PORT } from "../device/pins.ts";
 import { args as chromeArgs, type ChromeHandle, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "../browser/launch_args.ts";
 import { buildUserAgent, hasUserAgentFlag, parseBoxProbe } from "../browser/user_agent.ts";
@@ -80,8 +80,8 @@ export async function sh(box: ScreenBox, script: string, env: Record<string, str
 
 /** Starts `script` (a file in the box) in a process session of its own that outlives the call, its session's pid
  * written to `pidFile`. */
-export const detach = (box: ScreenBox, script: string, pidFile: string, env: Record<string, string> = {}) =>
-  sh(box, `setsid sh ${shq(script)} </dev/null >/dev/null 2>&1 & echo $! > ${shq(pidFile)}`, env);
+export const detach = (box: ScreenBox, script: string, pidFile: string, env: Record<string, string> = {}) => sh(box, detached(script, pidFile), env);
+const detached = (script: string, pidFile: string) => `setsid sh ${shq(script)} </dev/null >/dev/null 2>&1 & echo $! > ${shq(pidFile)}`;
 
 /**
  * Kills every process session whose id a file in `dir` names (by its session id, as dash's `kill` takes no negative
@@ -192,6 +192,10 @@ function launcher(dir: string, at: number, graceSec: number): string {
   ].join("\n");
 }
 
+/** Waits (3 s at most) until the launcher in `dir` listens: the bridge dials it once, as the holder reaches the bridge. */
+const listening = (dir: string) =>
+  `n=0; until grep -q listening ${shq(`${dir}/accepts.log`)} 2>/dev/null || [ "$n" -ge 300 ]; do n=$((n+1)); sleep 0.01; done`;
+
 /** Readies a bot's kept profile at `dir` in the box for a launch: made when new, the lock and leftovers of a browser
  * before it cleared, what it doesn't keep deleted, and its preferences set (no saved password or form entry, so a value
  * `fill_credential` typed stays only in the session that typed it). */
@@ -218,7 +222,7 @@ export const pruneKeptInBox = (box: ScreenBox, dir: string) =>
   sh(box, `cd ${shq(`${dir}/Default`)} 2>/dev/null && rm -rf ${NOT_KEPT.map(shq).join(" ")}; true`);
 
 /** The Chrome at `handle` over a new stream, its pipe answering, and its close. `firstId`: the connection's first id;
- * `again`: an earlier connection to it may have left a frame cut short. */
+ * `again`: an earlier connection to it may have left a frame cut short; `bridge`: the bridge its launch started already. */
 async function connected(
   box: ScreenBox,
   handle: ChromeHandle,
@@ -227,12 +231,13 @@ async function connected(
   ms: number,
   again = false,
   rtc?: { sessionId: string } & BrowserRtcEvents,
+  bridge?: BridgeStart,
 ): Promise<Launched> {
   let rtcLink: BrowserRtcLink | undefined;
   let stream: Duplex | undefined;
   if (rtc) {
     try {
-      rtcLink = await startAndDialBrowserRtc(box, handle.port, rtc.sessionId, rtc, ms);
+      rtcLink = bridge ? await dialBrowserRtc(box, bridge, rtc, ms) : await startAndDialBrowserRtc(box, handle.port, rtc.sessionId, rtc, ms);
       if (again) rtcLink.flush();
     } catch {
       rtcLink = undefined;
@@ -245,11 +250,14 @@ async function connected(
     if (again) stream.write("\0");
   }
   const cdp = new Cdp(rtcLink ? rtcLink.transport : streamTransport(stream!), firstId);
+  const answers = cdp.version().then(
+    () => true,
+    () => false,
+  );
+  // Asked along with it, for the broker's sessions on the whole browser that every start makes.
+  cdp.browserTarget().catch(() => {});
   const ready = await Promise.race([
-    cdp.call(undefined, "Browser.getVersion").then(
-      () => true,
-      () => false,
-    ),
+    answers,
     Bun.sleep(timing.upMs).then(() => false),
   ]);
   const close = async () => {
@@ -293,13 +301,21 @@ export async function boxChrome(box: KeptBox, extra: string[] = [], o: BoxChrome
       : extra;
   const argv = chromeArgs(resolved, profile, o.sandboxed ?? false, flags);
   if (o.profile) await readyKeptInBox(box, o.profile);
-  await Promise.all([
-    box.write(`${dir}/chrome.sh`, enc(chromeLine(dir, shq(resolved), argv)), 0o700),
-    box.write(`${dir}/start.sh`, enc(launcher(dir, at, Math.max(1, Math.ceil((o.graceMs ?? timing.graceMs) / 1000)))), 0o700),
-  ]);
+  const [chromeSh, startSh, pidFile] = [`${dir}/chrome.sh`, `${dir}/start.sh`, `${dir}/session.pid`];
+  const put = (path: string, text: string) => `printf %s ${shq(text)} >${shq(path)} && chmod 700 ${shq(path)}`;
+  const files = `${put(chromeSh, chromeLine(dir, shq(resolved), argv))} && ${put(startSh, launcher(dir, at, Math.max(1, Math.ceil((o.graceMs ?? timing.graceMs) / 1000))))} || exit 1`;
   try {
-    await (o.start ?? ((script, pidFile) => detach(box, script, pidFile)))(`${dir}/start.sh`, `${dir}/session.pid`);
-    const launched = await connected(box, { dir, port: at }, o.profile, 1, timing.upMs, false, o.rtc);
+    // Each run in a hosted box is a trip to it: its files, its launcher and its bridge go in one.
+    let bridge: BridgeStart | undefined;
+    if (o.start) {
+      await sh(box, files);
+      await o.start(startSh, pidFile);
+    } else {
+      bridge = o.rtc && bridgeStart(at, o.rtc.sessionId);
+      const out = await sh(box, [files, `( unset FLEETD_RTC_COOKIE; ${detached(startSh, pidFile)} )`, ...(bridge ? [listening(dir), `( ${bridge.script} )`, "exit 0"] : [])].join("\n"), bridge?.env);
+      if (bridge && !out.includes(BRIDGE_STARTED)) bridge = undefined;
+    }
+    const launched = await connected(box, { dir, port: at }, o.profile, 1, timing.upMs, false, o.start || bridge ? o.rtc : undefined, bridge);
     return host ? { ...launched, platform: host } : launched;
   } catch (e) {
     const said = await sh(box, `tail -c 600 ${shq(`${dir}/chrome.log`)} 2>/dev/null || true`).catch(() => "");

@@ -256,6 +256,26 @@ export class Cdp {
     return session;
   }
 
+  /** What `Browser.getVersion` says; asked once, as `browserTarget` is. */
+  version(): Promise<Record<string, unknown>> {
+    this.versioned ??= this.call(undefined, "Browser.getVersion");
+    this.versioned.catch(() => (this.versioned = undefined));
+    return this.versioned;
+  }
+  private versioned: Promise<Record<string, unknown>> | undefined;
+
+  /** The browser's own target, which a session of the broker's on the whole browser attaches to; undefined when it
+   * names none (a test's stand-in). Asked once: it stays the same while the browser runs. */
+  browserTarget(): Promise<string | undefined> {
+    this.browser ??= this.call(undefined, "Target.getTargetInfo").then((r) => {
+      const { targetId, type } = (r.targetInfo ?? {}) as { targetId?: string; type?: string };
+      return type === "browser" && targetId ? targetId : undefined;
+    });
+    this.browser.catch(() => (this.browser = undefined));
+    return this.browser;
+  }
+  private browser: Promise<string | undefined> | undefined;
+
   /** A command whose answer nobody waits for. */
   post(session: string | undefined, method: string, params: Record<string, unknown> = {}): void {
     if (this.closed) return;
@@ -305,7 +325,7 @@ export function by<T>(p: Promise<T>, deadline: number, what: string): Promise<T>
  * desktop services stalled); handed to a session, every command of its agent's waits on it until agent-browser gives
  * up. The page is the broker's own, closed again before anyone else sees the browser.
  */
-export async function opensPage(cdp: Cdp, ms: number): Promise<string | undefined> {
+export async function opensPage(cdp: Cdp, ms: number, closing: (closed: Promise<void>) => void): Promise<string | undefined> {
   const deadline = Date.now() + ms;
   let target: string | undefined;
   try {
@@ -318,7 +338,7 @@ export async function opensPage(cdp: Cdp, ms: number): Promise<string | undefine
   } catch (e) {
     return (e as Error).message;
   } finally {
-    if (target !== undefined) await closePage(cdp, target, Math.max(deadline, Date.now() + 1_000));
+    if (target !== undefined) closing(closePage(cdp, target, Math.max(deadline, Date.now() + 1_000)));
   }
 }
 

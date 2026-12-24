@@ -178,7 +178,7 @@ test("a set that doesn't open with this machine's key starts the session without
   ]);
 });
 
-test.skipIf(!chrome)("every site's storage goes into a browser at once, whatever its values hold, and a site that won't open holds none of the rest up", async () => {
+test.skipIf(!chrome)("a browser that can't wait for first visits gets every site's storage at once, whatever its values hold, and a site that won't open holds none of the rest up", async () => {
   const profiles = mkdtempSync(join(tmpdir(), "fleetd-signins-profiles-"));
   cleanups.push(() => rmSync(profiles, { recursive: true, force: true }));
   const browser = await launch(chrome!, profiles, false);
@@ -196,7 +196,8 @@ test.skipIf(!chrome)("every site's storage goes into a browser at once, whatever
       .filter((t) => t.type === "page")
       .map((t) => t.targetId);
   const before = await pages();
-  const s = await SessionSignins.restore(cdp, { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
+  const s = await SessionSignins.restore(cdp, { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } }, undefined, true);
+  expect(s.waiting()).toBeUndefined();
   expect(s.restored?.problem).toBeUndefined();
   // Its hidden pages are gone before anyone else has the browser.
   expect(await pages()).toEqual(before);

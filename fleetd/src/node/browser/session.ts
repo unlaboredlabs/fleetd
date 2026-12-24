@@ -479,8 +479,7 @@ export class Session implements GuardSession {
 
   /** Follows the browser's pages and their screencast, from the page it has now. */
   async start(): Promise<void> {
-    await this.applyUserAgent();
-    await this.cdp.call(undefined, "Target.setDiscoverTargets", { discover: true });
+    await Promise.all([this.applyUserAgent(), this.cdp.call(undefined, "Target.setDiscoverTargets", { discover: true })]);
     await this.openPages();
     await this.follow();
   }
@@ -800,7 +799,8 @@ export class Session implements GuardSession {
     this.cdp.post(now, "Page.bringToFront");
     this.onPage?.(this.urls.get(target) ?? "", target, now);
     if (before && before !== now) await this.cdp.call(before, "Page.stopScreencast").catch(() => {});
-    await this.cdp.call(now, "Page.enable").catch(() => {});
+    // Chrome runs a session's commands in order: the screencast below waits for the one answer, its own.
+    this.cdp.post(now, "Page.enable");
     try {
       for (const mask of this.fieldMasks) await this.keepMask(now, mask);
     } catch {

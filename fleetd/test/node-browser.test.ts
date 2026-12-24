@@ -543,9 +543,10 @@ test("after each of the agent's commands the page's DOM goes into the trace, onc
   await broker.live("t7")!.flushCaptures();
   html = "<html><body>Thanks</body></html>";
   node.area("items").ended("t7", item("agent-browser click @e1") as never);
-  const ended = (await local.call("session_end", {}, "t7")) as { files: { file: string }[] };
-  expect(ended.files.map((f) => f.file).sort()).toEqual(["actions", "dom"]);
+  await local.call("session_end", {}, "t7");
+  await broker.finished("t7");
   await captured.promise;
+  expect([...new Set(parts.map((p) => String(p.file)))].sort()).toEqual(["actions", "dom"]);
   const dom = parts
     .filter((p) => p.file === "dom")
     .map((p) => Buffer.from(String(p.dataB64), "base64").toString())

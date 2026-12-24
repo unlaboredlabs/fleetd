@@ -141,8 +141,10 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
   const message = at(result, "message");
   if (typeof op === "string" && typeof message === "string") return text(message, false);
   if (op === "session_end") {
+    // An end that answers before its recording is finished names no files.
+    const recorded = files(result);
     return text(
-      `Browser session ${id} ended; the browser and its profile are gone. Its recording (${files(result)}) goes to ` +
+      `Browser session ${id} ended; the browser and its profile are gone. Its recording ${recorded ? `(${recorded}) ` : ""}goes to ` +
         `the workspace.${signinsWords(result)}${note(result)}`,
       false,
     );
