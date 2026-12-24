@@ -3,7 +3,8 @@
 // 1. First load shows a static skeleton; Breakdown never waits for Insights, and main totals never wait for comparison.
 // 2. Reopening (even minutes later) or returning to a seen filter shows the last numbers at once from queryClient and refreshes in place.
 // 3. Switching to an unseen filter keeps the old numbers visible (dimmed) until the new ones arrive.
-// 4. A failed or timed-out refresh keeps the last numbers visible and offers Try again.
+// 4. A picked role narrows the findings and every list of steps, or the screen says it couldn't.
+// 5. A failed or timed-out refresh keeps the last numbers visible and offers Try again.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,12 +14,16 @@ import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { TimeScreen } from "./TimeScreen";
-import { fixtureAnswers } from "./fixture";
+import { FIXTURE_ORDER, fixtureAnswers } from "./fixture";
 import type { Filters } from "./filters";
-import type { TimeBreakdownInput, TimeBreakdownOutput, TimeInsightsOutput } from "./types";
+import type { Span, TimeBreakdownInput, TimeBreakdownOutput, TimeInsightsOutput, TimeSpansInput, TimeSpansOutput } from "./types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
+// Away from UTC, so a UTC day shown as the reader's own fails here.
+vi.hoisted(() => {
+  process.env["TZ"] = "America/Los_Angeles";
+  vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
+});
 
 let host: HTMLDivElement;
 let root: Root;
@@ -34,6 +39,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 const settle = async () => {
@@ -101,7 +107,7 @@ function createHarness() {
 
   const layer = createDataLayer(api);
 
-  const render = (opts: { open?: boolean; now?: number; initialFilters?: Filters } = {}) => {
+  const render = (opts: { open?: boolean; now?: number; initialFilters?: Filters; order?: string } = {}) => {
     const open = opts.open ?? true;
     act(() => {
       root.render(
@@ -109,6 +115,7 @@ function createHarness() {
           <DataProvider layer={layer}>
             {open ? (
               <TimeScreen
+                {...(opts.order === undefined ? {} : { order: opts.order })}
                 {...(opts.now === undefined ? {} : { now: opts.now })}
                 {...(opts.initialFilters === undefined ? {} : { initialFilters: opts.initialFilters })}
               />
@@ -184,7 +191,7 @@ it("shows static first-load skeleton, never blocks Breakdown on Insights or comp
 
   // Now resolve the comparison call: before & change numbers appear in place, Refreshing… clears.
   await h.answer(cmpCall, makeBreakdown(2 * 3_600_000, 3_600_000));
-  expect(screen?.textContent).toContain("Before: 2026-10-04 to 2026-10-11");
+  expect(screen?.textContent).toContain("Before: Oct 4, 05:00 to Oct 11, 05:00");
   expect(screen?.textContent).toContain("▲ 50%");
   expect(host.textContent).not.toContain("Refreshing…");
 });
@@ -354,4 +361,141 @@ it("keeps Insights cached on reopen and refreshes in place, and lets Insights lo
 
   await h.answer(h.take("time_insights"), makeInsights("Updated slow build step"));
   expect(host.querySelector('[data-screen="time.insights"]')?.textContent).toContain("Updated slow build step");
+});
+
+const tabNamed = (name: string) => {
+  const el = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((x) => x.textContent.includes(name));
+  if (el === undefined) throw new Error(`no ${name} tab`);
+  return el;
+};
+const pickTab = async (name: string) => {
+  act(() => {
+    tabNamed(name).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    tabNamed(name).click();
+  });
+  await settle();
+};
+const press = async (find: (b: HTMLButtonElement) => boolean) => {
+  const b = [...document.querySelectorAll("button")].find(find);
+  if (b === undefined) throw new Error("no such button");
+  act(() => b.click());
+  await settle();
+};
+const sheet = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+
+const step = (id: number, startMs: number, over: Partial<Span> = {}): Span => ({
+  id,
+  kind: "tool.bash",
+  cat: "tools",
+  lane: "thread:devbox/t",
+  status: "ok",
+  label: "npm test",
+  startMs,
+  endMs: startMs + 60_000,
+  ...over,
+});
+const answerOf = (spans: Span[], over: Partial<TimeSpansOutput> = {}): TimeSpansOutput => ({ spans, coverage: { complete: true, gaps: [] }, ...over });
+
+it("asks for the picked role's findings and exactly the steps each one names", async () => {
+  const h = createHarness();
+  h.render({ now: NOW_0, initialFilters: { range: "week", compare: false, role: "reviewer" } });
+  await h.connect();
+  await pickTab("Insights");
+
+  const asked = h.take("time_insights");
+  expect(asked.input).toMatchObject({ filters: { role: "reviewer" } });
+  const finding = { rule: "slow_commands", message: "`npm test` ran twice", numbers: [], spanIds: [4, 9] } as const;
+  await h.answer(asked, { insights: [finding], role: "reviewer" });
+  expect(host.textContent).not.toContain("every role");
+
+  await press((b) => b.textContent === "Show 2 steps");
+  const list = h.take("time_spans");
+  expect(list.input).toMatchObject({ ids: [4, 9], filters: { role: "reviewer" } });
+  // An older workspace answers with the whole rule: only the finding's own steps are listed.
+  await h.answer(list, answerOf([step(4, 1_000), step(5, 2_000), step(9, 3_000)], { role: "reviewer" }));
+  expect(sheet()).toContain("2 steps");
+  expect(sheet()).not.toContain("every role");
+});
+
+it("says so when an older workspace sends every role's findings or steps", async () => {
+  const h = createHarness();
+  h.render({ now: NOW_0, initialFilters: { range: "week", compare: false, role: "reviewer" } });
+  await h.connect();
+  await pickTab("Insights");
+  await h.answer(h.take("time_insights"), makeInsights("Every role's finding"));
+  expect(host.textContent).toContain("They cover every role");
+
+  await h.answer(h.take("time_breakdown"), makeBreakdown(3_600_000));
+  await pickTab("Breakdown");
+  await press((b) => b.getAttribute("aria-label")?.startsWith("Running commands:") === true);
+  await h.answer(h.take("time_spans"), answerOf([step(1, 1_000)]));
+  expect(sheet()).toContain("1 step. They cover every role");
+});
+
+it("asks for one command's runs by name, lists them as they happened, and says when there are more", async () => {
+  // The list draws the rows that fit, and happy-dom lays nothing out.
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+  const h = createHarness();
+  h.render({ now: NOW_0, initialFilters: { range: "week", compare: false } });
+  await h.connect();
+  const b = makeBreakdown(3_600_000);
+  await h.answer(h.take("time_breakdown"), b);
+
+  const label = b.topCommands[0]?.label ?? "";
+  await press((x) => x.textContent.startsWith(label));
+  const list = h.take("time_spans");
+  expect(list.input).toMatchObject({ rule: "slow_commands", label });
+  expect((list.input as TimeSpansInput).filters).toBeUndefined();
+  // The ids follow when each step was reported, not when it began.
+  const late = NOW_0 - 3_600_000;
+  await h.answer(list, answerOf([step(1, late + 600_000, { label }), step(2, late, { label })], { nextAfterId: 2 }));
+  expect(sheet()).toContain("2 steps, the first of this period; it may have more");
+  expect(sheet()).not.toContain("the first 500");
+  // Their times, in the reader's zone.
+  const text = sheet();
+  expect(text.indexOf("04:00")).toBeGreaterThan(-1);
+  expect(text.indexOf("04:00")).toBeLessThan(text.indexOf("04:10"));
+});
+
+/** The order's two first pages: the fixture's own steps, the second page asked for by its cursor. */
+const pageOf = (input: unknown) => fixtureAnswers()("time_spans", { ...(input as TimeSpansInput), limit: 100 }) as TimeSpansOutput;
+
+it("keeps the drawn timeline when reading more steps fails, and reads on with Try again", async () => {
+  const h = createHarness();
+  h.render({ now: NOW_0, order: FIXTURE_ORDER });
+  await h.connect();
+  const first = h.take("time_spans");
+  await h.answer(first, pageOf(first.input));
+  expect(host.querySelector('[data-screen="time.timeline"]')).not.toBeNull();
+
+  await h.fail(h.take("time_spans"));
+  expect(host.querySelector('[data-screen="time.timeline.error"]')).toBeNull();
+  expect(host.querySelector('[data-screen="time.timeline"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Showing the steps read so far");
+
+  await press((b) => b.textContent === "Try again");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(h.pending.filter((p) => p.tool === "time_spans")).toHaveLength(1);
+});
+
+it("lights only the critical path's own steps, even when picked before they are read", async () => {
+  const h = createHarness();
+  h.render({ now: NOW_0, order: FIXTURE_ORDER });
+  await h.connect();
+  const breakdown = fixtureAnswers()("time_breakdown", { scope: { kind: "order", workstreamId: FIXTURE_ORDER }, since: "2026-10-11T00:00:00.000Z" }) as TimeBreakdownOutput;
+  await h.answer(h.take("time_breakdown"), breakdown);
+  await pickTab("Breakdown");
+  await press((b) => b.getAttribute("aria-label")?.startsWith("Running commands on the critical path") === true);
+
+  const all = fixtureAnswers()("time_spans", { scope: { kind: "order", workstreamId: FIXTURE_ORDER }, since: "2026-10-11T00:00:00.000Z", limit: 100_000 }) as TimeSpansOutput;
+  await h.answer(h.take("time_spans"), all);
+  const onPath = new Set(breakdown.criticalPath?.segments.flatMap((x) => (x.kind === "tool.bash" && x.spanId !== undefined ? [x.spanId] : [])));
+  const commands = all.spans.filter((x) => x.kind === "tool.bash");
+  expect(onPath.size).toBeGreaterThan(0);
+  expect(onPath.size).toBeLessThan(commands.length);
+  const lit = Number(/(\d+) spans? lit: Running commands on the critical path/u.exec(host.textContent)?.[1]);
+  expect(lit).toBeGreaterThan(0);
+  expect(lit).toBeLessThanOrEqual([...(breakdown.criticalPath?.segments ?? [])].filter((x) => x.spanId !== undefined).length);
+  expect(lit).toBeLessThan(commands.length);
 });

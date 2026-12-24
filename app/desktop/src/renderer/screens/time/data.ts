@@ -138,7 +138,11 @@ export const matchesBreakdownCache = (query: TimeQuery, input: TimeBreakdownInpu
 export const matchesInsightsCache = (query: TimeQuery, input: TimeInsightsInput): boolean => {
   const want = query.insights;
   if ((input.compare !== undefined) !== (want.compare !== undefined)) return false;
-  return sameScope(want.scope, input.scope) && sameWindow(query, want.since, want.until, input.since, input.until, false);
+  return (
+    sameScope(want.scope, input.scope) &&
+    sameFilters(want.filters, input.filters) &&
+    sameWindow(query, want.since, want.until, input.since, input.until, false)
+  );
 };
 
 /** Finds the newest cached answer for `tool` in the app's `queryClient` matching `match` (no extra store beside it). */
@@ -217,6 +221,9 @@ export interface TimeData {
   /** The open order's spans, by id; pages keep arriving until `spansDone`. */
   readonly spans: readonly Span[];
   readonly spansDone: boolean;
+  /** Every page is in: only then does a stretch without a step mean that nothing ran. */
+  readonly spansWhole: boolean;
+  /** Why the last read of them failed; the steps read before it stay. */
   readonly spansError?: string | undefined;
   /** What the hub knows is missing from those spans. */
   readonly spansCoverage?: Coverage | undefined;
@@ -394,6 +401,8 @@ export const useTimeData = (query: TimeQuery, activeTab: "timeline" | "breakdown
   const data = pages.data;
   const loaded = useMemo(() => data?.pages.flatMap((page) => page.spans) ?? noSpans, [data]);
   const done = data !== undefined && !hasNextPage;
+  // A read tried again keeps its old error until it answers.
+  const spansFailed = isError && !pages.isFetching;
 
   // Then, as the order's events arrive, only what changed: from just before the oldest open span (GPUI's rule).
   // Kept with the pages it was read onto, so a new query, or the pages read again (a reconnect), starts from them.
@@ -471,34 +480,50 @@ export const useTimeData = (query: TimeQuery, activeTab: "timeline" | "breakdown
     insightsDimmed,
     insightsRefreshError,
     spans,
-    spansDone: isError || done,
-    spansError: isError ? (failure(pages.error) as { error: string }).error : undefined,
+    spansDone: spansFailed || done,
+    spansWhole: done,
+    spansError: spansFailed ? failureText(pages.error) : undefined,
     spansCoverage: data?.pages.at(-1)?.coverage,
     spansReadMs: data === undefined ? undefined : Math.max(pages.dataUpdatedAt, toppedUp ?? 0),
   };
 };
 
-/** The spans a finding or a breakdown row links to: by rule or kind on the hub, narrowed here to a label or check. */
+/** The spans a finding or a breakdown row links to. An older hub narrows by rule and kind only, so the rest is checked here too. */
 export interface Linked {
   readonly title: string;
   readonly rule?: InsightRule;
   readonly kinds?: readonly SpanKind[];
   readonly label?: string;
   readonly check?: string;
+  /** Exactly these spans, as a finding or the critical path names them. */
+  readonly spanIds?: readonly number[];
   /** Spans already lit on the timeline: listed from here, never asked again by rule or kind. */
   readonly ids?: ReadonlySet<number>;
   /** When the list was opened: a hub answer read before then may describe a wait that has since ended. */
   readonly openedMs?: number;
 }
 
-export const linkedKeeps = (l: Linked, s: Span): boolean =>
-  (l.kinds === undefined || l.kinds.length === 0 || l.kinds.includes(s.kind)) &&
-  (l.label === undefined || s.label === l.label) &&
-  (l.check === undefined || s.extra?.check === l.check);
+/** Whether a span is one of those `l` links to. */
+export const keeperOf = (l: Linked): ((s: Span) => boolean) => {
+  if (l.spanIds !== undefined) {
+    const ids = new Set(l.spanIds);
+    return (s) => ids.has(s.id);
+  }
+  return (s) =>
+    (l.kinds === undefined || l.kinds.length === 0 || l.kinds.includes(s.kind)) &&
+    (l.label === undefined || s.label === l.label) &&
+    (l.check === undefined || s.extra?.check === l.check);
+};
+
+/** The role a span's time belongs to; undefined for a lane no agent ran in, as a PR's. */
+export const roleOf = (names: Names, s: Span): AgentRole | undefined =>
+  s.threadId === undefined ? undefined : names.leads.has(s.threadId) ? "lead" : names.threads.get(s.threadId)?.role;
+
+const byStart = (a: Span, b: Span): number => a.startMs - b.startMs || a.id - b.id;
 
 /** The spans a highlight lit, oldest first: what "List them" shows, never a fresh query that could differ. */
 export const litSpans = (spans: readonly Span[], ids: ReadonlySet<number>): Span[] =>
-  spans.filter((s) => ids.has(s.id)).sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+  spans.filter((s) => ids.has(s.id)).sort(byStart);
 
 /**
  * What a list's open spans run to: when the answer came (the hub's now then), never before the screen's own minute,
@@ -513,22 +538,36 @@ export const openSpansTo = (query: TimeQuery, readMs: number | undefined, nowMs:
 /** Whether a hub answer was read since the list opened; none read before can say a wait is still going on. */
 export const readSinceOpen = (readMs: number, openedMs: number | undefined): boolean => openedMs === undefined || readMs >= openedMs;
 
+export interface LinkedList {
+  readonly answer: Answer<Span[]> | undefined;
+  /** When the listed spans were read, which their open ones run to. */
+  readonly readMs: number | undefined;
+  /** The hub has more steps than it sent, so the list may not be all of them. */
+  readonly more: boolean;
+  /** A role was picked and the hub, an older one, sent every role's. */
+  readonly everyRole: boolean;
+}
+
 /**
- * The linked spans' list: the lit ones from `local` (read at `localReadMs`), else the hub's first page (500) for the
- * rule or kinds, read again when an earlier answer predates the list's opening. `readMs` is when the listed spans were
- * read, which their open ones run to.
+ * The linked spans' list, oldest first: the lit ones from `local` (read at `localReadMs`), else the hub's first page
+ * (500) of exactly what was asked, read again when an earlier answer predates the list's opening.
  */
 export const useLinked = (
   query: TimeQuery,
   linked: Linked | undefined,
   local: readonly Span[],
   localReadMs: number | undefined,
-): { readonly answer: Answer<Span[]> | undefined; readonly readMs: number | undefined } => {
+): LinkedList => {
   const layer = useDataLayer();
+  const role = query.breakdown.filters?.role;
   const input = {
     ...spansInput(query, undefined),
     ...(linked?.rule === undefined ? {} : { rule: linked.rule }),
     ...(linked?.kinds === undefined || linked.kinds.length === 0 ? {} : { kinds: [...linked.kinds] }),
+    ...(linked?.label === undefined ? {} : { label: linked.label }),
+    ...(linked?.check === undefined ? {} : { check: linked.check }),
+    ...(linked?.spanIds === undefined ? {} : { ids: [...linked.spanIds] }),
+    ...(role === undefined ? {} : { filters: { role } }),
   };
   const asks = linked !== undefined && linked.ids === undefined;
   const hub = useToolQuery("time_spans", input, { enabled: asks });
@@ -541,12 +580,14 @@ export const useLinked = (
     // `input` is in `inputKey`; one read per opening (or input) that an older answer would otherwise stand for.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, inputKey, linked?.openedMs, layer]);
-  if (linked === undefined) return { answer: undefined, readMs: undefined };
-  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: localReadMs };
+  if (linked === undefined) return { answer: undefined, readMs: undefined, more: false, everyRole: false };
+  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: localReadMs, more: false, everyRole: false };
   const a = current ? answerOf(hub) : undefined;
   return {
-    answer: a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a,
+    answer: a?.ok === true ? { ok: true, value: a.value.spans.filter(keeperOf(linked)).sort(byStart) } : a,
     readMs: a?.ok === true ? hub.dataUpdatedAt : undefined,
+    more: a?.ok === true && a.value.nextAfterId !== undefined,
+    everyRole: a?.ok === true && role !== undefined && a.value.role !== role,
   };
 };
 
