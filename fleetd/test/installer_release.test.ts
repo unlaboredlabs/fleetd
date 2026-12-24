@@ -239,12 +239,16 @@ test("with a second certificate listed, either key's release is taken; a list of
 
 test("without openssl the install line stops and names it; with no network it says so; neither installs anything", async () => {
   const r = release(signedRelease("0.9.905"));
-  // Every tool of this machine but openssl.
+  // Every tool of this machine but openssl. A name is linked once: /bin is often /usr/bin again, and a link there
+  // that points nowhere exists without `existsSync` saying so.
   const tools = join(r.dir, "tools");
   mkdirSync(tools);
+  const linked = new Set(["openssl"]);
   for (const dir of ["/usr/bin", "/bin"]) {
     for (const name of readdirSync(dir)) {
-      if (name !== "openssl" && !existsSync(join(tools, name))) symlinkSync(join(dir, name), join(tools, name));
+      if (linked.has(name)) continue;
+      linked.add(name);
+      symlinkSync(join(dir, name), join(tools, name));
     }
   }
   expect(Bun.which("openssl", { PATH: `${r.bin}:${tools}` })).toBeNull();
