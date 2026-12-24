@@ -440,7 +440,7 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("combobox", { name: "Workspace" })).toBeFocused();
     },
   },
-  { id: "connections", route: "#/connections", fixtures: ["connections-google-two", "connections-none", "connections-failed", "connections-fifteen", "connections-hosts-cloud"] },
+  { id: "connections", route: "#/connections", fixtures: ["connections-google-two", "connections-none", "connections-failed", "connections-fifteen", "connections-hosts-cloud"], check: checkConnectionRows },
   // One bot with a long name has them: each row still says what it is, with its button and menu inside the window.
   {
     id: "connections",
@@ -453,11 +453,9 @@ export const screens: readonly Screen[] = [
       expect(rows.length).toBe(3);
       for (const row of rows) {
         const of = await row.getAttribute("data-key");
-        const box = await row.boundingBox();
-        const menu = await row.locator("[data-act='menu']").boundingBox();
         expect((await row.locator("[data-act='open']").boundingBox())?.width ?? 0, `${String(of)}: its name's width`).toBeGreaterThan(30);
-        expect((menu?.x ?? Infinity) + (menu?.width ?? 0), `${String(of)}: its menu's right edge`).toBeLessThanOrEqual((box?.x ?? 0) + (box?.width ?? 0));
       }
+      await checkConnectionRows(page);
     },
   },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
@@ -494,6 +492,44 @@ export const screens: readonly Screen[] = [
 ];
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
+
+/** Every connection row with a "⋯" button keeps 8 px between the button and the row's edge, matching the mark at the left. */
+async function checkConnectionRows(page: Page) {
+  const rows = await page.locator("[data-screen='connections'] li[data-key]:has([data-act='menu'])").all();
+  if (rows.length === 0) return;
+  const firstBox = await rows[0]?.boundingBox();
+  if (firstBox) await page.mouse.move(firstBox.x + 80, firstBox.y + firstBox.height / 2);
+  try {
+    for (const row of rows) {
+      const of = String(await row.getAttribute("data-key"));
+      const [box, lead, menu] = await Promise.all([
+        row.boundingBox(),
+        row.locator(":scope > :first-child").boundingBox(),
+        row.locator("[data-act='menu']").boundingBox(),
+      ]);
+      expect(box, `${of}: row box`).not.toBeNull();
+      expect(lead, `${of}: mark box`).not.toBeNull();
+      expect(menu, `${of}: menu box`).not.toBeNull();
+      if (!box || !lead || !menu) continue;
+      const left = lead.x - box.x;
+      const right = box.x + box.width - (menu.x + menu.width);
+      const top = menu.y - box.y;
+      const bottom = box.y + box.height - (menu.y + menu.height);
+      expect(left, `${of}: mark's left inset`).toBeCloseTo(8, 0);
+      expect(right, `${of}: menu's right inset`).toBeCloseTo(left, 0);
+      if (Math.round(box.height) === 44) {
+        expect(top, `${of}: menu's top inset`).toBeCloseTo(8, 0);
+        expect(bottom, `${of}: menu's bottom inset`).toBeCloseTo(8, 0);
+      } else {
+        expect(top, `${of}: menu's top inset`).toBeGreaterThanOrEqual(7.5);
+        expect(bottom, `${of}: menu's bottom inset`).toBeGreaterThanOrEqual(7.5);
+        expect(Math.abs(top - bottom), `${of}: menu vertically centred`).toBeLessThanOrEqual(1);
+      }
+    }
+  } finally {
+    await page.mouse.move(0, 0);
+  }
+}
 
 const openHost = (page: Page, host: string) => page.locator(`[data-git-host='${host}']`).getByRole("button").first().click();
 
