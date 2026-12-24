@@ -3,8 +3,9 @@
 //!
 //! The items are this app's own (`sh.fleetd.native`), so today's app and this one never see each other's.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::model::KeyStore;
+use crate::model::{KeyStore, Trouble};
 use crate::seal::Secret;
 
 const SERVICE: &str = "sh.fleetd.native";
@@ -16,24 +17,48 @@ trait System {
     fn set(&self, id: &str, label: &str, key: &Secret) -> Result<(), Option<String>>;
     fn remove(&self, id: &str) -> Result<(), Option<String>>;
     fn there(&self) -> bool;
+    /// Somewhere to put a key, unlocked.
+    fn ready(&self) -> Result<(), Option<String>>;
 }
+
+/// Hears that the system asks the person for its store's password, and that it no longer does.
+pub type Asks = Arc<dyn Fn(bool) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Keys {
     dir: PathBuf,
+    asks: Asks,
 }
 
 impl Keys {
     /// `dir`: the app's data folder, for the file where there is no keyring.
-    pub fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path, asks: Asks) -> Self {
         Keys {
             dir: dir.join("keys"),
+            asks,
+        }
+    }
+
+    fn system(&self) -> platform::Store<'_> {
+        platform::Store(&*self.asks)
+    }
+
+    /// A key can be kept now: the store is there and unlocked, or there is none. Asked before a code that works once
+    /// is spent on a key with nowhere to go.
+    pub fn ready(&self) -> Result<(), Trouble> {
+        match self.system().ready() {
+            Ok(()) | Err(None) => Ok(()),
+            Err(Some(why)) => Err(Trouble {
+                code: "keyring".into(),
+                message: why,
+                fix: Some("Unlock your keyring and try again.".into()),
+            }),
         }
     }
 
     /// Where a key written now would go.
     pub fn store(&self) -> KeyStore {
-        if platform::Store.there() {
+        if self.system().there() {
             KeyStore::Keychain
         } else {
             KeyStore::File
@@ -41,7 +66,7 @@ impl Keys {
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Secret>, String> {
-        self.get_of(&platform::Store, id)
+        self.get_of(&self.system(), id)
     }
 
     fn get_of(&self, system: &impl System, id: &str) -> Result<Option<Secret>, String> {
@@ -63,7 +88,7 @@ impl Keys {
 
     /// `label`: what the system's own list of keys calls it.
     pub fn set(&self, id: &str, label: &str, key: &Secret) -> Result<KeyStore, String> {
-        self.set_of(&platform::Store, id, label, key)
+        self.set_of(&self.system(), id, label, key)
     }
 
     fn set_of(
@@ -90,14 +115,17 @@ impl Keys {
 
     pub fn remove(&self, id: &str) {
         let _ = std::fs::remove_file(self.dir.join(id));
-        let _ = platform::Store.remove(id);
+        let _ = self.system().remove(id);
     }
 }
 
 /// Takes a made-up key into this computer's store, back, and, unless `leave`, out of it again; what happened, in words.
 pub fn check(leave: bool) -> String {
     const ID: &str = "keys-check";
-    let keys = Keys::new(&std::env::temp_dir().join("fleetd-native-keys-check"));
+    let keys = Keys::new(
+        &std::env::temp_dir().join("fleetd-native-keys-check"),
+        Arc::new(|_| {}),
+    );
     let there = |k: Result<Option<Secret>, String>| k.map(|k| k.is_some());
     let made: Secret = "made-up, for a check".to_owned().into();
     let before = there(keys.get(ID));
@@ -126,9 +154,10 @@ mod platform {
 
     const NOT_FOUND: i32 = -25300;
 
-    pub struct Store;
+    /// The keychain asks by itself, and doesn't say so.
+    pub struct Store<'a>(pub &'a dyn Fn(bool));
 
-    impl System for Store {
+    impl System for Store<'_> {
         fn get(&self, id: &str) -> Result<Option<Secret>, Option<String>> {
             match keychain::get_generic_password(SERVICE, id) {
                 Ok(bytes) => Ok(String::from_utf8(bytes).ok().map(Secret::from)),
@@ -146,6 +175,9 @@ mod platform {
         fn there(&self) -> bool {
             true
         }
+        fn ready(&self) -> Result<(), Option<String>> {
+            Ok(())
+        }
     }
 }
 
@@ -154,24 +186,29 @@ mod platform {
     use super::{SERVICE, Secret, System};
     use crate::keyring::{self, Keyring};
 
-    pub struct Store;
+    pub struct Store<'a>(pub &'a dyn Fn(bool));
 
     fn attributes(id: &str) -> [(&str, &str); 2] {
         [("application", SERVICE), ("workspace", id)]
     }
 
-    impl System for Store {
+    impl System for Store<'_> {
         fn get(&self, id: &str) -> Result<Option<Secret>, Option<String>> {
-            keyring::words(Keyring::open().and_then(|mut k| k.get(&attributes(id))))
+            keyring::words(Keyring::open(self.0).and_then(|mut k| k.get(&attributes(id))))
         }
         fn set(&self, id: &str, label: &str, key: &Secret) -> Result<(), Option<String>> {
-            keyring::words(Keyring::open().and_then(|mut k| k.set(label, &attributes(id), key)))
+            keyring::words(
+                Keyring::open(self.0).and_then(|mut k| k.set(label, &attributes(id), key)),
+            )
         }
         fn remove(&self, id: &str) -> Result<(), Option<String>> {
-            keyring::words(Keyring::open().and_then(|mut k| k.remove(&attributes(id))))
+            keyring::words(Keyring::open(self.0).and_then(|mut k| k.remove(&attributes(id))))
         }
         fn there(&self) -> bool {
-            Keyring::open().is_ok()
+            Keyring::open(self.0).is_ok()
+        }
+        fn ready(&self) -> Result<(), Option<String>> {
+            keyring::words(Keyring::open(self.0).and_then(|mut k| k.ready().map(drop)))
         }
     }
 }
@@ -217,12 +254,15 @@ mod tests {
         fn there(&self) -> bool {
             self.0.borrow().is_some()
         }
+        fn ready(&self) -> Result<(), Option<String>> {
+            self.with(|_| ())
+        }
     }
 
     #[test]
     fn a_file_only_without_a_keyring() {
         let temp = Temp::new("keys");
-        let keys = Keys::new(&temp.0);
+        let keys = Keys::new(&temp.0, Arc::new(|_| {}));
         let system = Fake(RefCell::new(None));
         let (key, file) = (Secret::new("made-up"), keys.dir.join("w1"));
         let bytes = |k: Result<Option<Secret>, String>| k.unwrap().map(|k| k.bytes().to_vec());
