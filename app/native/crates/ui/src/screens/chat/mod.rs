@@ -414,13 +414,6 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// The link's own way to save, which no press takes any more: `files::save_as` does.
-pub(crate) fn saved(s: &mut App, _: &str, result: Result<(), String>) {
-    s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new("Saved the file", ""),
-        Err(why) => crate::kit::Toast::new("Couldn’t save the file", why),
-    });
-}
-
 /// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
 /// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {

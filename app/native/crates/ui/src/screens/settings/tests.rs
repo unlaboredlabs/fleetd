@@ -131,6 +131,45 @@ fn a_press_beside_the_sheet_closes_it_and_one_on_it_does_not() {
 }
 
 #[test]
+fn going_anywhere_else_closes_it() {
+    use crate::commands::{Command, run};
+    use crate::screens::Screen;
+    type Go = fn(&mut App, &mut Tx);
+    let there: [(&str, Go); 5] = [
+        ("a chat", |s, _| s.open_chat(s.bots[1].id.clone(), None)),
+        ("the chat that is open", |s, _| {
+            s.open_chat(s.bots[0].id.clone(), None)
+        }),
+        ("a screen", |s, _| s.turn(Screen::Updates)),
+        ("find", |s, tx| {
+            assert!(run(s, Command::Find, tx));
+        }),
+        ("the composer", |s, tx| {
+            assert!(run(s, Command::FocusComposer, tx));
+        }),
+    ];
+    for (name, go) in there {
+        let mut w = window(Page::Bots, of(true));
+        w.rt.update(|s, _| {
+            s.open_chat(s.bots[0].id.clone(), None);
+            show(s, Page::Bots);
+        });
+        w.frames();
+        assert!(w.there("settings.inside"));
+        w.rt.update(go);
+        w.frames();
+        assert!(!w.there("settings.inside"), "{name}");
+    }
+    // What stands over any screen leaves it.
+    let mut w = window(Page::Bots, of(true));
+    w.rt.update(|s, tx| {
+        run(s, Command::Palette, tx);
+    });
+    w.frames();
+    assert!(w.mine().open);
+}
+
+#[test]
 fn a_member_sees_no_page_of_an_admins() {
     let mut w = window(Page::General, of(false));
     assert!(w.there("page.Account") && !w.there("page.Audit"));
