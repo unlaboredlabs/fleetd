@@ -81,9 +81,23 @@ export type HubState =
  */
 export const WORKSPACE_DELETED = "This workspace was deleted.";
 
-/** The workspace's refusal (`refused`'s message) for a close's reason: its deletion as said, else the key refused. */
+/**
+ * The workspace's final word to someone taken out of it, or who left (the hub's auth/key_rules.ts, fleetd cloud's the
+ * same): close 4401 with this reason on an open link, and its refusal of the key on every dial after. No new code mends
+ * it, so the apps say whom to ask in place of Pair again.
+ */
+export const NOT_IN_WORKSPACE = "You're no longer in this workspace.";
+/** Whom to ask, after "You're no longer in …": the same words wherever it is said. */
+export const ASK_OWNER = "Ask its owner if that’s a mistake.";
+export const notInWords = (name: string): string => `You’re no longer in ${name}. ${ASK_OWNER}`;
+/** Whether the link ended because its person is no longer in the workspace. */
+export const notInWorkspace = (state: HubState | undefined): boolean => state?.phase === "refused" && state.message === NOT_IN_WORKSPACE;
+/** Whether the link ended for good, with nothing to pair or sign in to again: the workspace deleted, or its person out of it. */
+export const overHere = (state: HubState | undefined): boolean => notInWorkspace(state) || (state?.phase === "refused" && state.message === WORKSPACE_DELETED);
+
+/** The workspace's refusal (`refused`'s message) for a close's reason: its deletion or the person's removal as said, else the key refused. */
 export const refusedWords = (reason: string): string =>
-  reason.includes(WORKSPACE_DELETED.slice(0, -1)) ? WORKSPACE_DELETED : `The workspace refused the key${reason === "" ? "" : ` (${reason})`}.`;
+  reason.includes(NOT_IN_WORKSPACE.slice(0, -1)) ? NOT_IN_WORKSPACE : reason.includes(WORKSPACE_DELETED.slice(0, -1)) ? WORKSPACE_DELETED : `The workspace refused the key${reason === "" ? "" : ` (${reason})`}.`;
 
 export interface HubError {
   /** A hub ErrorCode (`invalid`, `forbidden`, `not_found`, …) or one of the shell's own: `timeout`, `offline`, `disconnected`. */

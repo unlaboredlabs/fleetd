@@ -3308,6 +3308,8 @@ export type ChatMessageEventData = {
   author: ChatAuthor;
   message?: ChatMessage;
   messageId: ChatMessageId;
+  /** Who wrote it, when a person did and `message` is left out: their app knows its own request by it. */
+  personId?: PersonId;
   projectRef: ProjectRef;
   seq: number;
   state: ChatMessageState;
@@ -4073,6 +4075,11 @@ export type CommandApprovalItem = {
   answeredAt?: Timestamp;
   /** The key name of the person who answered. */
   by?: string;
+  /**
+   * The person who said yes or no, once one did, on a workspace of several people: the card then stays in the chat as
+   * "Approved by Ada". Absent on a workspace of one, whose answered cards leave the chat.
+   */
+  byPerson?: PersonRef;
   exitCode?: number;
   /** Once it ran or failed: when the result came back. */
   finishedAt?: Timestamp;
@@ -10046,6 +10053,8 @@ export type ProjectSummary = {
    * it is brought back (`project_archive` with `archived: false`).
    */
   archivedAt?: Timestamp;
+  /** The person who archived it. Absent: its lead did, or it was archived before the workspace kept who. */
+  archivedBy?: PersonRef;
   /**
    * Its picture's id, from the hub, once a person gave it one (`project_avatar_set`): it changes with each new
    * picture, whose bytes come from `project_avatar_get`. Absent: its letters show.
@@ -14243,7 +14252,7 @@ export type WorkspaceUsageReview = {
   runs: number;
 };
 
-/** Settings › Workspace › Usage: for the workspace's owners and admins only. */
+/** Settings › Workspace › Usage, whole for the workspace's owners and admins only; a member's own device gets their own counts alone (`members` and `total`), nobody else's. */
 export type WorkspaceUsageOutput = {
   /** From when machines say what a run ran on: the first one known. Earlier ones are in no `billedUsd`. Absent: none yet. */
   billedSince?: Timestamp;

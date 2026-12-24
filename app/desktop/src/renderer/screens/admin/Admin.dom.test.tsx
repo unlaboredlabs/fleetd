@@ -43,6 +43,9 @@ const people: PeopleListOutput = {
   invites: [{ inviteId: "inv_aaaaaaaa", person: { personId: "p_dddddddd", name: "Dana Ito" }, state: "open", createdAt: AT, expiresAt: new Date(Date.now() + 6.5 * 86_400_000).toISOString(), createdBy: ref(sam) }],
   me: sam.personId,
 };
+/** What the workspace tells a member of its usage: their own row alone. */
+const counts = { agents: 1, agentMs: 60_000, approvals: 0, failed: 0, merged: 1, messages: 3, orders: 1, tokens: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1000, outputTokens: 200, valueUsd: 4.2 } };
+const ownUsage = { bots: [], days: [], members: [{ person: ref(bob), role: "member", counts }], total: counts };
 const LINK = "fleetd://pair?hub=http%3A%2F%2Fdevbox%3A4790&code=ABCD-2345";
 
 let host: HTMLDivElement;
@@ -102,6 +105,8 @@ const render = async (info: Partial<HubInfoOutput> | null, what: "page" | "sideb
           ? { version: "0.0.0", protocol: 1, busy: [], ...info }
           : tool === "people_list"
             ? people
+            : tool === "workspace_usage"
+            ? ownUsage
             : tool === "invite_create"
               ? {
                   invite: { inviteId: "inv_bbbbbbbb", person: { personId: "p_eeeeeeee", name: "Eve Park" }, state: "open", createdAt: AT, expiresAt: "2026-10-26T10:00:00.000Z" },
@@ -157,7 +162,7 @@ const render = async (info: Partial<HubInfoOutput> | null, what: "page" | "sideb
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
 it("tells a member who follows a link to a Hub page that it isn't theirs, and reads nothing of it", async () => {
-  for (const hash of ["#/settings/hub/people", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/prompts"]) {
+  for (const hash of ["#/settings/hub/usage", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/prompts"]) {
     window.location.hash = hash;
     await render({ me: bob, admin: false });
     expect(host.querySelector("[data-screen='settings.hub.denied']"), hash).not.toBeNull();
@@ -167,4 +172,18 @@ it("tells a member who follows a link to a Hub page that it isn't theirs, and re
   }
   expect(sent("people_list")).toEqual([]);
   expect(sent("claude_settings_get")).toEqual([]);
+});
+
+it("shows a member everyone's name and role, read only, and their own spending", async () => {
+  window.location.hash = "#/settings/hub/people";
+  await render({ me: bob, admin: false });
+  const row = (name: string) => host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
+  expect(row("Sam Rivera")?.textContent).toContain("Owner");
+  expect(row("Alice Chen")?.textContent).toContain("Admin");
+  expect(row("Bob Okafor")?.textContent).toMatch(/You.*Member/u);
+  // Nothing to press, and nobody's devices, accounts or invites.
+  expect(host.querySelectorAll("[data-screen='settings.hub.members'] button, [data-screen='settings.hub.members'] [role='combobox']").length).toBe(0);
+  expect(host.textContent).not.toMatch(/ThinkPad|device|Dana Ito|Invite someone/u);
+  for (const tool of ["claude_accounts_get", "github_app_get", "usage_status"]) expect(sent(tool), tool).toEqual([]);
+  expect(host.querySelector("[aria-label='Your spending']")?.textContent).toContain("$4.20 in the last 30 days");
 });

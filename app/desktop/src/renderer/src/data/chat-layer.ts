@@ -136,8 +136,9 @@ export const createChatActions = (
     });
 
   const readLatest = async (key: ProjectKey) => {
-    const generation = store.getState().generation;
-    if (loading.get(key) === generation) return;
+    const { generation, deletedBy } = store.getState();
+    // A deleted bot's page is empty: what was read stays on screen instead.
+    if (deletedBy?.[key] !== undefined || loading.get(key) === generation) return;
     loading.set(key, generation);
     // The chat is there from now: what streams and lands while the page is out is kept, and the page merges with
     // it (newer copy wins), so a reply finished meanwhile never goes back to the page's older streaming copy. Asked

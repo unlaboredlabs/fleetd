@@ -465,7 +465,8 @@ export const screens: readonly Screen[] = [
       await checkConnectionRows(page);
     },
   },
-  { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+  { id: "settings.hub.denied", route: "#/settings/hub/usage", fixtures: ["admin-member", "cloud-people-member"] },
+  { id: "settings.hub.members", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   { id: "settings.hub.usage", route: "#/settings/hub/usage", fixtures: ["usage-busy", "usage-self", "usage-quiet", "usage-one-model", "usage-empty", "usage-pending"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },

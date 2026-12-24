@@ -209,7 +209,7 @@ const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admi
 export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false, setups = false, endpoints = false, analytics = false): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
-      (administers || !isHubTab(o.tab)) &&
+      (administers || !isHubTab(o.tab) || o.key === "hub.people") &&
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
       (analytics || o.key !== "general.analytics") &&

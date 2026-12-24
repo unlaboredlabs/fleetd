@@ -41,6 +41,6 @@ const people = (base: Fixture, name: string, note: string, me: JsonObject, cloud
 
 export default defineGroup({
   fixtures: (base) => [
-    people(base("chat-empty"), "member", "A member of a cloud workspace: no People page, so no field and no invites.", bob),
+    people(base("chat-empty"), "member", "A member of a cloud workspace: People to read only, so no field and no invites.", bob),
   ],
 });

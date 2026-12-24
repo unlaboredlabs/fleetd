@@ -35,6 +35,8 @@ export interface Latest {
   readonly pending?: true | undefined;
   /** What it asks you, when it does: its question, or what its card is for. A notification says this. */
   readonly asks?: string | undefined;
+  /** The person its request waits on: anyone else's row names them. */
+  readonly waitsOn?: { readonly id: string; readonly name: string } | undefined;
 }
 
 const KEPT = "fleetd.sidebarLatest";
@@ -87,7 +89,7 @@ export const lineOf = (m: ChatMessage): string | null => {
   if (m.item?.kind === "command_approval") {
     // A proposed bot's card stays in the chat once answered, and the row says how it went, as the card does.
     const made = m.item.permission?.preview === undefined ? undefined : proposal(m.item.permission.preview);
-    return made === undefined ? "Asks for your approval" : flat(botLine(made, m.item));
+    return made === undefined ? (m.item.state === "open" ? "Asks for your approval" : null) : flat(botLine(made, m.item));
   }
   if (item === "secret_request") return "Asks for a secret";
   const text = mine ? (replyOf(m.text)?.body ?? m.text) : m.text;
@@ -159,7 +161,7 @@ export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Lates
       seq,
       ...(person === undefined ? {} : { person }),
       ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
-      ...(isPendingRequest(m) ? { pending: true as const } : {}),
+      ...(isPendingRequest(m) ? { pending: true as const, ...(m.for === undefined ? {} : { waitsOn: { id: m.for.personId, name: m.for.name } }) } : {}),
       ...(asks === undefined ? {} : { asks }),
     };
   }

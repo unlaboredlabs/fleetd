@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatItems, emptyChat, leadLaneId, leadRun, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatItems, deletedWords, emptyChat, leadLaneId, leadRun, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
 import { botOf } from "./botState";
 import { leadActivityOf } from "./turn";
 import { chatWakeIn } from "./wake";
@@ -522,5 +522,16 @@ describe("Session", () => {
     const s2 = reduce(s1, { t: "status", rows });
     const s3 = reduce(s2, { t: "status", rows: structuredClone(rows) });
     expect(s3).toBe(s2);
+  });
+});
+
+describe("a bot someone deletes while its chat is open", () => {
+  it("is held by who did it, which the machine's own removal after doesn't take back", () => {
+    const { hub, session } = setup();
+    const ada = { personId: "p_ada", name: "Ada" };
+    hub.link.frame({ t: "event", seq: 2, at: AT, type: "project.removed", ...REF, summary: "", data: { title: "Shop", by: ada } });
+    hub.link.frame({ t: "event", seq: 3, at: AT, type: "project.removed", ...REF, summary: "", data: { title: "Shop" } });
+    expect(session.state.deletedBy?.[KEY]).toEqual({ ...ada, bot: "Shop" });
+    expect(deletedWords(session.state.deletedBy?.[KEY], "p_max")).toBe("Ada deleted this bot");
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, moreWords } from "./lists";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, waitsOnOther } from "./lists";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -257,6 +257,17 @@ describe("a proposed bot's card", () => {
   });
 });
 
+it("the chats list says whom an open request waits on to everyone else", () => {
+  const ask = (state: string) =>
+    ({ messageId: "m1", projectRef: { machineId: "m1", projectId: "shop" }, seq: 1, author: "lead", state: "final", text: "", createdAt: AT, for: { personId: "p_max", name: "Max" }, item: { kind: "command_approval", requestId: "r1", machineId: "m1", state } }) as unknown as ChatMessage;
+  const line = (me: string, latest: readonly ChatMessage[]) =>
+    lists({ projects: { "m1/shop": { machineId: "m1", projectId: "shop", title: "Shop" } as unknown as ProjectSummary }, chatStates: {}, requests: [], billingHeld: {}, latest: { "m1/shop": latest }, me })?.chats[0]?.preview;
+  const open = [ask("open")];
+  expect(line("p_ada", open)).toBe("Waiting on Max");
+  expect(line("p_max", open)).toBe("Asks for your approval");
+  expect(line("p_ada", [ask("denied")])).toBe("");
+});
+
 describe("an approval whose fields hide or reorder text", () => {
   it("says so, and keeps each command word whole and quoted for the card to isolate", () => {
     const r: HumanRequest = {
@@ -347,5 +358,17 @@ describe("an approval the workspace closed", () => {
   it("says it expired, never that somebody said no", () => {
     expect(approvalOutcome({ state: "denied", by: "hub", note: "expired: the run ended" }, undefined).text).toBe("Expired");
     expect(approvalOutcome({ state: "denied", by: "human:Ada" }, undefined).text).toBe("Denied by Ada");
+  });
+  it("names the person who answered, not their device, on a workspace of several", () => {
+    const byPerson = { personId: "P2", name: "Ada" };
+    expect(approvalOutcome({ state: "ran", by: "human:Ada's iPhone", byPerson }, undefined).text).toBe("Approved by Ada");
+    expect(approvalOutcome({ state: "denied", by: "human:Ada's iPhone", byPerson }, undefined).text).toBe("Denied by Ada");
+  });
+  it("says whom an open one waits on to the others alone", () => {
+    const requests = [{ requestId: "Q1", for: { personId: "P3", name: "Max" } } as HumanRequest];
+    expect(waitsOnOther({ requests, me: "P2" }, "Q1")).toBe("Max");
+    expect(waitsOnOther({ requests, me: "P3" }, "Q1")).toBeUndefined();
+    expect(waitsOnOther({ requests, me: undefined }, "Q1")).toBeUndefined();
+    expect(waitsOnOther({ requests, me: "P2" }, "Q2")).toBeUndefined();
   });
 });

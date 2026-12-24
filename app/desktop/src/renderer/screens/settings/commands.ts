@@ -152,7 +152,8 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     run: () => go(toHash({ id: "settings", tab })),
   });
   const offAdmin = registerCommands([
-    hubPage("go:hub.people", "People", "Who is in the workspace, their roles, invites and spend limits", "hub.people", ["people", "members", "team", "invite", "roles", "remove", "spend limit"]),
+    // Every member's to read.
+    { ...hubPage("go:hub.people", "People", "Who is in the workspace, and their roles", "hub.people", ["people", "members", "team", "invite", "roles", "remove", "spend limit"]), enabled: () => true },
     hubPage("go:hub.usage", "Usage", "Time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
     hubPage("go:hub.billing", "Billing", "The plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
     hubPage("go:hub.signin", "Sign-in", "People: how people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),

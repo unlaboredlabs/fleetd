@@ -12,6 +12,7 @@
 import type { ServerWebSocket } from "bun";
 import { APP_CLOSE_RESTART, type AppClientMessage, type HubEvent, PROTOCOL_VERSION } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
+import { closeReason } from "../auth/key_rules.ts";
 import { VERSION } from "../../shared/version.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -398,20 +399,21 @@ export class AppWs {
    * Otherwise the caller it verifies as replaces the connection's, so a changed role or grant holds from the next
    * frame on, as the Rust hub verifies each call's key. A check that failed any other way keeps the connection.
    */
-  private keyRefused(conn: AppConn): boolean {
-    if (!conn.key) return false;
+  private keyRefused(conn: AppConn): string | undefined {
+    if (!conn.key) return undefined;
     try {
       conn.caller = this.hub.auth.verify(conn.key);
-      return false;
+      return undefined;
     } catch (error) {
-      if (!(error instanceof ToolError)) return false;
+      if (!(error instanceof ToolError)) return undefined;
       this.write(conn, JSON.stringify(errorFrame(error)));
-      return true;
+      return closeReason(error);
     }
   }
 
   private recheck(conn: AppConn): void {
-    if (!conn.closed && this.keyRefused(conn)) this.close(conn, CLOSE_UNAUTHORIZED, "unauthorized");
+    const refused = conn.closed ? undefined : this.keyRefused(conn);
+    if (refused !== undefined) this.close(conn, CLOSE_UNAUTHORIZED, refused);
   }
 
   private async snapshot(conn: AppConn, caller: Caller): Promise<void> {
@@ -483,12 +485,13 @@ export class AppWs {
       } catch (error) {
         const refusal = error instanceof ToolError ? error : (console.error("key check failed:", error), internalError());
         this.write(conn, JSON.stringify(errorFrame(refusal)));
-        this.close(conn, CLOSE_UNAUTHORIZED, "unauthorized");
+        this.close(conn, CLOSE_UNAUTHORIZED, closeReason(refusal));
       }
       return;
     }
     // Every frame goes on the key as it is now: one revoked from the CLI since the last recheck reads nothing more.
-    if (this.keyRefused(conn)) return this.close(conn, CLOSE_UNAUTHORIZED, "unauthorized");
+    const refused = this.keyRefused(conn);
+    if (refused !== undefined) return this.close(conn, CLOSE_UNAUTHORIZED, refused);
     const caller = conn.caller;
     if (!caller) {
       const notAuthed = new ToolError("forbidden", "Not authenticated.", "Send {t:auth,key} first.");

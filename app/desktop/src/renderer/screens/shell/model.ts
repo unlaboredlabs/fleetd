@@ -63,7 +63,7 @@ export interface MarksIn {
   /** The project on screen: never unread. */
   readonly open?: ProjectKey | null | undefined;
   /** Each chat's newest line, by "machineId/projectId" (latest.ts). */
-  readonly latest?: Readonly<Record<string, { readonly text: string; readonly at: string; readonly person?: { readonly id: string; readonly name: string } | undefined }>> | undefined;
+  readonly latest?: Readonly<Record<string, { readonly text: string; readonly at: string; readonly person?: { readonly id: string; readonly name: string } | undefined; readonly waitsOn?: { readonly id: string; readonly name: string } | undefined }>> | undefined;
   /** Who you are on this hub (hub_info's me): your own lines say "You:", a teammate's their first name. */
   readonly me?: string | undefined;
   /** The names the hub's people go by now, by person id (admin/names.ts): a teammate's line says the current one. */
@@ -120,7 +120,8 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
     const name = by === undefined ? "" : (marks.names?.get(by.id) ?? by.name);
     const who = by === undefined || latest?.text === "" ? "" : by.id === "" || by.id === marks.me || name === "" ? "You: " : `${name.split(/\s+/u)[0] ?? name}: `;
     const want = wantOf(r, marks);
-    const line = `${who}${latest?.text ?? ""}`;
+    const other = latest?.waitsOn !== undefined && marks.me !== undefined && latest.waitsOn.id !== marks.me ? latest.waitsOn : undefined;
+    const line = other !== undefined ? `Waiting on ${marks.names?.get(other.id) ?? other.name}` : `${who}${latest?.text ?? ""}`;
     // "No messages yet" only for a chat known to hold none; one not read yet (offline, the first moment) holds its line's
     // place, empty, rather than say Idle and change as it is read.
     const newest = line !== "" ? line : r.lastSeq === 0 ? "No messages yet" : latest === undefined ? undefined : "";

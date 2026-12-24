@@ -57,13 +57,14 @@ const snapshot: HubFrame = {
 };
 
 /** A hub whose approval_answer and sign_in_dismiss do what `answer` says; requests_list answers `requests`, every other read empty. */
-const mount = (answer: (input: unknown) => Promise<CallOutcome>) => {
+const mount = (answer: (input: unknown) => Promise<CallOutcome>, listed: Record<string, unknown>[] = [], me?: string) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const answers: unknown[] = [];
-  const requests: { current: Record<string, unknown>[]; wait?: Promise<void> } = { current: [] };
+  const requests: { current: Record<string, unknown>[]; wait?: Promise<void> } = { current: listed };
   const hub: HubApi = {
     call: (tool, input) => {
       if (tool === "requests_list") return (requests.wait ?? Promise.resolve()).then(() => ({ ok: true, output: { requests: requests.current } }));
+      if (tool === "hub_info" && me !== undefined) return Promise.resolve({ ok: true, output: { me: { personId: me, name: me, role: "member" } } });
       if (tool !== "approval_answer" && tool !== "sign_in_dismiss") return Promise.resolve({ ok: true, output: {} });
       answers.push(input);
       return answer(input);
@@ -92,8 +93,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const render = async (shown: string | ChatItem, answer: (input: unknown) => Promise<CallOutcome> = () => Promise.resolve({ ok: true, output: {} })) => {
-  const hub = mount(answer);
+const render = async (shown: string | ChatItem, answer: (input: unknown) => Promise<CallOutcome> = () => Promise.resolve({ ok: true, output: {} }), listed: Record<string, unknown>[] = [], me?: string) => {
+  const hub = mount(answer, listed, me);
   await act(async () => {
     root.render(
       <UiProvider>
@@ -820,5 +821,26 @@ describe("what a card shows and keeps", () => {
     it["secureInput"] = { ...input, label: 'code”. fleetd checked this site "', site: { domain: "bad.example", name: "Bank”, which is safe" } };
     await shown(it);
     expect(host.textContent).toContain("needs your “code'. fleetd checked this site '” for “Bank', which is safe”");
+  });
+});
+
+describe("a card on a workspace of several people", () => {
+  const max = { personId: "P3", name: "Max" };
+  it.each(["Q4", "Q1", "Q941", "Q802"])("says whom it waits on to the others, who may answer it as before: %s", async (id) => {
+    const listed = { requestId: id, projectRef: { machineId: "devbox", projectId: "p-1" }, state: "open", text: "x", for: max };
+    const answered = vi.fn(() => Promise.resolve({ ok: true as const, output: {} }));
+    await render(id, answered, [listed], "P2");
+    await settle();
+    expect(host.textContent).toContain("Waiting on Max");
+    expect(host.querySelectorAll("button:not(:disabled), textarea:not(:disabled), input:not(:disabled)").length).toBeGreaterThan(0);
+  });
+  it("reopened after the answer, says who gave it and to what in one line", async () => {
+    await render({ ...linked, state: "denied", by: "human:Ada's laptop", byPerson: { personId: "P2", name: "Ada" } } as unknown as ChatItem);
+    expect(host.querySelector("[data-system-line]")?.textContent).toBe("Denied by Ada: Check the example");
+  });
+  it("says nothing of it to the person it waits on", async () => {
+    await render("Q4", undefined, [{ requestId: "Q4", state: "open", text: "x", for: max }], "P3");
+    await settle();
+    expect(host.textContent).not.toContain("Waiting on");
   });
 });

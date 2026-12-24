@@ -160,8 +160,8 @@ export const useNotifications = (live: boolean): void => {
   }, [person]);
   const [onEvent] = useState(() => (event: HubEvent) => {
     if (forOthers(event, me.current)) return;
-    const finished = requests.see(event, (p) => selectLeadWorking(projectId(p))(store.getState()) === true);
-    const attention = finished ?? attentionEvent(event);
+    const mine = requests.see(event, (p) => selectLeadWorking(projectId(p))(store.getState()) === true, me.current);
+    const attention = mine ?? attentionEvent(event);
     if (attention === null) return;
     notifier.push(attention);
     // A long answer doesn't come with its event: a moment for its words to be read (latest.ts).
