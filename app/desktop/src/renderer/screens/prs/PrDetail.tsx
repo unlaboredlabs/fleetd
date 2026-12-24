@@ -8,11 +8,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectLiveAgents } from "../../src/data/selectors";
 import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow, ProjectRef } from "../../../shared/contracts";
-import { codeRuns, machineCode } from "../chat/format";
-import { Button, InlineCode, Markdown, StatusChip, Text, Tooltip, Truncate, cx, toast, type TextTone } from "../../ui";
+import { machineCode } from "../chat/format";
+import { Button, Markdown, StatusChip, Text, Tooltip, Truncate, cx, toast, type TextTone } from "../../ui";
 import { AgentRowLink } from "../agents/AgentsPane";
 import { readChangesAhead } from "./ahead";
-import { CheckIcon, ChecksMark } from "./Bits";
+import { CheckIcon, ChecksMark, WithCode } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
 import { Reviewers } from "./Reviewers";
@@ -89,11 +89,11 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   const data = query.data;
   const pr = data?.pr ?? row;
   const layer = useDataLayer();
-  // Changes' files and first lines are read once the pull request itself is here, so the switch shows them at once.
-  const known = data !== undefined;
+  // Changes' files are asked for with the pull request itself, so the switch shows them at once.
+  const live = useData((st) => st.fresh && st.hub.phase === "live");
   useEffect(() => {
-    if (known) void readChangesAhead(layer, { repo, number });
-  }, [layer, repo, number, known]);
+    if (live) void readChangesAhead(layer, { repo, number });
+  }, [layer, repo, number, live]);
 
   if (pr === undefined) {
     // Nothing held and no hub to ask: "Loading" would never finish.
@@ -422,15 +422,6 @@ function AtWork({ repo, number }: { repo: string; number: number }) {
         ))}
       </div>
     </Section>
-  );
-}
-
-/** The hub's words, with ids, keys and `code` set as code. */
-export function WithCode({ text }: { text: string }) {
-  return (
-    <>
-      {codeRuns(machineCode(text)).map((run, i) => (run.code ? <InlineCode key={i}>{run.text}</InlineCode> : run.text))}
-    </>
   );
 }
 

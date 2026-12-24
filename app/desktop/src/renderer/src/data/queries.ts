@@ -35,6 +35,9 @@ const FINAL_CODES = new Set(["invalid", "forbidden", "not_found"]);
 /** The link went, not the answer: the next connection asks again. */
 const CUT_OFF = new Set(["disconnected", "offline", "timeout"]);
 
+/** The workspace's own no to a read, or undefined when the link failed or nothing did. */
+export const refusedBy = (error: unknown): HubError | undefined => (error instanceof CallError && !CUT_OFF.has(error.error.code) ? error.error : undefined);
+
 /** How long a file's bytes stay cached once nothing shows them. */
 export const ATTACHMENT_GC_MS = 10_000;
 /**

@@ -463,6 +463,80 @@ describe("HubClient after a wake", () => {
     expect(client.state.phase).toBe("live");
   });
 
+  it("dials beside a link silent when the window comes back, and takes the new one as it opens", async () => {
+    const { hub, client } = asleep();
+    hub.answers = false;
+    const old = hub.events;
+    const inFlight = client.call({ tool: "x", input: {} });
+    const from = Date.now();
+    client.check();
+    vi.advanceTimersByTime(WAKE_PROBE_MS - 1);
+    expect(hub.urls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    // Beside it: what shows stays live, and the old link is still open.
+    expect(hub.urls).toHaveLength(2);
+    expect(hub.closedByClient).toBe(0);
+    expect(client.state.phase).toBe("live");
+    vi.advanceTimersByTime(135);
+    hub.ready(11);
+    await expect(inFlight).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
+    expect(hub.closedByClient).toBe(1);
+    expect(client.state.phase).toBe("live");
+    expect(Date.now() - from).toBeLessThan(QUIET_PONG_MS / 2);
+    // The stream picks up after the last event the dead link gave, and that one says nothing more.
+    expect(hub.sent.at(-1)).toEqual({ t: "events", cursor: 11 });
+    old?.onClose(1006, "");
+    vi.advanceTimersByTime(QUIET_PING_MS + QUIET_PONG_MS);
+    expect(hub.urls).toHaveLength(2);
+  });
+
+  it("keeps a slow link that answers before the new one opens, and the call in flight on it", async () => {
+    const { hub, client, states } = asleep();
+    hub.answers = false;
+    const old = hub.events;
+    const inFlight = client.call({ tool: "x", input: {} });
+    const id = hub.sent.at(-1)?.["id"];
+    client.check();
+    // Three seconds a round trip: the pong is in long before a new link's handshakes are.
+    vi.advanceTimersByTime(3000);
+    expect(hub.urls).toHaveLength(2);
+    old?.onHeard();
+    expect(hub.closedByClient).toBe(1);
+    // The one given up opening late changes nothing.
+    hub.open();
+    old?.onText(JSON.stringify({ t: "result", id, output: "done" }));
+    await expect(inFlight).resolves.toEqual({ ok: true, output: "done" });
+    expect(client.state.phase).toBe("live");
+    expect(states()).toEqual([]);
+    hub.answers = true;
+    vi.advanceTimersByTime(QUIET_PONG_MS);
+    expect(hub.urls).toHaveLength(2);
+  });
+
+  it("gives a silent link up as before when no new one gets through either", () => {
+    const { hub, client } = asleep();
+    vi.advanceTimersByTime(1);
+    hub.answers = false;
+    client.check();
+    vi.advanceTimersByTime(WAKE_PROBE_MS);
+    hub.close(1006);
+    expect(client.state.phase).toBe("live");
+    vi.advanceTimersByTime(QUIET_PONG_MS - WAKE_PROBE_MS);
+    expect(client.state).toMatchObject({ phase: "retrying", reason: expect.stringContaining("stopped answering") as string });
+  });
+
+  it("dials nothing beside a link that answers, or one busy with a file's piece", () => {
+    const { hub, client } = asleep();
+    client.check();
+    vi.advanceTimersByTime(WAKE_PROBE_MS);
+    hub.answers = false;
+    void client.call({ tool: "attachment_put", input: {}, timeoutMs: 120_000 });
+    client.check();
+    vi.advanceTimersByTime(QUIET_PONG_MS - 1);
+    expect(hub.urls).toHaveLength(1);
+    client.stop();
+  });
+
   it("redials a link that doesn't answer the unlock's ping, then as fast as after a wake", () => {
     const t = asleep();
     t.hub.answers = false;

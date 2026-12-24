@@ -1,8 +1,11 @@
 // The hub data the renderer sees: the /app protocol's own shapes, generated from crates/fleetd-contracts.
 import type { AppAnalytics, BrowserFrame, ChatDelta, FleetStatus, HubEvent, HubInfoOutput, LiveFrame, ScreenThumb } from "./contracts";
 
-/** A call's input as JSON, at most; the hub has no use for more, and main shouldn't buffer it (ipc.ts checks it). */
-export const MAX_CALL_INPUT_BYTES = 1024 * 1024;
+/**
+ * A call's input as JSON, at most; the hub has no use for more, and main shouldn't buffer it (ipc.ts checks it). Room
+ * for a file's last piece as base64 (transfer.ts's UP_LAST_PIECE_BYTES), well within the 32 MiB a frame may be.
+ */
+export const MAX_CALL_INPUT_BYTES = 12 * 1024 * 1024;
 
 export type { BrowserFrame, HubEvent, LiveFrame };
 
