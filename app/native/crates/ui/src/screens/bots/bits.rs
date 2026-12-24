@@ -7,7 +7,7 @@ use rune::{Cx, El, Icon, IntoPressHandler, Phase, TextEdit, Tx, col, el, row, te
 use super::super::settings::parts::{Tone, choice, words_button};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item};
+use crate::kit::{self, Item, Selects};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A field that narrows the list under it. Escape empties it; Return runs `enter`.
@@ -211,7 +211,7 @@ impl Told {
         let said = kit::said(t, &self.words, theme::md(), color);
         let (flip, again) = (self.flip.clone(), self.flip);
         let said = if self.open {
-            said.wrap().selectable(true)
+            said.wrap().selects(t)
         } else {
             let said = if self.lines == 1 { said.truncate() } else { said.wrap().max_lines(self.lines) };
             said.key(format!("{}.words", self.key)).on_press(move |s: &mut App| flip(s))

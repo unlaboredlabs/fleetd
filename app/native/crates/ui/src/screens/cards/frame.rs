@@ -10,6 +10,7 @@ use super::Own;
 use super::say::Say;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
+use crate::kit::Selects;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::{State, kit};
 
@@ -487,7 +488,7 @@ impl Paper<'_> {
             .border(1.0, t.hairline)
             .px(12.0)
             .py(8.0)
-            .child(say.build().selectable(true))
+            .child(say.build().selects(t))
     }
 
     pub fn button<M>(

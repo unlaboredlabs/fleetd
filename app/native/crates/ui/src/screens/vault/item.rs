@@ -12,7 +12,7 @@ use super::model::{self, Field, Sort};
 use super::{After, Body, HIDE, SHOWN, Sheet, Sheeted, activity, bot_title, dialog, form, machine};
 use crate::State as App;
 use crate::icons;
-use crate::kit::{self, Kind, Menu, Toast};
+use crate::kit::{self, Kind, Menu, Selects, Toast};
 use crate::screens::settings::parts::{
     Kept, Leaf, Tone, card, leaf, live, note, notice, said, setting, words_button,
 };
@@ -259,7 +259,7 @@ fn value_row(cx: &Cx<App>, open: &Open, field: &'static Field, shows: bool, copi
     let shown = open.shown.as_ref().filter(|shown| !shown.away(cx.window_focused()));
     let value = match (shown, &open_value) {
         (_, Some(value)) if value.is_empty() => text("Empty").font(theme::sm()).color(t.quiet),
-        (_, Some(value)) => text(value.clone()).font(mono).color(t.text).wrap().selectable(true),
+        (_, Some(value)) => text(value.clone()).font(mono).color(t.text).wrap().selects(t),
         (Some(shown), _) => match value_of(&shown.values, field) {
             // Not selectable, so Copy alone brings it to the clipboard, and says there that it is a secret.
             Some(value) => text(value).font(mono).color(t.text).wrap().secure().revealed(true),

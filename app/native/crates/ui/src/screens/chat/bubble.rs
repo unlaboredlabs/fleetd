@@ -9,7 +9,7 @@ use super::{Look, blocks, picture, reply, rows};
 use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Menu, item};
+use crate::kit::{self, Item, Menu, Selects, item};
 use crate::screens::files;
 use crate::screens::panel::pins;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
@@ -348,7 +348,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
             text(part.text.trim().to_string())
                 .font(rune::TextStyle::new(size, 400.0).lh(size * 1.25))
                 .color(t.text)
-                .selectable(true),
+                .selects(t),
         );
     }
     let flips = &s.screens.chat.flips;
