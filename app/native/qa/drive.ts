@@ -1,7 +1,7 @@
 // The real app in a window, driven as a person would over Rune's inspect socket, on a data folder of its own.
 //
 //   cargo build -p fleetd-native --features rune/tooling,rune/json,rune/headless
-import { mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
@@ -15,9 +15,11 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
   const socket = join(home, `s${String(Date.now() % 100_000)}`);
   // Cloud sign-in is offered, and never reached.
   const accounts = process.env.FLEETD_NATIVE_ACCOUNTS ?? "http://127.0.0.1:9";
+  // The app runs once per person: with a runtime folder of its own, a run doesn't hand over to another one's app.
+  chmodSync(home, 0o700);
   const app = Bun.spawn(["sh", "-c", 'ulimit -c 0; exec "$0" "$@" 2>>out', program, "--theme", theme, "--inspect-socket", socket], {
     cwd: home,
-    env: { ...process.env, HOME: home, FLEETD_NATIVE_HOME: join(home, "data"), FLEETD_NATIVE_ACCOUNTS: accounts, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" },
+    env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEETD_NATIVE_HOME: join(home, "data"), FLEETD_NATIVE_ACCOUNTS: accounts, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" },
     stdout: "ignore",
   });
   const line = await (async () => {

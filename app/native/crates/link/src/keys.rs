@@ -21,6 +21,29 @@ trait System {
     fn ready(&self) -> Result<(), Option<String>>;
 }
 
+/// This computer's own store; a test never sees it, and has files alone.
+struct Own<'a>(platform::Store<'a>);
+
+const HERE: Result<(), Option<String>> = if cfg!(test) { Err(None) } else { Ok(()) };
+
+impl System for Own<'_> {
+    fn get(&self, id: &str) -> Result<Option<Secret>, Option<String>> {
+        HERE.and_then(|()| self.0.get(id))
+    }
+    fn set(&self, id: &str, label: &str, key: &Secret) -> Result<(), Option<String>> {
+        HERE.and_then(|()| self.0.set(id, label, key))
+    }
+    fn remove(&self, id: &str) -> Result<(), Option<String>> {
+        HERE.and_then(|()| self.0.remove(id))
+    }
+    fn there(&self) -> bool {
+        HERE.is_ok() && self.0.there()
+    }
+    fn ready(&self) -> Result<(), Option<String>> {
+        HERE.and_then(|()| self.0.ready())
+    }
+}
+
 /// Hears that the system asks the person for its store's password, and that it no longer does.
 pub type Asks = Arc<dyn Fn(bool) + Send + Sync>;
 
@@ -39,8 +62,8 @@ impl Keys {
         }
     }
 
-    fn system(&self) -> platform::Store<'_> {
-        platform::Store(&*self.asks)
+    fn system(&self) -> impl System {
+        Own(platform::Store(&*self.asks))
     }
 
     /// A key can be kept now: the store is there and unlocked, or there is none. Asked before a code that works once

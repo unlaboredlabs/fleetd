@@ -17,6 +17,7 @@ use rune::{Cx, El, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
+use crate::screens::{self, Screen};
 use crate::theme::{self, Weight, radius};
 
 type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
@@ -46,6 +47,8 @@ pub struct Toast {
 
 const STAYS: f64 = 6.0;
 const STAYS_WITH_ACTION: f64 = 8.0;
+/// The composer's room at the chat's end, with one line in it.
+const COMPOSER: f32 = 76.0;
 
 thread_local! {
     /// What the toasts that went unused still have to run. A newer one is put in the place of an older by a plain
@@ -238,6 +241,8 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .child(words)
         .child(buttons.child(cross))
         .transition(theme::pop(cx.is_reduced_motion()));
+    // Over the composer, never on its Send and Stop.
+    let chat = s.open.is_some() && screens::shown(s) == Screen::Chat;
     Some(
         col()
             .key("toasts")
@@ -245,6 +250,7 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .w(w)
             .h(h)
             .padding(16.0)
+            .pb(if chat { COMPOSER } else { 16.0 })
             .items_end()
             .justify_end()
             .child(t.menu_lift(card)),

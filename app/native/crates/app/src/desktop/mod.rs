@@ -7,6 +7,7 @@ mod links;
 mod menu;
 mod notify;
 mod place;
+mod presence;
 mod program;
 
 use std::cell::RefCell;
@@ -20,6 +21,7 @@ use rune::{
 use rune_notify::Identity;
 use ui::State;
 use ui::commands;
+use ui::screens::settings;
 
 use crate::{crash, dirs};
 use notify::Change;
@@ -49,6 +51,7 @@ struct Desk {
     /// The end of quiet hours a thread waits for.
     alarm: i64,
     asked: bool,
+    presence: presence::Presence,
     place: place::Place,
     /// When it last moved, until that is saved.
     moved: Option<Instant>,
@@ -130,6 +133,7 @@ pub fn restore(s: &mut State) {
 
 pub fn add(app: App<State>) -> App<State> {
     commands::by_program(program::run);
+    settings::test_by(|| rune_notify::post(&notify::test()));
     let _ = rune_notify::register(&Identity::new(crate::APP_ID, "fleetd native"));
     let handle = app.handle();
     desk(|d| d.app = Some(handle.clone()));
@@ -146,6 +150,8 @@ pub fn add(app: App<State>) -> App<State> {
             }
             if let Some(bot) = lead.bot {
                 s.open_chat(bot, lead.message);
+            } else if lead.id == notify::TEST {
+                settings::show_at(s, settings::Page::General, "notifications", tx);
             }
             settle(s, tx);
         });
@@ -155,7 +161,10 @@ pub fn add(app: App<State>) -> App<State> {
     desk(|d| d.place = was.unwrap_or_default());
     let app = place::open(app, was)
         .on_focus(|s, focused, tx| {
-            desk(|d| d.focused = focused);
+            desk(|d| {
+                d.focused = focused;
+                d.presence.focused(focused, tx);
+            });
             settle(s, tx);
         })
         .on_open_url(|s, url, _| {
@@ -233,6 +242,7 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let moves = ui::poll(s, now, tx);
+    desk(|d| d.presence.poll(s, tx));
     settle(s, tx);
     moves
 }

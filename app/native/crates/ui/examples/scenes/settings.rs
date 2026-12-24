@@ -3,6 +3,7 @@
 use link::calls::settings::{About, Heard};
 use ui::State;
 use ui::screens::settings::{self, Page};
+use ui::screens::updates::Step;
 
 use crate::fixture;
 
@@ -15,10 +16,16 @@ fn on(s: &mut State, page: Page) {
         without: Vec::new(),
     };
     settings::heard(s, Heard::About(about));
+    s.screens.updates.version = "0.1.42".into();
+    s.screens.updates.step = Step::Current;
     settings::show(s, page);
 }
 
 pub const ALL: &[crate::Scene] = &[
     ("settings-general", |s| on(s, Page::General)),
+    ("settings-update", |s| {
+        on(s, Page::General);
+        s.screens.updates.step = Step::Ready("0.1.43".into());
+    }),
     ("settings-bot", |s| on(s, Page::Bot)),
 ];

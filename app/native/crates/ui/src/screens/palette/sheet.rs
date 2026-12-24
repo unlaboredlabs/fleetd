@@ -1,6 +1,6 @@
 //! Every shortcut this app has, read from the one list of commands.
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Shortcut, Tx, col, row, text};
 
 use super::{close, float};
 use crate::State;
@@ -49,8 +49,12 @@ fn parts(s: &State) -> Vec<Part> {
         out.push(Part { name, rows });
     }
     let own = |title: &str, keys: &[&str]| {
-        let keys = keys.iter().map(|k| k.to_string()).collect();
-        (title.to_string(), keys)
+        // "mod+enter" as this system writes it; "↑" as it is.
+        let show = |k: &&str| {
+            k.parse::<Shortcut>()
+                .map_or(k.to_string(), |s| s.menu_display())
+        };
+        (title.to_string(), keys.iter().map(show).collect())
     };
     out.push(Part {
         name: "Messages",
@@ -65,11 +69,20 @@ fn parts(s: &State) -> Vec<Part> {
         rows: vec![
             own("Move the Selection", &["↑", "↓"]),
             own("Run It", &["Enter"]),
+            own("Show Its Other Actions", &["mod+k"]),
+            own("Back From the Actions", &["Esc", "Backspace"]),
         ],
     });
     out.push(Part {
+        name: "Find in Chat",
+        rows: vec![own(
+            "To the Older One, the Newer One",
+            &["Enter", "shift+enter"],
+        )],
+    });
+    out.push(Part {
         name: "Anywhere",
-        rows: vec![own("Close the Menu or Sheet", &["Esc"])],
+        rows: vec![own("Close the Menu, Panel or Sheet", &["Esc"])],
     });
     out.retain(|p| !p.rows.is_empty());
     out
