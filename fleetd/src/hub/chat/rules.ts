@@ -176,6 +176,24 @@ export function asksQuestion(text: string, parts?: ChatMessage["parts"]): boolea
   return questionParts(text, questionBubbles(text, parts)).length > 0;
 }
 
+/**
+ * A lead message's parts once it waits for no answer: each card it asked with is dismissed, each question in words asks
+ * no more. Undefined when it asks nothing.
+ */
+export function asksOver(m: Pick<ChatMessage, "text" | "parts">): ChatMessage["parts"] {
+  const parts = m.parts ?? [{ start: 0, end: m.text.length }];
+  const asks = new Set(questionParts(m.text, parts).map((q) => q.part));
+  if (asks.size === 0) return undefined;
+  return parts.map((p, i) => (!asks.has(i) ? p : p.block ? { ...p, dismissed: true } : { ...p, reply: "info" as const }));
+}
+
+/** The first thing lead message `m` still asks, in its own words: a card's question, else the bubble that asks. */
+export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string {
+  const parts = m.parts ?? [{ start: 0, end: m.text.length }];
+  const part = parts[questionParts(m.text, parts)[0]?.part ?? 0];
+  return part?.block?.kind === "ask" ? part.block.question : m.text.slice(part?.start, part?.end);
+}
+
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
 
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";

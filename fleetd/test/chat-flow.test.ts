@@ -80,6 +80,42 @@ test("the first request overtakes the hello: its answer clears the opening quest
 
 const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
 
+test("a question the lead takes back closes with the message that says so: card, words, banner and dot, with no wake", async () => {
+  const { call, hub, done } = withFlow();
+  try {
+    const wakes: unknown[] = [];
+    leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+    const c = chat(hub);
+    const card = c.add(PROJECT, { author: "lead", text: `[reply:info] One thing first.\n\n${askCard("Where does the list live?")}`, nudge: "Pick one" }).message;
+    const words = c.add(PROJECT, { author: "lead", text: "[reply:ask] Tell me the sender's name" }).message;
+    const other = c.add(PROJECT, { author: "lead", text: "[reply:ask] Which colour?" }).message;
+    // The lead's state names each by its id, with the words that close it.
+    const state = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(state).toContain("[closes <its id>]");
+    expect(state).toContain(`- ${card.messageId} Where does the list live?`);
+    expect(state).toContain(`- ${words.messageId} Tell me the sender's name`);
+
+    const back = c.add(PROJECT, { author: "lead", text: `[reply:info] [closes ${card.messageId}] No need to answer where the list lives: I found it.\n\n[closes ${words.messageId}] [reply:info] The name was in the settings.` }).message;
+    expect(back.text).toBe("No need to answer where the list lives: I found it.\n\nThe name was in the settings.");
+    expect(c.byId(card.messageId)?.parts?.[1]).toMatchObject({ dismissed: true });
+    expect(c.byId(card.messageId)?.nudge?.cleared).toBe("expired");
+    expect(c.waitingPage(PROJECT, undefined, undefined, 10).messages.map((m) => m.messageId)).toEqual([other.messageId]);
+    expect(leads(hub).wakes.digestToSend(PROJECT).text).not.toContain("Where does the list live?");
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+
+    // One bubble may take a question back and ask another; an id that is no open question closes nothing.
+    const again = c.add(PROJECT, { author: "lead", text: `[closes ${other.messageId}] [closes m999] [reply:ask] Forget the colour: which size?` }).message;
+    expect(c.waitingPage(PROJECT, undefined, undefined, 10).messages.map((m) => m.messageId)).toEqual([again.messageId]);
+    c.add(PROJECT, { author: "lead", text: `[closes ${again.messageId}] Medium it is.` });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    const history = await call(human, "chat_history", { projectRef: PROJECT });
+    expect(history.state.needsYou).toBe(false);
+    expect(wakes).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
 test("dismissing an ask clears Needs you, persists without a human answer and wakes the lead once", async () => {
   const { call, hub, done } = withFlow();
   const wakes: unknown[] = [];

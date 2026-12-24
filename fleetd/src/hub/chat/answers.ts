@@ -9,18 +9,20 @@ import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.
  * line breaks before, between and after them, which all go: up to the bubble's first other character. A comma before
  * them goes too: what an older hub left of `[m1], [m2]` when it cut only the first.
  */
-const MARKERS = /^\s*(?:,\s*)?(?:\[(?:m[1-9][0-9]*|reply:ask|reply:info)\][ \t]*,?\s*)+/u;
+const MARKERS = /^\s*(?:,\s*)?(?:\[(?:m[1-9][0-9]*|reply:ask|reply:info|closes m[1-9][0-9]*)\][ \t]*,?\s*)+/u;
 const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
+/** A question of its own the lead takes back, or answers itself, in the bubble this opens. */
+const CLOSES_ID = /\[closes (m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's opening markers in either order: the messages it answers and whether it asks for a reply. */
-export function bubbleMarker(bubble: string): { cut: number; messageIds: string[]; reply?: ChatPart["reply"] } | undefined {
+/** A bubble's opening markers in any order: the messages it answers, whether it asks for a reply, and the lead's own questions it closes. */
+export function bubbleMarker(bubble: string): { cut: number; messageIds: string[]; closes: string[]; reply?: ChatPart["reply"] } | undefined {
   const hit = MARKERS.exec(bubble);
   if (!hit) return undefined;
   const reply = hit[0].includes("[reply:ask]") ? "ask" : hit[0].includes("[reply:info]") ? "info" : undefined;
-  return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), reply };
+  return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), closes: [...hit[0].matchAll(CLOSES_ID)].map((m) => m[1] as string), reply };
 }
 
 export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
@@ -140,6 +142,12 @@ export function openIds(messages: readonly ChatMessage[]): Set<string> {
     }
   }
   return out;
+}
+
+/** The lead's own questions a message's bubbles take back (`[closes m12]`), each once. Read before `markAnswers` strips them. */
+export function closedIds(m: Pick<ChatMessage, "text" | "parts">): string[] {
+  const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
+  return [...new Set(bubbles.flatMap((p) => (p.block !== undefined ? [] : (bubbleMarker(m.text.slice(p.start, p.end))?.closes ?? []))))];
 }
 
 /** The ids `m`'s bubbles open with, in order: what a store reads before `markAnswers`, where its reads are async. */

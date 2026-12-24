@@ -33,7 +33,7 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { addressedIds, closedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
 import { askWaits } from "./asks.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
@@ -41,6 +41,7 @@ import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
 import {
   AGENT_PER_MINUTE,
+  asksOver,
   ATTACHMENTS_MAX,
   CHAT_NUDGES_MAX,
   CHAT_OPEN_ITEMS_MAX,
@@ -357,7 +358,7 @@ export class Chat {
   private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
     if (m.author !== "lead" || m.state !== "final") return;
     if (m.history !== undefined) {
-      if (m.history === "lead_message" && m.text.includes("[reply:")) markAnswers(m, () => undefined);
+      if (m.history === "lead_message" && /\[(?:reply:|closes m)/.test(m.text)) markAnswers(m, () => undefined);
       return;
     }
     const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
@@ -461,6 +462,7 @@ export class Chat {
   add(r: ProjectRef, n: NewMessage): { message: ChatMessage; created: boolean } {
     const { message, created } = this.insertQuiet(r, n);
     if (created) {
+      this.takenBack(message, n.text ?? "");
       if (
         message.history === undefined &&
         (message.author === "human" ||
@@ -918,6 +920,7 @@ export class Chat {
       this.put(message);
       out = message;
     }
+    this.takenBack(out, final);
     this.announce(out);
     this.mirrorMentionReply(out);
     return out;
@@ -1044,7 +1047,7 @@ export class Chat {
       r.machineId,
       r.projectId,
     ).filter(isWaitingChatItem);
-    const questions = waitingQuestions(this.asked(r));
+    const questions = this.questions(r);
     const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
     const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
     const messages = after === undefined ? range.slice(-limit) : range.slice(0, limit);
@@ -1612,6 +1615,32 @@ export class Chat {
     const over = Math.max(others.length + 1 - CHAT_NUDGES_MAX, 0);
     for (const old of others.slice(0, over)) this.clearNudge(old, "replaced");
     return { reason, at: this.nowTs() };
+  }
+
+  /** The lead's questions still waiting for an answer in the chat, oldest first. */
+  questions(r: ProjectRef): ChatMessage[] {
+    return waitingQuestions(this.asked(r));
+  }
+
+  /**
+   * The lead's own questions its message `said`, as it wrote it (`text`), takes back or answers itself (`[closes m12]`):
+   * they wait for no answer, nor for a look. One that no longer waits, or isn't the lead's, stays as it is.
+   */
+  private takenBack(said: ChatMessage, text: string): void {
+    if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
+    const ids = closedIds({ text, parts: partsOf(text) });
+    for (const { messageId, seq } of ids.length === 0 ? [] : this.questions(said.projectRef)) {
+      if (!ids.includes(messageId) || seq >= said.seq) continue;
+      const changed = this.update(messageId, (m) => {
+        const parts = asksOver(m);
+        if (parts === undefined) return false;
+        m.parts = parts;
+        if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";
+        m.updatedAt = isoMs(Math.max(this.now(), (parseMs(m.updatedAt ?? m.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (changed) this.announce(changed);
+    }
   }
 
   dismissAsk(message: ChatMessage, part: number): boolean {
