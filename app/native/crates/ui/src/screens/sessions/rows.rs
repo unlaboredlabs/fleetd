@@ -5,7 +5,7 @@ use link::model::BotId;
 use rune::{Align, Cx, El, SurfaceFit, Tx, col, el, row as line, text};
 
 use super::model::{self, Stands};
-use super::wall::{digits, tone};
+use super::wall::{digits, rim, tone};
 use super::{act, now};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
@@ -66,7 +66,7 @@ pub fn small(s: &App, cx: &mut Cx<App>, x: &Session, (w, h): (f32, f32)) -> Opti
     let t = theme::of(cx);
     let pixels = s.screens.sessions.feed.small(&x.id)?;
     let edge = if Stands::of(x) == Stands::Asking { t.warning.alpha(0.7) } else { t.hairline };
-    let frame = el().size(w, h).radius(radius::XS).fill(t.inset).border(1.0, edge);
+    let frame = el().size(w, h).radius(radius::XS).fill(t.inset).child(rim(radius::XS, edge));
     Some(if model::is_phone(model::kind(x)) {
         frame.pixels_fit(&pixels, SurfaceFit::Fit)
     } else {

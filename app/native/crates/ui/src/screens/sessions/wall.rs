@@ -409,7 +409,7 @@ impl Look<'_> {
             );
         };
         let edge = if stands == Stands::Asking && !small { t.warning.alpha(0.5) } else { t.hairline };
-        let frame = frame.fill(t.inset).border(1.0, edge).group_border(t.border);
+        let frame = frame.fill(t.inset);
         let shown = if model::is_phone(kind) {
             let (pw, ph) = pixels.size();
             let tall = if small { h - 6.0 } else { h - 16.0 };
@@ -419,19 +419,25 @@ impl Look<'_> {
                 el().size(across, tall)
                     .radius(round)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
-                    .border(1.0, t.border),
+                    .child(rim(round, t.border)),
             )
         } else {
             frame
                 .pixels_fit(&pixels, SurfaceFit::Fill)
                 .surface_anchor(Align::Center, Align::Start)
         };
+        let shown = shown.child(rim(round, edge).group_border(t.border));
         if stands.is_live() {
             shown
         } else {
             shown.grayscale(0.6).opacity(if t.dark { 0.55 } else { 0.72 })
         }
     }
+}
+
+/// The edge of a picture, over it: a border of the picture's own is drawn under it.
+pub(super) fn rim(round: f32, edge: Color) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().radius(round).border(1.0, edge)
 }
 
 pub(super) fn kind_icon(kind: &Kind) -> &'static rune::Icon {
