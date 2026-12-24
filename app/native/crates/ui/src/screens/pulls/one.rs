@@ -27,7 +27,7 @@ pub fn view(s: &App, cx: &Cx<App>, name: &Name, look: Look) -> El {
     let live = matches!(s.conn, Conn::Live { .. });
     let held = s.open.as_ref().and_then(|b| s.screens.pulls.bots.get(b));
     let pull = held.and_then(|h| h.named(name));
-    let page = col().w_full().h_full();
+    let page = col().key("pull").w_full().h_full();
     let number = match name {
         Name::Known(p) => p.number,
         Name::Number(n) => *n,
@@ -62,7 +62,7 @@ pub fn view(s: &App, cx: &Cx<App>, name: &Name, look: Look) -> El {
     let tools = tools(s, cx, r, one, changes, live);
     let page = page.child(top(look, Some(tools))).child(head(r, one, look));
     if changes {
-        return page.child(note(t, "The changes show here soon.".into(), None));
+        return page.child(super::diff::view(s, cx, &pull, one, look));
     }
     let rest = match one {
         Some(one) => rest(s, cx, r, one, kept.expect("one was read of it"), look),
@@ -113,7 +113,7 @@ fn retry(look: Look, pull: &Pull) -> El {
     Button::new(look.t, look.still, "pull.retry", "Retry", Kind::Secondary, again).build()
 }
 
-fn note(t: &Theme, says: String, retry: Option<El>) -> El {
+pub(super) fn note(t: &Theme, says: String, retry: Option<El>) -> El {
     row()
         .w_full()
         .flex_wrap()
@@ -131,14 +131,17 @@ fn top(look: Look, tools: Option<Vec<El>>) -> El {
         .icon(&icons::CHEVRON_LEFT);
     row()
         .w_full()
+        .flex_wrap()
         .items_center()
         .min_h(32.0)
         .pt(4.0)
         .px(8.0)
         .child(back.build())
-        .child(el().grow(1.0))
         .children(
-            tools.map(|tools| row().items_center().gap(4.0).children(tools)),
+            tools.map(|tools| {
+            let row = row().items_center().justify_end().grow(1.0).gap(4.0);
+            row.children(tools)
+        }),
         )
 }
 
@@ -167,10 +170,8 @@ fn tools(
         let hurry = kit::button(cx, "pull.urgent", words, Kind::Quiet, hurry);
         all.push(hurry.busy(busy).disabled(!live).build().help(help));
     }
-    let toggle = |s: &mut App, tx: &mut Tx| {
-        let Some(held) = super::here(s) else { return };
-        held.route.changes = !held.route.changes;
-        super::sync(s);
+    let toggle = move |s: &mut App, tx: &mut Tx| {
+        super::changes(s, !changes, s.screens.pulls.side);
         tx.instant();
     };
     let kind = if changes { Kind::Secondary } else { Kind::Quiet };
@@ -207,10 +208,10 @@ pub(super) fn chip(t: &Theme, tone: Tone, word: &str) -> El {
     let (mark, color) = match tone {
         Tone::NeedsYou => (t.warning, t.text),
         Tone::Failed => (t.danger, t.danger),
-        Tone::Working => (t.text, t.text),
-        Tone::Quiet => (t.quiet, t.text),
-        Tone::Idle => (t.faint, t.text),
-        Tone::Done => (t.success, t.text),
+        Tone::Working => (t.text, t.quiet),
+        Tone::Quiet => (t.quiet, t.quiet),
+        Tone::Idle => (t.faint, t.quiet),
+        Tone::Done => (t.success, t.quiet),
     };
     let style = if tone == Tone::NeedsYou {
         theme::xs().strong()

@@ -77,9 +77,10 @@ pub fn fold<M>(
 
 /// One quiet line where a list's own rows would be, when it has none and something follows.
 pub fn note(t: &Theme, words: impl Into<String>) -> El {
-    row()
-        .w_full()
-        .pt(12.0)
-        .px(8.0)
-        .child(text(words.into()).font(theme::sm().lh(20.0)).color(t.quiet).wrap())
+    row().w_full().pt(12.0).px(8.0).child(
+        text(words.into())
+            .font(theme::sm().lh(20.0))
+            .color(t.quiet)
+            .wrap(),
+    )
 }

@@ -43,11 +43,7 @@ pub fn empty<S>(
                         .color(t.text)
                         .role("heading"),
                 )
-                .children(
-                    (!line.is_empty()).then(|| words(line).font(theme::md()).color(t.quiet)),
-                )
-                .children(
-                    (!actions.is_empty()).then(|| row().gap(8.0).mt(12.0).children(actions)),
-                ),
+                .children((!line.is_empty()).then(|| words(line).font(theme::md()).color(t.quiet)))
+                .children((!actions.is_empty()).then(|| row().gap(8.0).mt(12.0).children(actions))),
         )
 }

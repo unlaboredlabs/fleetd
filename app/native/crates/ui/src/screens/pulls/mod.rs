@@ -1,7 +1,9 @@
 //! Pull requests, their reviews and the merge train.
 
 mod band;
+mod changes;
 mod council;
+mod diff;
 mod list;
 mod model;
 mod one;
@@ -16,6 +18,9 @@ use link::calls::pulls::{Act, Agent, Answer, Ask, Change, Heard, List, One, Pull
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
+use self::changes::Changes;
+pub use self::diff::{diff, want_diff};
+use self::diff::Of;
 use self::model::{Item, Moving, same};
 use super::panel::Tab;
 use super::{Part, Place};
@@ -151,6 +156,9 @@ struct Kept {
     notes: bool,
     steps: bool,
     chosen: Option<Chosen>,
+    changes: Changes,
+    /// Files that a page elsewhere shows by themselves.
+    alone: Vec<Changes>,
 }
 
 /// What a person said to a review that stopped.
@@ -177,6 +185,8 @@ impl Kept {
 
 /// Reads kept before the longest unused goes: a diff can be megabytes.
 const KEEP: usize = 24;
+/// Of so many of them the changes are kept too.
+const KEEP_CHANGES: usize = 4;
 
 #[derive(Default)]
 pub struct State {
@@ -191,6 +201,10 @@ pub struct State {
     /// Marked urgent or put back, and not answered yet.
     acting: Vec<Pull>,
     amend: Option<reviewers::Amend>,
+    /// Changes stand side by side, for as long as the app runs: each opens the way the last was read.
+    side: bool,
+    /// The file last gone to from the list of files.
+    file: Option<(Pull, usize)>,
     band: band::Band,
 }
 
@@ -208,6 +222,10 @@ impl State {
             let open = self.opened.0.as_ref().map(|o| &o.1);
             let old = self.kept.iter().position(|k| Some(&k.0) != open);
             self.kept.remove(old.unwrap_or(0));
+        }
+        let old = self.kept.len().saturating_sub(KEEP_CHANGES - 1);
+        for (_, kept) in &mut self.kept[..old] {
+            (kept.changes, kept.alone) = Default::default();
         }
         self.kept.push(one);
         &mut self.kept.last_mut().expect("just put").1
@@ -277,6 +295,13 @@ fn sync(s: &mut App) {
     let watch = (bot != p.watched).then(|| bot.clone());
     let show = (open != p.opened).then(|| open.clone());
     (p.watched, p.opened) = (bot, open);
+    let shown = p.opened.0.as_ref().map(|o| o.1.clone());
+    let side = p.side;
+    if let Some((_, kept)) = p.kept.iter_mut().find(|k| Some(&k.0) == shown.as_ref())
+        && kept.changes.side != side
+    {
+        kept.changes.lay(side);
+    }
     if let Some(bot) = watch {
         s.send(Ask::Watch(bot).into());
     }
@@ -296,6 +321,15 @@ fn open(s: &mut App, pull: Option<Pull>, tx: &mut Tx) {
     held.route.open = pull.map(Name::Known);
     sync(s);
     tx.instant();
+}
+
+/// Its changes rather than its page, and those side by side or in one column.
+pub fn changes(s: &mut App, on: bool, side: bool) {
+    s.screens.pulls.side = side;
+    if let Some(held) = here(s) {
+        held.route.changes = on;
+    }
+    sync(s);
 }
 
 /// Changes what is kept of the one on show.
@@ -371,13 +405,36 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
             // Its checks stand in a card of the list.
             p.bots.values_mut().for_each(|h| h.version += 1);
+            // Its changes come before they are asked for; turned to them, the link reads them itself.
+            let kept = p.kept(&pull);
+            let new = kept.is_some_and(|k| k.one.is_some() && !k.changes.read);
+            let page = matches!(&p.opened, (Some(o), false) if o.1 == pull);
+            if new && page {
+                s.send(Ask::Read(Read::Files(pull, 0)).into());
+            }
         }
         Heard::Agents(pull, answer) => {
             if let Ok(all) = answer {
                 p.keep(&pull).agents = all;
             }
         }
-        Heard::Files(..) | Heard::Diff(..) => {}
+        Heard::Files(pull, from, answer) => {
+            let side = p.side;
+            let c = &mut p.keep(&pull).changes;
+            c.side = side;
+            c.files(from, answer);
+            let more = if c.behind() { c.want_files() } else { None };
+            let of = Of::all(pull);
+            of.send(s, more);
+            of.ask(s);
+        }
+        Heard::Diff(pull, path, from, answer) => {
+            let kept = p.keep(&pull);
+            kept.changes.lines(&path, from, &answer);
+            for c in &mut kept.alone {
+                c.lines(&path, from, &answer);
+            }
+        }
         Heard::Did(pull, act, answer) => did(s, &pull, act, answer),
     }
 }
@@ -429,15 +486,19 @@ fn lone(s: &App, bot: &BotId) {
     }
 }
 
-/// The panel's Shipping tab, in whatever width it gets.
-pub fn tab(s: &App, cx: &mut Cx<App>) -> El {
-    s.screens.pulls.band.settle(cx);
-    let look = Look {
+fn look(s: &App, cx: &Cx<App>) -> Look {
+    Look {
         t: theme::of(cx),
         now: s.shell.now.unwrap_or_else(|| cx.unix_ms()),
         h24: cx.uses_24_hour_time(),
         still: cx.is_reduced_motion(),
-    };
+    }
+}
+
+/// The panel's Shipping tab, in whatever width it gets.
+pub fn tab(s: &App, cx: &mut Cx<App>) -> El {
+    s.screens.pulls.band.settle(cx);
+    let look = look(s, cx);
     let held = s.open.as_ref().and_then(|b| s.screens.pulls.bots.get(b));
     match held.and_then(|h| h.route.open.as_ref()) {
         Some(name) => one::view(s, cx, name, look),

@@ -15,9 +15,9 @@ const lines = (text: readonly string[], old = 1, fresh = 1): Any[] => {
   return text.map((line) => {
     const words = line.slice(1);
     if (line.startsWith("@")) {
-      const at = /-(\d+).*\+(\d+)/u.exec(line);
+      const at = /-(\d+)[^+]*\+(\d+)[^@]*@@ ?(.*)/u.exec(line);
       [o, n] = [Number(at?.[1] ?? o), Number(at?.[2] ?? n)];
-      return { kind: "hunk", text: line };
+      return { kind: "hunk", old: o, new: n, text: at?.[3] ?? "" };
     }
     if (line.startsWith("+")) return { kind: "add", new: n++, text: words };
     if (line.startsWith("-")) return { kind: "del", old: o++, text: words };

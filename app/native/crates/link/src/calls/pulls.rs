@@ -371,9 +371,10 @@ pub struct Area {
 }
 
 impl Area {
-    fn read(&mut self, desk: &mut dyn Desk<Self>, read: Read) {
+    /// One on its way isn't asked twice; `moved` since, it goes out again once it is here.
+    fn read(&mut self, desk: &mut dyn Desk<Self>, read: Read, moved: bool) {
         if let Some(on) = self.flying.iter_mut().find(|f| f.0 == read) {
-            on.1 = true;
+            on.1 |= moved;
             return;
         }
         let (tool, input) = match &read {
@@ -433,23 +434,23 @@ impl Area {
             return;
         };
         if self.flying.swap_remove(i).1 {
-            self.read(desk, read.clone());
+            self.read(desk, read.clone(), false);
         }
     }
 
-    /// Reads what is on show, of what moved.
-    fn show(&mut self, desk: &mut dyn Desk<Self>, moved: Moved) {
+    /// Reads what is on show, of these; `again` what is on its way already.
+    fn show(&mut self, desk: &mut dyn Desk<Self>, moved: Moved, again: bool) {
         if let Some(bot) = self.list.clone().filter(|_| moved.list) {
-            self.read(desk, Read::List(bot.clone(), None));
+            self.read(desk, Read::List(bot.clone(), None), again);
             if moved.changes {
-                self.read(desk, Read::Train(bot));
+                self.read(desk, Read::Train(bot), again);
             }
         }
         if let Some((bot, pull)) = self.open.clone().filter(|_| moved.one) {
-            self.read(desk, Read::One(pull.clone()));
-            self.read(desk, Read::Agents(bot, pull.clone()));
+            self.read(desk, Read::One(pull.clone()), again);
+            self.read(desk, Read::Agents(bot, pull.clone()), again);
             if self.changes && moved.changes {
-                self.read(desk, Read::Files(pull, 0));
+                self.read(desk, Read::Files(pull, 0), again);
             }
         }
     }
@@ -462,7 +463,7 @@ impl Area {
         self.resting = true;
         desk.later(REST, Tag::Rested);
         let moved = std::mem::take(&mut self.moved);
-        self.show(desk, moved);
+        self.show(desk, moved, true);
     }
 }
 
@@ -481,7 +482,7 @@ impl super::Area for Area {
         match ask {
             Ask::Watch(bot) => {
                 self.list = bot;
-                self.show(desk, Moved { one: false, ..ALL });
+                self.show(desk, Moved { one: false, ..ALL }, false);
             }
             Ask::Open(open, changes) => {
                 let more = self.open == open && changes && !self.changes;
@@ -491,13 +492,13 @@ impl super::Area for Area {
                     // Turned to its changes: only those are new.
                     Some((_, pull)) if more => {
                         let files = Read::Files(pull.clone(), 0);
-                        self.read(desk, files);
+                        self.read(desk, files, false);
                     }
-                    Some(_) if !same => self.show(desk, Moved { list: false, ..ALL }),
+                    Some(_) if !same => self.show(desk, Moved { list: false, ..ALL }, false),
                     _ => {}
                 }
             }
-            Ask::Read(read) => self.read(desk, read),
+            Ask::Read(read) => self.read(desk, read, false),
             Ask::Act(pull, act) => {
                 let (tool, input) = match &act {
                     Act::Urgent(on) => ("pr_priority", of(&pull).bool("urgent", *on)),
@@ -572,7 +573,7 @@ impl super::Area for Area {
                 let out = answer.map(drop).map_err(|e| words(&e));
                 desk.say(Heard::Did(pull, act, out));
                 // What it did shows at once, or what is true instead.
-                self.show(desk, Moved { changes: false, ..ALL });
+                self.show(desk, Moved { changes: false, ..ALL }, true);
             }
             Tag::Rested => {}
         }
@@ -593,7 +594,7 @@ impl super::Area for Area {
 
     fn connected(&mut self, desk: &mut dyn Desk<Self>, resumed: bool) {
         if std::mem::take(&mut self.lost) || !resumed {
-            self.show(desk, ALL);
+            self.show(desk, ALL, true);
         }
     }
 

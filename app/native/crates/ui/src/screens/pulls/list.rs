@@ -275,13 +275,9 @@ fn opens(el: El, t: &'static Theme, pull: Pull) -> El {
 fn pull(r: &Row, look: Look) -> El {
     let t = look.t;
     let (is_open, meta) = (words::open(r), model::meta(r));
-    let (style, color) = if is_open {
-        (theme::md().medium(), t.text)
-    } else {
-        (theme::md(), t.quiet)
-    };
+    let color = if is_open { t.text } else { t.quiet };
     let title = text(words::title(r).into_owned())
-        .font(style)
+        .font(theme::md())
         .color(color)
         .wrap()
         .max_lines(2)
@@ -442,6 +438,7 @@ fn card(s: &App, m: &Moving, named: bool, look: Look) -> El {
         .child(text(m.word()).font(theme::xs().medium()).color(t.text));
     let n = m.members.len();
     let top = row()
+        .min_h(20.0)
         .items_center()
         .gap(12.0)
         .px(8.0)

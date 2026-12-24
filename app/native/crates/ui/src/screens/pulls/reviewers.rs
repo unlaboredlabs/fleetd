@@ -136,10 +136,18 @@ pub fn line(cx: &Cx<App>, r: &Row, a: &Assigned, live: bool) -> El {
     };
     let change = live.then(|| button(cx, "pull.reviewers", "Change reviewers", Kind::Secondary, open));
     row()
+        .w_full()
         .flex_wrap()
         .items_center()
         .gaps(4.0, 8.0)
-        .child(text(names(a)).font(theme::sm()).color(t.quiet).wrap())
+        .child(
+            text(names(a))
+                .font(theme::sm())
+                .color(t.quiet)
+                .wrap()
+                .min_w(0.0)
+                .max_w_frac(1.0),
+        )
         .children(change.map(|c| c.build()))
 }
 
@@ -376,7 +384,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             .disabled(problem.is_some())
             .build(),
     ];
-    
+
     let d = Dialog {
         title: "Change reviewers".into(),
         words: Some(format!(

@@ -163,9 +163,12 @@ fn only_what_is_on_show_and_moved_is_read_again() {
     assert!(tools(&t).is_empty() && t.table.later.is_empty(), "it rests");
 
     t.ask(Ask::Watch(None));
+    // Rested on, then opened: it is on its way already.
+    t.ask(Ask::Read(Read::One(pull())));
     t.ask(Ask::Open(Some((bot(), pull())), false));
     assert_eq!(tools(&t), ["pr_get", "agents_list"]);
     settle(&mut t);
+    assert!(tools(&t).is_empty());
     t.ask(Ask::Open(Some((bot(), pull())), true));
     assert_eq!(tools(&t), ["pr_files"]);
     settle(&mut t);
