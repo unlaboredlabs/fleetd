@@ -762,9 +762,9 @@ impl Owner for App {
         self.told(conn);
     }
 
-    fn ready(&mut self, io: &mut Io<Tag>, features: Vec<String>) {
+    fn ready(&mut self, _: &mut Io<Tag>, features: Vec<String>) {
         if let Some(space) = &mut self.space {
-            space.ready(io, features);
+            space.ready(features);
         }
     }
 
@@ -791,12 +791,6 @@ impl Owner for App {
 
     fn frame(&mut self, io: &mut Io<Tag>, kind: &str, frame: Json<'_>) {
         self.areas.frame(io, kind, frame);
-    }
-
-    fn delta(&mut self, _: &mut Io<Tag>, delta: Json<'_>) {
-        if let Some(space) = &mut self.space {
-            space.delta(delta);
-        }
     }
 
     fn answer(&mut self, io: &mut Io<Tag>, tag: Tag, answer: Result<Json<'_>, CallError>) {

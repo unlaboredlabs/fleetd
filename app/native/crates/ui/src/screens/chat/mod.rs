@@ -141,14 +141,19 @@ impl State {
     }
 
     /// A message was put in place or grew.
-    pub(crate) fn touched(&mut self, message: &Message, grew: bool) {
+    /// The message says something else now: its row is built again.
+    pub(super) fn redraw(&mut self, message: &Message) {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
+    }
+
+    pub(crate) fn touched(&mut self, message: &Message) {
+        self.redraw(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
             self.outbox.remove(id);
         }
-        if !grew && self.away && !message.mine {
+        if self.away && !message.mine {
             self.missed += 1;
         }
     }
@@ -433,15 +438,10 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
                 let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
-                let row = memo(format!("m.{key}"), (state, env), || {
+                memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
-                });
-                // What I send is whole when it comes; an answer grows by its words.
-                if m.streaming {
-                    row.streaming(true)
-                } else {
-                    row.arrives_whole()
-                }
+                })
+                .arrives_whole()
             }
             Row::Relays { from, to, first } => {
                 let all = &s.messages[from..to];

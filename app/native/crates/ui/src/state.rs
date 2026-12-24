@@ -121,12 +121,6 @@ impl State {
                     .retain(|m| m.seq == 0 || !seqs.contains(&m.seq));
                 crate::screens::chat::refresh(self);
             }
-            Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
-                if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
-                    m.text.push_str(&append);
-                    self.screens.chat.touched(m, true);
-                }
-            }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Saved { attachment, result } => {
                 crate::screens::chat::saved(self, &attachment, result);
@@ -168,7 +162,7 @@ impl State {
             self.cards.posted(item);
         }
         self.meet(message.person.as_ref().and_then(|p| p.picture.clone()));
-        self.screens.chat.touched(&message, false);
+        self.screens.chat.touched(&message);
         let sent = self.messages.partition_point(|m| m.seq != 0);
         let same = |m: &Message| m.client_id.is_some() && m.client_id == message.client_id;
         if let Some(i) = self.messages[sent..].iter().position(same) {

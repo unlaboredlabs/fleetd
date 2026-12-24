@@ -150,52 +150,59 @@ fn show_goes_to_the_card_that_waits() {
 }
 
 #[test]
-fn an_answer_is_as_tall_as_its_words_while_it_grows() {
+fn stop_stands_only_on_a_turn_that_answers_me() {
     let id = BotId {
         machine: "devbox".into(),
         project: "a".into(),
     };
-    let mut s = State::default();
-    s.apply(Event::Bots(vec![Bot {
-        id: id.clone(),
-        ..Bot::default()
-    }]));
-    s.apply(Event::Opened(id.clone()));
-    let words = "Here's the plan for the receipts, step by step. Two agents are already on the first part.\n\n## 1. Dates and totals\n\nThe receipt shows the date and the total on one line, and on a narrow screen the date wraps under the total. The writer is moving them onto two lines, with the total right-aligned so the amounts line up.\n\n- en-GB: 19 Oct 2026\n- de-DE: 19.10.2026\n\n";
-    let answer = |text: String, streaming| Event::Message {
+    let bots = |working| {
+        Event::Bots(vec![Bot {
+            id: id.clone(),
+            working,
+            ..Bot::default()
+        }])
+    };
+    let says = |seq: u64, mine| Event::Message {
         bot: id.clone(),
         message: Box::new(Message {
-            id: "m1".into(),
-            seq: 1,
-            text,
-            streaming,
+            id: format!("m{seq}"),
+            seq,
+            mine,
+            text: "Words".into(),
             ..Message::default()
         }),
     };
-    // A few letters at a time, as they come.
-    let whole: Vec<char> = words.repeat(8).chars().collect();
-    let mut pieces = whole.chunks(40).map(String::from_iter);
+    let (link, asked) = std::sync::mpsc::channel();
+    let mut s = State {
+        link: Some(link),
+        ..State::default()
+    };
+    s.apply(bots(true));
+    s.apply(Event::Opened(id.clone()));
+    s.apply(says(1, false));
     let mut rt = Runtime::new(s, ui::view, (900.0, 600.0), Env::new(false, 1.0));
-    rt.frame(0.0);
-    rt.state
-        .apply(answer(pieces.next().unwrap_or_default(), true));
-    rt.invalidate();
-    rt.frame(0.1);
-    for append in pieces {
-        rt.state.apply(Event::Delta {
-            bot: id.clone(),
-            id: "m1".into(),
-            append,
-        });
+    let shown = |rt: &mut Runtime<State>, events: Vec<Event>| {
+        events.into_iter().for_each(|e| rt.state.apply(e));
         rt.invalidate();
         rt.frame(0.1);
+        rt.frame(1.0);
+        rt.presented("stop").is_some()
+    };
+    // Its own turn, an agent's news: nothing here changes.
+    assert!(!shown(&mut rt, vec![]));
+    // Mine, and it stays when the first words of the answer are there.
+    assert!(shown(&mut rt, vec![says(2, true)]));
+    assert!(shown(&mut rt, vec![says(3, false)]));
+
+    // Pressed twice it asks once, and stands until the turn is over.
+    let at = rt.presented("stop").expect("it").0;
+    for _ in 0..2 {
+        rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+        rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+        rt.frame(0.1);
     }
-    let tall = |rt: &Runtime<State>| rt.presented("say.m1.0").expect("the bubble").0[3];
-    rt.frame(2.0);
-    let grown = tall(&rt);
-    rt.state.apply(answer(words.repeat(8), false));
-    rt.invalidate();
-    rt.frame(0.1);
-    rt.frame(2.0);
-    assert_eq!(grown, tall(&rt));
+    let asked = asked.try_iter();
+    let stops = asked.filter(|c| matches!(c, Command::Stop(_)));
+    assert_eq!(stops.count(), 1);
+    assert!(!shown(&mut rt, vec![bots(false)]));
 }

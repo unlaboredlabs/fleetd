@@ -163,10 +163,6 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     if wide {
         return body;
     }
-    // Still in a line of its own: by itself in the column a growing bubble is measured far too tall.
-    if m.streaming {
-        return row().max_w_full().child(body);
-    }
     let time = text(words::clock(m.at, l.h24))
         .font(theme::xs().features("'tnum' 1"))
         .color(t.quiet)

@@ -249,8 +249,6 @@ pub fn heard(s: &mut State, event: Event, tx: &mut Tx) {
             desk(|d| d.notices.set_quiet(windows));
             release(s, tx);
         }
-        // Words as they stream: nothing the desktop shows.
-        Event::Delta { .. } => s.apply(event),
         event => {
             s.apply(event);
             settle(s, tx);

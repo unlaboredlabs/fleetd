@@ -37,7 +37,13 @@ thread_local! {
 
 pub fn read(name: &str) -> Vec<u8> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/fixtures");
-    std::fs::read(format!("{dir}/{name}.json")).expect("a fixture of today's app")
+    // One at a path of its own is that file, as for today's app.
+    let file = if name.starts_with('/') {
+        name.into()
+    } else {
+        format!("{dir}/{name}.json")
+    };
+    std::fs::read(file).expect("a fixture of today's app")
 }
 
 /// The state right after a start with this fixture, `open` (a part of its title) on show.
@@ -118,11 +124,13 @@ pub fn load(name: &str, open: &str) -> State {
             _ => {}
         }
     }
-    // What came in while it was recorded: whole messages are history here, the one being written comes while the
-    // window is open, and its words after it.
-    let mut written = Vec::new();
+    // What came in while it was recorded is history here, up to the first frame that waits a second or more: from there on
+    // it comes while the window is open. A message being written isn't shown, as in the link.
+    let (mut later, mut t) = (Vec::new(), 0.0);
     for frame in &frames {
-        let Some(raw) = at(Json::parse_str(frame).unwrap(), "event.data.message") else {
+        let frame = Json::parse_str(frame).unwrap();
+        let after = frame.get("afterMs").and_then(Json::u64).unwrap_or(0) as f64;
+        let Some(raw) = at(frame, "event.data.message") else {
             continue;
         };
         let raw = Json::parse_str(&raw).unwrap();
@@ -131,7 +139,11 @@ pub fn load(name: &str, open: &str) -> State {
             continue;
         };
         if raw.get("state").and_then(Json::str).as_deref() == Some("streaming") {
-            written.push((bot, m));
+            continue;
+        }
+        if t > 0.0 || after >= 1000.0 {
+            t += after;
+            later.push((t, bot, m));
         } else if let Some(h) = histories.iter_mut().find(|h| h.0 == bot) {
             h.1.push(m);
         }
@@ -191,30 +203,11 @@ pub fn load(name: &str, open: &str) -> State {
         });
     }
 
-    let mut t = 1000.0;
-    let mut later: Vec<(f64, Event)> = written
-        .into_iter()
-        .map(|(bot, m)| {
-            let message = Box::new(message(m, &people, |_, _| None));
-            (t, Event::Message { bot, message })
-        })
-        .collect();
-    for frame in &frames {
-        let Some(delta) = at(Json::parse_str(frame).unwrap(), "delta") else {
-            continue;
-        };
-        let delta = link::shapes::Delta::wire(Json::parse_str(&delta).unwrap()).unwrap();
-        t += 100.0;
-        later.push((
-            t,
-            Event::Delta {
-                bot: delta.bot,
-                id: delta.id,
-                append: delta.append,
-            },
-        ));
-    }
-    LATER.set((None, later));
+    let later = later.into_iter().map(|(t, bot, m)| {
+        let message = Box::new(message(m, &people, |_, _| None));
+        (t, Event::Message { bot, message })
+    });
+    LATER.set((None, later.collect()));
 
     let mut s = State::default();
     s.shell.now = at(json, "now").and_then(|now| Some(Time::parse(now.trim_matches('"'))?.0));
@@ -316,7 +309,13 @@ fn many() -> State {
 pub const ALL: &[crate::Scene] = &[
     ("typical", |s| *s = load("typical", "storefront")),
     ("long", |s| *s = load("chat-long", "storefront")),
-    ("stream", |s| *s = load("stream-in-long", "storefront")),
+    // `bench/answers.ts` writes it.
+    ("answers", |s| {
+        *s = load(
+            &std::env::var("FLEETD_FIXTURE").unwrap_or_default(),
+            "storefront",
+        );
+    }),
     ("showcase", |s| *s = load("showcase-hero", "storefront")),
     ("relays", |s| *s = load("dms-relays", "")),
     ("long-text", |s| *s = load("long-text", "")),
