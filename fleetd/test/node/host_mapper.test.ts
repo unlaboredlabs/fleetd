@@ -396,3 +396,29 @@ test("a Claude run cut before its result keeps the tokens its messages told, a l
   });
   expect(run?.extra?.costUsd).toBeUndefined();
 });
+
+test("a Claude run counts every call it made: its compaction's, a cold wake's before it, and claude's own turn's for a notice", () => {
+  const model = (inputTokens: number, outputTokens: number, cacheReadInputTokens: number, cacheCreationInputTokens: number, costUSD: number) => ({ inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens, costUSD });
+  const mainLoop = (input_tokens: number, output_tokens: number, cache_read_input_tokens: number, cache_creation_input_tokens: number) => ({ input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens });
+  const spanOf = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).find((s) => s.kind === "run")?.extra;
+  const minute = 60_000;
+  const mapper = new StreamMapper("whole-1", () => undefined, () => {}, { ttlMs: 5 * minute, minTokens: 1_000 }, { ms: nowAt(0).ms, context: 200_000 });
+  const feed = (v: Record<string, unknown>, at: number) => mapper.feed(decode(v)!, nowAt(at));
+  const result = (v: Record<string, unknown>, at: number) => feed({ type: "result", subtype: "success", is_error: false, result: "done", ...v }, at).events;
+
+  // The cold wake: its `/compact` goes first, and claude gives that turn's main loop as zeroes.
+  const [compact] = mapper.send("r1", "work", "plain", nowAt(10 * minute)) as { uuid: string }[];
+  feed({ type: "command_lifecycle", command_uuid: compact!.uuid, state: "started" }, 10 * minute);
+  expect(spanOf(result({ user_message_uuid: compact!.uuid, usage: mainLoop(0, 0, 0, 0), model_usage_since_last_result: { "claude-opus-5-5": model(100, 10, 1_000, 200, 0.25) } }, 11 * minute))).toBeUndefined();
+  // Claude's own turn for a background notice, ahead of the message's.
+  expect(spanOf(result({ origin: { kind: "task-notification" }, usage: mainLoop(1, 2, 30, 4), model_usage_since_last_result: { "claude-opus-5-5": model(1, 2, 30, 4, 0.125) } }, 12 * minute))).toBeUndefined();
+  // The message's own turn, which compacted midway: only the per-model figures hold that call.
+  feed({ type: "command_lifecycle", command_uuid: "r1", state: "started" }, 12 * minute);
+  const first = result({ user_message_uuid: "r1", usage: mainLoop(2, 20, 5_000, 300), model_usage_since_last_result: { "claude-opus-5-5": model(9_002, 520, 6_000, 700, 0.5), "claude-haiku-5-5": model(5, 1, 0, 0, 0.0625) } }, 13 * minute);
+  expect(spanOf(first)).toMatchObject({ inputTokens: 9_108, runOutputTokens: 533, cacheReadTokens: 7_030, cacheWriteTokens: 904, costUsd: 0.9375 });
+
+  // Counted once: the next run has its own alone, and a claude without the per-model figures its main loop's.
+  mapper.send("r2", "more", "plain", nowAt(13 * minute));
+  feed({ type: "command_lifecycle", command_uuid: "r2", state: "started" }, 13 * minute);
+  expect(spanOf(result({ user_message_uuid: "r2", usage: mainLoop(3, 4, 50, 6) }, 14 * minute))).toMatchObject({ inputTokens: 3, runOutputTokens: 4, cacheReadTokens: 50, cacheWriteTokens: 6 });
+});

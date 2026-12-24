@@ -90,6 +90,9 @@ export class StreamMapper {
   #usageNow = emptyUsage();
   /** Of `#usageDone`, the messages at the model's long-context price. */
   #usageLong = emptyUsage();
+  /** What turns that end no run of fleetd's took (a cold wake's `/compact`, claude's own for a background notice): the
+   * next run to end with a usage counts it. */
+  #usageAside: RunUsage | undefined;
   /** When the active run started or its usage last went out (`ALIVE_MS`). */
   #usageSentMs = 0;
   /** Text blocks already emitted per complete message id: claude sends one `assistant` line per block. */
@@ -619,11 +622,21 @@ export class StreamMapper {
   #coldResult(result: ResultLine, now: Now, out: Mapped): boolean {
     const uuid = result.user_message_uuid;
     if (uuid === undefined || !this.#coldSent.has(uuid)) return false;
+    this.#setAside(result);
     const cold = this.#cold;
     if (cold?.uuid !== uuid) return true;
     const cut = !!result.terminal_reason?.startsWith("aborted") || this.#interrupt !== undefined || this.#stopping;
     this.#coldEnded(cold, cut, now, out);
     return true;
+  }
+
+  /** Keeps what a turn that ends no run of fleetd's took. Its result tells all of it, what it streamed included. */
+  #setAside(result: ResultLine): void {
+    const usage = this.#resultUsage(result);
+    this.#usageDone = emptyUsage();
+    this.#usageNow = emptyUsage();
+    this.#usageLong = emptyUsage();
+    if (usage && tokensOf(usage) > 0) this.#usageAside = withUsage(usage, this.#usageAside);
   }
 
   /** A compaction failed is still sent past: it only saves tokens. One cut (a stop, an exit under way) ends its runs. */
@@ -754,7 +767,7 @@ export class StreamMapper {
     // claude's own turn for a background task's notice (on a resume it runs before the message fleetd just sent) ends
     // no run of fleetd's: taking it for the waiting run ended that run before its turn began. It ends only the run it
     // woke in, if it wrote anything.
-    if (result.user_message_uuid === undefined && result.origin !== undefined && (this.#woken === undefined || this.#woken !== this.#activeRun)) return;
+    if (result.user_message_uuid === undefined && result.origin !== undefined && (this.#woken === undefined || this.#woken !== this.#activeRun)) return this.#setAside(result);
     const joined = this.#joined;
     this.#joined = [];
     // A turn claude merged sends into names its last one: the turn is still the run that started it, and the others
@@ -763,14 +776,7 @@ export class StreamMapper {
     const runId = (named !== undefined && !joined.includes(named) ? named : undefined) ?? this.#activeRun ?? named ?? this.#openRuns[0];
     if (runId === undefined) return;
     remove(joined, runId);
-    const costUsd = this.#runCostUsd(result);
-    const usage: RunUsage | undefined = result.usage && {
-      inputTokens: result.usage.input_tokens,
-      outputTokens: result.usage.output_tokens,
-      cacheReadInputTokens: result.usage.cache_read_input_tokens,
-      cacheCreationInputTokens: result.usage.cache_creation_input_tokens,
-      ...(costUsd !== undefined ? { costUsd } : {}),
-    };
+    const usage = this.#resultUsage(result);
     const aborted = !!result.terminal_reason?.startsWith("aborted");
     const cut = aborted || (this.#interrupt !== undefined && result.subtype === "error_during_execution");
     const superseding = this.#steersWaiting.find((r) => r !== runId);
@@ -804,6 +810,19 @@ export class StreamMapper {
     }
     this.#endRun(runId, outcome, usage, [result.duration_ms, result.duration_api_ms], now, events);
     for (const run of joined) this.#endRun(run, outcome, undefined, [undefined, undefined], now, events);
+  }
+
+  /** The turn's tokens and cost: every call it made (`run_usage`) where claude says so, else its main loop's. */
+  #resultUsage(result: ResultLine): RunUsage | undefined {
+    const costUsd = this.#runCostUsd(result);
+    const took = result.run_usage ?? result.usage;
+    return took && {
+      inputTokens: took.input_tokens,
+      outputTokens: took.output_tokens,
+      cacheReadInputTokens: took.cache_read_input_tokens,
+      cacheCreationInputTokens: took.cache_creation_input_tokens,
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    };
   }
 
   /**
@@ -852,12 +871,14 @@ export class StreamMapper {
     // A run cut before claude's `result` still took what its messages told. Its cost isn't told: it is worth its tokens.
     const active = this.#activeRun === runId;
     if (active) this.#messageUsed(now);
-    const took = usage ?? (active && tokensOf(this.#usageDone) > 0 ? this.#usageDone : undefined);
+    const own = usage ?? (active && tokensOf(this.#usageDone) > 0 ? this.#usageDone : undefined);
+    const took = own || active ? withUsage(own, this.#usageAside) : undefined;
     const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, took, this.#model, active ? this.#usageLong : undefined);
     if (active || usage) {
       // Counted: a run that joined this one's turn ends with none.
       this.#usageDone = emptyUsage();
       this.#usageLong = emptyUsage();
+      this.#usageAside = undefined;
     }
     if (spans.length) events.push({ Spans: spans });
     remove(this.#openRuns, runId);
@@ -877,7 +898,7 @@ export class StreamMapper {
     // which starts only after this one's `result`.
     const toolCalls = this.#toolCalls.get(runId) ?? 0;
     this.#toolCalls.delete(runId);
-    events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, ...(this.#untold.length ? { untold_watches: [...this.#untold] } : {}), tool_calls: toolCalls } });
+    events.push({ RunEnded: { run_id: runId, outcome, usage: (usage && took) ?? null, ...(this.#untold.length ? { untold_watches: [...this.#untold] } : {}), tool_calls: toolCalls } });
   }
 
   /** The run's refused sign-in (`#refused`), as claude's own failure for it would read: class `auth`. */
@@ -1028,6 +1049,14 @@ function permissionSummary(toolName: string, input: unknown, description: string
 }
 
 const tokensOf = (u: RunUsage) => u.inputTokens + u.outputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens;
+
+/** Both usages as one. A cost only one of them tells is dropped: it would stand for the other's tokens too. */
+function withUsage(a: RunUsage | undefined, b: RunUsage | undefined): RunUsage | undefined {
+  if (!a || !b) return a ?? b;
+  const { costUsd, ...total } = a;
+  addUsage(total, b);
+  return costUsd !== undefined && b.costUsd !== undefined ? { ...total, costUsd: costUsd + b.costUsd } : total;
+}
 
 function addUsage(total: RunUsage, more: RunUsage): void {
   total.inputTokens += more.inputTokens;

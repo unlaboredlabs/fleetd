@@ -85,6 +85,8 @@ export type ResultLine = {
   total_cost_usd?: number;
   /** Per-turn USD cost summed from `model_usage_since_last_result`, when present. */
   run_cost_usd?: number;
+  /** The turn's tokens from the same map. `usage` counts only the main loop's calls: a compaction's are only here. */
+  run_usage?: Usage;
   user_message_uuid?: string;
   duration_ms?: number;
   duration_api_ms?: number;
@@ -161,6 +163,24 @@ const U32 = 4_294_967_295;
 function some<T extends Record<string, unknown>>(o: T): T {
   for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
   return o;
+}
+
+/** Sums the tokens across a per-model usage map (`model_usage_since_last_result`); undefined when it names none. */
+function sumTokens(v: unknown): Usage | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const total: Usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  let any = false;
+  for (const entry of Object.values(v as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    for (const [to, from] of [["input_tokens", "inputTokens"], ["output_tokens", "outputTokens"], ["cache_read_input_tokens", "cacheReadInputTokens"], ["cache_creation_input_tokens", "cacheCreationInputTokens"]] as const) {
+      const n = e[from];
+      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) continue;
+      total[to] += n;
+      any = true;
+    }
+  }
+  return any ? total : undefined;
 }
 
 /** Sums `costUSD` / `cost_usd` across a per-model usage map (`model_usage_since_last_result`), if present. */
@@ -284,6 +304,7 @@ function decodeValue(v: unknown): Line {
         usage,
         total_cost_usd: opt(m.total_cost_usd, num),
         run_cost_usd: sumCostUsd(m.model_usage_since_last_result ?? m.modelUsageSinceLastResult),
+        run_usage: sumTokens(m.model_usage_since_last_result ?? m.modelUsageSinceLastResult),
         user_message_uuid: opt(m.user_message_uuid, str),
         duration_ms: opt(m.duration_ms, uint),
         duration_api_ms: opt(m.duration_api_ms, uint),
