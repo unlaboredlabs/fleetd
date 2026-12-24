@@ -251,6 +251,10 @@ impl Space {
         space
     }
 
+    pub fn dir(&self) -> &std::path::Path {
+        self.store.dir()
+    }
+
     /// What the store has, for the window: the list, then the chat that was open.
     pub fn tell(&mut self) {
         self.say(Event::Machines(self.machines.clone()));

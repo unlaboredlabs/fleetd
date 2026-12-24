@@ -560,7 +560,8 @@ pub enum Command {
     },
     /// Not me: end the sign-in that has arrived.
     SignInDrop,
-    /// Out of the workspace on show: its key given back, its store wiped.
+    /// Out of the workspace on show: its key given back, its store wiped. For one of the cloud account's, out of the
+    /// account, and so out of all of its workspaces.
     SignOut,
     /// The same with nothing said to the hub, for one that refused the key or is gone.
     Forget,

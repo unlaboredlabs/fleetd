@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 ring = "0.17"
-rustix = { version = "1", default-features = false, features = ["event", "net", "process", "std", "system"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "net", "process", "std", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.6"
 

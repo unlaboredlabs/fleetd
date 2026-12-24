@@ -93,6 +93,10 @@ impl Store {
         Store { dir }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Everything of the workspace, gone.
     pub fn wipe(dir: &Path) -> io::Result<()> {
         match fs::remove_dir_all(dir) {
