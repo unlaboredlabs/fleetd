@@ -1,6 +1,7 @@
 //! Markdown as the chat sets it: each block an element of its own, kept as long as its words are the same.
 
-use rune::{El, GridTrack, Link, LinkPaint, Span, TextStyle, Tx, col, el, memo, rich, row, text};
+use link::calls::plan::feed::pull_of;
+use rune::{El, GridTrack, Link, LinkPaint, PointerPress, Span, TextStyle, Tx, col, el, memo, rich, row, text};
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -10,6 +11,8 @@ use super::code;
 use super::markdown::{Block, Item, Mark, Words};
 use crate::State;
 use crate::icons::{self, icon};
+use crate::kit::menu::{self, Menu, item};
+use crate::screens::{self, Place};
 use crate::theme::{self, Theme, Weight, radius};
 
 /// What the words stand on: a bubble of mine has its own colours.
@@ -250,11 +253,34 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
                 .href(to.clone());
             out = out.link(link);
         }
-        out = out.on_link(|s: &mut State, to: &str, tx: &mut Tx| {
-            if !crate::screens::files::follow(s, to, tx) {
-                open(to, tx);
-            }
-        });
+        out = out.on_link(follow).link_menu(false).on_link_secondary(
+            |s: &mut State, to: &str, at: PointerPress, _: &mut Tx| {
+                let to = to.to_string();
+                s.menu = Some(Menu::at(at, "Link", move |_| link_menu(&to)));
+            },
+        );
+    }
+    out
+}
+
+/// Where a link leads: a pull request and a report open in the app, anything else in the browser.
+fn follow(s: &mut State, to: &str, tx: &mut Tx) {
+    let pull = match to.strip_prefix('#') {
+        Some(number) => number.parse().ok().map(|n| (String::new(), n)),
+        None => pull_of(to),
+    };
+    match (pull, s.open.clone()) {
+        (Some((repo, number)), Some(bot)) => screens::go(s, Place::Pull(bot, repo, number), tx),
+        _ if screens::files::follow(s, to, tx) => {}
+        _ => open(to, tx),
+    }
+}
+
+fn link_menu(to: &str) -> Vec<menu::Item> {
+    let (go, copy) = (to.to_string(), to.to_string());
+    let mut out = vec![item("Open link", move |s, tx| follow(s, &go, tx)).into()];
+    if to.contains("://") {
+        out.push(item("Copy link", move |_, tx| tx.copy(copy.clone())).into());
     }
     out
 }

@@ -57,6 +57,15 @@ pub fn read(text: &str) -> Vec<Block> {
     blocks(&mut events, None).0
 }
 
+/// A message of a chat: as [`read`], and "#9" and "PR #9" lead to that pull request of the bot's, as `#9`.
+pub fn said(text: &str) -> Vec<Block> {
+    let mut out = read(text);
+    if text.contains('#') {
+        out.iter_mut().for_each(Block::pulls);
+    }
+    out
+}
+
 /// The blocks up to `end`, and a task's tick met on the way. Words outside a paragraph (a tight list's) make their own.
 fn blocks(events: &mut OffsetIter, end: Option<TagEnd>) -> (Vec<Block>, Option<bool>) {
     let mut out = Vec::new();
@@ -361,7 +370,46 @@ fn is_machine(t: &str) -> bool {
         && !HYPHENATED.contains(&t)
 }
 
+impl Block {
+    fn pulls(&mut self) {
+        match self {
+            Block::Para(w) | Block::Head(w) => w.pulls(),
+            Block::List { items, .. } => {
+                items.iter_mut().flat_map(|i| &mut i.blocks).for_each(Block::pulls)
+            }
+            Block::Quote(inner) => inner.iter_mut().for_each(Block::pulls),
+            Block::Table { head, rows, .. } => {
+                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(Words::pulls)
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
 impl Words {
+    fn pulls(&mut self) {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for (at, _) in self.text.match_indices('#') {
+            let rest = &self.text[at + 1..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let whole = (1..=6).contains(&digits)
+                && !rest.starts_with('0')
+                && !rest[digits..].starts_with(word);
+            let free = |upto: usize| {
+                let before = self.text[..upto].chars().next_back();
+                !before.is_some_and(|c| word(c) || matches!(c, '/' | '&' | '#'))
+            };
+            let named = at.saturating_sub("PR ".len());
+            let from = if self.text[..at].ends_with("PR ") && free(named) { named } else { at };
+            let range = from..at + 1 + digits;
+            let taken = |r: &Range<usize>| r.start < range.end && range.start < r.end;
+            let coded = self.marks.iter().any(|(r, m)| *m == Mark::Code && taken(r));
+            if whole && free(from) && !coded && !self.links.iter().any(|(r, _)| taken(r)) {
+                self.links.push((range, self.text[at..at + 1 + digits].to_string()));
+            }
+        }
+    }
+
     fn trimmed(mut self) -> Self {
         let end = self.text.trim_end().len();
         self.text.truncate(end);
@@ -413,6 +461,21 @@ mod tests {
             panic!("{:?}", blocks[4])
         };
         assert_eq!(right, &[false, true]);
+    }
+
+    #[test]
+    fn a_pull_request_said_by_its_number_is_a_link() {
+        let links = |s: &str| {
+            let of = |(r, to): &(Range<usize>, String), w: &Words| (w.text[r.clone()].to_string(), to.clone());
+            let Block::Para(w) = said(s).remove(0) else {
+                panic!()
+            };
+            w.links.iter().map(|l| of(l, &w)).collect::<Vec<_>>()
+        };
+        let two = [("#230".into(), "#230".into()), ("PR #9".into(), "#9".into())];
+        assert_eq!(links("**#230** is up, 界 PR #9."), two);
+        assert_eq!(links("[see #4](https://x.dev)"), [("see #4".into(), "https://x.dev".into())]);
+        assert!(links("a#7 `#8` #0 #12ab #1234567 ##3 x/#5").is_empty());
     }
 
     #[test]

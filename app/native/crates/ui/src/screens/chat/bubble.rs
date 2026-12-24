@@ -274,7 +274,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     } else {
         [top, big, big, foot]
     };
-    let read = if m.mine { markdown::read(&part.text) } else { markdown::read(&files::marked(&part.text)) };
+    let read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
     col()
@@ -494,7 +494,7 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
     let body = open.then(|| {
         let mut list = col().w_full().max_w(560.0).mt(6.0).gap(6.0);
         for m in all {
-            let read = markdown::read(&m.text);
+            let read = markdown::said(&m.text);
             let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
             let head = format!("{head} {}", words::clock(m.at, l.h24));
             list = list.child(

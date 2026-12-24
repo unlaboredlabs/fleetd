@@ -423,3 +423,25 @@ fn a_report_the_words_link_has_its_card_once_the_list_has_it() {
     assert!(rt.presented(sweep).is_some());
     assert!(rt.presented(gone).is_none());
 }
+
+#[test]
+fn a_pull_request_in_a_bubble_opens_beside_the_chat() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        text: "https://github.com/acme/shop/pull/12".into(),
+        author: Author::Lead,
+        ..Message::default()
+    });
+    press(&mut rt, "say.m1.0");
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let pull = calls::pulls::Pull {
+        repo: "acme/shop".into(),
+        number: 12,
+    };
+    let open = calls::pulls::Ask::Open(Some((bot(), pull)), false);
+    let asked: Vec<_> = sent.try_iter().collect();
+    let asks = |c: &Command| matches!(c, Command::Ask(calls::Ask::Pulls(a)) if *a == open);
+    assert!(asked.iter().any(asks), "{asked:?}");
+}
