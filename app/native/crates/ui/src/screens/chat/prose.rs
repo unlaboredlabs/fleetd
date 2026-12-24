@@ -219,10 +219,18 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
             Mark::Italic => spans.push(span.italic()),
             Mark::Struck => struck.push((r.start, r.end, None)),
             Mark::Code => spans.push(span.mono().size(style.size * 0.87).bg(ink.code, 3.0)),
+            // Its link draws it.
+            Mark::Name => {}
         }
     }
     let line = ink.link.alpha(0.4);
+    let name = |r: &Range<usize>| w.marks.iter().any(|(m, k)| *k == Mark::Name && m == r);
     for (r, _) in &w.links {
+        if name(r) {
+            let span = Span::new(r.start, r.end).weight(500.0);
+            spans.push(span.bg(ink.text.alpha(0.07), 2.0));
+            continue;
+        }
         let span = Span::new(r.start, r.end).color(ink.link).underline(line);
         // The last span over a word is the one drawn: a link that is all code says both.
         let code = w.marks.iter().any(|(m, k)| *k == Mark::Code && m == r);
@@ -245,13 +253,14 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
     }
     if !w.links.is_empty() {
         for (r, to) in &w.links {
-            let link = Link::new(r.clone(), to.clone())
-                .hover(LinkPaint::new().underline(ink.link))
-                .href(to.clone());
-            out = out.link(link);
+            let link = Link::new(r.clone(), to.clone());
+            out = out.link(match name(r) {
+                true => link.hover(LinkPaint::new().bg(ink.text.alpha(0.13))),
+                false => link.hover(LinkPaint::new().underline(ink.link)).href(to.clone()),
+            });
         }
         out = out.on_link(|s: &mut State, to: &str, tx: &mut Tx| {
-            if !crate::screens::files::follow(s, to, tx) {
+            if !crate::screens::files::follow(s, to, tx) && !crate::screens::panel::follow(s, to, tx) {
                 open(to, tx);
             }
         });

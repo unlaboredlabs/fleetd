@@ -163,6 +163,9 @@ fn wanted(s: &App) -> Option<Show> {
     let held = held(s).unwrap_or(&none);
     let only = held.feed.only;
     let dms = only == Some(Kind::Messages);
+    // An agent's own page has what it wrote and got among its steps.
+    let one = super::panel::agent(s).filter(|_| tab == Tab::Agents && has_letters(s));
+    let one = one.map(|id| Some(id.to_string()));
     Some(Show {
         bot: s.open.clone()?,
         asks: tab == Tab::Plan,
@@ -171,7 +174,7 @@ fn wanted(s: &App) -> Option<Show> {
             only,
             types: types(only, &s.features).collect(),
         }),
-        letters: (past && dms).then(|| held.letters.of.clone()),
+        letters: (past && dms).then(|| held.letters.of.clone()).or(one),
         names: can(s, "names"),
     })
 }
@@ -281,6 +284,33 @@ fn plain(s: &App, words: &str) -> String {
     link::calls::plan::refs::named(words, |id| names.get(id).cloned())
 }
 
+/// What the workspace calls an agent or an order, once it said so.
+pub fn name<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    s.screens.plan.names.get(id).map(String::as_str)
+}
+
+/// Asks what the agents and orders in `ids` are called, each once.
+pub fn names(s: &App, ids: Vec<String>) {
+    ask(s, Ask::Name(ids));
+}
+
+/// Another number at each change of a name or a message between agents.
+pub fn version(s: &App) -> u64 {
+    s.screens.plan.version
+}
+
+/// What one agent of the open bot wrote to others and got from them, the newest first.
+pub fn letters_of<'a>(s: &'a App, agent: &str) -> &'a [Letter] {
+    held(s).map_or(&[], |h| h.letters.with(agent))
+}
+
+/// One message between agents as a card in a transcript: from the side of `me`, the agent whose page it is on. A row is
+/// drawn without a `Cx`, so what it needs of one comes with it.
+pub fn letter(s: &App, of: &super::panel::Look, m: &Letter, me: &str) -> El {
+    let look = Look { t: of.t, still: of.still, now: of.now, h24: of.h24 };
+    letters::card(s, &look, m, me)
+}
+
 /// For the panel's tabs: how many to-dos are open, and how much happened since the person last looked. 0 shows none.
 pub fn counts(s: &App) -> (usize, usize) {
     let Some((held, bot)) = held(s).zip(s.open.as_ref()) else {
@@ -344,12 +374,6 @@ pub fn history(s: &App, cx: &mut Cx<App>) -> El {
             true => letters::view(s, cx, look),
             false => feed::view(s, cx, look),
         })
-}
-
-/// One message between agents as a card in a transcript: from the side of `me`, the agent whose page it is on.
-pub fn letter(s: &App, cx: &mut Cx<App>, message: &Letter, me: &str) -> El {
-    let look = Look::of(s, cx);
-    letters::card(s, &look, message, me)
 }
 
 /// What a picture of the History tab shows (`examples/scenes`).

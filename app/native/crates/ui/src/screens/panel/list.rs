@@ -64,7 +64,7 @@ impl Agents {
         }
     }
 
-    fn know(&self, bot: &BotId) -> bool {
+    pub fn know(&self, bot: &BotId) -> bool {
         self.all || self.by.contains_key(bot)
     }
 
@@ -195,6 +195,20 @@ fn agent_menu(s: &App, bot: &BotId, id: &str) -> Vec<kit::Item> {
     let place = Place::Agent(bot.clone(), id.into());
     let mut out = vec![item("Open", move |s, tx| go(s, place.clone(), tx)).into()];
     let agent = s.screens.panel.agents.find(bot, id);
+    let steers = agent.is_some_and(|a| {
+        let l = &a.lane;
+        l.task.is_some() && l.thread.is_some() && a.of.order.is_some() && !l.status.settled()
+    });
+    if steers {
+        let place = Place::Agent(bot.clone(), id.into());
+        out.push(
+            item("Steer", move |s, tx| {
+                go(s, place.clone(), tx);
+                tx.focus(super::steer::FIELD, false);
+            })
+            .into(),
+        );
+    }
     if let Some(branch) = agent.and_then(|a| a.lane.branch.clone()) {
         out.push(item("Copy branch", move |_, tx| tx.copy(branch.clone())).into());
     }
@@ -442,7 +456,7 @@ fn bones(look: &Look, busy: bool) -> El {
 }
 
 /// The one line that may stand over the rows: that they aren't live, or couldn't be read.
-fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
+pub fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
     let live = matches!(s.conn, Conn::Live { .. });
     let failed = live && s.screens.panel.agents.failed;
     if !failed && (live || !known) {
