@@ -369,6 +369,19 @@
   border-radius: 0;
   box-shadow: none;
 }
+/* A page has one way back: to the page it opened from, else to the list, which has none. */
+:root[data-phone] .sheet:is([data-index-open], :has([data-page-back])) .menu {
+  display: none;
+}
+:root[data-phone] .sheet:has([data-page-back]) .headSlot {
+  padding-inline-start: 12px;
+}
+:root[data-phone] .sheet[data-index-open] .indexHead {
+  left: 16px;
+}
+:root[data-touch] .item {
+  min-height: 44px;
+}
 
 /* ---- The controls, as Settings sets them: filled, no dark outline, one height, one focus ring ---- */
 .sheet [role="group"]:has(> button[aria-pressed]) {

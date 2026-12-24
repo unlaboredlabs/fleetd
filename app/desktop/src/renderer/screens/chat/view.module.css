@@ -478,6 +478,15 @@ a.head:hover .fromName {
 :root[data-touch] .line > .aside {
   opacity: 1;
 }
+/* A phone has no room beside the bubble: under it. */
+:root[data-phone] .line:has(> .workedSlot) {
+  flex-wrap: wrap;
+}
+:root[data-phone] .line:has(> .workedSlot) > .aside {
+  flex-basis: 100%;
+  min-height: 0;
+  padding: 0 0 0 var(--space-2);
+}
 /* Under a captioned picture, the foot is the caption's one line (its 20 px, no bubble under it): the strip's middle on
    it. */
 .line:has(figcaption) > .aside {

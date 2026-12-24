@@ -323,6 +323,10 @@
   flex: 1;
   min-width: 0;
 }
+/* A phone's top row has room for the title alone. */
+.frame[data-on] .frameDetail {
+  display: none;
+}
 /* FrameTitle: the title has the room first, then its detail; the page's controls after them keep their size. */
 .frameTitle {
   display: flex;
@@ -506,4 +510,8 @@ button[aria-pressed="true"] > .pressChevron {
 /* FrameTitle's right-click menu around the pressable title: no box of its own. */
 .titleMenu {
   display: contents;
+}
+/* Over a sideways phone's keyboard (web/touch.ts) only the message box has room. */
+:root[data-little] .frame[data-on] > :is(.topBar, .controls, .sideToggle) {
+  display: none;
 }

@@ -1,6 +1,6 @@
-import { ArrowLeft, Menu, Search, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, Menu, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Arriving, Button, cx, tabPlace, underModal } from "../../ui";
+import { Arriving, Button, cx, tabPlace, underModal, usePhone } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { useAnalytics } from "../../src/analytics";
 import { HubScope, useHub, useToolQuery } from "../../src/data/react";
@@ -35,7 +35,9 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
   const here = useHub();
   const hub = on ?? here;
   const sheet = useRef<HTMLDivElement>(null);
-  const [showIndex, setShowIndex] = useState(false);
+  const phone = usePhone();
+  // A phone opens on the list of pages, as its own Settings does; a link goes to its page.
+  const [showIndex, setShowIndex] = useState(() => phone && /^#\/settings(\/general)?$/u.test(window.location.hash));
   const [head, setHead] = useState<HTMLDivElement | null>(null);
   // Esc closes the sheet, unless something in it took the key first (a menu, a dialog, a search with words in it).
   useEffect(() => {
@@ -96,7 +98,7 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
         tabIndex={-1}
       >
         <Button className={n.menu} variant="ghost" iconOnly aria-label="Settings pages" title="Settings pages" aria-expanded={showIndex} onClick={() => setShowIndex(!showIndex)}>
-          <Menu aria-hidden />
+          {phone ? <ChevronLeft aria-hidden /> : <Menu aria-hidden />}
         </Button>
         <div className={n.navigation} onClick={(event) => {
           if (event.target instanceof Element && event.target.closest("button")) setShowIndex(false);

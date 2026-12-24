@@ -18,6 +18,12 @@
 [data-touch] :is([role^="menuitem"], [role="option"]) {
   min-height: 44px;
 }
+/* A switch keeps its look, with a finger's room around it. */
+[data-touch] [role="switch"]::before {
+  content: "";
+  position: absolute;
+  inset: -12px -8px;
+}
 /* A press shows under the finger, there being no hover before it. */
 [data-touch] :is(button, a, [role^="menuitem"], [role="option"]):active:not(:disabled) {
   opacity: 0.6;
@@ -32,4 +38,8 @@
 :root[data-covered] body {
   height: var(--window-h);
   contain: layout;
+}
+/* A phone on its side keeps a line or two over its keyboard: they are the message box's. */
+:root[data-little] {
+  --island-gap: var(--space-1);
 }
