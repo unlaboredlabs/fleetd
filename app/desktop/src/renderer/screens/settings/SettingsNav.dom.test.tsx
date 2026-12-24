@@ -5,6 +5,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { AppFrame, TopBar, UiProvider } from "../../ui";
+import { PHONE } from "../../ui/lib/touch";
 import { preloadAllSettings } from "./SettingsScreen";
 import { SettingsSheet } from "./SettingsSheet";
 import { domRoot, settle } from "../dom.test-util";
@@ -137,6 +138,19 @@ const click = async (el: HTMLElement) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 const screen = () => dom.host.querySelector("[data-screen]")?.getAttribute("data-screen");
+
+it("opens on the list of pages on a phone, whichever workspace it is on, and on the page a link names", async () => {
+  const listed = () => dom.host.querySelector("[data-index-open]") !== null;
+  await render("#/settings/general?at=acme", true);
+  expect(listed()).toBe(false);
+  await act(async () => dom.root.render(null));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PHONE, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  for (const [hash, list] of [["#/settings/general", true], ["#/settings/general?at=acme", true], ["#/settings/devices?at=acme", false]] as const) {
+    await render(hash, true);
+    expect(listed(), hash).toBe(list);
+    await act(async () => dom.root.render(null));
+  }
+});
 
 it("puts a fleetd cloud team's Delete workspace at the foot of Usage & billing, its owner's: one confirm, the name typed, the team's refusal shown", async () => {
   const deleteTeam = vi.fn((_hub: string, _name: string) =>

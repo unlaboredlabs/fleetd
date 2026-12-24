@@ -155,8 +155,13 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
         timer: window.setTimeout(() => {
           longPresses.delete(target);
           if (!target.isConnected) return;
-          // The finger lifting is the end of the hold, not a press on what it held.
-          document.addEventListener("touchend", (end) => end.preventDefault(), { once: true, capture: true, passive: false });
+          // The finger lifting is the end of the hold, not a press on what it held; one the system takes away never lifts.
+          const over = new AbortController();
+          const lifted = (end: TouchEvent) => {
+            if (end.type === "touchend") end.preventDefault();
+            over.abort();
+          };
+          for (const type of ["touchend", "touchcancel"] as const) document.addEventListener(type, lifted, { capture: true, passive: false, signal: over.signal });
           openAt(target, x, y);
         }, LONG_PRESS_MS),
       });

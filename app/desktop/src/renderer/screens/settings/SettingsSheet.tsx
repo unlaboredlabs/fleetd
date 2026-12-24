@@ -36,8 +36,9 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
   const hub = on ?? here;
   const sheet = useRef<HTMLDivElement>(null);
   const phone = usePhone();
-  // A phone opens on the list of pages, as its own Settings does; a link goes to its page.
-  const [showIndex, setShowIndex] = useState(() => phone && /^#\/settings(\/general)?$/u.test(window.location.hash));
+  // A phone opens on the list of pages, as its own Settings does; a link goes to its page. With several workspaces the
+  // address ends in the one it is on (`?at=`).
+  const [showIndex, setShowIndex] = useState(() => phone && /^#\/settings(\/general)?(\?|$)/u.test(window.location.hash));
   const [head, setHead] = useState<HTMLDivElement | null>(null);
   // Esc closes the sheet, unless something in it took the key first (a menu, a dialog, a search with words in it).
   useEffect(() => {
