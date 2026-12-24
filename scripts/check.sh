@@ -15,9 +15,12 @@
 #   pages, setup steps: bun run gen:check), the hub migrations check (the worktree, untracked files too, merged onto
 #   origin/main, fetched fresh, as CI checks its merge commit), every migration on the oldest SQLite fleetd supports,
 #   the type check, and the changed tests with those nearest the change by what they import or name, as many as fit in a
-#   minute (nearly every hub file reaches some 430 of the 540 test files, 8 minutes there). It
-#   says how many more the change reaches. CI's `fleetd` job runs every test, builds the binary and runs the black-box
-#   tests and the lab scenarios on it.
+#   minute (nearly every hub file reaches some 430 of the 540 test files, 8 minutes there). It says how many more the
+#   change reaches. As many files run at once as the computer really has processor time and
+#   memory for, and one that failed only because tests ran past their time limit runs again by itself at the end, with
+#   nothing beside it: it passes if it passes there, and is named (fleetd/scripts/run_tests.ts). Any other failure, or
+#   a limit passed again alone, fails the check. CI's `fleetd` job runs every test, builds the binary and runs the
+#   black-box tests and the lab scenarios on it.
 # - site: a build of docs/site, the site's pages and links, and (for a change to the site's own files, not only to
 #   fleetd's paths, which `fleetd help` and the generated docs pages read) that the landing page fits every width.
 #   No personal identifiers and no supplier name of fleetd's computers where a person reads it run on every call; they
@@ -118,6 +121,9 @@ memory_tmp() {
 memory_tmp && export TMPDIR="$tmp" || tmp=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
 mobile_pid=''
 trap '[ -n "$mobile_pid" ] && kill "$mobile_pid" 2>/dev/null || true; kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
+
+# The processor time asked for and got so far, to tell after the static checks how much of it this computer gets.
+cat /proc/stat >"$tmp/stat" 2>/dev/null
 
 git fetch -q origin main || echo "check.sh: couldn't fetch origin/main; comparing with the one fetched before" >&2
 base=$(git merge-base origin/main HEAD) || exit 1
@@ -296,7 +302,9 @@ if [ -n "$run_fleetd" ]; then
   # These trials start hundreds of Git processes. On four cores the controller misses its three-second
   # frame wait when other files keep filling the pool during its last test. Run the trials together, then
   # refill the workers for the rest. Keep Bun's own file discovery for a full run.
-  workers=$(node -p 'Math.max(1, Math.min(4, require("node:os").availableParallelism()))') || workers=1
+  workers=$(in_fleetd bun scripts/run_tests.ts workers "$tmp/stat") || workers=1
+  echo "==> fleetd: $workers test files at once"
+  bun_test() { in_fleetd bun scripts/run_tests.ts run "$tmp/late" "$@"; }
   trial_files=(./test/bench_control.test.ts ./test/bench_witness/trial.test.ts ./test/offline_bench_train_private.test.ts)
   trials=()
   rest=()
@@ -313,11 +321,11 @@ if [ -n "$run_fleetd" ]; then
   fi
   # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
   if [ ${#trials[@]} -gt 0 ]; then
-    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel="$workers" "${trials[@]}"
+    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd bun_test --parallel="$workers" "${trials[@]}"
   fi
   if [ ${#rest[@]} -gt 0 ]; then
     # Slowest first, so no long one is left to run alone at the end.
-    picked_tests() { in_fleetd bun test --parallel="$workers" --timings=test/timings.json "${rest[@]}"; }
+    picked_tests() { bun_test --parallel="$workers" --timings=test/timings.json "${rest[@]}"; }
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
   fi
 fi
@@ -429,6 +437,15 @@ if [ -n "$mobile_pid" ]; then
   elif [ "$mobile_rc" -ne 0 ]; then
     failed+=("mobile: exit $mobile_rc")
   fi
+fi
+
+# The test files that failed only on the time limit, now that nothing runs beside them: here every failure counts.
+if [ -s "$tmp/late" ]; then
+  late=$(sort -u "$tmp/late" | tr '\n' ' ')
+  for file in $late; do
+    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test "./$file"
+  done
+  echo "==> fleetd: ran past the time limit beside other tests, so again alone: $late"
 fi
 
 # For fleetd's pre-push gate, newest last: "<tree> <base> <check>" for each check that passed on the tree, or that an
