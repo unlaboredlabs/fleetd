@@ -6,11 +6,12 @@
 // hubs the screen is on its route's hub, inside that hub's scope, and each hub has a watcher
 // (HubWatch) always mounted: its sidebar rows, its notifications and its share of the Dock badge. The sidebar and the
 // panel have no toggle icon: ⌘B, ⌥⌘B, the View menu and the palette show and hide them, and the chat's pill opens
-// the panel too. ⌘K, not a button, opens the palette.
+// the panel too. ⌘K, not a button, opens the palette. A phone shows one of the three at a time (ui/lib/touch.ts): `#/`
+// is the list there, and the sidebar's button is Back, one step up from whatever shows.
 import { projectHosts } from "../../../shared/gitHost";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { HubId } from "../../../shared/hubs";
-import { AppFrame, Arriving, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
+import { AppFrame, Arriving, preloadable, preloadWhenIdle, toast, TopBar, usePhone, useShownYet } from "../../ui";
 import { PaletteHost, useCommands, type Command } from "../palette";
 import { ConnectionsHost } from "../connections/ConnectionsHost";
 import { AppAnalytics } from "../../src/analytics";
@@ -23,10 +24,10 @@ import { homeProject, nextWanting, projectId, routeOf, stepProject, type Sidebar
 import { useSidebarProjects } from "./data";
 import { useIconCount } from "./reads";
 import { dropRows, publishRows, useHubRows } from "./hubRows";
-import { hashFor, navigate, setRouteHubs, useNamesHub, useRoute, type Routed } from "./navigation";
+import { goBack, navigate, setRouteHubs, useNamesHub, useRoute, type Routed } from "./navigation";
 import { PANEL_TABS, served } from "../panel/tabs";
-import { HOME, listView, panelRoute, parseHash, toHash, type ProjectKey, type Screen } from "./routes";
-import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
+import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
+import { PanelHandleProvider, PanelSlot, panelUp, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
@@ -116,7 +117,8 @@ export function Shell() {
   const named = useNamesHub();
   const placed = usePlaced(hubs, route.at);
   const homes = named ? placed?.filter((p) => p.hub === route.at) : placed;
-  const homeRow = route.id === "home" && homes !== undefined ? homeProject(homes, readLast(named ? route.at : undefined)) : null;
+  const phone = usePhone();
+  const homeRow = !phone && route.id === "home" && homes !== undefined ? homeProject(homes, readLast(named ? route.at : undefined)) : null;
   const at = homeRow?.hub ?? route.at;
   // Under Settings the app stays on the hub it was on, whichever hub the sheet is on (it has that hub's scope): a
   // switch of the hub a Hub page manages never remounts the frame, and the sheet in it, as the other hub's.
@@ -146,7 +148,7 @@ export function Shell() {
             <HubWatch open={h.id === hub.id ? open : null} />
           </HubScope>
         ))}
-        <Frame route={{ ...route, at: hub.id }} away={away} hubs={hubs} sidebar={sidebar} sheetHub={sheetHub} />
+        <Frame route={{ ...route, at: hub.id }} away={away} hubs={hubs} sidebar={sidebar} sheetHub={sheetHub} phone={phone} />
       </HubScope>
       <Arriving fallback={null}>
         <NewBot on={viewedHub(view, hubs, hub.id)} />
@@ -204,7 +206,7 @@ const placedRow = (p: SidebarProject, hub: HubId): Placed => {
   return placed;
 };
 
-function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: ReturnType<typeof useSidebar>; sheetHub: HubView }) {
+function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: ReturnType<typeof useSidebar>; sheetHub: HubView; phone: boolean }) {
   const hub = useHubState();
   const features = useData((st) => st.features);
   // A restart's held view (data/store.ts RESTART_HOLD_MS): what shows is as it was, so it steps back a little.
@@ -262,7 +264,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
     }
     wasUnseen.current = unseen;
   }, [unseen, onChat]);
-  const homeRow = base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
+  const homeRow = !phone && base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
   const home: Screen | null = homeRow === null ? null : { id: "project", project: routeOf(homeRow), message: null, at: homeRow.hub };
   const screen: Screen = useMemo(
     () =>
@@ -321,7 +323,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const panelProject = open ?? (homeHere === null ? null : routeOf(homeHere));
   const serial = useData((store) => panelProject !== null && projectHosts(store.projects[projectId(panelProject)]?.repos).some((host) => !host.can.batches));
   const simple = useData((store) => panelProject !== null && store.projects[projectId(panelProject)]?.simpleMode);
-  const panel = useProjectPanel(screen);
+  const panel = useProjectPanel(screen, phone);
   // What shows under the Settings sheet isn't a chat you opened: it never becomes the one `#/` opens.
   useEffect(() => {
     if (openKey === null || sheet || !listed) return;
@@ -380,6 +382,13 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const metrics = useMetricsSupport();
   const factory = metrics !== false;
 
+  // On an upright tablet the list and the panel take turns beside the chat: showing the one puts the other away.
+  const crowded = !phone && sidebar.alone && panel.shown;
+  const toggleSidebar = useCallback(() => {
+    if (crowded) panel.toggle();
+    if (!crowded || sidebar.hidden) sidebar.toggle();
+  }, [crowded, panel.toggle, sidebar.toggle, sidebar.hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useCommands(
     [
       {
@@ -400,7 +409,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         enabled: () => chrome && administers,
         run: () => go({ id: "settings", tab: "hub.people" }),
       },
-      { id: "sidebar.toggle", title: "Toggle sidebar", group: "actions", enabled: () => chrome, run: sidebar.toggle },
+      { id: "sidebar.toggle", title: "Toggle sidebar", group: "actions", enabled: () => chrome, run: toggleSidebar },
       { id: "panel.toggle", title: "Toggle the panel", group: "actions", keywords: ["panel", "right", "agents", "prs", "checklist"], enabled: () => chrome && open !== null, run: panel.toggle },
       // With several hubs, the one before or after the one on show, round the ends, on the sidebar's slide.
       { id: "hub.previous", title: "Previous workspace", group: "go-to", keywords: ["hub", "switch", "space"], enabled: () => chrome && hubs.length > 1, run: () => stepHubs(-1) },
@@ -451,7 +460,9 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
     [serial],
   );
 
-  const showSidebar = chrome && !sidebar.hidden;
+  // On a phone one thing at a time, over the list, which stays as it was under it.
+  const on = !phone || !chrome ? undefined : panel.shown && !gone ? "panel" : shown.id === "home" ? "list" : "screen";
+  const showSidebar = chrome && (phone || (!sidebar.hidden && !crowded));
   // Its width is the frame's variable: a drag moves it on the root alone, and only its end renders the frame again.
   const root = useRef<HTMLDivElement>(null);
 
@@ -461,7 +472,11 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // The chat's pill opens and closes the panel.
   const handle = useMemo(() => ({ shown: panel.shown, toggle: panel.toggle }), [panel.shown, panel.toggle]);
   // The sidebar's own button, beside the traffic lights: the way back to a closed sidebar without the shortcut.
-  const toggle = useMemo(() => ({ onPress: sidebar.toggle, shortcut: display("sidebar.toggle", window.fleetd.platform) }), [sidebar.toggle]);
+  const up = useCallback(() => goBack((panel.project === null || !panel.shown ? null : panelUp(panel.project, panel.view, simple)) ?? { id: "home" }), [panel, simple]);
+  const toggle = useMemo(
+    () => (phone ? { onPress: up, back: true } : { onPress: toggleSidebar, shortcut: display("sidebar.toggle", window.fleetd.platform) }),
+    [phone, up, toggleSidebar],
+  );
   // What the sidebar draws by the screen: which chat is open, or which place. The same object while that holds, so
   // the panel's tab or a message link changing never draws the sidebar again.
   const placeKey = screen.id === "project" ? `project:${projectId(screen.project)}` : toHash(screen);
@@ -469,7 +484,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const sidebarTop = useMemo(() => <SidebarTop go={go} hub={viewHub} />, [go, viewHub]);
 
   return (
-    <div ref={root} className={s.root} data-screen="shell" data-asking={unseen || undefined} style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
+    <div ref={root} className={s.root} data-screen="shell" data-asking={unseen || undefined} style={{ "--sidebar-w": phone ? "100vw" : `${String(sidebarPx)}px` } as CSSProperties}>
       <PanelHandleProvider value={handle}>
       <AppFrame
         translucent
@@ -477,9 +492,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         under={under}
         bannered={bannered}
         sidebarTop={sidebarTop}
-        sidebarOpen={!sidebar.hidden}
-        sidebarToggle={chrome ? toggle : undefined}
-        sidebarEdge={<SidebarEdge root={root} width={sidebarPx} onSet={setSidebarPx} />}
+        phone={on}
+        sidebarOpen={!sidebar.hidden && !crowded}
+        sidebarToggle={chrome && on !== "list" ? toggle : undefined}
+        sidebarEdge={phone ? undefined : <SidebarEdge root={root} width={sidebarPx} onSet={setSidebarPx} />}
         sidebar={
           !chrome ? undefined : showSidebar ? (
             <Boundary key="sidebar" part="the sidebar">
@@ -644,18 +660,6 @@ function useSettingsBack(inSettings: boolean): (to: Screen) => void {
   }, [inSettings]);
   return (to: Screen) => {
     returning.current = true;
-    const current = "navigation" in window ? window.navigation.currentEntry : null;
-    if (current) {
-      const entries = window.navigation.entries();
-      for (let index = current.index - 1; index >= 0; index--) {
-        const entry = entries[index];
-        if (!entry?.sameDocument || !entry.url) break;
-        const hash = new URL(entry.url).hash;
-        if (parseHash(hash).id === "settings") continue;
-        if (hash === hashFor(to)) return window.history.go(index - current.index);
-        break;
-      }
-    }
-    navigate(to, { replace: true });
+    goBack(to, (screen) => screen.id === "settings");
   };
 }

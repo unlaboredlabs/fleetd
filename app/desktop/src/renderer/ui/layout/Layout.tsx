@@ -10,7 +10,7 @@ import {
   type TransitionEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, PanelLeft } from "lucide-react";
+import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react";
 import { cx } from "../lib/cx";
 import { preloadOnReach } from "../lib/idle";
 import { tabPlace } from "../lib/tabTitle";
@@ -52,7 +52,9 @@ export function AppFrame(props: {
   /** On the sidebar's right edge while it shows: what resizes it. */
   sidebarEdge?: ReactNode;
   /** The sidebar's show and hide button: what it runs, and the shortcut that does the same, for its tooltip. */
-  sidebarToggle?: { readonly onPress: () => void; readonly shortcut: string } | undefined;
+  sidebarToggle?: SidebarToggleProps | undefined;
+  /** On a phone, the one of the three that fills the window; the others stay as they were, unseen. */
+  phone?: "list" | "screen" | "panel" | undefined;
   aside?: ReactNode;
   /** Whether the aside's toggle has it open, as `sidebarOpen`. */
   asideOpen?: boolean;
@@ -72,7 +74,7 @@ export function AppFrame(props: {
   return (
     <SetTitleSlot.Provider value={setSlot}>
       <TitleSlot.Provider value={slot}>
-        <div className={cx(s.frame, !props.sidebar && s.noSidebar, Boolean(props.sidebarToggle) && s.withToggle, Boolean(props.aside) && s.withAside, props.under && s.under, props.bannered && s.bannered, props.translucent && s.translucent, props.className)}>
+        <div className={cx(s.frame, (!props.sidebar || props.phone) && s.noSidebar, Boolean(props.sidebarToggle) && s.withToggle, Boolean(props.aside) && s.withAside, props.under && s.under, props.bannered && s.bannered, props.translucent && s.translucent, props.className)} data-on={props.phone}>
           {side.kept === null ? null : (
             <div id="sidebar" className={s.side} {...side.attrs}>
               <div className={s.sideTop}>{side.kept[1]}</div>
@@ -88,8 +90,8 @@ export function AppFrame(props: {
           {props.sidebar && props.sidebarEdge ? <div className={s.sideEdge}>{props.sidebarEdge}</div> : null}
           {/* The window's controls on glass once the sidebar has gone, under the button that comes after it. Floating, as
               the top row does: what scrolls under its drag box does so by design. */}
-          {props.sidebarToggle && side.kept === null ? <div className={s.controls} aria-hidden data-floats="" /> : null}
-          {props.sidebarToggle ? <SidebarToggle {...props.sidebarToggle} shown={Boolean(props.sidebar)} /> : null}
+          {props.sidebarToggle && (side.kept === null || props.phone) ? <div className={s.controls} aria-hidden data-floats="" /> : null}
+          {props.sidebarToggle ? <SidebarToggle {...props.sidebarToggle} shown={Boolean(props.sidebar) && !props.phone} /> : null}
           {aside.kept === null ? null : (
             <div className={s.aside} {...aside.attrs}>
               {aside.kept[0]}
@@ -101,11 +103,25 @@ export function AppFrame(props: {
   );
 }
 
+interface SidebarToggleProps {
+  readonly onPress: () => void;
+  readonly shortcut?: string;
+  /** A phone's: one step back, rather than the sidebar shown or hidden. */
+  readonly back?: boolean;
+}
+
 /** The sidebar's button: after the top row and the sidebar's first strip, so its no-drag box wins over their drag ones. */
-function SidebarToggle(props: { onPress: () => void; shortcut: string; shown: boolean }) {
+function SidebarToggle(props: SidebarToggleProps & { shown: boolean }) {
+  if (props.back === true) {
+    return (
+      <button type="button" className={s.sideToggle} aria-label="Back" onClick={props.onPress}>
+        <ChevronLeft aria-hidden />
+      </button>
+    );
+  }
   const words = props.shown ? "Hide sidebar" : "Show sidebar";
   return (
-    <Tooltip content={`${words} · ${props.shortcut}`} side="bottom">
+    <Tooltip content={props.shortcut === undefined ? words : `${words} · ${props.shortcut}`} side="bottom">
       <button type="button" className={s.sideToggle} aria-label={words} aria-expanded={props.shown} aria-controls={props.shown ? "sidebar" : undefined} onClick={props.onPress}>
         <PanelLeft aria-hidden />
       </button>

@@ -73,15 +73,26 @@
   grid-area: aside;
   background: var(--panel);
 }
-@media (max-width: 700px) {
-  .frame:has(> .aside:not([inert]) [data-simple-panel]) > :not(.aside) { visibility: hidden; }
-  .aside:has([data-simple-panel]) {
-    position: absolute;
-    grid-area: auto;
-    inset: 0;
-    z-index: 3;
-  }
-  .aside [data-simple-panel] { width: 100%; }
+/* A phone (ui/lib/touch.ts): the list, the screen and the panel in one cell, one of them seen. The others keep their
+   place in the page, so the list is where it was scrolled to on the way back. */
+.frame[data-on] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "one";
+}
+.frame[data-on] > :is(.side, .main, .aside, .topBar) {
+  grid-area: one;
+  box-shadow: none;
+}
+.frame[data-on]::before {
+  display: none;
+}
+.frame[data-on="list"] > :is(.main, .topBar),
+.frame[data-on="screen"] > .side,
+.frame[data-on="panel"] > :is(.side, .main, .topBar) {
+  visibility: hidden;
+}
+.frame[data-on] > .aside > * {
+  width: 100%;
 }
 
 /* The sidebar runs flush down the window's left edge, top to bottom, set apart from the chat by its own cool tone and
@@ -208,7 +219,7 @@
   padding-inline-start: max(var(--space-3), var(--traffic-lights-inset));
 }
 .noSidebar.withToggle > .topBar {
-  padding-inline-start: calc(var(--side-toggle-x) + var(--control) + var(--controls-pad) + var(--space-2));
+  padding-inline-start: var(--after-controls);
 }
 
 /* The sidebar's button (AppFrame's sidebarToggle), as Finder's and Notes' sit: on macOS its glyph as far after the
@@ -221,6 +232,8 @@
   /* The glass under the window's controls (.controls): as far past the button's round end as the button sits in from
      its top, so the two ends are concentric. */
   --controls-pad: calc((var(--top-bar-height) - 2 * var(--glass-inset) - var(--control)) / 2);
+  /* Where a first row starts after them. */
+  --after-controls: calc(var(--side-toggle-x) + var(--control) + var(--controls-pad) + var(--space-2));
 }
 /* The window's controls once the sidebar has gone (AppFrame): the traffic lights and the sidebar's button on one glass
    island, the composer's material, as tall as the pill beside it and on its centre line, so what scrolls under the

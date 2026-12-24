@@ -12,6 +12,7 @@ export { LEAVE_MS, useLeavers, type Shown } from "./lib/leaving";
 export { useReorder, type Reorder } from "./lib/reorder";
 export { awake, BEAT_MS, BEATS, typing, useBeat, useBeatRef } from "./lib/beat";
 export { addLaterFonts } from "./laterFonts";
+export { onPhone, onTouch, usePhone } from "./lib/touch";
 export { afterFirstPaint, afterShown, Arriving, markShown, preloadable, preloadOnReach, preloadWhenIdle, retryChunk, useShownYet, type Preloadable } from "./lib/idle";
 
 export { Text, textClass, type TextProps, type TextSize, type TextTone, type TextStyleProps } from "./text/Text";
