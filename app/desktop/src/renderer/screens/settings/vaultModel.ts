@@ -218,7 +218,7 @@ export const countryName = (code: string): string => {
 /** An item's sites, from its metadata. */
 export const sitesMeta = (item: Pick<VaultItemSummary, "meta">): string[] => item.meta.sites?.filter((x) => typeof x === "string") ?? [];
 
-/** Whether a variable is a secret one (masked, revealed behind Touch ID) or plain (shown as it is). */
+/** Whether a variable is a secret one (masked, revealed behind the computer's check) or plain (shown as it is). */
 export const isSecretEnv = (item: Pick<VaultItemSummary, "kind" | "meta">): boolean => item.kind === "env" && item.meta.secret !== false;
 
 /** The one quiet line under a row's title, from its readable metadata alone. */
@@ -244,8 +244,28 @@ export const rowLine = (item: Pick<VaultItemSummary, "kind" | "meta" | "value">)
   }
 };
 
-/** An order's variable on its project's page: its order, beside the name. */
-export const orderTag = (item: Pick<VaultItemSummary, "scope" | "workstreamId">): string | undefined => (item.scope === "order" ? item.workstreamId : undefined);
+/**
+ * The names the vault's words need, each undefined where this app doesn't know it (a bot that was removed, an order
+ * that closed, an agent that ended long ago). An id never stands in for a name: the words go on without one.
+ */
+export interface VaultNames {
+  readonly project: (machineId: string, projectId: string) => string | undefined;
+  readonly order: (workstreamId: string) => string | undefined;
+  readonly agent: (taskId: string) => string | undefined;
+}
+
+/** A bot this app can't name. */
+export const SOME_BOT = "another bot";
+
+/**
+ * An order's variable on its project's page: its order by title, beside the name (`tag`) and in the item's own line
+ * (`line`); "one order" where the title isn't known.
+ */
+export const orderTag = (item: Pick<VaultItemSummary, "scope" | "workstreamId">, order: VaultNames["order"]): { tag: string; line: string } | undefined => {
+  if (item.scope !== "order") return undefined;
+  const title = item.workstreamId === undefined ? undefined : order(item.workstreamId);
+  return title === undefined ? { tag: "One order", line: "For one order" } : { tag: title, line: `For the order ${title}` };
+};
 
 /**
  * The title a row shows: a variable by its name, everything else by its label. A `request_secret` sink's variable is
@@ -494,11 +514,9 @@ export const REVEAL_MS = 30_000;
 
 const ACTION_WORDS: Readonly<Record<string, string>> = {
   fill: "Filled",
-  fill_refused: "Fill refused",
   inject: "Given to an agent",
   deliver: "Sent to a machine",
   reveal: "Shown",
-  reveal_refused: "Show refused",
   create: "Added",
   update: "Changed",
   delete: "Deleted",
@@ -515,22 +533,53 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
   adopt: "Moved into the vault",
 };
 
+/** What was tried, for a row whose outcome says it was refused or failed: "Fill" beside "refused", not "Filled". */
+const TRIED_WORDS: Readonly<Record<string, string>> = {
+  fill: "Fill",
+  inject: "Give to an agent",
+  deliver: "Send to a machine",
+  reveal: "Show",
+  create: "Add",
+  update: "Change",
+  delete: "Delete",
+  restore: "Restore",
+  share: "Share",
+  unshare: "Stop sharing",
+  import: "Import from 1Password",
+  purchase: "Pay",
+  rotate: "Rotate the key",
+  unlock: "Unlock the vault",
+  adopt: "Move into the vault",
+};
+
+/** Who did it, from the hub's `by`: a person's device by its name. An agent's session or a key's id is no name. */
+const byWords = (by: string | undefined): string | undefined => (by?.startsWith("human:") === true ? by.slice("human:".length) || undefined : undefined);
+
 const sentence = (s: string): string => (s === "" ? s : `${s.charAt(0).toUpperCase()}${s.slice(1)}`);
 
-/** One audit row in words: what happened, then where and by whom. Never a value. */
-export const auditLine = (e: VaultAuditEntry, projectName: (machineId: string, projectId: string) => string | undefined): { title: string; detail: string | undefined } => {
+/**
+ * One audit row in words: what happened, then where and by whom. Never a value, and never an id. A row that was
+ * refused or failed says so once, in `outcome`, which the row shows as its own coloured word: the title is then what
+ * was tried ("Fill", beside "refused").
+ */
+export const auditLine = (e: VaultAuditEntry, names: VaultNames): { title: string; outcome: "refused" | "failed" | undefined; detail: string | undefined } => {
   const data = e.data;
-  const base = (e.outcome === "refused" ? ACTION_WORDS[`${e.action}_refused`] : undefined) ?? ACTION_WORDS[e.action] ?? sentence(e.action.replace(/_/gu, " "));
-  const to = (e.action === "share" || e.action === "unshare") && data.to !== undefined ? targetsWords(data.to, projectName) : undefined;
+  // The hub names a refused fill by its own action (`fill_refused`) and gives it the outcome too: one word for both.
+  const named = /^(.+)_(refused|failed)$/u.exec(e.action);
+  const action = named?.[1] ?? e.action;
+  const outcome = e.outcome === "refused" || e.outcome === "failed" ? e.outcome : (named?.[2] as "refused" | "failed" | undefined);
+  const plain = sentence(action.replace(/_/gu, " "));
+  const base = outcome === undefined ? (ACTION_WORDS[action] ?? plain) : (TRIED_WORDS[action] ?? plain);
+  const to = (e.action === "share" || e.action === "unshare") && data.to !== undefined ? targetsWords(data.to, names.project) : undefined;
   const what = to === undefined ? base : `${base} with ${to}`;
-  const title = e.outcome === "failed" ? `${what}: failed` : e.outcome === "pending" ? `${what}…` : what;
-  const project = e.machineId === undefined || e.projectId === undefined ? undefined : projectName(e.machineId, e.projectId);
-  const by = str(data.by)?.replace(/^human:/u, "");
+  const title = e.outcome === "pending" ? `${what}…` : what;
+  const project = e.machineId === undefined || e.projectId === undefined ? undefined : names.project(e.machineId, e.projectId);
+  const who = e.taskId === undefined ? byWords(str(data.by)) : (names.agent(e.taskId) ?? "An agent");
   const field = data.fields?.length === 1 ? data.fields[0] : undefined;
-  const why = e.outcome === "refused" || e.outcome === "failed" ? str(data.message) : undefined;
-  const parts = [str(data.site), field, project, e.taskId ?? by, why];
+  const why = outcome === undefined ? undefined : str(data.message);
+  const parts = [str(data.site), field, project, who, why];
   const detail = parts.filter((x) => x !== undefined && x !== "").join(" · ");
-  return { title, detail: detail === "" ? undefined : detail };
+  return { title, outcome, detail: detail === "" ? undefined : detail };
 };
 
 /** How a lead's import proposal went, as the line its card leaves in the chat; undefined while it's open. */
@@ -549,9 +598,47 @@ export const vaultErrorWords = (e: { readonly reason?: string | undefined }): st
   return undefined;
 };
 
-/** What the Secret switch says it means. A value is shown again only behind Touch ID or Face ID: never in a browser. */
-export const secretLine = (secret: boolean, web: boolean): string =>
-  !secret ? "Shown as it is, in lists too." : web ? "Masked in every list and log. Showing it again needs the fleetd desktop or phone app." : "Masked in every list and log. You can show it again behind Touch ID.";
+/**
+ * What the Secret switch says it means. A value is shown again only after the computer's own check (main/vault.ts
+ * proveHere): Touch ID or the Mac's password on a Mac (`mac`), a confirmation elsewhere, and never in a browser.
+ */
+export const secretLine = (secret: boolean, web: boolean, mac: boolean): string =>
+  !secret
+    ? "Shown as it is, in lists too."
+    : web
+      ? "Masked in every list and log. Showing it again needs the fleetd desktop or phone app."
+      : mac
+        ? "Masked in every list and log. You can show it again with Touch ID or your Mac's password."
+        : "Masked in every list and log. You can show it again after you confirm it.";
+
+// ——— The trash, a pasted .env ———
+
+/** How long a deleted item stays in the trash. */
+export const TRASH_MS = 30 * 86_400_000;
+
+/** Until when an item in the trash stays, counted in days: a day or a time can't read wrong beside "on". */
+export const goneLine = (deletedMs: number, nowMs: number): string => {
+  const left = deletedMs + TRASH_MS - nowMs;
+  if (left <= 0) return "Its 30 days are over: it's gone for good at the next cleanup.";
+  const days = Math.ceil(left / 86_400_000);
+  return days === 1 ? "Gone for good within a day." : `Gone for good in ${String(days)} days.`;
+};
+
+/**
+ * A pasted .env that stopped at one variable, each saved on its own: which one failed and why, which are saved
+ * already, and which aren't yet. `names` in the order they were saved; `failed` is the index it stopped at.
+ */
+export const pasteStopped = (names: readonly string[], failed: number, why: string): string => {
+  const saved = names.slice(0, failed);
+  const left = names.slice(failed + 1);
+  return [
+    `${names[failed] ?? ""} wasn't saved: ${/[.!?]$/u.test(why) ? why : `${why}.`}`,
+    saved.length === 0 ? "Nothing was saved." : `Saved: ${list(saved)}.`,
+    left.length === 0 ? undefined : `Not saved yet: ${list(left)}.`,
+  ]
+    .filter((x) => x !== undefined)
+    .join(" ");
+};
 
 // ——— Used by: which bots get a bot's variable (vault_share, D492's variables shared within the workspace) ———
 
@@ -619,13 +706,13 @@ export const sharedFrom = (whose: Whose, item: Pick<VaultItemSummary, "machineId
     ? { machineId: item.machineId, projectId: item.projectId }
     : undefined;
 
-/** An audit row's `to` in words: the bots, or all bots for `*`. */
+/** An audit row's `to` in words: the bots by name, or all bots for `*`. */
 export const targetsWords = (to: readonly string[], projectName: (machineId: string, projectId: string) => string | undefined): string =>
   to.includes("*")
     ? "all bots"
     : list(
         to.map((t) => {
           const [m = "", p = ""] = t.split("/");
-          return projectName(m, p) ?? p;
+          return projectName(m, p) ?? SOME_BOT;
         }),
       );
