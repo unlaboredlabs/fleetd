@@ -28,6 +28,7 @@ use super::Part;
 use super::chat::Look;
 use super::chat::prose::Ink;
 use crate::State as App;
+use crate::kit::Selects;
 use crate::theme;
 pub use document::document;
 use pen::Pen;
@@ -138,7 +139,7 @@ fn broken(p: Pen, kind: &str, title: String, why: &str, data: El) -> El {
     let t = p.t;
     let this = if kind.ends_with('s') { "these" } else { "this" };
     let said = text(format!("Couldn't draw {this} {kind}: {why}."));
-    let said = said.font(theme::sm()).color(t.quiet).wrap().selectable(true).min_w(0.0).grow(1.0);
+    let said = said.font(theme::sm()).color(t.quiet).wrap().selects(t).min_w(0.0).grow(1.0);
     let note = row().w_full().items_start().gap(8.0).child(pen::warn(14.0, t.warning).mt(2.0)).child(said);
     let title = spec::Head { title, subtitle: String::new() };
     pen::card(t).children(pen::heading(t, &title, vec![])).child(note).child(data.w_full())

@@ -4,6 +4,7 @@ use rune::{Color, El, LineCap, Path, Shape, TextStyle, col, el, row, text};
 
 use super::State;
 use super::spec::Head;
+use crate::kit::Selects;
 use crate::theme::{self, Theme, Weight, radius};
 
 #[derive(Clone, Copy)]
@@ -77,7 +78,7 @@ pub fn heading(t: &Theme, head: &Head, right: Vec<El>) -> Option<El> {
         return None;
     }
     let line = |s: &String, style, ink| {
-        said(s).then(|| text(s.clone()).font(style).color(ink).wrap().selectable(true).copy_breaks(1, 1))
+        said(s).then(|| text(s.clone()).font(style).color(ink).wrap().selects(t).copy_breaks(1, 1))
     };
     let titles = col()
         .grow(1.0)

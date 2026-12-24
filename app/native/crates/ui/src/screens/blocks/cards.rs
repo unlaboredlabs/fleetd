@@ -9,6 +9,7 @@ use super::{change, chart, live, table};
 use crate::State;
 use crate::icons::{self, icon};
 use crate::screens::chat::Look;
+use crate::kit::Selects;
 use crate::theme::{self, Theme, Weight, radius};
 
 pub fn card(t: &Theme) -> El {
@@ -16,7 +17,7 @@ pub fn card(t: &Theme) -> El {
 }
 
 fn head(t: &Theme, title: &str, right: Option<String>) -> El {
-    let title = text(title.to_string()).font(theme::sm().strong()).color(t.text).wrap().selectable(true).min_w(0.0);
+    let title = text(title.to_string()).font(theme::sm().strong()).color(t.text).wrap().selects(t).min_w(0.0);
     let right = right.map(|r| text(r).font(theme::xs().features("'tnum' 1")).color(t.quiet).nowrap());
     row().w_full().gap(8.0).items_center().justify_between().child(title.role("heading")).children(right)
 }
@@ -74,7 +75,7 @@ fn checklist(t: &Theme, title: &str, items: &[CheckItem]) -> El {
             .wrap()
             .grow(1.0)
             .min_w(0.0)
-            .selectable(true)
+            .selects(t)
             .copy_breaks(1, 1);
         let mark = row().pt(3.0).label(word).child(icon(glyph, 14.0, color));
         row().w_full().gap(8.0).items_start().role("listitem").child(mark).child(said)

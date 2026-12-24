@@ -14,7 +14,7 @@ use super::changes::{At, Changes, NONE, Open, Sheet, Want, head_key};
 use super::words;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Button, Kind as Press};
+use crate::kit::{self, Button, Kind as Press, Selects};
 use crate::screens::chat::code;
 use crate::theme::{self, Theme};
 
@@ -514,8 +514,7 @@ fn code(t: &Theme, words: String, spans: Vec<Span>) -> El {
         .min_w(0.0)
         .pl(4.0 * CH)
         .pr(12.0)
-        .selectable(true)
-        .selection_color(t.accent.alpha(0.28))
+        .selects(t)
         .copy_breaks(1, 1)
 }
 
