@@ -172,22 +172,39 @@ pub fn poll(s: &mut State) -> bool {
         let Some((sent, file)) = asked.as_ref() else {
             return Vec::new();
         };
-        let acts = sent.try_iter().filter_map(|it| match it {
-            Command::Ask(Asked::Machines(machines::Ask::Do(act))) => Some(act),
+        let asks = sent.try_iter().filter_map(|it| match it {
+            Command::Ask(Asked::Machines(ask)) => Some(ask),
             _ => None,
         });
-        acts.flat_map(|act| {
-            said(&act, file)
-                .into_iter()
-                .chain([machines::Heard::Done(act, Ok(None))])
-        })
-        .collect()
+        let mut all = Vec::new();
+        for ask in asks {
+            match ask {
+                machines::Ask::Do(act) => {
+                    all.extend(said(&act, file));
+                    all.push(machines::Heard::Done(act, Ok(None)));
+                }
+                machines::Ask::Show(what) if what.contains(&machines::What::Here) => {
+                    all.push(machines::Heard::Here(this_computer()));
+                }
+                _ => {}
+            }
+        }
+        all
     });
     let some = !heard.is_empty();
     for it in heard {
         s.apply(Event::Heard(Any::Machines(it)));
     }
     some
+}
+
+/// The one the pictures are of is no machine of any workspace.
+fn this_computer() -> machines::Here {
+    machines::Here {
+        own: false,
+        holds: machines::Holds::Nothing,
+        id: "laptop".into(),
+    }
 }
 
 fn said(act: &Act, file: &[u8]) -> Option<machines::Heard> {
