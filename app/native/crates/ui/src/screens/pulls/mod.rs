@@ -260,8 +260,13 @@ impl Part for State {
     }
 
     fn tab(s: &mut App, tab: Option<Tab>) {
+        let came = tab == Some(Tab::Shipping) && s.screens.pulls.on != tab;
         s.screens.pulls.on = tab;
         sync(s);
+        // What was read behind another tab is all there, but for the checks.
+        if let Some(bot) = s.open.clone().filter(|_| came) {
+            lone(s, &bot);
+        }
     }
 
     fn wide(s: &App, tab: Tab) -> bool {
