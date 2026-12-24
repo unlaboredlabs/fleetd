@@ -276,7 +276,7 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
       if (!sameSchema) migrate(staged, MIGRATIONS.filter((m) => theirs.has(m.name)));
       const there = tablesOf(staged);
       for (const table of there) {
-        if (table !== "migrations_applied" && table !== "prompt_renames" && !table.startsWith("decisions_fts_") && !/^chat_find_(config|content|data|docsize|idx)$/.test(table)) {
+        if (table !== "migrations_applied" && table !== "prompt_renames" && !table.startsWith("decisions_fts_") && !/^(chat|doc)_find_(config|content|data|docsize|idx)$/.test(table)) {
           staged.run(`DELETE FROM ${quoted(table)}`);
         }
       }

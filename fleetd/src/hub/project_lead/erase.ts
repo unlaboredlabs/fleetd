@@ -16,6 +16,7 @@ import { previewsOf } from "../intake/preview.ts";
 import { projectDirName } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
+import { dropGone } from "../find/docs.ts";
 import { BOT_TABLES, forgetRemovedLeadWrites, MACHINE_TABLES, store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { resetHours } from "../time/store.ts";
@@ -364,6 +365,8 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
          OR (json_extract(data, '$.data.projectRef.machineId') = ?1
              AND json_extract(data, '$.data.projectRef.projectId') = ?2))`,
   ).run(m, p);
+  // Its reports' and files' words in the search index.
+  dropGone(c);
   // Nothing else of it stays: the removal says only which bot went from which machine, and who removed it
   // (`removed`), else just that a bot on the machine went.
   c.query(

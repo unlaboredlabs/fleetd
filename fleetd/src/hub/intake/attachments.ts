@@ -8,6 +8,9 @@
 // (mime.ts `fits`), its name carries an extension of that type, and text is kept as UTF-8. attachment_get reads a file
 // whole, a piece of it from an offset, or an image's preview (preview.ts).
 //
+// A file a bot corrects is a new version of the one before (`version_of`, the first one's number): each version keeps
+// its own row, bytes and id, so a card sent earlier opens what it showed, and the lists show the newest one alone.
+//
 // Unlike the Rust hub, a file in pieces is never read into memory whole: the last piece is appended on disk, and the
 // file is hashed, checked and re-encoded as text chunk by chunk on its way into place.
 import { safeName } from "../../../../app/desktop/src/shared/files.ts";
@@ -27,7 +30,10 @@ import {
   type AttachmentPutInput,
   type AttachmentPutOutput,
   type AttachmentRef,
+  type AttachmentRemoveInput,
+  type AttachmentRemoveOutput,
   type ChatFile,
+  type ChatFileVersion,
   type ChatPart,
   type KnownAttachmentMime,
   type ProjectRef,
@@ -36,12 +42,15 @@ import {
 import { internalError, ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
 import type { Hub } from "../api/hub.ts";
-import { forbidden, isHuman } from "../api/grants.ts";
+import { forbidden, isHuman, requireRole, whoOf } from "../api/grants.ts";
+import { requireHuman } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { ExecutorError, executors } from "../executor/index.ts";
+import { catchUp } from "../find/docs.ts";
 import { leadBy, type LeadCaller } from "../lead_calls/index.ts";
 import { CAP_HAS_FILE, link } from "../link/index.ts";
 import { logRead, mayRead } from "../projects/across.ts";
+import { events } from "../store/events.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { type Chunks, concat, DOCX, fits, isImage, kind, mimeOf, named, PPTX, reencode, TEXT_HEAD, textPlan, XLSX } from "./mime.ts";
@@ -81,6 +90,8 @@ const UNUSED_TTL_MS = 24 * 3600 * 1000;
 export const PIECES_TTL_MS = 3600 * 1000;
 /** How many files the chat's Artifacts tab lists (fleetd-contracts artifacts.rs `CHAT_FILES_LISTED`). */
 const CHAT_FILES_LISTED = 200;
+/** How many of a file's versions it lists. */
+const FILE_VERSIONS_LISTED = 50;
 
 type Row = { sha256: string; name: string; mime: string; bytes: number; by: string; width: number | null; height: number | null };
 
@@ -445,6 +456,7 @@ export async function store(
       "INSERT INTO attachments (sha256, name, mime, bytes, by, created_ms, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING n",
     )
     .get(sha, named(mime, name), mime, len, by, now, size?.width ?? null, size?.height ?? null);
+  void catchUp(hub);
   return { attachmentId: `F${row?.n}`, bytes: len, sha256: sha };
 }
 
@@ -470,7 +482,7 @@ export function readable(
   const project = input.projectRef;
   if (!allows(caller, "read", project.machineId)) throw forbidden("read", project.machineId);
   const id = input.attachmentId;
-  const gone = () => new ToolError("not_found", `No attachment ${id} in this bot.`, "Unused uploads expire after 24 h; attach the file again.");
+  const gone = () => new ToolError("not_found", "This file is no longer in this bot: someone removed it, or it was never sent.", "Ask the bot for it again, or attach it again.");
   const r = row(hub, id);
   if (!r) throw gone();
   if (r.by !== caller.keyId && !inProject(hub, numberOf(id), project)) throw gone();
@@ -616,27 +628,118 @@ export async function readPiece(
 }
 
 /**
- * The files sent in `project`'s chat, newest first:the ones a person attached there or to one of its orders, and the
- * ones its lead or agents showed in it. The chat's Artifacts tab lists them.
+ * A bot's files: the ones a person attached in its chat or to one of its orders, and the ones its lead or agents showed.
+ * `family` is the number of a file's first version. ?1 is the bot's key, ?2 its machine and ?3 its id.
+ */
+const SHOWN = `SELECT n, sha256, name, mime, bytes, created_ms, COALESCE(version_of, n) AS family FROM attachments WHERE project = ?1
+  UNION
+  SELECT a.n, a.sha256, a.name, a.mime, a.bytes, a.created_ms, COALESCE(a.version_of, a.n) FROM attachments a
+  JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER)
+  WHERE a.workstream_id IS NOT NULL AND w.machine_id = ?2 AND w.project_id = ?3`;
+
+type ShownRow = { n: number; sha256: string; name: string; mime: string; bytes: number; created_ms: number; family: number };
+
+/** Every version of the file `family` that the bot shows, newest first. */
+const familyOf = (c: Database, r: ProjectRef, family: number): ShownRow[] =>
+  c
+    .query<ShownRow, [string, string, string, number]>(`SELECT * FROM (${SHOWN}) WHERE family = ?4 ORDER BY n DESC`)
+    .all(projectKey(r), r.machineId, r.projectId, family);
+
+const versionsOf = (rows: ShownRow[]): ChatFileVersion[] =>
+  rows.flatMap((r, i) => {
+    const mime = mimeOf(r.mime);
+    return mime ? [{ attachmentId: `F${r.n}`, version: rows.length - i, name: line(r.name), mime, bytes: r.bytes, at: isoMs(r.created_ms) }] : [];
+  });
+
+/**
+ * The files sent in `project`'s chat, newest first, each by its newest version, with the earlier ones when it has any.
+ * The chat's Artifacts tab lists them.
  */
 export function ofChat(hub: Hub, project: ProjectRef): ChatFile[] {
   const rows = hub.db.conn
-    .query<{ n: number; name: string; mime: string; bytes: number; created_ms: number }, [string, string, string, number]>(
-      `SELECT n, name, mime, bytes, created_ms FROM (
-         SELECT n, name, mime, bytes, created_ms FROM attachments
-         WHERE project = ?1
-         UNION
-         SELECT a.n, a.name, a.mime, a.bytes, a.created_ms FROM attachments a
-         JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER)
-         WHERE a.workstream_id IS NOT NULL AND w.machine_id = ?2 AND w.project_id = ?3
-       )
-       ORDER BY created_ms DESC, n DESC LIMIT ?4`,
+    .query<ShownRow & { versions: number }, [string, string, string, number]>(
+      `SELECT * FROM (
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY family ORDER BY n DESC) AS place, COUNT(*) OVER (PARTITION BY family) AS versions
+         FROM (${SHOWN})
+       ) WHERE place = 1 ORDER BY created_ms DESC, n DESC LIMIT ?4`,
     )
     .all(projectKey(project), project.machineId, project.projectId, CHAT_FILES_LISTED);
   return rows.flatMap((r) => {
     const mime = mimeOf(r.mime);
-    return mime ? [{ attachmentId: `F${r.n}`, name: line(r.name), mime, bytes: r.bytes, at: isoMs(r.created_ms) }] : [];
+    if (!mime) return [];
+    const versions = r.versions > 1 ? { versions: versionsOf(familyOf(hub.db.conn, project, r.family)).slice(0, FILE_VERSIONS_LISTED) } : {};
+    return [{ attachmentId: `F${r.n}`, name: line(r.name), mime, bytes: r.bytes, at: isoMs(r.created_ms), ...versions }];
   });
+}
+
+/** The file `replaces` names, as a new version may replace it: one the bot shows, or one its lead put and hasn't shown. */
+export function replaceable(hub: Hub, r: ProjectRef, replaces: string): void {
+  const n = numberOf(replaces);
+  if (inProject(hub, n, r) || hub.db.conn.query("SELECT 1 FROM attachments WHERE n = ?1 AND project IS NULL AND by = ?2").get(n, leadBy(r))) return;
+  throw new ToolError("not_found", `No file ${replaces} in this bot to replace.`, "Give the id (F12) of a file in this bot's chat, or leave replaces out.");
+}
+
+/**
+ * Makes the file `id`, just stored for bot `r`, a new version of the one it corrects: `replaces`, else the bot's file of
+ * the same name (an image aside: screenshots share names and are not one another). Its number, and the file it replaces;
+ * undefined when it is a file of its own. The same bytes under the same name again are no new version: `same` is then
+ * the one the bot already shows.
+ */
+export function asVersion(hub: Hub, r: ProjectRef, id: AttachmentId, replaces?: string): { version: number; name: string } | { same: AttachmentId } | undefined {
+  return hub.db.transaction((c) => {
+    const n = numberOf(id);
+    const mine = c.query<{ sha256: string; name: string; mime: string }, [number]>("SELECT sha256, name, mime FROM attachments WHERE n = ?").get(n);
+    if (!mine) return undefined;
+    let family: number | undefined;
+    if (replaces !== undefined) {
+      family = c.query<{ family: number }, [number]>("SELECT COALESCE(version_of, n) AS family FROM attachments WHERE n = ?").get(numberOf(replaces))?.family;
+    } else if (!isImage(mine.mime)) {
+      const last = c
+        .query<ShownRow, [string, string, string, string]>(`SELECT * FROM (${SHOWN}) WHERE name = ?4 COLLATE NOCASE ORDER BY n DESC LIMIT 1`)
+        .get(projectKey(r), r.machineId, r.projectId, mine.name);
+      family = last?.family;
+    }
+    if (family === undefined) return undefined;
+    const [newest, ...older] = familyOf(c, r, family);
+    // One never shown is no version anyone has: this file is the first.
+    if (!newest) return undefined;
+    if (newest.sha256 === mine.sha256 && newest.name === mine.name) {
+      c.query("DELETE FROM attachments WHERE n = ?").run(n);
+      return { same: `F${newest.n}` };
+    }
+    c.query("UPDATE attachments SET version_of = ? WHERE n = ?").run(family, n);
+    return { version: older.length + 2, name: newest.name };
+  });
+}
+
+/** `attachment_remove`: a person takes a file, with its earlier versions, out of a bot they may change. */
+export function remove(hub: Hub, caller: Caller, input: AttachmentRemoveInput): AttachmentRemoveOutput {
+  requireHuman(caller, "attachment_remove");
+  const r = input.projectRef;
+  requireRole(caller, "operate", r.machineId);
+  const n = numberOf(input.attachmentId);
+  const gone = hub.db.transaction((c) => {
+    const family = c.query<{ family: number }, [number]>("SELECT COALESCE(version_of, n) AS family FROM attachments WHERE n = ?").get(n)?.family;
+    const rows = family === undefined ? [] : familyOf(c, r, family);
+    if (!rows.some((row) => row.n === n)) {
+      throw new ToolError("not_found", "This file is no longer in this bot: someone may have removed it already.");
+    }
+    for (const row of rows) c.query("DELETE FROM attachments WHERE n = ?").run(row.n);
+    return rows;
+  });
+  const used = hub.db.conn.query("SELECT 1 FROM attachments WHERE sha256 = ? LIMIT 1");
+  for (const { sha256 } of gone) if (!used.get(sha256)) forget(dir(hub), sha256);
+  void catchUp(hub);
+  const name = line(gone[0]!.name);
+  events(hub).append({
+    at: isoMs(hub.clock.now()),
+    type: "artifacts.changed",
+    machineId: r.machineId,
+    projectId: r.projectId,
+    summary: `file ${name} of ${r.machineId}/${r.projectId} removed`,
+    data: { projectRef: r, file: input.attachmentId, by: whoOf(caller) },
+  });
+  return { ok: true, name, removed: gone.length };
 }
 
 /** What a chat message shows of each attachment, from its row. */
@@ -735,6 +838,7 @@ export function copyFor(hub: Hub, ids: readonly AttachmentId[], project: Project
       if (!inserted) continue;
       out.push({ attachmentId: `F${inserted.n}`, name: line(r.name), mime, bytes: r.bytes, ...sizeIn(r) });
     }
+    void catchUp(hub);
     return out;
   });
 }

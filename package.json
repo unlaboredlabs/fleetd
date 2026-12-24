@@ -93,6 +93,7 @@
     "./device/devices": "./fleetd/src/node/device/devices.ts",
     "./fakes/app": "./fleetd/test/fake-app.ts",
     "./fakes/node": "./fleetd/test/fake-node.ts",
+    "./hub/find/doc_rules": "./fleetd/src/hub/find/doc_rules.ts",
     "./gen/migrations": "./fleetd/src/gen/migrations.ts",
     "./shared/ai_models": "./fleetd/src/shared/ai_models.ts",
     "./shared/model_setups": "./fleetd/src/shared/model_setups.ts",
