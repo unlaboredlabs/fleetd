@@ -4,9 +4,9 @@ use link::calls::bots::{Act, Asks, Got, Merger, Read, Set};
 use link::model::BotId;
 use rune::{Cx, El};
 
-use super::super::admin;
+use super::super::{admin, connections};
 use super::super::settings::parts::{Leaf, Tone, card, choice_if, leaf, live, notice, said, setting, words_button};
-use super::super::settings::{self, Page};
+use super::super::settings::Page;
 use super::general::{known, switch, with};
 use super::{
     ADMINS, act, computer_of, doing, failed, kept, may, merging, pay, record, set, setting_to, settings_of, unset,
@@ -163,19 +163,8 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>, id: &BotId) -> Leaf {
     }
     rules = rules.child(asks(s, cx, id, may)).child(pay::row_of(s, cx, id, may));
     rules = rules.children(admin::limit_of_bot(s, cx, id));
-    let hint = "The apps and tools its lead and agents may use.";
     let uses = card(cx, "It can use")
-        .child(connections(cx, hint))
+        .children(connections::of_bot(s, cx, id))
         .child(signins(s, cx, id));
     leaf().children(lost).child(rules).child(uses)
-}
-
-/// Connections is a sheet of its own, not a page of Settings.
-fn connections(cx: &Cx<App>, hint: &str) -> El {
-    let press = |s: &mut App, tx: &mut rune::Tx| {
-        settings::close(s);
-        super::super::go(s, super::super::Place::Connections, tx);
-    };
-    let button = kit::button(cx, "mcp.open", "Open Connections", Kind::Secondary, press);
-    setting(cx, "Connections").reveal("projects.mcp").hint(hint).control(button).into()
 }

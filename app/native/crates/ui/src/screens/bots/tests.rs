@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::Ask as Any;
+use link::calls::projects::Ask as Projects;
 use link::calls::bots::{Asks, MergeMode, Merger, NewRepo, Risks, There, answer};
 use link::calls::settings::About;
 use link::json::Json;
@@ -205,6 +206,28 @@ fn an_archived_bot_opens_and_comes_back() {
     assert!(settings::bot(s).is_none(), "never another bot in its place");
     w.answer();
     assert!(w.there("projects.archive"));
+    // Renamed and deleted there as any other, by the calls every bot has.
+    w.acts();
+    w.click("bot.rename");
+    w.types("Older site");
+    w.click("bot.go");
+    let calls = |w: &Window| -> Vec<Projects> {
+        let one = |c| match c {
+            Command::Ask(Any::Projects(ask)) => Some(ask),
+            _ => None,
+        };
+        w.sent.try_iter().filter_map(one).collect()
+    };
+    let named = calls(&w);
+    assert!(matches!(&named[..], [Projects::Rename(bot, name)] if *bot == id("old") && name == "Older site"), "{named:?}");
+    let mut w = window(Page::Bots);
+    w.click(&format!("bot.{}", id("old")));
+    w.answer();
+    w.acts();
+    w.click("delete");
+    assert!(w.there("bot.go") && w.there("bot.cancel"), "it asks first");
+    let read = calls(&w);
+    assert!(matches!(&read[..], [Projects::Holds(bot)] if *bot == id("old")), "{read:?}");
 }
 
 #[test]
@@ -345,6 +368,13 @@ fn sign_ins_are_forgotten_only_after_it_was_asked() {
     assert_eq!(w.acts(), [Act::ForgetSignins(id("shop"))]);
     w.did(Act::ForgetSignins(id("shop")), Ok(Done::Done));
     assert!(!w.there("signins.go") && w.rt.state.toast.is_some());
+}
+
+#[test]
+fn what_it_can_use_leads_to_all_connections() {
+    let mut w = window(Page::Rules);
+    w.click("projects.mcp.open");
+    assert!(w.there("connections.sheet") && !w.there("projects.mcp"));
 }
 
 #[test]

@@ -16,20 +16,25 @@ use crate::theme::{self, Theme, radius};
 const FIRST: usize = 24;
 const FEW: usize = 4;
 
-pub fn files(s: &State, id: &str, files: &[DiffFile], l: &Look) -> El {
+pub(super) fn files(s: &State, id: &str, files: &[DiffFile], l: &Look) -> El {
     let (t, flipped) = (l.t, s.screens.chat.flips());
     let each = files.iter().enumerate().map(|(i, f)| {
         let id = format!("{id}.{i}");
         let open = !flipped.contains(&format!("{id}/shut"));
         let whole = flipped.contains(&format!("{id}/all"));
         let page = read(&f.patch);
-        let lines = open.then(|| lines(t, &id, f, &page, whole, l.still));
+        let lines = open.then(|| lines(t, &id, &f.path, &page, whole, l.still));
         col().w_full().child(head(t, &id, f, &page, open)).children(lines)
     });
     let all = col().w_full().radius(radius::CARD).clip_rounded(radius::CARD).children(each);
     // Over what it holds: the files' grounds go to its edge.
     let edge = el().absolute(0.0, 0.0).w_full().h_full().radius(radius::CARD).border(1.0, t.hairline).inert();
     el().w_full().child(all).child(edge)
+}
+
+/// One file's lines alone, for a page that says itself which file it is and where its edge goes.
+pub fn alone(t: &'static Theme, id: &str, path: &str, patch: &str, whole: bool, still: bool) -> El {
+    lines(t, id, path, &read(patch), whole, still)
 }
 
 /// Each run's "@@ -a,b +c,d @@ context", then its lines numbered on both sides.
@@ -101,10 +106,10 @@ fn head(t: &'static Theme, id: &str, f: &DiffFile, page: &Page, open: bool) -> E
         .child(count(format!("−{}", words::stat(f.removed)), t.danger))
 }
 
-fn lines(t: &'static Theme, id: &str, f: &DiffFile, page: &Page, whole: bool, still: bool) -> El {
+fn lines(t: &'static Theme, id: &str, path: &str, page: &Page, whole: bool, still: bool) -> El {
     let total = page.lines.len();
     let shown = if whole || total <= FIRST + FEW { total } else { FIRST };
-    let mut spans = pulls::colours(t, of_file(&f.path), page);
+    let mut spans = pulls::colours(t, of_file(path), page);
     let line = |i: usize| {
         let l = &page.lines[i];
         match l.kind {

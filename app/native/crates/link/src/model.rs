@@ -650,12 +650,12 @@ pub enum Command {
     NetworkChanged,
     /// Show this workspace instead.
     Switch(String),
-    /// What this workspace is called, and its colour (`COLORS`; empty: none). One of the cloud's is renamed there, for
-    /// everyone in it. `Event::Labelled` answers.
+    /// What this workspace is called, or its colour (`COLORS`; empty: none); what isn't named stays. One of the cloud's
+    /// is renamed there, for everyone in it. `Event::Labelled` answers.
     Label {
         id: String,
-        name: String,
-        color: String,
+        name: Option<String>,
+        color: Option<String>,
     },
     /// The person's pins and sections, whole, as they now are.
     Pins(Vec<BotId>),

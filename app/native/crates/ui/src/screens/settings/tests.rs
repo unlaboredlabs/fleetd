@@ -746,13 +746,13 @@ fn a_workspaces_name_and_color_are_saved_as_they_change() {
     a.w.press(&[Key::End]);
     a.w.types(" Inc");
     a.w.press(&[Key::Enter]);
-    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme Inc", color: "" }"#]);
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: Some("Acme Inc"), color: None }"#]);
     a.apply(Event::Labelled("acme".into(), Some(no("Too long."))));
     assert!(a.says("Too long."));
     a.w.press(&[Key::Escape]);
     assert!(!a.says("Too long.") && a.sent().is_empty() && a.w.mine().open);
     a.w.click("hubs.color.rose");
-    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme", color: "rose" }"#]);
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: None, color: Some("rose") }"#]);
     a.w.click("settings.back");
     assert!(a.w.there("hubs.acme.more"));
 }

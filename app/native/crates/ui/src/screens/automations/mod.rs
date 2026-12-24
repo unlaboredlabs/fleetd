@@ -8,6 +8,7 @@ mod edit;
 mod form;
 mod list;
 mod runs;
+pub mod skills;
 mod watch;
 mod words;
 
@@ -26,6 +27,7 @@ use crate::kit::Toast;
 
 #[derive(Default)]
 pub struct State {
+    skills: skills::State,
     /// Whose list the link was told is on show.
     told: Option<BotId>,
     /// Whose `list` is, which stays when the page is left.
@@ -101,6 +103,11 @@ impl State {
 
     fn find(&self, id: &str) -> Option<&Automation> {
         self.list.last.as_ref()?.automations.iter().find(|a| a.id == id)
+    }
+
+    /// The SKILL.md in the editor, as it stands.
+    pub fn typed_skill(&self) -> String {
+        self.skills.draft.text.to_string()
     }
 
     pub fn is_paused(&self, id: &str) -> bool {
@@ -179,12 +186,18 @@ impl Part for State {
             s.send(Ask::Show(want).into());
             s.send(Ask::Runs(None).into());
         }
+        skills::tick(s);
         false
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        let deleting = s.screens.automations.deleting.as_ref()?;
-        s.screens.settings.open.then(|| list::deleting(s, cx, deleting))
+        if !s.screens.settings.open {
+            return None;
+        }
+        match &s.screens.automations.deleting {
+            Some(deleting) => Some(list::deleting(s, cx, deleting)),
+            None => skills::layer(s, cx),
+        }
     }
 }
 
@@ -307,7 +320,7 @@ fn ran(run: &Run, watches: Option<&Kind>) -> (bool, String) {
 }
 
 /// The same, about skills.
-pub(crate) fn learned(_: &mut App, _: link::calls::skills::Heard) {}
+pub(crate) use self::skills::heard as learned;
 
 /// Automations of the open bot, as a page of Settings.
 pub fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
@@ -320,9 +333,4 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         Open::Edit => edit::page(s, cx),
         Open::Watch => watch::page(s, cx),
     }
-}
-
-/// Its skills, as another.
-pub fn skills(_: &App, cx: &mut Cx<App>) -> El {
-    super::missing(cx, "Skills")
 }
