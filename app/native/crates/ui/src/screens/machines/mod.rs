@@ -3,8 +3,11 @@
 //! What a page shows is read while it is on show (`State::tick` tells the link which), and a change is an [`Act`]: on its
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
+mod adding;
 mod capacity;
 mod connect;
+mod guide;
+mod joins;
 mod list;
 mod look;
 mod mac;
@@ -52,13 +55,14 @@ pub struct State {
     slide: capacity::Slide,
     mac: mac::Mine,
     signs: signs::Mine,
+    adds: adding::Mine,
     /// The provider whose key is asked for.
     connects: connect::Mine,
     /// On their way.
     busy: Vec<Act>,
     failed: Vec<(Act, Trouble)>,
-    /// What the workspace has to add to one that is done.
-    adds: Vec<(Act, String)>,
+    /// What the workspace has to say of one that is done.
+    says: Vec<(Act, String)>,
     /// Whose Copy was pressed, and when.
     copied: Option<(String, i64)>,
 }
@@ -92,14 +96,23 @@ fn shows(s: &App) -> Vec<What> {
     if has("doctor_list") {
         out.push(What::Checks);
     }
-    if has("machine_hosts") && s.screens.machines.open.is_some() {
+    if has("machine_hosts") {
         out.push(What::Hosts);
     }
-    if s.screens.machines.open.is_some() {
-        return out;
+    if has("machine_add_status") {
+        out.push(What::Runs);
     }
-    if has("setup_list") && !cloud(s) {
+    let mine = &s.screens.machines;
+    if mine.adds.view == Some(adding::View::Mac) {
+        out.push(What::Code);
+    }
+    // Where the workspace listens, and its guide for a Mac.
+    let guides = matches!(mine.adds.view, Some(adding::View::Line { mac: true, .. }));
+    if has("setup_list") && !cloud(s) && (mine.open.is_none() || guides) {
         out.push(What::Setup);
+    }
+    if mine.open.is_some() {
+        return out;
     }
     if has("sandbox_get") {
         out.push(What::Boxes);
@@ -137,7 +150,8 @@ impl State {
     /// Another page of these, or none: what was typed, asked and failed on the one before goes.
     fn leave(&mut self) {
         self.failed.clear();
-        self.adds.clear();
+        self.says.clear();
+        self.adds.leave();
         self.signs = Default::default();
         self.connects = Default::default();
         self.mac = Default::default();
@@ -188,6 +202,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Status(got) => {
             mine.status.heard(got);
             list::cap_is(mine);
+            joins::missed(mine);
             one::here(s);
         }
         Heard::Slots(slots) => {
@@ -212,9 +227,10 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Hosts(got) => mine.hosts.heard(got),
         Heard::Update(got) => mine.updates.heard(*got),
         Heard::SignIn(it) => signs::heard(s, it),
-        // Of adding a machine.
-        Heard::Runs(_) | Heard::Run(_) | Heard::Plan(_) | Heard::Line(_) => {}
-        Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_) => {}
+        Heard::Runs(all) => adding::runs(s, all),
+        Heard::Run(it) => adding::run(&mut mine.adds, it),
+        Heard::Plan(it) => adding::plan(&mut mine.adds, it),
+        it @ (Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_)) => joins::heard(mine, it),
         Heard::Done(act, how) => done(s, act, how),
     }
 }
@@ -248,7 +264,7 @@ fn done(s: &mut App, act: Act, how: Result<Option<String>, Trouble>) {
     }
     list::cap_is(mine);
     if let Some(adds) = adds {
-        mine.adds.push((act, adds));
+        mine.says.push((act, adds));
     }
 }
 
@@ -266,7 +282,7 @@ fn begin(mine: &mut State, act: &Act) -> bool {
     }
     let kind = std::mem::discriminant(act);
     mine.failed.retain(|(a, _)| std::mem::discriminant(a) != kind);
-    mine.adds.retain(|(a, _)| std::mem::discriminant(a) != kind);
+    mine.says.retain(|(a, _)| std::mem::discriminant(a) != kind);
     mine.busy.push(act.clone());
     true
 }
@@ -291,7 +307,7 @@ fn follows(s: &App, cx: &Cx<App>, row: Row, of: impl Fn(&Act) -> bool) -> Row {
     if let Some(why) = failed(s, &of) {
         return row.below(notice(cx, Tone::Danger, format!("Not changed: {why}"), None));
     }
-    let mut all = s.screens.machines.adds.iter();
+    let mut all = s.screens.machines.says.iter();
     match all.find(|(a, _)| of(a)) {
         Some((_, words)) => row.says(Tone::Success, words),
         None => row,

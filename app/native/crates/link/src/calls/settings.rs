@@ -237,7 +237,11 @@ impl super::Area for Area {
                 until: m.until.0,
             }))),
             Tag::Name => desk.say(Heard::Named(got.err().map(trouble))),
-            Tag::Leave => desk.say(Heard::Left(got.err().map(trouble))),
+            Tag::Leave => desk.say(Heard::Left(match got {
+                // It ends this key with the rest, and the link with it, before it answers.
+                Err(e) if e.code == "refused" => None,
+                got => got.err().map(trouble),
+            })),
             Tag::Restart => desk.say(Heard::Restarting(match got {
                 // It answers before it stops; when the stop was the quicker, it took it all the same.
                 Err(e) if e.code == "disconnected" => Ok(0),
@@ -411,6 +415,20 @@ mod tests {
         t.ask(Ask::Restart);
         t.answer("hub_restart", r#"{"leads":2}"#);
         assert_eq!(t.table.said.pop(), Some(Heard::Restarting(Ok(2))));
+    }
+
+    #[test]
+    fn leaving_ends_ones_key_and_so_its_own_answer() {
+        let mut t = Trial::<Area>::default();
+        let mut ask = |code: &str| {
+            t.ask(Ask::Leave);
+            let mut no = CallError::offline();
+            no.code = code.into();
+            t.refuse("person_leave", no);
+            t.table.said.pop()
+        };
+        assert_eq!(ask("refused"), Some(Heard::Left(None)));
+        assert!(matches!(ask("forbidden"), Some(Heard::Left(Some(_)))));
     }
 
     #[test]

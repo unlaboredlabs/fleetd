@@ -1,6 +1,6 @@
 //! Settings, its pages one by one. A scene's name begins with its part's: "settings-…".
 
-mod admin;
+pub mod admin;
 
 use link::calls::settings::{About, Code, Device, Heard};
 use link::model::{
