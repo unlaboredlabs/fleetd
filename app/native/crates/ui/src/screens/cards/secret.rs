@@ -158,7 +158,7 @@ fn typed(
                 }
             });
         });
-        line.pt(12.0).px(16.0)
+        line.pt(10.5).pb(1.5).px(16.0)
     });
     let ways = to.map(|to| (p.request.to_string(), to));
     let id = p.request.to_string();

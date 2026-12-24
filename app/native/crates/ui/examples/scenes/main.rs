@@ -32,6 +32,7 @@ const PARTS: &[Scene] = &[
 ];
 
 fn main() {
+    rune::text::set_pretty_wrap(true);
     App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,

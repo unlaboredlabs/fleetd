@@ -36,6 +36,8 @@ pub struct Say {
     color: Color,
     /// Answered: all of it is as quiet.
     dim: bool,
+    /// Its last line never holds one short word alone.
+    even: bool,
     text: String,
     look: Look,
     looks: Vec<(Range<usize>, Look)>,
@@ -51,12 +53,19 @@ impl Say {
             style,
             color: if dim { t.quiet } else { color },
             dim,
+            even: false,
             text: String::new(),
             look: Look::default(),
             looks: Vec::new(),
             isolates: Vec::new(),
             links: Vec::new(),
         }
+    }
+
+    /// Breaks its lines as today's titles and notes do, where the window turned that on (`rune::text::set_pretty_wrap`).
+    pub fn even(mut self) -> Self {
+        self.even = true;
+        self
     }
 
     /// fleetd's own words.
@@ -300,13 +309,19 @@ impl Say {
                 span
             })
             .collect();
+        let turns = self.text.chars().any(turns);
         let mut el = rich(self.text, spans)
             .font(self.style)
             .color(self.color)
             .span_radius(radius::XS)
             .strikes(strikes)
             .wrap_anywhere();
-        for (range, dir) in self.isolates {
+        if !self.even {
+            el = el.wrap_greedy();
+        }
+        // Isolates keep the last line from being evened out, and with one direction alone there is nothing to keep apart.
+        let isolates = if turns { self.isolates } else { Vec::new() };
+        for (range, dir) in isolates {
             el = el.isolate(range, dir);
         }
         if self.links.is_empty() {
@@ -341,6 +356,19 @@ fn code_in(text: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
+/// Whether `c` can turn the direction of what is around it: the scripts written right to left, and the controls.
+fn turns(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}'
+        | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{feff}'
+        | '\u{10800}'..='\u{10fff}'
+        | '\u{1e800}'..='\u{1efff}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +380,14 @@ mod tests {
             Color::BLACK,
             false,
         )
+    }
+
+    #[test]
+    fn only_words_that_can_turn_need_keeping_apart() {
+        assert!(!"“Drop the café’s table” ⟨U+202E⟩ €5".chars().any(turns));
+        for text in ["שלום", "سلام", "a\u{202e}b", "\u{1e900}"] {
+            assert!(text.chars().any(turns), "{text:?}");
+        }
     }
 
     #[test]
