@@ -1,20 +1,21 @@
 // What scripts/check.sh runs for a change, and what an earlier pass still covers. CI runs every job in full on its own
-// runners and is the gate; this is the pre-push check's pick of the parts a change can break, so whenever it can't
-// tell, it runs more.
+// runners and is the gate; this is the pre-push check's pick of what a change most likely broke, in the few minutes a
+// push waits for.
 //
 //   bun scripts/check_scope.ts plan <tree> <base> <passes file>   the plan, as bash assignments (check.sh evals it)
 //   bun scripts/check_scope.ts tests <path>...                    the fleetd tests the paths (repo-relative) reach
 //
 // The parts, from the changed files (as CI's jobs scope themselves):
 // - fleetd: a change under .github/fleetd-scope.sh's paths. Its generated files, migrations and type check run whole;
-//   its tests only those that reach a changed file (testsFor).
+//   its tests are the changed ones and, of those that reach a changed file (testsFor), the nearest (nearest).
 // - site: the docs build and every site check for a change to the site's own files; for a change to fleetd's paths
 //   (`fleetd help`, the generated docs pages) all but the landing page's layout, which reads only site/'s pages.
-// - desktop: app/desktop, ci.yml, and the hub files the app's tests read (ci.yml's desktop scope).
+// - desktop: app/desktop, ci.yml, and the hub files the app's tests read (ci.yml's desktop scope). ESLint and the unit
+//   tests read the changed files alone, unless a file outside the app changed: then every unit test runs.
 // - mobile: app/mobile, every file outside it that app/mobile imports (transitively: app/desktop/src/shared, fleetd,
 //   site/cloudflare), and the repo files its config and tests read (.github/workflows/mobile-release.yml,
 //   .github/release/minor).
-// - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the screens.
+// - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the few nearest screens.
 //
 // A pass is "<tree> <base> <check>": the check passed on the tree, whose change is what it holds against the base (the
 // merge base with origin/main then). It still covers a later tree when that tree is the pass's merged cleanly onto a
@@ -216,8 +217,9 @@ export function testsFor(changed: readonly string[], repo = REPO): "all" | strin
   return all ? "all" : [...hops.keys()].sort();
 }
 
-/** How much of the tests' time in fleetd/test/timings.json a push waits for. */
-const TESTS_MS = 60_000;
+/** How much of the tests' own time (fleetd/test/timings.json, from a 4 CPU, 8 GB fleetd computer) a push waits for: a
+ * minute with four files at once. Of the 478 tests that the last 250 changes to fleetd/src edited, it picks 90%. */
+const TESTS_MS = 240_000;
 
 /** The words of a path that say what it is about: "src/hub/skills/index.ts" is about "skill". */
 const COMMON = new Set(["fleetd", "src", "test", "hub", "node", "cli", "shared", "index"]);

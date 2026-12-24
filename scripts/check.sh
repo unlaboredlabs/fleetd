@@ -15,7 +15,7 @@
 #   pages, setup steps: bun run gen:check), the hub migrations check (the worktree, untracked files too, merged onto
 #   origin/main, fetched fresh, as CI checks its merge commit), every migration on the oldest SQLite fleetd supports,
 #   the type check, and the changed tests with those nearest the change by what they import or name, as many as fit in a
-#   minute of the tests' own time (nearly every hub file reaches some 430 of the 540 test files, 8 minutes there). It
+#   minute (nearly every hub file reaches some 430 of the 540 test files, 8 minutes there). It
 #   says how many more the change reaches. CI's `fleetd` job runs every test, builds the binary and runs the black-box
 #   tests and the lab scenarios on it.
 # - site: a build of docs/site, the site's pages and links, and (for a change to the site's own files, not only to
@@ -316,7 +316,8 @@ if [ -n "$run_fleetd" ]; then
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel="$workers" "${trials[@]}"
   fi
   if [ ${#rest[@]} -gt 0 ]; then
-    picked_tests() { in_fleetd bun test --parallel="$workers" "${rest[@]}"; }
+    # Slowest first, so no long one is left to run alone at the end.
+    picked_tests() { in_fleetd bun test --parallel="$workers" --timings=test/timings.json "${rest[@]}"; }
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
   fi
 fi
