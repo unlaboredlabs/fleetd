@@ -13,3 +13,19 @@ pub fn data() -> PathBuf {
         std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
     data.join("fleetd-native")
 }
+
+/// The log, where the system keeps a program's logs.
+pub fn log() -> PathBuf {
+    if std::env::var_os("FLEETD_NATIVE_HOME").is_some() {
+        return data().join("app.log");
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let logs = if cfg!(target_os = "macos") {
+        home.join("Library/Logs").join(crate::APP_ID)
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .map_or_else(|| home.join(".local/state"), PathBuf::from)
+            .join("fleetd-native")
+    };
+    logs.join("app.log")
+}

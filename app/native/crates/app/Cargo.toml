@@ -9,3 +9,11 @@ publish.workspace = true
 link.workspace = true
 ui.workspace = true
 rune.workspace = true
+ring = "0.17"
+rune-notify.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }

@@ -232,17 +232,21 @@ impl Outbox {
         reply: Option<Quote>,
         files: Vec<Upload>,
     ) -> Message {
+        let mut failed = None;
+        let mut keep = |n: usize, f: &Upload| {
+            if let Err(e) = store.save_file(&id, n, &f.bytes) {
+                failed = Some(format!("{} couldn't be read: {e}.", f.name));
+            }
+        };
         if let Some(out) = self.0.iter_mut().find(|o| o.letter.id == id) {
-            out.letter.failed = None;
+            files.iter().enumerate().for_each(|(n, f)| keep(n, f));
+            out.letter.failed = failed;
             out.tries = 0;
             out.save(store);
             return out.message();
         }
-        let mut failed = None;
         let enclosed = files.into_iter().enumerate().map(|(n, f)| {
-            if let Err(e) = store.save_file(&id, n, &f.bytes) {
-                failed = Some(format!("{} couldn't be read: {e}.", f.name));
-            }
+            keep(n, &f);
             Enclosed {
                 name: f.name,
                 mime: f.mime,
