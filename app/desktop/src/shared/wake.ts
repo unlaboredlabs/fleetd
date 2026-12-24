@@ -102,6 +102,9 @@ export const MACHINE_OFFLINE_LINE = "No machine is online.";
  */
 export const CONNECT_MODEL_LINE = "Connect a model to start";
 
+/** The hub's words when an endpoint is added but none of its models is on (placement.ts NO_MODEL_ON). */
+const NO_MODEL_ON_LINE = "No model is switched on";
+
 /** Whether a held reason is the hub's no-model one, which Connect answers. */
 export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
 
@@ -462,6 +465,9 @@ export const heldWords = (why: {
   readonly companies?: readonly { connected: boolean }[] | undefined;
 }): string | undefined => {
   if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}.`;
+  // Whole, with where to switch one on: the phone has nothing else that says it.
+  const off = why.leadWaiting ?? why.blocked;
+  if (off?.startsWith(NO_MODEL_ON_LINE) === true) return off.match(/^.+?\. .+?[.](?=\s|$)/u)?.[0] ?? off;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);

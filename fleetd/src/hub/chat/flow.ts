@@ -40,7 +40,7 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { CONNECT_MODEL } from "../leads/placement.ts";
+import { CONNECT_MODEL, noModelOnSaid } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { itemLine } from "../leads/recap.ts";
 import { leadEventsRef } from "../leads/start_retry.ts";
@@ -663,6 +663,7 @@ type Gone = { message: ChatMessage; waiting?: string };
  */
 async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false, again?: string): Promise<Gone> {
   const area = leads(hub);
+  if (area.noModel(r)) return { message, waiting: `${noModelOnSaid()} Your message goes in by itself then.` };
   const waiting = () => ({ message, waiting: area.switchError(r) ?? "Switching lead models. Your message will go to the new lead." });
   if (area.records.handingOff(r)) {
     // The change stays pending on a failed launch. A new message (or held-delivery retry) tries it again without
@@ -1475,6 +1476,7 @@ const FOLLOWED: HubEventType[] = [
   "thread.waiting",
   "lead.started",
   "machine.online",
+  "ai_connections.changed",
   "write.expired",
   "write.waiting",
   "write.delivered",
@@ -1510,6 +1512,10 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
       return waitsForMachine(hub, event.data, event.machineId);
     case "write.delivered":
       return waitsForMachine(hub, event.data, undefined);
+    case "ai_connections.changed":
+      // A model switched on may be the one a held message waits for.
+      for (const r of chat(hub).heldProjects()) if (!leads(hub).noModel(r)) await sendHeld(hub, r);
+      return;
     case "machine.online": {
       const machine = event.machineId;
       if (machine === undefined) return;

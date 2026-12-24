@@ -2146,7 +2146,7 @@ export const botLookOf = (projectId: string): { shape: KnownBotShape; color: Kno
 export type BoxPublicKey = string;
 
 /** The one action that fixes why a bot is blocked, for the button beside its reason. */
-export type KnownBlockedFix = "connect_model" | "connect_github" | "open_machine" | "resume" | "billing";
+export type KnownBlockedFix = "connect_model" | "switch_on_model" | "connect_github" | "open_machine" | "resume" | "billing";
 /** KnownBlockedFix, or a value from a newer hub. */
 export type BlockedFix = KnownBlockedFix | (string & {});
 

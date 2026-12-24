@@ -5,6 +5,7 @@
 // that machine is unreachable for LEAD_MOVE_AFTER_MS (2 minutes), removed, or stops taking agents — then carries on at
 // the next eligible place and never moves back. Pure: both the hub and fleetd cloud import it.
 import type { MachineId } from "../../shared/contracts.ts";
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 
 /** How long a lead's current machine must be unreachable before the lead moves to another eligible place. */
 export const LEAD_MOVE_AFTER_MS = 2 * 60_000;
@@ -26,6 +27,11 @@ export type LeadMachine = {
 
 /** A bot's blocked reason while no model is connected for any machine that could run its lead. */
 export const CONNECT_MODEL = "Connect a model to start";
+
+/** A bot's blocked reason while an endpoint is added but none of its models is on, and nothing else could run the bot. */
+export const NO_MODEL_ON = "No model is switched on";
+/** The same with where to switch one on: the row's reason, and what a held message's sender is told. */
+export const noModelOnSaid = (): string => `${NO_MODEL_ON}. Switch one on in ${AI_SETTINGS}.`;
 
 /** What placement decides for one bot's lead. */
 export type LeadPlacement =
