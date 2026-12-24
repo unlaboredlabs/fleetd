@@ -244,6 +244,7 @@ dependencies = [
  "ring",
  "rune",
  "rune-notify",
+ "rune-objc",
  "rustix",
  "ui",
 ]
