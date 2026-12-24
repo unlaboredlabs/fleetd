@@ -7,12 +7,17 @@
 pub mod address;
 pub mod b64;
 pub mod calls;
+pub mod chat;
 pub mod conn;
 pub mod http;
 pub mod json;
 pub mod model;
 pub mod net;
+pub mod row;
+pub mod shapes;
+pub mod store;
 pub mod wire;
+pub mod words;
 pub mod ws;
 
 use std::path::{Path, PathBuf};
