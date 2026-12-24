@@ -10,6 +10,7 @@ import { fleetdDir } from "../../shared/home.ts";
 import { type GitIdentity, isMachineId, parseGitIdentity, type SetupState } from "../common.ts";
 import { localHostName, machineIdFromHost } from "../project.ts";
 import * as tty from "../tty.ts";
+import { browserStep } from "./browser_step.ts";
 import { Checklist } from "./checklist.ts";
 import { claudeLogin } from "./claude_login.ts";
 import { ensureGh } from "./gh_join.ts";
@@ -364,6 +365,7 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
     return workerEnd(list, "This Mac is the agents' Mac now.", true);
   }
   await setUpUses(ui, list, added, keptUses(added.layout.nodeHome));
+  if (added.runByHand === undefined) await browserStep(list, added.layout.nodeHome, (prompt) => ui.offerToRun(list, prompt));
   return workerEnd(list, "This machine is a worker now.", true);
 }
 
@@ -402,6 +404,7 @@ async function repairWorker(opts: InitOptions, ui: Ui, list: Checklist, joined: 
     nodeLine(list, title, added, `connected to ${joined.hub}`);
     notes(list, said);
     await setUpUses(ui, list, added, keptUses(added.layout.nodeHome));
+    if (added.runByHand === undefined) await browserStep(list, added.layout.nodeHome, (prompt) => ui.offerToRun(list, prompt));
   }
   return workerEnd(list, "This machine is a worker.", true);
 }

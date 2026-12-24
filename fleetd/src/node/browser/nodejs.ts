@@ -1,12 +1,12 @@
-// Node.js for agents' browsers (Playwright's installer runs on it), put in fleetd's own dir by `fleetd init` when the
-// machine has none new enough: nodejs.org's pinned release, checked against its digest, with no root and no package
-// manager. Its node, npm and npx are linked into fleetd's bin, which is first on the PATH fleetd's node runs agents with
-// (machine_plan.ts), so the person's own PATH is left alone.
+// Node.js for agents' browsers (npm installs agent-browser and npx runs Playwright's installer), put in fleetd's own dir
+// by the node when the machine has none new enough: nodejs.org's pinned release, checked against its digest, with no
+// root and no package manager. Its node, npm and npx are linked into fleetd's bin, which is first on the PATH fleetd's
+// node runs agents with (cli/setup/machine_plan.ts), so the person's own PATH is left alone.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fleetdDir } from "../../shared/home.ts";
-import { NODE_VERSION } from "../../node/agents_mac/tools.ts";
+import { NODE_VERSION } from "../agents_mac/tools.ts";
 
 /** The oldest Node.js agent browsers install with (Playwright's installer runs on it): Ubuntu 24.04's is 18. */
 export const NODE_FLOOR = 20;
@@ -48,36 +48,36 @@ export function ownNode(fleetd = fleetdDir()): string | undefined {
   return existsSync(node) ? node : undefined;
 }
 
-const MB = 1024 * 1024;
+/** This process's environment with fleetd's own bin first on PATH: where npm and npx are run from. */
+export function toolEnv(fleetd = fleetdDir()): Record<string, string | undefined> {
+  return { ...process.env, PATH: [nodeDirs(fleetd).bin, process.env.PATH].filter(Boolean).join(":") };
+}
 
-/** A response's body, with how much of it came so far. */
-async function downloaded(res: Response, progress: (text: string) => void): Promise<Uint8Array> {
-  if (res.body === null) return new Uint8Array(await res.arrayBuffer());
-  const total = Number(res.headers.get("content-length") ?? 0);
-  const chunks: Uint8Array[] = [];
-  let got = 0;
-  for await (const chunk of res.body) {
-    chunks.push(chunk);
-    got += chunk.length;
-    progress(total > 0 ? `${Math.floor(got / MB)} of ${Math.round(total / MB)} MB` : `${Math.floor(got / MB)} MB`);
+/** Whether npm and npx run here on a Node.js new enough (Ubuntu's own nodejs package has neither). */
+export function nodeReady(env = toolEnv()): boolean {
+  const at = (bin: string) => Bun.which(bin, { PATH: env.PATH ?? "" });
+  const node = at("node");
+  if (!node || !at("npm") || !at("npx")) return false;
+  try {
+    const said = Bun.spawnSync([node, "--version"], { env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    return (nodeMajorOf(said.stdout.toString()) ?? 0) >= NODE_FLOOR;
+  } catch {
+    return false;
   }
-  const bytes = new Uint8Array(got);
-  let at = 0;
-  for (const c of chunks) {
-    bytes.set(c, at);
-    at += c.length;
-  }
-  return bytes;
+}
+
+/** Installs fleetd's own Node.js, unless one that will do is here. */
+export async function ensureNode(): Promise<void> {
+  if (!nodeReady()) await installNode();
 }
 
 /** Downloads, checks and unpacks the pinned Node.js into fleetd's dir, then links node, npm and npx into its bin.
- * `progress` hears how far the download is ("12 of 48 MB"). Throws why it couldn't, in a few words. */
+ * Throws why it couldn't, in a few words. */
 export async function installNode(
   fleetd = fleetdDir(),
   fetcher: typeof fetch = fetch,
   platform: string = process.platform,
   arch: string = process.arch,
-  progress: (text: string) => void = () => {},
 ): Promise<string> {
   const tarball = nodeTarball(platform, arch);
   if (tarball === undefined) throw new Error(`no Node.js build for ${platform}-${arch}`);
@@ -85,12 +85,12 @@ export async function installNode(
   try {
     const res = await fetcher(tarball.url);
     if (!res.ok) throw new Error(`nodejs.org answered ${res.status}`);
-    bytes = await downloaded(res, progress);
+    bytes = new Uint8Array(await res.arrayBuffer());
   } catch (e) {
-    throw new Error(`couldn't download it: ${(e as Error).message}`);
+    throw new Error(`couldn't download Node.js: ${(e as Error).message}`);
   }
   const digest = createHash("sha256").update(bytes).digest("hex");
-  if (digest !== tarball.sha256) throw new Error("the download didn't match its checksum");
+  if (digest !== tarball.sha256) throw new Error("Node.js's download didn't match its checksum");
   const { dir, bin } = nodeDirs(fleetd);
   const next = `${dir}.new`;
   rmSync(next, { recursive: true, force: true });
@@ -108,7 +108,7 @@ export async function installNode(
   rmSync(file, { force: true });
   if (code !== 0) {
     rmSync(next, { recursive: true, force: true });
-    throw new Error(`couldn't unpack it: ${said.trim() || `tar exited ${code}`}`);
+    throw new Error(`couldn't unpack Node.js: ${said.trim() || `tar exited ${code}`}`);
   }
   writeFileSync(join(next, "VERSION"), NODE_VERSION);
   rmSync(dir, { recursive: true, force: true });

@@ -14,7 +14,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { dirname } from "node:path";
 import { keepManagerCommand } from "../../update/service.ts";
-import type { MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
+import type { HostCheck, MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
 import { doctorAlert, fetchFailedText, fixLabel, start } from "./base.ts";
 import { addCommand, type HubSetup, type MachineSetup, restartCommand } from "./config.ts";
@@ -890,6 +890,15 @@ function screen(machineId: string, name: string, offline: boolean, health: Scree
   const status: DoctorStatus = health.state === "unavailable" ? (optional ? "warn" : "fail") : "ok";
   const fix = health.fix === undefined ? undefined : manual(`On ${machineId}; fleetd there checks again by itself within minutes`, health.fix);
   return machineEntry(machineId, name, status, health.message, fix);
+}
+
+/** Whether agents on the machine can use a browser, from the heartbeat's own check; undefined from one that says
+ * nothing of it (offline, or an older node). Agents run without one, so a missing browser warns. */
+export function browserSessions(machineId: string, offline: boolean, hosts: HostCheck[] | undefined): DoctorCheck | undefined {
+  const line = hosts?.find((h) => h.host === "browser");
+  if (!line) return undefined;
+  const message = line.ready ? `${line.detail}.` : `Agents on ${machineId} can't use a browser. ${line.detail}.`;
+  return screen(machineId, "browser", offline, { state: line.ready ? "ready" : "unavailable", message, ...(typeof line.fix === "string" ? { fix: line.fix } : {}) }, true);
 }
 
 /** Whether the machine can host android sessions; undefined where they are off (or offline, or an older node). */

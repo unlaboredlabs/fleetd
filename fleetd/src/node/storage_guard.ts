@@ -34,8 +34,9 @@ async function darwinUsers(paths: string[], checkout: string | undefined, uses: 
 
 export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string, host?: Registration): Promise<boolean> {
   if (!paths.length || (process.platform !== "linux" && process.platform !== "darwin")) return false;
-  const vars = paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]);
-  const uses = (value: string) => (value.startsWith("HOME=") || value.startsWith("TMPDIR=")) && vars.some(root => value === root || value.startsWith(`${root}/`));
+  // TMP too: a browser's TMPDIR may be a short link to the folder TMP names (browser/short_tmp.ts).
+  const vars = paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`, `TMP=${path}`]);
+  const uses = (value: string) => /^(HOME|TMPDIR|TMP)=/.test(value) && vars.some(root => value === root || value.startsWith(`${root}/`));
   const attached = (proc: Proc, env: string[]) => {
     if (!host) return false;
     if (proc.pid === host.hostPid || proc.pid === host.pid) return true;
