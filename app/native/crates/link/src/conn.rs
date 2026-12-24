@@ -95,7 +95,8 @@ pub trait Owner {
     /// `resumed`: what was read before still stands, and the events missed follow.
     fn snapshot(&mut self, io: &mut Io<Self::Tag>, snapshot: Json<'_>, resumed: bool);
     fn event(&mut self, io: &mut Io<Self::Tag>, event: Json<'_>);
-    fn delta(&mut self, io: &mut Io<Self::Tag>, delta: Json<'_>);
+    /// Any other frame, by its kind: pictures of a live screen.
+    fn frame(&mut self, _io: &mut Io<Self::Tag>, _kind: &str, _frame: Json<'_>) {}
     fn answer(
         &mut self,
         io: &mut Io<Self::Tag>,
@@ -127,8 +128,6 @@ pub struct Io<T> {
     up: bool,
     compress: bool,
     resync: bool,
-    /// The chat whose words come as they are written.
-    chat: Option<String>,
     next: u32,
     pending: BTreeMap<u32, Pending<T>>,
     /// Sent and not answered, those given up on here too: the hub runs each until it answers.
@@ -147,7 +146,6 @@ impl<T> Default for Io<T> {
             up: false,
             compress: false,
             resync: false,
-            chat: None,
             next: 0,
             pending: BTreeMap::new(),
             flying: BTreeSet::new(),
@@ -218,23 +216,11 @@ impl<T> Io<T> {
             .text(text, self.compress && text.len() >= DEFLATE_UP);
     }
 
-    /// The chat whose words to send as they are written: a `ProjectRef` as JSON. Asked again on every connect.
-    pub fn chat(&mut self, project: Option<String>) {
-        if self.chat == project {
-            return;
-        }
-        self.chat = project;
+    /// A frame that is no call; nothing while there is no link.
+    pub fn frame(&mut self, text: &str) {
         if self.up {
-            self.send_chat();
+            self.send(text);
         }
-    }
-
-    fn send_chat(&mut self) {
-        let text = Obj::new()
-            .str("t", "chat")
-            .maybe(self.chat.as_deref(), |o, p| o.raw("project", p))
-            .end();
-        self.send(&text);
     }
 
     /// Asks for a whole new snapshot, on the link there is.
@@ -495,9 +481,6 @@ impl Link {
             .end();
         io.send(&auth);
         io.send(r#"{"t":"snapshot"}"#);
-        if io.chat.is_some() {
-            io.send_chat();
-        }
         let mut reader = Reader::default();
         reader.buf = rest;
         let before = io.bytes;
@@ -540,7 +523,6 @@ impl Link {
                 };
                 let kind = frame.get("t").and_then(Json::str).unwrap_or_default();
                 match &*kind {
-                    "chat_delta" => owner.delta(io, frame),
                     "event" => {
                         let Some(seq) = frame.get("seq").and_then(Json::u64) else {
                             continue;
@@ -625,7 +607,7 @@ impl Link {
                         );
                         owner.ready(io, features);
                     }
-                    _ => {}
+                    kind => owner.frame(io, kind, frame),
                 }
             }
             if came {

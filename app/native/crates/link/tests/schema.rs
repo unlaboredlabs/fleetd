@@ -60,7 +60,10 @@ impl<'a> Schemas<'a> {
             Shape::Opt(inner) => return self.check(at, inner, schema),
             Shape::Any => true,
             Shape::Str => is(&["string"]),
-            Shape::Bool => is(&["boolean"]),
+            Shape::Bool => {
+                let only = |c: &Json| c.get("const").is_some_and(|v| v.raw() == "true");
+                is(&["boolean"]) || cases.iter().all(only)
+            }
             Shape::Int => is(&["integer"]),
             Shape::Num => is(&["integer", "number"]),
             Shape::Time => cases
@@ -158,10 +161,11 @@ fn everything_read_is_in_the_hubs_schemas() {
     macro_rules! read {
         ($($t:ty),* $(,)?) => { [$(<$t as Wire>::shape()),*] };
     }
-    let roots = read![
+    let mut roots = read![
         s::ProjectIn,
         s::MachineIn,
         s::ChatState,
+        s::Said,
         s::MessageIn,
         s::Hist,
         s::Sent,
@@ -181,14 +185,15 @@ fn everything_read_is_in_the_hubs_schemas() {
         s::MessageEvent,
         s::PersonEvent,
         s::Clone,
-        s::Delta,
         s::Letter,
         s::Origin,
         cloud::SignedIn,
         cloud::Accepted,
         cloud::Invited,
         cloud::Team,
-    ];
+    ]
+    .to_vec();
+    roots.extend(link::calls::shapes());
     for shape in roots {
         let Shape::Obj(name, _) = shape else {
             panic!("{shape:?}")
@@ -202,7 +207,7 @@ fn everything_read_is_in_the_hubs_schemas() {
     assert_eq!(schemas.wrong, Vec::<String>::new());
     // The calls the link makes; those of the cards are held in their own file.
     let calls = schemas.defs["McpTools"].get("properties").unwrap();
-    for call in CALLS {
+    for call in CALLS.iter().chain(link::calls::CALLS.concat().iter()) {
         assert!(
             calls.get(&format!("{call}.input")).is_some(),
             "{call} is gone"

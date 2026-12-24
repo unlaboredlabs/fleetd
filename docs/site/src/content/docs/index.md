@@ -4,12 +4,12 @@ title: fleetd docs
 head:
   - tag: title
     content: fleetd docs
-description: Set up fleetd, give a bot work in its chat, and look up any setting, command or error.
+description: Install fleetd, connect a repository and run coding agents in parallel. Find setup guides, examples, troubleshooting and the CLI reference.
 tableOfContents: false
 prev: false
 ---
 
-fleetd runs coding agents for you, on Claude or Gemini. You chat with a bot's lead; it plans the work, runs agents on your own machines
+fleetd runs coding agents for you with Claude Code, Codex and Antigravity. You chat with a bot's lead; it plans the work, runs agents on your own machines
 or fleetd's computers, and readies checked pull requests, or lands them.
 
 ## Start here

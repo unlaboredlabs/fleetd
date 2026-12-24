@@ -1,15 +1,17 @@
 //! One bot's conversation: the messages under a glass name, the composer floating over their end.
 
-mod blocks;
+pub mod beside;
+pub(crate) mod blocks;
 mod bubble;
-mod chart;
-mod code;
+pub(crate) mod chart;
+pub(crate) mod code;
 pub(crate) mod composer;
 mod keys;
-mod markdown;
+pub(crate) mod markdown;
 pub mod picture;
-mod prose;
+pub(crate) mod prose;
 pub(crate) mod rows;
+pub mod turn;
 pub(crate) mod viewer;
 mod waiting;
 
@@ -17,8 +19,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Author, Bot, BotId, Command, Message, Quote, Upload};
-use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, memo, row, text};
+use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
 use crate::State as App;
@@ -38,6 +40,9 @@ pub struct State {
     rows: Vec<Row>,
     /// Counts what `rows` was derived from.
     version: u64,
+    /// The rows that took the place of "Working…", which each keeps: an answer grows from it, and the sign's room doesn't
+    /// close under it.
+    places: HashMap<String, String>,
     /// Counts each message's changes, so that a row is built again only when its own words changed.
     seen: HashMap<String, u32>,
     /// The first page is here: an empty chat is empty then.
@@ -61,6 +66,8 @@ pub struct State {
     /// The conversation's end is out of sight, and how many messages came since.
     away: bool,
     missed: u32,
+    /// A message has just come after all others.
+    pub(crate) arrived: bool,
     edit: TextEdit,
     /// The bot `edit` holds the draft of.
     of: Option<BotId>,
@@ -82,7 +89,15 @@ pub struct State {
     viewing: Option<String>,
     /// Your own message went while you read further up.
     went: bool,
+    /// The bot's turn answers a message of mine, and I have asked it to stop.
+    own: bool,
+    stopping: bool,
+    pub beside: beside::Beside,
     pub pictures: picture::Pictures,
+}
+
+impl super::Part for State {
+    const PER_WORKSPACE: bool = false;
 }
 
 /// What goes with the words of a draft.
@@ -95,7 +110,7 @@ struct With {
 
 /// What every row is drawn with.
 #[derive(Clone, Copy)]
-pub(super) struct Look {
+pub(crate) struct Look {
     pub t: &'static Theme,
     pub now: i64,
     pub h24: bool,
@@ -113,6 +128,9 @@ const PAD: f32 = 16.0;
 const MARGIN: usize = 32;
 const DOCK: &str = "dock";
 const LIST: &str = "messages";
+pub(crate) const ROWS: &str = "rows";
+/// Today's app's spring for a reply, critically damped: 95% there after 212 ms.
+const GLIDE: Spring = Spring::new(0.281, 0.0);
 
 impl State {
     /// Another chat opens.
@@ -123,12 +141,16 @@ impl State {
         self.away = false;
         self.missed = 0;
         self.went = false;
+        self.own = false;
+        self.stopping = false;
+        self.beside.open();
         self.viewing = None;
         self.pictures.leave();
         self.near = 0..0;
         self.sight = 0..0;
         self.inside = false;
         self.seen.clear();
+        self.places.clear();
         self.flips.clear();
         self.rows.clear();
         self.version += 1;
@@ -136,17 +158,37 @@ impl State {
         self.of = Some(bot.clone());
     }
 
-    /// A message was put in place or grew.
-    pub(crate) fn touched(&mut self, message: &Message, grew: bool) {
+    /// The message says something else now: its row is built again.
+    pub(super) fn redraw(&mut self, message: &Message) {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
+    }
+
+    /// It wasn't asked to stop after all: it can be again.
+    pub(crate) fn unstopped(&mut self) {
+        self.stopping = false;
+    }
+
+    /// A message was put in place or changed.
+    pub(crate) fn touched(&mut self, message: &Message) {
+        self.redraw(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
             self.outbox.remove(id);
         }
-        if !grew && self.away && !message.mine {
+        if self.away && !message.mine {
             self.missed += 1;
         }
+    }
+
+    /// The key of the row of that name.
+    fn place(&self, name: String) -> String {
+        self.places.get(&name).cloned().unwrap_or(name)
+    }
+
+    /// The key of a message's row, to go to.
+    fn row_of(&self, key: &str) -> String {
+        self.place(message_row(key))
     }
 
     /// A sign that goes by itself after `seconds`: the ring of a message jumped to, a copy's check.
@@ -176,10 +218,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -187,6 +232,7 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
@@ -201,21 +247,50 @@ pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
-    let bot = open_bot(s);
-    // Only while my newest message has no answer: on its own turns (an agent's news) the bot would come and go here.
-    let mut newest = s.messages.iter().rev();
-    let unanswered = newest
-        .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
-        .is_some_and(|m| m.mine);
-    let wake = bot.is_some_and(|b| b.working) && unanswered;
+    let working = open_bot(s).is_some_and(|b| b.working);
+    let waits = beside::look(s);
     let chat = &mut s.screens.chat;
+    let wake = chat.beside.row();
+    // On its own turns (an agent's news) there is nothing of mine to stop.
+    chat.own = working && (chat.own || waits);
+    chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
     let rows = rows::derive(&s.messages, chat.new.as_deref(), wake);
     if rows != chat.rows {
+        let sign = chat.rows.len().wrapping_sub(1);
+        let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
         chat.rows = rows;
         chat.version += 1;
+        if answered && let Some(row) = chat.rows.get(sign) {
+            let name = name_of(row, &s.messages);
+            let place = wake_key(chat);
+            chat.places.insert(name, place);
+        }
     }
+}
+
+/// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
+pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    beside::tick(s, now, tx)
+}
+
+pub(crate) fn arm(s: &mut App, tx: &mut Tx) {
+    beside::arm(s, tx);
+}
+
+/// Ends the open bot's turn, and its agents'. It stays asked for until the turn is over.
+pub(crate) fn stop(s: &mut App) {
+    if let Some(bot) = open_bot(s).filter(|b| b.working).map(|b| b.id.clone())
+        && !std::mem::replace(&mut s.screens.chat.stopping, true)
+    {
+        s.send(Command::Stop(bot));
+    }
+}
+
+/// The open bot, while its turn can be stopped.
+pub(crate) fn stoppable(s: &App) -> Option<&Bot> {
+    open_bot(s).filter(|b| b.working && !s.screens.chat.stopping)
 }
 
 pub(super) fn open_bot(s: &App) -> Option<&Bot> {
@@ -238,10 +313,36 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     let key = rows::key(&s.messages[at]).to_string();
     // What waits is the card, a row of its own even under words.
     let card = s.screens.chat.rows.contains(&Row::Card(at));
-    let row = if card { "card" } else { "row" };
-    tx.scroll_center(format!("{row}.{key}"));
+    let chat = &s.screens.chat;
+    let row = if card { chat.place(format!("card.{key}")) } else { chat.row_of(&key) };
+    tx.scroll_center(row);
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
+}
+
+/// Where a conversation stands: at its end, or this row this far below the top.
+pub(crate) enum Place {
+    End,
+    At(String, f32),
+}
+
+/// Where the open one stands, for `back`; none before it was drawn.
+pub(crate) fn place(s: &mut App, tx: &mut Tx, then: fn(&mut App, Option<Place>)) {
+    if !s.screens.chat.away {
+        return then(s, Some(Place::End));
+    }
+    tx.read_anchor("rows", move |s: &mut App, at, _| {
+        then(s, at.map(|(row, from)| Place::At(row, from)));
+    });
+}
+
+pub(crate) fn back(s: &mut App, place: Place, tx: &mut Tx) {
+    s.screens.chat.goto = None;
+    match (place, &s.open) {
+        (Place::End, Some(bot)) => tx.scroll_to_bottom_instant(format!("{LIST}.{bot}")),
+        (Place::At(row, from), _) => tx.scroll_key_to(row, from),
+        _ => {}
+    }
 }
 
 /// What Show brought here wears a ring for a moment.
@@ -306,7 +407,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// Asks where a file goes, and has it saved there.
-pub(super) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
+pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
     let Some(bot) = s.open.clone() else { return };
     let (attachment, name) = (file.attachment.clone(), file.name.clone());
     let options = rune::FileDialogOptions {
@@ -368,6 +469,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return none(s, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = side + super::panel::width(s);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
         t,
@@ -394,6 +496,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
+        .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
@@ -427,15 +530,10 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
                 let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
-                let row = memo(format!("m.{key}"), (state, env), || {
+                memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
-                });
-                // What I send is whole when it comes; an answer grows by its words.
-                if m.streaming {
-                    row.streaming(true)
-                } else {
-                    row.arrives_whole()
-                }
+                })
+                .arrives_whole()
             }
             Row::Relays { from, to, first } => {
                 let all = &s.messages[from..to];
@@ -456,7 +554,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
-            Row::Wake => wake(s, &look),
+            // The answer takes its place: it doesn't wait for the sign to fade.
+            Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
         match at {
@@ -465,10 +564,13 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         }
     };
     let list = col()
-        .key("rows")
+        .key(ROWS)
         .w_full()
         .selection_group(true)
-        .growth(GrowthSpec::default())
+        .growth(GrowthSpec {
+            spring: GLIDE,
+            ..GrowthSpec::default()
+        })
         .virtual_rows(
             chat.rows.len(),
             64.0,
@@ -523,18 +625,32 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
 }
 
 fn row_key(s: &App, i: usize) -> String {
-    match s.screens.chat.rows.get(i) {
-        Some(Row::Message { at, .. } | Row::Event(at)) => {
-            format!("row.{}", rows::key(&s.messages[*at]))
-        }
-        Some(Row::Relays { from, .. }) => format!("relays.{}", rows::key(&s.messages[*from])),
-        Some(Row::Card(at)) => format!("card.{}", rows::key(&s.messages[*at])),
-        Some(Row::Stamp(at)) => format!("stamp.{}", rows::key(&s.messages[*at])),
-        Some(Row::New) => "new".into(),
-        Some(Row::Top) => "top".into(),
-        Some(Row::Wake) => "wake".into(),
+    let chat = &s.screens.chat;
+    match chat.rows.get(i) {
+        Some(Row::Wake) => wake_key(chat),
+        Some(row) => chat.place(name_of(row, &s.messages)),
         None => String::new(),
     }
+}
+
+fn name_of(row: &Row, messages: &[Message]) -> String {
+    match row {
+        Row::Message { at, .. } | Row::Event(at) => message_row(rows::key(&messages[*at])),
+        Row::Relays { from, .. } => format!("relays.{}", rows::key(&messages[*from])),
+        Row::Card(at) => format!("card.{}", rows::key(&messages[*at])),
+        Row::Stamp(at) => format!("stamp.{}", rows::key(&messages[*at])),
+        Row::New => "new".into(),
+        Row::Top => "top".into(),
+        Row::Wake => "wake".into(),
+    }
+}
+
+fn wake_key(chat: &State) -> String {
+    format!("wake.{}", chat.places.len())
+}
+
+fn message_row(key: &str) -> String {
+    format!("row.{key}")
 }
 
 /// The cards the messages carry are another folder's and need the view's own `cx`: they are made here, for their rows
@@ -588,23 +704,6 @@ fn oldest(s: &App, l: &Look) -> El {
         .pt(16.0)
         .pb(8.0)
         .child(text(says).font(theme::xs()).color(t.quiet))
-}
-
-/// The bot at work before its first word: its face where the answer will stand.
-fn wake(s: &App, l: &Look) -> El {
-    let t = l.t;
-    let bot = open_bot(s);
-    let name = bot.map_or("", |b| b.title.as_str());
-    row()
-        .w_full()
-        .items_center()
-        .gap(10.0)
-        .pt(16.0)
-        .pb(2.0)
-        .role("status")
-        .label(format!("{name} is working"))
-        .child(bubble::face_of(s, l, bot, Mood::Working, 36.0))
-        .child(text("Working…").font(theme::md()).color(t.quiet).a11y_hidden())
 }
 
 fn none(s: &App, t: &'static Theme) -> El {

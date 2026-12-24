@@ -1,9 +1,9 @@
 ---
 title: Phone app
-description: Chat with your bots, answer approvals and take over screens from your phone, and build the app yourself.
+description: Use the fleetd phone app to monitor coding agents, chat with a lead, answer approvals and take over a browser or desktop.
 ---
 
-This page is for using fleetd from your phone, and building the app.
+[Get fleetd on the App Store](https://apps.apple.com/us/app/fleetd/id6828359033) or [build it yourself](#build).
 
 The phone app shows your bots with what needs you on top, their chats as the lead writes, and approvals you answer
 from their card. Secrets, people and most workspace settings stay in the desktop app.
@@ -132,7 +132,7 @@ stops working at once. The same list is in the desktop app.
 
 ## Build it yourself {#build}
 
-fleetd isn't in the App Store or Google Play yet. Build it on GitHub's servers (GitHub Actions) from a fork:
+Build fleetd on GitHub's servers (GitHub Actions) from a fork:
 
 1. Fork [unlaboredlabs/fleetd](https://github.com/unlaboredlabs/fleetd) and turn on Actions.
 2. Android: run **CI** and download `fleetd-android-apk`. Open it on the phone.

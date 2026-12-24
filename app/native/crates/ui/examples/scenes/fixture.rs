@@ -5,12 +5,15 @@ use std::cell::RefCell;
 
 use link::chat::{Answer, People, answer, message};
 use link::json::Json;
-use link::model::{Bot, BotId, Conn, Event, Person, Section, Workspace};
+use link::model::{
+    Author, Bot, BotId, Conn, Event, Message, Notice, Person, Section, Tone, Turn, Workspace,
+};
 use link::row::{Row, latest_of};
 use link::shapes::{ChatState, MessageIn, PersonIn, ProjectIn, StatusRow};
 use link::wire::{Time, Wire};
 use rune::Tx;
 use ui::State;
+use ui::screens::chat::turn::Step;
 
 struct Known(Vec<PersonIn>);
 
@@ -37,7 +40,13 @@ thread_local! {
 
 pub fn read(name: &str) -> Vec<u8> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/fixtures");
-    std::fs::read(format!("{dir}/{name}.json")).expect("a fixture of today's app")
+    // One at a path of its own is that file, as for today's app.
+    let file = if name.starts_with('/') {
+        name.into()
+    } else {
+        format!("{dir}/{name}.json")
+    };
+    std::fs::read(file).expect("a fixture of today's app")
 }
 
 /// The state right after a start with this fixture, `open` (a part of its title) on show.
@@ -118,11 +127,13 @@ pub fn load(name: &str, open: &str) -> State {
             _ => {}
         }
     }
-    // What came in while it was recorded: whole messages are history here, the one being written comes while the
-    // window is open, and its words after it.
-    let mut written = Vec::new();
+    // What came in while it was recorded is history here, up to the first frame that waits a second or more: from there on
+    // it comes while the window is open. A message being written isn't shown, as in the link.
+    let (mut later, mut t) = (Vec::new(), 0.0);
     for frame in &frames {
-        let Some(raw) = at(Json::parse_str(frame).unwrap(), "event.data.message") else {
+        let frame = Json::parse_str(frame).unwrap();
+        let after = frame.get("afterMs").and_then(Json::u64).unwrap_or(0) as f64;
+        let Some(raw) = at(frame, "event.data.message") else {
             continue;
         };
         let raw = Json::parse_str(&raw).unwrap();
@@ -131,7 +142,11 @@ pub fn load(name: &str, open: &str) -> State {
             continue;
         };
         if raw.get("state").and_then(Json::str).as_deref() == Some("streaming") {
-            written.push((bot, m));
+            continue;
+        }
+        if t > 0.0 || after >= 1000.0 {
+            t += after;
+            later.push((t, bot, m));
         } else if let Some(h) = histories.iter_mut().find(|h| h.0 == bot) {
             h.1.push(m);
         }
@@ -191,30 +206,11 @@ pub fn load(name: &str, open: &str) -> State {
         });
     }
 
-    let mut t = 1000.0;
-    let mut later: Vec<(f64, Event)> = written
-        .into_iter()
-        .map(|(bot, m)| {
-            let message = Box::new(message(m, &people, |_, _| None));
-            (t, Event::Message { bot, message })
-        })
-        .collect();
-    for frame in &frames {
-        let Some(delta) = at(Json::parse_str(frame).unwrap(), "delta") else {
-            continue;
-        };
-        let delta = link::shapes::Delta::wire(Json::parse_str(&delta).unwrap()).unwrap();
-        t += 100.0;
-        later.push((
-            t,
-            Event::Delta {
-                bot: delta.bot,
-                id: delta.id,
-                append: delta.append,
-            },
-        ));
-    }
-    LATER.set((None, later));
+    let later = later.into_iter().map(|(t, bot, m)| {
+        let message = Box::new(message(m, &people, |_, _| None));
+        (t, Event::Message { bot, message })
+    });
+    LATER.set((None, later.collect()));
 
     let mut s = State::default();
     s.shell.now = at(json, "now").and_then(|now| Some(Time::parse(now.trim_matches('"'))?.0));
@@ -231,7 +227,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let since = (now - *start.get_or_insert(now)) * 1000.0;
         let due = later.iter().take_while(|(t, _)| *t <= since).count();
         for (_, event) in later.drain(..due) {
-            s.apply(event);
+            s.hear(event, tx);
         }
         if let Some((t, _)) = later.first() {
             let wait = std::time::Duration::from_secs_f64((t - since) / 1000.0);
@@ -313,10 +309,102 @@ fn many() -> State {
     s
 }
 
+/// A question just asked, and what stands beside the bot while its answer waits.
+fn waits(s: &mut State, change: impl FnOnce(&mut Turn, i64) -> Option<Step>) {
+    *s = load("typical", "storefront");
+    let now = s.shell.now.unwrap_or_default();
+    let open = s.open.clone().unwrap_or_default();
+    let mut turn = Turn::default();
+    let step = change(&mut turn, now);
+    let mut bots = s.bots.clone();
+    for b in bots.iter_mut().filter(|b| b.id == open) {
+        b.working = step.is_some();
+    }
+    s.screens.chat.beside.step = step;
+    s.apply(Event::Turns(vec![(open.clone(), turn)]));
+    s.apply(Event::Bots(bots));
+    let last = s.messages.last().map_or(1, |m| m.seq);
+    let message = Message {
+        id: "asked".into(),
+        seq: last + 1,
+        at: now - 60_000,
+        author: Author::Human,
+        mine: true,
+        text: "Can you make the gift card field accept codes with spaces?".into(),
+        ..Message::default()
+    };
+    s.apply(Event::Message {
+        bot: open,
+        message: Box::new(message),
+    });
+}
+
 pub const ALL: &[crate::Scene] = &[
+    ("turn-thinking", |s| waits(s, |_, _| Some(Step::Thinking))),
+    ("turn-step", |s| {
+        waits(s, |_, _| Some(Step::Doing("Editing discounts.ts".into())));
+    }),
+    ("turn-writing", |s| {
+        waits(s, |_, _| Some(Step::Writing(1240)))
+    }),
+    ("turn-starting", |s| {
+        waits(s, |_, now| {
+            Some(Step::Starting(Some("files".into()), Some(now - 4000)))
+        });
+    }),
+    ("turn-slow", |s| {
+        waits(s, |_, now| Some(Step::Starting(None, Some(now - 65_000))));
+    }),
+    ("turn-failed", |s| {
+        waits(s, |_, now| {
+            Some(Step::Failed {
+                why: "no computer was free".into(),
+                retry: Some(now + 24_000),
+                free: None,
+            })
+        });
+    }),
+    ("turn-retrying", |s| {
+        waits(s, |_, now| {
+            Some(Step::Retrying("overloaded".into(), now - 40_000, None))
+        });
+    }),
+    ("turn-held", |s| {
+        waits(s, |turn, _| {
+            turn.blocked = Some("No machine that runs agents is online".into());
+            None
+        });
+    }),
+    ("turn-model", |s| {
+        waits(s, |turn, _| {
+            turn.blocked = Some("Connect a model to start".into());
+            None
+        });
+    }),
+    ("turn-stopped", |s| {
+        waits(s, |turn, now| {
+            turn.over = Some(now);
+            turn.notice = Some(Notice {
+                label:
+                    "The bot stopped: its account is signed out. Sign in again under AI & models."
+                        .into(),
+                tone: Tone::Danger,
+                ends: true,
+                at: now,
+                ..Notice::default()
+            });
+            None
+        });
+    }),
     ("typical", |s| *s = load("typical", "storefront")),
     ("long", |s| *s = load("chat-long", "storefront")),
-    ("stream", |s| *s = load("stream-in-long", "storefront")),
+    // `bench/answers.ts` writes it.
+    ("answers", |s| {
+        *s = load(
+            &std::env::var("FLEETD_FIXTURE").unwrap_or_default(),
+            "storefront",
+        );
+    }),
     ("showcase", |s| *s = load("showcase-hero", "storefront")),
     ("relays", |s| *s = load("dms-relays", "")),
     ("long-text", |s| *s = load("long-text", "")),

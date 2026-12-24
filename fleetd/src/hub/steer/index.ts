@@ -5,7 +5,7 @@
 import type { KnownHubEventType, ProjectRef, Steer, SteerBy, SteerMode, SteerStage, SteerTarget, Task, ThreadRef } from "../../shared/contracts.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { SteerReceipt } from "../../shared/sessions.ts";
-import { NotImplemented, ToolError } from "../../shared/errors.ts";
+import { diskFull, NotImplemented, ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
 import type { Hub } from "../api/hub.ts";
 import { requireRole } from "../api/grants.ts";
@@ -535,6 +535,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
       }
     });
   } catch (error) {
+    if (diskFull(error)) throw error;
     return void console.error("steer receipt not stored:", error);
   }
   emit(hub, steer, eventType(r.stage));

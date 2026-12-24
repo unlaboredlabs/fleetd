@@ -28,7 +28,7 @@ pub enum Row {
         to: usize,
         first: bool,
     },
-    /// The bot is at work and hasn't started to write.
+    /// The bot is at work on what I asked: its answer comes whole, in this place.
     Wake,
 }
 

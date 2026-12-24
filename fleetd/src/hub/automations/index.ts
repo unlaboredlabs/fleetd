@@ -27,7 +27,7 @@ import type {
   ThreadRef,
   Workstream,
 } from "../../shared/contracts.ts";
-import { ToolError } from "../../shared/errors.ts";
+import { diskFull, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { hubZone } from "../attention/index.ts";
 import { uuidFrom } from "../executor/index.ts";
@@ -39,6 +39,7 @@ import { unknownProject } from "../leads/seams.ts";
 import { intake, type IntakeInput } from "../leads/workstreams.ts";
 import { clip } from "../leads/text.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
+import { keepRunning } from "../serve/every.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -1180,9 +1181,9 @@ export class Automations {
   }
 
   /** Sleeps until the earliest schedule is due, or until an automation changes. */
-  private async scheduler(): Promise<void> {
+  private scheduler(): Promise<void> {
     const stop = this.hub.shutdown.signal;
-    while (!stop.aborted) {
+    return keepRunning("the automations' scheduler", stop, async () => {
       const row = this.hub.db.all<{ id: string; due: number }>(
         "SELECT automation_id AS id, next_run_ms AS due FROM automations WHERE next_run_ms IS NOT NULL ORDER BY next_run_ms LIMIT 1",
       )[0];
@@ -1200,16 +1201,17 @@ export class Automations {
           stop.addEventListener("abort", done);
         });
         this.wakeUp = undefined;
-        continue;
+        return;
       }
       try {
         await this.fire(row.id, row.due);
       } catch (error) {
+        if (diskFull(error)) throw error;
         // Its next run was moved on before the run, so one failure doesn't spin the loop.
         console.error(`automation ${row.id} run failed:`, (error as Error).message);
         this.hub.db.conn.query("UPDATE automations SET next_run_ms = NULL WHERE automation_id = ? AND next_run_ms = ?").run(row.id, row.due);
       }
-    }
+    });
   }
 
   /** Runs `fn` after the follow-ups queued before it, its failure logged. */

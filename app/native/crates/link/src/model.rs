@@ -1,7 +1,7 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
 use crate::calls::alerts::Alert;
-use crate::calls::approvals;
+use crate::calls::{self, approvals};
 
 /// A bot, as the hub names it: `machineId` and `projectId`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -71,6 +71,48 @@ pub struct Bot {
     pub at: i64,
 }
 
+/// What is known of a bot's turns besides that it works now: why a message waits, and how the last wait ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turn {
+    /// Its computer sleeps; the next message starts it.
+    pub asleep: bool,
+    /// When its latest turn ended, in ms on the hub's clock, by the hub's word or as seen here; `said`: the hub says it.
+    pub ended: Option<i64>,
+    pub said: bool,
+    /// When a stop or a failure ended the wait for an answer.
+    pub over: Option<i64>,
+    /// A short word under its bubble.
+    pub notice: Option<Notice>,
+    /// What an order of it waits on.
+    pub order: Option<String>,
+    /// Why the hub hasn't given it my message, by that message's id.
+    pub held: Option<(String, String)>,
+    /// Why it can't start now, as the hub's status has it.
+    pub blocked: Option<String>,
+    /// It runs on fleetd's computers while its own machine is away.
+    pub moved: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    pub label: String,
+    pub detail: String,
+    pub tone: Tone,
+    /// It ended the wait for an answer.
+    pub ends: bool,
+    /// The hub's time of it. `live`: it came as it happened, else it was kept by the hub.
+    pub at: i64,
+    pub live: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Quiet,
+    Warning,
+    Danger,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Author {
     #[default]
@@ -97,13 +139,13 @@ pub struct Message {
     pub text: String,
     /// The lead's bubbles, in order, each with its own words; empty is one bubble of `text`.
     pub parts: Vec<Part>,
+    /// As it was written, where `text` and `parts` leave some of it out: a block's source, the quote of a reply.
+    pub written: Option<Box<str>>,
     pub at: i64,
     /// How long the lead worked on it, for its stamp ("Worked for 4s"); 0 shows none.
     pub took: i64,
     /// The bubble a person's message answers.
     pub reply_to: Option<Quote>,
-    /// The lead is still writing it, all of it in `text`: `Event::Delta` appends to `text` until a `Message` with `false` replaces it.
-    pub streaming: bool,
     /// It was stopped before its end.
     pub stopped: bool,
     pub images: Vec<Image>,
@@ -113,6 +155,9 @@ pub struct Message {
     /// Sent from here, by its `Command::Send` id; `failed` says why it didn't arrive.
     pub client_id: Option<String>,
     pub failed: Option<String>,
+    /// Why its bot can't have it yet: a machine to come back, or the team's billing.
+    pub waits: Option<String>,
+    pub payer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -487,8 +532,12 @@ pub enum Event {
     Sections(Vec<Section>),
     /// The whole list, newest line first; the app puts pins and sections in their places.
     Bots(Vec<Bot>),
+    /// Every bot's, before the `Bots` that goes with it.
+    Turns(Vec<(BotId, Turn)>),
     /// The chat to show at start: the one that was open. Its `Page` follows.
     Opened(BotId),
+    /// The workspace's own list is in, and no bot of it is open: the app opens one.
+    NoChat,
     /// Messages of `bot`, oldest first, to merge by `seq`; one already there may be left out, so it can be empty.
     /// `more`: older ones exist before the first that is held.
     Page {
@@ -507,12 +556,6 @@ pub enum Event {
         bot: BotId,
         message: Box<Message>,
     },
-    /// Words to append to a streaming message, already checked against its length.
-    Delta {
-        bot: BotId,
-        id: String,
-        append: String,
-    },
     /// What a bot works on, the answer to `Command::Work`.
     Work {
         bot: BotId,
@@ -530,6 +573,12 @@ pub enum Event {
         bytes: Vec<u8>,
     },
     Card(approvals::Heard),
+    /// What an area of the hub's calls has to say to its screen.
+    Heard(calls::Heard),
+    /// The bot's turn goes on: it couldn't be asked to stop, in words to show.
+    NotStopped(BotId, String),
+    /// What `Command::StartNow` or `Restart` came to: it goes, why it can't in the hub's words, or why it wasn't asked.
+    Asked(BotId, Result<Option<String>, String>),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -594,6 +643,10 @@ pub enum Command {
     },
     /// Stop the lead's turn.
     Stop(BotId),
+    /// A start that waits for its next try goes now.
+    StartNow(BotId),
+    /// Start the lead again; its chat and its work stay.
+    Restart(BotId),
     /// Show this chat: its stored page first, then the hub's, then its live words.
     Open(BotId),
     /// The page before `seq`.
@@ -625,6 +678,8 @@ pub enum Command {
         to: std::path::PathBuf,
     },
     Card(approvals::Act),
+    /// What a screen asks of its area of the hub's calls.
+    Ask(calls::Ask),
     /// A picture to draw: an attachment of the open chat, or a bot's or person's `picture`.
     Image {
         attachment: String,

@@ -123,7 +123,7 @@ export type PromptInput = {
   memory: string;
   /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
   helpers?: boolean;
-  /** A writer on a repo known to run no CI on PRs: replace the "leave the full suite to CI" rule. */
+  /** A writer on a repo known to run no CI on PRs: replace the "full test suite is CI's work" rule. */
   noCi?: boolean;
   leanWriters?: string;
   splitWork?: boolean;
@@ -134,7 +134,7 @@ export const HELPERS_RULE =
   "- Cheap helpers are on: hand looking that would fill your context (finding where something is defined or used, reading a long log, running a suite and reading its failures) to `start_helper`, one question each, and carry on meanwhile. Its pointers are leads: open what it points to yourself before you edit or decide.";
 
 const WRITER_CI =
-  "Run only the tests that cover what you changed (its module, crate or app area); leave the full suite to CI.";
+  "The full test suite is CI's work, so run the tests near your change. If no CI runs on this repo, nothing else runs its tests: find the existing ones that use what you changed, not only the file beside it, and run those too.";
 const WRITER_NO_CI =
   "No CI runs on this repo, so nothing else runs its tests: search for existing tests that import, call, or exercise the changed files, names, or behavior (including removed or renamed ones, not only the test file beside the change, and not the whole suite) and run those too.";
 
@@ -330,7 +330,7 @@ export const runsOn = (task: Task): MachineId => task.projectRef.machineId;
 export const taskUnreachableLines = (task: Task, minutes: number) =>
   renderEvent({ kind: "agent_unreachable", task: task.taskId, title: task.title, place: branchPlace(task), machine: runsOn(task), minutes });
 
-/** The lead's one line for a task parked `minutes` on an overloaded provider: it goes on by itself. */
+/** The lead's one line for a task parked `minutes` on a provider that doesn't answer: it goes on by itself. */
 export const taskParkedLines = (task: Task, cause: string, provider: string, minutes: number) =>
   renderEvent({ kind: "agent_parked", task: task.taskId, title: task.title, place: branchPlace(task), cause, provider, minutes });
 

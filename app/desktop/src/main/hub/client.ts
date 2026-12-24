@@ -608,6 +608,7 @@ export class HubClient implements HubSource {
           phase: "live",
           hub: this.#options.hub,
           protocol: frame.protocol,
+          ...(frame.analytics === undefined ? {} : { analytics: frame.analytics }),
           ...(frame.version === undefined ? {} : { version: frame.version }),
           ...(frame.features === undefined ? {} : { features: frame.features }),
         });
