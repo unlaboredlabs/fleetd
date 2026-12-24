@@ -168,6 +168,8 @@ pub struct Message {
     pub text: String,
     /// The lead's bubbles, in order, each with its own words; empty is one bubble of `text`.
     pub parts: Vec<Part>,
+    /// As it was written, where `text` and `parts` leave some of it out: a block's source, the quote of a reply.
+    pub written: Option<Box<str>>,
     pub at: i64,
     /// How long the lead worked on it, for its stamp ("Worked for 4s"); 0 shows none.
     pub took: i64,
@@ -606,11 +608,6 @@ pub enum Event {
         orders: Vec<Order>,
         agents: Vec<Agent>,
     },
-    /// A file the person saved is at its place, or why not.
-    Saved {
-        attachment: String,
-        result: Result<(), String>,
-    },
     /// An image's bytes as the hub stores them (PNG, JPEG, WebP); none when it has none by that name.
     Image {
         attachment: String,
@@ -742,12 +739,6 @@ pub enum Command {
     Work(BotId),
     /// The window came to the front: is the link still good?
     Front,
-    /// Write a file of a chat to `to`.
-    Save {
-        bot: BotId,
-        attachment: String,
-        to: std::path::PathBuf,
-    },
     Card(approvals::Act),
     /// What a screen asks of its area of the hub's calls.
     Ask(calls::Ask),

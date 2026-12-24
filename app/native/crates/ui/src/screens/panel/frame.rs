@@ -8,7 +8,7 @@ use crate::State as App;
 use crate::icons::{self, icon};
 use crate::screens::chat::composer;
 use crate::screens::settings::{self, Page};
-use crate::screens::{files, plan};
+use crate::screens::{self, files, plan, pulls};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A window under this has no room for the panel: it goes by itself there, and comes when asked for.
@@ -103,7 +103,7 @@ pub fn show(s: &mut App, tab: Tab) {
 
 /// Whether what is open in it is read at a page's measure.
 fn wide(s: &App) -> bool {
-    Frame::of(s).tab == Tab::Artifacts && files::wide(s)
+    s.screens.panel.page.is_none() && screens::wide(s, Frame::of(s).tab)
 }
 
 /// The least and the most it can be now, and how wide it is until the person says.
@@ -167,7 +167,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
             if e.key != Key::Escape {
                 return false;
             }
-            let closed = s.screens.panel.page.take().is_some() || wide(s) && files::back(s, tx);
+            let tab = Frame::of(s).tab;
+            let closed = s.screens.panel.page.take().is_some() || screens::back(s, tab, tx);
             if !closed {
                 set_open(s, false);
                 tx.focus(composer::FIELD, false);
@@ -207,7 +208,7 @@ fn heads(s: &App) -> Vec<Head> {
             "Shipping",
             &icons::SHIP,
             "Changes on their way into main: what merges now, the line behind it, and the other pull requests.",
-            0,
+            pulls::count(s).unwrap_or(0),
         ),
         head(
             Tab::Plan,

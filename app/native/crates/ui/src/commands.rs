@@ -240,6 +240,13 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     if !matches!(command, Command::Palette | Command::Shortcuts) {
         crate::screens::palette::close(s);
     }
+    // Their place is in the chat under Settings.
+    if matches!(
+        command,
+        Command::Find | Command::FocusComposer | Command::Attach | Command::TogglePanel
+    ) {
+        crate::screens::settings::close(s);
+    }
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),

@@ -108,6 +108,7 @@ pub fn through(t: &Theme, words: El) -> El {
 fn count(by: i32, tx: &mut Tx) {
     STAGE.with_borrow_mut(|s| s.seen += by);
     tx.wake_after_key(LIGHT, std::time::Duration::ZERO);
+    tx.live_only();
 }
 
 pub fn settle(calm: bool) {
@@ -132,6 +133,6 @@ pub fn tick(now: f64, held: bool, tx: &mut Tx) {
             return;
         }
         let wait = if on { BEAT } else { EVERY - since + 0.001 };
-        tx.wake_at_key(LIGHT, now + wait);
+        crate::wake::beat(tx, LIGHT, now, now + wait);
     });
 }

@@ -9,11 +9,11 @@ use rune::{
     Align, Cx, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
 };
 
-use super::look::{Look, empty, fold, group, note};
+use super::look::Look;
 use super::words::{self, Line, Tone};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
-use crate::kit::{self, Kind, Menu, dot, item};
+use crate::kit::{self, Kind, Menu, dot, empty, fold, group, item, note};
 use crate::screens::{Place, go};
 use crate::theme::{self, QUICK, Weight, radius};
 
@@ -21,6 +21,9 @@ use crate::theme::{self, QUICK, Weight, radius};
 const HOLD: f64 = 1.0;
 /// How long an agent only thinks before the line says so: less is the gap between two tool calls.
 const GAP: f64 = 0.6;
+
+/// A longer model's name is cut, so that the title keeps the line; its level never is.
+const MODEL: f32 = 176.0;
 
 /// What is known of agents, by whose they are.
 #[derive(Default)]
@@ -221,7 +224,7 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
             let word = |w: String| text(w).font(theme::xs()).color(t.faint);
             row()
                 .min_w(0.0)
-                .max_w(160.0)
+                .max_w(MODEL)
                 .child(word(m.name).truncate().min_w(0.0).shrink())
                 .children(m.level.map(|l| word(format!("\u{a0}· {l}"))))
         });
@@ -486,7 +489,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if agents.is_empty() && others.is_empty() && also.is_empty() && screens.is_none() {
         let title = "No agents are working";
         let line = "The agents the lead starts show here as they work.";
-        return page.child(empty(&look, title, line, None));
+        return page.child(empty(cx, title, line, Vec::new()));
     }
     let timed = agents.iter().any(|a| line(s, &a.lane).since.is_some());
     if (timed || !also.is_empty() || held.open.contains("bots")) && s.shell.now.is_none() {
@@ -502,7 +505,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         .focus_group()
         .focus_group_memory(true);
     if agents.is_empty() {
-        rows = rows.child(note(&look, "No agents are working."));
+        rows = rows.child(note(look.t, "No agents are working."));
     }
     rows = rows
         .children(agents.iter().map(|a| agent_row(s, &look, a)))
@@ -510,7 +513,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if !also.is_empty() {
         let open = held.open.contains("repo");
         rows = rows.child(fold(
-            &look,
+            look.t,
             "panel.repo",
             "Also on this repo",
             also.len(),
@@ -524,10 +527,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     if !others.is_empty() {
         let open = held.open.contains("bots");
         let count = others.iter().map(|(_, agents)| agents.len()).sum();
-        rows = rows.child(fold(&look, "panel.bots", "Other bots", count, open, toggle("bots")));
+        rows = rows.child(fold(look.t, "panel.bots", "Other bots", count, open, toggle("bots")));
         if open {
             for (id, agents) in others {
-                let label = group(&look, &agents[0].of.bot_title, Some(agents.len()));
+                let label = group(look.t, &agents[0].of.bot_title, agents.len(), None);
                 rows = rows
                     .child(label.key(format!("bot.{}/{}", id.machine, id.project)))
                     .children(agents.iter().map(|a| agent_row(s, &look, a)));
