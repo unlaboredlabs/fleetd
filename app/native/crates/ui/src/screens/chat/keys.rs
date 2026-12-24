@@ -62,7 +62,7 @@ fn stops(m: &Message, part: usize, bubble: &str) -> Vec<String> {
     if block.is_none() {
         prose::actions(&format!("{}.{part}.", rows::key(m)), &markdown::read(&words), &mut stops);
     }
-    if quote.is_some() && !m.streaming && !block.is_some_and(blocks::is_wide) {
+    if quote.is_some() && !block.is_some_and(blocks::is_wide) {
         stops.push(format!("{bubble}.reply"));
     }
     stops
@@ -128,7 +128,7 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     };
     if let Some((m, part)) = to {
         let id = rows::key(m);
-        tx.scroll_into_view(format!("row.{id}"));
+        tx.scroll_into_view(s.screens.chat.row_of(id));
         tx.focus_when_shown(name(id, part), true);
     }
     true

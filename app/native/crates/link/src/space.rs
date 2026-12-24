@@ -12,10 +12,10 @@ use crate::b64;
 use crate::calls;
 use crate::calls::alerts::Alerts;
 use crate::calls::approvals::Done;
-use crate::chat::{self, Answer, People as _, Stamp, units};
+use crate::chat::{self, Answer, People as _, Stamp};
 use crate::conn::{CALL_TIMEOUT, CallError, Io};
 use crate::json::{Json, Obj};
-use crate::model::{self, Author, Bot, BotId, Command, Event, Machine, Message, Section};
+use crate::model::{self, Bot, BotId, Command, Event, Machine, Message, Section};
 use crate::outbox::{Outbox, Step};
 use crate::row::{Row, id_json, latest_of, lineless};
 use crate::shapes::*;
@@ -117,8 +117,6 @@ impl chat::People for Names {
 struct Held {
     seq: u64,
     stamp: Stamp,
-    /// While it is written: its id, and how long its words are for the hub.
-    stream: Option<(String, u64)>,
 }
 
 /// The chat on show: which messages the window has, not their words.
@@ -131,8 +129,6 @@ struct Chat {
     flying: bool,
     /// The newest message held when that page was first wanted: a page that begins after it doesn't join.
     before: Option<u64>,
-    /// Pieces of words that fit nothing held yet.
-    early: Vec<String>,
     humans: Vec<Answer>,
     /// Lead messages whose question is open, as the hub sent them.
     asks: Vec<(u64, String)>,
@@ -176,11 +172,11 @@ pub struct Space {
     lines: Vec<BotId>,
     looking: BTreeMap<BotId, bool>,
     images: BTreeMap<String, bool>,
-    /// The words that came and are not yet told: one message's.
-    words: Option<(String, String)>,
 
     shown: Vec<Bot>,
     changed: bool,
+    /// The workspace's whole list has just come.
+    listed: bool,
     save_due: Option<Instant>,
     /// The person signed in reads differently now: the workspaces' line has to be told again.
     pub news: bool,
@@ -234,9 +230,9 @@ impl Space {
             lines: Vec::new(),
             looking: BTreeMap::new(),
             images: BTreeMap::new(),
-            words: None,
             shown: Vec::new(),
             changed: false,
+            listed: false,
             save_due: None,
             news: true,
         };
@@ -314,7 +310,6 @@ impl Space {
     pub fn command(&mut self, io: &mut Io<Tag>, command: Command) {
         match command {
             Command::Open(bot) => {
-                io.chat(Some(id_json(&bot)));
                 self.show(bot);
                 self.touch();
             }
@@ -401,7 +396,6 @@ impl Space {
 
     /// Shows a chat: its stored page now, the hub's once it can be asked.
     fn show(&mut self, bot: BotId) {
-        self.flush_words();
         let page = self.store.page(&bot, u64::MAX, PAGE);
         let empty = self
             .rows
@@ -459,12 +453,11 @@ impl Space {
 
     // ---- What the hub says ----
 
-    pub fn ready(&mut self, io: &mut Io<Tag>, features: Vec<String>) {
+    pub fn ready(&mut self, features: Vec<String>) {
         if self.features != features {
             self.features = features;
             self.say(Event::Features(self.features.clone()));
         }
-        io.chat(self.chat.as_ref().map(|c| id_json(&c.bot)));
     }
 
     /// The link is gone, and what was asked over it.
@@ -515,7 +508,6 @@ impl Space {
         self.joined.clear();
         if let Some(chat) = &mut self.chat {
             chat.want();
-            // What streamed is only as good as the link was.
             chat.flying = false;
         }
         let now = Instant::now();
@@ -532,6 +524,7 @@ impl Space {
         }
         self.status_of.insert(None);
         self.status_due = Some(now);
+        self.listed = true;
         self.start_marks();
         self.find_lines(true);
         self.touch();
@@ -710,6 +703,10 @@ impl Space {
             }
             self.touch();
         }
+        // Words being written are never shown: they can still change, or go. The bot is at work until the whole comes.
+        if streaming {
+            return;
+        }
         let open = self.chat.as_ref().is_some_and(|c| c.bot == bot);
         let (mut log, mut gone) = (Vec::new(), Vec::new());
         // From before the oldest here, and more between: shown, it would hide that something is missing.
@@ -724,14 +721,13 @@ impl Space {
                 self.say(Event::Message { bot, message });
             }
         } else if open {
-            self.flush_words();
             for message in self.take(vec![(raw, m)], true, &mut log, &mut gone) {
                 self.say(Event::Message {
                     bot: bot.clone(),
                     message: Box::new(message),
                 });
             }
-        } else if !streaming {
+        } else {
             log.push((m.seq, m.visible().then(|| raw.raw())));
         }
         if let Some(size) = self.joined.get_mut(&bot) {
@@ -779,84 +775,6 @@ impl Space {
         }
     }
 
-    /// Words of the message being written.
-    pub fn delta(&mut self, delta: Json<'_>) {
-        let Some(chat) = &mut self.chat else { return };
-        let Some(d) = Delta::wire(delta).filter(|d| d.bot == chat.bot) else {
-            return;
-        };
-        let held = match chat.index.binary_search_by_key(&d.seq, |h| h.seq) {
-            Ok(i) => {
-                let Some((id, held)) = &mut chat.index[i].stream else {
-                    return;
-                };
-                if *id != d.id {
-                    return;
-                }
-                held
-            }
-            Err(at) if d.offset == 0 => {
-                let long = units(&d.append);
-                chat.index.insert(
-                    at,
-                    Held {
-                        seq: d.seq,
-                        stamp: Stamp::default(),
-                        stream: Some((d.id.clone(), long)),
-                    },
-                );
-                self.flush_words();
-                let message = Message {
-                    id: d.id,
-                    seq: d.seq,
-                    author: Author::Lead,
-                    text: d.append,
-                    at: Time::now().0,
-                    streaming: true,
-                    ..Message::default()
-                };
-                return self.say(Event::Message {
-                    bot: d.bot,
-                    message: Box::new(message),
-                });
-            }
-            Err(_) => return chat.miss(delta),
-        };
-        if d.offset > *held {
-            return chat.miss(delta);
-        }
-        let long = units(&d.append);
-        let skip = *held - d.offset;
-        if skip >= long {
-            return;
-        }
-        *held += long - skip;
-        let append = if skip == 0 {
-            d.append
-        } else {
-            let mut at = 0;
-            let rest = d.append.chars().skip_while(|c| {
-                at += c.len_utf16() as u64;
-                at <= skip
-            });
-            rest.collect()
-        };
-        match &mut self.words {
-            Some((id, words)) if *id == d.id => words.push_str(&append),
-            _ => {
-                self.flush_words();
-                self.words = Some((d.id, append));
-            }
-        }
-    }
-
-    fn flush_words(&mut self) {
-        if let (Some((id, append)), Some(chat)) = (self.words.take(), &self.chat) {
-            let bot = chat.bot.clone();
-            self.say(Event::Delta { bot, id, append });
-        }
-    }
-
     /// Takes copies of the open chat's messages, oldest first: the ones to show anew, what to write down, and the seqs
     /// that are no longer in the chat. A request that ends `live` in a chat that showed it stays there until the chat is
     /// read afresh, so its card says how it ended and nothing around it moves.
@@ -873,19 +791,15 @@ impl Space {
         let mut show = Vec::new();
         let mut answered = None;
         for (raw, m) in copies {
+            if m.state == State::Streaming {
+                continue;
+            }
             let stamp = m.stamp();
-            let long = (m.state == State::Streaming).then(|| units(&m.text));
             let place = chat.index.binary_search_by_key(&m.seq, |h| h.seq);
-            if let Ok(i) = place {
-                let held = &chat.index[i];
-                let longer = held.stream.as_ref().is_some_and(|(_, n)| long > Some(*n));
-                if held.stamp > stamp || held.stamp == stamp && !longer {
-                    continue;
-                }
+            if place.is_ok_and(|i| chat.index[i].stamp >= stamp) {
+                continue;
             }
-            if long.is_none() {
-                log.push((m.seq, m.visible().then(|| raw.raw())));
-            }
+            log.push((m.seq, m.visible().then(|| raw.raw())));
             chat.asks.retain(|(seq, _)| *seq != m.seq);
             if !m.visible() {
                 if let Ok(i) = place {
@@ -898,11 +812,7 @@ impl Space {
                 }
                 continue;
             }
-            let held = Held {
-                seq: m.seq,
-                stamp,
-                stream: long.map(|n| (m.id.clone(), n)),
-            };
+            let held = Held { seq: m.seq, stamp };
             match place {
                 Ok(i) => chat.index[i] = held,
                 Err(i) => chat.index.insert(i, held),
@@ -913,7 +823,7 @@ impl Space {
                 answered = Some(answered.map_or(a.seq, |s: u64| s.max(a.seq)));
                 chat.humans.insert(i, a);
             }
-            if m.author == Who::Lead && long.is_none() {
+            if m.author == Who::Lead {
                 if chat.last.as_ref().is_none_or(|l| l.0 <= m.seq) {
                     chat.last = Some((m.seq, m.created.0, raw.raw().into()));
                 }
@@ -1281,14 +1191,6 @@ impl Space {
             more,
         });
         self.state(hist.state, Time::now().0);
-        if before.is_none() {
-            let early = self.chat.as_mut().map(|c| std::mem::take(&mut c.early));
-            for piece in early.into_iter().flatten() {
-                if let Some(piece) = Json::parse_str(&piece) {
-                    self.delta(piece);
-                }
-            }
-        }
     }
 
     fn line(
@@ -1427,12 +1329,17 @@ impl Space {
 
     /// Everything that had come is in: the window hears what is different.
     pub fn settled(&mut self) {
-        self.flush_words();
         if std::mem::take(&mut self.changed) {
             let bots = self.bots();
             if bots != self.shown {
                 self.shown = bots;
                 self.say(Event::Bots(self.shown.clone()));
+            }
+        }
+        if std::mem::take(&mut self.listed) {
+            let open = self.chat.as_ref().map(|c| &c.bot);
+            if !self.rows.iter().any(|r| Some(&r.bot) == open) {
+                self.say(Event::NoChat);
             }
         }
     }
@@ -1646,7 +1553,6 @@ impl Chat {
             want: true,
             flying: false,
             before: None,
-            early: Vec::new(),
             humans: Vec::new(),
             asks: Vec::new(),
             turn: None,
@@ -1659,14 +1565,6 @@ impl Chat {
     fn want(&mut self) {
         self.want = true;
         self.before = self.index.last().map(|h| h.seq);
-    }
-
-    /// Words that follow ones that never came: they wait for the page that has them.
-    fn miss(&mut self, delta: Json<'_>) {
-        self.early.push(delta.raw().into());
-        if !self.want {
-            self.want();
-        }
     }
 
     /// A message as it is drawn, its questions with the answers they had.
@@ -1798,6 +1696,72 @@ mod tests {
             "text":"","createdAt":"2026-12-24T10:00:00.000Z","updatedAt":"2026-12-24T10:00:{at}.000Z","state":"final",
             "item":{{"kind":"gated","requestId":"Q1","state":"{state}"}}}}"#
         )
+    }
+
+    fn heard(name: &str) -> (Space, Arc<Mutex<Vec<Event>>>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fleetd-native-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let all = Arc::new(Mutex::new(Vec::new()));
+        let into = all.clone();
+        let emit: Emit = Arc::new(move |event| into.lock().unwrap().push(event));
+        (Space::open(dir.clone(), emit), all, dir)
+    }
+
+    #[test]
+    fn a_reply_is_shown_when_it_is_whole() {
+        let (mut space, all, dir) = heard("whole");
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        space.chat = Some(Chat::new(bot.clone()));
+        let mut hear = |state: &str, text: &str, at: &str| {
+            let json = format!(
+                r#"{{"messageId":"m1","projectRef":{{"machineId":"devbox","projectId":"website"}},"seq":1,
+                "author":"lead","text":"{text}","createdAt":"2026-12-24T10:00:00.000Z",
+                "updatedAt":"2026-12-24T10:00:{at}.000Z","state":"{state}"}}"#
+            );
+            let (raw, m) = parsed(&json).unwrap();
+            space.message(bot.clone(), raw, m);
+            all.lock().unwrap().drain(..).collect::<Vec<_>>()
+        };
+        assert_eq!(hear("streaming", "Let me look", "01"), []);
+        let whole = hear("final", "Done.", "02");
+        assert!(matches!(&whole[..], [Event::Message { message, .. }] if message.text == "Done."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn says_when_the_list_is_in_and_no_chat_of_it_is_open() {
+        let (mut space, all, dir) = heard("nochat");
+        let list =
+            r#"{"projects":[{"machineId":"devbox","projectId":"website","title":"Website"}]}"#;
+        let asks = |space: &mut Space, snapshot: Option<&str>| {
+            if let Some(json) = snapshot {
+                space.snapshot(Json::parse_str(json).unwrap(), false);
+            }
+            space.settled();
+            let told: Vec<Event> = all.lock().unwrap().drain(..).collect();
+            let at = |e: fn(&Event) -> bool| told.iter().position(e);
+            assert!(at(|e| matches!(e, Event::NoChat)).is_none_or(|n| {
+                at(|e| matches!(e, Event::Bots(_))).is_none_or(|bots| bots < n)
+            }));
+            told.contains(&Event::NoChat)
+        };
+        space.tell();
+        assert!(
+            !asks(&mut space, None),
+            "the stored list isn't the workspace's"
+        );
+        assert!(asks(&mut space, Some(list)));
+        assert!(!asks(&mut space, None), "once a list");
+        let (machine, project) = ("devbox".into(), "website".into());
+        space.chat = Some(Chat::new(BotId { machine, project }));
+        assert!(
+            !asks(&mut space, Some(list)),
+            "the chat that was open stays"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
