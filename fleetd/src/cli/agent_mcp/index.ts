@@ -275,6 +275,7 @@ export async function savePersonalFile(call: Call, deps: LeadDeps): Promise<Tool
     return errorResult(why);
   };
   let written = 0;
+  const transferId = randomUUID();
   for (let offset = 0; file === undefined || offset < size; ) {
     let answer: Record<string, unknown>;
     try {
@@ -286,6 +287,7 @@ export async function savePersonalFile(call: Call, deps: LeadDeps): Promise<Tool
           path: remotePath,
           offset,
           length: PC_FETCH_CHUNK_BYTES,
+          transferId,
         },
         deps,
       );

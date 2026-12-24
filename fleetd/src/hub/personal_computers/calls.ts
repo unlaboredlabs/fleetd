@@ -309,6 +309,8 @@ export async function personalComputerCall(
       // Re-check immediately before dispatching the frame.
       recheckBeforeStart(hub, caller, ownerPersonId, target.computerId);
       logActivity("started");
+      let replyReceived = false;
+      let loggedEnd = false;
       try {
         const reply = await pcLink.request(
           target.computerId,
@@ -326,14 +328,17 @@ export async function personalComputerCall(
         if (reply.t !== "pc_run_result") {
           throw new PcLinkError("lost", PC_REFUSE.lost);
         }
+        replyReceived = true;
         // Check #3: drop late results if switched off, owner removed, or (for foreground calls) another person joined the turn.
         if (job?.switchOff) {
           logActivity("stopped (switch off)");
+          loggedEnd = true;
           throw new ToolError("forbidden", PC_REFUSE.switchOff);
         }
         recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, !job);
         if (reply.stoppedByPerson || job?.stoppedByPerson) {
           logActivity("stopped by person");
+          loggedEnd = true;
           if (job) {
             job.stoppedByPerson = true;
             job.output = undefined;
@@ -356,6 +361,7 @@ export async function personalComputerCall(
         };
         const output = pcCommandOutput(masked, parsed.timeoutSec);
         logActivity(pcCommandStatus(masked));
+        loggedEnd = true;
         if (job) job.output = output;
         return {
           computerId: target.computerId,
@@ -365,11 +371,11 @@ export async function personalComputerCall(
         };
       } catch (error) {
         if (job?.switchOff) {
-          logActivity("stopped (switch off)");
+          if (!loggedEnd) logActivity("stopped (switch off)");
           throw new ToolError("forbidden", PC_REFUSE.switchOff);
         }
         if (job?.stoppedByPerson) {
-          logActivity("stopped by person");
+          if (!loggedEnd) logActivity("stopped by person");
           return {
             computerId: target.computerId,
             computerName: target.name,
@@ -379,7 +385,15 @@ export async function personalComputerCall(
           };
         }
         const mapped = mapLinkError(error, target.name);
-        logActivity(mapped.code === "forbidden" ? "stopped (switch off)" : "result lost");
+        if (!loggedEnd) {
+          if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
+            logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
+          } else if (mapped.code === "forbidden") {
+            logActivity(replyReceived ? "finished, output withheld" : "refused");
+          } else {
+            logActivity("result lost");
+          }
+        }
         throw mapped;
       }
     };
@@ -416,6 +430,7 @@ export async function personalComputerCall(
 
   if (parsed.action === "read_file") {
     logActivity("started");
+    let replyReceived = false;
     let loggedEnd = false;
     try {
       const reply = await pcLink.request(
@@ -431,6 +446,7 @@ export async function personalComputerCall(
         FILE_RPC_TIMEOUT_MS,
       );
       if (reply.t !== "pc_read_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
+      replyReceived = true;
       recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
       if (reply.error) {
         const errText = mask.text(reply.error);
@@ -462,13 +478,22 @@ export async function personalComputerCall(
       return { computerId: target.computerId, computerName: target.name, path: parsed.path, ...formatted };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!loggedEnd) logActivity(mapped.code === "forbidden" ? "refused" : "failed");
+      if (!loggedEnd) {
+        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
+          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
+        } else if (mapped.code === "forbidden") {
+          logActivity(replyReceived ? "finished, output withheld" : "refused");
+        } else {
+          logActivity("failed");
+        }
+      }
       throw mapped;
     }
   }
 
   if (parsed.action === "write_file") {
     logActivity("started");
+    let replyReceived = false;
     let loggedEnd = false;
     try {
       const reply = await pcLink.request(
@@ -484,6 +509,7 @@ export async function personalComputerCall(
         FILE_RPC_TIMEOUT_MS,
       );
       if (reply.t !== "pc_write_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
+      replyReceived = true;
       recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
       if (reply.error) {
         const errText = mask.text(reply.error);
@@ -501,7 +527,15 @@ export async function personalComputerCall(
       };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!loggedEnd) logActivity(mapped.code === "forbidden" ? "refused" : "failed");
+      if (!loggedEnd) {
+        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
+          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
+        } else if (mapped.code === "forbidden") {
+          logActivity(replyReceived ? "finished, output withheld" : "refused");
+        } else {
+          logActivity("failed");
+        }
+      }
       throw mapped;
     }
   }
@@ -515,6 +549,7 @@ export async function personalComputerCall(
     chat(hub).activity(bot, pcActivity(target.name, fetchSummary, mask.text(status)));
   };
   logFetchActivity("started");
+  let fetchReplyReceived = false;
   let loggedFetchEnd = false;
   try {
     const reply = await pcLink.request(
@@ -523,6 +558,8 @@ export async function personalComputerCall(
         t: "pc_fetch_file",
         id: crypto.randomUUID(),
         botTitle,
+        botKey,
+        ...(parsed.transferId !== undefined ? { transferId: parsed.transferId } : {}),
         path: parsed.path,
         offset: parsed.offset,
         length: parsed.length,
@@ -530,7 +567,20 @@ export async function personalComputerCall(
       FILE_RPC_TIMEOUT_MS,
     );
     if (reply.t !== "pc_fetch_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
+    fetchReplyReceived = true;
     recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
+    if (reply.stoppedByPerson) {
+      const errText = mask.text(reply.error ?? PC_REFUSE.stoppedByPerson);
+      logFetchActivity("stopped by person");
+      loggedFetchEnd = true;
+      throw new ToolError("failed", errText);
+    }
+    if (reply.stoppedByLead) {
+      const errText = mask.text(reply.error ?? PC_REFUSE.stoppedByLead);
+      logFetchActivity("stopped by lead");
+      loggedFetchEnd = true;
+      throw new ToolError("failed", errText);
+    }
     if (reply.error) {
       const errText = mask.text(reply.error);
       logFetchActivity(`failed: ${errText}`);
@@ -552,7 +602,15 @@ export async function personalComputerCall(
     };
   } catch (error) {
     const mapped = mapLinkError(error, target.name);
-    if (!loggedFetchEnd) logFetchActivity(mapped.code === "forbidden" ? "refused" : "failed");
+    if (!loggedFetchEnd) {
+      if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
+        logFetchActivity(fetchReplyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
+      } else if (mapped.code === "forbidden") {
+        logFetchActivity(fetchReplyReceived ? "finished, output withheld" : "refused");
+      } else {
+        logFetchActivity("failed");
+      }
+    }
     throw mapped;
   }
 }

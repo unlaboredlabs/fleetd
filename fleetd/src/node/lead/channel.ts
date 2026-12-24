@@ -13,8 +13,8 @@ import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, withPersonalComputer, 
 
 /** `host`: the call comes from the session's own registered host (its Monitors, its background commands' ends), not
  * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart.
- * `toolServer`: the call comes from the session's own `fleetd agent-mcp` tool server process, never a shell command or
- * background process started by the session. */
+ * `toolServer`: best-effort tag that the caller looks like the session's `fleetd agent-mcp` tool server (stops
+ * accidents and plain shell scripts; not a same-OS-user security boundary). */
 export type PeerSession =
   | { kind: "session"; session: string; host?: true; toolServer?: true }
   | { kind: "detached"; session: string }
@@ -335,8 +335,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const who = peer();
   const attributed = attribute(call, who);
   if (isResult(attributed)) return reply(attributed);
-  // Only the session's own `fleetd agent-mcp` tool server may call `personal_computer` — never a shell command
-  // or background script started by the session (which could wait for another person's turn to begin).
+  // Best-effort check: require the caller to look like the session's `fleetd agent-mcp` tool server rather than a plain
+  // shell command or background script. Not a same-OS-user security boundary (everything in the session runs as one user).
   if (op === "personal_computer" && !(who?.kind === "session" && who.toolServer === true)) {
     return reply(
       errorFrame(call.id, {

@@ -121,7 +121,7 @@ export type PcHubFrame =
   | { t: "pc_run"; id: string; runId: string; botTitle: string; command: string; cwd?: string; timeoutSec: number }
   | { t: "pc_read_file"; id: string; botTitle: string; path: string; offset?: number; limit?: number }
   | { t: "pc_write_file"; id: string; botTitle: string; path: string; content: string; append?: boolean }
-  | { t: "pc_fetch_file"; id: string; botTitle: string; path: string; offset: number; length: number }
+  | { t: "pc_fetch_file"; id: string; botTitle: string; botKey?: string; transferId?: string; path: string; offset: number; length: number }
   | { t: "pc_stop"; id: string; runId?: string; byPerson?: boolean };
 
 /** Personal computer -> hub / cloud frames over `/personal/link`. */
@@ -176,6 +176,8 @@ export type PcClientFrame =
       offset?: number;
       dataB64?: string;
       sha256?: string;
+      stoppedByPerson?: boolean;
+      stoppedByLead?: boolean;
       error?: string;
     }
   | {

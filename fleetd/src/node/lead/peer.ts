@@ -182,7 +182,8 @@ export function argvOf(pid: number): string[] | undefined {
 
 const SHELL_BASENAMES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"]);
 
-/** Whether `argv` is fleetd's own `agent-mcp --role <role>` tool server (and never a shell command). */
+/** Best-effort check whether `argv` looks like fleetd's `agent-mcp --role <role>` tool server rather than a plain
+ * shell command. Stops accidents and plain scripts; not a security boundary against a process of the same OS user. */
 export function isAgentMcpArgv(argv: readonly string[] | undefined): boolean {
   if (!argv || argv.length < 3) return false;
   const exe = basename(argv[0] ?? "").toLowerCase();
@@ -195,8 +196,9 @@ export function isAgentMcpArgv(argv: readonly string[] | undefined): boolean {
   return role === "lead" || role === "worker";
 }
 
-/** Whether `pid` is the session's own `fleetd agent-mcp` tool server: a direct child of the session's live
- * harness process (`sessionRootPid`) running `agent-mcp --role <role>`, never a shell or background child. */
+/** Best-effort check whether `pid` is a direct child of `sessionRootPid` running `agent-mcp --role <role>`.
+ * Stops accidents and plain shell scripts from calling `personal_computer` directly on node.sock; not a same-OS-user
+ * security boundary (a determined process of the same OS user can `exec` with matching arguments). */
 export function isSessionToolServer(
   pid: number,
   sessionRootPid: number,

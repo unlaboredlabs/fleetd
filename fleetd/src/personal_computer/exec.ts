@@ -392,7 +392,18 @@ export function runPersonalCommand(opts: {
   return { promise, stop };
 }
 
-/** Returns the largest prefix length of `buf` that ends on a complete UTF-8 character boundary. */
+function utf8LeadBytes(lead: number): number {
+  if ((lead & 0x80) === 0) return 1;
+  if ((lead & 0xe0) === 0xc0) return 2;
+  if ((lead & 0xf0) === 0xe0) return 3;
+  if ((lead & 0xf8) === 0xf0) return 4;
+  return 1;
+}
+
+/**
+ * Returns the largest prefix length of `buf` that ends on a complete UTF-8 character boundary.
+ * Returns `0` when the only character in `buf` starts at byte 0 and needs more bytes than `buf.length`.
+ */
 function completeUtf8PrefixLength(buf: Buffer): number {
   if (buf.length === 0) return 0;
   let i = buf.length - 1;
@@ -400,33 +411,27 @@ function completeUtf8PrefixLength(buf: Buffer): number {
     i--;
   }
   if (i < 0) return buf.length;
-  const lead = buf[i]!;
-  let expected = 1;
-  if ((lead & 0xe0) === 0xc0) expected = 2;
-  else if ((lead & 0xf0) === 0xe0) expected = 3;
-  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  const expected = utf8LeadBytes(buf[i]!);
   const have = buf.length - i;
-  return have < expected && i > 0 ? i : buf.length;
+  return have < expected ? i : buf.length;
 }
 
 function isLikelyBinary(buf: Buffer, allowLeadingContinuation = false): boolean {
   if (buf.includes(0)) return true;
+  if (buf.length === 0) return false;
   let start = 0;
   if (allowLeadingContinuation) {
     while (start < buf.length && start < 3 && (buf[start]! & 0xc0) === 0x80) {
       start++;
     }
   }
-  // Trim up to 3 trailing bytes in case a chunk cut mid-UTF-8 codepoint.
-  for (let trim = 0; trim <= Math.min(3, buf.length - start); trim++) {
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(start, buf.length - trim));
-      return false;
-    } catch {
-      // Retry trimming trailing partial codepoint bytes.
-    }
+  if (start >= buf.length) return true;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(start));
+    return false;
+  } catch {
+    return true;
   }
-  return true;
 }
 
 export type ReadPersonalFileResult = {
@@ -465,6 +470,7 @@ export function readPersonalFile(opts: {
   const toRead = Math.min(maxBytes, totalBytes - offset);
   const buf = Buffer.allocUnsafe(toRead);
   let bytesRead = 0;
+  let slice: Buffer = buf;
   let fd: number | undefined;
   try {
     fd = openSync(resolved, "r");
@@ -472,6 +478,33 @@ export function readPersonalFile(opts: {
       const n = readSync(fd, buf, bytesRead, toRead - bytesRead, offset + bytesRead);
       if (n === 0) break;
       bytesRead += n;
+    }
+    slice = buf.subarray(0, bytesRead);
+
+    // Never split a multi-byte UTF-8 character across chunk boundaries: back up to the last complete character
+    // so this chunk decodes cleanly without U+FFFD and the next chunk starts on a valid lead byte. If `limit`
+    // is smaller than the single UTF-8 character at `offset` (1-3 bytes), read the remaining 1-3 bytes so that
+    // whole character is returned cleanly instead of breaking or losing bytes.
+    if (offset + bytesRead < totalBytes) {
+      const completeLen = completeUtf8PrefixLength(slice);
+      if (completeLen > 0 && completeLen < slice.length) {
+        slice = slice.subarray(0, completeLen);
+        bytesRead = completeLen;
+      } else if (completeLen === 0 && slice.length > 0) {
+        const needed = utf8LeadBytes(slice[0]!);
+        if (needed > bytesRead && offset + needed <= totalBytes) {
+          const fullChar = Buffer.allocUnsafe(needed);
+          slice.copy(fullChar, 0);
+          let extraRead = bytesRead;
+          while (extraRead < needed) {
+            const n = readSync(fd, fullChar, extraRead, needed - extraRead, offset + extraRead);
+            if (n === 0) break;
+            extraRead += n;
+          }
+          slice = fullChar.subarray(0, extraRead);
+          bytesRead = extraRead;
+        }
+      }
     }
   } catch (err) {
     return { error: `Cannot read ${resolved}: ${(err as Error).message}` };
@@ -483,23 +516,12 @@ export function readPersonalFile(opts: {
     }
   }
 
-  let slice = buf.subarray(0, bytesRead);
   if (isLikelyBinary(slice, offset > 0)) {
     return {
       binary: true,
       totalBytes,
       error: `File appears to be binary (${totalBytes} bytes). Use action "fetch_file" to bring it to the workspace instead.`,
     };
-  }
-
-  // Never split a multi-byte UTF-8 character across chunk boundaries: back up to the last complete character
-  // so this chunk decodes cleanly without U+FFFD and the next chunk starts on a valid lead byte.
-  if (offset + bytesRead < totalBytes) {
-    const completeLen = completeUtf8PrefixLength(slice);
-    if (completeLen > 0 && completeLen < slice.length) {
-      slice = slice.subarray(0, completeLen);
-      bytesRead = completeLen;
-    }
   }
 
   const truncated = offset + bytesRead < totalBytes;

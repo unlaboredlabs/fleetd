@@ -64,6 +64,7 @@ export const PC_REFUSE = {
   switchOff: "That computer's switch was turned off.",
   offline: (name: string) => `${name} is offline (the fleetd app isn't running there with the switch on).`,
   stoppedByPerson: "Stopped by the person at the computer.",
+  stoppedByLead: "Stopped by a lead.",
   lost: "The connection to that computer dropped before the call finished.",
   handleNotFound: "No recent background command matches that handle.",
 } as const;
@@ -338,7 +339,7 @@ export type ParsedPersonalComputerCall =
   | { action: "run"; computer?: string; command: string; cwd?: string; background: boolean; timeoutSec: number }
   | { action: "read_file"; computer?: string; path: string; offset: number; limit: number }
   | { action: "write_file"; computer?: string; path: string; content: string; append: boolean }
-  | { action: "fetch_file"; computer?: string; path: string; offset: number; length: number }
+  | { action: "fetch_file"; computer?: string; path: string; offset: number; length: number; transferId?: string }
   | { action: "result"; computer?: string; handle: string }
   | { action: "stop"; computer?: string; handle?: string };
 
@@ -440,7 +441,21 @@ export function parsePersonalComputerCall(call: Record<string, unknown>): Parsed
       if (typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > PC_FETCH_CHUNK_BYTES) {
         throw new ToolError("invalid", `length must be an integer between 1 and ${PC_FETCH_CHUNK_BYTES}.`);
       }
-      return { action: "fetch_file", ...(computer ? { computer } : {}), path, offset, length };
+      if (
+        call.transferId !== undefined &&
+        (typeof call.transferId !== "string" || !call.transferId.trim() || call.transferId.length > 128 || /[\r\n\0]/.test(call.transferId))
+      ) {
+        throw new ToolError("invalid", "transferId must be a single-line non-empty string of at most 128 characters.");
+      }
+      const transferId = typeof call.transferId === "string" ? call.transferId.trim() : undefined;
+      return {
+        action: "fetch_file",
+        ...(computer ? { computer } : {}),
+        path,
+        offset,
+        length,
+        ...(transferId ? { transferId } : {}),
+      };
     }
 
     case "result": {

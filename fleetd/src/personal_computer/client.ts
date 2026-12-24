@@ -69,11 +69,12 @@ type ActiveRun = {
 };
 
 type ActiveFileOp = {
+  key: string;
   runId: string;
   botTitle: string;
   summary: string;
   startedAt: string;
-  fetchPath?: string;
+  isFetch?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -151,8 +152,8 @@ export class PersonalComputerClient {
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly activeRuns = new Map<string, ActiveRun>();
-  private activeFileOp: ActiveFileOp | undefined;
-  private readonly stoppedFetchPaths = new Set<string>();
+  private readonly activeFileOps = new Map<string, ActiveFileOp>();
+  private readonly stoppedFetches = new Map<string, { byPerson: boolean }>();
   private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
   private readonly clientId = randomUUID();
 
@@ -190,11 +191,12 @@ export class PersonalComputerClient {
       else run.stoppedByLead = true;
     }
     let stoppedFileOp = false;
-    if (this.activeFileOp && (!runId || this.activeFileOp.runId === runId)) {
-      if (this.activeFileOp.fetchPath) {
-        this.stoppedFetchPaths.add(this.activeFileOp.fetchPath);
+    for (const [key, op] of [...this.activeFileOps]) {
+      if (runId && key !== runId && op.runId !== runId) continue;
+      if (op.isFetch) {
+        this.recordStoppedFetch(key, byPerson);
       }
-      this.clearActiveFileOp();
+      this.clearActiveFileOp(key);
       stoppedFileOp = true;
     }
     if (targets.length > 0) {
@@ -261,15 +263,31 @@ export class PersonalComputerClient {
     this.opts.onState?.({ connected: false, active: null });
   }
 
-  private clearActiveFileOp(): void {
-    if (this.activeFileOp?.timer) {
-      clearTimeout(this.activeFileOp.timer);
+  private recordStoppedFetch(key: string, byPerson: boolean): void {
+    if (this.stoppedFetches.size >= 256 && !this.stoppedFetches.has(key)) {
+      const oldest = this.stoppedFetches.keys().next().value;
+      if (oldest !== undefined) this.stoppedFetches.delete(oldest);
     }
-    this.activeFileOp = undefined;
+    this.stoppedFetches.set(key, { byPerson });
+  }
+
+  private clearActiveFileOp(key: string): void {
+    const existing = this.activeFileOps.get(key);
+    if (existing?.timer) {
+      clearTimeout(existing.timer);
+    }
+    this.activeFileOps.delete(key);
+  }
+
+  private clearAllActiveFileOps(): void {
+    for (const op of this.activeFileOps.values()) {
+      if (op.timer) clearTimeout(op.timer);
+    }
+    this.activeFileOps.clear();
   }
 
   private clearTimers(): void {
-    this.clearActiveFileOp();
+    this.clearAllActiveFileOps();
     if (this.hbTimer) {
       clearInterval(this.hbTimer);
       this.hbTimer = undefined;
@@ -307,7 +325,7 @@ export class PersonalComputerClient {
   private currentActive(): PcActiveWork | null {
     const items: Array<{ runId: string; botTitle: string; summary: string; startedAt: string }> = [
       ...this.activeRuns.values(),
-      ...(this.activeFileOp ? [this.activeFileOp] : []),
+      ...this.activeFileOps.values(),
     ];
     const first = items[0];
     if (!first) return null;
@@ -546,13 +564,13 @@ export class PersonalComputerClient {
       }
 
       case "pc_read_file": {
-        this.clearActiveFileOp();
-        this.activeFileOp = {
+        this.activeFileOps.set(frame.id, {
+          key: frame.id,
           runId: frame.id,
           botTitle: frame.botTitle,
           summary: pcActionSummary("read_file", frame.path),
           startedAt: new Date().toISOString(),
-        };
+        });
         this.publishState();
         const res = readPersonalFile({
           path: frame.path,
@@ -560,7 +578,7 @@ export class PersonalComputerClient {
           ...(frame.limit !== undefined ? { limit: frame.limit } : {}),
           ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
         });
-        if (this.activeFileOp?.runId === frame.id) this.clearActiveFileOp();
+        this.clearActiveFileOp(frame.id);
         this.publishState();
         if (this.stopped || this.revoked) return;
         this.send({ t: "pc_read_file_result", id: frame.id, ...res });
@@ -568,13 +586,13 @@ export class PersonalComputerClient {
       }
 
       case "pc_write_file": {
-        this.clearActiveFileOp();
-        this.activeFileOp = {
+        this.activeFileOps.set(frame.id, {
+          key: frame.id,
           runId: frame.id,
           botTitle: frame.botTitle,
           summary: pcActionSummary("write_file", frame.path),
           startedAt: new Date().toISOString(),
-        };
+        });
         this.publishState();
         const res = writePersonalFile({
           path: frame.path,
@@ -582,7 +600,7 @@ export class PersonalComputerClient {
           ...(frame.append !== undefined ? { append: frame.append } : {}),
           ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
         });
-        if (this.activeFileOp?.runId === frame.id) this.clearActiveFileOp();
+        this.clearActiveFileOp(frame.id);
         this.publishState();
         if (this.stopped || this.revoked) return;
         this.send({ t: "pc_write_file_result", id: frame.id, ...res });
@@ -590,31 +608,42 @@ export class PersonalComputerClient {
       }
 
       case "pc_fetch_file": {
-        if (frame.offset === 0) {
-          this.stoppedFetchPaths.delete(frame.path);
+        // Scope every transfer to one transfer of one bot (unique transferId, or bot + path fallback).
+        const transferKey = frame.transferId ?? `${frame.botKey ?? frame.botTitle}\0${frame.path}`;
+        if (frame.offset === 0 && !frame.transferId) {
+          this.stoppedFetches.delete(transferKey);
         }
-        if (this.stoppedFetchPaths.has(frame.path)) {
+        const stoppedTransfer = this.stoppedFetches.get(transferKey);
+        if (stoppedTransfer) {
           if (!this.stopped && !this.revoked) {
-            this.send({ t: "pc_fetch_file_result", id: frame.id, error: PC_REFUSE.stoppedByPerson });
+            this.send({
+              t: "pc_fetch_file_result",
+              id: frame.id,
+              ...(stoppedTransfer.byPerson
+                ? { stoppedByPerson: true, error: PC_REFUSE.stoppedByPerson }
+                : { stoppedByLead: true, error: PC_REFUSE.stoppedByLead }),
+            });
           }
           return;
         }
-        const prevStartedAt =
-          this.activeFileOp?.fetchPath === frame.path ? this.activeFileOp.startedAt : new Date().toISOString();
-        this.clearActiveFileOp();
-        this.activeFileOp = {
-          runId: frame.id,
+        const existing = this.activeFileOps.get(transferKey);
+        const startedAt = existing?.startedAt ?? new Date().toISOString();
+        if (existing?.timer) clearTimeout(existing.timer);
+        const op: ActiveFileOp = {
+          key: transferKey,
+          runId: frame.transferId ?? frame.id,
           botTitle: frame.botTitle,
           summary: pcActionSummary("fetch_file", frame.path),
-          startedAt: prevStartedAt,
-          fetchPath: frame.path,
+          startedAt,
+          isFetch: true,
           timer: setTimeout(() => {
-            if (this.activeFileOp?.runId === frame.id) {
-              this.clearActiveFileOp();
+            if (this.activeFileOps.get(transferKey) === op) {
+              this.clearActiveFileOp(transferKey);
               this.publishState();
             }
           }, 10_000),
         };
+        this.activeFileOps.set(transferKey, op);
         this.publishState();
         const res = fetchPersonalFileChunk({
           path: frame.path,
@@ -625,8 +654,8 @@ export class PersonalComputerClient {
         const chunkBytes = res.dataB64 ? Buffer.from(res.dataB64, "base64").length : 0;
         const fetchFinished =
           Boolean(res.error) || res.bytes === undefined || frame.offset + chunkBytes >= res.bytes;
-        if (fetchFinished && this.activeFileOp?.runId === frame.id) {
-          this.clearActiveFileOp();
+        if (fetchFinished && this.activeFileOps.get(transferKey) === op) {
+          this.clearActiveFileOp(transferKey);
           this.publishState();
         }
         if (this.stopped || this.revoked) return;

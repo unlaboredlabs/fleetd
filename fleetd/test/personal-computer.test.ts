@@ -11,6 +11,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { register as registerAutomations } from "../src/hub/automations/tools.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
@@ -1262,7 +1263,7 @@ describe("security regression tests", () => {
     });
   });
 
-  test("node accepts personal_computer ONLY from the session's own tool server process (Finding #4)", async () => {
+  test("node tool-server check rejects plain shell and detached callers for personal_computer", async () => {
     // Unit checks for isAgentMcpArgv & isSessionToolServer.
     expect(isAgentMcpArgv(["/usr/local/bin/fleetd", "agent-mcp", "--role", "lead"])).toBe(true);
     expect(isAgentMcpArgv(["/usr/bin/bun", "run", "/app/cli.ts", "agent-mcp", "--role", "worker"])).toBe(true);
@@ -1534,5 +1535,184 @@ describe("security regression tests", () => {
     const afterQuit = await callAsLead({ action: "result", handle: hM2 });
     expect(afterQuit.result).toBeUndefined();
     expect(afterQuit.error).toMatchObject({ code: "machine_offline" });
+  });
+
+  test("UTF-8 small limits (1-3 bytes) never split characters or emit U+FFFD, while still rejecting binary files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-pc-utf8-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    // M13 reproduction: 4-byte emoji followed by ASCII paged with limit 3, 2, and 1.
+    const emojiText = "📁xy";
+    writeFileSync(join(dir, "emoji.txt"), emojiText);
+    for (const limit of [3, 2, 1]) {
+      const pages: string[] = [];
+      let offset: number | undefined = 0;
+      while (offset !== undefined) {
+        const page = readPersonalFile({ homeDir: dir, path: "emoji.txt", offset, limit });
+        expect(page.error).toBeUndefined();
+        expect(page.binary).toBeUndefined();
+        expect(page.content?.includes("\uFFFD")).toBe(false);
+        pages.push(page.content ?? "");
+        offset = page.nextOffset;
+      }
+      expect(pages).toEqual(["📁", "xy".slice(0, limit), ...(limit === 1 ? ["y"] : [])]);
+      expect(pages.join("")).toBe(emojiText);
+    }
+
+    // Exact 4-byte file with limit 3 returns the whole character without truncation.
+    writeFileSync(join(dir, "only-emoji.txt"), "📁");
+    const single = readPersonalFile({ homeDir: dir, path: "only-emoji.txt", offset: 0, limit: 3 });
+    expect(single.error).toBeUndefined();
+    expect(single.content).toBe("📁");
+    expect(single.bytesRead).toBe(4);
+    expect(single.truncated).toBe(false);
+    expect(single.nextOffset).toBeUndefined();
+
+    // Mixed ASCII + 4-byte UTF-8 paged with limit 2.
+    const mixed = "a📁b";
+    writeFileSync(join(dir, "mixed.txt"), mixed);
+    const mixedPages: string[] = [];
+    let mixedOffset: number | undefined = 0;
+    while (mixedOffset !== undefined) {
+      const page = readPersonalFile({ homeDir: dir, path: "mixed.txt", offset: mixedOffset, limit: 2 });
+      expect(page.error).toBeUndefined();
+      expect(page.content?.includes("\uFFFD")).toBe(false);
+      mixedPages.push(page.content ?? "");
+      mixedOffset = page.nextOffset;
+    }
+    expect(mixedPages).toEqual(["a", "📁", "b"]);
+    expect(mixedPages.join("")).toBe(mixed);
+
+    // Invalid 3-byte binary and invalid 4-byte UTF-8 lead sequences are still rejected as binary.
+    writeFileSync(join(dir, "bad3.bin"), Buffer.from([0xff, 0xfe, 0xfd]));
+    expect(readPersonalFile({ homeDir: dir, path: "bad3.bin", offset: 0, limit: 3 }).binary).toBe(true);
+    writeFileSync(join(dir, "bad4.bin"), Buffer.from([0xf0, 0x20, 0x20, 0x20, 0x61]));
+    expect(readPersonalFile({ homeDir: dir, path: "bad4.bin", offset: 0, limit: 3 }).binary).toBe(true);
+  });
+
+  test("concurrent file transfers stop cleanly per transfer/bot and distinguish person Stop vs lead stop", async () => {
+    const rig = setupRig();
+    const { hub, root, enableComputer, connectComputer, callAsLead } = rig;
+
+    // Register a second bot on the same hub.
+    const BOT2: ProjectRef = { machineId: BOT.machineId, projectId: "docs" };
+    const THREAD2 = { machineId: BOT2.machineId, threadId: "th-lead-2" };
+    store(hub).projectsUpsertMany(BOT2.machineId, [
+      {
+        ...BOT2,
+        title: "Docs Bot",
+        workspaceRoot: join(root, "workspace-docs"),
+        lastActivityAt: new Date(hub.clock.now()).toISOString(),
+        threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
+      } as never,
+    ]);
+    new LeadRecords(hub.db).leadPut({
+      projectRef: BOT2,
+      threadId: THREAD2.threadId,
+      sessionGeneration: 1,
+      startedAt: new Date(hub.clock.now()).toISOString(),
+    });
+    const callAsLead2 = (call: Record<string, unknown>) =>
+      leadCalls(hub).answer(BOT2.machineId, {
+        id: crypto.randomUUID(),
+        cwd: join(root, "workspace-docs"),
+        threadId: THREAD2.threadId,
+        call: { op: "personal_computer", ...call } as LeadCall,
+      }) as Promise<{ result?: Record<string, unknown>; error?: { code: string; message: string } }>;
+
+    const alicePc = await enableComputer(ALICE, "Alice Laptop");
+    const client = await connectComputer(alicePc);
+    writeFileSync(join(alicePc.homeDir, "a.bin"), Buffer.alloc(2048, 0x41));
+    writeFileSync(join(alicePc.homeDir, "b.bin"), Buffer.alloc(2048, 0x42));
+    writeFileSync(join(alicePc.homeDir, "shared.bin"), Buffer.alloc(2048, 0x43));
+
+    const msg1 = chat(hub).add(BOT, { author: "human", person: ALICE, text: "fetch a", delivery: "turn" }).message;
+    const msg2 = chat(hub).add(BOT2, { author: "human", person: ALICE, text: "fetch b", delivery: "turn" }).message;
+    answering(hub, BOT, msg1);
+    const tracked1 = executors(hub).tracked(THREAD);
+    const run2 = crypto.randomUUID();
+    bindInput(hub, BOT2, THREAD2, run2, chatInput(msg2));
+    nodeTurn(hub, THREAD2, [run2]);
+    const tracked2 = executors(hub).tracked(THREAD2);
+    executors(hub).tracked = (r) =>
+      r.machineId === THREAD.machineId && r.threadId === THREAD.threadId
+        ? tracked1
+        : r.machineId === THREAD2.machineId && r.threadId === THREAD2.threadId
+          ? tracked2
+          : undefined;
+
+    // M11 reproduction: two bots concurrently fetch a.bin and b.bin -> person Stop stops BOTH transfers.
+    const a0 = await callAsLead({ action: "fetch_file", path: "~/a.bin", offset: 0, length: 512 });
+    const b0 = await callAsLead2({ action: "fetch_file", path: "~/b.bin", offset: 0, length: 512 });
+    expect(a0.error).toBeUndefined();
+    expect(b0.error).toBeUndefined();
+    await waitFor(() => personalComputerLinkArea(hub).liveState(alicePc.computerId).active?.count === 2);
+
+    expect(await client.stopWork()).toBe(true);
+    const a1 = await callAsLead({ action: "fetch_file", path: "~/a.bin", offset: 512, length: 512 });
+    const b1 = await callAsLead2({ action: "fetch_file", path: "~/b.bin", offset: 512, length: 512 });
+    expect(a1.error?.message).toBe(PC_REFUSE.stoppedByPerson);
+    expect(b1.error?.message).toBe(PC_REFUSE.stoppedByPerson);
+
+    // Per-transfer scoping: stopping one bot's transfer of shared.bin leaves the other bot's transfer unaffected.
+    const s1 = await callAsLead({ action: "fetch_file", path: "~/shared.bin", offset: 0, length: 512, transferId: "tx-bot1" });
+    const s2 = await callAsLead2({ action: "fetch_file", path: "~/shared.bin", offset: 0, length: 512, transferId: "tx-bot2" });
+    expect(s1.error).toBeUndefined();
+    expect(s2.error).toBeUndefined();
+    expect(await client.stopWork("tx-bot1", true)).toBe(true);
+    const s1Next = await callAsLead({ action: "fetch_file", path: "~/shared.bin", offset: 512, length: 512, transferId: "tx-bot1" });
+    const s2Next = await callAsLead2({ action: "fetch_file", path: "~/shared.bin", offset: 512, length: 512, transferId: "tx-bot2" });
+    expect(s1Next.error?.message).toBe(PC_REFUSE.stoppedByPerson);
+    expect(s2Next.error).toBeUndefined();
+    expect(Buffer.from(String(s2Next.result?.dataB64 ?? ""), "base64").length).toBe(512);
+    // Clean up s2 active state.
+    await client.stopWork("tx-bot2", false);
+
+    // M12 reproduction: lead-initiated stop (byPerson: false) during a file transfer reports stoppedByLead, never stoppedByPerson.
+    const actBeforeLeadStop = events(hub).page(0).events.filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId).length;
+    const f0 = await callAsLead({ action: "fetch_file", path: "~/a.bin", offset: 0, length: 512, transferId: "tx-lead-stop" });
+    expect(f0.error).toBeUndefined();
+    const leadStopRes = await callAsLead({ action: "stop" });
+    expect(leadStopRes.result).toMatchObject({ stopped: true });
+    const f1 = await callAsLead({ action: "fetch_file", path: "~/a.bin", offset: 512, length: 512, transferId: "tx-lead-stop" });
+    expect(f1.error?.message).toBe(PC_REFUSE.stoppedByLead);
+    expect(f1.error?.message).not.toBe(PC_REFUSE.stoppedByPerson);
+    const leadStopActs = events(hub).page(0).events
+      .filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId)
+      .slice(actBeforeLeadStop);
+    expect(JSON.stringify(leadStopActs)).toContain("stopped by lead");
+    expect(JSON.stringify(leadStopActs)).not.toContain("stopped by person");
+  });
+
+  test("Activity reports finished with output withheld (never switch off) when turn changes mid-flight", async () => {
+    const rig = setupRig();
+    const { hub, enableComputer, connectComputer, callAsLead } = rig;
+    const alicePc = await enableComputer(ALICE, "Alice Laptop");
+    await connectComputer(alicePc);
+    const aliceMsg = chat(hub).add(BOT, { author: "human", person: ALICE, text: "run it", delivery: "turn" }).message;
+    const run = crypto.randomUUID();
+    bindInput(hub, BOT, THREAD, run, chatInput(aliceMsg));
+    nodeTurn(hub, THREAD, [run]);
+
+    const actBefore = events(hub).page(0).events.filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId).length;
+    const pending = callAsLead({ action: "run", command: "sleep 0.25; printf ran > ~/m14.txt; printf secret-out" });
+    await Bun.sleep(80);
+    // Bob steers mid-flight while Alice's computer switch stays ON.
+    const steer = crypto.randomUUID();
+    bindInput(hub, BOT, THREAD, steer, { kind: "steer", personId: BOB.personId } as never);
+    nodeTurn(hub, THREAD, [run, steer]);
+
+    const res = await pending;
+    expect(res.error).toMatchObject({ code: "forbidden", message: PC_REFUSE.mixedPeople });
+    expect(JSON.stringify(res)).not.toContain("secret-out");
+    expect(readFileSync(join(alicePc.homeDir, "m14.txt"), "utf8")).toBe("ran");
+
+    const actEvents = events(hub).page(0).events
+      .filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId)
+      .slice(actBefore);
+    expect(actEvents.length).toBe(2);
+    expect(JSON.stringify(actEvents[0])).toContain("started");
+    expect(JSON.stringify(actEvents[1])).toContain("finished, output withheld");
+    expect(JSON.stringify(actEvents[1])).not.toContain("switch off");
   });
 });

@@ -1011,7 +1011,7 @@ export class SessionService {
       // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
       // live child, not other descendants of that host or a pid supplied in the frame.
       if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id, host: true };
-      // The session's own `fleetd agent-mcp` tool server is a direct child of the live harness process.
+      // Best-effort check for the session's `fleetd agent-mcp` tool server (stops plain scripts; not a same-OS-user boundary).
       if (isSessionToolServer(pid, live.pid)) return { kind: "session", session: id, toolServer: true };
       roots.set(live.pid, id);
     }

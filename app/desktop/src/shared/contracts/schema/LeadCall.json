@@ -5351,6 +5351,11 @@
           "maximum": 1800,
           "minimum": 1,
           "type": "integer"
+        },
+        "transferId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
