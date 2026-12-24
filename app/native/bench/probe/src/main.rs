@@ -2,7 +2,7 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [end] [rest] [keys] [search:<letter>:<words>] [scroll] [watch:<from s>:<for s>:<name>] -- <program> <args…>`,
+//! `probe [start] [click:<x>,<y>] [end] [rest] [keys] [search:<letter>:<words>:<area>] [scroll] [watch:<from s>:<for s>:<name>] -- <program> <args…>`,
 //! one JSON line out:
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
 //!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
@@ -11,8 +11,9 @@
 //! - rest: 10 s after that, for 10 s with nothing touched: memory (PSS, RSS), processor time, times a thread woke,
 //!   pictures drawn;
 //! - keys: 100 letters 60 ms apart into the box at the bottom, each from the press to the picture with the letter;
-//! - search:<letter>:<words>: opens a search with Ctrl and the letter and types the words 400 ms apart: until it is open,
-//!   and from each press to the letter and to the last change of what was found;
+//! - search:<letter>:<words>:<x>,<y>,<w>,<h>: opens a search with Ctrl and the letter and types the words 400 ms apart:
+//!   until it is open, and from each press to the letter and to the last change of what was found. Only that area, with
+//!   the search and its list, is watched, as other parts of the window move by themselves. Words without narrow letters;
 //! - scroll: 4 s of wheel turns, 16 ms apart, back through the chat: pictures a second, the longest wait, processor time;
 //! - watch: the same without touching anything, for an answer that arrives.
 //!

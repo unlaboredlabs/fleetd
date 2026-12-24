@@ -45,7 +45,14 @@ fn updates(s: &mut State, step: Step) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
-    fixture::poll(s, now, tx) | ui::poll(s, now, tx)
+    fixture::poll(s, now, tx) | ui::poll(s, now, tx) | find::poll(s, tx)
+}
+
+/// The app's shortcuts, those that are the program's own aside.
+fn on_key(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    use ui::commands;
+    commands::pressed(event, tx.physical_key())
+        .is_some_and(|entry| commands::run(s, entry.command, tx))
 }
 
 /// A picture's name, and what makes the state it shows.
@@ -69,6 +76,7 @@ fn main() {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
+        on_key: Some(on_key),
         scenes: [
             PARTS,
             getting_in::ALL,

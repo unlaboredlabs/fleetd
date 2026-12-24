@@ -657,13 +657,14 @@ fn result(s: &State, t: &'static Theme, h: &Hit, i: usize, now: i64, h24: bool) 
                 .color(t.faint)
                 .nowrap(),
         );
-    let marks = h.marks.iter().map(|&(from, to)| {
+    let (words, marks) = filter::in_sight(h);
+    let marks = marks.into_iter().map(|(from, to)| {
         Span::new(from, to)
             .weight(600.0)
             .color(t.text)
             .bg(t.text.alpha(0.1), 1.0)
     });
-    let words = rich(h.text.clone(), marks.collect::<Vec<_>>())
+    let words = rich(words, marks.collect::<Vec<_>>())
         .font(theme::md())
         .color(t.quiet)
         .span_radius(radius::XS)

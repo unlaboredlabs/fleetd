@@ -12,6 +12,8 @@ use rune::LocalTime;
 /// A hit's line, in characters, and how much of it may stand before the first word found.
 const LINE: usize = 160;
 const BEFORE: usize = LINE / 3;
+/// And in the list, whose line is narrower.
+const NEAR: usize = 16;
 /// What is looked at on a key press: the hub looks through the rest.
 const AT_HAND: usize = 2000;
 const PAGE: usize = 20;
@@ -494,6 +496,30 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
     out
 }
 
+/// A hit's line as it stands in the list, whose end is cut off: from a few words before the first one found, so that
+/// it is in sight.
+pub fn in_sight(hit: &Hit) -> (String, Vec<(usize, usize)>) {
+    let whole = || (hit.text.clone(), hit.marks.clone());
+    let Some((before, _)) = hit
+        .marks
+        .first()
+        .and_then(|m| hit.text.split_at_checked(m.0))
+    else {
+        return whole();
+    };
+    let near = before.char_indices().rev().nth(NEAR - 1);
+    let Some((from, _)) = near.filter(|(at, _)| *at > "…".len()) else {
+        return whole();
+    };
+    // From a word's start, where there is one.
+    let from = before[from..]
+        .find(' ')
+        .map_or(from, |space| from + space + 1);
+    let moved = |at: usize| at - from + "…".len();
+    let marks = hit.marks.iter().map(|m| (moved(m.0), moved(m.1)));
+    (format!("…{}", &hit.text[from..]), marks.collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,5 +661,25 @@ mod tests {
         );
         assert!(hits[1].text.starts_with('…') && hits[1].text.ends_with('…'));
         assert_eq!(count(12_345, true, Some(2)), "3 of 12,345+");
+    }
+
+    #[test]
+    fn the_word_found_is_in_sight_however_far_into_the_line_it_is() {
+        let shown = |text: &str, word: &str| {
+            let at = text.find(word).expect("there");
+            let hit = Hit {
+                text: text.into(),
+                marks: vec![(at, at + word.len())],
+                ..Hit::default()
+            };
+            let (text, marks) = in_sight(&hit);
+            assert_eq!(&text[marks[0].0..marks[0].1], word);
+            text
+        };
+        let far = "…the receipt dates: the change is in src/checkout and één test";
+        assert_eq!(shown(far, "checkout"), "…is in src/checkout and één test");
+        assert_eq!(shown(far, "test"), "…and één test");
+        assert_eq!(shown(far, "receipt"), far);
+        assert_eq!(shown("ééééééééééééééééééééx", "x"), "…ééééééééééééééééx");
     }
 }

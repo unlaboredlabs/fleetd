@@ -219,9 +219,19 @@ pub fn main() -> Res<()> {
         ));
     }
     if let Some(part) = parts.iter().find_map(|p| p.strip_prefix("search:")) {
-        let (letter, words) = part.split_once(':').ok_or("search:<letter>:<words>")?;
-        let letter = *letter.as_bytes().first().ok_or("search:<letter>:<words>")?;
-        let (open, first, stand) = w.search(letter, words.as_bytes())?;
+        const HOW: &str = "search:<letter>:<words>:<x>,<y>,<w>,<h>";
+        let [letter, words, area] = part.split(':').collect::<Vec<_>>()[..] else {
+            return Err(HOW.into());
+        };
+        let letter = *letter.as_bytes().first().ok_or(HOW)?;
+        let area: Vec<u16> = area.split(',').map(str::parse).collect::<Result<_, _>>()?;
+        let [x, y, wide, high] = area[..] else {
+            return Err(HOW.into());
+        };
+        let area = Area(x as i16, y as i16, wide, high);
+        let (open, first, stand) = w
+            .search(letter, words.as_bytes(), area)
+            .inspect_err(|_| drop(w.shot()))?;
         out.push(format!(
             "\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
             at(&first, 0.5),
@@ -253,17 +263,23 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |_, _| Ok(()))?;
         out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
-    if let Some(file) = std::env::var_os("BENCH_SHOT") {
-        let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
-        let mut ppm = format!("P6 {} {} 255\n", w.size.0, w.size.1).into_bytes();
-        ppm.extend(pixels(&whole).flat_map(|p| [p[2], p[1], p[0]]));
-        fs::write(file, ppm)?;
-    }
+    w.shot()?;
     println!("{{{}}}", out.join(","));
     Ok(())
 }
 
 impl Win {
+    /// Keeps the window's picture where `BENCH_SHOT` says.
+    fn shot(&self) -> Res<()> {
+        let Some(file) = std::env::var_os("BENCH_SHOT") else {
+            return Ok(());
+        };
+        let (w, h) = self.size;
+        let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+        ppm.extend(pixels(&self.picture(Area(0, 0, w, h))?).flat_map(|p| [p[2], p[1], p[0]]));
+        Ok(fs::write(file, ppm)?)
+    }
+
     /// Right of the list and above the box to write in, in both apps.
     fn chat(&self) -> Area {
         let (w, h) = self.size;
@@ -344,20 +360,19 @@ impl Win {
         })
     }
 
-    /// Presses a key and, for as long, notes when the window's picture first changed and when it last did: a caret
-    /// that blinks is no change.
-    fn follow(&self, key: u8, long: Duration) -> Res<(Option<f64>, f64)> {
+    /// Presses a key and, for as long, notes when the picture there first changed and when it last did: a caret that
+    /// blinks is no change, and what moves elsewhere in the window isn't seen.
+    fn follow(&self, key: u8, there: Area, long: Duration) -> Res<(Option<f64>, f64)> {
         while self.changed(Duration::ZERO)? {}
-        let whole = Area(0, 0, self.size.0, self.size.1);
-        let mut before = self.picture(whole)?;
+        let mut before = self.picture(there)?;
         let from = Instant::now();
         self.press(2, 3, key)?;
         let (mut first, mut last) = (None, 0.0);
         while from.elapsed() < long {
             if self.changed(Duration::from_millis(1))? {
                 let now = ms(from.elapsed());
-                let picture = self.picture(whole)?;
-                if columns(&before, &picture, self.size.0 as usize) >= 5 {
+                let picture = self.picture(there)?;
+                if columns(&before, &picture, there.2 as usize) >= 5 {
                     first = first.or(Some(now));
                     last = now;
                     before = picture;
@@ -369,7 +384,7 @@ impl Win {
 
     /// Opens a search with Ctrl and this letter, and types the words with 400 ms after each letter, four times over:
     /// how long until it is open, and from each press to its letter and to the last change of what was found.
-    fn search(&self, open: u8, words: &[u8]) -> Res<(f64, Vec<f64>, Vec<f64>)> {
+    fn search(&self, open: u8, words: &[u8], area: Area) -> Res<(f64, Vec<f64>, Vec<f64>)> {
         const CONTROL: u32 = 0xffe3;
         const ESCAPE: u32 = 0xff1b;
         self.x
@@ -380,17 +395,18 @@ impl Win {
         for round in 0..5 {
             self.x
                 .xtest_fake_input(2, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
-            let open = self.follow(code(u32::from(open))?, Duration::from_secs(1))?;
+            let open = self.follow(code(u32::from(open))?, area, Duration::from_secs(1))?;
             self.x
                 .xtest_fake_input(3, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
             self.x.flush()?;
             opened.push(open.1);
             for letter in words {
                 let (at, last) =
-                    self.follow(code(u32::from(*letter))?, Duration::from_millis(400))?;
+                    self.follow(code(u32::from(*letter))?, area, Duration::from_millis(400))?;
                 // The first round warms it up.
                 if round > 0 {
-                    first.push(at.ok_or("a letter never showed")?);
+                    first
+                        .push(at.ok_or("a letter never showed: is the word free of narrow ones?")?);
                     stand.push(last);
                 }
             }
