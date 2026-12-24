@@ -2,7 +2,8 @@
 // Stop & switch-off late-result blocking, Activity & local history, secret masking, fetch_file through agent-mcp,
 // coexistence without touching machines, and conditional tool/digest visibility).
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handle as handleAgentMcp, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
@@ -34,7 +35,7 @@ import { HIDDEN, Masker } from "../src/node/mask.ts";
 import { agentTools, answerLine, LeadRelay } from "../src/node/lead/channel.ts";
 import { isAgentMcpArgv, isSessionToolServer } from "../src/node/lead/peer.ts";
 import { PersonalComputerClient } from "../src/personal_computer/client.ts";
-import { readPersonalFile, writePersonalFile } from "../src/personal_computer/exec.ts";
+import { fetchPersonalFileChunk, readPersonalFile, writePersonalFile } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey } from "../src/personal_computer/key.ts";
 import {
   PC_FETCH_CHUNK_BYTES,
@@ -1714,5 +1715,35 @@ describe("security regression tests", () => {
     expect(JSON.stringify(actEvents[0])).toContain("started");
     expect(JSON.stringify(actEvents[1])).toContain("finished, output withheld");
     expect(JSON.stringify(actEvents[1])).not.toContain("switch off");
+  });
+
+  test("write_file, read_file, and fetch_file refuse named pipes (FIFOs), symlinks to FIFOs, and directories without blocking", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-pc-fifo-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const fifo = join(dir, "blocked.pipe");
+    const fifoLink = join(dir, "link-to.pipe");
+    const subDir = join(dir, "folder");
+    execFileSync("mkfifo", [fifo]);
+    symlinkSync(fifo, fifoLink);
+    mkdirSync(subDir);
+
+    // Overwrite and append to a FIFO with no reader must fail immediately (never hang the helper thread).
+    expect(writePersonalFile({ homeDir: dir, path: "blocked.pipe", content: "hello" }).error).toContain("Not a regular file");
+    expect(writePersonalFile({ homeDir: dir, path: "blocked.pipe", content: "hello", append: true }).error).toContain("Not a regular file");
+    expect(writePersonalFile({ homeDir: dir, path: "link-to.pipe", content: "hello" }).error).toContain("Not a regular file");
+    expect(writePersonalFile({ homeDir: dir, path: "folder", content: "hello" }).error).toContain("Not a regular file");
+
+    // read_file and fetch_file also refuse FIFOs and symlinks to FIFOs immediately.
+    expect(readPersonalFile({ homeDir: dir, path: "blocked.pipe" }).error).toContain("Not a regular file");
+    expect(readPersonalFile({ homeDir: dir, path: "link-to.pipe" }).error).toContain("Not a regular file");
+    expect(fetchPersonalFileChunk({ homeDir: dir, path: "blocked.pipe", offset: 0, length: 64 }).error).toContain("Not a regular file");
+    expect(fetchPersonalFileChunk({ homeDir: dir, path: "link-to.pipe", offset: 0, length: 64 }).error).toContain("Not a regular file");
+
+    // Regular file create, overwrite (shorter content truncates), and append still work cleanly.
+    expect(writePersonalFile({ homeDir: dir, path: "sub/note.txt", content: "longer-initial-content" })).toMatchObject({ bytesWritten: 22 });
+    expect(writePersonalFile({ homeDir: dir, path: "sub/note.txt", content: "short" })).toMatchObject({ bytesWritten: 5 });
+    expect(readFileSync(join(dir, "sub/note.txt"), "utf8")).toBe("short");
+    expect(writePersonalFile({ homeDir: dir, path: "sub/note.txt", content: "+more", append: true })).toMatchObject({ bytesWritten: 5 });
+    expect(readFileSync(join(dir, "sub/note.txt"), "utf8")).toBe("short+more");
   });
 });

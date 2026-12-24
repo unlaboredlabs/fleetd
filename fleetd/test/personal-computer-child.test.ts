@@ -4,6 +4,7 @@
 //    and tells the lead the person stopped it (not that it failed).
 // 3. Offline switch-off kills running work immediately without waiting for network and records a pending revoke.
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -339,5 +340,75 @@ describe("personal computer child process lifecycle", () => {
     expect(existsSync(join(comp.dataDir, "activity.jsonl"))).toBe(false);
 
     await runPromise;
+  }, 15_000);
+
+  test("write_file to a named pipe (FIFO) fails immediately without freezing the helper or breaking Stop", async () => {
+    const rig = setupHub();
+    const { hub, root, hubUrl, enableComputer, callAsLead } = rig;
+    const comp = await enableComputer("Alice Fifo Box");
+    const sleeperPidFile = join(root, "fifo-sleeper.pid");
+    const fifoPath = join(root, "unopened.fifo");
+    execFileSync("mkfifo", [fifoPath]);
+
+    const child = Bun.spawn([process.execPath, "run", CHILD_SCRIPT], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    });
+
+    const startMsg: PcAppToChild = {
+      t: "start",
+      config: {
+        hubUrl,
+        computerId: comp.computerId,
+        name: comp.name,
+        platform: process.platform === "darwin" ? "macos" : "linux",
+        dataDir: comp.dataDir,
+        privateKeyB64: comp.privateKeyB64,
+        pubKey: comp.pubKey,
+        parentPid: process.pid,
+      },
+    };
+    child.stdin.write(`${JSON.stringify(startMsg)}\n`);
+    await child.stdin.flush();
+    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId), 8000, "child online");
+
+    // Start a running command in the helper.
+    const runPromise = callAsLead({
+      action: "run",
+      command: `sleep 60 & echo $! > ${JSON.stringify(sleeperPidFile)}; wait`,
+      timeoutSec: 60,
+    });
+    await waitFor(() => existsSync(sleeperPidFile) && readFileSync(sleeperPidFile, "utf8").trim().length > 0, 5000, "fifo sleeper pid");
+    const sleeperPid = Number(readFileSync(sleeperPidFile, "utf8").trim());
+    expect(isAlive(sleeperPid)).toBe(true);
+
+    // Attempt write_file to a FIFO with no reader: must return an error immediately instead of freezing the helper.
+    const writeRes = await callAsLead({ action: "write_file", path: fifoPath, content: "block-attempt" });
+    expect(writeRes.error).toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("Not a regular file"),
+    });
+
+    // Helper must remain responsive: Stop kills the running command and shutdown exits cleanly.
+    const stopMsg: PcAppToChild = { t: "stop_work" };
+    child.stdin.write(`${JSON.stringify(stopMsg)}\n`);
+    await child.stdin.flush();
+
+    await waitFor(() => !isAlive(sleeperPid), 5000, "sleeper dead after Stop following FIFO write attempt");
+    expect(isAlive(sleeperPid)).toBe(false);
+
+    const runResult = await runPromise;
+    expect(runResult.result).toMatchObject({ stoppedByPerson: true, notice: PC_REFUSE.stoppedByPerson });
+
+    const shutdownMsg: PcAppToChild = { t: "shutdown", revoke: false };
+    child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
+    await child.stdin.flush();
+    expect(await child.exited).toBe(0);
   }, 15_000);
 });
