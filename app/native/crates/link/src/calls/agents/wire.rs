@@ -108,6 +108,8 @@ wire! {
         id "workstreamId": String,
         bot "projectRef": BotId,
         title "title": String,
+        /// "open", or how it ended.
+        state "state": String,
         phase "phase": String,
         detail "phaseDetail": Option<String>,
         lanes "lanes": Vec<Lane>,
