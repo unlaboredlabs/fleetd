@@ -56,7 +56,7 @@ import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runne
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, hostedBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -1534,6 +1534,11 @@ export class SessionService {
       }
       case "changes": {
         const row = this.#session(c.sessionId);
+        if (call.resumeAutoPush) {
+          if (!row.local.superseded && row.local.branch === call.resumeAutoPush)
+            this.update(c.sessionId, change => { change.row.local.stopAutoPush = false; });
+          return { kind: "changes", paths: [] };
+        }
         if (call.pushed) {
           const { workspaceRoot, cwd, branch } = row.local;
           if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
@@ -2115,7 +2120,7 @@ export class SessionService {
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
         ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
-        ...(ws.type === "worktree" && (ws.stopAutoPush || taken?.local.stopAutoPush) ? { stopAutoPush: true } : {}),
+        ...(ws.type === "worktree" && { stopAutoPush: taken?.local.stopAutoPush || ws.stopAutoPush }),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",
@@ -5282,6 +5287,7 @@ exec /bin/sh "$@"
     const { cwd, branch } = row.local;
     if (!branch) return;
     const pushing = (async () => {
+      const box = hostedBox(id);
       if (hasBox(id)) {
         const readyBefore = await boxReadyToPush(id, branch);
         if (!readyBefore) {
@@ -5289,10 +5295,11 @@ exec /bin/sh "$@"
           return;
         }
         await checkpoint(id);
-        if (!(await boxReadyToPush(id, branch))) return;
+        if (!box || box !== hostedBox(id) || !(await boxReadyToPush(id, branch))) return;
       }
       const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined;
-      const outcome = this.store.session(id)?.local.stopAutoPush ? "skipped" : await pushTaskBranch(cwd, branch, token, row.local.gitTools);
+      const stopAutoPush = this.store.session(id)?.local.stopAutoPush;
+      const outcome = await pushTaskBranch(cwd, branch, token, row.local.gitTools, { stopAutoPush, box });
       if (opts?.fromTurnEnd || outcome === "pushed") await this.#rememberPush(id, row.local.workspaceRoot, cwd, branch);
       if (outcome === "pushed") {
         console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${branch}"}`);

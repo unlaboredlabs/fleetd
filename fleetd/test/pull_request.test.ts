@@ -53,6 +53,7 @@ function fixture(repo: string) {
   const host = {
     branchTip: async () => pull.head.sha,
     defaultBranch: async () => "main",
+    pullsFor: async (): Promise<Pull[]> => created ? [pull] : [],
     openPullFor: async () => created ? 7 : undefined,
     openPull: async (...args) => { created = true; writes.push(args); pull.base.ref = args[2]; pull.body = args[4]; pull.draft = args[5]; return 7; },
     pull: async () => pull,
@@ -77,6 +78,7 @@ function fixture(repo: string) {
     host: name => { expect(name).toBe(repo); return host; },
     locks: new Locks(),
     pushed: async () => ({ branch, head }),
+    resumeAutoPush: async () => {},
     enqueue: async call => {
       queued.push(call);
       return { state: "reviewing" } as Change;
@@ -114,6 +116,28 @@ test("a real worktree push opens one attributed PR, links it to this writer and 
     expect(f.writes[1]).toEqual([cafe, 7, [["title","New"], ["base","parent"], ["draft","false"], ["body","Opened by fleetd for Ada.\n\nDetails"]]]);
   } finally { home.done(); }
 });
+
+for (const repo of [cafe, origin]) {
+  test.each(["none", "wrong part", "closed", "unknown"])(`${hostOf(repo).name} rechecks a refused open before resuming backups (%s)`, async result => {
+    const f = fixture(repo);
+    const resumed: string[] = [];
+    const checked: string[] = [];
+    f.ports.resumeAutoPush = async b => { resumed.push(b); };
+    f.host.openPull = async () => { throw new Error("no such base"); };
+    f.ports.host = () => ({
+      ...f.host,
+      pullsFor: async (name, b, state) => {
+        checked.push(name, b, state);
+        if (result === "unknown") throw new Error("offline");
+        return result === "closed" ? [{ ...f.pull, state: "closed" }] : [];
+      },
+    });
+    if (result === "wrong part") await expect(f.call({ ...open, branch: branch + "-1" })).rejects.toThrow("pushed worktree");
+    else await expect(f.call({ ...open, base: "missing" })).rejects.toThrow(hostOf(repo).name);
+    expect(checked).toEqual([repo, branch, "all"]);
+    expect(resumed).toEqual(result === "none" || result === "wrong part" ? [branch] : []);
+  });
+}
 
 test("no sibling branch, stale remote, removed repo or takeover of another order", async () => {
   const f = fixture(origin);

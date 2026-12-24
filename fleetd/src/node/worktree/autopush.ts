@@ -3,7 +3,8 @@ import { parseRepo, hostOf, withoutHttpUsername } from "../../shared/git_host.ts
 import type { GitTools } from "../../shared/git_agent.ts";
 import { isGithubToken } from "../repos/github.ts";
 import { ghAt } from "../runner/gh_first.ts";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { type BoxFs, q, sh } from "../sandbox/remote/box_files.ts";
 import { isAbsolute, join } from "node:path";
 import { git, gitRemote, refSha, remote } from "./index.ts";
 
@@ -40,9 +41,7 @@ async function beforePr(cwd: string, remote: string, branch: string, token?: str
   return code === 0 && /^\[\s*\]$/.test(out.trim());
 }
 
-async function inProgressOp(cwd: string): Promise<boolean> {
-  const gitDir = (await tryGit(cwd, ["rev-parse", "--absolute-git-dir"]))?.trim();
-  if (!gitDir) return true;
+function inProgressOp(gitDir: string): boolean {
   return (
     existsSync(join(gitDir, "fleetd-pr")) ||
     existsSync(join(gitDir, "rebase-merge")) ||
@@ -58,11 +57,14 @@ async function inProgressOp(cwd: string): Promise<boolean> {
  * - Never pushes while detached or mid-rebase/merge/cherry-pick.
  * - Never force-pushes; if the remote moved ahead or diverged, skips or lets non-force push refuse.
  */
-export async function pushTaskBranch(cwd: string, taskBranch: string, token?: string, tools?: GitTools): Promise<PushOutcome> {
+export async function pushTaskBranch(cwd: string, taskBranch: string, token?: string, tools?: GitTools,
+  { stopAutoPush, box }: { stopAutoPush?: boolean; box?: BoxFs } = {}): Promise<PushOutcome> {
+  if (stopAutoPush || (tools && stopAutoPush !== false)) return "skipped";
   if (!taskBranch || PROTECTED_BRANCHES.has(taskBranch) || !existsSync(cwd)) return "skipped";
   const cur = (await tryGit(cwd, ["symbolic-ref", "--short", "HEAD"]))?.trim();
   if (cur !== taskBranch) return "skipped";
-  if (await inProgressOp(cwd)) return "skipped";
+  const gitDir = (await tryGit(cwd, ["rev-parse", "--absolute-git-dir"]))?.trim();
+  if (!gitDir || inProgressOp(gitDir)) return "skipped";
   const remoteName = await remote(cwd);
   if (!remoteName) return "skipped";
 
@@ -81,9 +83,22 @@ export async function pushTaskBranch(cwd: string, taskBranch: string, token?: st
   }
 
   try {
-    if (!await beforePr(cwd, remoteName, taskBranch, token, tools) || await inProgressOp(cwd)) return "skipped";
-    await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
-    return "pushed";
+    if (!await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
+    // Announce the push where gh runs before the last check for an opening PR.
+    // Either it sees our mark and waits, or we see its mark and skip the push.
+    const name = `fleetd-pushing-${crypto.randomUUID()}`;
+    const mark = join(gitDir, name);
+    const inBox = `g=$(git -C ${q(cwd)} rev-parse --absolute-git-dir) || exit 1\n`;
+    try {
+      if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && [ ! -e "$g/fleetd-pr" ]`, {}, 10);
+      else writeFileSync(mark, "");
+      if (inProgressOp(gitDir)) return "skipped";
+      await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
+      return "pushed";
+    } finally {
+      if (box) await sh(box, "clearing a push", inBox + `rm -f "$g/${name}"`, {}, 10);
+      else rmSync(mark, { force: true });
+    }
   } catch {
     return "failed";
   }

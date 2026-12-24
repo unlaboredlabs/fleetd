@@ -186,7 +186,7 @@ export interface TaskPorts {
   /** The default branch at `cwd`; undefined when it has no branch with a commit. Throws a PortError. */
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
-  changes(thread: ThreadRef, detail?: boolean, pushed?: boolean): Promise<ThreadChanges | undefined>;
+  changes(thread: ThreadRef, detail?: boolean, pushed?: boolean, resumeAutoPush?: string): Promise<ThreadChanges | undefined>;
   /**
    * The PR whose head is `branch` in the repo at `remote`: its open one; else task `taskId`'s newest open one from another
    * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError. `confirmed` is told the branch's own
@@ -473,9 +473,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         if (out.kind !== "default_branch") throw new PortError(false, "the node sent no default branch");
         return out.branch;
       }),
-    changes: async (thread, detail, pushed) => {
+    changes: async (thread, detail, pushed, resumeAutoPush) => {
       try {
-        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId, ...(detail ? { detail } : {}), ...(pushed ? { pushed } : {}) }, READ_TIMEOUT_MS);
+        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId, ...(detail ? { detail } : {}), ...(pushed ? { pushed } : {}), ...(resumeAutoPush && { resumeAutoPush }) }, READ_TIMEOUT_MS);
         if (out.kind !== "changes") return undefined;
         return {
           ...(out.branch !== undefined ? { branch: out.branch } : {}),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionService } from "../src/node/sessions/index.ts";
@@ -75,7 +75,7 @@ ${reply}
     }
   });
 
-  for (const args of [["pr", "create"], ["pr", "--repo", "example/widgets", "create"], ["-Rexample/widgets", "pr", "create"]]) {
+  for (const args of [["pr", "create"], ["pr", "new"], ["pr", "--repo", "example/widgets", "create"], ["-Rexample/widgets", "pr", "create"]]) {
     test(`the first tick after gh ${args.join(" ")} skips the new commit`, async () => {
       const { bare, work } = await initRepoWithBareRemote();
       const branch = "fleetd/task-opening";
@@ -94,6 +94,44 @@ ${reply}
       expect(await git(bare, ["rev-parse", branch])).toBe(reviewed);
     });
   }
+
+  test.each([false, true])("gh cannot open on the old tip while an automatic push is in flight, sandbox = %p", async hosted => {
+    const { bare, work } = await initRepoWithBareRemote();
+    const branch = "fleetd/task-race";
+    await git(work, ["checkout", "-b", branch]);
+    await git(work, ["commit", "--allow-empty", "-m", "checked"]);
+    await git(work, ["push", "origin", branch]);
+    const dir = tempDir("opening-");
+    const writer = hosted ? join(dir, "box") : work;
+    if (hosted) await git(dir, ["clone", "-b", branch, bare, writer]);
+    const env = { PATH: `${dir}:/usr/bin:/bin`, FLEETD_WRITER: "1", FLEETD_WRITER_CWD: writer };
+    addToPath(dir, env, join(dir, "unused"), []);
+    const script = (path: string, text: string) => writeFileSync(path, "#!/bin/sh\n" + text + "\n", { mode: 0o755 });
+    script(join(dir, "gh"), `git -C "${bare}" log -1 --format=%s ${branch} >"${dir}/opened"`);
+    // The receive hook holds the push open until gh returns. Speed up the wrapper's bounded wait.
+    script(join(dir, "sleep"), `echo waited >>"${dir}/waited"`);
+    script(join(bare, "hooks/pre-receive"), `unset $(git rev-parse --local-env-vars)
+PATH="${env.PATH}" FLEETD_WRITER=1 FLEETD_WRITER_CWD="${writer}" gh pr --repo example/widgets create --head ${branch} 2>"${dir}/error"
+echo $? >"${dir}/status"`);
+    const box: BoxFs = {
+      async run({ argv, env }) {
+        const result = Bun.spawnSync(argv, { env: { ...env, GIT_DIR: join(writer, ".git"), GIT_WORK_TREE: writer } });
+        return { exitCode: result.exitCode, timedOut: false, outputTail: result.stdout.toString() + result.stderr.toString() };
+      },
+      read: async () => new Uint8Array(), write: async () => {},
+    };
+    await git(work, ["commit", "--allow-empty", "-m", "unfinished"]);
+    expect(await pushTaskBranch(work, branch, undefined, undefined, { box: hosted ? box : undefined })).toBe("pushed");
+    expect(existsSync(join(dir, "opened"))).toBe(false);
+    expect(readFileSync(join(dir, "status"), "utf8").trim()).toBe("1");
+    expect(readFileSync(join(dir, "error"), "utf8")).toContain("try again");
+    expect(readFileSync(join(dir, "waited"), "utf8")).toContain("waited");
+    const old = join(writer, ".git/fleetd-pushing-crashed");
+    writeFileSync(old, "");
+    utimesSync(old, 1, 1);
+    expect(Bun.spawnSync(["gh", "pr", "create"], { cwd: writer, env }).exitCode).toBe(0);
+    expect(readFileSync(join(dir, "opened"), "utf8").trim()).toBe("unfinished");
+  });
 
   test("a failed gh create and help leave automatic pushes enabled", async () => {
     const { work } = await initRepoWithBareRemote();
@@ -132,7 +170,11 @@ ${reply}
         await git(path, ["commit", "--allow-empty", "-m", sessionId]);
         if (earlier) await git(path, ["push", "origin", branch]);
         else {
-          expect(await pushTaskBranch(path, branch, undefined, service.gitTools(sessionId))).toBe("pushed");
+          const tools = service.gitTools(sessionId);
+          expect(await pushTaskBranch(path, branch, undefined, tools)).toBe("skipped");
+          const stopAutoPush = service.store.session(sessionId)?.local.stopAutoPush;
+          expect(stopAutoPush).toBe(false);
+          expect(await pushTaskBranch(path, branch, undefined, tools, { stopAutoPush })).toBe("pushed");
           await ok("subscribe");
         }
         const head = await git(bare, ["rev-parse", branch]);
@@ -143,6 +185,12 @@ ${reply}
         await until("turn end", () => service.store.run(sessionId, "fix")?.status === "completed");
         expect((await ok("changes", { sessionId, pushed: true })).pushed).toBeUndefined();
         expect(await git(bare, ["rev-parse", branch])).toBe(head);
+        if (!earlier) {
+          await ok("changes", { sessionId, resumeAutoPush: branch });
+          const stopAutoPush = service.store.session(sessionId)?.local.stopAutoPush;
+          expect(stopAutoPush).toBe(false);
+          expect(await pushTaskBranch(path, branch, undefined, service.gitTools(sessionId), { stopAutoPush })).toBe("pushed");
+        }
       }
     } finally { await service.stopAll(); }
   }, 30_000);

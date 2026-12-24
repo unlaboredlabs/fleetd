@@ -89,7 +89,7 @@ const openingPr = `opening_pr() {
     while [ "$#" -gt 0 ]; do
       case "$1" in -R|--repo) shift 2 ;; --repo=*|-R?*) shift ;; *) break ;; esac
     done
-    [ "$1" = "$command" ] || return 1
+    case "$command/$1" in pr/pr|create/create|create/new) ;; *) return 1 ;; esac
     shift
   done
   for arg do case "$arg" in --help|-h|--dry-run) return 1 ;; esac; done
@@ -99,8 +99,21 @@ if opening_pr "$@"; then
   dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
   mkdir -p "$dir/fleetd-pr" || exit 1
   mark=$(mktemp "$dir/fleetd-pr/open.XXXXXX") || exit 1
-  "$real" "$@" && exit 0
-  status=$?
+  # A push has a 20s timeout. Ignore old marks left by a crashed node.
+  tries=15
+  while :; do
+    busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print) || busy=unknown
+    [ -n "$busy" ] && [ "$tries" -gt 0 ] || break
+    sleep 1
+    tries=$((tries - 1))
+  done
+  if [ -n "$busy" ]; then
+    echo "fleetd: an automatic push is still running. Please try again." >&2
+    status=1
+  else
+    "$real" "$@" && exit 0
+    status=$?
+  fi
   rm -f "$mark"
   rmdir "$dir/fleetd-pr" 2>/dev/null || true
   exit "$status"

@@ -403,7 +403,7 @@ export type SessionCall =
   | { op: "read_item"; sessionId: ThreadId; itemId: string }
   | { op: "read_file"; projectId: ProjectId; path: string }
   | { op: "default_branch"; projectId: ProjectId }
-  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean }
+  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean; resumeAutoPush?: string }
   | { op: "runner_info" }
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
