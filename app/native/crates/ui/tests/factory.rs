@@ -191,6 +191,13 @@ fn a_day_is_picked_by_key() {
 }
 
 #[test]
+fn agent_time_is_offered_only_where_it_is_built() {
+    let w = Window::new(1);
+    let built = ui::screens::has(&ui::screens::Place::Time(None));
+    assert_eq!(w.at("factory.tabs/Agent time").is_some(), built);
+}
+
+#[test]
 fn a_day_is_let_go_of_by_the_same_press_in_place() {
     let mut w = Window::new(5);
     let picked = |w: &Window| w.at("factory.list.all").is_some();
