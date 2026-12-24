@@ -1090,9 +1090,40 @@ describe("the switch, in every order of events", () => {
     const { manager, workspace, spawned } = setup({ ports: { seal: broken } });
     const res = await manager.enable("h1");
     expect(res).toMatchObject({ ok: false, snapshot: { status: { kind: "error", on: false } } });
-    expect(res.ok ? "" : res.message).toContain("the keychain is locked");
+    expect(res.ok ? "" : res.message).toBe("Couldn't turn this on: fleetd couldn't save its key on this computer. Check that the disk isn't full and that fleetd can write to its folder.");
     expect(spawned).toEqual([]);
     expect(workspace.disabled()).toEqual(["pc_1"]);
+  });
+
+  it("a folder that turned read-only never brings a switch turned off offline back on", async () => {
+    const { root, dir, manager, workspace } = setup();
+    await manager.enable("h1");
+    workspace.live = false;
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect((await manager.disable("h1")).snapshot.status).toEqual({ kind: "off" });
+      await manager.dispose();
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+
+    const next = setup({ root });
+    await next.manager.start();
+    expect(next.manager.snapshot("h1").status).toEqual({ kind: "off" });
+    expect(next.spawned).toEqual([]);
+    expect(next.workspace.disabled()).toEqual(["pc_1"]);
+  });
+
+  it("says so when Off can't be saved at all", async () => {
+    const { dir, manager, workspace } = setup();
+    await manager.enable("h1");
+    workspace.live = false;
+    // Neither deleted nor emptied, whoever runs this: a folder in the key's place.
+    fs.rmSync(path.join(dir, "key-h1.bin"));
+    fs.mkdirSync(path.join(dir, "key-h1.bin", "x"), { recursive: true });
+    const { status } = (await manager.disable("h1")).snapshot;
+    expect(status).toMatchObject({ kind: "error", on: false });
+    expect(status.kind === "error" ? status.message : "").toContain("couldn't save that on this computer");
   });
 
   it("keeps the key in a private file, and touches no OS store, where the app must not use one", async () => {

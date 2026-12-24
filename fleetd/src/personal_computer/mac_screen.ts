@@ -557,6 +557,14 @@ export class MacScreenController {
     return hadActive || hadQueued || wasHeld;
   }
 
+  /** Lets go of what is held down between actions, and stops no action. */
+  async releaseHeld(): Promise<boolean> {
+    if (!this.hasHeldInput()) return false;
+    await this.transport?.releaseAndReset(false);
+    this.clearHeldInput();
+    return true;
+  }
+
   async shutdown(): Promise<void> {
     this.closed = true;
     this.stopAllSeq += 1;

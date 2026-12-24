@@ -3,12 +3,14 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toolResult } from "../src/cli/agent_mcp/results.ts";
+import { PersonalComputerClient } from "../src/personal_computer/client.ts";
 import {
   PC_REFUSE,
   parsePersonalComputerCall,
   pcActionSummary,
   pcMissingPermissionMessage,
   pcScreenInputBannerSummary,
+  type PcActiveWork,
   type PcMacPermission,
   type PersonalComputerScreenAction,
 } from "../src/shared/personal_computer.ts";
@@ -20,6 +22,7 @@ import {
   type MacScreenHelperResponse,
   type MacScreenTransport,
 } from "../src/personal_computer/mac_screen.ts";
+import type { PcHubFrame } from "../src/shared/personal_computer_link.ts";
 
 class StubTransport implements MacScreenTransport {
   sent: MacScreenHelperRequest[] = [];
@@ -516,4 +519,69 @@ describe("MacScreenController", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("Stop of a held button lets go of it and leaves every other bot's work and a newer hold alone", async () => {
+  let finishShot!: (res: MacScreenHelperResponse) => void;
+  const transport = new StubTransport((req) =>
+    req.cmd === "screenshot" ? new Promise((resolve) => (finishShot = resolve)) : Promise.resolve({ ok: true, held: true }),
+  );
+  const home = mkdtempSync(join(tmpdir(), "fleetd-mac-hold-"));
+  const client = new PersonalComputerClient(
+    { hubUrl: "http://127.0.0.1:1", computerId: "pc_1", name: "devbox", platform: "macos", dataDir: home, privateKeyB64: "", pubKey: "", parentPid: process.pid },
+    { macScreen: new MacScreenController({ platform: "macos", computerName: "devbox", transport }), homeDir: home },
+  );
+  // What the workspace's link and the sign reach.
+  const inside = client as unknown as {
+    handleFrame(frame: PcHubFrame): void;
+    currentRuns(): PcActiveWork[];
+    activeRuns: Map<string, { done: Promise<void> }>;
+  };
+  const shown = () => inside.currentRuns().map((run) => `${run.botTitle} ${run.runId}`);
+  const hold = async (runId: string) => {
+    inside.handleFrame({ t: "pc_screen_input", id: runId, runId, botTitle: "Editor", inputKind: "mouse_down", x: 1, y: 1 });
+    await inside.activeRuns.get(runId)?.done;
+  };
+  const build = crypto.randomUUID();
+  try {
+    inside.handleFrame({ t: "pc_run", id: "a", runId: build, botTitle: "Build", command: "tail -f /dev/null", timeoutSec: 30 });
+    await hold("hold1");
+    inside.handleFrame({ t: "pc_screenshot", id: "c", runId: "shot", botTitle: "Watcher" });
+    expect(shown()).toEqual([`Build ${build}`, "Watcher shot", "Editor hold1"]);
+
+    expect(await client.stopWork("hold1")).toBe(true);
+    expect(transport.releasedCalls).toBe(1);
+    expect(shown()).toEqual([`Build ${build}`, "Watcher shot"]);
+    const shot = inside.activeRuns.get("shot")?.done;
+    finishShot({ ok: true });
+    await shot;
+
+    await hold("hold2");
+    // The workspace passes the same Stop on, later.
+    await client.stopWork("hold1");
+    expect(shown()).toEqual([`Build ${build}`, "Editor hold2"]);
+    expect(transport.releasedCalls).toBe(1);
+  } finally {
+    await client.shutdown();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a helper that shuts down kills its commands before it says anything to an app that may be gone", async () => {
+  const home = mkdtempSync(join(tmpdir(), "fleetd-pc-bye-"));
+  const said: number[] = [];
+  const client = new PersonalComputerClient(
+    { hubUrl: "http://127.0.0.1:1", computerId: "pc_1", name: "devbox", platform: "linux", dataDir: home, privateKeyB64: "", pubKey: "", parentPid: process.pid },
+    { homeDir: home, onState: ({ runs }) => void said.push(runs.length) },
+  );
+  try {
+    (client as unknown as { handleFrame(frame: PcHubFrame): void }).handleFrame({ t: "pc_run", id: "a", runId: crypto.randomUUID(), botTitle: "Build", command: "tail -f /dev/null", timeoutSec: 30 });
+    said.length = 0;
+    await client.shutdown();
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.filter((runs) => runs > 0)).toEqual([]);
+  } finally {
+    await client.shutdown();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

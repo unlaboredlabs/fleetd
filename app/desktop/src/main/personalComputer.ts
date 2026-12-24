@@ -202,14 +202,22 @@ const loadSealedKey = (dir: string, hub: HubId, seal: KeySeal | null): string | 
   return typeof key === "string" && key.length > 0 ? key : null;
 };
 
-const deleteSealedKey = (dir: string, hub: HubId): void => {
+/** Whether the key is gone. One that can't be deleted, as in a folder that turned read-only, is emptied where it is. */
+const deleteSealedKey = (dir: string, hub: HubId): boolean => {
+  let gone = true;
   for (const ext of ["bin", "json"]) {
+    const file = path.join(dir, `key-${safeHubFile(hub)}.${ext}`);
     try {
-      fs.unlinkSync(path.join(dir, `key-${safeHubFile(hub)}.${ext}`));
+      fs.rmSync(file, { force: true });
     } catch {
-      // Already absent.
+      try {
+        fs.truncateSync(file);
+      } catch {
+        gone = false;
+      }
     }
   }
+  return gone;
 };
 
 /** Parses and validates a child IPC message (`PcChildToApp`). */
@@ -505,7 +513,10 @@ export class PersonalComputerManager {
     if (opts.why !== undefined) this.#failed.set(reg.hub, opts.why);
     const told = opts.told === true;
     void this.#endHelper(reg, { revoke: !told });
-    deleteSealedKey(this.#ports.dir, reg.hub);
+    if (!deleteSealedKey(this.#ports.dir, reg.hub) && !told) {
+      const message = "This is off now, but fleetd couldn't save that on this computer. If fleetd restarts before it reaches your workspace, this turns on again.";
+      this.#failed.set(reg.hub, { kind: "error", on: false, message });
+    }
     this.#saveStateQuietly();
     this.#emit(reg.hub);
     if (reg.computerId !== undefined && !told) this.#revoke({ origin: reg.origin, computerId: reg.computerId }, reg.workspace);
@@ -650,9 +661,15 @@ export class PersonalComputerManager {
     try {
       saveSealedKey(this.#ports.dir, hub, reg.privateKeyB64, this.#ports.seal);
       this.#saveState();
+    } catch (err) {
+      console.error("couldn't save this computer's key:", err instanceof Error ? err.message : err);
+      return refuse("Couldn't turn this on: fleetd couldn't save its key on this computer. Check that the disk isn't full and that fleetd can write to its folder.");
+    }
+    try {
       this.#startHelper(reg);
     } catch (err) {
-      return refuse(`Couldn't turn this on: ${err instanceof Error ? err.message : String(err)}`);
+      console.error("couldn't start this computer's helper:", err instanceof Error ? err.message : err);
+      return refuse("Couldn't turn this on: its background helper didn't start. Quit fleetd, open it again and try once more.");
     }
     return { ok: true, snapshot: this.snapshot(hub) };
   }

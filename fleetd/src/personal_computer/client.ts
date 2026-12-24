@@ -170,7 +170,8 @@ export class PersonalComputerClient {
   private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
   private readonly clientId: string;
   private macScreen: MacScreenController | undefined;
-  private heldInputMeta: { botTitle: string; startedAt: string; target?: string } | undefined;
+  /** The key or button a bot holds down between actions, under the id of the action that began it. */
+  private heldInputMeta: { runId: string; botTitle: string; startedAt: string; target?: string } | undefined;
   private lastScreenTarget: string | undefined;
 
   constructor(
@@ -212,7 +213,7 @@ export class PersonalComputerClient {
   /** Stops active work on this computer immediately (works even offline), killing detached descendants, sweeping tagged leftovers, and releasing held keys/buttons. */
   async stopWork(runId?: string, byPerson = true): Promise<boolean> {
     const targets: ActiveRun[] = [];
-    if (runId && runId !== "held_input") {
+    if (runId) {
       const one = this.activeRuns.get(runId);
       if (one) targets.push(one);
     } else {
@@ -223,7 +224,8 @@ export class PersonalComputerClient {
       else run.stoppedByLead = true;
     }
     // Answers the desktop app before anything is killed: a helper that stays silent after a Stop is frozen.
-    if (byPerson) this.publishState();
+    // Not when shutting down: the app may be gone, and a write to it must not end this before the commands are dead.
+    if (byPerson && !this.stopped) this.publishState();
     let stoppedFileOp = false;
     for (const [key, op] of [...this.activeFileOps]) {
       if (runId && key !== runId && op.runId !== runId) continue;
@@ -242,22 +244,22 @@ export class PersonalComputerClient {
       );
     }
     let releasedScreen = false;
-    if (this.macScreen && (runId === undefined || runId === "held_input" || targets.length === 0)) {
-      releasedScreen = await this.macScreen
-        .stop(runId === "held_input" ? undefined : runId, byPerson)
-        .catch(() => false);
+    if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
+      releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
+    } else if (this.macScreen && (runId === undefined || targets.length === 0)) {
+      releasedScreen = await this.macScreen.stop(runId, byPerson).catch(() => false);
     }
     if (!this.macScreen?.hasHeldInput()) {
       this.heldInputMeta = undefined;
     }
     // Sweep any processes still carrying this run's or client's mark (e.g. a leftover child spawned by an earlier command).
     let swept = false;
-    if (runId && runId !== "held_input") {
+    if (runId) {
       if (findRunPids(runId).length > 0) {
         swept = true;
         await killRunTree(undefined, runId).catch(() => {});
       }
-    } else if (!runId && this.activeRuns.size === 0) {
+    } else if (this.activeRuns.size === 0) {
       swept = await killClientRuns(this.clientId).catch(() => false);
     }
     if (targets.length > 0 || swept || stoppedFileOp || releasedScreen) {
@@ -380,13 +382,13 @@ export class PersonalComputerClient {
         ...(inputMode === undefined ? {} : { inputMode }),
       }),
     );
-    if (this.macScreen?.hasHeldInput() === true && !runs.some((run) => run.inputMode === "pointer_keys")) {
-      const held = this.heldInputMeta;
+    const held = this.heldInputMeta;
+    if (held !== undefined && this.macScreen?.hasHeldInput() === true && !runs.some((run) => run.inputMode === "pointer_keys")) {
       runs.push({
-        runId: "held_input",
-        botTitle: held?.botTitle ?? "Bot",
-        summary: held?.target ? `Holding pointer or key in ${held.target}` : "Holding pointer or key",
-        startedAt: held?.startedAt ?? new Date().toISOString(),
+        runId: held.runId,
+        botTitle: held.botTitle,
+        summary: held.target ? `Holding pointer or key in ${held.target}` : "Holding pointer or key",
+        startedAt: held.startedAt,
         inputMode: "pointer_keys",
       });
     }
@@ -799,6 +801,7 @@ export class PersonalComputerClient {
       if (controller.hasHeldInput()) {
         const heldTarget = target ?? this.lastScreenTarget;
         this.heldInputMeta ??= {
+          runId: frame.runId,
           botTitle: frame.botTitle,
           startedAt,
           ...(heldTarget ? { target: heldTarget } : {}),
