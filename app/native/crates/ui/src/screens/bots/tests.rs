@@ -348,6 +348,13 @@ fn sign_ins_are_forgotten_only_after_it_was_asked() {
 }
 
 #[test]
+fn what_it_can_use_leads_to_all_connections() {
+    let mut w = window(Page::Rules);
+    w.click("projects.mcp.open");
+    assert!(w.there("connections.sheet") && !w.there("projects.mcp"));
+}
+
+#[test]
 fn a_member_reads_it_all_and_changes_what_is_theirs() {
     let mut w = of(Page::Rules, false);
     for key in ["merges.fleetd", "approvals.Never"] {
