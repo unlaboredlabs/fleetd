@@ -203,10 +203,12 @@ pub fn main() -> Res<()> {
         } else if let Some(part) = part.strip_prefix("beside:") {
             let (at, name) = part.split_once(':').ok_or("beside:<x>,<y>:<name>")?;
             out.push(w.beside(pid, at, name)?);
-        } else if let Some(name) = part.strip_prefix("turn:") {
+        } else if let Some(part) = part.strip_prefix("turn:") {
+            let (name, each) = part.split_once(':').unwrap_or((part, "30"));
+            let each: usize = each.parse()?;
             w.point(chat)?;
             let (before, took) = (cpu_ms(pid)?, Duration::from_secs(4));
-            let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / 30 % 2]))?;
+            let drawn = w.pictures(took, |w, i| w.press(4, 5, [5, 4][i / each % 2]))?;
             out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
         } else if let Some(part) = part.strip_prefix("drag:") {
             let (at, name) = part.split_once(':').ok_or("drag:<x>,<y>:<name>")?;
