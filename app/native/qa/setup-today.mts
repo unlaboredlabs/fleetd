@@ -137,6 +137,41 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("automations-cron");
     },
   ],
+  skills: [
+    "skills",
+    async (page, snap) => {
+      await go(page, "#/settings/bot-memory?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+      const add = page.getByRole("button", { name: "Add a skill" });
+      await add.waitFor();
+      await add.scrollIntoViewIfNeeded();
+      await page.getByText("checkout-qa", { exact: true }).first().scrollIntoViewIfNeeded();
+      await snap("skills-list");
+      await add.click();
+      await page.getByRole("menuitem", { name: "New skill…" }).click();
+      await page.getByRole("dialog").getByRole("textbox").fill("Release notes");
+      await snap("skills-new");
+      await page.keyboard.press("Escape");
+      await add.click();
+      await page.getByRole("menuitem", { name: "Install from a source…" }).click();
+      await page.getByRole("dialog").getByRole("textbox").first().waitFor();
+      await snap("skills-install");
+      await page.keyboard.press("Escape");
+      await page.getByText("checkout-qa", { exact: true }).first().click();
+      const inPanel = page.getByRole("button", { name: "History, restore or turn off" });
+      await inPanel.waitFor();
+      await inPanel.scrollIntoViewIfNeeded();
+      await snap("skills-unfolded");
+      await inPanel.click();
+      await page.getByRole("button", { name: "Edit", exact: true }).waitFor();
+      await snap("skills-one");
+      await page.getByText("History", { exact: false }).last().click();
+      await page.getByText("Version 3", { exact: false }).first().waitFor();
+      await snap("skills-history");
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.getByRole("textbox", { name: "SKILL.md" }).waitFor();
+      await snap("skills-edit");
+    },
+  ],
   // Get started's steps are today's own samples, named as the native app's scenes (examples/scenes/start.rs).
   start: [
     "typical",
