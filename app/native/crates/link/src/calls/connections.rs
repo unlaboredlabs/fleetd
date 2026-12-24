@@ -18,6 +18,7 @@ use crate::wire::{Shape, Wire};
 pub mod agents;
 mod back;
 mod github;
+pub mod install;
 mod keys;
 mod port;
 mod sign_in;
@@ -60,8 +61,10 @@ pub enum What {
     Agents,
     /// The vault items a value can come from.
     Items,
+    /// The repos each bot works on.
+    BotRepos,
 }
-const EVERY: [What; 7] = [
+const EVERY: [What; 8] = [
     What::Servers,
     What::SignIns,
     What::Tailnet,
@@ -69,6 +72,7 @@ const EVERY: [What; 7] = [
     What::GitHub,
     What::Agents,
     What::Items,
+    What::BotRepos,
 ];
 
 #[derive(Debug)]
@@ -77,6 +81,8 @@ pub enum Ask {
     Show(What),
     /// None is on show any more; a sign-in under way goes on.
     Leave,
+    /// A bot's variables, for a server of its own.
+    BotItems(BotId),
 
     /// Saves a server whole, and then signs in to it or tests it.
     Save(Set, Then),
@@ -109,6 +115,8 @@ pub enum Ask {
     HostOff(String),
     HostRepos(String),
     HostRules(String),
+    /// How many pull requests a bot has open.
+    Open(BotId),
     /// Opens the page that installs fleetd's app on a cloud workspace's account.
     HostPage(String),
 
@@ -208,8 +216,20 @@ pub struct Rules {
     pub branch: String,
     pub blocking: Vec<Rule>,
     pub said: Option<String>,
-    /// The merge train may pass where only its approval counts.
-    pub train: bool,
+    /// The branch doesn't hold others to fleetd's checks: what the host says of it is advice.
+    pub open: bool,
+}
+
+/// How a disconnect of a host was answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    /// The workspace forgot the app; else it goes on by itself.
+    pub done: bool,
+    pub said: String,
+    /// What is still to do.
+    pub line: Option<String>,
+    /// Where to look whether the app is gone, when nobody could read it.
+    pub uninstall: Option<String>,
 }
 
 /// An act that is over.
@@ -242,7 +262,9 @@ pub enum Heard {
     Hosts(Result<Vec<HostApp>, Trouble>),
     GitHub(Result<GitHub, Trouble>),
     Agents(Result<Agents, Trouble>),
+    /// The team's tokens.
     Items(Vec<Item>),
+    BotItems(BotId, Vec<Item>),
     Saved(Place, Result<Box<Server>, Trouble>),
     /// Why it is still there.
     Removed(Place, Option<Trouble>),
@@ -253,6 +275,11 @@ pub enum Heard {
     Guide(Result<Guide, Trouble>),
     Repos(String, Result<Repos, Trouble>),
     Rules(String, Result<Rules, Trouble>),
+    HostLeft(String, Left),
+    /// The repos each bot works on, by their keys.
+    BotRepos(Vec<(BotId, Vec<String>)>),
+    /// The repos of a bot's open pull requests, one for each.
+    Open(BotId, Vec<String>),
     /// Why it didn't happen. A trip to GitHub ends with how in the trouble's code.
     Did(Act, Option<Trouble>),
     /// The page of GitHub on which the App itself can be deleted.
@@ -276,9 +303,8 @@ pub enum Tag {
     KeySaved(u64),
     Did(Act),
     HostLeft(String),
-    Guide,
-    Repos(String),
-    Rules(String),
+    /// A question whose answer goes to the screen as it is.
+    Asked(Box<Ask>),
     Page(Act, Result<Vec<u8>, Trouble>),
     /// A browser at the port of the sign-ins, or of the trip.
     Knock(Option<Knock>),
@@ -302,7 +328,7 @@ pub enum Sealing {
 }
 
 pub struct Area {
-    shown: [Shown<()>; 7],
+    shown: [Shown<()>; 8],
     /// The servers as they were read last: where a sign-in stood when it began.
     servers: Servers,
     returns: Returns,
@@ -346,9 +372,80 @@ impl Default for Area {
 
 type Answer<'a> = Result<Json<'a>, CallError>;
 
-fn wired<T: Wire>(got: Answer<'_>) -> Result<T, Trouble> {
-    let it = got.and_then(|json| T::wire(json).ok_or_else(unread));
-    it.map_err(Trouble::from)
+fn wired<T: Wire>(got: Result<Json<'_>, impl Into<Trouble>>) -> Result<T, Trouble> {
+    let json = got.map_err(Into::into)?;
+    T::wire(json).ok_or_else(|| unread().into())
+}
+
+/// What an answer to a question says. `ask` is one that only reads, or a Test of `updated`'s version of a server.
+/// None: it is no such question, or what it would add is only said when it is known.
+pub fn told(ask: &Ask, updated: &str, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
+    Some(match ask {
+        Ask::Show(What::Servers) => Heard::Servers(wired::<ServersOut>(got).map(|o| Servers {
+            team: o.team,
+            own: o.own,
+            google: o.google,
+        })),
+        Ask::Show(What::SignIns) => Heard::SignIns(wired(got)),
+        Ask::Show(What::Tailnet) => Heard::Tailnet(wired(got).ok()),
+        Ask::Show(What::Hosts) => Heard::Hosts(wired::<HostsOut>(got).map(|o| o.apps)),
+        Ask::Show(What::GitHub) => Heard::GitHub(wired(got)),
+        Ask::Show(What::Items) => {
+            let mut out: ItemsOut = wired(got).ok()?;
+            out.items.retain(Item::token);
+            Heard::Items(out.items)
+        }
+        Ask::Show(What::BotRepos) => {
+            let out: BotsOut = wired(got).ok()?;
+            let here = out.bots.into_iter().filter(|b| b.archived.is_none());
+            let all = here.map(|b| {
+                let id = BotId { machine: b.machine, project: b.project };
+                (id, b.repos.into_iter().filter_map(|r| r.key).collect())
+            });
+            Heard::BotRepos(all.collect())
+        }
+        Ask::BotItems(bot) => {
+            let mut out: ItemsOut = wired(got).ok()?;
+            out.items.retain(Item::variable);
+            Heard::BotItems(bot.clone(), out.items)
+        }
+        Ask::Test(place) => {
+            let out = wired::<TestOut>(got).map(|t| Tested {
+                machine: t.machine,
+                error: t.result.error,
+                sign_in: t.result.sign_in == Some(true),
+                tools: t.result.tools.map(|t| t.len()),
+                tailnet: t.result.via.as_deref() == Some("tailnet"),
+            });
+            let (place, updated) = (place.clone(), updated.to_owned());
+            Heard::Tested { place, updated, out }
+        }
+        Ask::HostGuide(_) => Heard::Guide(wired(got)),
+        Ask::HostRepos(h) => {
+            let out = wired::<ReposOut>(got).map(|o| Repos {
+                repos: o.repos,
+                refused: o.refused,
+                problem: o.problem,
+            });
+            Heard::Repos(h.clone(), out)
+        }
+        Ask::HostRules(repo) => {
+            let out = wired::<RulesOut>(got).map(|o| Rules {
+                branch: o.branch,
+                blocking: o.blocking,
+                said: o.said,
+                open: o.train == "missing",
+            });
+            Heard::Rules(repo.clone(), out)
+        }
+        Ask::Open(bot) => {
+            let out: PullsOut = wired(got).ok()?;
+            let open = |p: &Pull| matches!(&*p.state, "open" | "draft");
+            let open = out.prs.into_iter().filter(open).map(|p| p.repo).collect();
+            Heard::Open(bot.clone(), open)
+        }
+        _ => return None,
+    })
 }
 
 /// The call may never have been taken, or its answer was lost: nothing is known of what it is about.
@@ -485,6 +582,7 @@ impl Area {
             What::Hosts => ("host_app_get", "{}"),
             What::GitHub => ("github_app_get", "{}"),
             What::Items => ("vault_list", "{}"),
+            What::BotRepos => ("project_get", "{}"),
             What::Agents => {
                 let (path, body) = agents::list();
                 return team(desk, path, body, Tag::AgentList);
@@ -951,7 +1049,7 @@ impl super::Area for Area {
                     .maybe(g.organization.as_ref(), |o, v| o.str("organization", v))
                     .maybe(g.redirect.as_ref(), |o, v| o.str("redirect", v))
                     .end();
-                desk.call("host_app_guide", &input, CALL_TIMEOUT, Tag::Guide);
+                desk.call("host_app_guide", &input, CALL_TIMEOUT, Tag::Asked(Box::new(Ask::HostGuide(g))));
             }
             Ask::HostKey(mut app) => match keys::host(&app.key) {
                 Ok(key) => {
@@ -972,10 +1070,20 @@ impl super::Area for Area {
             Ask::HostOff(h) => {
                 desk.call("host_app_disconnect", &host(&h), SLOW, Tag::HostLeft(h));
             }
-            Ask::HostRepos(h) => desk.call("host_app_repos", &host(&h), SLOW, Tag::Repos(h)),
+            Ask::BotItems(bot) => {
+                let input = Obj::new().str("machineId", &bot.machine).str("projectId", &bot.project);
+                desk.call("vault_list", &input.end(), CALL_TIMEOUT, Tag::Asked(Box::new(Ask::BotItems(bot))));
+            }
+            Ask::HostRepos(h) => {
+                desk.call("host_app_repos", &host(&h), SLOW, Tag::Asked(Box::new(Ask::HostRepos(h))));
+            }
             Ask::HostRules(repo) => {
                 let input = Obj::new().str("repo", &repo).end();
-                desk.call("host_app_rules", &input, SLOW, Tag::Rules(repo));
+                desk.call("host_app_rules", &input, SLOW, Tag::Asked(Box::new(Ask::HostRules(repo))));
+            }
+            Ask::Open(bot) => {
+                let input = Obj::new().raw("projectRef", &crate::row::id_json(&bot)).end();
+                desk.call("pr_list", &input, CALL_TIMEOUT, Tag::Asked(Box::new(Ask::Open(bot))));
             }
             Ask::HostPage(h) => {
                 let body = Some(host(&h));
@@ -1030,15 +1138,8 @@ impl super::Area for Area {
                 self.read(desk, What::Servers);
             }
             Tag::Tested(place, updated) => {
-                let out = wired::<TestOut>(got).map(|t| Tested {
-                    machine: t.machine,
-                    error: t.result.error,
-                    sign_in: t.result.sign_in == Some(true),
-                    tools: t.result.tools.map(|t| t.len()),
-                    tailnet: t.result.via.as_deref() == Some("tailnet"),
-                });
                 let of = Of::Server(place.clone());
-                desk.say(Heard::Tested { place, updated, out });
+                Self::tell(desk, &Ask::Test(place), &updated, got);
                 // The workspace keeps a test that failed, and drops it once one passes.
                 self.read(desk, What::Servers);
                 let testing = |f: &&Follow| f.now.step == Step::Testing && f.now.of.name() == of.name();
@@ -1067,28 +1168,24 @@ impl super::Area for Area {
             },
             Tag::Did(act) => self.did(desk, act, got),
             Tag::HostLeft(h) => {
-                let out = wired::<LeftOut>(got);
-                desk.say(Heard::Did(Act::HostOff(h), out.err()));
+                let why = match wired::<LeftOut>(got) {
+                    Ok(out) => {
+                        let line = out.app.and_then(|a| a.leaving).map(|l| l.said);
+                        let left = Left {
+                            done: out.done,
+                            said: out.said,
+                            line,
+                            uninstall: out.uninstall,
+                        };
+                        desk.say(Heard::HostLeft(h.clone(), left));
+                        None
+                    }
+                    Err(why) => Some(why),
+                };
+                desk.say(Heard::Did(Act::HostOff(h), why));
                 self.read(desk, What::Hosts);
             }
-            Tag::Guide => desk.say(Heard::Guide(wired(got))),
-            Tag::Repos(h) => {
-                let out = wired::<ReposOut>(got).map(|o| Repos {
-                    repos: o.repos,
-                    refused: o.refused,
-                    problem: o.problem,
-                });
-                desk.say(Heard::Repos(h, out));
-            }
-            Tag::Rules(repo) => {
-                let out = wired::<RulesOut>(got).map(|o| Rules {
-                    branch: o.branch,
-                    blocking: o.blocking,
-                    said: o.said,
-                    train: o.train == "required",
-                });
-                desk.say(Heard::Rules(repo, out));
-            }
+            Tag::Asked(ask) => Self::tell(desk, &ask, "", got),
             Tag::Finished(knock) => {
                 let (title, line) = match wired::<FinishOut>(got) {
                     Ok(said) => (said.title, said.text),
@@ -1219,53 +1316,37 @@ impl super::Area for Area {
 
 impl Area {
     fn heard(&mut self, desk: D, what: What, got: Answer<'_>) {
-        match what {
-            What::Servers => {
-                let out = wired::<ServersOut>(got).map(|o| Servers {
-                    team: o.team,
-                    own: o.own,
-                    google: o.google,
-                });
-                if let Ok(now) = &out {
-                    self.servers = now.clone();
-                }
-                let fresh = out.is_ok();
-                desk.say(Heard::Servers(out));
-                if fresh {
-                    self.move_on(desk);
-                }
+        // What it was last stands while nobody knows better; a workspace without it refuses the call.
+        if what == What::Tailnet && got.as_ref().is_err_and(lost) {
+            return;
+        }
+        let Some(it) = told(&Ask::Show(what), "", got.map_err(Into::into)) else { return };
+        let mut fresh = false;
+        match &it {
+            Heard::Servers(Ok(now)) => {
+                self.servers = now.clone();
+                fresh = true;
             }
-            What::SignIns => desk.say(Heard::SignIns(wired(got))),
-            What::Tailnet => {
-                // What it was last stands while nobody knows better; a workspace without it refuses the call.
-                if got.as_ref().is_err_and(lost) {
-                    return;
-                }
-                let now = wired::<Tailnet>(got).ok();
-                let waits = |t: &Tailnet| {
-                    use TailnetIs::{Approve, Login, Starting};
-                    matches!(t.status, Login | Approve | Starting)
-                };
-                if now.as_ref().is_some_and(waits) {
+            Heard::Tailnet(Some(now)) => {
+                use TailnetIs::{Approve, Login, Starting};
+                if matches!(now.status, Login | Approve | Starting) {
                     self.soon(desk, What::Tailnet);
                 }
-                desk.say(Heard::Tailnet(now));
             }
-            What::Hosts => {
-                let out = wired::<HostsOut>(got).map(|o| o.apps);
-                let leaving = |a: &HostApp| a.state == HostIs::Disconnecting;
-                if out.as_ref().is_ok_and(|all| all.iter().any(leaving)) {
-                    self.soon(desk, What::Hosts);
-                }
-                desk.say(Heard::Hosts(out));
+            Heard::Hosts(Ok(all)) if all.iter().any(|a| a.state == HostIs::Disconnecting) => {
+                self.soon(desk, What::Hosts);
             }
-            What::GitHub => desk.say(Heard::GitHub(wired(got))),
-            What::Items => {
-                if let Ok(out) = wired::<ItemsOut>(got) {
-                    desk.say(Heard::Items(out.items));
-                }
-            }
-            What::Agents => {}
+            _ => {}
+        }
+        desk.say(it);
+        if fresh {
+            self.move_on(desk);
+        }
+    }
+
+    fn tell(desk: D, ask: &Ask, updated: &str, got: Answer<'_>) {
+        if let Some(it) = told(ask, updated, got.map_err(Into::into)) {
+            desk.say(it);
         }
     }
 
@@ -1324,6 +1405,8 @@ pub const CALLS: &[&str] = &[
     "mcp_server_test",
     "mcp_servers_get",
     "oauth_finish",
+    "pr_list",
+    "project_get",
     "sign_ins_get",
     "sign_ins_set",
     "tailnet_connect",

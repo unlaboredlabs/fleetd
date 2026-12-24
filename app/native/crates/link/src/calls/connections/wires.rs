@@ -101,7 +101,16 @@ wire! {
     }
     ItemsOut = "VaultListOutput" { items "items": Vec<Item> }
     /// A vault item a value can come from; never its value.
-    Item = "VaultItemSummary" { id "itemId": String, label "label": String, kind "kind": String }
+    Item = "VaultItemSummary" {
+        id "itemId": String,
+        label "label": String,
+        kind "kind": String,
+        scope "scope": String,
+        env "envName": Option<String>,
+        deleted "deletedMs": Option<u64>,
+        meta "meta": ItemMeta,
+    }
+    ItemMeta = "VaultMeta" { sites "sites": Vec<String>, fields "fields": Vec<String> }
 
     HostsOut = "HostAppGetOutput" { apps "apps": Vec<HostApp> }
     HostOut = "HostAppTestOutput" { app "app": HostApp }
@@ -128,7 +137,12 @@ wire! {
         said "said": String,
         installed "stillInstalled": bool,
     }
-    LeftOut = "HostAppDisconnectOutput" { done "done": bool, app "app": Option<HostApp>, said "said": String }
+    LeftOut = "HostAppDisconnectOutput" {
+        done "done": bool,
+        app "app": Option<HostApp>,
+        said "said": String,
+        uninstall "uninstallUrl": Option<String>,
+    }
     Guide = "HostAppGuideOutput" {
         host "host": String,
         page "page": String,
@@ -153,6 +167,17 @@ wire! {
         train "trainRule": String,
     }
     Rule = "HostAppRule" { rule "rule": String, said "said": String }
+
+    BotsOut = "ProjectGetOutput" { bots "projects": Vec<BotIn> }
+    BotIn = "ProjectSummary" {
+        machine "machineId": String,
+        project "projectId": String,
+        archived "archivedAt": Option<Time>,
+        repos "repos": Vec<BotRepo>,
+    }
+    BotRepo = "ProjectRepo" { key "repoKey": Option<String> }
+    PullsOut = "PrListOutput" { prs "prs": Vec<Pull> }
+    Pull = "PrRow" { repo "repo": String, state "state": String }
 
     GitHub = "GithubAppGetOutput" {
         app "app": Option<GitHubApp>,
@@ -208,12 +233,31 @@ pub fn shapes() -> Vec<Shape> {
         Guide::shape(),
         ReposOut::shape(),
         RulesOut::shape(),
+        BotsOut::shape(),
+        PullsOut::shape(),
         GitHub::shape(),
         ManifestOut::shape(),
         CreateOut::shape(),
         RemoveOut::shape(),
         DisconnectOut::shape(),
     ]
+}
+
+impl Item {
+    /// As a person knows it: a variable by its own name.
+    pub fn name(&self) -> &str {
+        self.env.as_deref().unwrap_or(&self.label)
+    }
+    /// The team's, and a value alone: no website's password, which is for its site.
+    pub(super) fn token(&self) -> bool {
+        let has = |field: &str| self.meta.fields.iter().any(|f| f == field);
+        let alone = has("password") && !has("username") && !has("totp");
+        let team = self.deleted.is_none() && self.scope == "hub";
+        team && self.kind == "login" && self.meta.sites.is_empty() && alone
+    }
+    pub(super) fn variable(&self) -> bool {
+        self.deleted.is_none() && self.scope == "project" && self.kind == "env"
+    }
 }
 
 /// Which one: the team's by its name, or a bot's own.
@@ -254,6 +298,27 @@ impl From<&BotRef> for BotId {
     }
 }
 
+impl Roles {
+    /// The lead, reviewers and writers.
+    pub const EVERY: Roles = Roles {
+        lead: true,
+        reviewers: true,
+        writers: true,
+    };
+}
+
+impl Transport {
+    /// Streamable HTTP, which serves a server that still speaks SSE too.
+    pub fn http(url: &str) -> Self {
+        Transport {
+            kind: "http".into(),
+            url: Some(url.into()),
+            command: None,
+            args: Vec::new(),
+        }
+    }
+}
+
 impl Server {
     pub fn place(&self) -> Place {
         let bot = self.scope.machine.clone().zip(self.scope.project.clone());
@@ -272,7 +337,7 @@ impl Server {
         self.transport.url.as_deref()
     }
     pub fn google(&self) -> bool {
-        self.provider.as_deref() == Some("google")
+        self.provider.is_some()
     }
     pub fn signed_in(&self) -> bool {
         self.oauth.as_ref().is_some_and(|o| o.status == "connected")

@@ -264,7 +264,7 @@ fn a_service_that_wants_https_or_an_app_of_ones_own_says_so() {
 }
 
 fn google(name: &str, by: &str, at: &str) -> String {
-    let more = format!(r#","provider":"google","connectedBy":"{by}""#);
+    let more = format!(r#","provider":"composio","connectedBy":"{by}""#);
     server(name, &format!("{more}{}", oauth("connected", &format!(r#","signedInAt":"{at}""#))))
 }
 
@@ -423,4 +423,45 @@ fn ones_own_account_signs_in_with_a_proof_and_can_be_stopped() {
     t.ask(Ask::StopGitHub);
     let Some(Heard::Did(Act::Account, Some(why))) = t.table.said.last() else { panic!() };
     assert_eq!(&*why.code, "cancelled");
+}
+
+#[test]
+fn a_host_is_left_with_the_workspaces_own_words() {
+    let mut t = trial();
+    t.ask(Ask::HostOff("gitcafe".into()));
+    let gone = r#"{"done":true,"said":"GitCafe is disconnected.","uninstallUrl":"https://host.example/i/1"}"#;
+    t.answer("host_app_disconnect", gone);
+    let left = Left {
+        done: true,
+        said: "GitCafe is disconnected.".into(),
+        line: None,
+        uninstall: Some("https://host.example/i/1".into()),
+    };
+    assert_eq!(t.table.said[..2], [
+        Heard::HostLeft("gitcafe".into(), left),
+        Heard::Did(Act::HostOff("gitcafe".into()), None),
+    ]);
+}
+
+#[test]
+fn what_a_disconnect_stops_is_known() {
+    let mut t = trial();
+    t.ask(Ask::Show(What::BotRepos));
+    let bot = |id: &str, more: &str| {
+        format!(
+            r#"{{"machineId":"m","projectId":"{id}"{more},"repos":[{{"repoKey":"git.cafe/acme/shop"}},{{}}]}}"#
+        )
+    };
+    let gone = bot("old", r#","archivedAt":"2026-12-01T00:00:00.000Z""#);
+    t.answer("project_get", &format!(r#"{{"projects":[{},{gone}]}}"#, bot("shop", "")));
+    let shop = BotId { machine: "m".into(), project: "shop".into() };
+    let repos = vec![(shop.clone(), vec!["git.cafe/acme/shop".into()])];
+    assert_eq!(t.table.said.last(), Some(&Heard::BotRepos(repos)));
+    t.ask(Ask::Open(shop.clone()));
+    let pull = |state: &str| format!(r#"{{"repo":"git.cafe/acme/shop","state":"{state}"}}"#);
+    let all = [pull("open"), pull("merged"), pull("draft")].join(",");
+    let sent = t.answer("pr_list", &format!(r#"{{"prs":[{all}]}}"#));
+    assert_eq!(sent, r#"{"projectRef":{"machineId":"m","projectId":"shop"}}"#);
+    let open = vec!["git.cafe/acme/shop".to_owned(); 2];
+    assert_eq!(t.table.said.last(), Some(&Heard::Open(shop, open)));
 }
