@@ -3,19 +3,21 @@
 // (a project's owner), and refused when that is nobody; a tidy's, the person it tidies. A nightly refresh's or tidy's
 // changes are kept for its one line at the end. A bot's line records who taught it (lines.ts), and a change whose call
 // says it loosens (effect `loosens`), taught by someone who isn't an admin, waits for an admin's OK instead
-// (hold_rules.ts); the nightly refresh's, when its own call says so.
+// (hold_rules.ts); the nightly refresh's, when its own call says so. A line a person taught is taken out or replaced
+// only in a person's turn: a lead's turn with no person behind it adds lines, and leaves those as they are.
 import type { MemoryChange, MemoryScope, PersonId, PersonRef, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { requester } from "../leads/inputs.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../leads/seams.ts";
 import { events } from "../store/events.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, Memory, nameOf, projectTarget, type RememberCall, userTarget, type You, youOf } from "./index.ts";
-import { holdsForAdmin, MEMORY_EFFECTS, type MemoryEffect } from "./hold_rules.ts";
-import { anyAdmin, heldLines, isAdmin, taught } from "./lines.ts";
+import { holdsForAdmin, MEMORY_EFFECTS, type MemoryEffect, TAUGHT_STAYS, TAUGHT_STAYS_FIX } from "./hold_rules.ts";
+import { anyAdmin, heldLines, isAdmin, taught, taughtBy as whoTaught } from "./lines.ts";
 import { putMemoryChange } from "./changes_store.ts";
 import { record, refreshYou } from "./refresh_store.ts";
 import { recordTidy, reserveMessageId } from "./tidy_store.ts";
@@ -64,6 +66,8 @@ function whose(hub: Hub, caller: LeadCaller, scope: MemoryScope): PersonId | und
   const you = refresh ? refreshYou(hub.db, r) : caller.agent.kind === "lead" ? youForTurn(hub, r) : { kind: "nobody" as const };
   if (you.kind === "person") return you.person;
   if (you.kind === "shared") return undefined;
+  const own = refresh || caller.agent.kind !== "lead" ? undefined : ownTurn(hub, r);
+  if (own) throw own;
   throw new ToolError(
     "invalid",
     "User memory is each person's own, and no one person's message is behind this turn.",
@@ -98,14 +102,17 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
       const taughtBy = teacher(hub, caller);
       const { already, replaced } = memory.wouldRemember(r, undefined, remember);
       if (already) return { file: nameOf(projectTarget(r, remember.topic)), next: "Already remembered, word for word." };
-      if (holdsForAdmin(call.effect as MemoryEffect, isAdmin(hub.db, taughtBy?.personId), anyAdmin(hub.db))) {
+      if (replaced !== undefined) keepTaught(hub, caller, taughtBy, remember.topic, replaced);
+      if (holds(hub, caller, call.effect as MemoryEffect, taughtBy)) {
         return hold(hub, r, { scope: "project", ...topicOf(remember.topic), text: call.text, ...(replaced === undefined ? {} : { replaced }) }, taughtBy, memory);
       }
       const { target, item, chars } = memory.remember(r, undefined, remember);
       let next = "Already remembered, word for word.";
       if (item) {
         const by = call.own === true ? undefined : taughtBy;
-        taught(hub.db, r, call.topic as string | undefined, call.text, by?.personId, nowMs(hub.clock));
+        // The nightly refresh rewords and teaches nothing: a line it puts in place of a person's stays that person's.
+        const kept = caller.agent.kind === "memory_refresh" && replaced !== undefined ? whoTaught(hub.db, r, remember.topic, replaced) : undefined;
+        taught(hub.db, r, call.topic as string | undefined, call.text, (kept ?? by)?.personId, nowMs(hub.clock));
         remembered(hub, r, caller, { ...item, ...(by ? { by } : {}) });
         next = `Remembered in ${nameOf(target)}. Sessions get it from their next start; you already know it.`;
       }
@@ -131,8 +138,9 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
     };
     if (scope === "project") {
       const taughtBy = teacher(hub, caller);
-      if (holdsForAdmin(call.effect as MemoryEffect | undefined, isAdmin(hub.db, taughtBy?.personId), anyAdmin(hub.db))) {
-        const whole = memory.entryOf(projectTarget(r, forget.topic), forget.entry);
+      const whole = memory.entryOf(projectTarget(r, forget.topic), forget.entry);
+      keepTaught(hub, caller, taughtBy, forget.topic, whole);
+      if (holds(hub, caller, call.effect as MemoryEffect | undefined, taughtBy)) {
         return hold(hub, r, { scope: "project", ...topicOf(forget.topic), text: whole, forgotten: true, ...(forget.reason === undefined ? {} : { reason: forget.reason }) }, taughtBy);
       }
     }
@@ -164,6 +172,26 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
 /** Who teaches a lead's line: the authenticated requester; none for a nightly refresh. */
 function teacher(hub: Hub, caller: LeadCaller): PersonRef | undefined {
   return caller.agent.kind === "lead" ? requester(hub, caller.projectRef) : undefined;
+}
+
+/**
+ * Refuses taking out or replacing the bot's line `entry` in a turn with no person behind it (`asker` undefined) when a
+ * person taught it. A person's message that joined background work gets a turn of their own for it (leads/own_turn.ts).
+ * The nightly refresh is not a lead's turn, and tidies as before.
+ */
+function keepTaught(hub: Hub, caller: LeadCaller, asker: PersonRef | undefined, topic: string | undefined, entry: string): void {
+  if (caller.agent.kind === "memory_refresh" || asker !== undefined) return;
+  if (!whoTaught(hub.db, caller.projectRef, topic, entry)) return;
+  throw (caller.agent.kind === "lead" && ownTurn(hub, caller.projectRef)) || new ToolError("forbidden", TAUGHT_STAYS, TAUGHT_STAYS_FIX);
+}
+
+/** Whether a project line waits for an admin's OK. One an admin's message may have asked for, in background work it
+ * joined, is refused for a turn of that admin's own instead (leads/own_turn.ts). */
+function holds(hub: Hub, caller: LeadCaller, effect: MemoryEffect | undefined, by: PersonRef | undefined): boolean {
+  if (!holdsForAdmin(effect, isAdmin(hub.db, by?.personId), anyAdmin(hub.db))) return false;
+  const own = by || caller.agent.kind !== "lead" ? undefined : ownTurn(hub, caller.projectRef, undefined, (p) => isAdmin(hub.db, p.personId));
+  if (own) throw own;
+  return true;
 }
 
 const topicOf = (topic: string | undefined) => (topic === undefined ? {} : { topic });

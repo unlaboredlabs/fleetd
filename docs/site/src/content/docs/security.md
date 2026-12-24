@@ -77,7 +77,8 @@ Agents reach the workspace through their machine's socket, `~/.fleetd/node/node.
 who is calling from the process tree, not from anything the caller says:
 
 - A process started by an agent's session acts as that agent, on its own bot only.
-- Any other process acts as you.
+- Any other process acts as you, but with no identity on the workspace: it starts or continues no work and answers no
+  review. Do those from the signed-in app.
 
 :::caution[Known limit]
 A process that deliberately leaves its session's process tree (for example with `setsid`) is treated as you. Run

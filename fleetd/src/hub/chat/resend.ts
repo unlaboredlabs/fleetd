@@ -39,3 +39,8 @@ export function isResend(input: ChatSendInput, person: string | undefined, c: Re
 /** The lead's line for a resend: its session holds the message already, so it is named, never given a second time. */
 export const againLine = (message: ChatMessage): string =>
   `The person sent their message "${oneLine(message.text, 200)}" (${message.messageId}) again: your turn on it failed before you replied, so it has no answer yet. It is the same ask, not a second one: answer it now.`;
+
+/** The lead's line for the turn a person's messages get of their own, after they joined background work whose turn could
+ * not act for them (leads/own_turn.ts). Its session holds the messages, and maybe its answer, already. */
+export const ownLine = (messages: ChatMessage[]): string =>
+  `This turn is ${messages[0]?.person?.name ?? "the person"}'s own, for ${messages.map((m) => `"${oneLine(m.text, 200)}" (${m.messageId})`).join(", ")}, which reached you during background work. Do now what needed their word there. It is the same ask, not a second one: don't repeat what is done or answered already.`;

@@ -15,3 +15,10 @@ export const MEMORY_EFFECTS: readonly MemoryEffect[] = ["none", "loosens"];
  */
 export const holdsForAdmin = (effect: MemoryEffect | undefined, taughtByAdmin: boolean, anyAdmin: boolean): boolean =>
   anyAdmin && !taughtByAdmin && effect === "loosens";
+
+/**
+ * What a lead is told when, in a turn with no person behind it, it would take out or replace a line of its bot's
+ * memory that a person taught: the line stays, adding is still open, and the change is that person's to ask for.
+ */
+export const TAUGHT_STAYS = "A person taught this line, and no person is behind this turn: it stays as it is.";
+export const TAUGHT_STAYS_FIX = "Add a line if you need one. To change or remove this one, raise it when that person next writes to you.";

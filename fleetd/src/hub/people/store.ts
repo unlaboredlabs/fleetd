@@ -151,11 +151,12 @@ export class People {
   }
 
   /**
-   * Removes a person: their devices are revoked, their open invites closed and their picture forgotten. Their projects
-   * stay as they are, everyone's on the hub (D491).
+   * Removes a person: their devices are revoked, their open invites closed, the open invites they made for others
+   * ended (`ended`, their ids) and their picture forgotten. Their projects stay as they are, everyone's on the hub
+   * (D491).
    * Returns the person and how many devices it revoked; undefined when there is no such person.
    */
-  remove(id: PersonId): { person: Person; revoked: number } | undefined {
+  remove(id: PersonId): { person: Person; revoked: number; ended: string[] } | undefined {
     const now = this.now();
     return this.db.transaction((c) => {
       c.query("UPDATE people SET removed_ms = COALESCE(removed_ms, ?2) WHERE person_id = ?1").run(id, now);
@@ -165,9 +166,16 @@ export class People {
       c.query(
         "UPDATE pair_codes SET revoked_ms = ?2 WHERE person_id = ?1 AND used_ms IS NULL AND revoked_ms IS NULL",
       ).run(id, now);
+      const ended = c
+        .query<{ invite_id: string }, [string, number]>(
+          `UPDATE pair_codes SET revoked_ms = ?2 WHERE created_by = ?1 AND invite_id IS NOT NULL AND used_ms IS NULL
+           AND revoked_ms IS NULL AND expires_ms > ?2 RETURNING invite_id`,
+        )
+        .all(id, now)
+        .map((row) => row.invite_id);
       c.query("DELETE FROM person_avatars WHERE person_id = ?1").run(id);
       const person = getOn(c, id);
-      return person ? { person, revoked } : undefined;
+      return person ? { person, revoked, ended } : undefined;
     });
   }
 

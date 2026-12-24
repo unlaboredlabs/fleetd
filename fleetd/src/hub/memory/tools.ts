@@ -19,7 +19,7 @@ import { nowMs } from "../store/time.ts";
 import { changed } from "./calls.ts";
 import { getMemoryChange, listProjectMemoryChanges, listUserMemoryChanges, notesByTopic, updateMemoryChange, userRefreshSource, visibleItemTo } from "./changes_store.ts";
 import { activePeople, isIndexLine, linesOf, Memory, projectTarget, type Target, type You, youTarget, userTarget } from "./index.ts";
-import { authors, authorsByTopic, held, personRef, taught } from "./lines.ts";
+import { authors, authorsByTopic, held, personRef, taught, taughtBy as whoTaught } from "./lines.ts";
 import { registerImportAndRefresh } from "./import.ts";
 import { refreshedSummary } from "./refresh_rules.ts";
 import { lineItems, listed, putLineItems } from "./refresh_store.ts";
@@ -283,7 +283,9 @@ export function register(tools: Registry): void {
       // The entry it was to replace may have gone since: then it is added.
       const still = item.replaced !== undefined && linesOf(memory.read(projectTarget(r, item.topic))).some((l) => l.trimEnd() === `- ${item.replaced}`);
       memory.remember(r, undefined, { scope: "project", ...topic, text: item.text, ...(still ? { replaces: item.replaced } : {}) }, true);
-      taught(hub.db, r, item.topic, item.text, item.by?.personId, nowMs(hub.clock));
+      // A rewording nobody asked for (the nightly refresh's) leaves the line its teacher's.
+      const teacher = item.by ?? (item.replaced === undefined ? undefined : whoTaught(hub.db, r, item.topic, item.replaced));
+      taught(hub.db, r, item.topic, item.text, teacher?.personId, nowMs(hub.clock));
     }
     changed(hub, r, item.topic, caller.name);
     const said = item.forgotten === true ? `Forgot, kept by ${name}: ${item.text}` : `Remembered, kept by ${name}: ${item.text}`;

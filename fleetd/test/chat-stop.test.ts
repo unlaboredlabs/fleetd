@@ -12,11 +12,14 @@ import { isAsk, setFact } from "../src/hub/chat/asks.ts";
 import { isChatVisible, visibleChatSql } from "../src/hub/chat/rules.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
+import { ownTurn } from "../src/hub/leads/own_turn.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isChatVisible as isVisibleInApps } from "../../app/desktop/src/shared/chatActivity.ts";
 import type { ThreadMessage } from "../src/shared/sessions.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeTurn } from "./lead-input.ts";
 
 const THREAD = { ...PROJECT, threadId: "lead-1" };
 const ADA = { personId: "ada", name: "Ada" };
@@ -97,6 +100,31 @@ test("Max's Stop ends what Max asked and not what Ada did, whose request the lea
     expect(await k.kept()).toEqual(["Max stopped it"]);
   } finally {
     k.done();
+  }
+});
+
+test("a turn queued for the messages that joined the stopped one goes when others press Stop, asked once, and not when their writer does", async () => {
+  for (const presser of [MAX, ADA]) {
+    const k = await rig();
+    try {
+      const { hub } = k;
+      executors(hub).isConnected = () => false;
+      const said = [k.asks(ADA, "Email the price list"), k.asks(ADA, "And the terms")].map((id) => chat(hub).byId(id)!);
+      bindInput(hub, PROJECT, THREAD, "wake", { kind: "background" });
+      bindInput(hub, PROJECT, THREAD, "joined", chatInput(...said));
+      nodeTurn(hub, THREAD, ["wake", "joined"]);
+      expect(ownTurn(hub, PROJECT, THREAD.threadId)?.message).toContain("began as background work");
+      const queued = () => hub.db.all("SELECT client_request_id AS id FROM queued_writes");
+      const own = [{ id: `chat:${said[1]!.messageId}:again:own` }];
+      expect(queued()).toEqual(own);
+      expect((await k.press(presser)).stopped).toBe(true);
+      // The queued turn answers both, so neither is asked again beside it.
+      expect(k.wakes).toEqual([]);
+      expect(queued()).toEqual(presser === MAX ? own : []);
+      expect(said.map((m) => k.stopped(m.messageId))).toEqual(presser === MAX ? [false, false] : [true, true]);
+    } finally {
+      k.done();
+    }
   }
 });
 

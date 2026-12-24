@@ -15,7 +15,7 @@ import { sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { bindInput, runInput } from "../src/hub/leads/inputs.ts";
+import { bindInput, leadGroup, type LeadInput, runInput, wireGroup } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
@@ -27,7 +27,8 @@ import { orderChips } from "../src/hub/leads/chips.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
-import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
+import { setApprovals } from "../src/hub/project_lead/checker.ts";
+import { checkerSeams, personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { send as steer } from "../src/hub/steer/index.ts";
 import { get as receipt } from "../src/hub/steer/store.ts";
@@ -480,8 +481,8 @@ function signedInToChatGpt(hub: ReturnType<typeof setup>["hub"]) {
   link(hub).can = (_, cap) => cap === CAP_MODEL_ACCOUNTS || cap === CAP_MODEL_TURN_ACCOUNT;
 }
 
-for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
-  const { hub, say, said, runs, clock, guard } = setup(true);
+for (const busy of [false, true]) test(`a direct request joins a running wake and acts only in a turn of its own (busy: ${busy})`, async () => {
+  const { hub, say, said, runs, prompts, clock, guard } = setup(true);
   signedInToChatGpt(hub);
   registerLeadCalls(hub);
   await say(member, "Start");
@@ -534,10 +535,18 @@ for (const busy of [false, true]) test(`a direct request and concurrent routine 
   if (busy) await Promise.all([wake(), say(admin, "Open report")]);
   else await say(admin, "Open report");
   const direct = runs.at(-1)!;
+  let own = direct;
   if (busy) {
-    expect(delivered).toEqual(first);
-    expect(guard).toThrow("admins");
+    // It reaches the running wake at once, but neither side gets the other's permissions.
+    expect(delivered).toEqual([...first, direct]);
+    expect(personMessages(hub, bot)).toEqual([[], undefined]);
+    for (let asked = 0; asked < 2; asked++) expect(guard).toThrow("nothing in it acts for Ada");
+    while (runs.at(-1) === direct) await Bun.sleep(1);
+    own = runs.at(-1)!;
+    while (!pending.some((run) => run.id === own)) await Bun.sleep(1);
+    expect(delivered).toEqual([...first, direct]);
     finish(first[0]!);
+    expect(prompts.filter((text) => text.includes("which reached you during background work"))).toHaveLength(1);
   }
   await wake();
   expect(await leadCalls(hub).answer(bot.machineId, {
@@ -545,19 +554,20 @@ for (const busy of [false, true]) test(`a direct request and concurrent routine 
     call: { op: "brief_create", text: "Report", requestedBy: said.get(direct), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W1" } });
   expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(admin);
-  expect(delivered).toEqual([...first, direct]);
+  const asked = busy ? [...first, direct, own] : [direct];
+  expect(delivered).toEqual(asked);
   expect(personMessages(hub, bot)[0]).toEqual(["Open report"]);
   expect(guard).not.toThrow();
   hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
   expect(guard).toThrow("admins");
-  const routine = runs.slice(1 + first.length).filter(id => id !== direct);
-  finish(direct);
+  const routine = runs.slice(1 + first.length).filter(id => id !== direct && id !== own);
+  finish(own);
   for (const id of routine) {
     expect(guard).toThrow("admins");
     expect(executors(hub).synchronizedThread(thread)?.turnRunIds).toEqual([id]);
     finish(id);
   }
-  expect(delivered).toEqual([...first, direct, ...routine]);
+  expect(delivered).toEqual([...asked, ...routine]);
 });
 
 for (const [first, second] of [[admin, member], [member, admin]] as const) {
@@ -856,4 +866,47 @@ test("recovered messages keep their own requester or make a combined turn ambigu
   nodeRuns(hub, thread, "claude", [{ id: c, ordinal: 1, status: "running", carriedRunIds: [a] }]);
   expect(guard).not.toThrow();
   expect(personMessages(hub, bot)[0]).toEqual(["First report", "Continue"]);
+});
+
+test("background work goes to its machine with whose it is, and stays apart where a message would end a go-ahead", async () => {
+  const { hub, say, open } = setup();
+  const mine = open(await say(admin));
+  const theirs = open(await say(member));
+  const group = leadGroup(hub, bot, { kind: "steer", personId: admin.personId })!;
+  const wire = (input: LeadInput) => wireGroup(hub, bot, input);
+  expect(wire({ kind: "steer", personId: admin.personId })).toBe(group);
+  expect(wire({ kind: "background" })).toBe("routine");
+  expect(wire({ kind: "order", workstreamId: mine })).toBe(`routine:${group}`);
+  expect(wire({ kind: "background", continuations: [mine] })).toBe(`routine:${group}`);
+  expect(wire({ kind: "background", continuations: [mine], intents: [theirs] })).toBeUndefined();
+  for (const input of [{ kind: "unknown" }, { kind: "wake", personId: admin.personId }] as LeadInput[]) expect(wire(input)).toBeUndefined();
+  checkerSeams(hub).running = () => [{ confirmed: true }] as never;
+  expect(wire({ kind: "order", workstreamId: mine })).toBeUndefined();
+  setApprovals(hub.db.conn, bot, "yolo");
+  expect(wire({ kind: "order", workstreamId: mine })).toBe(`routine:${group}`);
+});
+
+test("a message that joined background work never lends it the sender's permissions, and only its own sender's turn follows", async () => {
+  const { hub, say, runs, guard } = setup();
+  const background = (id: string, input: LeadInput = { kind: "background" }) => { bindInput(hub, bot, thread, id, input); return id; };
+  const a = await say(admin);
+  const count = runs.length;
+  // A member's message, and an admin's in a turn that is no background work: the plain refusal, and no turn follows.
+  const b = await say(member);
+  nodeTurn(hub, thread, [background("wake"), b]);
+  expect(guard).toThrow("owners and admins");
+  nodeTurn(hub, thread, ["wake", a, b]);
+  expect(guard).toThrow("owners and admins");
+  nodeTurn(hub, thread, [background("recovery", { kind: "unknown" }), a]);
+  expect(guard).toThrow("owners and admins");
+  await Bun.sleep(5);
+  expect(runs).toHaveLength(count + 1);
+  nodeTurn(hub, thread, ["wake", a]);
+  expect(guard).toThrow("nothing in it acts for Ada");
+  while (runs.length === count + 1) await Bun.sleep(1);
+  expect(guard).toThrow("nothing in it acts for Ada");
+  await Bun.sleep(5);
+  expect(new Set(runs.slice(count + 1)).size).toBe(1);
+  nodeTurn(hub, thread, [runs.at(-1)!]);
+  expect(guard).not.toThrow();
 });
