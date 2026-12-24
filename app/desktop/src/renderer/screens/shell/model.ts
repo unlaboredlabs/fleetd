@@ -124,7 +124,7 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
     // "No messages yet" only for a chat known to hold none; one not read yet (offline, the first moment) holds its line's
     // place, empty, rather than say Idle and change as it is read.
     const newest = line !== "" ? line : r.lastSeq === 0 ? "No messages yet" : latest === undefined ? undefined : "";
-    const say = rowLine({ waiting: want?.waiting, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
+    const say = rowLine({ waiting: want?.waiting, notSent: r.notSent, start: r.start, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
     return { ...r, want, unread, line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
   });
 };

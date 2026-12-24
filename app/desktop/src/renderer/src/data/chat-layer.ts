@@ -7,9 +7,11 @@ import {
   afterCall,
   applyHistory,
   CHAT_PAGE,
+  holdSends,
   mergeOwn,
   queued,
   settleSends,
+  standsBehind,
   toResend,
   upsertSend,
   holds as holdsMessage,
@@ -25,7 +27,7 @@ import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, C
 import { lacksTool } from "./errors";
 import { chatOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
-/** "sent": the hub has it. "pending": queued or cut off, it goes when the link is back. "failed": the hub refused
+/** "sent": the hub has it. "pending": queued, cut off or refused for the moment, it goes by itself. "failed": the hub refused
  *  it, its row says why. */
 export type SendOutcome = "sent" | "pending" | "failed";
 
@@ -281,8 +283,19 @@ export const createChatActions = (
       if (current === undefined) return "sent";
       const next = afterCall(current, result);
       if (next !== undefined) putRow(key, next);
+      if (next?.state.t === "waiting") held.arm(key);
       return next?.state.t === "failed" ? "failed" : "pending";
     }
+  };
+
+  const held = holdSends({ rows: (key) => store.getState().chatSends[key] ?? [], send: sendRow });
+
+  /** A message just written goes now, or after those of its chat that wait. */
+  const sendNew = (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
+    if (!standsBehind(store.getState().chatSends[key] ?? [], row.clientRequestId)) return sendRow(key, row);
+    putRow(key, { ...row, state: { t: "waiting" } });
+    held.arm(key);
+    return Promise.resolve("pending");
   };
 
   const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1]): ChatSend => ({
@@ -301,15 +314,15 @@ export const createChatActions = (
   const hold: ChatActions["hold"] = (key, input, clientRequestId) => putRow(key, { ...rowFor(clientRequestId, input), uploading: true });
 
   const release: ChatActions["release"] = async (key, id, attachments) => {
-    const held = rowOf(key, id);
-    if (held?.uploading !== true) return undefined;
-    const { uploading: _, ...row } = held;
-    return sendRow(key, { ...row, attachments });
+    const uploaded = rowOf(key, id);
+    if (uploaded?.uploading !== true) return undefined;
+    const { uploading: _, ...row } = uploaded;
+    return sendNew(key, { ...row, attachments });
   };
 
   const send: ChatActions["send"] = async (key, input, clientRequestId) => {
     const id = clientRequestId ?? crypto.randomUUID();
-    return sendRow(key, rowOf(key, id) ?? rowFor(id, input));
+    return sendNew(key, rowOf(key, id) ?? rowFor(id, input));
   };
 
   const retry: ChatActions["retry"] = async (key, id) => {

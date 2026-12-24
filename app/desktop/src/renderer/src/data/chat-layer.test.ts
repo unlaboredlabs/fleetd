@@ -3,7 +3,8 @@ import type { HubError, HubFrame } from "../../../shared/hub";
 import type { ChatMessage } from "./chat-contract";
 import { live, snapshot } from "./fixtures.test-util";
 import { createDataLayer, type Batch, type HubApi } from "./queries";
-import { selectChat } from "./selectors";
+import { toSidebar } from "../../screens/shell/model";
+import { selectChat, selectShownProjects } from "./selectors";
 
 type Answer = { ok: true; output: unknown } | { ok: false; error: HubError };
 
@@ -76,6 +77,10 @@ const connected = async (batch?: Batch, initial = [msg(1), msg(2)]) => {
 
 const items = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
   selectChat(KEY)(layer.store.getState())?.items.map((i) => [i.id, i.state]);
+
+/** The chat's line in the list of bots. */
+const line = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
+  toSidebar(selectShownProjects(layer.store.getState()))?.find((p) => p.key === KEY)?.say.text;
 
 afterEach(() => vi.useRealTimers());
 
@@ -198,7 +203,62 @@ describe("sending", () => {
     fake.of("chat_send")[0]?.answer(err("invalid"));
     expect(await refused).toBe("failed");
     expect(items(layer)?.at(-1)).toEqual(["c2", "failed"]);
+    // The list says so too, beside a chat that isn't on screen.
+    fake.send(chatEvent(9, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2 }));
+    expect(line(layer)).toBe("Not sent");
     layer.chat.discard(KEY, "c2");
     expect(items(layer)?.some(([id]) => id === "c2")).toBe(false);
+    expect(line(layer)).not.toBe("Not sent");
+  });
+
+  const notNow: Answer = { ok: false, error: { code: "failed", message: "This workspace made 1200 requests this minute, its limit.", reason: "not_now" } };
+  const sentIds = (fake: ReturnType<typeof fakeHub>) => fake.of("chat_send").map((c) => c.input["clientRequestId"]);
+
+  it("a message refused for the moment is held and goes by itself, once and in order", async () => {
+    vi.useFakeTimers();
+    const { fake, layer } = await connected();
+    const first = layer.chat.send(KEY, { text: "hello" }, "c1");
+    fake.of("chat_send")[0]?.answer(notNow);
+    expect(await first).toBe("pending");
+    expect(items(layer)?.at(-1)).toEqual(["c1", "pending"]);
+    // Written meanwhile: behind the one that waits, never ahead of it.
+    expect(await layer.chat.send(KEY, { text: "and this" }, "c2")).toBe("pending");
+    expect(items(layer)?.slice(-2)).toEqual([["c1", "pending"], ["c2", "pending"]]);
+    expect(sentIds(fake)).toEqual(["c1"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sentIds(fake)).toEqual(["c1", "c1"]);
+    // One written while it goes again waits for it too.
+    void layer.chat.send(KEY, { text: "last" }, "c3");
+    fake.of("chat_send")[1]?.answer({ ok: true, output: { message: msg(3, { author: "human", text: "hello", clientRequestId: "key_1:c1" }) } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentIds(fake)).toEqual(["c1", "c1", "c2"]);
+    fake.of("chat_send")[2]?.answer({ ok: true, output: { message: msg(4, { author: "human", text: "and this", clientRequestId: "key_1:c2" }) } });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.of("chat_send")[3]?.answer({ ok: true, output: { message: msg(5, { author: "human", text: "last", clientRequestId: "key_1:c3" }) } });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sentIds(fake)).toEqual(["c1", "c1", "c2", "c3"]);
+    expect(items(layer)?.slice(-3)).toEqual([["m3", "sent"], ["m4", "sent"], ["m5", "sent"]]);
+  });
+
+  it("a message still refused when its tries are used up says it wasn't sent, and Resend sends it", async () => {
+    vi.useFakeTimers();
+    const { fake, layer } = await connected();
+    void layer.chat.send(KEY, { text: "hello" }, "c1");
+    for (let i = 0; i < 40 && items(layer)?.at(-1)?.[1] === "pending"; i++) {
+      fake.of("chat_send").at(-1)?.answer(notNow);
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    expect(items(layer)?.at(-1)).toEqual(["c1", "failed"]);
+    const tries = fake.of("chat_send").length;
+    // It held on past a whole minute, the time a limit counts by, and not for ever.
+    expect(tries).toBeGreaterThan(5);
+    expect(tries).toBeLessThan(15);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fake.of("chat_send")).toHaveLength(tries);
+    void layer.chat.retry(KEY, "c1");
+    expect(sentIds(fake).slice(tries)).toEqual(["c1"]);
+    fake.of("chat_send").at(-1)?.answer(notNow);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(items(layer)?.at(-1)).toEqual(["c1", "pending"]);
   });
 });

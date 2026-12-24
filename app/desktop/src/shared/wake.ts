@@ -7,11 +7,11 @@
 // sent yet); past START_STALE_MS with no reported start, what to do if it's stuck.
 // A cloud bot whose computer is asleep wakes there: asleep before you write (ProjectChatState.leadAsleep), it stirs
 // and keeps heavy lids while its computer starts, opens its eyes for its files, then takes the lead's looks. One quiet
-// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; a failed try slumps, with one plain
+// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; once its quick tries failed (startFailed) it slumps, with one plain
 // reason and a Try again that counts down to the start's own retry.
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
-import type { Activity, ChatMessage, StartStep } from "./contracts";
+import type { Activity, ChatMessage, StartFailed, StartStep } from "./contracts";
 import { clockAt, startsAgain } from "./startsAgain";
 
 export type Wake =
@@ -19,7 +19,7 @@ export type Wake =
   | { readonly phase: "asleep" }
   /** Its computer starts: the step, and when the start began (hub epoch ms; absent from a hub that doesn't say). */
   | { readonly phase: "waking"; readonly step: StartStep | undefined; readonly since: number | undefined }
-  /** A try failed: why, and when it is tried again by itself; `freeAt`, when fleetd's computers start again after
+  /** Its tries failed: why, and when it is tried again by itself; `freeAt`, when fleetd's computers start again after
    * their account's limit refused it. */
   | { readonly phase: "failed"; readonly reason: string; readonly retryAt: number | undefined; readonly freeAt?: number }
   /** Started, its lead thinks, or works before it writes. */
@@ -127,11 +127,32 @@ export const messagePlaceholder = (title: string | undefined, working = false, a
   return away !== undefined ? `${to} · sends when ${away} is back` : working ? `${to}. It reads this at its next step.` : to;
 };
 
+/**
+ * How long a start's quick tries go on (fleetd-cloud's start.ts: 10, 30 and 60 seconds apart). A try that fails
+ * meanwhile, a computer that couldn't be reached, mostly passes with the next one: the bot still starts, and says so.
+ */
+export const START_TRIES_MS = 3 * 60_000;
+
+/** Why a start couldn't, once its quick tries are used up; undefined while one goes again soon. One that says when
+ * fleetd's computers start again (`freeAt`), or that no try of its own fixes (no `retryAt`), says so at once. */
+export const startFailed = (activity: Activity | undefined): StartFailed | undefined => {
+  if (activity?.kind !== "starting" || activity.failed === undefined) return undefined;
+  const { retryAt, freeAt } = activity.failed;
+  const began = ms(activity.startedAt);
+  const next = ms(retryAt);
+  return freeAt === undefined && began !== undefined && next !== undefined && next - began <= START_TRIES_MS ? undefined : activity.failed;
+};
+
 const heldStartReason = (activity: Activity | undefined): string | undefined =>
   activity?.kind === "starting" && activity.failed?.retryAt === undefined ? activity.failed?.reason : undefined;
 
 export const leadRun = (working: boolean, activity: Activity | undefined): "idle" | "working" | "blocked" =>
   !working ? "idle" : heldStartReason(activity) === undefined ? "working" : "blocked";
+
+/** Where the start of a lead at work (`working`) stands, for its line in the list and under its chat's name; undefined
+ * when it runs, or something holds it (leadRun's "blocked"). */
+export const leadStart = (working: boolean, activity: Activity | undefined): "starting" | "failed" | undefined =>
+  activity?.kind !== "starting" || leadRun(working, activity) !== "working" ? undefined : startFailed(activity) === undefined ? "starting" : "failed";
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
 export const wakeOf = (i: WakeIn): Wake | undefined => {
@@ -139,11 +160,12 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   if (i.working && a?.kind === "starting") {
     // A start that waits on something no try fixes (no retry of its own: the team's billing) is held, not failed: it
     // goes on by itself once that is settled, so nothing offers Try again.
-    if (a.failed !== undefined) {
+    const failed = startFailed(a);
+    if (failed !== undefined) {
       const blocked = heldStartReason(a);
       if (blocked !== undefined) return { phase: "held", reason: heldWords({ blocked }) ?? "The bot can’t start now.", start: true };
-      const freeAt = ms(a.failed.freeAt);
-      return { phase: "failed", reason: a.failed.reason, retryAt: ms(a.failed.retryAt), ...(freeAt === undefined ? {} : { freeAt }) };
+      const freeAt = ms(failed.freeAt);
+      return { phase: "failed", reason: failed.reason, retryAt: ms(failed.retryAt), ...(freeAt === undefined ? {} : { freeAt }) };
     }
     // A start older than the person's message (one it joined, or a hub that kept an old start's time) counts from
     // the message: the wait they see is this one.
@@ -283,15 +305,15 @@ export const retryWords = (reason: string, at?: number, timeZone?: string): stri
   return at === undefined ? `${why}, retrying…` : `${why}, retrying at ${clockAt(at, timeZone)}`;
 };
 
-/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting up" past
+/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting" past
  * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead,
  * that there's still no word past START_STALE_MS, that Claude isn't serving
  * it past RETRY_SAID_MS of retries; nothing once it thinks. */
 export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly words: string; readonly count?: string } | undefined => {
   switch (w.phase) {
     case "waking": {
-      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still starting up", count: waited(nowMs - w.since) };
-      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Starting up" };
+      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still starting", count: waited(nowMs - w.since) };
+      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Starting…" };
     }
     case "failed": {
       const reason = w.reason.trim().replace(/[.\s]+$/u, "");
