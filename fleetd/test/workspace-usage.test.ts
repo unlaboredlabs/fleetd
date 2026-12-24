@@ -327,6 +327,10 @@ test("a run whose cost its endpoint left unknown isn't priced from the tokens it
   expect(lane(told)).toMatchObject({ costUsd: 0, noPrice: true, inputTokens: 100_000, outputTokens: 1_000 });
   expect(lane(told)).not.toHaveProperty("estimated");
   expect(lane({ ...told, costUsd: 0.25 }, told)).toMatchObject({ costUsd: 0.25, noPrice: true });
+  // One the model answered without telling its tokens is as unknown; one that says it cost nothing isn't.
+  const untold = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, runOutputTokens: 0 };
+  expect(lane(untold)).toMatchObject({ costUsd: 0, noPrice: true, inputTokens: 0 });
+  expect(lane({ ...untold, costUsd: 0 })).not.toHaveProperty("noPrice");
   // One that failed before the model answered used nothing.
   expect(lane({ ...told, costUsd: 0.25 }, {})).not.toHaveProperty("noPrice");
 });
@@ -559,10 +563,11 @@ test("a review is worth the same among the reviews alone as by kind of work", as
   const same = async () => {
     kit.db.run("UPDATE time_spans SET role = 'reviewer' WHERE thread_id = 'reviewer'");
     const out = await call(kit, 7);
-    const work = out.work!.find((w) => w.kind === "review")!.tokens;
-    expect(out.review!.costUsd).toBe(work.valueUsd);
+    const work = out.work!.find((w) => w.kind === "review")!;
+    expect(out.review!.costUsd).toBe(work.tokens.valueUsd);
     expect(out.review!.lanes.find((l) => l.model === "grok-4.7")).toMatchObject({ costUsd: 0, noPrice: true });
-    return work.valueUsd;
+    expect(work.models.map((m) => m.model).sort()).toEqual(out.review!.lanes.map((l) => l.model).sort());
+    return work.tokens.valueUsd;
   };
   const standard = await same();
   expect(standard).toBeGreaterThan(estimateReviewCostUsd("gpt-6.3-astra", { ...all, outputTokens: 0 }).costUsd);
@@ -570,4 +575,10 @@ test("a review is worth the same among the reviews alone as by kind of work", as
   kit.run("reviewer", "fast", { model: "gpt-6.3-astra", ...all, longInputTokens: 300_000 }, kit.at + 1);
   kit.db.run("UPDATE time_spans SET profile = 'quick' WHERE src_key = 'run/fast'");
   expect(await same()).toBeCloseTo(standard * 3, 6);
+  // From before spans named the model, on a profile called as its model was, and since removed.
+  kit.run("reviewer", "old", { ...all, inputTokens: 1_000, cacheReadTokens: 600 });
+  kit.db.run("UPDATE time_spans SET profile = 'gpt-6.2-sol' WHERE src_key LIKE '%/old'");
+  await same();
+  // OpenAI counts what was cached in the input.
+  expect((await call(kit, 7)).review!.lanes.find((l) => l.model === "gpt-6.2-sol")).toMatchObject({ inputTokens: 1_000, estimated: true });
 });

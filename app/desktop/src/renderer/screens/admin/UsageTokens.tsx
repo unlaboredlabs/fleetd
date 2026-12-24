@@ -250,7 +250,7 @@ export function TokenHeadlines({ usage, days, measure, onMeasure }: { usage: Wor
           label="On your API keys"
           value={usd(t.billedUsd)}
           under={billedLate === undefined ? "Billed by the providers" : `Billed by the providers since ${dayOf(billedLate)}`}
-          hint={`The part of the token value that ran on the workspace's own API keys and endpoints, which their providers bill.${billedLate === undefined ? " The rest ran on people's own plans." : " Runs before that day don't say what they ran on, so they aren't in it."}`}
+          hint={`The part of the token value known to have run on the workspace's own API keys and endpoints, which their providers bill.${billedLate === undefined ? "" : " Runs before that day don't say what they ran on, so they aren't in it."}`}
         />
       )}
     </div>

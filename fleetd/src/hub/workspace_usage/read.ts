@@ -25,7 +25,7 @@ import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
-import { microOf, modelOf, runRows, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
+import { microOf, modelOf, profileModelOf, runRows, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -718,10 +718,8 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
         extra = {};
       }
     }
-    const model =
-      (modelOf(typeof extra.model === "string" ? extra.model : undefined, r.model) || undefined) ??
-      (r.profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
-      "unknown";
+    const profileModel = profileModelOf(r.model, r.profile);
+    const model = modelOf(typeof extra.model === "string" ? extra.model : undefined, profileModel) || "unknown";
     const added = isConnectionModel(model) ? (endpointModel?.(model) ?? unknownEndpointModel(model)) : undefined;
     const family = familyOf(model);
     const { company, companyName, modelName } = added ?? (model === "unknown" ? { company: family, companyName: "Unknown", modelName: "Unknown model" } : { company: family, companyName: COMPANY_DISPLAY[family], modelName: shortName(model) });
@@ -733,7 +731,7 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
     }
     // Counted and valued as in the token sums, so both say the same of it.
     const startMs = r.startMs ?? atMs;
-    const [run] = runRows({ startMs, endMs: startMs + r.ms, m: null, p: null, kind: "review", who: [], profileModel: r.model, speed: r.speed ?? null, extra });
+    const [run] = runRows({ startMs, endMs: startMs + r.ms, m: null, p: null, kind: "review", who: [], profileModel, speed: r.speed ?? null, extra });
     const input = run!.input + run!.cacheRead + run!.cacheWrite;
     const micro = microOf(run!);
     acc.runs += 1;
@@ -741,7 +739,8 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
     acc.inputTokens += input;
     acc.outputTokens += run!.output;
     acc.costUsd += (micro ?? 0) / 1e6;
-    if (micro === undefined && input + run!.output > 0) acc.noPrice = true;
+    // An endpoint's run that told of tokens, if only of none, used the model: without a cost, that isn't known.
+    if (micro === undefined && (input + run!.output > 0 || (added !== undefined && extra.inputTokens !== undefined))) acc.noPrice = true;
     if (run!.reported === 0 && micro) acc.estimated = true;
   }
   const lanes: WorkspaceUsageReviewLane[] = [...byLane.values()]

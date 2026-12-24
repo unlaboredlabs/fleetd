@@ -11820,7 +11820,7 @@ export type SpanExtra = {
   nodeStartMs?: number;
   outputTokens?: number;
   /** `run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a
-   * sign-in, a person's or the machine's own. Absent: not known, as the machine didn't say. */
+   * person's own account. Absent: not known, on the machine's own sign-in or key, or from a machine that doesn't say. */
   paid?: "key" | "plan";
   /** Free text from the source, e.g. a queue reason or a stop reason. */
   reason?: string;
@@ -14155,7 +14155,7 @@ export type WorkspaceUsageReview = {
 
 /** Settings › Workspace › Usage: for the workspace's owners and admins only. */
 export type WorkspaceUsageOutput = {
-  /** From when machines say what a run ran on: the first run that did. Earlier ones are in no `billedUsd`. Absent: none yet. */
+  /** From when machines say what a run ran on: the first one known. Earlier ones are in no `billedUsd`. Absent: none yet. */
   billedSince?: Timestamp;
   /** Each bot with any count in the period, most agent time first. */
   bots: WorkspaceUsageBot[];

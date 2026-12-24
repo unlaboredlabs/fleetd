@@ -20,7 +20,7 @@ export const SLOT_MS = 900_000;
 const MODEL_MAX = 220;
 
 export type WorkKind = WorkspaceUsageWork["kind"];
-/** What a run ran on, as its machine said (`SpanExtra.paid`); empty when it didn't: from before machines did. */
+/** What a run ran on, as its machine said (`SpanExtra.paid`); empty when it didn't: on its own sign-in or key, or from before machines did. */
 export type PaidBy = NonNullable<SpanExtra["paid"]> | "";
 
 /** Sums of the runs that share everything above `runs`. */
@@ -85,6 +85,10 @@ export function modelOf(span: string | null | undefined, profile: string | null 
   const whole = profile?.trim() ?? "";
   return (said === "" || (said.length === 120 && whole.startsWith(said)) ? whole : said).slice(0, MODEL_MAX);
 }
+
+/** The model of a run's profile: as the profile says, else, where it is gone, its name when that is a model's (old ones were). */
+export const profileModelOf = (model: string | null | undefined, profile: string | null | undefined): string | null =>
+  model?.trim() ? model : profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/iu.test(profile) ? profile : null;
 
 /** A run as rows to add to the sums: one for each person it counts for. Together they are the run, exactly. */
 export function runRows(run: FinishedRun): TokenRow[] {

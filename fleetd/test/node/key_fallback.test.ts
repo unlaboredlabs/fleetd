@@ -59,6 +59,12 @@ test("a turn on a person's plan that hits its limit goes on on the workspace's k
   expect(await paid("s-falls", 2)).toEqual(["plan", "key"]);
 });
 
+test("a run on the machine's own Claude sign-in doesn't say what it ran on: what that bills isn't known", async () => {
+  await launch("s-machine", "p1", { prompt: "hi", claudeAccount: undefined });
+  await ended("s-machine");
+  expect(await paid("s-machine", 1)).toEqual([undefined]);
+});
+
 test("without the hub's leave, the limit ends the turn on the plan", async () => {
   await launch("s-stays", "p1", {});
   const run = await ended("s-stays");
