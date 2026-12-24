@@ -20,6 +20,7 @@ mod screens;
 mod settings;
 mod skills;
 mod time;
+mod vault;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
@@ -52,6 +53,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     fixture::poll(s, now, tx)
         | models::poll(s, now, tx)
         | ui::poll(s, now, tx)
+        | vault::poll(s, tx)
         | settings::admin::poll(s)
         | panel::poll(s, tx)
 }
@@ -100,6 +102,7 @@ fn main() {
             models::ALL,
             factory::ALL,
             time::ALL,
+            vault::ALL,
             pages::ALL,
             screens::ALL,
         ]
