@@ -372,14 +372,10 @@ impl Space {
             Command::Send {
                 bot,
                 client_id,
-                text,
-                reply_to,
-                files,
+                say,
             } => {
                 let me = self.me();
-                let mut message =
-                    self.outbox
-                        .put(&self.store, &bot, client_id, text, reply_to, files);
+                let mut message = self.outbox.put(&self.store, &bot, client_id, say);
                 message.person = (!me.id.is_empty()).then_some(me);
                 let message = Box::new(message);
                 self.say(Event::Message { bot, message });

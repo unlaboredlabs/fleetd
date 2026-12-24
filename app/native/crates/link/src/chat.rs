@@ -4,9 +4,10 @@ use std::borrow::Cow;
 
 use crate::json::Json;
 use crate::model::{
-    Author, Block, ChartKind, CheckItem, DiffFile, File, Image, Message, Part, Person, Quote, Relay,
+    Author, Block, BotId, ChartKind, CheckItem, DiffFile, File, Image, Mention, Message, Named,
+    Origin, Part, Person, Quote, Relay,
 };
-use crate::shapes::{Answered, Attachment, MessageIn, PartIn, PersonRef, State, Who};
+use crate::shapes::{Answered, Attachment, MentionIn, MessageIn, PartIn, PersonRef, State, Who};
 use crate::wire::Wire;
 use crate::words::{flat, plain, reply_of, unfenced};
 
@@ -176,6 +177,7 @@ pub fn message(
         client_id: m.client().filter(|_| mine).map(Into::into),
         waits: m.waiting,
         payer: m.payer,
+        mentions: m.mentions.into_iter().filter_map(MentionIn::read).collect(),
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
@@ -192,15 +194,30 @@ pub fn message(
             Relay::From
         });
         out.by = letter.to.clone().or(m.by.clone());
-    } else if let Some(from) = &m.from {
-        out.relay = Some(Relay::From);
-        out.by = Some(from.title.clone());
     } else {
-        out.by = m.by.clone();
+        out.by = match (&m.author, &m.from) {
+            (Who::Agent, Some(from)) => Some(format!("Lead of {}", from.title)),
+            (Who::Agent, None) => {
+                let by = m.by.as_deref().unwrap_or("unnamed");
+                Some(format!("Agent · {by}"))
+            }
+            _ => m.by,
+        };
+        out.from = m.from.map(|from| {
+            Box::new(Origin {
+                bot: BotId {
+                    machine: from.machine,
+                    project: from.project,
+                },
+                title: from.title,
+                message: from.message,
+            })
+        });
     }
     out.author = match m.author {
         Who::Lead => Author::Lead,
         Who::Human => Author::Human,
+        Who::Agent => Author::Agent,
         other => Author::Other(other.as_str().into()),
     };
     for a in m.attachments {
@@ -258,6 +275,22 @@ pub fn message(
     }
     out.id = m.id;
     out
+}
+
+impl MentionIn {
+    pub(crate) fn read(self) -> Option<Mention> {
+        Some(match (self.person, self.machine, self.project) {
+            (Some(id), ..) => Mention {
+                who: Named::Person(id),
+                name: self.name?,
+            },
+            (None, Some(machine), Some(project)) => Mention {
+                who: Named::Bot(BotId { machine, project }),
+                name: self.title?,
+            },
+            _ => return None,
+        })
+    }
 }
 
 fn quote(a: Answered) -> Quote {
@@ -698,6 +731,16 @@ pub mod tests {
             (relay.relay, relay.by.as_deref()),
             (Some(Relay::From), Some("Shop"))
         );
+        // A person's words that came by a mention are theirs, and the named bot's answer says whose it is.
+        let from = r#""mentionFrom":{"machineId":"devbox","projectId":"shop","title":"Shop","messageId":"m9"}"#;
+        let came = |author: &str| {
+            let m = format!(r#""author":"{author}","text":"x",{from}"#);
+            message(read(&m), &Nobody, |_, _| None)
+        };
+        let (person, bot) = (came("human"), came("agent"));
+        assert_eq!((person.relay, bot.relay), (None, None));
+        assert_eq!(bot.by.as_deref(), Some("Lead of Shop"));
+        assert_eq!(person.from.unwrap().message, "m9");
     }
 
     #[test]

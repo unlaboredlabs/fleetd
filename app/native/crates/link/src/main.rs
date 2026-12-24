@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use link::json::Obj;
-use link::model::{BotId, Command, Conn, Event, Message, Upload};
+use link::model::{BotId, Command, Conn, Event, Message, Say, Upload};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -119,9 +119,10 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
         "send" => Command::Send {
             bot: bot()?,
             client_id: b,
-            text: c,
-            reply_to: None,
-            files: Vec::new(),
+            say: Say {
+                text: c,
+                ..Say::default()
+            },
         },
         // file m/p <client id> <path>
         "file" => {
@@ -130,13 +131,14 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
             Command::Send {
                 bot: bot()?,
                 client_id: b,
-                text: String::new(),
-                reply_to: None,
-                files: vec![Upload {
-                    mime: link::files::mime(name, &bytes)?.into(),
-                    name: name.into(),
-                    bytes,
-                }],
+                say: Say {
+                    files: vec![Upload {
+                        mime: link::files::mime(name, &bytes)?.into(),
+                        name: name.into(),
+                        bytes,
+                    }],
+                    ..Say::default()
+                },
             }
         }
         "discard" => Command::Discard {

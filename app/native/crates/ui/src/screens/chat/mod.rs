@@ -8,6 +8,7 @@ pub(crate) mod code;
 pub(crate) mod composer;
 mod keys;
 pub(crate) mod markdown;
+mod names;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
@@ -19,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -70,6 +71,7 @@ pub struct State {
     /// A message has just come after all others.
     pub(crate) arrived: bool,
     edit: TextEdit,
+    names: names::Names,
     /// The bot `edit` holds the draft of.
     of: Option<BotId>,
     /// What goes with a draft, by bot.
@@ -107,6 +109,8 @@ impl super::Part for State {
 struct With {
     reply: Option<Quote>,
     files: Vec<Upload>,
+    /// Whom the draft names.
+    mentions: Vec<Mention>,
     error: Option<String>,
 }
 
@@ -160,7 +164,9 @@ impl State {
         self.flips.clear();
         self.rows.clear();
         self.version += 1;
-        self.edit = TextEdit::new(draft.map_or("", String::as_str));
+        let whom = self.with.get(bot).map_or(&[][..], |w| &w.mentions);
+        self.edit = names::edit(draft.map_or("", String::as_str), whom);
+        self.names = names::Names::default();
         self.of = Some(bot.clone());
     }
 
@@ -379,9 +385,13 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
     s.send(Command::Send {
         bot,
         client_id: key.to_string(),
-        text: m.text,
-        reply_to: m.reply_to,
-        files,
+        say: Say {
+            skills: names::skills(&s.screens.chat.names, &m.text),
+            text: m.text,
+            reply_to: m.reply_to,
+            files,
+            mentions: m.mentions,
+        },
     });
 }
 
@@ -400,7 +410,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
             client_id: key.to_string(),
         });
     }
-    s.screens.chat.edit = TextEdit::new(&m.text);
+    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
     composer::typed(s);
     if let Some(with) = composer::with(s) {
         with.reply = m.reply_to;
@@ -413,7 +423,6 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// The link's own way to save, which no press takes any more: `files::save_as` does.
 /// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
 /// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
@@ -430,6 +439,10 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
         older(s);
         s.screens.chat.goto = Some(id);
     }
+}
+
+pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
+    names::heard(s, heard);
 }
 
 fn older(s: &mut App) {
@@ -827,7 +840,7 @@ pub(super) fn capsule(t: &'static Theme, el: El) -> El {
             .radius(radius::PILL)
             .fill(t.raised)
             .border(1.0, t.glass_edge)
-            .hover_fill(t.raised.mix(t.text, 0.05))
+            .hover_fill(theme::toward(t.raised, t.text, 0.05))
             .hover_motion(QUICK, QUICK),
     )
 }

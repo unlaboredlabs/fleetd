@@ -1,13 +1,14 @@
 //! Markdown as the chat sets it: each block an element of its own, kept as long as its words are the same.
 
 use link::calls::plan::feed::pull_of;
-use rune::{El, GridTrack, Link, LinkPaint, PointerPress, Span, TextStyle, Tx, col, el, memo, rich, row, text};
+use link::model::Named;
+use rune::{El, GridTrack, Link, LinkPaint, PillStyle, PointerPress, Span, TextStyle, Tx, col, el, memo, rich, row, text};
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::code;
+use super::{code, names};
 use super::markdown::{Block, Item, Mark, Words};
 use crate::State;
 use crate::icons::{self, icon};
@@ -215,17 +216,27 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
     let (w, spaces) = aired(w);
     let mut spans = Vec::with_capacity(w.marks.len() + w.links.len());
     let mut struck = Vec::new();
+    let mut chips = Vec::new();
     for (r, mark) in &w.marks {
         let span = Span::new(r.start, r.end);
         match mark {
             Mark::Strong => spans.push(span.weight(600.0)),
             Mark::Italic => spans.push(span.italic()),
             Mark::Struck => struck.push((r.start, r.end, None)),
+            Mark::Named => {
+                spans.push(span.weight(500.0));
+                chips.push((r.clone(), chip(ink, 0.09, 0.13)));
+            }
+            Mark::Me => {
+                spans.push(span.weight(600.0));
+                chips.push((r.clone(), chip(ink, 0.15, 0.24)));
+            }
             Mark::Code => spans.push(span.mono().size(style.size * 0.87).bg(ink.code, 3.0)),
         }
     }
     let line = ink.link.alpha(0.4);
-    for (r, _) in &w.links {
+    let bot = |r: &Range<usize>| chips.iter().any(|(c, _)| c == r);
+    for (r, _) in w.links.iter().filter(|(r, _)| !bot(r)) {
         let span = Span::new(r.start, r.end).color(ink.link).underline(line);
         // The last span over a word is the one drawn: a link that is all code says both.
         let code = w.marks.iter().any(|(m, k)| *k == Mark::Code && m == r);
@@ -242,16 +253,20 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
         .selection_color(ink.select)
         .copy_breaks(1, 1)
         .min_w(0.0)
-        .max_w_full();
+        .max_w_full()
+        .pills(chips);
     for at in spaces {
         out = out.uncopied(at..at + 3);
     }
     if !w.links.is_empty() {
+        let bot = |r: &Range<usize>| w.marks.iter().any(|(m, k)| *k == Mark::Named && m == r);
         for (r, to) in &w.links {
-            let link = Link::new(r.clone(), to.clone())
-                .hover(LinkPaint::new().underline(ink.link))
-                .href(to.clone());
-            out = out.link(link);
+            let link = Link::new(r.clone(), to.clone());
+            out = out.link(if bot(r) {
+                link.hover(LinkPaint::new().bg(ink.text.alpha(0.06)))
+            } else {
+                link.hover(LinkPaint::new().underline(ink.link)).href(to.clone())
+            });
         }
         out = out.on_link(follow).link_menu(false).on_link_secondary(
             |s: &mut State, to: &str, at: PointerPress, _: &mut Tx| {
@@ -263,8 +278,22 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
     out
 }
 
+/// Someone's name in a sentence.
+fn chip(ink: Ink, fill: f32, ring: f32) -> PillStyle {
+    PillStyle::new()
+        .bg(ink.text.alpha(fill))
+        .fg(ink.text)
+        .ring(ink.text.alpha(ring), 1.0)
+        .radius(radius::XS)
+        .pad_x(4.0)
+        .margin_x(0.0)
+}
+
 /// Where a link leads: a pull request and a report open in the app, anything else in the browser.
 fn follow(s: &mut State, to: &str, tx: &mut Tx) {
+    if let Some(Named::Bot(bot)) = names::named(to) {
+        return s.open_chat(bot, None);
+    }
     let pull = match to.strip_prefix('#') {
         Some(number) => number.parse().ok().map(|n| (String::new(), n)),
         None => pull_of(to),

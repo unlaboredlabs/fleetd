@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
+use link::model::{Mention, Named};
 use rune_markdown::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
+
+use super::names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -10,6 +13,9 @@ pub enum Mark {
     Italic,
     Struck,
     Code,
+    /// Someone the message names, or me.
+    Named,
+    Me,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -61,9 +67,16 @@ pub fn read(text: &str) -> Vec<Block> {
 pub fn said(text: &str) -> Vec<Block> {
     let mut out = read(text);
     if text.contains('#') {
-        out.iter_mut().for_each(Block::pulls);
+        out.iter_mut().for_each(|b| b.each(&mut Words::pulls));
     }
     out
+}
+
+/// Those the message names, as chips: a bot's leads to its chat.
+pub fn named(blocks: &mut [Block], all: &[Mention], me: &str) {
+    if !all.is_empty() {
+        blocks.iter_mut().for_each(|b| b.each(&mut |w| w.named(all, me)));
+    }
 }
 
 /// The blocks up to `end`, and a task's tick met on the way. Words outside a paragraph (a tight list's) make their own.
@@ -371,15 +384,16 @@ fn is_machine(t: &str) -> bool {
 }
 
 impl Block {
-    fn pulls(&mut self) {
+    /// Each run of words in it, none of its code.
+    fn each(&mut self, run: &mut dyn FnMut(&mut Words)) {
         match self {
-            Block::Para(w) | Block::Head(w) => w.pulls(),
+            Block::Para(w) | Block::Head(w) => run(w),
             Block::List { items, .. } => {
-                items.iter_mut().flat_map(|i| &mut i.blocks).for_each(Block::pulls)
+                items.iter_mut().flat_map(|i| &mut i.blocks).for_each(|b| b.each(run));
             }
-            Block::Quote(inner) => inner.iter_mut().for_each(Block::pulls),
+            Block::Quote(inner) => inner.iter_mut().for_each(|b| b.each(run)),
             Block::Table { head, rows, .. } => {
-                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(Words::pulls)
+                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(run);
             }
             Block::Code { .. } | Block::Rule => {}
         }
@@ -387,6 +401,27 @@ impl Block {
 }
 
 impl Words {
+    /// Neither code nor a link.
+    fn bare(&self, range: &Range<usize>) -> bool {
+        let taken = |r: &Range<usize>| r.start < range.end && range.start < r.end;
+        let coded = self.marks.iter().any(|(r, m)| *m == Mark::Code && taken(r));
+        !coded && !self.links.iter().any(|(r, _)| taken(r))
+    }
+
+    fn named(&mut self, all: &[Mention], me: &str) {
+        for (at, i) in names::runs(&self.text, all) {
+            if !self.bare(&at) {
+                continue;
+            }
+            let who = &all[i].who;
+            let mark = if *who == Named::Person(me.into()) { Mark::Me } else { Mark::Named };
+            if let Named::Bot(_) = who {
+                self.links.push((at.clone(), names::id(who)));
+            }
+            self.marks.push((at, mark));
+        }
+    }
+
     fn pulls(&mut self) {
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         for (at, _) in self.text.match_indices('#') {
@@ -402,9 +437,7 @@ impl Words {
             let named = at.saturating_sub("PR ".len());
             let from = if self.text[..at].ends_with("PR ") && free(named) { named } else { at };
             let range = from..at + 1 + digits;
-            let taken = |r: &Range<usize>| r.start < range.end && range.start < r.end;
-            let coded = self.marks.iter().any(|(r, m)| *m == Mark::Code && taken(r));
-            if whole && free(from) && !coded && !self.links.iter().any(|(r, _)| taken(r)) {
+            if whole && free(from) && self.bare(&range) {
                 self.links.push((range, self.text[at..at + 1 + digits].to_string()));
             }
         }

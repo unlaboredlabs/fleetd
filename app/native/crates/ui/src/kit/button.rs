@@ -168,7 +168,7 @@ impl Button {
             Kind::Primary | Kind::Danger => {
                 let fill = fill.unwrap_or(t.accent_fill);
                 el = el
-                    .hover_fill(fill.mix(rune::Color::BLACK, 0.12))
+                    .hover_fill(theme::toward(fill, rune::Color::BLACK, 0.12))
                     .box_shadow(theme::drop(1.0, 2.0, 0.0, t.shadow.alpha(t.shadow.a * 0.6)));
             }
             Kind::Secondary => {

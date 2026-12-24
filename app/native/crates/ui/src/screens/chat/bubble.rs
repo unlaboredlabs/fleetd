@@ -1,6 +1,6 @@
 //! One message: who says it, what it answers, its bubbles and blocks, what stands beside them on hover.
 
-use link::model::{Author, Block, Bot, Image, Message, Part, Quote, Relay};
+use link::model::{Author, Block, Bot, Image, Mention, Message, Named, Part, Quote, Relay};
 use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 
 use super::markdown;
@@ -43,9 +43,14 @@ fn who(s: &State, m: &Message, l: &Look) -> Who {
         };
     }
     let bot = s.bots.iter().find(|b| s.open.as_ref() == Some(&b.id));
-    let by = m.by.as_deref().filter(|_| m.author != Author::Lead);
+    if let (Author::Agent, Some(by)) = (&m.author, &m.by) {
+        return Who {
+            name: by.clone(),
+            face: kit::person(l.t, by, 20.0),
+        };
+    }
     Who {
-        name: by.map_or_else(|| bot.map_or(String::new(), |b| b.title.clone()), Into::into),
+        name: bot.map_or(String::new(), |b| b.title.clone()),
         face: face_of(s, l, bot, Mood::Idle, 20.0),
     }
 }
@@ -116,6 +121,7 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     for f in &m.files {
         out = out.child(files::card(s, t, f, &key, l.still));
     }
+    out = out.children(met(s, m, l));
     if m.stopped {
         out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
     }
@@ -123,6 +129,49 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         out = out.child(unsent(t, &key, why));
     }
     out
+}
+
+/// Under a message: the other bots it went to, or the one whose chat it came from.
+fn met(s: &State, m: &Message, l: &Look) -> Option<El> {
+    let t = l.t;
+    let mut bots = Vec::new();
+    match &m.from {
+        Some(from) if m.author == Author::Human => {
+            bots.push((from.bot.clone(), &from.title, Some(from.message.clone())));
+        }
+        Some(_) => {}
+        None => bots.extend(m.mentions.iter().filter_map(|n| match &n.who {
+            Named::Bot(bot) => Some((bot.clone(), &n.name, None)),
+            Named::Person(_) => None,
+        })),
+    }
+    if bots.is_empty() {
+        return None;
+    }
+    let says = |words: &str| text(words.to_string()).font(theme::xs()).color(t.quiet);
+    let mut out = row().flex_wrap().max_w(l.wide).items_center().gap(4.0).pt(1.0).px(8.0);
+    out = out.child(says(if m.from.is_some() { "From" } else { "Sent to" }));
+    let last = bots.len() - 1;
+    for (i, (bot, title, message)) in bots.into_iter().enumerate() {
+        let known = s.bots.iter().find(|b| b.id == bot);
+        let title = known.map_or(title, |b| &b.title);
+        let link = row()
+            .key(format!("met.{}.{i}", super::rows::key(m)))
+            .items_center()
+            .gap(4.0)
+            .px(2.0)
+            .radius(radius::XS)
+            .hover(t.hover)
+            .role("link")
+            .label(format!("Open {title}"))
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .child(super::names::bot_face(s, l, &bot, 16.0))
+            .child(says(title).truncate())
+            .on_press(move |s: &mut State, _: &mut Tx| s.open_chat(bot.clone(), message.clone()));
+        out = out.child(row().max_w_full().child(link).children((i < last).then(|| says(","))));
+    }
+    Some(out)
 }
 
 struct Place<'a> {
@@ -290,8 +339,12 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
         );
     }
     let flips = &s.screens.chat.flips;
+    let me = |n: &Mention| n.who == Named::Person(s.me.id.clone());
+    let hailed = !m.mine && m.mentions.iter().any(me);
     let (ink, fill) = if m.mine {
         (Ink::mine(t, flips), t.accent_deep)
+    } else if hailed {
+        (Ink::page(t, flips), theme::toward(t.bubble, t.text, 0.04))
     } else {
         (Ink::page(t, flips), t.bubble)
     };
@@ -303,15 +356,13 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     } else {
         [top, big, big, foot]
     };
-    let read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
+    let mut read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
+    markdown::named(&mut read, &m.mentions, &s.me.id);
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
-    col()
-        .max_w(most)
-        .px(14.0)
-        .py(9.0)
-        .corners(corners)
-        .fill(fill)
+    let out = col().max_w(most).px(14.0).py(9.0).corners(corners).fill(fill);
+    let out = if hailed { out.border(1.0, t.text.alpha(0.15)) } else { out };
+    out
         .child(prose::blocks(ink, &format!("{id}."), &read, theme::body()))
         .children(reports)
 }

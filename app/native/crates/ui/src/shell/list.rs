@@ -281,7 +281,7 @@ fn time(l: &Drawn, b: &Bot, number: Option<usize>) -> Option<El> {
 }
 
 fn row_line(t: &Theme) -> Color {
-    t.quiet.mix(t.faint, 0.4)
+    theme::toward(t.quiet, t.faint, 0.4)
 }
 
 fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {

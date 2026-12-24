@@ -97,7 +97,15 @@ wire! {
 
     Remembered = "RememberedItem" { hold "hold": Option<String> }
     ImportCard = "VaultImportCard" { state "state": String }
-    Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String }
+    Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String, message "messageId": String }
+    /// A bot has a title, a person a name.
+    MentionIn = "ChatMention" {
+        machine "machineId": Option<String>,
+        project "projectId": Option<String>,
+        title "title": Option<String>,
+        person "personId": Option<String>,
+        name "name": Option<String>,
+    }
     Letter = "LeadText" { to "to": Option<String> }
 
     MessageIn = "ChatMessage" {
@@ -122,6 +130,7 @@ wire! {
         stopped "turnStopped": bool,
         failed "turnFailed": Option<String>,
         from "mentionFrom": Option<Origin>,
+        mentions "mentions": Vec<MentionIn>,
         letter "lead": Option<Letter>,
         waiting "waitingOn": Option<String>,
         payer "payerWait": Option<String>,

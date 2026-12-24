@@ -234,7 +234,7 @@ fn offers(s: &State, el: El, l: &Look, bot: &BotId, i: &Image) -> El {
         .center()
         .radius(radius::PILL)
         .fill(l.t.raised)
-        .hover_fill(l.t.raised.mix(l.t.text, 0.06))
+        .hover_fill(crate::theme::toward(l.t.raised, l.t.text, 0.06))
         .border(1.0, l.t.glass_edge_open)
         .cursor(rune::Cursor::Pointer)
         .role("button")
