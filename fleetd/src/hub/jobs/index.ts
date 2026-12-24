@@ -5,7 +5,7 @@ import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { projectSet } from "../vault/deliver.ts";
+import { envRows, notNamed } from "../vault/deliver.ts";
 import { vault } from "../vault/index.ts";
 import { openRawToHub } from "../vault/items.ts";
 
@@ -27,10 +27,15 @@ function record({ ack, ...job }: Row): JobRecord {
   return ack === "{}" ? job : { ...job, ack: JSON.parse(ack) };
 }
 
-function variable(hub: Hub, project: ProjectRef, name: string, jobId: string): Uint8Array {
+/** The caller's own variable `name`: one its sessions start with (its order's over its bot's), as vault_items lists. */
+function variable(hub: Hub, project: ProjectRef, order: string | undefined, name: string, jobId: string): Uint8Array {
   const service = vault(hub);
   service.requireOpen();
-  const row = projectSet(hub, project).get(name);
+  const row = envRows(hub, project, order).find((x) => x.envName === name);
+  if (!row && notNamed(hub, project, order).includes(name)) {
+    if (order === undefined) throw new ToolError("not_found", `${name} is kept for the orders that name it.`, "A job of an agent of such an order may use it.");
+    throw new ToolError("not_found", `${name} is kept for the orders that name it, and this one doesn't.`, "Tell your lead by name: it names the variable for an order with vault_share.");
+  }
   if (!row) throw new ToolError("not_found", "This bot has no such vault variable.");
   const value = service.store.open(row).value;
   if (!value) throw new ToolError("invalid", "The selected variable is empty.");
@@ -133,7 +138,8 @@ export class Jobs {
     ).map(record);
   }
 
-  async run(project: ProjectRef, request: unknown): Promise<JobRecord> {
+  /** `order`: the calling agent's order, whose variables its jobs may name besides the bot's. */
+  async run(project: ProjectRef, request: unknown, order?: string): Promise<JobRecord> {
     if (!this.port) throw new ToolError("invalid", "Jobs need fleetd's computers. This workspace has none connected.");
     const { attemptRef = crypto.randomUUID(), secretName, sealedSecret, setupSecretName, sealedSetupSecret, ...input } = validateJob(request);
     const bot = store(this.hub).projectGet(project);
@@ -141,10 +147,10 @@ export class Jobs {
     const existing = this.find(project, "attempt_ref", attemptRef);
     if (existing) return record(existing);
     const jobId = crypto.randomUUID();
-    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : setupSecretName ? variable(this.hub, project, setupSecretName, jobId) : undefined;
+    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : setupSecretName ? variable(this.hub, project, order, setupSecretName, jobId) : undefined;
     let secret: Uint8Array | undefined;
     try {
-      secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
+      secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, order, secretName, jobId) : undefined;
       const now = this.hub.clock.now();
       const admitted = this.hub.db.conn.query(`INSERT INTO model_free_jobs(job_id, machine_id, project_id, attempt_ref, state, size, created_at, deadline_ms)
         VALUES (?, ?, ?, ?, 'starting', ?, ?, ?) ON CONFLICT(machine_id, project_id, attempt_ref) DO NOTHING`)

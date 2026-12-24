@@ -22,7 +22,7 @@ import {
   openHub,
   openInvites,
   openWorkspace,
-  owners,
+  otherOwners,
   removePerson,
   revokeInvite,
   setPersonRole,
@@ -240,8 +240,8 @@ function setRole(db: Db, raw: string, role: HubRole): string {
   const id = personId(raw);
   const person = getPerson(db, id);
   if (!person || person.removedAt !== undefined) throw new Error(`no person ${id}`);
-  if (person.role === "owner" && role !== "owner" && owners(db) <= 1) {
-    throw new Error(`${person.name} is the workspace's only owner: make someone else an owner first`);
+  if (person.role === "owner" && role !== "owner" && otherOwners(db, id) === 0) {
+    throw new Error(`${person.name} is the workspace's only owner: make someone who has joined an owner first`);
   }
   const after = setPersonRole(db, id, role);
   if (!after) throw new Error(`no person ${id}`);

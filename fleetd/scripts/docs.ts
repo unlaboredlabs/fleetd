@@ -434,7 +434,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     [
       ["vault_items", "List the vault items it may use, never their values."],
       ["vault_store", "Save a secret it holds as a new variable of its bot, never showing the value."],
-      ["vault_share", "Share one of its bot's variables with other bots of the workspace, or stop."],
+      ["vault_share", "Share one of its bot's variables with other bots of the workspace, or stop; name a secret one for an order, or keep it for the orders that name it."],
       ["fill_credential", "Fill a login field from the vault, without seeing it."],
       ["fill_variable", "Fill a web field from a vault variable by name, without showing its value in chat or the recording."],
       ["request_sign_in", "Sign in to a site: from the vault, else through a secure form you fill in, saved to the vault."],

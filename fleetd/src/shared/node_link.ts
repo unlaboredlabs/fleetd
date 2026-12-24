@@ -183,6 +183,8 @@ export const CAP_LINK_DEFLATE = "link_deflate";
 export const CAP_GATED_TASK_RUN = "gated_task_run";
 export const CAP_MACHINE_RUN = "machine_run";
 export const CAP_GATED_RESUME = "gated_resume";
+/** Takes a `gated_run` entry's `sealed` value (gated_secret.ts): a Vault variable no file on the node holds. */
+export const CAP_GATED_SEALED = "gated_sealed";
 /** Takes `SessionLaunch.ahead`: claude starts with no run, and the launch's prompt goes in with the first send. */
 export const CAP_LAUNCH_AHEAD = "launch_ahead";
 /** Takes `SessionLaunch.confirmStart`: a launch ahead answers only once its session's process runs, else is refused. A

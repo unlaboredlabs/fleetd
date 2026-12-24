@@ -22,9 +22,11 @@ import { boxKey } from "../auth/box_key.ts";
 import { token } from "../onepassword/index.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { parseMs } from "../store/time.ts";
+import { given } from "./deliver.ts";
 import { fingerprintOf } from "./fields.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
-import { openRawToHub, openToHub, saveItem, sinkItem } from "./items.ts";
+import { deleteItem, openRawToHub, openToHub, saveItem, sinkItem } from "./items.ts";
+import { namedOnly } from "./share.ts";
 
 /** Order variables the hub delivers itself, under their request id: never adopted. */
 export const SYSTEM_ORDER_VARS: Record<string, string> = {
@@ -126,6 +128,45 @@ function sinkProject(hub: Hub, m: string, s: AdoptSink): ProjectRef | undefined 
   return key && at > 0 ? { machineId: key.slice(0, at), projectId: key.slice(at + 1) } : undefined;
 }
 
+/**
+ * Whether `name` in bot `r`'s file on `m`, with that fingerprint, is there because the vault put it there: another
+ * bot's variable that reaches `r` with that value, or a delivery to that file on record. Not `r`'s own to take in.
+ */
+function fromVault(hub: Hub, m: string, r: ProjectRef, name: string, fingerprint: string): boolean {
+  if (given(hub, r).get(name)?.meta.fingerprint === fingerprint) return true;
+  return (
+    hub.db.conn
+      .query(
+        `SELECT 1 FROM vault_deliveries d JOIN vault_items i ON i.item_id = d.item_id
+          WHERE d.machine_id = ? AND d.target = ? AND d.fingerprint = ? AND i.env_name = ?`,
+      )
+      .get(m, `project:${r.projectId}`, fingerprint, name) !== null
+  );
+}
+
+/**
+ * A bot's secret taken in from its node that another bot's variable reaching it gives too, value for value: the node
+ * held it because the vault had delivered it there. It goes to the trash, so the bot follows the one variable again;
+ * its agents get the same value for as long as that variable is theirs. One a person has since shared or kept for
+ * named orders stays. Returns how many went.
+ */
+export function dropCopies(hub: Hub): number {
+  const v = hubViewer(hub);
+  const adopted = vault(hub).store.select(
+    `kind = 'env' AND scope = 'project' AND json_extract(meta, '$.sink') IS NULL AND json_extract(meta, '$.usedBy') IS NULL
+       AND json_extract(meta, '$.source.kind') = 'adopted' AND json_extract(meta, '$.source.from') = 'project_env'`,
+    [],
+  );
+  let n = 0;
+  for (const row of adopted) {
+    if (!row.meta.secret || row.meta.fingerprint === undefined || namedOnly(row) || row.machineId === undefined || row.projectId === undefined) continue;
+    if (given(hub, { machineId: row.machineId, projectId: row.projectId }).get(row.envName ?? "")?.meta.fingerprint !== row.meta.fingerprint) continue;
+    deleteItem(hub, v, row.itemId, false);
+    n++;
+  }
+  return n;
+}
+
 /** Records a delivery the node already holds, so the first reconcile doesn't send it again. */
 function held(hub: Hub, row: ItemRow, m: string, target: string, fingerprint: string): void {
   hub.db.conn
@@ -215,6 +256,7 @@ export async function adopt(hub: Hub, m: string, ask?: () => Promise<Record<stri
         continue;
       }
       if (!x.secret) continue; // plain ones come from the hub's rows (migratePlain)
+      if (fromVault(hub, m, r, x.name, x.fingerprint)) continue;
       const row = saveItem(hub, v, { kind: "env", scope: "project", ...r, envName: x.name, secret: true, fields: { value: valueOf(hub, x.sealed, x.fingerprint) }, source: { kind: "adopted", from: "project_env" }, held: true }, "adopt");
       held(hub, row, m, `project:${x.projectId}`, x.fingerprint);
       if (hubRow?.fingerprint !== x.fingerprint) conflict(row, `${x.name}: the node held a value the workspace didn't record`);

@@ -30,8 +30,8 @@ export const unknownPerson = (id: string) =>
 
 /**
  * Removes `id` from the workspace, `by` the owner or admin who asked (absent: from the workspace's machine, by
- * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one. The person, and how many
- * devices were signed out.
+ * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one who can get in. The person,
+ * and how many devices were signed out.
  */
 export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Promise<{ person: Person; revoked: number }> {
   const all = people(hub);
@@ -39,7 +39,7 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
   if (!found || found.removedAt !== undefined) throw unknownPerson(id);
   if (found.role === "owner") {
     if (by !== undefined && by.role !== "owner") throw new ToolError("forbidden", "Only an owner removes an owner.", "Ask an owner.");
-    if (all.owners() <= 1) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone else an owner first.");
+    if (all.otherOwners(id) === 0) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone who has joined an owner first.");
   }
   const removed = all.remove(id);
   if (!removed) throw unknownPerson(id);
