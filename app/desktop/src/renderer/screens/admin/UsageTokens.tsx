@@ -283,6 +283,16 @@ export function Since({ usage }: { usage: WorkspaceUsageOutput }) {
   );
 }
 
+/** Runs that ended without telling their tokens: said, as the figures are too low by them. */
+export function MissingRuns({ n }: { n: number }) {
+  if (n === 0) return null;
+  return (
+    <Text size="xs" tone="quiet" title="What these runs took was never recorded in full, so the figures leave out what is missing.">
+      {`${count(n)} ${n === 1 ? "run" : "runs"} without full token figures`}
+    </Text>
+  );
+}
+
 // ---- where it goes ----------------------------------------------------------------------------------------------------
 
 type Dim = "model" | "work" | "bot" | "person";

@@ -17,7 +17,7 @@ import { Slowest } from "./Slowest";
 import { modelName } from "../../../shared/modelLabel";
 import { Columns } from "./UsageChart";
 import { Table, Two, useFold, type Head, type TableRow } from "./UsageTable";
-import { Headline, Kinds, NOT_A_BILL, Since, TokenChart, TokenHeadlines, TokensPending, Valued, WhereItGoes, named, useTokens } from "./UsageTokens";
+import { Headline, Kinds, MissingRuns, NOT_A_BILL, Since, TokenChart, TokenHeadlines, TokensPending, Valued, WhereItGoes, named, useTokens } from "./UsageTokens";
 import { ago } from "../../../shared/workspaces";
 import { PERIODS, allTokens, before, change, columnsOf, count, hours, idle, money, onCloud, ticks, tokens, usd, wait, type Better, type Period } from "../../../shared/usage";
 import s from "../settings/settings.module.css";
@@ -111,7 +111,10 @@ function Page({ usage: given, days }: { usage: WorkspaceUsageOutput; days: Perio
             <TokenChart t={t} measure={measure} lit={lit} />
             <span className={u.leadFoot}>
               <Kinds t={t.value.total} />
-              <Since usage={usage} />
+              <span className={u.notes}>
+                <MissingRuns n={usage.missingTokenRuns ?? 0} />
+                <Since usage={usage} />
+              </span>
             </span>
           </section>
           <WhereItGoes usage={usage} t={t.value} people={people} bots={bots} onPoint={setLit} />

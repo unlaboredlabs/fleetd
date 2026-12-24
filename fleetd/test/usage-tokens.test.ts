@@ -98,6 +98,16 @@ test("what the runner reported wins; a runner that says 0 for tokens it can't pr
   expect(usd({ model: "claude-opus-5-6", inputTokens: 1_000_000, costUsd: 0 })).toEqual([4]);
 });
 
+test("a run whose price can't be known counts its tokens without a value, unless its cost was reported", () => {
+  const told = { model: "gpt-6.3-astra", inputTokens: 300_000, runOutputTokens: 1_000, priceUnknown: true as const };
+  const [unknown] = runRows(run(told));
+  expect(unknown).toMatchObject({ input: 300_000, output: 1_000, reported: 2 });
+  expect(microOf(unknown!)).toBeUndefined();
+  expect(usd({ ...told, costUsd: 1.25 })).toEqual([1.25]);
+  const review = reviewUsage([{ model: "gpt-6.3-astra", profile: null, ms: 1_000, extra: JSON.stringify(told) }])!;
+  expect(review.lanes[0]).toMatchObject({ inputTokens: 300_000, costUsd: 0, noPrice: true });
+});
+
 test("a run on an added endpoint is worth what it reports, 0 included, and never a provider's price for a model of that name", () => {
   const model = "@k3f9x2ab/openai/gpt-6.2-sol";
   const told = { model, inputTokens: 1_000_000, cacheReadTokens: 500_000, runOutputTokens: 1_000, paid: "key" as const };
