@@ -129,6 +129,11 @@ fn on_page(s: &App) -> bool {
     super::shown(s) == Screen::Sessions
 }
 
+/// Whether a bot's couldn't be read.
+pub fn lost(s: &App, bot: &BotId) -> bool {
+    s.screens.sessions.failed.contains_key(bot)
+}
+
 /// Opens a screen: live while it runs, then its recording.
 pub fn show(s: &mut App, bot: &BotId, session: &str) {
     let from = super::shown(s);

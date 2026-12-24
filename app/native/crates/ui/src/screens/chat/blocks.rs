@@ -75,7 +75,7 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
 }
 
 /// The question says its answer at once; the answer goes as a message of yours.
-fn answer(s: &mut State, id: &str, quote: &Quote, said: &str, tx: &mut Tx) {
+pub(crate) fn answer(s: &mut State, id: &str, quote: &Quote, said: &str, tx: &mut Tx) {
     if let Some(m) = s.messages.iter_mut().find(|m| m.id == id)
         && let Some(part) = m.parts.get_mut(quote.part as usize)
         && let Some(Block::Ask { answered, .. }) = &mut part.block

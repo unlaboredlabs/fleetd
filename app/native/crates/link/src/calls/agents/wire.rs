@@ -283,6 +283,7 @@ pub(super) fn shapes() -> Vec<Shape> {
         Lane::shape(),
         AgentsIn::shape(),
         BoardIn::shape(),
+        super::simple::shape(),
         LettersIn::shape(),
         OrderPage::shape(),
         Work::shape(),

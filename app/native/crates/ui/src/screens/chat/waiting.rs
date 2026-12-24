@@ -63,7 +63,7 @@ fn approvals(items: &[&Item]) -> String {
 }
 
 /// The questions in a bubble's words: its list's items that ask, else one for a line that ends in a question.
-fn questions(words: &str, asks: bool) -> usize {
+pub(crate) fn questions(words: &str, asks: bool) -> usize {
     let mark = |line: &str| {
         line.split_whitespace()
             .any(|w| w.trim_end_matches(['*', '_', '`', ')', '"']).ends_with('?'))

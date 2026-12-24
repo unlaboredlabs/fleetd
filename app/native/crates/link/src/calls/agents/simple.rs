@@ -14,7 +14,12 @@ const PAGE: u64 = 100;
 wire! {
     /// How the lead marked a bubble of its own: a question, or none for all its question marks.
     ReplyIn = "ChatPart" { reply "reply": Option<String> }
-    MarksIn = "ChatMessage" { parts "parts": Vec<ReplyIn>, history "history": bool }
+    ScopeIn = "RememberedItem" { scope "scope": String }
+    MarksIn = "ChatMessage" { parts "parts": Vec<ReplyIn>, history "history": bool, remembered "remembered": Option<ScopeIn> }
+}
+
+pub(super) fn shape() -> Shape {
+    MarksIn::shape()
 }
 
 /// A message that waits for a person.
@@ -31,7 +36,7 @@ pub enum What {
     /// An approval, a secret or a sign-in; `text` is the message's.
     Card { item: Box<Item>, text: String },
     Import,
-    /// Something to remember, which an admin has to allow.
+    /// Something for the bot to remember, which an admin has to allow.
     Memory,
     /// Each bubble, and how it is marked: a question for sure, none, or not said.
     Says(Vec<(Part, Option<bool>)>),
@@ -47,7 +52,8 @@ impl Waits {
             let item = Box::new(Item::wire(item.json())?);
             What::Card { item, text: m.text }
         } else if m.remembered.is_some_and(|r| r.hold.as_deref() == Some("waiting")) {
-            What::Memory
+            // A person's own is theirs to allow, in the chat.
+            marks.remembered.filter(|r| r.scope == "project").map(|_| What::Memory)?
         } else if m.author == Who::Lead && !marks.history {
             let whole = m.parts.is_empty();
             let parts = chat::parts(&m.text, m.parts);

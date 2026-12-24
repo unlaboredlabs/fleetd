@@ -15,7 +15,7 @@ pub mod turn;
 pub mod viewer;
 #[cfg(test)]
 mod tests;
-mod waiting;
+pub(crate) mod waiting;
 
 pub(crate) use super::blocks::code;
 

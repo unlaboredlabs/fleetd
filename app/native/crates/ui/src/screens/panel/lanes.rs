@@ -7,7 +7,7 @@ use rune::{Align, Color, Cx, El, ScrollSpec, Shape, Side, Tx, canvas, col, el, r
 
 use super::look::Look;
 use super::words::{self, On, Tone};
-use super::{Tab, list};
+use super::{Tab, list, simple};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph_in};
 use crate::kit::{dot, said};
@@ -253,8 +253,8 @@ pub fn pill(s: &App, cx: &mut Cx<App>, wide: f32, beside: bool) -> Option<El> {
     mine.composer.set(wide);
     let bot = s.open.as_ref()?;
     let t = theme::of(cx);
-    let agents = list::mine(s, bot);
-    let warning = warning(s, bot);
+    // A simple bot's panel says nothing of agents, so its chat doesn't either.
+    let (agents, warning) = if simple::is(s) { Default::default() } else { (list::mine(s, bot), warning(s, bot)) };
     let step = step(s, bot);
     if agents.is_empty() && warning.is_none() && step.is_none() {
         return None;
@@ -288,7 +288,7 @@ pub fn pill(s: &App, cx: &mut Cx<App>, wide: f32, beside: bool) -> Option<El> {
         label.push("checks fail on main".into());
         dot(t.danger_fill, 7.0)
     });
-    let opens = !agents.is_empty() || warning.is_some() || letters(s, bot).is_some();
+    let opens = any(s);
     let el = capsule(t, row())
         .key(PILL)
         .label(label.join(", "))
@@ -318,7 +318,7 @@ pub fn pill(s: &App, cx: &mut Cx<App>, wide: f32, beside: bool) -> Option<El> {
 /// Whether the card, once open, has anything to show.
 pub fn any(s: &App) -> bool {
     let has = |bot| !list::mine(s, bot).is_empty() || warning(s, bot).is_some() || letters(s, bot).is_some();
-    shown(s) == Screen::Chat && s.open.as_ref().is_some_and(has)
+    shown(s) == Screen::Chat && !simple::is(s) && s.open.as_ref().is_some_and(has)
 }
 
 fn follow(place: Place) -> impl Fn(&mut App, &mut Tx) {
