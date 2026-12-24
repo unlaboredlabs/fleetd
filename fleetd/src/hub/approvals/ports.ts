@@ -86,7 +86,8 @@ export type OrderEnvSaved = {
 export type Action = { tool: string; summary: string; input: unknown; preview?: ToolPreview; site?: string };
 
 /** The checker's answer: a plain public read passes on its rule; anything else is its note. */
-export type Checked = { publicRead: true } | { note: CheckerNote };
+/** `later`: not now and no card, with what the lead is told (the person's own turn comes next, leads/own_turn.ts). */
+export type Checked = { publicRead: true } | { note: CheckerNote } | { later: string };
 
 /** The person who approved a proposed project, whose it becomes: their key's name and person. */
 export type ProposalApprover = { name: string; person?: PersonRef; direct?: boolean };
