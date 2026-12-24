@@ -132,11 +132,12 @@ pub fn main() -> Res<()> {
     let (mut painted, mut first) = (None, None);
     let mut last = Instant::now();
     let chat = w.chat();
+    let clicks = parts.iter().filter(|p| p.starts_with("click:")).count();
     // Pictures of a window that never stands still would go on past the seconds to watch.
     let until = parts
         .iter()
         .find_map(|p| p.strip_prefix("watch:")?.split(':').next()?.parse().ok())
-        .map(|from: f64| Duration::from_secs_f64((from - 2.0).max(0.0)));
+        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
         let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);
@@ -184,7 +185,7 @@ pub fn main() -> Res<()> {
             shown.ok_or("no chat")?
         ));
     }
-    if let Some(at) = parts.iter().find_map(|p| p.strip_prefix("click:")) {
+    for at in parts.iter().filter_map(|p| p.strip_prefix("click:")) {
         let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
         w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
         w.press(4, 5, 1)?;

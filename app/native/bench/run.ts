@@ -15,7 +15,7 @@ interface Scene {
   readonly program: string[];
   readonly env: Record<string, string>;
   /** The run with a reply streaming in: its extra environment, and seconds from its start until it surely streams. */
-  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly click?: string; readonly program?: string[] };
+  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly clicks?: string[]; readonly program?: string[] };
   /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
   readonly click?: string;
   /** Folders whose files leave the system's cache for a cold start. */
@@ -57,7 +57,9 @@ if (values.electron === true) {
     name: "today's app",
     program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
     env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
-    stream: { env: { FLEETD_FIXTURE: "stream-in-long" }, from: 9, click: "click:130,160" },
+    // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest. Today's
+    // app shows no word before the reply is whole, so this is what a chat costs while one is written, not the words' drawing.
+    stream: { env: { FLEETD_FIXTURE: "stream-in-long" }, from: 14, clicks: ["click:130,160", "click:666,817"] },
     click: "click:130,210",
     files: [dist, path.join(desktop, "out")],
   });
@@ -103,9 +105,9 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   const rest = await probe(scene, [...click, "rest"]);
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
   if (scene.stream === undefined) return all;
-  const { env, from, click: other, program = scene.program } = scene.stream;
+  const { env, from, clicks = [], program = scene.program } = scene.stream;
   const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
-  const stream = await times(3, () => probe({ ...scene, program }, [...(other === undefined ? [] : [other]), `watch:${String(from)}:4`], env));
+  const stream = await times(3, () => probe({ ...scene, program }, [...clicks, `watch:${String(from)}:4`], env));
   return { ...all, ...hands, ...stream };
 };
 
