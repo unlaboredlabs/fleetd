@@ -14,7 +14,7 @@ import type { HubId } from "../../../shared/hubs";
 import { AppFrame, Arriving, preloadable, preloadWhenIdle, toast, TopBar, usePhone, useShownYet } from "../../ui";
 import { PaletteHost, useCommands, type Command } from "../palette";
 import { ConnectionsHost } from "../connections/ConnectionsHost";
-import { AppAnalytics } from "../../src/analytics";
+import { AppAnalytics, useAnalytics } from "../../src/analytics";
 import { useMetricsSupport } from "../factory/support";
 import { useDockBadge, useMainProcess, useMenuState, useModHeld, useNotifications } from "./effects";
 import { useHubState } from "./hubFeed";
@@ -51,6 +51,9 @@ import { onWeb } from "../../src/web";
 // chunk of its own, loaded once the first chat has shown.
 const MovedBanner = preloadable(() => import("../admin/MoveToCloud").then((m) => m.MovedBanner));
 preloadWhenIdle(MovedBanner);
+// Masked replays and their question, only where fleetd's cloud lets usage be shared: a chunk loaded once the first chat
+// has shown.
+const Replays = preloadable(() => import("../../src/replay/Replays").then((m) => m.Replays));
 // New bot's flow and its commands draw nothing until asked for: a chunk, the desktop's at once, the web's once the chat
 // has shown.
 const NewBot = preloadable(() => import("../projects").then((m) => m.NewBot));
@@ -369,6 +372,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
   // Settings opens over Get started too, which links to it (Connect Claude): it has the window to itself, not the sheet.
   const settings = sheet && (chrome || screen.id === "start");
 
+  const { on: shares } = useAnalytics(scope);
+  // The only screens a masked replay may show; Settings only as this same workspace's.
+  const replayed = sheet ? (route.tab === "general" && sheetHub.id === route.at ? "settings/general" : null) : shown.id === "factory" || shown.id === "time" ? shown.id : shown.id === "project" && listed && !unseen ? "chat" : null;
+
   const go = useCallback((next: Screen) => navigate(next), []);
   const goTo = (p: Placed) => go({ id: "project", project: routeOf(p), message: null, at: p.hub });
   const step = (by: 1 | -1) => {
@@ -530,6 +537,11 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
             {chrome && movedBanner ? (
               <Suspense fallback={null}>
                 <MovedBanner />
+              </Suspense>
+            ) : null}
+            {chrome && movedBanner && shares ? (
+              <Suspense fallback={null}>
+                <Replays hub={scope} screen={replayed} chat={replayed === "chat" ? chatKey : null} />
               </Suspense>
             ) : null}
           </div>
