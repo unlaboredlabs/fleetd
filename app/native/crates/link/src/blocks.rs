@@ -198,7 +198,8 @@ pub fn read(b: Json<'_>) -> Option<Block> {
             let number = |key: &str| b.get(key).and_then(Json::u64).unwrap_or(0);
             let (attachment, name) = (word(b, "attachmentId")?.into_owned(), text("name"));
             let caption = text("caption");
-            if kind == "image" {
+            // A clip is a moving picture where the workspace takes no video.
+            if kind == "image" || (kind == "clip" && text("mime").starts_with("image/")) {
                 Block::Image {
                     image: Image {
                         attachment,

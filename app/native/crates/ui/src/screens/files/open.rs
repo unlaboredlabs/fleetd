@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use link::calls::files::{Doc, Looked, Sent, Show, To, Trouble};
+use link::calls::files::{Artifact, Ask, Doc, Looked, Sent, Show, To, Trouble};
 use link::model::BotId;
 use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 
@@ -120,12 +120,26 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     }
     let head = head(cx).child(title(cx, &this.title)).child(tools);
     let words = if this.format == "html" {
-        list::note(t, "This report is a web page. This app can’t show it yet.")
+        web(cx, &r.of)
     } else {
         page(s, cx, &format!("artifact.{name}"), &r.words)
     };
-    let trouble = got.trouble.as_ref().map(|e| failed(cx, "that version", e));
+    // What was read last stands while the link is down.
+    let stands = version.is_none_or(|v| v == this.version);
+    let trouble = got.trouble.as_ref().filter(|e| !(stands && **e == Trouble::Offline));
+    let trouble = trouble.map(|e| failed(cx, "that version", e));
     col().w_full().grow(1.0).min_h(0.0).child(head).children(trouble).child(words)
+}
+
+/// A report that is a web page: the browser shows it, held apart there (link: calls/files/web.rs).
+fn web(cx: &Cx<App>, of: &Arc<Artifact>) -> El {
+    let says = "This report is a web page. It opens in your browser, where it can run but not load or send anything.";
+    let of = of.clone();
+    let press = move |s: &mut App, _: &mut Tx| s.send(Ask::Page(of.clone()).into());
+    let open = button(cx, "files.browser", "Open in browser", Kind::Primary, press).icon(&icons::EXTERNAL_LINK);
+    let words = text(says).font(theme::md()).color(theme::of(cx).quiet);
+    let place = col().w_full().padding(16.0).gap(12.0).items_start();
+    place.child(words.wrap()).child(open.build())
 }
 
 fn versions(s: &App, now: i64, h24: bool) -> Vec<Item> {
