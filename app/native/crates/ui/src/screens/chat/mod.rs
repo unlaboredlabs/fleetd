@@ -118,6 +118,7 @@ impl State {
         self.missed = 0;
         self.went = false;
         self.viewing = None;
+        self.pictures.leave();
         self.near = 0..0;
         self.sight = 0..0;
         self.inside = false;
@@ -301,7 +302,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
     let empty = s.screens.chat.heard && s.messages.is_empty();
     let body = if empty {
-        nothing_yet(bot, &look, cx)
+        nothing_yet(s, bot, &look, cx)
     } else {
         conversation(s, cx, look, dock)
     };
@@ -329,7 +330,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
     let day = words::day(look.now);
-    let env = (look.t.dark, look.h24, look.wide.to_bits(), day);
+    let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits());
     let build = move |s: &App, i: usize| {
         let chat = &s.screens.chat;
         let Some(&at) = chat.rows.get(i) else {
@@ -523,7 +524,7 @@ fn wake(s: &App, l: &Look) -> El {
         .pb(2.0)
         .role("status")
         .label(format!("{name} is working"))
-        .child(bubble::face_of(l, bot, Mood::Working, 36.0))
+        .child(bubble::face_of(s, l, bot, Mood::Working, 36.0))
         .child(text("Working…").font(theme::md()).color(t.quiet).a11y_hidden())
 }
 
@@ -547,7 +548,7 @@ const STARTERS: [&str; 3] = [
     "Explain how this bot's code is put together.",
 ];
 
-fn nothing_yet(bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
+fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
     let t = l.t;
     let starters = STARTERS.iter().map(|words| {
         row()
@@ -576,7 +577,7 @@ fn nothing_yet(bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
             .w_full()
             .max_w(480.0)
             .items_center()
-            .child(bubble::face_of(l, Some(bot), Mood::Idle, 64.0))
+            .child(bubble::face_of(s, l, Some(bot), Mood::Idle, 64.0))
             .child(
                 text("What would you like to do?")
                     .font(theme::xl().strong())
@@ -618,7 +619,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         .on_press(move |s: &mut App, _: &mut Tx| {
             s.menu = Some(crate::shell::bot_menu_under(key, &id, &title));
         })
-        .child(bubble::face_of(l, Some(bot), crate::shell::mood(bot), 20.0))
+        .child(bubble::face_of(s, l, Some(bot), crate::shell::mood(bot), 20.0))
         .child(
             text(bot.title.clone())
                 .font(theme::md().medium())

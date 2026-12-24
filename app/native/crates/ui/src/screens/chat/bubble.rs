@@ -19,7 +19,11 @@ struct Who {
     face: El,
 }
 
-pub(super) fn face_of(l: &Look, bot: Option<&Bot>, mood: Mood, size: f32) -> El {
+pub(super) fn face_of(s: &State, l: &Look, bot: Option<&Bot>, mood: Mood, size: f32) -> El {
+    let own = bot.and_then(|b| s.screens.chat.pictures.portrait(b.picture.as_ref(), size));
+    if let Some(own) = own {
+        return own;
+    }
     let look = bot.map_or_else(
         || face::Look::new("", "", ""),
         |b| face::Look::new(&b.id.to_string(), &b.color, &b.shape),
@@ -31,14 +35,17 @@ fn who(s: &State, m: &Message, l: &Look) -> Who {
     if let Some(p) = &m.person {
         return Who {
             name: p.name.clone(),
-            face: kit::person(l.t, &p.name, 20.0),
+            face: {
+                let own = s.screens.chat.pictures.portrait(p.picture.as_ref(), 20.0);
+                own.unwrap_or_else(|| kit::person(l.t, &p.name, 20.0))
+            },
         };
     }
     let bot = s.bots.iter().find(|b| s.open.as_ref() == Some(&b.id));
     let by = m.by.as_deref().filter(|_| m.author != Author::Lead);
     Who {
         name: by.map_or_else(|| bot.map_or(String::new(), |b| b.title.clone()), Into::into),
-        face: face_of(l, bot, Mood::Idle, 20.0),
+        face: face_of(s, l, bot, Mood::Idle, 20.0),
     }
 }
 
@@ -473,7 +480,7 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
     let quiet = |words: String| text(words).font(theme::xs().medium()).color(t.quiet).nowrap();
     label = label
         .child(quiet(says))
-        .child(face_of(l, bot, Mood::Idle, 16.0))
+        .child(face_of(s, l, bot, Mood::Idle, 16.0))
         .child(quiet(name))
         .on_press(move |s: &mut State, _: &mut Tx| s.screens.chat.flip(&key));
     let body = open.then(|| {

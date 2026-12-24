@@ -73,11 +73,14 @@ impl State {
                 self.workspaces = all;
                 self.workspace = current;
                 self.me = me;
+                self.meet(self.me.picture.clone());
             }
             Event::Sections(sections) => self.sections = sections,
             Event::Bots(bots) => {
                 self.bots = bots;
                 self.known = true;
+                let worn: Vec<_> = self.bots.iter().map(|b| b.picture.clone()).collect();
+                worn.into_iter().for_each(|p| self.meet(p));
                 crate::screens::chat::refresh(self);
             }
             Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
@@ -104,6 +107,11 @@ impl State {
                 self.put(*message);
                 crate::screens::chat::refresh(self);
             }
+            Event::Gone { bot, seqs } if self.open.as_ref() == Some(&bot) => {
+                self.messages
+                    .retain(|m| m.seq == 0 || !seqs.contains(&m.seq));
+                crate::screens::chat::refresh(self);
+            }
             Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
                 if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
                     m.text.push_str(&append);
@@ -119,9 +127,17 @@ impl State {
         }
     }
 
+    /// Asks for a person's or a bot's picture, the first time they are met.
+    fn meet(&mut self, picture: Option<String>) {
+        if let Some(ask) = self.screens.chat.pictures.unmet(picture.as_ref()) {
+            self.send(ask);
+        }
+    }
+
     /// The hub's messages by their number, then what is on its way in the order it was sent. The hub's answer to one of
     /// those takes its place among the others.
     pub(crate) fn put(&mut self, message: Message) {
+        self.meet(message.person.as_ref().and_then(|p| p.picture.clone()));
         self.screens.chat.touched(&message, false);
         let sent = self.messages.partition_point(|m| m.seq != 0);
         let same = |m: &Message| m.client_id.is_some() && m.client_id == message.client_id;
