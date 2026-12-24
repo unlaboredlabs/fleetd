@@ -29,3 +29,19 @@ export function every(hub: Hub, what: string, ms: number, step: () => Promise<vo
     }
   })();
 }
+
+/**
+ * Runs `pass` again and again until `signal` aborts or it answers "done". One that throws is logged and tried again a
+ * second later, so a loop outlives what a full disk refused it, and does it once there is room.
+ */
+export async function keepRunning(what: string, signal: AbortSignal, pass: () => Promise<"done" | void>): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      if ((await pass()) === "done") return;
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error(`${what} failed, trying again:`, error);
+      await pause(1_000, signal);
+    }
+  }
+}

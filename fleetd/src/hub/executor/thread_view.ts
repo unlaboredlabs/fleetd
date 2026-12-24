@@ -159,10 +159,14 @@ export function omittedOutputs(view: ThreadView, ids: string[]): string[] {
   });
 }
 
-/** Newest-first actions with their item ids. */
-export function actionsOf(view: ThreadView, limit: number, failedOnly: boolean): [string, Action][] {
+/** Whether the item is a step the agent took: not a retry, an error or a thought, which a failing model call leaves too. */
+const isStep = ({ kind }: ThreadItem) => kind.type === "command" || kind.type === "file_change" || (kind.type === "tool" && kind.toolName !== "Thinking");
+
+/** Newest-first actions with their item ids; `stepsOnly`: the steps the agent took alone. */
+export function actionsOf(view: ThreadView, limit: number, failedOnly: boolean, stepsOnly = false): [string, Action][] {
   const out: [string, Action][] = [];
   for (const item of view.items.values()) {
+    if (stepsOnly && !isStep(item)) continue;
     const a = toAction(item);
     if (a && (!failedOnly || a.failed)) out.push([item.id, a]);
   }

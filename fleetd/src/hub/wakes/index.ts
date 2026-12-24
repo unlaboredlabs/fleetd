@@ -2,11 +2,13 @@
 // through the write queue so a wake for an offline machine waits for it. One scheduler sleeps until the earliest active
 // wake is due. A firing is a turn, so one whose thread the usage layer holds stays due until the hold clears.
 import type { MachineId, ThreadId, Wake, WakeCatchUp, WakeSchedule, WakeState, WakeTarget } from "../../shared/contracts.ts";
+import { diskFull } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { bindInput } from "../leads/inputs.ts";
 import { currentTaskThread } from "../leads/order_account.ts";
 import { queuePorts } from "../leads/seams.ts";
+import { keepRunning } from "../serve/every.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { LATE_AFTER_MS, nextRun, ScheduleError, validate } from "./schedule.ts";
@@ -229,6 +231,7 @@ export class Wakes {
     try {
       result = { ok: true, sent: await ports.send(thread(wake.target), message, `wake:${wake.wakeId}:${n}`, wake.wakeId) };
     } catch (error) {
+      if (diskFull(error)) throw error;
       result = { ok: false, error };
     }
     this.advance({ ...moved, lastFiredAt: isoMs(now) }, next, n);
@@ -293,9 +296,9 @@ export class Wakes {
   }
 
   /** Sleeps until the earliest active wake is due, or until a wake is set or cancelled. */
-  private async scheduler(): Promise<void> {
+  private scheduler(): Promise<void> {
     const stop = this.hub.shutdown.signal;
-    while (!stop.aborted) {
+    return keepRunning("the wakes' scheduler", stop, async () => {
       const row = this.hub.db.all<{ wake_id: string; data: string; fired: number; next_run_ms: number }>(
         `SELECT wake_id, data, fired, next_run_ms FROM wakes
          WHERE state = 'active' AND next_run_ms IS NOT NULL AND wake_id NOT IN (SELECT value FROM json_each(?1))
@@ -315,16 +318,17 @@ export class Wakes {
           stop.addEventListener("abort", done);
         });
         this.wakeUp = undefined;
-        continue;
+        return;
       }
-      if (!row) continue;
+      if (!row) return;
       try {
         await this.fire(decode(row.data), row.fired, false);
       } catch (error) {
+        if (diskFull(error)) throw error;
         // Retiring it keeps one broken row from spinning the scheduler.
         console.error(`wake ${row.wake_id} firing failed; wake retired:`, error);
         this.hub.db.conn.query("UPDATE wakes SET state = 'done', next_run_ms = NULL WHERE wake_id = ?").run(row.wake_id);
       }
-    }
+    });
   }
 }
