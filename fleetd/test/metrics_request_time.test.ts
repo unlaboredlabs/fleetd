@@ -415,6 +415,9 @@ describe("metrics_get hub integration & CLI", () => {
       expect(out.tiles.orderToMerged.medianMs).toBe(20 * MIN);
       expect(out.tiles.orderToMerged.p90Ms).toBe(30 * MIN);
 
+      // Each landed change names its order: the PR's own title is another thing.
+      expect(out.merges.map((m) => m.workstreamTitle)).toEqual(Array(3).fill("Ship checkout redesign"));
+
       // Per-order request time sees BOTH done human orders (1h research + 3h multi-merge -> median 2h, p90 3h).
       expect(out.requests).toBeDefined();
       const req = out.requests!;

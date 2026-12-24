@@ -16684,6 +16684,10 @@
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "workstreamTitle": {
+          "description": "The order's own title; `title` is the PR's. Absent with no order, and from older services.",
+          "type": "string"
         }
       },
       "required": [
@@ -26866,6 +26870,10 @@
         "compare": {
           "$ref": "#/$defs/Period"
         },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
         "scope": {
           "$ref": "#/$defs/TimeScope"
         },
@@ -26893,6 +26901,10 @@
         },
         "next": {
           "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the findings were narrowed to; absent without one, and from services that can't narrow them."
         },
         "truncated": {
           "type": "boolean"
@@ -27029,6 +27041,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "check": {
+          "description": "Only the runs of this CI check, by its exact name.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
+        "ids": {
+          "description": "Only these spans, as a finding or a path names them; `rule` is then not needed.",
+          "items": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
         "kinds": {
           "items": {
             "$ref": "#/$defs/SpanKind"
@@ -27036,6 +27068,11 @@
           "maxItems": 64,
           "minItems": 1,
           "type": "array"
+        },
+        "label": {
+          "description": "Only spans with exactly this label; with `rule: \"slow_commands\"`, every run of that command.",
+          "maxLength": 500,
+          "type": "string"
         },
         "limit": {
           "default": 200,
@@ -27075,6 +27112,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the spans were narrowed to; absent without one, and from services that can't narrow them."
         },
         "spans": {
           "items": {

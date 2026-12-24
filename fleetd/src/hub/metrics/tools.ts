@@ -538,6 +538,12 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   };
   const curPipes = pipeOf(cur);
   const prevPipes = prevKnown ? pipeOf(prevRows) : undefined;
+  // Read fresh each time (an order can be renamed), so never kept on the cached merge items.
+  const titles = new Map<string, string>();
+  for (const o of orderRows) {
+    const title = o.title === undefined ? undefined : compute.line(compute.headUtf16(o.title, 200), 200);
+    if (title) titles.set(o.workstreamId, title);
+  }
   const mergesOut: import("../../shared/contracts.ts").MetricsMerge[] = [];
   let mergesTotal = 0;
   for (let i = 0; i < cur.length; i++) {
@@ -553,7 +559,8 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
       mergesTotal++;
       const pipe = r.changeId === undefined ? undefined : pipeFor(r.changeId);
       const hasPipe = pipe?.known === true && r.route === "train";
-      if (samePrTouches && !hasPipe) {
+      const workstreamTitle = base.workstreamId === undefined ? undefined : titles.get(base.workstreamId);
+      if (samePrTouches && !hasPipe && workstreamTitle === undefined) {
         mergesOut.push(base);
       } else {
         const touches = samePrTouches
@@ -562,6 +569,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
         mergesOut.push({
           ...base,
           touches,
+          ...(workstreamTitle === undefined ? {} : { workstreamTitle }),
           ...(hasPipe ? { pipeline: pipeline.item(pipe!) } : {}),
         });
       }
