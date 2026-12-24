@@ -12,13 +12,11 @@ pub struct State {}
 impl Part for State {}
 
 /// What the link says.
-pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
+pub(crate) fn heard(_: &mut App, _: Heard) {
 }
 
 /// The same, about skills.
-pub(crate) fn learned(_: &mut App, heard: link::calls::skills::Heard) {
-    match heard {}
+pub(crate) fn learned(_: &mut App, _: link::calls::skills::Heard) {
 }
 
 /// Automations of the open bot, as a page of Settings.
