@@ -18,7 +18,7 @@ pub enum Dot {
 }
 
 pub fn dot(b: &Bot) -> Dot {
-    match (b.needs_you, b.unread) {
+    match (b.waits(), b.unread) {
         (true, _) => Dot::You,
         (_, 1..) => Dot::New,
         _ => Dot::None,
@@ -109,7 +109,7 @@ fn sort(shell: &Shell, rows: &mut [(&Bot, &str)]) {
         rows.sort_by_cached_key(|(b, _)| (b.title.to_lowercase(), b.id.clone()));
     } else {
         rows.sort_by(|(a, _), (b, _)| {
-            (b.needs_you.cmp(&a.needs_you))
+            (b.waits().cmp(&a.waits()))
                 .then(b.at.cmp(&a.at))
                 .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| a.id.cmp(&b.id))
@@ -185,6 +185,9 @@ mod tests {
             ..State::default()
         };
         assert_eq!(said(&s), "b d c e a");
+        s.bots[4].blocked = true;
+        assert_eq!(said(&s), "e b d c a");
+        s.bots[4].blocked = false;
         s.bots[0].needs_you = true;
         s.bots[2].pin = Some(1);
         s.bots[3].pin = Some(0);

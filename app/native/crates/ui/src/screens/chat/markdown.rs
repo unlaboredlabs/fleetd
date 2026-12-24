@@ -53,7 +53,9 @@ impl Words {
         if found.is_empty() {
             return;
         }
-        self.marks.retain(|(o, m)| *m != Mark::Code || !found.iter().any(|(r, _)| r == o));
+        // A decision keeps its id, and so the look of code it was written in.
+        let renamed = |o: &Range<usize>| found.iter().any(|(r, n)| r == o && all[r.clone()] != **n);
+        self.marks.retain(|(o, m)| *m != Mark::Code || !renamed(o));
         let mut text = String::with_capacity(all.len() + 32 * found.len());
         let (mut from, mut put) = (0, Vec::with_capacity(found.len()));
         for (at, name) in &found {

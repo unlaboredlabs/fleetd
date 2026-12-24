@@ -1,5 +1,6 @@
 use super::*;
 use crate::calls::trial::Trial;
+use crate::conn::CallError;
 
 fn bot(name: &str) -> BotId {
     BotId {
@@ -218,6 +219,31 @@ fn a_rule_is_undone_and_its_change_read_again() {
     assert!(input.ends_with(r#""messageId":"M9","item":0}"#), "{input}");
     t.answer("memory_get", &read(true));
     assert!(undone(&t));
+}
+
+#[test]
+fn what_the_workspace_did_not_take_as_seen_waits_again() {
+    let mut t = Trial::<Area>::default();
+    let look = Look {
+        message: "m7".into(),
+        at: 0,
+        reason: String::new(),
+    };
+    let ask = |aside| Ask::Look {
+        bot: bot("p"),
+        look: look.clone(),
+        aside,
+    };
+    t.ask(ask(false));
+    let input = t.answer("chat_nudge_clear", "{}");
+    assert!(input.ends_with(r#""messageId":"m7"}"#), "{input}");
+    t.ask(ask(true));
+    let input = t.answer("chat_nudge_clear", "{}");
+    assert!(input.ends_with(r#""messageId":"m7","dismissed":true}"#), "{input}");
+    assert!(t.table.said.is_empty());
+    t.ask(ask(false));
+    t.refuse("chat_nudge_clear", CallError::offline());
+    assert!(matches!(t.table.said.last(), Some(Heard::Unseen(l)) if *l == look));
 }
 
 #[test]

@@ -304,6 +304,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
         }
         Heard::Undone(undo, item, got) => feed::undone(s, &undo, item, got),
+        Heard::Unseen(look) => super::chat::waiting::unseen(s, &look),
     }
 }
 

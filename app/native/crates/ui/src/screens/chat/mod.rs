@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
+use link::calls::agents::Status;
 use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
@@ -79,6 +80,15 @@ pub struct State {
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
     shown: Option<String>,
     hidden: Option<String>,
+    /// The messages to look at that were, until the workspace knows; and the one in view, since when.
+    looked_at: Vec<link::model::Look>,
+    looking: Option<(link::model::Look, f64)>,
+    /// Those the workspace didn't take: they stand until one is pressed, and aren't sent again by themselves.
+    refused: Vec<link::model::Look>,
+    /// The window has the keyboard: what is in view is seen.
+    pub(crate) attended: std::cell::Cell<bool>,
+    /// Why the open bot is blocked, for which the workspace's bill was asked for.
+    billed: Option<String>,
     /// A message ringed for a moment after it was jumped to.
     marked: Option<String>,
     until: Option<f64>,
@@ -110,6 +120,9 @@ pub struct State {
     /// The bot's turn answers a message of mine, and I have asked it to stop.
     pub own: bool,
     stopping: bool,
+    parked: bool,
+    /// Why the last Stop stopped nothing.
+    unstopped: Option<String>,
     pub beside: beside::Beside,
     pub pictures: picture::Pictures,
 }
@@ -117,7 +130,7 @@ pub struct State {
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
     fn offers(s: &crate::State) -> Vec<super::Offer> {
-        waiting::offer(s).into_iter().collect()
+        waiting::offers(s)
     }
 }
 
@@ -180,6 +193,7 @@ impl State {
         self.went = false;
         self.own = false;
         self.stopping = false;
+        self.unstopped = None;
         self.beside.open();
         self.viewing = None;
         self.pictures.leave();
@@ -203,9 +217,12 @@ impl State {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
     }
 
-    /// It wasn't asked to stop after all: it can be again.
-    pub(crate) fn unstopped(&mut self) {
+    /// It wasn't asked to stop after all: it can be again. Says whether the reason shows at the message box.
+    pub(crate) fn unstopped(&mut self, why: &str) -> bool {
         self.stopping = false;
+        let shows = self.own || self.parked;
+        self.unstopped = shows.then(|| why.to_string());
+        shows
     }
 
     /// A message was put in place or changed.
@@ -298,6 +315,7 @@ pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
     let working = open_bot(s).is_some_and(|b| b.working);
+    let parked = open_bot(s).is_some_and(|b| parked(s, b));
     let waits = beside::look(s);
     let simple = is_simple(s);
     let screens = super::sessions::asks(s);
@@ -305,7 +323,9 @@ pub(crate) fn refresh(s: &mut App) {
     let wake = chat.beside.row();
     // On its own turns (an agent's news) there is nothing of mine to stop.
     chat.own = working && (chat.own || waits);
-    chat.stopping &= working;
+    chat.parked = parked;
+    chat.stopping &= working || parked;
+    chat.unstopped = chat.unstopped.take().filter(|_| working || parked);
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
     let mut rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake, simple);
@@ -325,6 +345,7 @@ pub(crate) fn refresh(s: &mut App) {
     }
     files::wanted(s);
     ids::wanted(s);
+    waiting::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -336,6 +357,7 @@ pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.screens.chat.hail = false;
         tx.focus(composer::FIELD, false);
     }
+    waiting::tick(s, now, tx);
     beside::tick(s, now, tx)
 }
 
@@ -345,16 +367,26 @@ pub(crate) fn arm(s: &mut App, tx: &mut Tx) {
 
 /// Ends the open bot's turn, and its agents'. It stays asked for until the turn is over.
 pub(crate) fn stop(s: &mut App) {
-    if let Some(bot) = open_bot(s).filter(|b| b.working).map(|b| b.id.clone())
-        && !std::mem::replace(&mut s.screens.chat.stopping, true)
-    {
+    if let Some(bot) = stoppable(s).map(|b| b.id.clone()) {
+        s.screens.chat.stopping = true;
+        s.screens.chat.unstopped = None;
         s.send(Command::Stop(bot));
     }
 }
 
 /// The open bot, while its turn can be stopped.
 pub(crate) fn stoppable(s: &App) -> Option<&Bot> {
-    open_bot(s).filter(|b| b.working && !s.screens.chat.stopping)
+    open_bot(s).filter(|b| (b.working || parked(s, b)) && live(s) && !s.screens.chat.stopping)
+}
+
+/// Its turn stands at a usage limit, and isn't over.
+fn parked(s: &App, bot: &Bot) -> bool {
+    let lead = s.screens.panel.lead(&bot.id);
+    lead.is_some_and(|lane| lane.status == Status::Parked)
+}
+
+fn live(s: &App) -> bool {
+    matches!(s.conn, link::model::Conn::Live { .. })
 }
 
 pub(super) fn open_bot(s: &App) -> Option<&Bot> {
@@ -459,21 +491,28 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
     });
 }
 
-/// Its words go back to the composer, and it leaves the outbox.
-fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
-    let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) else {
-        return;
-    };
+/// It won't be sent: it goes from here and from the outbox.
+fn give_up(s: &mut App, key: &str) -> Option<(Message, Vec<Upload>)> {
+    let i = s.messages.iter().position(|m| rows::key(m) == key)?;
     let m = s.messages.remove(i);
     let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
-    // After a restart only the outbox has them, and what it gives up is gone.
-    let lost = files.is_empty() && !(m.files.is_empty() && m.images.is_empty());
     if let Some(bot) = s.open.clone() {
         s.send(Command::Discard {
             bot,
             client_id: key.to_string(),
         });
     }
+    refresh(s);
+    Some((m, files))
+}
+
+/// Its words go back to the composer.
+fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
+    let Some((m, files)) = give_up(s, key) else {
+        return;
+    };
+    // After a restart only the outbox has them, and what it gives up is gone.
+    let lost = files.is_empty() && !(m.files.is_empty() && m.images.is_empty());
     s.screens.chat.edit = names::edit(&m.text, &m.mentions);
     composer::typed(s);
     if let Some(with) = composer::with(s) {
@@ -483,7 +522,6 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
             with.error = Some("Attach the files again: only the words were kept.".into());
         }
     }
-    refresh(s);
     tx.focus(composer::FIELD, false);
 }
 
@@ -667,7 +705,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 let folds = flipped(&chat.flips, key);
                 let blocks = super::blocks::seen(s, m, key, &look);
                 let files = (files::moves(s, m), files::seen(s, m));
-                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
+                let state = (version(m), first, end, (marked, sent, bubble::queued(s, m)), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -730,9 +768,14 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
             let to = (seen.end / MARGIN + 2) * MARGIN;
             let chat = &mut s.screens.chat;
             let moved = chat.near != (from..to);
+            let look = chat.sight != seen;
             chat.sight = seen;
             chat.near = from..to;
             between(s);
+            // The next frame's tick starts to count.
+            if look && s.screens.chat.looking.is_none() && waiting::among(s, &s.screens.chat.sight) {
+                return true;
+            }
             moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_) | Row::Screen(_)))
         });
     let bot = s.open.as_ref().map(ToString::to_string).unwrap_or_default();

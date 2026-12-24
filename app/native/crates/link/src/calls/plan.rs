@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::{Desk, Reading};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
-use crate::model::{BotId, File};
+use crate::model::{BotId, File, Look};
 use crate::row::id_json;
 use crate::wire::{Shape, Time, Wire};
 use crate::{names, wire};
@@ -168,6 +168,8 @@ pub enum Ask {
     },
     /// Takes a change back; one of its rules alone by its place.
     Undo(BotId, feed::Undo, Option<u64>),
+    /// A message to look at was seen, or put aside unseen.
+    Look { bot: BotId, look: Look, aside: bool },
 }
 
 pub type Got<T> = Result<T, CallError>;
@@ -201,6 +203,8 @@ pub enum Heard {
     Removed(BotId, Vec<u64>, Got<List>),
     Overturned(String, Got<()>),
     Undone(feed::Undo, Option<u64>, Got<()>),
+    /// The workspace doesn't know that it was looked at: it waits on.
+    Unseen(Look),
     /// Agents and orders by id, by their titles.
     Names(Vec<(String, String)>),
     /// Decisions and files the bot has, by id: a file by its name.
@@ -253,6 +257,7 @@ pub enum Tag {
     Removed(BotId, Vec<u64>),
     Overturned(String),
     Undone(feed::Undo, Option<u64>),
+    Looked(Look),
     /// The orders have been still for a moment.
     Still,
 }
@@ -748,6 +753,14 @@ impl super::Area for Area {
                 };
                 desk.call(tool, &input, CALL_TIMEOUT, Tag::Undone(undo, item));
             }
+            Ask::Look { bot, look, aside } => {
+                let input = Obj::new()
+                    .raw("projectRef", &id_json(&bot))
+                    .str("messageId", &look.message)
+                    .maybe(aside.then_some(true), |o, on| o.bool("dismissed", on))
+                    .end();
+                desk.call("chat_nudge_clear", &input, CALL_TIMEOUT, Tag::Looked(look));
+            }
         }
     }
 
@@ -831,6 +844,11 @@ impl super::Area for Area {
                     self.read(desk, Part::Memory);
                 }
                 desk.say(Heard::Undone(undo, item, got));
+            }
+            Tag::Looked(look) => {
+                if got.is_err() {
+                    desk.say(Heard::Unseen(look));
+                }
             }
             Tag::Still => {}
         }
@@ -917,12 +935,14 @@ impl super::Area for Area {
 pub const CALLS: &[&str] = &[
     "agent_messages",
     "attachment_get",
+    "chat_nudge_clear",
     "checklist_get",
     "checklist_remove",
     "decisions_list",
     "decisions_overturn",
     "events_list",
     "memory_get",
+    "chat_nudge_clear",
     "memory_undo",
     "names_get",
     "project_asks",

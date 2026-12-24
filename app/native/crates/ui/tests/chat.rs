@@ -6,7 +6,7 @@ use link::calls;
 use link::calls::approvals::Item;
 use link::calls::files::{Ask, Heard, Listing, Summary, To, Version};
 use link::json::Json;
-use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
+use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Look, Message, Turn};
 use link::wire::{Time, Wire};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
@@ -160,6 +160,96 @@ fn show_goes_to_the_card_that_waits() {
     assert!(in_sight(&rt), "{:?}", rt.presented("card.ask"));
 }
 
+/// What waits on me comes first, then what stops the bot, then what there is to look at; that is seen once it stood in
+/// view for a second, and one the workspace refuses waits again without being sent over and over.
+#[test]
+fn one_thing_at_a_time_stands_over_the_box() {
+    use link::calls::plan;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let (mut rt, sent) = waits();
+    let turn = Turn {
+        blocked: Some("devbox is offline".into()),
+        looks: vec![Look {
+            message: "m59".into(),
+            at: now.as_millis() as i64,
+            reason: "the new page".into(),
+        }],
+        ..Turn::default()
+    };
+    let mut at = 1.5;
+    let mut tell = |rt: &mut Runtime<State>, event| {
+        rt.update(|s, _| s.apply(event));
+        for _ in 0..6 {
+            at += 0.25;
+            rt.update_if(|s, tx| ui::poll(s, at, tx));
+            rt.frame(at);
+        }
+        ["waiting", "blocked", "looks"].map(|key| rt.presented(key).is_some())
+    };
+    let turned = |turn: &Turn| Event::Turns(vec![(bot(), turn.clone())]);
+    let live = Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    });
+    // It is in view all along: put away from it, nothing is seen.
+    rt.window_focus(false);
+    tell(&mut rt, live);
+    assert_eq!(tell(&mut rt, turned(&turn)), [true, false, false]);
+    // A teammate is asked, not me.
+    let mut theirs = rt.state.messages[0].clone();
+    theirs.whom = Some("someone".into());
+    rt.state.me.id = "me".into();
+    let theirs = Event::Message {
+        bot: bot(),
+        message: Box::new(theirs),
+    };
+    assert_eq!(tell(&mut rt, theirs), [false, true, false]);
+    let free = Turn {
+        blocked: None,
+        ..turn
+    };
+    assert_eq!(tell(&mut rt, turned(&free)), [false, false, true]);
+    let seen = || {
+        let look = |c| match c {
+            Command::Ask(calls::Ask::Plan(plan::Ask::Look { look, aside, .. })) => {
+                Some((look, aside))
+            }
+            _ => None,
+        };
+        sent.try_iter().filter_map(look).collect::<Vec<_>>()
+    };
+    assert_eq!(seen(), []);
+    rt.window_focus(true);
+    assert_eq!(tell(&mut rt, turned(&free)), [false; 3]);
+    let look = free.looks[0].clone();
+    assert_eq!(seen(), [(look.clone(), false)]);
+    let refused = Event::Heard(calls::Heard::Plan(plan::Heard::Unseen(look)));
+    assert_eq!(tell(&mut rt, refused), [false, false, true]);
+    assert_eq!(seen(), []);
+}
+
+#[test]
+fn a_message_written_offline_says_so_and_can_be_taken_back() {
+    let (mut rt, sent) = window(Message {
+        failed: None,
+        ..failed()
+    });
+    assert!(rt.presented("edit.native-1").is_none(), "it is on its way");
+    rt.update(|s, _| {
+        s.apply(Event::Conn(Conn::Offline {
+            hub: String::new(),
+            cloud: false,
+            cause: link::model::Cause::default(),
+            retry_at: 0,
+        }))
+    });
+    rt.frame(1.05);
+    press(&mut rt, "edit.native-1");
+    let gone = |c| matches!(c, Command::Discard { client_id, .. } if client_id == "native-1");
+    assert!(sent.try_iter().any(gone));
+}
+
 #[test]
 fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen() {
     use ui::commands::{Command as Do, run};
@@ -302,12 +392,27 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         &mut rt,
         vec![Event::NotStopped(id.clone(), "Offline".into())]
     ));
-    // Its word stands clear of the button.
-    assert!(rt.state.toast.is_some());
+    // Why is said at the box, which grows up over the button's own place.
+    assert!(rt.state.toast.is_none());
+    let at = rt.presented("stop").expect("it").0;
     rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
     rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
     rt.frame(0.1);
     assert_eq!(stops(&asked), 1);
+    // Offline it stands and waits.
+    let away = Event::Conn(Conn::Offline {
+        hub: String::new(),
+        cloud: false,
+        cause: link::model::Cause::default(),
+        retry_at: 0,
+    });
+    let why = Event::NotStopped(id.clone(), "Offline".into());
+    assert!(shown(&mut rt, vec![why, away]));
+    let at = rt.presented("stop").expect("it").0;
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.1);
+    assert_eq!(stops(&asked), 0);
     assert!(!shown(&mut rt, vec![bots(false)]));
 }
 

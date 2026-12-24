@@ -360,7 +360,8 @@ fn said(b: &Beside, line: &Line, l: &Look) -> El {
         Tone::Warning => t.warning,
         Tone::Danger => t.danger,
     };
-    let ink = if line.lit && !l.still { t.text } else { ink };
+    let open = b.steps.is_some() && b.at_it();
+    let ink = if open || (line.lit && !l.still) { t.text } else { ink };
     let words = text(line.words.clone()).font(theme::md()).color(ink).a11y_hidden();
     let words = if line.whole { words.wrap().shrink() } else { words.truncate() };
     let words = if line.lit && !l.still { light::through(t, words) } else { words };

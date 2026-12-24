@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use crate::blocks::{self, Block};
 use crate::json::Json;
 use crate::model::{
-    Author, BotId, File, Image, Mention, Message, Named, Origin, Part, Person, Quote, Relay,
+    Author, BotId, Came, File, Held, Image, Mention, Message, Named, Origin, Part, Person, Quote,
+    Relay,
 };
 use crate::shapes::{Answered, Attachment, MentionIn, MessageIn, PartIn, PersonRef, State, Who};
 use crate::wire::Wire;
@@ -174,6 +175,24 @@ pub fn message(
         client_id: m.client().filter(|_| mine).map(Into::into),
         waits: m.waiting,
         payer: m.payer,
+        whom: m.asks.as_ref().map(|p| p.id.as_str().into()),
+        came: match m.delivery.as_deref() {
+            Some("turn") => Came::Turn,
+            Some("steer") => Came::Step,
+            Some("now") => Came::Now,
+            Some("queued") => Came::Queued,
+            _ => Came::Unsaid,
+        },
+        client: m.app.filter(|app| app != "app").map(Into::into),
+        held: (m
+            .remembered
+            .filter(|r| r.hold.as_deref() == Some("waiting")))
+        .map(|r| {
+            Box::new(Held {
+                text: r.text,
+                why: r.reason,
+            })
+        }),
         mentions: m.mentions.into_iter().filter_map(MentionIn::read).collect(),
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),

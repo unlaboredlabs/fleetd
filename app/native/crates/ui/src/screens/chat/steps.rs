@@ -109,10 +109,11 @@ pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
     let since = beside::since(s);
     let rows = mine.all.as_deref().zip(since).map(|(all, since)| last(all, since)).unwrap_or_default();
     let count = rows.len();
+    let live = matches!(s.conn, link::model::Conn::Live { .. });
     let list = (count > 0).then(|| {
         let since = since.unwrap_or(l.now);
         let each = rows.iter().enumerate().map(|(i, step)| {
-            let now = i + 1 == count && mine.failed.is_none();
+            let now = i + 1 == count && mine.failed.is_none() && live;
             let at = into_it(step.at.min(l.now) - since);
             let failed = step.failed.as_ref();
             let plain = steps::plain(&step.text);
@@ -141,7 +142,7 @@ pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
         });
         col().w_full().role("list").children(each)
     });
-    let failed = mine.failed.as_ref().map(|why| {
+    let failed = mine.failed.as_ref().filter(|_| live).map(|why| {
         let head = if count == 0 { "Couldn’t read its steps." } else { "Couldn’t update its steps." };
         let again = text("Try again")
             .font(theme::Weight::medium(theme::md()))
@@ -158,10 +159,12 @@ pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
             });
         col().w_full().items_start().gap(4.0).px(8.0).py(4.0).role("status").child(note(format!("{head} {why}").trim())).child(again)
     });
-    let words = (count == 0 && mine.failed.is_none()).then(|| {
+    let away = (!live).then(|| note("Waiting for the workspace to reconnect."));
+    let away = away.map(|n| col().w_full().px(8.0).py(4.0).role("status").child(n));
+    let words = (count == 0 && mine.failed.is_none() && live).then(|| {
         quiet(if mine.all.is_none() && since.is_some() { "Reading its steps…" } else { "No steps yet." })
     });
-    let body = col().w(300.0).children(list).children(failed).children(words);
+    let body = col().w(300.0).children(list).children(failed).children(words).children(away);
     let [over, card] = kit::popover(cx, PANEL, LINE, Side::Top, Align::Start, body, |s: &mut App, tx: &mut Tx| {
         close(s);
         tx.animated();

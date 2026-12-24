@@ -300,6 +300,20 @@ fn busy(s: &App, of: impl Fn(&Act) -> bool) -> bool {
     s.screens.admin.busy.iter().any(of)
 }
 
+/// Ends a machine's usage pause, for another part's button; and whether that is on its way.
+pub(crate) fn resume(s: &mut App, machine: &str) {
+    act(s, Act::Resume(machine.into()));
+}
+pub(crate) fn resuming(s: &App, machine: &str) -> bool {
+    busy(s, |a| matches!(a, Act::Resume(m) if m == machine))
+}
+
+/// The workspace's money is what stops its bots on fleetd's computers.
+pub(crate) fn unpaid(s: &App) -> bool {
+    let bill = s.screens.admin.billing.last.as_ref();
+    bill.and_then(billing::stands).is_some_and(|(tone, ..)| tone == Tone::Danger)
+}
+
 /// Why the last such change isn't made, as one line.
 fn failed(s: &App, of: impl Fn(&Act) -> bool) -> Option<String> {
     let mut all = s.screens.admin.failed.iter();

@@ -292,16 +292,27 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .help("Attach a file")
         .help_above();
     // Only on a turn that answers me: the bot's own turns (an agent's news) end by themselves, and stop from its menu.
-    let stop = chat.own.then(|| {
-        let and = if bot.simple { "" } else { " and its agents" };
+    let away = !super::live(s);
+    let and = if bot.simple { "" } else { " and its agents" };
+    let note = |words: String, color| text(words).font(theme::xs()).color(color).wrap().px(8.0).pt(2.0).role("status");
+    let said = match with.and_then(|w| w.error.as_ref()).or(chat.unstopped.as_ref()) {
+        Some(why) => Some(note(why.clone(), t.danger)),
+        None if chat.stopping => Some(note(format!("Stopping {}{and}…", bot.title), t.quiet)),
+        None if (chat.own || chat.parked) && away => {
+            let says = format!("Offline: stop {}{and} once the workspace is back.", bot.title);
+            Some(note(says, t.quiet))
+        }
+        None => None,
+    };
+    let stop = (chat.own || chat.parked).then(|| {
         let says = match chat.stopping {
             true => format!("Stopping {}{and}…", bot.title),
             false => format!("Stop {}{and}", bot.title),
         };
         icon_button(cx, "stop", &icons::SQUARE, says.clone(), 32.0, |s: &mut State, _: &mut Tx| super::stop(s))
             .border(1.0, t.hairline)
-            .disabled(chat.stopping)
-            .opacity(if chat.stopping { 0.5 } else { 1.0 })
+            .disabled(chat.stopping || away)
+            .opacity(if chat.stopping || away { 0.5 } else { 1.0 })
             .help(says)
             .help_above()
     });
@@ -313,18 +324,8 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .fill(t.raised)
         .border(1.0, t.text.alpha(0.13))
         .child(el().key(names::OVER).pin(Some(8.0), Some(0.0), Some(8.0), None).h(0.0).inert());
+    box_ = box_.children(said);
     if let Some(with) = with {
-        if let Some(error) = &with.error {
-            box_ = box_.child(
-                text(error.clone())
-                    .font(theme::xs())
-                    .color(t.danger)
-                    .wrap()
-                    .px(8.0)
-                    .pt(2.0)
-                    .role("status"),
-            );
-        }
         box_ = box_.children(with.reply.as_ref().map(|q| answering(t, q)));
         if !with.files.is_empty() {
             let chips = with.files.iter().enumerate().map(|(i, f)| {
