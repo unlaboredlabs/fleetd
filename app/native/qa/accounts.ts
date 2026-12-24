@@ -46,6 +46,8 @@ const workspace = (name: string) => {
   hub.db.conn
     .query("INSERT INTO machines (machine_id, data) VALUES (?, ?)")
     .run(machineId, JSON.stringify({ machineId, name: machineId, nodeVersion: "1.0.0", status: "online", lastSeenAt: new Date(0).toISOString() }));
+  const lastActivityAt = new Date().toISOString();
+  const threads = { idle: 0, running: 0, waiting: 0, failed: 0 };
   for (const [projectId, title, ask, reply] of [
     ["website", "Website", "Can you make the pricing page load faster?", "Done. The page now loads in **0.8 s**, down from 2.4 s: the three hero images were sent at full size."],
     ["billing", "Billing", "Which invoices failed last night?", "Two of 418: both cards had expired. I've drafted a note to each customer for you to read first."],
@@ -53,7 +55,7 @@ const workspace = (name: string) => {
     const bot = { machineId, projectId };
     hub.db.conn
       .query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, '', '', ?)")
-      .run(machineId, projectId, JSON.stringify({ ...bot, title }));
+      .run(machineId, projectId, JSON.stringify({ ...bot, title, workspaceRoot: `/work/${projectId}`, lastActivityAt, threads }));
     chat(hub).add(bot, { author: "human", text: ask, source: "ask" });
     chat(hub).finish(chat(hub).add(bot, { author: "lead", streaming: true, source: "reply" }).message, reply);
   }

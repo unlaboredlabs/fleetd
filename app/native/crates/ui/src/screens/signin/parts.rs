@@ -88,10 +88,8 @@ pub fn failure(cx: &Cx<State>, trouble: &Trouble) -> El {
 pub fn section(cx: &Cx<State>, children: Vec<El>) -> El {
     col()
         .w_full()
-        .gap(12.0)
         .child(hairline(theme::of(cx).hairline))
-        .child(col().h(4.0))
-        .children(children)
+        .child(col().w_full().pt(16.0).gap(12.0).children(children))
 }
 
 /// A command to run elsewhere, with a Copy button.
