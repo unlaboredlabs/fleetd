@@ -1,6 +1,6 @@
 use link::calls::settings::{Code, Device};
 use link::model::{
-    AccountTakes, Bot, BotId, Command, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Workspace,
+    AccountTakes, Bot, BotId, Cause, Command, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Workspace,
 };
 use rune::{Env, Key, KeyEvent, Runtime};
 
@@ -54,6 +54,16 @@ impl Window {
             self.at += 0.1;
             self.rt.frame(self.at);
         }
+    }
+    /// After a change that no press or key made.
+    fn redrawn(&mut self) {
+        self.rt.invalidate();
+        self.frames();
+    }
+    fn shown(&self, words: &str) -> bool {
+        let is = |own: Option<&str>| own == Some(words);
+        let all = self.rt.elements();
+        all.iter().any(|e| is(e.text.as_deref()) || is(e.accessible_name.as_deref()))
     }
     /// Where everything is drawn, how solid, and whether it is leaving.
     fn drawn(&self) -> Vec<([f32; 4], f32, u16)> {
@@ -202,8 +212,78 @@ fn a_member_sees_no_page_of_an_admins() {
     assert!(w.there("page.Account") && !w.there("page.Audit"));
     let s = &mut w.rt.state;
     assert!(search(s, "audit").is_empty());
+    // A link brought them there: the page says who it is for, and is General for all that reads by the page on show.
     show(s, Page::Audit);
-    assert_eq!(s.screens.settings.page, Page::General);
+    w.redrawn();
+    assert_eq!(w.mine().page, Page::General);
+    assert!(w.shown(DENIED) && w.shown("Audit log"));
+    assert!(!w.there("page.Audit"), "it isn't in the sidebar either");
+    w.click("page.General");
+    assert!(!w.shown(DENIED));
+}
+
+const DENIED: &str = "This page is for the workspace's owners and admins. Ask one of them for what you need.";
+
+#[test]
+fn every_page_of_an_admins_says_so_to_a_member() {
+    for cloud in [true, false] {
+        let mut about = of(false);
+        about.without.extend(cloud.then(|| "hub_restart".to_owned()));
+        // Asked as an admin of the cloud would be, whose are all.
+        let mut admins = about.clone();
+        admins.admin = true;
+        let whole = window(Page::General, admins);
+        let mut w = window(Page::General, about);
+        for entry in PAGES.iter().filter(|e| e.at != At::Elsewhere) {
+            show(&mut w.rt.state, entry.page);
+            w.redrawn();
+            let is = |w: &Window| (entry.shows)(&w.rt.state);
+            // Billing shows once the workspace said it sells anything, which only an admin is told.
+            let theirs = is(&whole) || (cloud && entry.page == Page::Billing);
+            assert_eq!(w.shown(DENIED), theirs && !is(&w), "{:?}, cloud {cloud}", entry.page);
+        }
+    }
+}
+
+#[test]
+fn an_admins_page_waits_for_who_the_person_is() {
+    for admin in [true, false] {
+        let mut w = window(Page::General, of(true));
+        w.rt.state.screens.settings.about = None;
+        w.rt.state.apply(live());
+        show(&mut w.rt.state, Page::Audit);
+        w.redrawn();
+        assert!(w.shown("Loading…") && w.shown("Audit log"));
+        w.rt.state.apply(Event::Conn(Conn::Offline {
+            hub: HERE.into(),
+            cloud: false,
+            cause: Cause::default(),
+            retry_at: 0,
+        }));
+        w.redrawn();
+        assert!(w.shown("Connect to a workspace to see and change this."));
+        heard(&mut w.rt.state, Heard::About(of(admin)));
+        w.redrawn();
+        assert_eq!(w.mine().page == Page::Audit, admin);
+        assert_eq!(w.shown(DENIED), !admin);
+    }
+}
+
+#[test]
+fn an_admins_page_goes_with_the_role() {
+    let mut w = window(Page::Audit, of(true));
+    assert!(w.there("page.Audit") && !w.shown(DENIED));
+    heard(&mut w.rt.state, Heard::About(of(false)));
+    w.redrawn();
+    assert!(!w.there("page.Audit") && w.shown(DENIED));
+    heard(&mut w.rt.state, Heard::About(of(true)));
+    w.redrawn();
+    assert_eq!(w.mine().page, Page::Audit);
+    // Closed, it stays closed.
+    close(&mut w.rt.state);
+    heard(&mut w.rt.state, Heard::About(of(false)));
+    w.redrawn();
+    assert!(!w.mine().open);
 }
 
 #[test]
