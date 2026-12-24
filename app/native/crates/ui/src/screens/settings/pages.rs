@@ -225,6 +225,7 @@ pub static PAGES: [Entry; 24] = [
             find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
+            find("github.account", "Your GitHub", &["github", "connect", "pr", "pull request", "sign in", "token"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
         ]),
@@ -272,8 +273,7 @@ pub static PAGES: [Entry; 24] = [
             find("admin.github", "GitHub App", &["app", "manifest", "installation", "webhook", "workspace accounts"]),
             find("admin.gitcafe", "GitCafe", &["git.cafe", "app", "connect", "repos", "disconnect"]).only(own),
             find("admin.origin", "Origin", &["cursor", "app", "connect", "repos", "disconnect"]).only(own),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Machines, "Machines", At::Index(Section::Workspace), admin, machines::page)
         .about("Add a machine, its roles, max agents, updates, share links")
         .also(&["machine", "computer", "box", "repair", "remove", "devices"])

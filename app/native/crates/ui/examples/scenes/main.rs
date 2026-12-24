@@ -4,6 +4,7 @@
 mod automations;
 mod blocks;
 mod cards;
+mod connections;
 mod factory;
 mod files;
 mod find;
@@ -83,6 +84,7 @@ fn main() {
             newbot::ALL,
             automations::ALL,
             settings::ALL,
+            connections::ALL,
             factory::ALL,
             time::ALL,
             screens::ALL,
