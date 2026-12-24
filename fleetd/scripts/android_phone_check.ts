@@ -11,6 +11,10 @@ const REVERSED = 18_098;
 const PAGE = "fleetd phone check";
 const THREAD = "phone-check";
 
+/** How long the phone's first boot may take: on a new computer, whose image is still being read in, it outlasts one
+ * session_start, which then says to call again. */
+const BOOT_MS = 4 * 60_000;
+
 /** Starts an Android session in `box` as an agent's session_start does, and says what the phone can't reach. */
 export async function phoneCheck(box: AndroidBox): Promise<string[]> {
   const host: DeviceHost = {
@@ -34,7 +38,14 @@ export async function phoneCheck(box: AndroidBox): Promise<string[]> {
   // The phone's shell has no curl. Its end stays open a second: adb reverse drops an answer to a half-closed one.
   const get = (host: string, port: number) => `(printf 'GET / HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n'; sleep 1) | nc -w 5 ${host} ${port} 2>&1`;
   try {
-    const started = await sessions.start(THREAD, "/", "the phone's check");
+    const until = Date.now() + BOOT_MS;
+    const start = (): Promise<Record<string, unknown>> =>
+      sessions.start(THREAD, "/", "the phone's check").catch((e: Error) => {
+        if (!e.message.startsWith("The Android emulator is starting") || Date.now() > until) throw e;
+        console.log("phone: still booting, session_start called again");
+        return start();
+      });
+    const started = await start();
     console.log(`phone: session_start answered in ${started.startMs} ms${started.offline === undefined ? "" : `, saying: ${started.offline}`}`);
     await sh(
       box,
