@@ -127,13 +127,8 @@ pub fn hosted(bot: &BotId) -> bool {
     bot.machine == "hosted"
 }
 
-/// Who gives computers, as a person knows them; one a newer hub has goes by its own name.
-pub fn provider(id: &str) -> &str {
-    match id {
-        "boat" | "boat.dev" | "hosted" => "fleetd's computers",
-        other => other,
-    }
-}
+/// Whoever supplies them, they are fleetd's: a supplier's name is never shown.
+pub const COMPUTERS: &str = "fleetd's computers";
 
 #[cfg(test)]
 mod tests {

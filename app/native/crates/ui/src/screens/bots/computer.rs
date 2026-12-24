@@ -8,7 +8,7 @@ use super::super::settings::parts::{
     Card, Tone, card, live, setting, words_button,
 };
 use super::repos::own;
-use super::words::{ago, provider, size};
+use super::words::{ago, COMPUTERS, size};
 use super::{act, computer_of, doing, failed, kept};
 use crate::State as App;
 use crate::kit::{self, Kind};
@@ -98,8 +98,8 @@ fn one(s: &App, cx: &Cx<App>, bot: &BotId, repo: Option<&str>, title: String) ->
     let mut hint = "Agents start from this saved copy of a set-up computer instead of running setup each time. It rebuilds \
                     in the background when the setup changes; until it's ready, agents start on a fresh computer and run setup."
         .to_string();
-    if let Some(place) = image.place.as_deref().filter(|p| provider(p) != *p) {
-        hint += &format!(" Kept as saved on {}.", provider(place));
+    if image.place.is_some() {
+        hint += &format!(" Kept as saved on {COMPUTERS}.");
     }
     let (words, tone) = line(image, crate::now());
     let mut row = setting(cx, "Computer image").hint(hint);

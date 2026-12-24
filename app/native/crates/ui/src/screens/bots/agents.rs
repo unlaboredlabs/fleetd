@@ -7,7 +7,7 @@ use rune::{Cx, El, Tx, row, text};
 use super::super::settings::parts::{Tone, live, notice, said, setting, words_button};
 use super::super::settings::{self, Page};
 use super::bits::{Slid, Slider, slider};
-use super::words::{count, hosted, provider};
+use super::words::{count, hosted, COMPUTERS};
 use super::{ADMINS, act, boxes, doing, fleet, may, settings_of};
 use crate::State as App;
 use crate::kit::{self, Kind};
@@ -43,17 +43,11 @@ struct Change {
     undo: bool,
 }
 
-/// One that gives computers, or a machine, and how many agents it runs.
-#[derive(Clone, Debug, PartialEq)]
-struct Limit {
-    name: String,
-    most: u64,
-}
-
 /// Where a bot's agents go once its machine is full.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Then {
-    on: Vec<Limit>,
+    /// How many each supplier of fleetd's computers runs.
+    on: Vec<u64>,
     /// A plan holds them: the workspace is on fleetd's own computers.
     plan: bool,
 }
@@ -82,18 +76,17 @@ struct Numbers {
 }
 
 fn then(s: &App, slots: &Slots, own_only: bool, boxes: Option<&Boxes>) -> Then {
-    let named = |id: &str, most| Limit { name: provider(id).into(), most };
     if own_only {
         return Then::default();
     }
     if settings::cloud(s) && boxes.is_none() {
         let most = slots.hosted.iter().map(|h| h.limit).sum();
-        return Then { on: vec![named("boat", most)], plan: true };
+        return Then { on: vec![most], plan: true };
     }
     let first = boxes.and_then(|b| b.linux.as_deref()).unwrap_or("ours_first");
     let places = boxes.map(|b| b.places.as_slice()).unwrap_or_default();
     let on = places.iter().filter(|p| p.connected && (first == "ours_first" || first == p.provider));
-    Then { on: on.map(|p| named(&p.provider, p.limit)).collect(), plan: false }
+    Then { on: on.map(|p| p.limit).collect(), plan: false }
 }
 
 fn numbers(fleet: &Fleet, slots: &Slots, bot: &BotId, then: Then) -> Numbers {
@@ -102,7 +95,7 @@ fn numbers(fleet: &Fleet, slots: &Slots, bot: &BotId, then: Then) -> Numbers {
     let machine: Option<&OfMachine> = machines.and_then(|all| all.iter().find(|m| m.id == bot.machine));
     let hosted = hosted(bot);
     let own_machine = if hosted { 0 } else { machine.map_or(slots.cap, |m| m.cap) };
-    let room = own_machine + then.on.iter().map(|l| l.most).sum::<u64>();
+    let room = own_machine + then.on.iter().sum::<u64>();
     let default = room.min(slots.cap);
     let top = match machines {
         None => slots.cap,
@@ -132,17 +125,12 @@ fn numbers(fleet: &Fleet, slots: &Slots, bot: &BotId, then: Then) -> Numbers {
 }
 
 impl Numbers {
-    /// The one place it runs on when it has no machine of its own.
-    fn place(&self) -> &str {
-        self.then.on.first().map_or(provider("boat"), |l| &l.name)
-    }
-
     fn source(&self) -> String {
         match self {
             it if it.own => format!("Set for this bot. The default is {}.", it.default),
             it if it.by_all => "Uses the default: the workspace's limit for all bots together.".into(),
             it if it.then.plan => "Uses the default: the workspace's plan.".into(),
-            it if it.hosted => format!("Uses the default: the limit of {}.", it.place()),
+            it if it.hosted => format!("Uses the default: the limit of {COMPUTERS}."),
             _ => "Uses the default: its machine's limit.".into(),
         }
     }
@@ -163,12 +151,11 @@ impl Numbers {
                 (words, "Billing".into(), Page::Billing)
             }
             it if it.hosted => {
-                let place = it.place();
-                let words = format!("{} run at most {n} agents at once, {runs} raises their limit.", super::bits::capital(place));
+                let words = format!("{} run at most {n} agents at once, {runs} raises their limit.", super::bits::capital(COMPUTERS));
                 (words, "Machines".into(), Page::Machines)
             }
             it if !it.then.on.is_empty() => {
-                let on: Vec<String> = it.then.on.iter().map(|l| format!("{} {}", l.name, l.most)).collect();
+                let on: Vec<String> = it.then.on.iter().map(|most| format!("{COMPUTERS} {most}")).collect();
                 let words = format!(
                     "{machine} runs at most {} agents at once, then {}, {runs} raises one of them.",
                     it.own_machine,
@@ -459,7 +446,7 @@ mod tests {
         let (words, _, page) = it.held(9).unwrap();
         assert_eq!(words, "devbox runs at most 8 agents at once, so this bot runs 8 until an admin raises devbox.");
         assert_eq!(page, Page::Machines);
-        let on = vec![Limit { name: "fleetd's computers".into(), most: 0 }];
+        let on = vec![0];
         let plan = Numbers { room: 0, hosted: true, then: Then { on, plan: true }, ..numbers() };
         assert_eq!(plan.held(1).unwrap().2, Page::Billing);
     }
