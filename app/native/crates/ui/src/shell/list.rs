@@ -312,6 +312,7 @@ fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
     let base = row()
         .key(format!("row.{}", b.id))
         .role("option")
+        .focusable(true)
         .checked(on)
         .label(b.title.clone())
         .description(said(l, b))
@@ -396,7 +397,9 @@ fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
             )
     };
     let el = if lift.is_some() {
-        el.fill(t.raised.mix(t.row_on, 0.5))
+        el.fill(t.raised)
+            .hover_fill(t.raised)
+            .press(t.raised)
             .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
     } else {
@@ -420,6 +423,7 @@ fn pin(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
     let mut el = col()
         .key(format!("pin.{}", b.id))
         .role("option")
+        .focusable(true)
         .checked(on)
         .label(b.title.clone())
         .description(format!("Pinned. {}", said(l, b)))
@@ -452,7 +456,9 @@ fn pin(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
         );
     if let Some(lift) = lift {
         el = el
-            .fill(t.raised.mix(t.row_on, 0.5))
+            .fill(t.raised)
+            .hover_fill(t.raised)
+            .press(t.raised)
             .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
             .opacity(if lift.over == Over::Unpin { 0.6 } else { 1.0 });
@@ -533,7 +539,9 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
     );
     let (open, pin, hide) = (id.clone(), id.clone(), id.clone());
     let mut out = vec![
-        item("Open", move |s, _| s.open_chat(open.clone(), None)).into(),
+        item("Open", move |s, _| s.open_chat(open.clone(), None))
+            .icon(&icons::MESSAGE_SQUARE)
+            .into(),
         Item::Line,
     ];
     let hidden = mine == HIDDEN;
@@ -582,6 +590,7 @@ fn label(l: &Drawn, id: &str, title: &str, folded: bool, count: usize, d: Dot, p
     let mut el = row()
         .key(key.clone())
         .role("button")
+        .focusable(true)
         .expanded(!folded)
         .label(title.to_string())
         .items_center()

@@ -58,7 +58,29 @@ fn desk<T>(with: impl FnOnce(&mut Desk) -> T) -> T {
 /// Before the window: false when another copy runs, which now shows itself and has this one's link.
 pub fn only_one() -> bool {
     rune::url_schemes([links::SCHEME]);
-    rune::single_instance(crate::APP_ID)
+    rune::single_instance(crate::APP_ID) && (!MAC || first_here())
+}
+
+/// macOS brings a running app forward by itself, but starts another for a copy in a second place. That one leaves the
+/// folder to the first. One that is quitting, for an update say, gets a moment to be gone.
+fn first_here() -> bool {
+    let data = dirs::data();
+    let _ = crash::log::private(std::fs::DirBuilder::new().recursive(true)).create(&data);
+    let Ok(lock) = std::fs::File::create(data.join("lock")) else {
+        return true;
+    };
+    for _ in 0..40 {
+        if !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            // Held until the process ends.
+            std::mem::forget(lock);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::process::Command::new("open")
+        .args(["-b", crate::APP_ID])
+        .status();
+    false
 }
 
 /// What was typed and not sent, for the first frame.
@@ -259,7 +281,7 @@ fn settle(s: &State, _tx: &mut Tx) {
 fn show_badge(count: u32) {
     let shown = (count > 0).then_some(count);
     #[cfg(target_os = "macos")]
-    let _ = rune::set_app_badge(shown);
+    let _ = rune::taskbar::set_badge(shown.map(Into::into));
     #[cfg(not(target_os = "macos"))]
     if let Some(window) = desk(|d| d.window.clone()) {
         window.set_taskbar(shown.map_or_else(rune::Taskbar::new, |n| {
@@ -321,6 +343,7 @@ fn raise_for(command: commands::Command, tx: &Tx) {
             | C::ReportProblem
             | C::RevealLogs
             | C::CopyDiagnostics
+            | C::Licences
     );
     if !alone && !tx.window_visible() {
         open();

@@ -48,6 +48,9 @@ impl Drop for Kill {
     }
 }
 
+/// What shows through a window that hasn't drawn yet.
+const UNPAINTED: u32 = 0x00ff_00ff;
+
 pub fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cut = args
@@ -69,7 +72,7 @@ pub fn main() -> Res<()> {
     // Under a new window the server shows what was there before: one colour, so that isn't taken for a first picture.
     x.change_window_attributes(
         root,
-        &ChangeWindowAttributesAux::new().background_pixel(0x00ff_00ff),
+        &ChangeWindowAttributesAux::new().background_pixel(UNPAINTED),
     )?
     .check()?;
     x.clear_area(false, root, 0, 0, 0, 0)?.check()?;
@@ -77,7 +80,7 @@ pub fn main() -> Res<()> {
     let t0 = Instant::now();
     let mut command = Command::new(program.first().ok_or("no program after --")?);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let child = Kill(
+    let mut child = Kill(
         command
             .args(&program[1..])
             .stdin(Stdio::null())
@@ -99,7 +102,12 @@ pub fn main() -> Res<()> {
             None if t0.elapsed() > Duration::from_secs(60) => {
                 return Err("no window in 60 s".into());
             }
-            None => sleep(Duration::from_micros(200)),
+            None => {
+                if let Some(end) = child.0.try_wait()? {
+                    return Err(format!("the program ended before its window: {end}").into());
+                }
+                sleep(Duration::from_micros(200));
+            }
         }
     };
     let damage = x.generate_id()?;
@@ -117,7 +125,8 @@ pub fn main() -> Res<()> {
 
     // Every picture until it has stood still for 2 s; the chat is the window right of the list, above the box.
     let mut seen: Vec<(f64, Vec<u8>)> = Vec::new();
-    let mut first = None;
+    // An empty window's one colour is its first picture too; a window that shows more counts from there.
+    let (mut painted, mut first) = (None, None);
     let mut last = Instant::now();
     let chat = w.chat();
     loop {
@@ -125,8 +134,13 @@ pub fn main() -> Res<()> {
         if changed && last.elapsed() < Duration::from_secs(2) && seen.len() < 400 {
             let at = ms(t0.elapsed());
             let picture = w.picture(chat)?;
-            if first.is_none() && !one_colour(&w.picture(Area(0, 0, w.size.0, w.size.1))?) {
-                first = Some(at);
+            if first.is_none() {
+                let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
+                if !one_colour(&whole) {
+                    first = Some(at);
+                } else if whole[..3] != UNPAINTED.to_le_bytes()[..3] {
+                    painted = painted.or(Some(at));
+                }
             }
             if seen
                 .last()
@@ -152,7 +166,7 @@ pub fn main() -> Res<()> {
     if has("start") {
         out.push(format!(
             "\"firstMs\":{:.1},\"chatMs\":{:.1}",
-            first.ok_or("the window stayed one colour")?,
+            first.or(painted).ok_or("the window was never painted")?,
             shown.ok_or("no chat")?
         ));
     }

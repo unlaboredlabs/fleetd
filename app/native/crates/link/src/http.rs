@@ -106,7 +106,7 @@ pub fn json(
     let wait = Wait::new()?;
     let until = Instant::now() + within;
     let never: Stop<'_> = &mut || false;
-    let Some(mut stream) = net::dial(origin, &wait, until, None, never)? else {
+    let Some(mut stream) = net::dial(origin, &wait, until, never)? else {
         return Err(NetError::TimedOut);
     };
     let mut request = format!(

@@ -40,6 +40,7 @@ pub enum Command {
     ReportProblem,
     RevealLogs,
     CopyDiagnostics,
+    Licences,
 }
 
 /// The shortcut sheet's headings.
@@ -128,7 +129,7 @@ impl Entry {
 
 /// In the menus' order.
 #[rustfmt::skip]
-pub static ALL: [Entry; 37] = [
+pub static ALL: [Entry; 38] = [
     entry(Command::About, "app.about", "About fleetd native", "").menu(Menu::App),
     entry(Command::CheckForUpdates, "app.updates", "Check for Updates…", "").menu(Menu::App),
     entry(Command::NewBot, "projects.add", "New Bot…", "").menu(Menu::File),
@@ -166,6 +167,7 @@ pub static ALL: [Entry; 37] = [
     entry(Command::ReportProblem, "help.report", "Report a Problem…", "").menu(Menu::Help).line(),
     entry(Command::RevealLogs, "help.logs", "Reveal Logs", "").menu(Menu::Help),
     entry(Command::CopyDiagnostics, "help.diagnostics", "Copy Diagnostics", "").menu(Menu::Help),
+    entry(Command::Licences, "help.licences", "Open Source Licences", "").menu(Menu::Help).line(),
 ];
 
 const FULL_SCREEN: &str = if cfg!(target_os = "macos") {
@@ -257,7 +259,8 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
         | Command::Docs
         | Command::ReportProblem
         | Command::RevealLogs
-        | Command::CopyDiagnostics => {
+        | Command::CopyDiagnostics
+        | Command::Licences => {
             if let Some(program) = PROGRAM.get() {
                 program(s, command, tx);
             }
@@ -289,7 +292,8 @@ pub fn on(s: &State, command: Command) -> On {
         | Command::Docs
         | Command::ReportProblem
         | Command::RevealLogs
-        | Command::CopyDiagnostics => On::Yes,
+        | Command::CopyDiagnostics
+        | Command::Licences => On::Yes,
         _ => On::Hidden,
     }
 }
