@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { PrRow } from "../../desktop";
-import { readInfo, readMergeSettings } from "./api";
+import { invalidateAutomations, peekAutomations, readAutomations, readComputer, readForDelete, readInfo, readMergeSettings, readSetup, touchesAutomations } from "./api";
 import { glanceOf, mergesByDay } from "./model";
-import { invalidateSkills, peekSkill, readSkill, readSkillVersionPair } from "./skillsApi";
+import { invalidateSkills, listSkills, peekSkill, readSkill, readSkillVersionPair, skillsUnavailable } from "./skillsApi";
 
 describe("readInfo", () => {
   it("reads every page of a busy bot's PRs, so its merges count them all", async () => {
@@ -45,9 +45,11 @@ describe("readMergeSettings", () => {
   it("reads risk rules and merge facts in one project_settings_get call", async () => {
     let calls = 0;
     const hub = {
-      call: async (name: string) => {
+      call: async (name: string, input: unknown) => {
         calls++;
         expect(name).toBe("project_settings_get");
+        // Nothing here is the bot's computer's to say, so it isn't waited for.
+        expect(input).toEqual({ machineId: "devbox", projectId: "shop", machine: false });
         return {
           ok: true,
           output: {
@@ -110,5 +112,56 @@ describe("skillsApi cache & parallel version diff", () => {
 
     invalidateSkills(hub as never, p);
     expect(peekSkill(hub as never, p, "project", "deploy")).toBeUndefined();
+  });
+});
+
+describe("a bot's settings on the phone", () => {
+  const p = { machineId: "devbox", projectId: "shop" };
+  const inputs: unknown[] = [];
+  const hub = { call: async (_tool: string, input: unknown) => (inputs.push(input), { ok: true, output: { settings: {} } }) };
+
+  it("asks the bot's computer for its image and before Delete, and for nothing else", async () => {
+    await readSetup(hub as never, p, "web");
+    await readComputer(hub as never, p, "web");
+    await readForDelete(hub as never, p);
+    expect(inputs).toEqual([{ ...p, machine: false, repo: "web" }, { ...p, repo: "web" }, p]);
+  });
+});
+
+describe("what a list says of itself", () => {
+  const p = { machineId: "devbox", projectId: "shop" };
+
+  it("keeps why the repo's skills are missing, until a list has them", async () => {
+    let repoUnavailable: string | undefined = "devbox is offline.";
+    const hub = { call: async () => ({ ok: true, output: { skills: [], ...(repoUnavailable === undefined ? {} : { repoUnavailable }) } }) } as never;
+    await listSkills(hub, p);
+    expect(skillsUnavailable(hub, p)).toBe("devbox is offline.");
+    repoUnavailable = undefined;
+    invalidateSkills(hub, p);
+    await listSkills(hub, p);
+    expect(skillsUnavailable(hub, p)).toBeUndefined();
+  });
+
+  it("reads automations again after an event, never joining or keeping the answer asked before it", async () => {
+    const answers: ((r: unknown) => void)[] = [];
+    const hub = { call: () => new Promise((resolve) => answers.push(resolve)) } as never;
+    const list = (id: string) => ({ ok: true, output: { automations: [{ automationId: id }], watchable: [] } });
+    const before = readAutomations(hub, p);
+    invalidateAutomations(hub, p);
+    const after = readAutomations(hub, p);
+    expect(answers).toHaveLength(2);
+    answers[1]?.(list("new"));
+    await after;
+    answers[0]?.(list("old"));
+    await before;
+    expect(peekAutomations(hub, p)).toEqual(list("new"));
+  });
+
+  it("knows this bot's automation events from another's", () => {
+    const event = (type: string, projectId?: string) => ({ type, ...(projectId === undefined ? {} : { machineId: "devbox", projectId }) }) as never;
+    expect(touchesAutomations(event("automation.changed", "shop"), p)).toBe(true);
+    expect(touchesAutomations(event("automation.changed"), p)).toBe(true);
+    expect(touchesAutomations(event("automation.changed", "blog"), p)).toBe(false);
+    expect(touchesAutomations(event("task.done", "shop"), p)).toBe(false);
   });
 });

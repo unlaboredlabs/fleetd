@@ -8,11 +8,12 @@
 // a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
 import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, QrCode, Rows3, Settings, Sun, SunMoon } from "lucide-react";
-import { memo, Suspense, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
-import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadWhenIdle, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
+import { Arriving, Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadOnReach, preloadWhenIdle, THEME_MODES, type ThemeMode, Tooltip, useShownYet, useTheme } from "../../ui";
 import { openShortcuts } from "../palette/state";
+import { ConnectionsSheet } from "../connections/sheet";
 import { openConnections, useConnectionsOpen } from "../connections/state";
 import { onWeb } from "../../src/web";
 import { reportProblem } from "../../src/report";
@@ -23,6 +24,7 @@ import { useWorkMark } from "./workMark";
 import { useHubState } from "./hubFeed";
 import { useHubRows } from "./hubRows";
 import type { Screen } from "./routes";
+import { reachable } from "./screens";
 import { setListView, SORTS, useSidebarView, type SidebarSort } from "./sidebarLayout";
 import s from "./sidebar.module.css";
 import { linkMark, type HubMark } from "./youMenu";
@@ -135,6 +137,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
             hint={screens.needs !== undefined ? <span className={s.dot} data-want="you" aria-hidden /> : screens.hint}
             aria-label={["Screens", screens.hint, screens.needs].filter((w) => w !== undefined).join(", ")}
             {...(screen.id === "screens" ? { "aria-current": "page" as const } : {})}
+            {...preloadOnReach(reachable.screens)}
             onSelect={() => go({ id: "screens", open: null })}
           >
             Screens
@@ -143,6 +146,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
             icon={<Factory aria-hidden />}
             hint={factory ? display("factory.open", platform) : undefined}
             {...(screen.id === "factory" || screen.id === "time" ? { "aria-current": "page" as const } : {})}
+            {...preloadOnReach(factory ? reachable.factory : reachable.time)}
             onSelect={() => go(factory ? { id: "factory", project: null } : { id: "time", orderId: null })}
           >
             Factory
@@ -151,7 +155,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
           <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={() => setPhone(true)}>
             Open on your phone
           </MenuItem>
-          <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" onSelect={() => go({ id: "settings", tab: "general" })}>
+          <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" {...preloadOnReach(reachable.settings)} onSelect={() => go({ id: "settings", tab: "general" })}>
             Settings
           </MenuItem>
           <AppearanceSub />
@@ -176,9 +180,9 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
         </MenuContent>
       </Menu>
       {/* Its own boundary: the dialog's code still loading holds back nothing but the dialog, never the sidebar. */}
-      <Suspense fallback={null}>
+      <Arriving fallback={null}>
         <PhoneDialog open={phone} onClose={() => setPhone(false)} />
-      </Suspense>
+      </Arriving>
     </div>
   );
 });
@@ -187,7 +191,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
 export const ConnectionsButton = memo(function ConnectionsButton() {
   const open = useConnectionsOpen();
   return (
-    <button type="button" className={s.place} aria-haspopup="dialog" aria-expanded={open} data-opens="connections" onClick={openConnections}>
+    <button type="button" className={s.place} aria-haspopup="dialog" aria-expanded={open} data-opens="connections" {...preloadOnReach(ConnectionsSheet)} onClick={openConnections}>
       <Blocks aria-hidden />
       <span>Connections</span>
     </button>

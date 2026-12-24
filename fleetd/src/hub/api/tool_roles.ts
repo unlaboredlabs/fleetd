@@ -173,6 +173,7 @@ export const TOOLS = {
   project_files: { scope: "read", module: "src/hub/orders" },
   orders_board: { scope: "read", module: "src/hub/orders" },
   order_get: { scope: "read", module: "src/hub/orders" },
+  names_get: { scope: "read", module: "src/hub/orders" },
   prompt_get: { scope: "read", module: "src/hub/prompts" },
   prompt_set: { scope: "operate", module: "src/hub/prompts" },
   session_prompt_get: { scope: "read", module: "src/hub/prompts" },

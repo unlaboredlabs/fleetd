@@ -59,7 +59,8 @@ export function BuiltInPrompts({ project }: { project: Scope | null }) {
 
 /** The nightly refresh, read with the project's settings and, for its hour and runs, its automations. */
 function Refresh({ projectRef }: { projectRef: ProjectRef }) {
-  const read = useToolQuery("project_settings_get", { machineId: projectRef.machineId, projectId: projectRef.projectId });
+  // Nothing here is the bot's computer's to say, so it isn't waited for (botSettings.ts).
+  const read = useToolQuery("project_settings_get", { machineId: projectRef.machineId, projectId: projectRef.projectId, machine: false });
   const jobs = useToolQuery("automation_list", { projectRef });
   const settings = read.data?.settings;
   return settings === undefined ? null : (

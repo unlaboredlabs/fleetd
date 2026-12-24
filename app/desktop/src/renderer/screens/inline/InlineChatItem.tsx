@@ -118,6 +118,9 @@ export const useSent = <T extends { readonly state: string }>(key: string, item:
     patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, acting: action, failed: null, sent: null });
     void settled(work).then((out) => {
       const after = readsStarted();
+      // Gone on elsewhere while it was on its way (the composer, another card): focus stays there.
+      const at = document.activeElement;
+      if (at !== null && at !== document.body && section.current?.contains(at) !== true) patchLocal(key, { refocus: false });
       patchLocal(key, out.ok ? { busy: false, acting: null, after, sent: out.sent } : { busy: false, acting: null, after, failed: { action, code: out.error.code, failure: failureLine(action, out.error, machine) } });
     });
   };
@@ -757,7 +760,10 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
   const key = useKey(target === undefined ? item.requestId : `${item.requestId}/${target.confirmationId}`);
   const { local, shown, busy, failed, confirming, setConfirming, run, refocus, focused, stay } = useSent(key, item, read, machine, section);
   const [opened, setOpened] = useState(false);
-  const outcome = approvalOutcome(shown);
+  // The answer shows as given at once, and nothing past it (that it runs) before the workspace says so. Refused or not
+  // delivered, the card is open again with why; an answer the workspace already holds always wins.
+  const sending = busy && shown.state === "open" ? local.acting : null;
+  const outcome: Outcome | undefined = sending === "approve" ? { tone: "quiet", text: "Approved" } : sending === "deny" ? { tone: "quiet", text: "Denied" } : approvalOutcome(shown);
   const { note, went } = useNote(item, outcome, stay);
   const offline = approvalOffline(shown.state, live);
   const { permission, purchase } = item;
@@ -985,7 +991,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
         </Button>
       </Decide>
     ) : (
-      <Decide said={busy ? "Sending…" : failed?.failure.text} tone={failed === null ? "quiet" : "danger"}>
+      <Decide said={failed?.failure.text} tone={failed === null ? "quiet" : "danger"}>
         {failedAs === "approve" ? retry : (
           <Button ref={approveButton} variant={blocked ? "danger" : "primary"} disabled={!canAnswer} onClick={approve}>
             {words.yes}

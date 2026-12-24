@@ -223,6 +223,64 @@ describe("a command that can't be undone", () => {
   });
 });
 
+describe("an answer on its way", () => {
+  /** An approval_answer that lands when the test says. */
+  const held = () => {
+    let land: (out: CallOutcome) => void = () => undefined;
+    const answer = () => new Promise<CallOutcome>((resolve) => (land = resolve));
+    return { answer, land: (out: CallOutcome) => act(async () => { land(out); await Promise.resolve(); await Promise.resolve(); }) };
+  };
+  const words = () => host.textContent;
+  const plain = { requestId: "Q803", kind: "command_approval", machineId: "devbox", state: "open", gated: { argv: ["bun", "test"], class: "credential", reason: "Run the tests", timeoutSec: 60 } } as unknown as ChatItem;
+
+  it("shows as given at once, says nothing runs before the workspace does, then follows the workspace", async () => {
+    const { answer, land } = held();
+    const hub = await render(plain, answer);
+    await click(button("Approve"));
+    expect(hub.answers).toEqual([{ requestId: "Q803", decision: "approve" }]);
+    expect(words()).toContain("Approved");
+    expect(words()).not.toContain("running");
+    expect(has("Approve") || has("Deny")).toBe(false);
+    await land({ ok: true, output: {} });
+    await settle();
+    expect(words()).toContain("Approved, running…");
+  });
+
+  it.each([
+    ["Approve", "Approved", "forbidden", "Not approved: this computer can't answer for"],
+    ["Approve", "Approved", "timeout", "Not approved: no answer in time."],
+    ["Deny", "Denied", "timeout", "Not denied: no answer in time."],
+  ] as const)("%s, refused: the card is open again and says why (%s, %s)", async (press, given, code, why) => {
+    const { answer, land } = held();
+    await render(plain, answer);
+    button(press).focus();
+    await click(button(press));
+    expect(words()).toContain(given);
+    await land({ ok: false, error: { code, message: "raw words of the workspace" } });
+    await settle();
+    expect(words()).toContain(why);
+    expect(words()).not.toContain(given);
+    expect(words()).not.toContain("raw words");
+    expect(has("Retry")).toBe(true);
+    expect(has(press === "Approve" ? "Deny" : "Approve")).toBe(true);
+    expect(document.activeElement).toBe(button("Retry"));
+  });
+
+  it("leaves the cursor where the person has gone on to", async () => {
+    const { answer, land } = held();
+    await render(plain, answer);
+    const composer = document.body.appendChild(document.createElement("textarea"));
+    button("Approve").focus();
+    await click(button("Approve"));
+    composer.focus();
+    await land({ ok: false, error: { code: "timeout", message: "" } });
+    await settle();
+    expect(has("Retry")).toBe(true);
+    expect(document.activeElement).toBe(composer);
+    composer.remove();
+  });
+});
+
 describe("a request the hub reopens", () => {
   // As requests_list holds it: the item's state, and its evidence (why it is open again) as the note.
   const request = (requestId: string, state: string, evidence?: string, answeredAt?: string) => ({

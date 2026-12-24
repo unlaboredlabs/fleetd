@@ -1,6 +1,6 @@
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
-import { Suspense, useLayoutEffect, useRef, useState } from "react";
-import { Avatar, Button, preloadable } from "../../ui";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Arriving, Avatar, Button, preloadable } from "../../ui";
 import { useDataLayer } from "../../src/data/react";
 import { BOT_DEFAULTS } from "../../../shared/settingsPages";
 import { useSettledAdministers } from "../admin/role";
@@ -74,14 +74,14 @@ export function ProjectList({ defaults, state, remember }: {
       <div className={s.scroll} data-screen="settings.projects.list">
         <div className={s.column}>
           <PageHead title={BOT_DEFAULTS} back={{ to: "Bots", onClick: () => navigate({ id: "settings", tab: "projects" }) }} />
-          <Suspense fallback={<GroupNote>Loading…</GroupNote>}>
+          <Arriving fallback={<GroupNote>Loading…</GroupNote>}>
             <Part reveal="hub.agents" screen="settings.hub.agents">
               <Part reveal="hub.tools" screen="settings.hub.tools">
                 <HubSkills />
               </Part>
               <BuiltInPrompts project={null} />
             </Part>
-          </Suspense>
+          </Arriving>
         </div>
       </div>
     );

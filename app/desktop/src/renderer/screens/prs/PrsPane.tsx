@@ -119,6 +119,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
           at={at}
           project={project}
           nowMs={hubNow ?? 0}
+          changes={tab === "changes"}
         />
       ) : list.isError ? (
         <div className={s.listEmpty} role="alert">

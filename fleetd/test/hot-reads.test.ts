@@ -53,6 +53,7 @@ const HOT: { tool: string; input: (s: Fill) => Record<string, unknown>; queries:
   { tool: "agents_list", input: () => ({}), queries: 90 },
   { tool: "orders_board", input: () => ({}), queries: 125 },
   { tool: "order_get", input: (s) => ({ workstreamId: s.order }), queries: 45 },
+  { tool: "names_get", input: (s) => ({ ids: [s.order, "T1", "T2", "T3"] }), queries: 2 },
   { tool: "requests_list", input: () => ({}), queries: 30 },
   { tool: "requests_list", input: () => ({ states: ["open"] }), queries: 30 },
   { tool: "memory_get", input: (s) => ({ projectRef: s.bot }), queries: 18 },
@@ -131,7 +132,7 @@ function explain(sql: string) {
 
 describe("hot reads", () => {
   for (const [idx, hot] of HOT.entries()) {
-    const label = idx === 7 ? "requests_list (open)" : hot.tool;
+    const label = idx === 8 ? "requests_list (open)" : hot.tool;
     test(label, async () => {
       const input = hot.input(fill);
       const first = await tools.call(seeded.hub, owner, hot.tool, input);
@@ -601,6 +602,23 @@ describe("hot reads", () => {
     } finally {
       seeded.hub.db.conn.query("DELETE FROM changes WHERE n = 99999").run();
     }
+  });
+
+  test("names_get names agents and orders as their own reads do, and leaves out what isn't there or isn't the caller's", async () => {
+    const conn = seeded.hub.db.conn;
+    const agents = conn.query<{ n: number }, []>("SELECT n FROM tasks ORDER BY n DESC LIMIT 3").all().map((r) => `T${r.n}`);
+    const named = await tools.call(seeded.hub, owner, "names_get", { ids: [...agents, fill.order, fill.order, "T999999", "W999999"] });
+    if ("error" in named) throw new Error(JSON.stringify(named.error));
+    const names = (named.output as { names: { id: string; title: string; projectRef: ProjectRef }[] }).names;
+    expect(names.map((n) => n.id)).toEqual([...agents, fill.order]);
+    for (const n of names) {
+      const one = n.id.startsWith("T")
+        ? ((await tools.call(seeded.hub, owner, "task_get", { taskId: n.id })) as { output: { task: { title: string; projectRef: ProjectRef } } }).output.task
+        : ((await tools.call(seeded.hub, owner, "order_get", { workstreamId: n.id })) as { output: { order: { title: string; projectRef: ProjectRef } } }).output.order;
+      expect({ title: n.title, projectRef: n.projectRef }).toEqual({ title: one.title, projectRef: one.projectRef });
+    }
+    const elsewhere = { ...owner, grants: [{ role: "read", machines: ["elsewhere"] }] } as Caller;
+    expect(await tools.call(seeded.hub, elsewhere, "names_get", { ids: [...agents, fill.order] })).toMatchObject({ output: { names: [] } });
   });
 
   test("order_get preserves stored model and effort for an untracked lead thread", async () => {

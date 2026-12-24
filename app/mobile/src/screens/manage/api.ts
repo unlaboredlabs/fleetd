@@ -5,7 +5,7 @@
 // and name (person_avatar_set, person_name_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
 // Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
-import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HostApp, type HostAppReposOutput, type HubError, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
+import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HostApp, type HostAppReposOutput, type HubError, type HubEvent, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
 import { upload, UPLOAD_TIMEOUT_MS } from "../../upload";
 import { MERGES_DAYS } from "./model";
@@ -218,7 +218,19 @@ export const readApprovedPage = async (hub: Hub, p: ProjectRef, before?: number)
   return r.ok ? { ok: true, value: { log: r.output.log, older: r.output.older } } : r;
 };
 
-/** One repo's settings for its Computer: its setup and its image; the bot's own directory's without `repo`. */
+/**
+ * Its settings as the workspace alone has them, at once: the bot's computer isn't asked, which can take seconds (30 on
+ * one that is slow to answer). Never for Delete, whose warning names the work only the computer knows of.
+ */
+const QUICK = { machine: false } as const;
+
+/** One repo's setup for its Computer, at once; the bot's own directory's without `repo`. */
+export const readSetup = async (hub: Hub, p: ProjectRef, repo?: string): Promise<Result<ProjectSettings>> => {
+  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK, ...(repo === undefined ? {} : { repo }) });
+  return r.ok ? { ok: true, value: r.output.settings } : r;
+};
+
+/** The same with its image, which its computer says. */
 export const readComputer = async (hub: Hub, p: ProjectRef, repo?: string): Promise<Result<ProjectSettings>> => {
   const r = await hub.call("project_settings_get", { ...ref(p), ...(repo === undefined ? {} : { repo }) });
   return r.ok ? { ok: true, value: r.output.settings } : r;
@@ -238,7 +250,7 @@ export const setWhoMerges = async (hub: Hub, p: ProjectRef, merges: Merger): Pro
 
 /** Its risk rules, as the hub keeps them (the defaults until a person edits them); an older hub's are none. */
 export const readRules = async (hub: Hub, p: ProjectRef): Promise<Result<RiskRules | undefined>> => {
-  const r = await hub.call("project_settings_get", ref(p));
+  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
   return r.ok ? { ok: true, value: r.output.settings.mergeRules } : r;
 };
 
@@ -253,7 +265,7 @@ export const setMergeMode = async (hub: Hub, p: ProjectRef, mergeMode: MergeMode
  * verifies (an older hub's are none), and the other bots sharing its repo's train, with that train's mode.
  */
 export const readMergeFacts = async (hub: Hub, p: ProjectRef): Promise<Result<{ upToDate: UpToDateRule[]; shared?: MergeShared }>> => {
-  const r = await hub.call("project_settings_get", ref(p));
+  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
   if (!r.ok) return r;
   const { upToDate, mergeShared } = r.output.settings;
   return { ok: true, value: { upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
@@ -264,7 +276,7 @@ export const readMergeSettings = async (
   hub: Hub,
   p: ProjectRef,
 ): Promise<Result<{ rules: RiskRules | undefined; upToDate: UpToDateRule[]; shared?: MergeShared }>> => {
-  const r = await hub.call("project_settings_get", ref(p));
+  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
   if (!r.ok) return r;
   const { mergeRules, upToDate, mergeShared } = r.output.settings;
   return { ok: true, value: { rules: mergeRules, upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
@@ -284,8 +296,14 @@ export const peekAutomations = (hub: Hub, p: ProjectRef): AutomationListResult |
   return hit.value;
 };
 
+/** An event after which this bot's automations read again; one that names no bot is any bot's. */
+export const touchesAutomations = (event: HubEvent, p: ProjectRef): boolean =>
+  event.type.startsWith("automation.") && (event.projectId === undefined || (event.projectId === p.projectId && event.machineId === p.machineId));
+
 export const invalidateAutomations = (hub: Hub, p: ProjectRef): void => {
   automationsCache.get(hub)?.delete(autoKey(p));
+  // A read still out was asked before what changed: its answer is neither joined nor kept.
+  automationsInFlight.get(hub)?.delete(autoKey(p));
 };
 
 /** Cached + deduplicated automation_list shared by Watching, Watcher, CheckIn and SimpleInfo. */
@@ -297,13 +315,11 @@ export const readAutomations = (hub: Hub, p: ProjectRef, force = false): Promise
     const pending = automationsInFlight.get(hub)?.get(k);
     if (pending !== undefined) return pending;
   }
-  let inflight = automationsInFlight.get(hub);
-  if (inflight === undefined) {
-    inflight = new Map();
-    automationsInFlight.set(hub, inflight);
-  }
-  const req = callAutomationList(hub, p).then((r) => {
-    inflight!.delete(k);
+  const inflight = automationsInFlight.get(hub) ?? new Map<string, Promise<AutomationListResult>>();
+  automationsInFlight.set(hub, inflight);
+  const req: Promise<AutomationListResult> = callAutomationList(hub, p).then((r) => {
+    if (inflight.get(k) !== req) return r;
+    inflight.delete(k);
     if (r.ok) {
       let map = automationsCache.get(hub);
       if (map === undefined) {

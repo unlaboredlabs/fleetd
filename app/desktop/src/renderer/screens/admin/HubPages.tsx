@@ -12,8 +12,8 @@
 // bot, a page of this group once, is now). Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
 // own controls. With several workspaces the group manages one at a time, named above every page, and switches between
 // the ones this person administers: nothing here acts on a workspace the page doesn't name.
-import { Suspense, useEffect, useState, type ReactNode } from "react";
-import { preloadable, Text, Truncate } from "../../ui";
+import { useEffect, useState, type ReactNode } from "react";
+import { Arriving, preloadable, Text, Truncate } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { HUB_COLOR } from "../shell/hubColor";
@@ -137,7 +137,7 @@ export function HubPage({ tab, route }: { tab: HubTab; route: SettingsRoute }) {
   return (
     <>
       <Managing tab={tab} />
-      <Suspense fallback={<PageLoading title={PAGE_LABEL[tab]} />}>{page(tab, route, view)}</Suspense>
+      <Arriving fallback={<PageLoading title={PAGE_LABEL[tab]} />}>{page(tab, route, view)}</Arriving>
     </>
   );
 }

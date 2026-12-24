@@ -13,6 +13,7 @@ import { Button, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSepar
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
 import { panelRoute, toHash } from "../shell/routes";
 import { MergingNow, type MovingNow } from "../train/MergingNow";
+import { usePrAhead } from "./ahead";
 import { ChecksMark, HintText } from "./Bits";
 import { openExternal } from "./PrDetail";
 import { listItems, rowMeta, type Item } from "./listModel";
@@ -42,9 +43,11 @@ interface PrListProps {
   readonly at?: "train" | null;
   readonly project: ProjectRef;
   readonly nowMs: number;
+  /** A PR opens on its changes: the last one was left there. */
+  readonly changes?: boolean;
 }
 
-export function PrList({ rows, more, train, at = null, project, nowMs }: PrListProps) {
+export function PrList({ rows, more, train, at = null, project, nowMs, changes = false }: PrListProps) {
   const cut = more !== undefined;
   const key = `${project.machineId}/${project.projectId}`;
   const [rest, toggleRest] = useFold(`prs:${key}:rest`);
@@ -102,13 +105,13 @@ export function PrList({ rows, more, train, at = null, project, nowMs }: PrListP
                 ) : it.kind === "fold" ? (
                   <FoldLine label={it.label} count={it.count} open={rest} onToggle={toggleRest} />
                 ) : it.kind === "moving" ? (
-                  <MergingNow moving={it.moving} repo={it.repo} project={project} nowMs={nowMs || undefined} />
+                  <MergingNow moving={it.moving} repo={it.repo} project={project} nowMs={nowMs || undefined} changes={changes} />
                 ) : it.kind === "note" ? (
                   <ListNote>{it.text}</ListNote>
                 ) : it.kind === "cut" ? (
                   more !== undefined ? <LoadMore more={more} /> : null
                 ) : (
-                  <Row row={it.row} project={project} nowMs={nowMs} />
+                  <Row row={it.row} project={project} nowMs={nowMs} changes={changes} />
                 );
               // A PR that left its place (merged out of the line, say) fades where it stood (ui/lib/leaving), then goes.
               return leaving ? (
@@ -144,7 +147,8 @@ function LoadMore({ more }: { more: More }) {
   );
 }
 
-function Row({ row, project, nowMs }: { row: PrRow; project: ProjectRef; nowMs: number }) {
+function Row({ row, project, nowMs, changes }: { row: PrRow; project: ProjectRef; nowMs: number; changes: boolean }) {
+  const ahead = usePrAhead(row, changes);
   const href = prHref(project, row);
   const branch = row.branch;
   const fresh = useArrived(`prs:${project.machineId}/${project.projectId}`, `${row.repo}#${row.number}`);
@@ -159,7 +163,7 @@ function Row({ row, project, nowMs }: { row: PrRow; project: ProjectRef; nowMs: 
   );
   return (
     <ContextMenu menu={menu}>
-      <RowLink row={row} nowMs={nowMs} className={cx(s.row, !isOpen(row) && s.rowDone, fresh && s.arrive)} href={href} data-pr={row.number} />
+      <RowLink row={row} nowMs={nowMs} className={cx(s.row, !isOpen(row) && s.rowDone, fresh && s.arrive)} href={href} data-pr={row.number} {...ahead} />
     </ContextMenu>
   );
 }

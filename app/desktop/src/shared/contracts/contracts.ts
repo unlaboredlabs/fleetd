@@ -8187,6 +8187,27 @@ export type OrderCard = {
   workstreamId: WorkstreamId;
 };
 
+/** An agent's or an order's name, and its bot. */
+export type NameOf = {
+  /** T<n> or W<n>, as asked. */
+  id: string;
+  projectRef: ProjectRef;
+  /** An agent's title as task_get gives it, an order's as its card shows it. */
+  title: string;
+};
+
+export type NamesGetInput = {
+  /** Agents (T<n>) and orders (W<n>), at most 500. */
+  ids: string[];
+};
+
+export type NamesGetOutput = {
+  /** The ones the caller may read, in the order asked; one it doesn't know or may not read is left out. */
+  names: NameOf[];
+  next?: string;
+  truncated?: boolean;
+};
+
 export type OrderGetInput = {
   workstreamId: WorkstreamId;
 };
@@ -14576,6 +14597,7 @@ export interface ToolMap {
   machine_roles: { input: MachineRolesInput; output: MachineRolesOutput };
   machine_roles_set: { input: MachineRolesSetInput; output: MachineRolesSetOutput };
   mcp_oauth_start: { input: McpOauthStartInput; output: McpOauthStartOutput };
+  names_get: { input: NamesGetInput; output: NamesGetOutput };
   oauth_finish: { input: OauthFinishInput; output: OauthFinishOutput };
   mcp_server_remove: { input: McpServerRemoveInput; output: McpServerRemoveOutput };
   mcp_server_set: { input: McpServerSetInput; output: McpServerSetOutput };
