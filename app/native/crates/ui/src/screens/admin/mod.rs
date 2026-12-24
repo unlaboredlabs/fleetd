@@ -491,3 +491,9 @@ pub(crate) fn sells(s: &App) -> bool {
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
 }
+
+/// The person's own spend limit in the workspace on show, a line for Account; nothing while none is set for them. What it
+/// says is read while Account is on show, as the rest here is.
+pub fn account_limit(s: &App, cx: &Cx<App>) -> Option<El> {
+    limits::of_mine(s, cx)
+}

@@ -4,7 +4,7 @@ use link::calls::machines::{Act, Check, Computer, Level, Standing};
 use rune::{Cx, El, Tx, text};
 
 use super::look::{self, Problem};
-use super::{act, busy, capacity, command, look::sentence, mac, screens, shut, signs};
+use super::{act, adding, busy, capacity, command, look::sentence, mac, screens, shut, signs};
 use crate::State as App;
 use crate::kit::{self, Kind};
 use crate::screens::admin;
@@ -54,6 +54,15 @@ pub(super) fn page(s: &App, cx: &Cx<App>, id: &str, name: &str) -> Leaf {
     let works = mine.works(id);
     let offline = m.status == Standing::Offline;
     let mut out = out.title(&*m.name).child(state(cx, m, checks));
+    if m.status != Standing::Online {
+        let id = id.to_string();
+        let press = move |s: &mut App, tx: &mut Tx| adding::repair(s, &id, tx);
+        let button = kit::button(cx, "machine.repair", "Repair…", Kind::Secondary, press);
+        let able = live(s) && mine.adds.view.is_none();
+        let help = "Installs fleetd on this machine again and connects it with a new code.";
+        out = out.aside(button.disabled(!able).build().help(help));
+    }
+    out = out.children(adding::shown(s, cx));
     out = out.children(admin::people::paused_on(s, cx, id));
     let is_mac = m.mac || works.is_some_and(|w| w.mac.is_some()) || checks.is_some_and(|all| mac::checked(all, id));
     if is_mac && offline {
