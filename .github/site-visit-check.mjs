@@ -94,9 +94,9 @@ const cdp = (method, params = {}, sessionId) =>
     waiting.set(++ids, { resolve, reject });
     ws.send(JSON.stringify({ id: ids, method, params, sessionId }));
   });
-/** `check` until it holds, 15 s at most. */
+/** `check` until it holds, 60 s at most: a busy machine takes over 10 s to load the recorder and send a first replay. */
 async function until(what, check) {
-  for (const end = Date.now() + 15_000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+  for (const end = Date.now() + 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
     const found = await check();
     if (found) return found;
   }
