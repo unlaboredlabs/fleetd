@@ -9,6 +9,7 @@ use crate::State;
 use crate::kit::{Button, Kind, Selects};
 use crate::screens::blocks::cards::{self, card};
 use crate::screens::files;
+use crate::screens::panel::simple;
 use crate::theme::{self, Theme, radius};
 
 /// These use the conversation's whole width; a picture and a file are as wide as they are.
@@ -49,6 +50,7 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
                 &options[..]
             };
             let at = m.parts.iter().position(|p| std::ptr::eq(p, part)).unwrap_or(0) as u32;
+            let going = simple::is_going(s, &m.id, at);
             let buttons = choices.iter().enumerate().map(|(i, words)| {
                 let kind = if options.is_empty() && i == 0 {
                     Kind::Primary
@@ -65,10 +67,19 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
                 Button::new(t, l.still, format!("{id}.{i}"), words.clone(), kind, {
                     move |s: &mut State, tx: &mut Tx| answer(s, &about, &quote, &said, tx)
                 })
+                .disabled(going)
                 .build()
                 .max_w_full()
             });
-            out = out.child(row().w_full().flex_wrap().gap(8.0).children(buttons));
+            let away = s.open.clone().map(|bot| {
+                let about = m.id.clone();
+                Button::new(t, l.still, format!("{id}.off"), "Dismiss", Kind::Quiet, move |s: &mut State, _: &mut Tx| {
+                    simple::dismiss(s, &bot, &about, at);
+                })
+                .disabled(going)
+                .build()
+            });
+            out = out.child(row().w_full().flex_wrap().gap(8.0).children(buttons).children(away));
             out
         }
         _ => el(),

@@ -3,7 +3,7 @@
 use link::json::{Json, Obj};
 use rune::{Cx, El, Key, KeyEvent, Phase, Tx, col, el, row, text};
 
-use super::{Tab, look::Look};
+use super::{Tab, look::Look, simple};
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::screens::chat::composer;
@@ -17,6 +17,8 @@ const NARROW: f32 = 1000.0;
 const CHAT: f32 = 360.0;
 const LEAST: f32 = 320.0;
 const MOST: f32 = 800.0;
+/// The least a page needs that is read in it.
+const PAGE: f32 = 480.0;
 /// Of the window, until the person sets a width, and no more than this.
 const SHARE: f32 = 0.3;
 const FIRST: f32 = 520.0;
@@ -94,16 +96,36 @@ pub fn set_open(s: &mut App, open: bool) {
     }
 }
 
+/// The tab that it is on. A simple bot's has one page instead, `Agents`, and over it what is kept.
+pub fn tab(s: &App) -> Tab {
+    if simple::is(s) {
+        s.screens.panel.simple.saved.unwrap_or(Tab::Agents)
+    } else {
+        Frame::of(s).tab
+    }
+}
+
 /// Shows a tab, the panel with it.
 pub fn show(s: &mut App, tab: Tab) {
     s.screens.panel.page = None;
+    if simple::is(s) {
+        s.screens.panel.simple.saved = matches!(tab, Tab::Artifacts | Tab::Pinned).then_some(tab);
+        return set_open(s, true);
+    }
     Frame { tab, ..Frame::of(s) }.keep(s);
     set_open(s, true);
 }
 
 /// Whether what is open in it is read at a page's measure.
 fn wide(s: &App) -> bool {
-    s.screens.panel.page.is_none() && screens::wide(s, Frame::of(s).tab)
+    screens::wide(s, tab(s))
+}
+
+/// Whether a page read in it leaves the chat its room.
+pub fn holds_page(s: &App) -> bool {
+    let window = s.screens.panel.window.get();
+    let side = s.shell.room();
+    window - side - CHAT >= PAGE
 }
 
 /// The least and the most it can be now, and how wide it is until the person says.
@@ -112,7 +134,7 @@ fn room(s: &App) -> (f32, f32, f32) {
     let side = s.shell.room();
     let room = window - side - CHAT;
     let (least, most, first) = if wide(s) {
-        (480.0, 1400.0, (window * 0.55).min(1040.0))
+        (PAGE, 1400.0, (window * 0.55).min(1040.0))
     } else {
         (LEAST, MOST, (window * SHARE).min(FIRST))
     };
@@ -129,8 +151,10 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
         // Asked for in a narrow window it stays until that has been wide.
         mine.asked.set(false);
     }
-    if mine.told != on_show(s) {
-        // `tick` tells the tabs; without this it would first run with the next press.
+    let seen = on_show(s);
+    if mine.told != seen && mine.woke.replace(Some(seen)) != Some(seen) {
+        // `tick` tells the tabs; without this it would first run with the next press. Once: a wake is due at once, so
+        // asking with every view would never end where nothing ticks.
         cx.wake_at_unix(cx.unix_ms());
     }
     if !open(s) {
@@ -145,13 +169,18 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
 /// The tab that is seen now.
 pub fn on_show(s: &App) -> Option<Tab> {
     let chat = crate::screens::shown(s) == crate::screens::Screen::Chat;
-    (chat && open(s)).then(|| Frame::of(s).tab)
+    (chat && open(s)).then(|| tab(s))
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
     let t = look.t;
     let width = width(s, cx);
-    let tabs = tabs(s, cx, look, width);
+    let head = if !simple::is(s) {
+        Some(tabs(s, cx, look, width))
+    } else {
+        // What is open in it has its own way back.
+        (s.screens.panel.simple.saved.is_some() && !wide(s)).then(|| simple::back(cx))
+    };
     col()
         .key("panel")
         .role("complementary")
@@ -160,7 +189,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
         .h_full()
         .fill(t.panel)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.hairline)
-        .child(tabs)
+        .children(head)
         .child(col().key("panel.body").w_full().grow(1.0).min_h(0.0).child(body))
         .child(edge(s, look, width))
         // A press on what takes no keys leaves them with the panel, so that Escape is its own then too.
@@ -168,17 +197,31 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
         .tab_index(-1)
         .focus_on_press()
         .on_key(|s: &mut App, e: &KeyEvent, tx: &mut Tx| {
-            if e.key != Key::Escape {
-                return false;
+            let out = e.key == Key::Escape;
+            if out {
+                escape(s, tx);
             }
-            let tab = Frame::of(s).tab;
-            let closed = s.screens.panel.page.take().is_some() || screens::back(s, tab, tx);
-            if !closed {
-                set_open(s, false);
-                tx.focus(composer::FIELD, false);
-            }
-            true
+            out
         })
+}
+
+/// Closes the innermost of what is open here, and the panel last. The keyboard stays in the panel until then, so
+/// that a second press closes it.
+pub fn escape(s: &mut App, tx: &mut Tx) {
+    let tab = tab(s);
+    if screens::back(s, tab, tx) {
+        return;
+    }
+    if s.screens.panel.simple.saved.take().is_some() {
+        tx.focus(format!("simple.{tab:?}"), false);
+        tx.instant();
+    } else if s.screens.panel.page.take().is_some() {
+        tx.focus(format!("panel.{tab:?}"), false);
+        tx.instant();
+    } else {
+        set_open(s, false);
+        tx.focus(composer::FIELD, false);
+    }
 }
 
 struct Head {
@@ -230,7 +273,17 @@ fn heads(s: &App) -> Vec<Head> {
             "Artifacts",
             &icons::FILE_TEXT,
             "Reports the lead and its agents published here, every version kept, and the files sent in the chat.",
-            files,
+            0,
+        ));
+    }
+    // The capsule under the chat's own opens it.
+    if Frame::of(s).tab == Tab::Pinned {
+        out.push(head(
+            Tab::Pinned,
+            "Pinned",
+            &icons::PIN,
+            "The messages pinned in this chat, the same for everyone in it.",
+            0,
         ));
     }
     out.push(head(
@@ -305,7 +358,7 @@ fn tabs(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
         .child(gear(cx))
 }
 
-fn gear(cx: &Cx<App>) -> El {
+pub fn gear(cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     row()
         .key("panel.settings")
