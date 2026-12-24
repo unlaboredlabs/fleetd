@@ -87,7 +87,8 @@ const reached = new Set(["/"]);
 for (const route of reached) for (const next of links.get(route) ?? []) reached.add(next);
 for (const route of links.keys()) if (!reached.has(route)) errors.push(`${route}: no path of links from /`);
 for (const [, link] of fs.readFileSync("site/llms.txt", "utf8").matchAll(/\]\(https:\/\/fleetd\.sh(\/[^)]+)\)/gu)) {
-  if (!resolve(link)) errors.push(`llms.txt: broken link to ${link}`);
+  if (!resolve(link) || PAGES.some((p) => p.route === link && !p.indexable))
+    errors.push(`llms.txt: broken or non-indexable link to ${link}`);
 }
 
 // A moved section is sent on only while its page has no section of that id, to a page and section that exist.

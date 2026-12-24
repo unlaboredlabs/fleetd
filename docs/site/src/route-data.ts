@@ -61,18 +61,23 @@ export const onRequest = defineRouteMiddleware((context) => {
     if (tag === "link" && attrs?.rel === "canonical" && typeof attrs.href === "string") attrs.href = clean(attrs.href);
     if (tag === "meta" && attrs?.property === "og:url" && typeof attrs.content === "string") attrs.content = clean(attrs.content);
   }
-  const { title: heading, description } = route.entry.data;
-  route.head.push({
-    tag: "script",
-    attrs: { type: "application/ld+json" },
-    content: JSON.stringify({
-      "@context": "https://schema.org",
-      "@type": pagePath === "/docs" ? "CollectionPage" : "TechArticle",
-      headline: heading,
-      description,
-      url: new URL(pagePath, context.site).href,
-    }).replaceAll("<", "\\u003c"),
-  });
+  const { title: heading, description, pagefind } = route.entry.data;
+  if (pagefind === false) {
+    // The same switch keeps a guide out of Pagefind, the public sitemaps and web search.
+    route.head.push({ tag: "meta", attrs: { name: "robots", content: "noindex" } });
+  } else {
+    route.head.push({
+      tag: "script",
+      attrs: { type: "application/ld+json" },
+      content: JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": pagePath === "/docs" ? "CollectionPage" : "TechArticle",
+        headline: heading,
+        description,
+        url: new URL(pagePath, context.site).href,
+      }).replaceAll("<", "\\u003c"),
+    });
+  }
   const moved = (OLD_ANCHORS as Record<string, Record<string, string>>)[pagePath];
   if (moved) route.head.push({ tag: "script", content: oldAnchorScriptFor(moved) });
   if (pagePath === "/docs/chat") {
