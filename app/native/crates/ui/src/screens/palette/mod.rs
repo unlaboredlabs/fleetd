@@ -1,6 +1,7 @@
 //! Search (⌘K): one field that reaches every bot, every command and every workspace. Up and Down or the mouse pick,
 //! Return or a click runs, Escape closes. And the sheet of every shortcut (⌘/).
 
+mod filter;
 pub mod find;
 mod rank;
 mod sheet;
@@ -98,9 +99,26 @@ pub struct Palette {
     typed: TextEdit,
     /// The row picked by the person; none is the first one, or the open bot's while nothing is typed.
     picked: Option<String>,
+    find: find::Find,
 }
 
 impl super::Part for Palette {
+    fn bot(s: &mut State) {
+        find::leave(s);
+    }
+    fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+        find::tick(s, now, tx)
+    }
+    fn on(s: &State, command: Command) -> On {
+        match command {
+            Command::Find if s.screen == super::Screen::Chat && s.open.is_some() => On::Yes,
+            Command::Find => On::Grey,
+            _ => On::Hidden,
+        }
+    }
+    fn run(s: &mut State, _: Command, tx: &mut Tx) {
+        find::open(s, tx);
+    }
     fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         layer(s, cx)
     }

@@ -11,6 +11,7 @@ pub mod field;
 mod group;
 mod keycap;
 pub mod menu;
+mod switch;
 pub(crate) mod toast;
 
 pub use avatar::{dot, person, workspace};
@@ -22,4 +23,5 @@ pub use empty::empty;
 pub use group::{fold, group, note};
 pub use keycap::keycap;
 pub use menu::{At, Item, Menu, item, submenu};
+pub use switch::switch;
 pub use toast::Toast;
