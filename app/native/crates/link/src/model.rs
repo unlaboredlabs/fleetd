@@ -1,5 +1,6 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+use crate::calls::alerts::Alert;
 use crate::calls::approvals;
 
 /// A bot, as the hub names it: `machineId` and `projectId`.
@@ -404,6 +405,8 @@ pub enum Event {
     PairStart(PairStart),
     /// How a pairing ended: the workspace's name, or what went wrong.
     Pair(Result<String, Trouble>),
+    /// How `Command::Setup` went: the terminal it opened, or why none did, with the command to run as its `fix`.
+    Setup(Result<String, Trouble>),
     /// Once, at the start: whether this build can sign in to fleetd cloud, and who is.
     Cloud {
         available: bool,
@@ -420,6 +423,8 @@ pub enum Event {
         phase: String,
         percent: Option<f64>,
     },
+    /// Worth a notification.
+    Alert(Alert),
     /// When notifications are quiet, from and to.
     Quiet(Vec<(i64, i64)>),
     /// Every workspace, the one on show, and who is signed in there.
@@ -486,6 +491,8 @@ pub enum Command {
         address: String,
         key: String,
     },
+    /// Set fleetd up on this computer: `fleetd init` in the system's terminal.
+    Setup,
     /// Sign in to fleetd cloud in the browser.
     SignIn,
     SignInCancel,

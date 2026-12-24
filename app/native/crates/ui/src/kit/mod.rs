@@ -5,6 +5,7 @@ mod button;
 mod check;
 mod code;
 mod dialog;
+pub mod field;
 pub mod menu;
 
 pub use button::{Button, Kind, button, icon_button};

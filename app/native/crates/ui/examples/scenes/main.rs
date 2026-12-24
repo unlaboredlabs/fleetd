@@ -1,6 +1,7 @@
 //! Every state of the interface with made-up data, for pictures and scripts without a window:
 //! `cargo run -p ui --example scenes -- --scene parts --size 1000x700 --scale 2 --snap parts.png [--theme dark]`
 
+mod getting_in;
 mod parts;
 
 use rune::{App, AppSpec, Cx, El};
@@ -24,20 +25,22 @@ fn updates(s: &mut State, step: Step) {
     s.screens.updates.step = step;
 }
 
+const PARTS: &[(&str, fn(&mut State))] = &[
+    ("parts", |_| parts::ON.set("parts")),
+    ("menu", parts::menu),
+    ("page", |_| parts::ON.set("menu")),
+    ("dialog", |_| parts::ON.set("dialog")),
+    ("updates", |s| updates(s, Step::Current)),
+    ("updates-ready", |s| updates(s, Step::Ready("0.1.3".into()))),
+    ("updates-failed", |s| updates(s, Step::Failed(OFFLINE.into()))),
+];
+
 fn main() {
     App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(ui::poll),
-        scenes: &[
-            ("parts", |_| parts::ON.set("parts")),
-            ("menu", parts::menu),
-            ("page", |_| parts::ON.set("menu")),
-            ("dialog", |_| parts::ON.set("dialog")),
-            ("updates", |s| updates(s, Step::Current)),
-            ("updates-ready", |s| updates(s, Step::Ready("0.1.3".into()))),
-            ("updates-failed", |s| updates(s, Step::Failed(OFFLINE.into()))),
-        ],
+        scenes: [PARTS, getting_in::ALL].concat().leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
     .run();
