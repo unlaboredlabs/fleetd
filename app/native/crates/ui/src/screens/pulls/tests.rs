@@ -541,3 +541,32 @@ fn a_lone_cards_checks_are_read_when_its_tab_comes_after_it() {
     screens::tab(s, Some(Tab::Shipping));
     assert_eq!(asked(&sent), [Ask::Read(Read::One(pull()))]);
 }
+
+#[test]
+fn a_page_shows_who_is_at_work_on_it_and_nobody_who_is_done() {
+    use link::calls::agents::{self, AgentsIn};
+    let (mut rt, sent) = window(&[row_json("")]);
+    open(&mut rt);
+    let one = |id: &str, status: &str, number: u32| {
+        format!(
+            r#"{{"laneId":"{id}","title":"{id}","role":"review","status":"{status}","projectRef":{{"machineId":"{}","projectId":"{}"}},"projectTitle":"Shop","pr":{{"repo":"Acme/Storefront","number":{number},"state":"open","url":"https://github.com/acme/storefront/pull/{number}"}}}}"#,
+            bot().machine,
+            bot().project
+        )
+    };
+    let rows = [one("on", "working", 233), one("done", "done", 233), one("other", "working", 234)];
+    let rows = of::<AgentsIn>(&format!(r#"{{"agents":[{}]}}"#, rows.join(","))).agents;
+    assert_eq!(rows.len(), 3);
+    asked(&sent);
+    let all = agents::Heard::Agents {
+        of: None,
+        rows,
+        old: false,
+        ahead: 0,
+    };
+    rt.state.apply(Event::Heard(link::calls::Heard::Agents(all)));
+    draw(&mut rt);
+    let shown = ["on", "done", "other"].map(|id| rt.presented(&format!("a.{id}")).is_some());
+    assert_eq!(shown, [true, false, false]);
+    assert_eq!(asked(&sent), [], "the panel's own list, not a read more");
+}

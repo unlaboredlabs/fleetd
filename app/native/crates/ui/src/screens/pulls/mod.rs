@@ -14,7 +14,7 @@ pub(crate) mod words;
 
 use std::collections::HashMap;
 
-use link::calls::pulls::{Act, Agent, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
+use link::calls::pulls::{Act, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -149,7 +149,6 @@ impl Held {
 struct Kept {
     one: Option<Box<One>>,
     failed: Option<String>,
-    agents: Vec<Agent>,
     /// Its description and each review's words, as they are set.
     body: Vec<Block>,
     reviews: Vec<Vec<Block>>,
@@ -480,11 +479,6 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             let page = matches!(&p.opened, (Some(o), false) if o.1 == pull);
             if new && page {
                 s.send(Ask::Read(Read::Files(pull, 0)).into());
-            }
-        }
-        Heard::Agents(pull, answer) => {
-            if let Ok(all) = answer {
-                p.keep(&pull).agents = all;
             }
         }
         Heard::Files(pull, from, answer) => {
