@@ -215,7 +215,7 @@ fn bot_index(
             .hover(t.hover)
             .hover_motion(QUICK, QUICK)
             .child(icon(&icons::ARROW_LEFT, 15.0, t.quiet))
-            .child(text("All bots").font(style).color(t.quiet))
+            .child(text("All bots").font(theme::md()).color(t.quiet))
             .on_press(|s: &mut App, tx: &mut Tx| {
                 show(s, Page::Bots);
                 keep_ring(tx, "page.Bots");

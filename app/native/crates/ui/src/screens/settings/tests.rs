@@ -262,6 +262,51 @@ fn the_look_is_picked_from_three() {
 }
 
 #[test]
+fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
+    use rune::ColorScheme::{Dark, Light, System};
+    let mut w = window(Page::General, of(true));
+    w.click("look.Light");
+    let go = |w: &mut Window, key, seat: &str, look| {
+        w.press(&[key]);
+        assert_eq!(w.focused().as_deref(), Some(seat));
+        assert_eq!(w.rt.state.shell.look, look);
+    };
+    w.rt.focus_by_role("radio", "Light");
+    go(&mut w, Key::Right, "look.Dark", Dark);
+    go(&mut w, Key::Down, "look.Match system", System);
+    go(&mut w, Key::Left, "look.Dark", Dark);
+    go(&mut w, Key::Home, "look.Match system", System);
+    go(&mut w, Key::End, "look.Dark", Dark);
+    go(&mut w, Key::Up, "look.Light", Light);
+    w.press(&[Key::Tab]);
+    let next = w.focused().unwrap();
+    assert!(!next.starts_with("look."), "Tab went to {next}");
+    // Found by the search it has the keyboard, on the one chosen.
+    w.rt.focus_by_role("searchbox", "Search settings");
+    w.types("appearance");
+    w.press(&[Key::Enter]);
+    assert_eq!(w.focused().as_deref(), Some("look.Light"));
+}
+
+#[test]
+fn a_choice_that_is_off_shows_the_chosen_one_and_takes_no_press() {
+    struct Off(u8);
+    let view = |s: &Off, cx: &mut rune::Cx<Off>| {
+        let all = [(1, "One"), (2, "Two")];
+        parts::choice_if(cx, "pick", "Pick", &all, s.0, false, |s: &mut Off, to| s.0 = to)
+    };
+    let mut rt = Runtime::new(Off(1), view, (300.0, 100.0), Env::new(false, 1.0));
+    rt.frame(0.1);
+    let [x, y, w, h] = rt.presented("pick.Two").unwrap().0;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+    rt.frame(0.2);
+    assert_eq!(rt.state.0, 1);
+    assert!(rt.elements().iter().all(|e| !e.focused));
+}
+
+#[test]
 fn an_update_shows_only_while_it_has_something_to_say() {
     use crate::screens::updates::Step;
     let mut w = window(Page::General, of(true));
