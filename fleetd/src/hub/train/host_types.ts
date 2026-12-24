@@ -221,8 +221,8 @@ export type HostPulls = {
   removeLabel(repo: string, n: number, name: string): Promise<void>;
   /** The repo's open PRs that carry the label `name` (one page). */
   labelledPulls(repo: string, name: string): Promise<number[]>;
-  /** What happened to PR `n` since `sinceMs` (`labeled`, `reopened`…); undefined when the host may not list it all. */
-  pullEvents(repo: string, n: number, sinceMs: number): Promise<string[] | undefined>;
+  /** What happened to PR `n` since `sinceMs` (`labeled`, `reopened`…), each with its time; undefined when the host may not list it all. */
+  pullEvents(repo: string, n: number, sinceMs: number): Promise<[string, number][] | undefined>;
   /** The paths a PR adds. */
   addedFiles(repo: string, n: number): Promise<string[]>;
   /** A PR's files, each with its diff's hunks where the host gives them; undefined when it may not list them all. */

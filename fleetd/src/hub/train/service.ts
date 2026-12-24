@@ -32,7 +32,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, goneText, type History, lastSeen, otherCi, seenText } from "./other_ci.ts";
+import { CI_HISTORY, goneText, type History, lastSeen, otherCi, reports, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -347,6 +347,8 @@ export class Train {
   private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, what the train read of its default branch's recent commits (`history`), and since when. */
   readonly ciHistory = new Map<string, [number, Map<string, unknown>]>();
+  /** The PR heads (`repo@sha`) that showed no report a day after the last thing on their PR: other_ci.ts doesn't read them again. */
+  readonly silentHeads = new Set<string>();
   /** The bases a merge was refused on for a missing approval: they require one, whatever their rules read. */
   readonly approvalBases = new Set<string>();
   /** Per ready Change, GitHub's answer on its reviews: when it was read, at which head, and the answer. */
@@ -1637,7 +1639,7 @@ export class Train {
         const opened = Date.parse(String(pull.created_at));
         const since = made && (await hostApi(this, repo).pullEvents(repo, change.prNumber, made.at - PUSH_SLACK_MS));
         if (!made || !since || Number.isNaN(opened)) return undefined;
-        return new Set([...since, ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
+        return new Set([...since.map(([act]) => act), ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
       },
     });
   }
@@ -1711,12 +1713,17 @@ export class Train {
         // A fork's pushes are its own repo's: not told here.
         return { pull, pushes: pull.head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, pull.head.ref)).pushes : [] };
       },
-      acts: (since) => api.pullEvents(repo, change.prNumber, since),
+      acts: (n) => kept(`acts ${n}`, () => api.pullEvents(repo, n, 0)),
       main: () => kept("commits", async () => api.recentCommits(repo, await branch(), CI_HISTORY)),
       pulls: () => kept("pulls", () => api.recentPulls(repo)),
       pushes: () => kept("pushes", () => api.pushes(repo)),
       known: () => this.github.reported.get(repo),
-      checks: (sha) => (sha === heads[0] ? checksOf(sha) : kept(`checks ${sha}`, () => checksOf(sha))),
+      checks: async (sha, old) => {
+        if (old && this.silentHeads.has(`${repo}@${sha}`)) return { runs: [], statuses: [] };
+        const shown = sha === heads[0] ? await checksOf(sha) : await kept(`checks ${sha}`, () => checksOf(sha));
+        if (old && reports(shown).length === 0) this.silentHeads.add(`${repo}@${sha}`);
+        return shown;
+      },
     };
   }
 

@@ -36,14 +36,16 @@ of its open PR for at least 15 minutes, not at the same time. This PR's heads co
 else to wait for, the PR then merges on its review alone, and the train's status on it names the provider and the last
 commit it reported on.
 
-- **Late isn't gone.** The PR's newest push always gets its 15 minutes, again when the PR is marked ready.
+- **Late isn't gone.** The PR's newest push always gets its 15 minutes, again when the PR is reopened, marked ready or
+  gets another base branch.
 - **One silent head isn't enough.** If your repo has a single PR with a single push, push to it once more.
 - **Only PRs decide.** Pushes to the default branch, to a batch's branch or to a branch with no PR show neither that a
   provider is gone nor that it isn't. A check that runs only on the default branch stops holding PRs after two silent
   heads.
-- **Doubt means waiting.** Heads of drafts and of PRs that changed in the last 15 minutes don't count, nor do heads
-  pushed before the provider first reported. When GitHub's list of 100 pushes or 100 PRs is full, only heads pushed at
-  least 45 minutes after its oldest entry count. A list the train can't read means that the PR waits.
+- **Doubt means waiting.** Heads of drafts and forks don't count as silent, nor do heads pushed before the provider
+  first reported. When a PR was closed and reopened, only the time since then counts. When GitHub's list of 100 pushes
+  or 100 PRs is full, only heads pushed at least 45 minutes after its oldest entry count. A list the train can't read
+  means that the PR waits.
 
 If your CI skips some PRs on purpose and is then more than 15 minutes late on another, that PR can merge without it. To
 rule that out, make the check required on the base branch: the train always waits for a required check, for one your
@@ -58,8 +60,8 @@ If you rename a job, update the list in the same PR. The train warns when a list
   to 2 hours.
 - A failed check is re-run once. If it passes, the train counts it as flaky and carries on.
 - When no check starts within 15 minutes, fleetd tells the agent that wrote the PR, or its lead if it can't be reached.
-  The note names the last check it saw, its provider and the commit it reported on. If that provider is gone, one more
-  push to a PR settles it.
+  The note names the last check it saw, its provider and the commit it reported on. It also says
+  what ends the wait if that provider is gone: one more push to a PR, or two.
 - CI that runs out of time isn't sent back to the agent. If it finishes green later, the PR goes back in line.
 
 ## Skip slow jobs when PRs are tested together {#scarce-runners}

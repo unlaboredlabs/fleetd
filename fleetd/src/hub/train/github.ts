@@ -1172,11 +1172,11 @@ export class TrainGitHub implements HostApi {
   }
 
   /** What happened to PR `n` since `sinceMs`, by GitHub's names of its events (`labeled`, `reopened`…); undefined past 3,000 of them. */
-  async pullEvents(repo: string, n: number, sinceMs: number): Promise<string[] | undefined> {
-    const out: string[] = [];
+  async pullEvents(repo: string, n: number, sinceMs: number): Promise<[string, number][] | undefined> {
+    const out: [string, number][] = [];
     for (let page = 1; page <= 30; page++) {
       const list = await this.json<{ event?: unknown; created_at?: unknown }[]>("GET", `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`, [], (v) => (Array.isArray(v) ? v : undefined));
-      for (const e of list) if (!(Date.parse(String(e.created_at)) < sinceMs)) out.push(String(e.event));
+      out.push(...list.map((e): [string, number] => [String(e.event), Date.parse(String(e.created_at))]).filter(([, at]) => !(at < sinceMs)));
       if (list.length < 100) return out;
     }
     return undefined;
