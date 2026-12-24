@@ -25454,6 +25454,11 @@
           ],
           "type": "string"
         },
+        "priceUnknown": {
+          "const": true,
+          "description": "`run`: its tokens may be at a long-context price and nothing says which, so without a reported cost it has none.",
+          "type": "boolean"
+        },
         "reason": {
           "description": "Free text from the source, e.g. a queue reason or a stop reason.",
           "maxLength": 200,
@@ -30170,6 +30175,12 @@
           "maxItems": 1000,
           "type": "array"
         },
+        "missingTokenRuns": {
+          "description": "fleetd cloud: closed runs in the period whose tokens were never told in full, each once: `total.tokens` leaves out what is missing. Absent: none known.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "models": {
           "description": "Each model that ran in the period, most value first; they add up to `total.tokens`.",
           "items": {
@@ -30409,7 +30420,7 @@
           "type": "integer"
         },
         "unpricedTokens": {
-          "description": "Tokens of a model fleetd knows no published price for, or of a run whose added endpoint left its cost unknown: counted above, no part of `valueUsd`. Absent: none.",
+          "description": "Tokens of a model fleetd knows no published price for, or of a run whose cost can't be known: counted above, no part of `valueUsd`. Absent: none.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"

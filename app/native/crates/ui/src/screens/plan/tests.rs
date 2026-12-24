@@ -153,3 +153,195 @@ fn an_ask_opens_in_its_place() {
     press(&mut rt, "plan.ask.a1", 2.0);
     assert!(rt.presented("plan.ask.a1/order.0").is_some());
 }
+
+/// Merges of `seqs`, newest first, each a minute after the one before.
+fn page(before: Option<u64>, seqs: std::ops::Range<u64>, more: bool) -> Heard {
+    let lines = seqs.clone().rev().map(merged);
+    Heard::History {
+        bot: bot(),
+        only: None,
+        before,
+        got: Ok((lines.collect(), more)),
+        last: Some(seqs.start),
+    }
+}
+
+fn merged(seq: u64) -> link::calls::plan::feed::Line {
+    line(seq, "pr.merged", r#"{"repo":"acme/shop","number":7}"#)
+}
+
+fn line(seq: u64, kind: &str, data: &str) -> link::calls::plan::feed::Line {
+    let json = format!(
+        r#"{{"seq":{seq},"at":"2026-12-20T{:02}:{:02}:00Z","type":"{kind}","summary":"x","data":{data}}}"#,
+        seq / 60,
+        seq % 60
+    );
+    let json = Json::parse_str(&json).expect(&json);
+    link::calls::plan::feed::line(json, &bot()).expect(kind)
+}
+
+#[test]
+fn history_marks_what_is_new_and_counts_it() {
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 100..105, false)]);
+    assert_eq!(told(&sent), ["show Some((false, true, true, None))"]);
+    // The first look has nothing to compare with, and what comes while it is on show is seen.
+    assert!(rt.presented("history.since").is_none());
+    let new = |rt: &mut Runtime<App>, seq| {
+        rt.update(|s, _| super::heard(s, Heard::Line(bot(), Box::new(merged(seq)))));
+    };
+    new(&mut rt, 105);
+    pass(&mut rt, 2.0, 2.5);
+    assert!(rt.presented("history.line.105").is_some());
+    assert_eq!(counts(&rt.state).1, 0);
+
+    rt.update(|s, _| State::tab(s, Some(Tab::Agents)));
+    pass(&mut rt, 3.0, 3.5);
+    new(&mut rt, 106);
+    new(&mut rt, 107);
+    assert_eq!(counts(&rt.state).1, 2);
+    rt.update(|s, _| State::tab(s, Some(Tab::History)));
+    pass(&mut rt, 4.0, 4.5);
+    assert_eq!(counts(&rt.state).1, 0);
+    let y = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0[1];
+    assert!(y("history.line.106") < y("history.since"));
+    assert!(y("history.since") < y("history.line.105"));
+}
+
+#[test]
+fn older_events_are_read_at_the_lists_end_only() {
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 300..400, true)]);
+    told(&sent);
+    assert!(told(&sent).is_empty());
+    rt.wheel(190.0, 400.0, -20_000.0);
+    pass(&mut rt, 2.0, 3.0);
+    assert_eq!(told(&sent), ["Before(300)"]);
+    rt.update(|s, _| super::heard(s, page(Some(300), 250..300, false)));
+    pass(&mut rt, 4.0, 5.0);
+    assert!(told(&sent).is_empty());
+    rt.wheel(190.0, 400.0, -20_000.0);
+    pass(&mut rt, 6.0, 7.0);
+    assert!(rt.presented("history.line.250").is_some());
+    assert!(told(&sent).is_empty());
+}
+
+#[test]
+fn a_change_is_undone_once_and_says_so() {
+    let setup = line(9, "chat.activity", r#"{"kind":"setup","setupId":"M11"}"#);
+    let heard = Heard::History {
+        bot: bot(),
+        only: None,
+        before: None,
+        got: Ok((vec![setup], false)),
+        last: Some(9),
+    };
+    let (mut rt, sent) = window(Tab::History, vec![heard]);
+    told(&sent);
+    press(&mut rt, "history.line.9/undo", 2.0);
+    let asked = told(&sent);
+    assert!(asked.len() == 1 && asked[0].contains("M11"), "{asked:?}");
+    // It can't be pressed twice; when it fails it can be again.
+    assert!(rt.presented("history.line.9/undo").is_none());
+    let undo = link::calls::plan::feed::Undo {
+        id: "M11".into(),
+        of: link::calls::plan::feed::Undoes::Setup,
+    };
+    let answer = |rt: &mut Runtime<App>, got, now| {
+        let heard = Heard::Undone(undo.clone(), None, got);
+        rt.update(|s, _| super::heard(s, heard));
+        pass(rt, now, now + 0.5);
+    };
+    answer(&mut rt, Err(CallError::offline()), 3.0);
+    assert!(rt.state.toast.is_some());
+    press(&mut rt, "history.line.9/undo", 4.0);
+    answer(&mut rt, Ok(()), 5.0);
+    assert!(rt.presented("history.line.9/undo").is_none());
+}
+
+fn decided() -> Heard {
+    let read: link::calls::plan::Decisions = read(
+        r#"{"decisions":[
+            {"decisionId":"D2","key":"merge.style","value":"squash","state":"active","source":"lead",
+                "at":"2026-12-20T08:00:00Z","scope":{"kind":"project"}},
+            {"decisionId":"D1","key":"api.path","value":"/up","state":"retired","source":"human",
+                "at":"2026-12-19T08:00:00Z","scope":{"kind":"project"}}
+        ]}"#,
+    );
+    let threads = link::calls::plan::decisions::threads(&read);
+    Heard::Decisions(bot(), Ok((threads, false)))
+}
+
+#[test]
+fn a_decision_is_changed_with_a_why() {
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 1..3, false), decided()]);
+    press(&mut rt, "history.decisions", 2.0);
+    let row = "decided.merge.style@project";
+    assert!(rt.presented("decided.api.path@project").is_none());
+    press(&mut rt, row, 3.0);
+    press(&mut rt, &format!("{row}/Change…"), 4.0);
+    told(&sent);
+    rt.paste(" and rebase");
+    press(&mut rt, "decided.send", 5.0);
+    assert!(told(&sent).is_empty(), "sent without a why");
+    press(&mut rt, "decided.why", 6.0);
+    rt.paste("shorter log");
+    press(&mut rt, "decided.send", 7.0);
+    let asked = told(&sent);
+    assert_eq!(asked.len(), 1);
+    for part in ["D2", "squash", "and rebase", "shorter log"] {
+        assert!(asked[0].contains(part), "{asked:?}");
+    }
+    // What was typed stays when it couldn't be sent.
+    let answer = |rt: &mut Runtime<App>, got, now| {
+        rt.update(|s, _| super::heard(s, Heard::Overturned("D2".into(), got)));
+        pass(rt, now, now + 0.5);
+    };
+    answer(&mut rt, Err(CallError::offline()), 8.0);
+    press(&mut rt, "decided.send", 9.0);
+    assert_eq!(told(&sent), asked);
+    answer(&mut rt, Ok(()), 10.0);
+    assert!(rt.presented("decided.send").is_none());
+}
+
+#[test]
+fn an_id_opens_the_decision_it_names() {
+    let (mut rt, _sent) = window(Tab::History, vec![decided()]);
+    rt.update(|s, tx| show_decision(s, &bot(), "D1", tx));
+    pass(&mut rt, 2.0, 3.0);
+    // Revoked ones are folded until one of them is asked for.
+    assert!(rt.presented("decided.api.path@project").is_some());
+}
+
+#[test]
+fn a_line_of_history_opens_its_message_further_back() {
+    let letters = |from: u64, n: u64, more: bool| -> link::calls::plan::Letters {
+        let one = |i: u64| {
+            format!(
+                r#"{{"id":"M{i}","from":{{"taskId":"T1"}},"text":"hi {i}","sentAt":"2026-12-20T08:00:00Z","to":[{{"taskId":"T2","outcome":"queued"}}]}}"#
+            )
+        };
+        let all: Vec<_> = (from - n..from).rev().map(one).collect();
+        read(&format!(r#"{{"messages":[{}],"more":{more},"total":99}}"#, all.join(",")))
+    };
+    let dm = r#"{"from":"T1","messageId":"M12","text":"hi","to":[{"taskId":"T2","outcome":"woke"}]}"#;
+    let heard = Heard::History {
+        bot: bot(),
+        only: None,
+        before: None,
+        got: Ok((vec![line(9, "agent.messaged", dm)], false)),
+        last: Some(9),
+    };
+    let (mut rt, sent) = window(Tab::History, vec![heard]);
+    told(&sent);
+    press(&mut rt, "history.line.9", 2.0);
+    assert_eq!(told(&sent), ["show Some((false, true, false, Some(None)))"]);
+    let page = |rt: &mut Runtime<App>, before: Option<&str>, got, now| {
+        let before = before.map(str::to_owned);
+        let heard = Heard::Letters { bot: bot(), of: None, before, got: Ok(got) };
+        rt.update(|s, _| super::heard(s, heard));
+        pass(rt, now, now + 1.0);
+    };
+    page(&mut rt, None, letters(90, 50, true), 3.0);
+    assert_eq!(told(&sent), [r#"LettersBefore("M40")"#]);
+    page(&mut rt, Some("M40"), letters(40, 39, false), 5.0);
+    assert!(rt.presented("letters.M12").is_some());
+}

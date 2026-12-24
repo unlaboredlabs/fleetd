@@ -25,7 +25,36 @@ pub struct Workspace {
     pub needs_you: bool,
     /// What is off with it, in words to show.
     pub trouble: Option<String>,
+    /// It came with the fleetd cloud account.
+    pub cloud: bool,
+    /// The colour its person tells it by, one of `COLORS`; empty: none.
+    pub color: String,
 }
+
+/// What goes with the fleetd account when it is deleted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountTakes {
+    /// The workspaces only this person is in.
+    pub deletes: Vec<Taken>,
+    /// Those the person leaves.
+    pub leaves: Vec<String>,
+    /// Those with others in them and no other owner: while there is one, nothing is deleted.
+    pub blocked: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Taken {
+    pub name: String,
+    pub plan: Option<String>,
+    /// Paid for and not used, in cents.
+    pub credits: i64,
+    pub refundable: bool,
+    /// Whether it ever paid, as far as the cloud says.
+    pub paid: Option<bool>,
+}
+
+/// Those a workspace can have, by the names today's app keeps them under.
+pub const COLORS: [&str; 6] = ["blue", "green", "amber", "rose", "violet", "slate"];
 
 /// A person. `picture` names an image for `Command::Image`, here and below.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
@@ -71,6 +100,48 @@ pub struct Bot {
     pub at: i64,
 }
 
+/// What is known of a bot's turns besides that it works now: why a message waits, and how the last wait ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turn {
+    /// Its computer sleeps; the next message starts it.
+    pub asleep: bool,
+    /// When its latest turn ended, in ms on the hub's clock, by the hub's word or as seen here; `said`: the hub says it.
+    pub ended: Option<i64>,
+    pub said: bool,
+    /// When a stop or a failure ended the wait for an answer.
+    pub over: Option<i64>,
+    /// A short word under its bubble.
+    pub notice: Option<Notice>,
+    /// What an order of it waits on.
+    pub order: Option<String>,
+    /// Why the hub hasn't given it my message, by that message's id.
+    pub held: Option<(String, String)>,
+    /// Why it can't start now, as the hub's status has it.
+    pub blocked: Option<String>,
+    /// It runs on fleetd's computers while its own machine is away.
+    pub moved: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    pub label: String,
+    pub detail: String,
+    pub tone: Tone,
+    /// It ended the wait for an answer.
+    pub ends: bool,
+    /// The hub's time of it. `live`: it came as it happened, else it was kept by the hub.
+    pub at: i64,
+    pub live: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Quiet,
+    Warning,
+    Danger,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Author {
     #[default]
@@ -111,6 +182,9 @@ pub struct Message {
     /// Sent from here, by its `Command::Send` id; `failed` says why it didn't arrive.
     pub client_id: Option<String>,
     pub failed: Option<String>,
+    /// Why its bot can't have it yet: a machine to come back, or the team's billing.
+    pub waits: Option<String>,
+    pub payer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -481,10 +555,17 @@ pub enum Event {
         current: String,
         me: Person,
     },
+    AccountTakes(Result<AccountTakes, Trouble>),
+    /// Why the account is still there. Without a reason it is gone, and its workspaces with it.
+    AccountDeleted(Option<Trouble>),
+    /// How `Command::Label` went, for which workspace: why it is as it was.
+    Labelled(String, Option<Trouble>),
     /// The person's own sections, whole.
     Sections(Vec<Section>),
     /// The whole list, newest line first; the app puts pins and sections in their places.
     Bots(Vec<Bot>),
+    /// Every bot's, before the `Bots` that goes with it.
+    Turns(Vec<(BotId, Turn)>),
     /// The chat to show at start: the one that was open. Its `Page` follows.
     Opened(BotId),
     /// The workspace's own list is in, and no bot of it is open: the app opens one.
@@ -528,6 +609,8 @@ pub enum Event {
     Heard(calls::Heard),
     /// The bot's turn goes on: it couldn't be asked to stop, in words to show.
     NotStopped(BotId, String),
+    /// What `Command::StartNow` or `Restart` came to: it goes, why it can't in the hub's words, or why it wasn't asked.
+    Asked(BotId, Result<Option<String>, String>),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -576,12 +659,29 @@ pub enum Command {
     SignOut,
     /// The same with nothing said to the hub, for one that refused the key or is gone.
     Forget,
+    /// `SignOut` of any one workspace, on show or not. Of the account's it takes this one alone; the account goes with
+    /// its last.
+    Remove(String),
+    /// Out of the fleetd account and every workspace it brought, whichever is on show. The others stay.
+    AccountOut,
+    /// What deleting the fleetd account would take, asked anew each time: `Event::AccountTakes`.
+    AccountLook,
+    /// Deletes the fleetd account for good. It is the person's address, typed again: the cloud checks it.
+    /// `Event::AccountDeleted` answers.
+    AccountDelete(String),
     /// Try now: the person asked, the computer woke, or its network changed.
     Retry,
     Woke,
     NetworkChanged,
     /// Show this workspace instead.
     Switch(String),
+    /// What this workspace is called, and its colour (`COLORS`; empty: none). One of the cloud's is renamed there, for
+    /// everyone in it. `Event::Labelled` answers.
+    Label {
+        id: String,
+        name: String,
+        color: String,
+    },
     /// The person's pins and sections, whole, as they now are.
     Pins(Vec<BotId>),
     Sections(Vec<Section>),
@@ -592,6 +692,10 @@ pub enum Command {
     },
     /// Stop the lead's turn.
     Stop(BotId),
+    /// A start that waits for its next try goes now.
+    StartNow(BotId),
+    /// Start the lead again; its chat and its work stay.
+    Restart(BotId),
     /// Show this chat: its stored page first, then the hub's, then its live words.
     Open(BotId),
     /// The page before `seq`.

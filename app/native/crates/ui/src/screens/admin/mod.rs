@@ -13,9 +13,7 @@ pub struct State {}
 impl Part for State {}
 
 /// What the link says.
-pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
-}
+pub(crate) fn heard(_: &mut App, _: Heard) {}
 
 /// Who is in the workspace.
 pub fn people(_: &App, cx: &mut Cx<App>) -> Leaf {
