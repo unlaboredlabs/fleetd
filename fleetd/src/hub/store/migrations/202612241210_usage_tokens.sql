@@ -27,6 +27,7 @@ CREATE TABLE usage_tokens (
 ) WITHOUT ROWID;
 
 -- Runs that ended and aren't in the sums yet: the hub adds one with its span, the fold takes it off as it adds it up,
--- each in one transaction, so none counts twice. At first, every run whose span is still kept.
-CREATE TABLE usage_runs_new (span_id INTEGER PRIMARY KEY);
+-- each in one transaction, so none counts twice. `paid`: who paid for it, as its span came (workspace_usage/payer.ts).
+-- At first, every run whose span is still kept, whose payer the fold works out.
+CREATE TABLE usage_runs_new (span_id INTEGER PRIMARY KEY, paid TEXT);
 INSERT INTO usage_runs_new (span_id) SELECT id FROM time_spans WHERE kind = 1 AND end_ms IS NOT NULL;

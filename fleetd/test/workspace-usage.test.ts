@@ -6,6 +6,7 @@ import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { catchUp as projectMerges, landed } from "../src/hub/metrics/project.ts";
 import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -470,13 +471,13 @@ test("Usage counts the tokens of leads, agents and reviews, for each their bot, 
     kit.at + 100_000,
     JSON.stringify({ author: "human", person: { personId: "p_maya", name: "Maya" } }),
   );
+  kit.db.run("INSERT INTO thread_accounts VALUES ('devbox', 'lead', 'hub'), ('devbox', 'writer', 'p_tom'), ('devbox', 'reviewer', 'google:hub')");
   kit.run("lead", "l1", { model: "claude-opus-5-6", ...someTokens, costUsd: 5 });
   // A turn with no order: for who wrote to the lead.
   kit.run("lead", "l2", { model: "claude-opus-5-6", ...someTokens, costUsd: 1 }, kit.at + 120_000);
   kit.run("writer", "w1", { model: "claude-opus-5-6", ...someTokens });
   kit.run("reviewer", "r1", { model: "gemini-4-neon", ...someTokens, costUsd: 0.5 });
   kit.run("far", "f1", { model: "some-new-model", ...someTokens }, kit.at, "devbox-2");
-  kit.db.run("INSERT INTO thread_accounts VALUES ('devbox', 'lead', 'hub'), ('devbox', 'writer', 'p_tom'), ('devbox', 'reviewer', 'google:hub')");
 
   const out = await call(kit, 7);
   // Opus 5.6's own rates: a million in at $4, 100,000 out at $20.
@@ -526,4 +527,30 @@ test("runs recorded before the sums existed are added up, more than a batch of t
   // The migration's own line.
   kit.db.run(MIGRATIONS.find((m) => m.name.endsWith("_usage_tokens"))!.sql.split("\n").find((l) => l.startsWith("INSERT INTO usage_runs_new"))!);
   expect((await call(kit, 7)).total.tokens).toMatchObject({ runs: 4500, inputTokens: 45_000, outputTokens: 4500 });
+});
+
+test("a run is on who paid when it ran: a move to the workspace's key bills none of the runs before it", async () => {
+  for (const recorded of ["as they came", "before the sums existed"]) {
+    const kit = working();
+    const accounts = new ClaudeAccountStore(kit.hub.db);
+    const run = (id: string, costUsd: number) => {
+      kit.clock.advance(120_000);
+      kit.run("lead", id, { model: "claude-opus-5-6", inputTokens: 100, costUsd }, kit.clock.now() - 60_000);
+    };
+    accounts.setThreadAccountKey("devbox", "lead", "p_tom");
+    run("before", 4);
+    kit.clock.advance(60_000);
+    accounts.setThreadAccountKey("devbox", "lead", "hub");
+    events(kit.hub).append({
+      at: new Date(kit.clock.now()).toISOString(), type: "usage.key_fallback", machineId: "devbox", threadId: "lead",
+      summary: "Moved", data: { personId: "p_tom", provider: "claude", text: "Moved" },
+    });
+    run("after", 1);
+    if (recorded === "as they came") {
+      // A lead's next turn can be on another account again.
+      accounts.setThreadAccountKey("devbox", "lead", "p_maya");
+      run("later", 2);
+    } else kit.db.run("UPDATE usage_runs_new SET paid = NULL");
+    expect((await call(kit, 7)).total.tokens).toMatchObject({ valueUsd: recorded === "as they came" ? 7 : 5, billedUsd: 1 });
+  }
 });

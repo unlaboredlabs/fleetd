@@ -6,6 +6,7 @@ import type { Category, SpanExtra, SpanKind } from "../../shared/contracts.ts";
 import { runCountingRows } from "../store/db.ts";
 import { categoryCode, categoryOf, categoryOfCode, kindCode, kindOf, statusCode, statusOf } from "./kinds.ts";
 import { isDetail, type Row } from "./model.ts";
+import { payerOf } from "../workspace_usage/payer.ts";
 import { DAY, DEFAULT_RETENTION_DAYS, family, type Filter, HOUR, type Meta, type NewSpan, normalize, PRUNE_BATCH, ROLLUP_DAYS, type Share, type Wrote } from "./spans.ts";
 
 export { DAY, DEFAULT_RETENTION_DAYS, family, type Filter, headUtf16, HOUR, type Ids, type Meta, type NewSpan, normalize, program, PRUNE_BATCH, ROLLUP_DAYS, type Share, type Wrote } from "./spans.ts";
@@ -172,7 +173,11 @@ export function write(c: Database, span: NewSpan, shares: Share[] = []): Wrote {
     stmt.run(day, scope, scopeId, categoryCode(categoryOf(span.kind)), kindCode(span.kind), Math.trunc(ms / of));
   }
   // A finished run's tokens join the Usage page's sums at its next fold (workspace_usage/fold.ts).
-  if (span.kind === "run") c.query("INSERT OR IGNORE INTO usage_runs_new (span_id) VALUES (?1)").run(id);
+  // Who paid is noted now: its thread can be on another account by then.
+  if (span.kind === "run") {
+    const paid = payerOf(c, span.ids.machineId ?? null, span.ids.threadId ?? null, span.startMs);
+    c.query("INSERT OR IGNORE INTO usage_runs_new (span_id, paid) VALUES (?1, ?2)").run(id, paid);
+  }
   return { kind: "counted", id };
 }
 

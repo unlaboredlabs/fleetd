@@ -34,6 +34,8 @@ export type SpanWire = {
 /** A run with more spans than this keeps the first ones and reports the rest as one `gap`. */
 export const MAX_RUN_SPANS = 5000;
 const LABEL_MAX = 500;
+/** An added endpoint's model id has up to 200 characters, after `@<connection id>/`. */
+const MODEL_MAX = 220;
 
 type Leaf = {
   key: string;
@@ -358,7 +360,7 @@ function finish(
           : {}),
       }
     : {};
-  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens, model: text(model, 120) }), true);
+  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens, model: text(model, MODEL_MAX) }), true);
   out.push(wire(session, run, envelope, 0));
   // Rust sorts by (start, key) with byte order on the key.
   return out.sort((a, b) => a.startMs - b.startMs || Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));

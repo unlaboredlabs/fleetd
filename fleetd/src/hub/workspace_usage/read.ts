@@ -25,7 +25,7 @@ import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
-import { SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
+import { modelOf, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -464,7 +464,7 @@ export async function readWithFacts(
     cached?.review
       ? []
       : q<ReviewSpanRow>(
-          `SELECT COALESCE(json_extract(s.extra, '$.model'), p.model) AS model, s.profile,
+          `SELECT p.model, s.profile,
                   MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
            FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
            WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
@@ -708,8 +708,7 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
       }
     }
     const model =
-      (typeof extra.model === "string" && extra.model.trim() ? extra.model.trim() : undefined) ??
-      (r.model && r.model.trim() ? r.model.trim() : undefined) ??
+      (modelOf(typeof extra.model === "string" ? extra.model : undefined, r.model) || undefined) ??
       (r.profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
       "claude-opus-5-5";
     const added = isConnectionModel(model) ? (endpointModel?.(model) ?? unknownEndpointModel(model)) : undefined;

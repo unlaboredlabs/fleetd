@@ -1,8 +1,9 @@
 // What runs' tokens are worth and how they add up: the published prices, each provider's way of counting cached
 // tokens, and the splits of the Usage page's answer.
 import { expect, test } from "bun:test";
-import { assemble, type EndpointModelOf, period } from "../src/hub/workspace_usage/read.ts";
+import { assemble, type EndpointModelOf, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
 import { type FinishedRun, microOf, paidBy, runRows, type TokenRow, workKind } from "../src/hub/workspace_usage/tokens.ts";
+import { SpanBuilder } from "../src/node/runner/host/spans.ts";
 import { FALLBACK } from "../src/shared/ai_models.ts";
 import type { Person, SpanExtra, WorkspaceUsageTokens } from "../src/shared/contracts.ts";
 import { apart, isLong, priceOf, valueUsd } from "../src/shared/model_prices.ts";
@@ -110,6 +111,24 @@ test("a run on an added endpoint is worth what it reports, 0 included, and never
   expect(named.models![0]!.tokens).not.toHaveProperty("estimated");
   expect(named.work!.find((w) => w.kind === "review")!.models[0]).toMatchObject({ companyName: "Acme", tokens: { valueUsd: 0, unpricedTokens: 1_501_000 } });
   expect(answer(rows, AT).models![0]).toMatchObject({ companyName: "A removed endpoint" });
+});
+
+test("two long model ids of an added endpoint stay two models, from the runner's span to the sums", () => {
+  const ids = ["alpha", "beta"].map((name) => `@k3f9x2ab/accounts/${"a".repeat(100)}/models/${name}`);
+  const spans = new SpanBuilder("s");
+  const kept = ids.map((id) => {
+    spans.runStarted(id, 0);
+    const { extra } = spans.runEnded(id, "ok", [undefined, undefined], 10, { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, id).find((x) => x.kind === "run")!;
+    return runRows(run(extra!))[0]!.model;
+  });
+  expect(kept).toEqual(ids);
+  // Runners once cut an id at 120 characters: the run's profile still has the whole of it, unless it is another model's.
+  const cut = { model: ids[0]!.slice(0, 120), inputTokens: 100 };
+  expect(runRows(run(cut, { profileModel: ids[0]! }))[0]!.model).toBe(ids[0]!);
+  expect(runRows(run(cut, { profileModel: "claude-opus-5-6" }))[0]!.model).toBe(cut.model);
+  expect(runRows(run({ model: "gpt-6.3" }, { profileModel: "gpt-6.3-astra" }))[0]!.model).toBe("gpt-6.3");
+  const lanes = reviewUsage([{ model: ids[0]!, profile: "p", ms: 1, extra: JSON.stringify(cut) }])!.lanes;
+  expect(lanes.map((l) => l.model)).toEqual([ids[0]!]);
 });
 
 test("a turn for several people is shared without losing or adding a token", () => {

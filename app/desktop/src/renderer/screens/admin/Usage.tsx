@@ -433,17 +433,19 @@ const reviewCost = (costUsd: number, estimated: boolean | undefined, noPrice: bo
 
 const laneName = (l: WorkspaceUsageReviewLane) => ({ name: l.modelName, model: l.model });
 
-/** Reviews per model, where By kind of work can't say them all: from a workspace too old to say what every run took, or
- * with reviews from before the token count began. */
+/** Reviews per model, where By kind of work can't say them: from a workspace too old to say what every run took, with
+ * reviews from before the token count began, or with screen checks, which that counts with them. */
 function Review({ usage }: { usage: WorkspaceUsageOutput }) {
   const review = usage.review;
   const earlier = review?.earlierRuns ?? 0;
-  if (review === undefined || review.lanes.length === 0 || (usage.work !== undefined && earlier === 0)) return null;
+  // By their hours: a review still running is a run here already, and none of theirs yet.
+  const withChecks = (usage.work?.find((w) => w.kind === "review")?.tokens.runMs ?? 0) > (review?.agentMs ?? 0);
+  if (review === undefined || review.lanes.length === 0 || (usage.work !== undefined && earlier === 0 && !withChecks)) return null;
   const names = review.lanes.map(laneName);
   return (
     <SettingsSection
       title={earlier > 0 ? "All reviews" : "Reviews"}
-      hint={earlier > 0 ? `Every review of the period, ${count(earlier)} of them from before the token count began. The rest are in the token value above too.` : NOT_A_BILL}
+      hint={earlier > 0 ? `Every review of the period, ${count(earlier)} of them from before the token count began. The rest are in the token value above too.` : withChecks ? "Reviews of pull requests alone: By kind of work counts screen checks with them. They are in the token value above too." : NOT_A_BILL}
       aside={
         <Text size="sm" tone="quiet" tabular>
           {`${reviewCost(review.costUsd, review.estimated, review.lanes.some((l) => l.noPrice === true))} in ${count(review.runs)} ${review.runs === 1 ? "run" : "runs"}`}

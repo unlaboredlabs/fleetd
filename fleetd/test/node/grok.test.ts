@@ -8,6 +8,7 @@ import { effortsOf } from "../../src/shared/efforts.ts";
 import { args, grokModel, loginEnv, signInUrl, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
+import { microOf, runRows } from "../../src/hub/workspace_usage/tokens.ts";
 import { grokRelay } from "../../src/node/runner/host/grok_relay.ts";
 
 const auth = { kind: "key" as const, key: "workspace-key" };
@@ -99,6 +100,39 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
   const error = { code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests): Rate limit exceeded, retry after 60s" };
   expect(line({ id: 6, error }).events.at(-1)).toMatchObject({ RunEnded: { outcome: { Failed: { class: "rate_limit", resetAt: new Date(60_000).toISOString() } } } });
   expect(ruleName({ rawInput: { variant: "MCPTool", tool_name: "fleetd__report", tool_input: {} } })[0]).toBe("mcp__fleetd__report");
+});
+
+test("a prompt Grok answered in long requests is worth their price; many short ones are not", () => {
+  const worth = (usage: object, tools = 0) => {
+    const driver = new AcpDriver(launch, undefined, classify);
+    const now = { at: new Date(0).toISOString(), ms: 0 };
+    const line = (message: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", ...message }), now)!;
+    const reply = (id: number, result: object) => line({ id, result });
+    driver.start();
+    reply(1, {});
+    reply(2, {});
+    reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: "grok-4.7" }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] });
+    driver.send("first", "test", "plain", now);
+    for (let n = 0; n < tools; n++) {
+      const call = { toolCallId: `t${n}`, title: "Read", kind: "read" };
+      line({ method: "session/update", params: { sessionId: "session", update: { sessionUpdate: "tool_call", status: "pending", ...call } } });
+      line({ method: "session/update", params: { sessionId: "session", update: { sessionUpdate: "tool_call_update", status: "completed", ...call } } });
+    }
+    const span = reply(4, { stopReason: "end_turn", _meta: { usage } }).events.flatMap((e) => ("Spans" in e ? e.Spans : [])).find((x) => x.kind === "run")!;
+    const [row] = runRows({ startMs: 0, endMs: 1, m: null, p: null, kind: "agent", who: [], paid: "key", extra: span.extra! });
+    return microOf(row!)! / 1e6;
+  };
+  const tokens = { inputTokens: 200_000, outputTokens: 1_000, cachedReadTokens: 0 };
+  expect(worth(tokens)).toBe(0.812);
+  expect(worth({ ...tokens, modelCalls: 1 }, 1)).toBe(0.812);
+  expect(worth({ ...tokens, inputTokens: 199_999, modelCalls: 1 })).toBeCloseTo(0.406, 5);
+  // The same tokens in several requests, by Grok's own count or the tools it called.
+  expect(worth({ ...tokens, modelCalls: 5 })).toBe(0.406);
+  expect(worth(tokens, 4)).toBe(0.406);
+  expect(worth({ ...tokens, inputTokens: 1_000_000, modelCalls: 4 })).toBe(4.012);
+  // What xAI says it cost wins, unless it knows only a part.
+  expect(worth({ ...tokens, modelCalls: 5, costUsdTicks: 5_000_000_000 })).toBe(0.5);
+  expect(worth({ ...tokens, modelCalls: 5, costUsdTicks: 5_000_000_000, costIsPartial: true })).toBe(0.406);
 });
 
 test("Grok pickers and launches offer only documented reasoning levels", () => {

@@ -332,6 +332,37 @@ it("lists every review apart when some are from before the token count, and neve
   expect(host.querySelector("table[aria-label='Reviews']")).toBeNull();
 });
 
+it("keeps pull request reviews' own figures where By kind of work counts screen checks with them", async () => {
+  const lane = { company: "openai", companyName: "OpenAI", model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", runs: 1, agentMs: 1_800_000, inputTokens: 1_000_000, outputTokens: 0, costUsd: 10 } as const;
+  await open((days) => Promise.resolve({ ...withTokens(days), review: { runs: 1, agentMs: 1_800_000, costUsd: 10, lanes: [lane] } }));
+  expect(rows("Reviews")).toEqual([["GPT-6.3 Astra", "1", "30m", "1M", "$10.00"]]);
+});
+
+it("sizes the splits by tokens when nothing that ran has a known price, and compares no value it doesn't know", async () => {
+  const own = model("@a1b2c3d4/local", "local", sum(50_000, 0, { unpricedTokens: 50_000 }));
+  const usage: WorkspaceUsageOutput = {
+    ...usageFor(30, 0),
+    total: { ...counts(1), tokens: own.tokens },
+    previous: { ...counts(1), tokens: sum(1_000, 4) },
+    models: [own],
+    work: [{ kind: "lead", tokens: own.tokens, models: [own] }],
+    members: [{ person: { personId: "p_maya", name: "Maya" }, role: "owner", counts: { ...counts(1), tokens: own.tokens } }],
+    unattributed: { ...counts(0), tokens: sum(0, 0, { runs: 0 }) },
+    bots: [{ name: "quiet", counts: { ...counts(1), tokens: sum(0, 0, { runs: 0 }) } }, { name: "storefront", counts: { ...counts(1), tokens: own.tokens } }],
+  };
+  await open(() => Promise.resolve(usage));
+  for (const [by, first] of [["By model", "local"], ["By kind of work", "Leads"], ["By bot", "storefront"], ["By person", "Maya"]] as const) {
+    expect(button(by).textContent).toBe(`${by}${first}100%`);
+  }
+  expect(button("Token value").textContent).toContain("No price");
+  expect(button("Token value").textContent).not.toContain("↓");
+  act(() => root?.unmount());
+  // Nor against a period before whose value isn't known.
+  await open(() => Promise.resolve({ ...usage, total: { ...counts(1), tokens: sum(1_000, 4) }, previous: { ...counts(1), tokens: own.tokens } }));
+  expect(button("Token value").textContent).toContain("$4.00");
+  expect(button("Token value").textContent).not.toContain("↑");
+});
+
 const endpointIds = ["@a1b2c3d4/accounts/acme/models/kimi-k3", "@a1b2c3d4/accounts/me/models/kimi-k3"] as const;
 const bareName = (id: string) => id.slice(id.indexOf("/") + 1);
 

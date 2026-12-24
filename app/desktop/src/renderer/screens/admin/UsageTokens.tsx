@@ -153,9 +153,11 @@ const SPLIT_HEADS: readonly Head[] = [
   { key: "value", label: "Token value", hint: NOT_A_BILL },
 ];
 
+/** Tokens ran, and none of them has a known price: their value isn't 0, it isn't known. */
+const unvalued = (t: WorkspaceUsageTokens): boolean => t.valueUsd === 0 && (t.unpricedTokens ?? 0) > 0;
 export const valueOf = (t: WorkspaceUsageTokens | undefined, model?: string): string => {
   if (t === undefined) return "";
-  if (t.valueUsd === 0 && (t.unpricedTokens ?? 0) > 0) return noValue(model);
+  if (unvalued(t)) return noValue(model);
   return usd(t.valueUsd);
 };
 const kindsLine = (t: WorkspaceUsageTokens): string =>
@@ -229,7 +231,7 @@ export function TokenHeadlines({ usage, days, measure, onMeasure }: { usage: Wor
       <Headline
         label="Token value"
         value={valueOf(t)}
-        delta={change(t.valueUsd, p?.valueUsd, "none")}
+        delta={p === undefined || unvalued(t) || unvalued(p) ? undefined : change(t.valueUsd, p.valueUsd, "none")}
         under={allBilled ? "At API prices" : "At API prices, not a bill"}
         hint={`${NOT_A_BILL} Compared ${versus}.`}
         {...(onMeasure === undefined ? {} : { on: measure === "value", onPick: () => onMeasure("value") })}
@@ -288,12 +290,16 @@ interface Slice {
   readonly n: number;
   readonly fill?: string;
 }
+/** By token value; by tokens where nothing that ran has a known price. */
+const sizeOf = (t: Tokens): ((x: WorkspaceUsageTokens | undefined) => number) =>
+  unvalued(t.total) ? (x) => (x === undefined ? 0 : allTokens(x)) : (x) => x?.valueUsd ?? 0;
 const slicesOf = (usage: WorkspaceUsageOutput, t: Tokens): Record<Dim, Slice[]> => {
-  const by = (c: WorkspaceUsageCounts) => c.tokens?.valueUsd ?? 0;
+  const size = sizeOf(t);
+  const by = (c: WorkspaceUsageCounts) => size(c.tokens);
   return {
-    model: (usage.models ?? []).map((m) => ({ key: m.model, name: m.modelName, n: m.tokens.valueUsd, fill: colour(t.slotOf.get(m.model) ?? "other") })),
-    work: (usage.work ?? []).map((w) => ({ key: w.kind, name: KIND[w.kind].name, n: w.tokens.valueUsd })),
-    bot: usage.bots.map((b, i) => ({ key: String(i), name: b.name, n: by(b.counts) })),
+    model: (usage.models ?? []).map((m) => ({ key: m.model, name: m.modelName, n: size(m.tokens), fill: colour(t.slotOf.get(m.model) ?? "other") })),
+    work: (usage.work ?? []).map((w) => ({ key: w.kind, name: KIND[w.kind].name, n: size(w.tokens) })),
+    bot: usage.bots.map((b, i) => ({ key: String(i), name: b.name, n: by(b.counts) })).toSorted((a, b) => b.n - a.n),
     person: [...usage.members.map((m) => ({ key: m.person.personId, name: m.person.name, n: by(m.counts) })), { key: "none", name: "No one", n: by(usage.unattributed) }].toSorted((a, b) => b.n - a.n),
   };
 };
@@ -336,7 +342,7 @@ export function WhereItGoes({ usage, t, people, bots, onPoint }: { usage: Worksp
                   {first?.name ?? "Nothing yet"}
                 </Text>
                 <Text size="xs" tone="quiet" tabular className={u.dimPart}>
-                  {first === undefined ? "" : part(first.n, t.total.valueUsd)}
+                  {first === undefined ? "" : part(first.n, sizeOf(t)(t.total))}
                 </Text>
               </span>
               <Strip slices={slices[d]} />
