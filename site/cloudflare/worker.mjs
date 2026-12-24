@@ -202,7 +202,9 @@ async function visit(request, { pathname, search }, context, fetcher) {
   const signal = AbortSignal.timeout(pathname === "/visit/s/" ? 20_000 : 5000);
   if (/^\/visit\/array\/phc_\w{1,80}\/config$/u.test(pathname)) {
     if (request.method !== "GET") return answer(405);
-    const config = await fetcher(POSTHOG_ASSETS + pathname.slice("/visit".length), { signal }).catch(() => undefined);
+    // PostHog says no to an address that isn't on the project's list; a browser names none in a GET to its own site.
+    const headers = { origin: "https://fleetd.sh" };
+    const config = await fetcher(POSTHOG_ASSETS + pathname.slice("/visit".length), { headers, signal }).catch(() => undefined);
     return config?.ok ? answer(200, config.body, "application/json") : answer(502);
   }
   const replay = pathname === "/visit/s/";
