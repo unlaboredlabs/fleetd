@@ -14,7 +14,7 @@ use crate::screens::blocks::document;
 use crate::theme::{self, Weight, radius};
 
 pub(super) fn view(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
-    let back = button(cx, "files.back", "Artifacts", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
+    let back = button(cx, "files.back", "All artifacts", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
         super::back(s, tx);
     });
     let back = row().w_full().h(36.0).pt(4.0).px(8.0).items_center().child(back.icon(&icons::CHEVRON_LEFT).build());
@@ -46,7 +46,7 @@ fn page(s: &App, cx: &mut Cx<App>, id: &str, words: &Arc<str>) -> El {
 
 fn head(cx: &Cx<App>) -> El {
     let t = theme::of(cx);
-    let head = col().w_full().pt(8.0).px(16.0).pb(12.0).gap(8.0);
+    let head = col().w_full().pt(12.0).px(16.0).pb(12.0).gap(8.0);
     head.border_sides([0.0, 0.0, 1.0, 0.0], t.hairline)
 }
 
@@ -86,12 +86,12 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
         tools = tools.child(
             row()
                 .key(KEY)
-                .h(26.0)
+                .h(36.0)
                 .min_w(0.0)
                 .shrink()
-                .pl(10.0)
-                .pr(8.0)
-                .gap(6.0)
+                .pl(12.0)
+                .pr(10.0)
+                .gap(8.0)
                 .items_center()
                 .radius(radius::SM)
                 .border(1.0, t.field_border)
@@ -103,7 +103,7 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
                 .expanded(on)
                 .focusable(true)
                 .on_press(pick)
-                .child(text(says).font(theme::xs().features("'tnum' 1")).color(t.text).truncate().min_w(0.0).shrink())
+                .child(text(says).font(theme::md()).color(t.text).truncate().min_w(0.0).shrink())
                 .child(icon(&icons::CHEVRON_DOWN, 12.0, t.quiet)),
         );
     } else {
@@ -254,7 +254,7 @@ fn file(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
         .child(title(cx, &file.name).grow(1.0).min_w(0.0))
         .children((!elsewhere).then(|| in_app(s, cx, bot, file, Kind::Quiet)))
         .children((!elsewhere).then(|| save(cx, bot, file)));
-    let line = format!("{} · {}", say::noun(&file.name, &file.mime), say::size(file.bytes));
+    let line = format!("{} · {}", say::kind(&file.name, &file.mime), say::size(file.bytes));
     let line = row()
         .w_full()
         .min_h(26.0)
