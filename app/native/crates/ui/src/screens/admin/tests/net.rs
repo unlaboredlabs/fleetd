@@ -142,7 +142,7 @@ fn a_shared_link_is_opened_renewed_and_stopped() {
     w.click("share.renew.k7");
     assert_eq!(w.acts(), [Act::Renew("k7".into())]);
     w.done(Act::Renew("k7".into()), Some("It has ended."));
-    assert!(w.shown().contains("The link wasn’t renewed: It has ended."));
+    assert!(w.shown().contains("The link wasn't renewed: It has ended."));
     w.click("share.stop.p2");
     w.done(Act::Stop("p2".into()), None);
     assert!(!w.there("share.p2"), "at once, not after the next read");

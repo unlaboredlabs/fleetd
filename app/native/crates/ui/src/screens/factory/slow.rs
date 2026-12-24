@@ -119,7 +119,7 @@ fn changes(p: &Paper, wide: f32) -> El {
         };
         let press = move |s: &mut App| s.screens.factory.toggle(more);
         out = out.child(row().child(
-            Button::new(t, p.still, "factory.slow.more", label, Kind::Quiet, press).build(),
+            Button::new(t, p.still, "factory.slow.more", label, Kind::Ghost, press).build(),
         ));
     }
     out

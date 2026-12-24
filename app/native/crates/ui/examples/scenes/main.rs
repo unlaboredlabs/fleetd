@@ -4,6 +4,7 @@
 mod automations;
 mod blocks;
 mod cards;
+mod connections;
 mod factory;
 mod files;
 mod find;
@@ -11,18 +12,21 @@ mod fixture;
 mod getting_in;
 mod models;
 mod newbot;
+mod pages;
 mod panel;
 mod parts;
 mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod skills;
 mod start;
 mod time;
 mod vault;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
+use ui::commands;
 use ui::screens::updates::Step;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -53,13 +57,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | ui::poll(s, now, tx)
         | vault::poll(s, tx)
         | find::poll(s, tx)
-}
-
-/// The app's shortcuts, those that are the program's own aside.
-fn on_key(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    use ui::commands;
-    commands::pressed(event, tx.physical_key())
-        .is_some_and(|entry| commands::run(s, entry.command, tx))
+        | settings::admin::poll(s)
 }
 
 /// A picture's name, and what makes the state it shows.
@@ -79,11 +77,15 @@ const PARTS: &[Scene] = &[
 
 fn main() {
     rune::text::set_pretty_wrap(true);
-    App::new(AppSpec {
+    let app = App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
-        on_key: Some(on_key),
+        // As the app does it.
+        on_key: Some(|s, event, tx| {
+            commands::pressed(event, tx.physical_key())
+                .is_some_and(|entry| commands::run(s, entry.command, tx))
+        }),
         scenes: [
             PARTS,
             getting_in::ALL,
@@ -97,17 +99,21 @@ fn main() {
             find::ALL,
             newbot::ALL,
             automations::ALL,
+            skills::ALL,
             settings::ALL,
             start::ALL,
             models::ALL,
+            connections::ALL,
             factory::ALL,
             time::ALL,
             vault::ALL,
+            pages::ALL,
             screens::ALL,
         ]
         .concat()
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
-    })
-    .run();
+    });
+    pages::WINDOW.set(app.handle()).ok();
+    app.run();
 }

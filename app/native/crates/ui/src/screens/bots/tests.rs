@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::Ask as Any;
+use link::calls::projects::Ask as Projects;
 use link::calls::bots::{Asks, MergeMode, Merger, NewRepo, Risks, There, answer};
 use link::calls::settings::About;
 use link::json::Json;
@@ -12,6 +13,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use super::*;
 
 mod memory;
+mod prompts;
 
 struct Window {
     rt: Runtime<App>,
@@ -57,7 +59,9 @@ fn says(read: &Read) -> Option<&'static str> {
         Read::Memory(None) => memory::MINE,
         Read::Nightly(_) => memory::NIGHTLY,
         Read::ImportWords => r#"{"prompt":"Say what you know about me.","added":[],"skipped":[],"cap":4000,"chars":9}"#,
-        Read::Prompts(_) => r#"{"prompts":[],"orphans":[]}"#,
+        Read::Prompts(_) => prompts::LIST,
+        Read::Prompt(_, id) if id == "lead.start" => prompts::LEAD,
+        Read::Prompt(_, id) if id == "task.brief.write" => prompts::TASK,
         _ => return None,
     })
 }
@@ -202,6 +206,28 @@ fn an_archived_bot_opens_and_comes_back() {
     assert!(settings::bot(s).is_none(), "never another bot in its place");
     w.answer();
     assert!(w.there("projects.archive"));
+    // Renamed and deleted there as any other, by the calls every bot has.
+    w.acts();
+    w.click("bot.rename");
+    w.types("Older site");
+    w.click("bot.go");
+    let calls = |w: &Window| -> Vec<Projects> {
+        let one = |c| match c {
+            Command::Ask(Any::Projects(ask)) => Some(ask),
+            _ => None,
+        };
+        w.sent.try_iter().filter_map(one).collect()
+    };
+    let named = calls(&w);
+    assert!(matches!(&named[..], [Projects::Rename(bot, name)] if *bot == id("old") && name == "Older site"), "{named:?}");
+    let mut w = window(Page::Bots);
+    w.click(&format!("bot.{}", id("old")));
+    w.answer();
+    w.acts();
+    w.click("delete");
+    assert!(w.there("bot.go") && w.there("bot.cancel"), "it asks first");
+    let read = calls(&w);
+    assert!(matches!(&read[..], [Projects::Holds(bot)] if *bot == id("old")), "{read:?}");
 }
 
 #[test]
@@ -345,6 +371,13 @@ fn sign_ins_are_forgotten_only_after_it_was_asked() {
 }
 
 #[test]
+fn what_it_can_use_leads_to_all_connections() {
+    let mut w = window(Page::Rules);
+    w.click("projects.mcp.open");
+    assert!(w.there("connections.sheet") && !w.there("projects.mcp"));
+}
+
+#[test]
 fn a_member_reads_it_all_and_changes_what_is_theirs() {
     let mut w = of(Page::Rules, false);
     for key in ["merges.fleetd", "approvals.Never"] {
@@ -358,6 +391,41 @@ fn a_member_reads_it_all_and_changes_what_is_theirs() {
     assert!(!w.there("projects.delete") && w.there("projects.archive"));
     w.click("projects.simple.switch");
     assert_eq!(w.acts().len(), 1);
+}
+
+/// The bot's models stand first in their card, the search leads to it, and the rest of the card doesn't wait for them.
+#[test]
+fn a_bots_models_stand_over_how_many_agents_it_may_run() {
+    use link::calls::models::{Heard as Told, Picks};
+    use link::wire::Wire as _;
+    let mut w = window(Page::Bot);
+    let top = |w: &Window, key: &str| w.rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0[1];
+    assert!(top(&w, "agents.models") < top(&w, "agents.project"), "the card is there before they are read");
+    let picks = r#"{"leads":{"auto":true},"agents":{"auto":true},"bot":{},"autoLead":{"model":"claude-opus-5-6"},"models":[
+        {"company":"claude","id":"claude-opus-5-6","name":"Opus 5.6","efforts":["high"],"defaultEffort":"high"}]}"#;
+    let picks = Json::parse_str(picks).and_then(|json| Picks::wire(json)).expect("picks");
+    let told = Told::Picks(Some(id("shop")), Ok(picks.into()));
+    w.rt.update(|s, _| s.apply(Event::Heard(link::calls::Heard::Models(told))));
+    w.frames();
+    let rows = ["agents.models", "ai.leads.pick", "ai.agents.pick", "agents.project"].map(|key| top(&w, key));
+    assert!(rows.is_sorted(), "{rows:?}");
+}
+
+/// The search gives the keyboard to the choice that is on.
+#[test]
+fn a_choice_found_by_the_search_has_the_keyboard_at_the_chosen_one() {
+    let mut w = window(Page::Rules);
+    w.rt.update(|s, _| settings::show(s, Page::Bots));
+    w.frames();
+    w.rt.focus_by_role("searchbox", "Search settings");
+    w.types("ask me before");
+    w.press(Key::Enter);
+    w.rest();
+    let all = w.rt.elements();
+    let held = all.iter().find(|e| e.focused).and_then(|e| e.key.clone());
+    assert_eq!(held.as_deref(), Some("approvals.When unsure"));
+    w.press(Key::Right);
+    assert_eq!(w.acts(), [Act::Approvals(id("shop"), Asks::Ask)]);
 }
 
 #[test]

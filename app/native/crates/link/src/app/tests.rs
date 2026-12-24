@@ -136,8 +136,8 @@ const PAIRED: &str = "http://127.0.0.1:1";
 fn label(id: &str, name: &str, color: &str) -> Command {
     Command::Label {
         id: id.into(),
-        name: name.into(),
-        color: color.into(),
+        name: Some(name.into()),
+        color: Some(color.into()),
     }
 }
 
@@ -275,4 +275,36 @@ fn an_account_is_deleted_there_first_and_a_refusal_takes_nothing() {
     let asked = asked.join().unwrap();
     assert!(asked[2].starts_with("POST /accounts/v1/account/delete "));
     assert!(asked[2].ends_with(r#"{"email":"ada@example.com"}"#));
+}
+
+#[test]
+fn a_name_and_a_color_picked_while_it_goes_both_stay() {
+    let (at, asked) = served(vec![OK.into()]);
+    for (home, at, cloud) in [("both-own", PAIRED, false), ("both", &*at, true)] {
+        let mut t = Trial::new(home, &[("a", at, cloud)], None);
+        let of = |name: Option<&str>, color: Option<&str>| Command::Label {
+            id: "a".into(),
+            name: name.map(Into::into),
+            color: color.map(Into::into),
+        };
+        t.ask(of(Some("Shop"), None));
+        t.ask(of(None, Some("rose")));
+        let both = [("Shop".to_string(), "rose".to_string())];
+        t.until(|t| t.names() == both);
+    }
+    asked.join().unwrap();
+}
+
+/// So that Settings says when it isn't encrypted, also in a window opened long after the pairing.
+#[test]
+fn where_the_key_is_kept_is_said_at_every_start() {
+    let mut t = Trial::new("kept", &[("a", PAIRED, false)], None);
+    t.app.key = None;
+    t.app.read_key("a".into());
+    t.until(|t| t.app.key.is_some());
+    let store = t.said(|e| match e {
+        Event::Keys(store) => Some(*store),
+        _ => None,
+    });
+    assert_eq!(store, Some(KeyStore::File));
 }

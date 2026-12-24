@@ -1,7 +1,10 @@
 use link::calls::Heard as Any;
 use link::calls::agents::{self, AgentsIn, Frame, Heard, Prompt, Told, WorkIn};
+use link::calls::automations;
+use link::calls::files;
 use link::calls::plan;
 use link::calls::pulls;
+use link::calls::screens;
 use link::json::Json;
 use link::model::{BotId, Conn, Event};
 use link::wire::Wire;
@@ -110,6 +113,23 @@ pub fn answers(s: &State, name: &str) -> Vec<Heard> {
                 let pins = agents::PinsIn::wire(got).expect("pins").pins;
                 out.push(Heard::Pins(s.open.clone().expect("a bot"), Ok(pins)));
             }
+            "chat_history"
+                if call
+                    .get("input")
+                    .is_some_and(|i| i.get("waiting").is_some()) =>
+            {
+                let waits = got.get("messages").map(agents::Waits::all);
+                out.push(Heard::Waiting(
+                    s.open.clone().expect("a bot"),
+                    Ok(waits.unwrap_or_default()),
+                ));
+            }
+            "automation_list" => {
+                let all = automations::ListOut::wire(got)
+                    .expect("automations")
+                    .automations;
+                out.push(Heard::Coming(s.open.clone().expect("a bot"), Ok(all)));
+            }
             "session_prompt_get" => {
                 let of = agents::ToldOut::wire(got).expect("a session").session;
                 let prompts = titles.clone();
@@ -203,6 +223,49 @@ fn pins(s: &mut State) {
     ui::screens::go(s, Place::Tab(bot, Tab::Pinned), &mut Tx::default());
 }
 
+/// The iPhones that Macs lend. `qa/phone.ts` makes the bot.
+fn phone(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-phone".into());
+    *s = super::screens::load(&name);
+    s.screen = ui::screens::Screen::Chat;
+    let bot = s.open.clone().expect("a bot");
+    ui::screens::go(s, Place::Tab(bot, Tab::Phone), &mut Tx::default());
+}
+
+/// A bot whose panel is one page. `qa/simple.ts` makes it.
+fn simple(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-simple".into());
+    *s = fixture::load(&name, "Home");
+    s.features
+        .extend(["chat_find_pins", "browser_sessions"].map(String::from));
+    let bot = s.open.clone().expect("a bot");
+    let bytes = fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let of = |tool: &str| {
+        let mut calls = json.get("calls").and_then(Json::items).expect("calls");
+        let call = calls.find(|c| c.get("tool").and_then(Json::str).as_deref() == Some(tool));
+        call.and_then(|c| c.get("outcome")?.get("output"))
+            .expect("an answer")
+    };
+    let screens = screens::listed(of("browser_sessions")).expect("screens");
+    s.apply(Event::Heard(Any::Screens(screens::Heard::Listed(
+        bot.clone(),
+        Ok(screens),
+    ))));
+    let files = files::Listing::wire(of("artifacts_list")).expect("files");
+    let all = Ok(std::sync::Arc::new(files));
+    s.apply(Event::Heard(Any::Files(files::Heard::Listed { bot, all })));
+    // Asked for by the first tick; the first of each kind is this bot's.
+    let mut met = std::collections::HashSet::new();
+    let answers = answers(s, &name).into_iter();
+    let answers = answers.filter(|h| met.insert(std::mem::discriminant(h)));
+    fixture::answers(
+        answers
+            .map(|h| (100.0, Event::Heard(Any::Agents(h))))
+            .collect(),
+    );
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -234,6 +297,41 @@ pub const ALL: &[crate::Scene] = &[
     ("panel-over", |s| page(s, Place::Agent, "T13")),
     ("panel-failed", |s| page(s, Place::Agent, "T14")),
     ("panel-pins", pins),
+    ("panel-simple", simple),
+    ("panel-simple-none", |s| {
+        simple(s);
+        let bot = s.open.clone().expect("a bot");
+        fixture::answers(vec![
+            (
+                100.0,
+                Event::Heard(Any::Agents(Heard::Waiting(bot.clone(), Ok(Vec::new())))),
+            ),
+            (
+                100.0,
+                Event::Heard(Any::Agents(Heard::Coming(bot.clone(), Ok(Vec::new())))),
+            ),
+            (
+                100.0,
+                Event::Heard(Any::Agents(Heard::Orders(bot.clone(), Vec::new()))),
+            ),
+        ]);
+        let mut none = s.screens.sessions.of(&bot).to_vec();
+        for x in &mut none {
+            x.wants = None;
+            s.apply(Event::Heard(Any::Screens(screens::Heard::Session(
+                Box::new(x.clone()),
+            ))));
+        }
+    }),
+    ("panel-phone", phone),
+    ("panel-phone-none", |s| {
+        phone(s);
+        s.screens.sessions.hosts = Some(Ok(Vec::new()));
+    }),
+    ("panel-phone-offline", |s| {
+        phone(s);
+        offline(s);
+    }),
     ("panel-offline", |s| {
         load(s, "typical");
         offline(s);

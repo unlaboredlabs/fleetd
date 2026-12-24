@@ -15,7 +15,7 @@ pub mod turn;
 pub mod viewer;
 #[cfg(test)]
 mod tests;
-mod waiting;
+pub(crate) mod waiting;
 
 pub(crate) use super::blocks::code;
 
@@ -41,7 +41,7 @@ use rows::Row;
 /// What this screen keeps while it is open.
 #[derive(Default)]
 pub struct State {
-    /// A message to bring into view once it is here.
+    /// A message to bring into view once it is here, by its own id or that of the request it carries.
     pub goto: Option<String>,
     /// The one of those that the page around was asked for.
     sought: Option<String>,
@@ -51,6 +51,8 @@ pub struct State {
     pub(crate) gaps: Vec<u64>,
     /// The conversation's rows, derived anew when its messages change.
     rows: Vec<Row>,
+    /// The screens that asked in it, for `rows` to say where.
+    screens: Vec<super::sessions::Asked>,
     /// Counts what `rows` was derived from.
     version: u64,
     /// The rows that took the place of "Working…", which each keeps: an answer grows from it, and the sign's room doesn't
@@ -195,7 +197,7 @@ impl State {
     }
 
     /// The message says something else now: its row is built again.
-    pub(super) fn redraw(&mut self, message: &Message) {
+    pub(crate) fn redraw(&mut self, message: &Message) {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
     }
 
@@ -258,6 +260,10 @@ impl State {
         }
     }
 
+    pub(crate) fn seek(&mut self, message: Option<String>) {
+        (self.goto, self.sought, self.looked) = (message, None, 0);
+    }
+
     /// `first`: none was here before it. Answers whether the message to go to is given up on: the page asked for on the
     /// way to it brought nothing, and would again. One the page around is asked for hears of that by itself.
     pub(crate) fn page(&mut self, messages: &[Message], unread: u32, first: bool) -> bool {
@@ -296,6 +302,7 @@ pub(crate) fn refresh(s: &mut App) {
     let working = open_bot(s).is_some_and(|b| b.working);
     let waits = beside::look(s);
     let simple = is_simple(s);
+    let screens = super::sessions::asks(s);
     let chat = &mut s.screens.chat;
     let wake = chat.beside.row();
     // On its own turns (an agent's news) there is nothing of mine to stop.
@@ -303,8 +310,11 @@ pub(crate) fn refresh(s: &mut App) {
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
-    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake, simple);
-    if rows != chat.rows {
+    let mut rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake, simple);
+    let times: Vec<_> = screens.iter().map(|a| a.at).collect();
+    rows::with_screens(&mut rows, &s.messages, &times, s.more);
+    let moved = std::mem::replace(&mut chat.screens, screens) != chat.screens;
+    if rows != chat.rows || moved {
         let sign = chat.rows.len().wrapping_sub(1);
         let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
         chat.rows = rows;
@@ -321,6 +331,9 @@ pub(crate) fn refresh(s: &mut App) {
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
 pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if s.screens.chat.heard && super::sessions::asks(s) != s.screens.chat.screens {
+        refresh(s);
+    }
     if s.screens.chat.hail && s.menu.is_none() && screens::shown(s) == Screen::Chat {
         s.screens.chat.hail = false;
         tx.focus(composer::FIELD, false);
@@ -581,7 +594,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let Some(bot) = open_bot(s) else {
         return none(s, cx, t);
     };
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let side = side + super::panel::width(s, cx);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
@@ -677,6 +690,10 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
                 col().w_full().items_start().pt(3.0).children(card)
             }
+            Row::Screen(at) => {
+                let card = chat.screens.get(at).and_then(|a| cards.borrow_mut().remove(&a.session));
+                col().w_full().items_start().pt(12.0).children(card)
+            }
             Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
@@ -717,7 +734,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
             chat.sight = seen;
             chat.near = from..to;
             between(s);
-            moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_)))
+            moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_) | Row::Screen(_)))
         });
     let bot = s.open.as_ref().map(ToString::to_string).unwrap_or_default();
     col()
@@ -758,6 +775,7 @@ fn row_key(s: &App, i: usize) -> String {
     let chat = &s.screens.chat;
     match chat.rows.get(i) {
         Some(Row::Wake) => wake_key(chat),
+        Some(Row::Screen(at)) => format!("screen.{}", chat.screens[*at].session),
         Some(row) => chat.place(name_of(row, &s.messages)),
         None => String::new(),
     }
@@ -769,6 +787,7 @@ fn name_of(row: &Row, messages: &[Message]) -> String {
         Row::Relays { from, .. } => format!("relays.{}", rows::key(&messages[*from])),
         Row::Card(at) => format!("card.{}", rows::key(&messages[*at])),
         Row::Stamp(at) => format!("stamp.{}", rows::key(&messages[*at])),
+        Row::Screen(_) => "screen".into(),
         Row::New => "new".into(),
         Row::Top => "top".into(),
         Row::Gap(after) => format!("gap.{after}"),
@@ -791,13 +810,16 @@ fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
     // Before the first layout says what is in sight, that is the end.
     let last = chat.rows.len();
     let near = if chat.near.is_empty() { last.saturating_sub(2 * MARGIN)..last } else { chat.near.clone() };
-    let near = near.filter_map(|i| match chat.rows.get(i) {
-        Some(Row::Card(at)) => s.messages.get(*at),
+    let made = near.filter_map(|i| match chat.rows.get(i)? {
+        Row::Card(at) => {
+            let m = s.messages.get(*at)?;
+            Some((rows::key(m).to_string(), crate::screens::cards::card(s, m, cx)?))
+        }
+        Row::Screen(at) => {
+            let id = &chat.screens.get(*at)?.session;
+            Some((id.clone(), super::sessions::ask(s, id, cx)?))
+        }
         _ => None,
-    });
-    let made = near.filter_map(|m| {
-        let card = screens::cards::card(s, m, cx)?;
-        Some((rows::key(m).to_string(), card))
     });
     Rc::new(RefCell::new(made.collect()))
 }
@@ -968,7 +990,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         .px(12.0)
         .gap(8.0)
         .items_center();
-    if s.shell.closed {
+    if s.shell.closed() {
         // Room for the window's own buttons, where they stand over the page.
         let left = cx.chrome_insets().leading;
         bar = bar.pl(left.max(12.0)).child(
@@ -978,7 +1000,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
                 &icons::PANEL_LEFT,
                 "Show the sidebar",
                 32.0,
-                |s: &mut App, _: &mut Tx| s.shell.closed = false,
+                |s: &mut App, _: &mut Tx| s.shell.close(false),
             )
             .help("Show the sidebar"),
         );

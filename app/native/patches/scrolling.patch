@@ -77,7 +77,7 @@ index 2d18c4a39..986f763e8 100644
  }
  
 diff --git a/crates/rune-host/src/window/surface/backoff.rs b/crates/rune-host/src/window/surface/backoff.rs
-index 55b395f19..279bba54b 100644
+index 55b395f19..438b13d42 100644
 --- a/crates/rune-host/src/window/surface/backoff.rs
 +++ b/crates/rune-host/src/window/surface/backoff.rs
 @@ -40,10 +40,12 @@ use crate::time::Instant;
@@ -94,16 +94,17 @@ index 55b395f19..279bba54b 100644
  }
  
  /// What happened to the window's next frame.
-@@ -84,6 +86,19 @@ impl Default for Backoff {
+@@ -84,6 +86,20 @@ impl Default for Backoff {
  }
  
  impl Backoff {
 +    /// When the next frame of a motion paced by a timer is due: `every` after this one was, not
 +    /// after it was done, so its own work is part of the wait. A frame that ran over is followed
-+    /// at once, and one after a rest starts anew.
++    /// at once, and one after a rest starts anew. A frame out of turn (an expose, a live resize)
++    /// counts from itself, so the next is never more than `every` away.
 +    #[doc(hidden)] pub fn next_frame(&mut self, now: Instant, every: Duration) -> Instant {
 +        let next = match self.due {
-+            Some(due) if due + every > now => due + every,
++            Some(due) if due + every > now => due.min(now) + every,
 +            Some(due) if due + every * 2 > now => now,
 +            _ => now + every,
 +        };
@@ -114,10 +115,35 @@ index 55b395f19..279bba54b 100644
      #[doc(hidden)] pub fn step(&mut self, event: BackoffEvent) -> Effects<BackoffEffect> {
          match event {
              BackoffEvent::Missed { missed, paced, now } => {
-@@ -150,5 +165,5 @@ impl Backoff {
+@@ -150,5 +166,5 @@ impl Backoff {
      /// A window whose occluded and hidden waits start at `occluded` and `hidden`, as a long
      /// occluded spell or a test leaves them.
      #[cfg(any(test, feature = "test-hooks"))]
 -    #[doc(hidden)] pub fn seeded(occluded: Duration, hidden: Duration) -> Self { Backoff { at: None, occluded, hidden } }
 +    #[doc(hidden)] pub fn seeded(occluded: Duration, hidden: Duration) -> Self { Backoff { at: None, occluded, hidden, due: None } }
  }
+diff --git a/crates/rune/src/window/surface/backoff_tests.rs b/crates/rune/src/window/surface/backoff_tests.rs
+index 9d7f5f976..5bfc07a22 100644
+--- a/crates/rune/src/window/surface/backoff_tests.rs
++++ b/crates/rune/src/window/surface/backoff_tests.rs
+@@ -382,3 +382,20 @@ fn every_order_of_events_leaves_the_same_deadline_and_waits() {
+         Step::QuietCleared, Step::TakeQuiet];
+     every_sequence(&common, 6, holds_up);
+ }
++
++/// An expose or a live resize draws before the timer does. However many come, the timer's next
++/// frame is never more than one interval away, or the window would stand still after them.
++#[test]
++fn frames_drawn_before_their_turn_never_push_the_next_one_away() {
++    let start = crate::time::now();
++    let every = Duration::from_micros(16_667);
++    let mut b = Backoff::default();
++    assert_eq!(b.next_frame(start, every), start + every);
++    for early in 1..=60u32 {
++        let now = start + Duration::from_millis(4) * early;
++        assert!(b.next_frame(now, every) <= now + every, "early frame {early}");
++    }
++    // Back in turn, a frame's own work is part of the wait again.
++    let due = b.next_frame(start + Duration::from_millis(240), every);
++    assert_eq!(b.next_frame(due + Duration::from_millis(5), every), due + every);
++}

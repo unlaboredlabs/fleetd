@@ -12,7 +12,7 @@ use crate::face::{self, Look, Mood};
 use crate::glyph::{Glyph, glyph};
 use crate::icons::{self, icon};
 use crate::kit::menu::{Item, Menu, item};
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::admin::money::money;
 use crate::screens::newbot::merges_switch;
 use crate::screens::settings::{self, Page};
@@ -122,11 +122,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(t.bg)
         .scroll(rune::ScrollSpec::default())
-        .on_window_focus(|s: &mut App, on, _| {
-            if on {
-                super::looked_again(s);
-            }
-        })
         .child(page)
 }
 
@@ -152,7 +147,7 @@ fn small(words: impl IntoTextStr, color: rune::Color) -> El {
 }
 
 fn problem(t: &Theme, says: &str) -> El {
-    kit::said(t, says, theme::sm(), t.danger).wrap().wrap_anywhere().selectable(true).role("alert")
+    kit::said(t, says, theme::sm(), t.danger).wrap().wrap_anywhere().selects(t).role("alert")
 }
 
 /// What it waits on.
@@ -629,7 +624,7 @@ fn place(s: &App, cx: &Cx<App>, t: &'static Theme, computer: &Computer) -> Vec<E
         Computer::Unusable { name, why } => {
             return vec![
                 warning(format!("{name} joined, but agents can't run there yet.")),
-                kit::said(t, why, theme::md(), t.quiet).wrap().wrap_anywhere().selectable(true),
+                kit::said(t, why, theme::md(), t.quiet).wrap().wrap_anywhere().selects(t),
                 waits(t, Glyph::Thinking, format!("Waiting for {name} to be ready")),
             ];
         }
@@ -693,7 +688,7 @@ fn joins(cx: &Cx<App>, t: &'static Theme, join: &str, mine: &State) -> El {
                 .color(t.text)
                 .wrap()
                 .wrap_anywhere()
-                .selectable(true)
+                .selects(t)
                 .grow(1.0)
                 .min_w(0.0),
         )

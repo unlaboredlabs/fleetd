@@ -5,7 +5,7 @@ use rune::{Align, Color, Cx, El, ScrollSpec, Shape, Tx, canvas, col, hairline, r
 
 use crate::State;
 use crate::icons::{self, icon};
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::theme::{self, Theme, Weight};
 
 /// Fills the window and scrolls when it is too low; `top` is the air above, a share of the window's height.
@@ -56,7 +56,7 @@ pub fn prose(t: &Theme, words: &str, color: Color) -> El {
     kit::said(t, words, theme::md(), color)
         .wrap()
         .wrap_anywhere()
-        .selectable(true)
+        .selects(t)
 }
 
 pub fn centered(t: &Theme, words: &str, color: Color) -> El {
@@ -115,7 +115,7 @@ pub fn command(s: &State, cx: &Cx<State>, key: &'static str, line: &str) -> El {
                 .color(t.text)
                 .wrap()
                 .wrap_anywhere()
-                .selectable(true)
+                .selects(t)
                 .grow(1.0)
                 .min_w(0.0),
         )

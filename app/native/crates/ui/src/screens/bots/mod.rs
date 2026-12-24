@@ -6,8 +6,11 @@
 
 mod agents;
 mod bits;
+mod catalog;
 mod changes;
 mod computer;
+mod defaults;
+mod diff;
 mod entries;
 mod general;
 mod import;
@@ -16,6 +19,7 @@ mod memory;
 mod merging;
 mod pay;
 mod picture;
+mod prompts;
 mod repos;
 mod rules;
 #[cfg(test)]
@@ -29,7 +33,7 @@ use link::model::{BotId, Trouble};
 use rune::{Cx, El, Tx};
 
 use super::Part;
-use super::settings::parts::{Kept, Leaf, Tone, live, notice, said, to_come};
+use super::settings::parts::{Kept, Leaf, Tone, leaf, live, note, notice, plain_card, said};
 use super::settings::{self, Page};
 use crate::State as App;
 use crate::kit::Toast;
@@ -48,6 +52,7 @@ pub struct State {
     general: general::State,
     rules: rules::State,
     memory: memory::State,
+    prompts: prompts::State,
 }
 
 impl Part for State {
@@ -66,6 +71,7 @@ impl Part for State {
             mine.general = general::State::default();
             mine.rules = rules::State::default();
             memory::leave(s);
+            prompts::leave(s);
             list::came(s, before, tx);
         }
         let shown = if open { reads(s) } else { Vec::new() };
@@ -78,6 +84,7 @@ impl Part for State {
             general::tick(s, now, tx);
         }
         memory::tick(s, tx);
+        prompts::tick(s, now, tx);
         moved
     }
 
@@ -85,7 +92,7 @@ impl Part for State {
         if !s.screens.settings.open {
             return None;
         }
-        general::layer(s, cx).or_else(|| rules::layer(s, cx))
+        general::layer(s, cx).or_else(|| rules::layer(s, cx)).or_else(|| prompts::layer(s, cx))
     }
 }
 
@@ -98,6 +105,11 @@ fn reads(s: &App) -> Vec<Read> {
         // Their row in the sidebar has the name of an archived one.
         Page::BotVault | Page::Skills | Page::Automations => return vec![Read::Fleet],
         Page::Memory => return vec![Read::Memory(None), Read::ImportWords],
+        Page::BotDefaults => {
+            let mut out = vec![Read::Fleet];
+            defaults::reads(s, &mut out);
+            return out;
+        }
         _ => return Vec::new(),
     };
     let Some(bot) = whose(s) else { return out };
@@ -105,6 +117,7 @@ fn reads(s: &App) -> Vec<Read> {
         Page::Bot => general::reads(s, &bot, &mut out),
         Page::Rules => rules::reads(s, &bot, &mut out),
         Page::BotMemory => memory::reads(&bot, &mut out),
+        Page::Prompts => prompts::reads(s, Some(&bot), &mut out),
         _ => {}
     }
     out
@@ -115,8 +128,15 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
     match heard {
         Heard::Got(read, got) => {
             let remembered = matches!(read, Read::Memory(_)) && got.is_ok();
+            let prompt = match &read {
+                Read::Prompt(bot, id) if got.is_ok() => Some((bot.clone(), id.clone())),
+                _ => None,
+            };
             let mine = &mut s.screens.bots;
             mine.read.entry(read).or_default().heard(got.map(|it| *it));
+            if let Some(prompt) = prompt {
+                prompts::came(s, prompt);
+            }
             if remembered {
                 entries::came(s);
             }
@@ -128,15 +148,29 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
             match done {
                 Ok(done) => did(s, *act, done),
-                Err(why) if on_show(s, &act) => s.screens.bots.failed.push((*act, why)),
-                // Its page is gone, and so is the place under its control.
-                Err(why) => s.toast = Some(Toast::new("Not changed", said(&why)).bad()),
+                // Only what a save would be warned of. A hub without it says so when it saves.
+                Err(_) if matches!(&*act, Act::Prompt(it) if it.check) => {}
+                Err(why) => {
+                    if let Act::Prompt(words) = &*act {
+                        prompts::undone(s, words);
+                    }
+                    if on_show(s, &act) {
+                        s.screens.bots.failed.push((*act, why));
+                    } else {
+                        // Its page is gone, and so is the place under its control.
+                        s.toast = Some(Toast::new("Not changed", said(&why)).bad());
+                    }
+                }
             }
         }
     }
 }
 
 fn did(s: &mut App, act: Act, done: Done) {
+    let (act, done) = match (act, done) {
+        (Act::Prompt(words), Done::Prompt(saved)) => return prompts::did(s, words, saved),
+        other => other,
+    };
     match &act {
         Act::Card(..) | Act::ForgetSignins(_) => rules::did(s, act),
         Act::Set(_, Set::Merges(_) | Set::Rules(_)) => rules::did(s, act),
@@ -171,6 +205,7 @@ fn on_show(s: &App, act: &Act) -> bool {
         // Asked by a toast.
         Act::Memory(_, Change::Back { .. }) => return false,
         // A person's own memory has changes of every bot.
+        Act::Prompt(words) => return prompts::on_show(s, words),
         Act::Undo(..) if on.is_some_and(|(at, _)| *at == Page::Memory) => return true,
         _ => {}
     }
@@ -184,7 +219,6 @@ fn on_show(s: &App, act: &Act) -> bool {
             None => Page::Memory,
         },
         Act::Import(_) => Page::Memory,
-        Act::Prompt(_) => Page::Prompts,
         _ => Page::Bot,
     };
     on.is_some_and(|(at, bot)| *at == page && subject(act).is_none_or(|it| bot.as_ref() == Some(it)))
@@ -205,6 +239,7 @@ fn alike(a: &Act, b: &Act) -> bool {
                 }
         }
         (Act::Undo(_, a, i), Act::Undo(_, b, j)) => (a, i) == (b, j),
+        (Act::Prompt(a), Act::Prompt(b)) => (&a.id, a.check) == (&b.id, b.check),
         _ => discriminant(a) == discriminant(b),
     };
     same && subject(a) == subject(b)
@@ -319,7 +354,7 @@ fn whose(s: &App) -> Option<BotId> {
 fn about_bot(s: &App, cx: &mut Cx<App>, show: impl FnOnce(&App, &mut Cx<App>, &BotId) -> Leaf) -> Leaf {
     match whose(s) {
         Some(bot) => show(s, cx, &bot),
-        None => to_come(cx),
+        None => leaf().child(plain_card(cx).child(note(cx, "This belongs to a bot: make one first."))),
     }
 }
 
@@ -343,8 +378,8 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// What every bot gets.
-pub fn defaults(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn defaults(s: &App, cx: &mut Cx<App>) -> Leaf {
+    defaults::page(s, cx)
 }
 
 /// What the leads remember of the person.
@@ -369,8 +404,8 @@ pub fn holds(s: &App) -> bool {
 }
 
 /// What fleetd itself tells its agents.
-pub fn prompts(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn prompts(s: &App, cx: &mut Cx<App>) -> Leaf {
+    about_bot(s, cx, prompts::page)
 }
 
 /// Who merges, what it asks about, what it may use.

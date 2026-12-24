@@ -118,7 +118,7 @@ pub fn settle(calm: bool) {
 /// `held`: someone types, and no key waits for a frame of this.
 pub fn tick(now: f64, held: bool, tx: &mut Tx) {
     STAGE.with_borrow_mut(|s| {
-        if s.seen <= 0 {
+        if s.seen <= 0 || super::cover::page() {
             return;
         }
         let since = now.rem_euclid(EVERY);

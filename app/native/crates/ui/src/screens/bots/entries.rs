@@ -286,15 +286,15 @@ fn line_editor(s: &App, cx: &Cx<App>, file: &File, at: Option<usize>, raw: &str,
     };
     let escape = stop.clone();
     let at_edit = edit_access(move |s: &mut App| mine(s).entries.lines.entry(c.clone()).or_default());
-    let field = grow(cx, field_key(&name, raw), format!("Edit the entry in {name}"), edit, (1, 8), theme::md(), at_edit)
-        .on_submit(save.clone())
-        .on_input_key(move |s: &mut App, e: &KeyEvent, _: &mut Tx| {
+    let field = grow(cx, field_key(&name, raw), format!("Edit the entry in {name}"), edit, (1, 8), theme::md(), at_edit, |field| {
+        field.return_inserts_newline(false).on_submit(save.clone()).on_input_key(move |s: &mut App, e: &KeyEvent, _: &mut Tx| {
             let out = e.key == Key::Escape;
             if out {
                 escape(s);
             }
             out
-        });
+        })
+    });
     let mut out = rune::col().w_full().gap(8.0).py(8.0).role("listitem").label(edit.text.clone()).child(field);
     if at.is_none() {
         let words = format!("{name} changed, and this entry is no longer in it. Copy what you need, or cancel.");
@@ -391,7 +391,7 @@ fn whole(s: &App, cx: &Cx<App>, file: &File, it: &Whole) -> Vec<El> {
         &mut texts.entry(a.clone()).or_insert_with(|| Whole::new("")).edit
     });
     let label = format!("All of {name}");
-    let field = grow(cx, format!("text.{name}"), label.clone(), &it.edit, (4, 20), written(), at);
+    let field = grow(cx, format!("text.{name}"), label.clone(), &it.edit, (4, 20), written(), at, |field| field);
     let mut out = vec![labeled(cx, &label, field)];
     let full = over(s, file, &it.edit.text);
     if let Some(full) = &full {

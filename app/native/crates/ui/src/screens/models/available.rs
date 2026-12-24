@@ -278,7 +278,7 @@ fn line(s: &App, cx: &Cx<App>, m: &Entry, editor: bool) -> El {
             cx,
             format!("{key}.remove"),
             "Remove",
-            Kind::Quiet,
+            Kind::Ghost,
             move |s: &mut App| {
                 ask(s, gone.clone());
             },

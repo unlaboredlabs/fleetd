@@ -435,3 +435,38 @@ fn a_bots_limit_is_an_admins_and_only_in_the_cloud() {
         assert_eq!(limits::has(&w.rt.state, &bot).is_some(), there, "{me}");
     }
 }
+
+#[test]
+fn account_says_the_persons_own_limit_once_one_is_set_for_them() {
+    let line = |w: &mut Window, me: &str| {
+        w.rt.state.me.id = me.into();
+        limits::mine(&w.rt.state)
+    };
+    let mut w = window(Page::Account, "p3", true);
+    let (words, stopped) = line(&mut w, "p3").expect("a limit");
+    assert!(stopped && words.starts_with("You reached your spend limit: EUR 5 of EUR 5 this month. Your"), "{words}");
+    assert_eq!(line(&mut w, "p1"), None);
+    hear(&mut w.rt.state, What::Billing, &BILLING.replace("MAY", "false").replace("true}],", "false}],"));
+    assert_eq!(line(&mut w, "p3"), Some(("Your spend limit: EUR 5 of EUR 5 this month.".into(), false)));
+    // Read as the page opens, by nobody's asking.
+    let asked = w.sent.try_iter().any(|c| format!("{c:?}").contains("Show([Billing])"));
+    assert!(asked);
+    let mut own = window(Page::Account, "p3", false);
+    assert_eq!(line(&mut own, "p3"), None);
+}
+
+#[test]
+fn what_the_browser_changed_is_read_when_the_window_is_back_in_front() {
+    for page in [Page::Billing, Page::SignIn] {
+        let mut w = window(page, "p1", true);
+        w.rt.window_focus(true);
+        w.frames();
+        w.asked();
+        w.rt.window_focus(false);
+        w.frames();
+        assert!(w.asked().is_empty(), "{page:?}: nothing to read behind another window");
+        w.rt.window_focus(true);
+        w.frames();
+        assert!(matches!(w.asked()[..], [Ask::Show(_)]), "{page:?}: once");
+    }
+}

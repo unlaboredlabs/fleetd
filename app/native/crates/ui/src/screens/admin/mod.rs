@@ -8,7 +8,7 @@ pub(crate) mod billing;
 mod browser;
 mod limits;
 pub(crate) mod money;
-mod people;
+pub(crate) mod people;
 mod share;
 mod signin;
 #[cfg(test)]
@@ -111,6 +111,8 @@ fn shows(s: &App) -> &'static [What] {
         Page::Audit => &[What::Audit, What::Ran, What::People],
         Page::Browser => &[What::Browser],
         Page::Share => &[What::Shares],
+        // On a machine's own page.
+        Page::Machines => &[What::Pauses],
         // A bot's own limit, and the person's.
         Page::Rules | Page::Account if cloud(s) => &[What::Billing],
         _ => &[],
@@ -155,6 +157,14 @@ impl Part for State {
         }
         let other = now.contains(&What::Audit) && audit::tick(s);
         turned || other
+    }
+
+    /// Reads it again when the window is back in front: what these two show is also changed in the browser.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        let settings = &s.screens.settings;
+        if on && settings.open && matches!(settings.page, Page::SignIn | Page::Billing) {
+            again(s);
+        }
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
@@ -217,7 +227,7 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
     }
     if let Some(why) = why {
         if let Act::Open(_) = act {
-            s.toast = Some(Toast::new("The preview didn’t open", said(&why)).bad());
+            s.toast = Some(Toast::new("The preview didn't open", said(&why)).bad());
         } else if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
             let fix = why.fix.unwrap_or_default();
             s.toast = Some(Toast::new(why.message, fix).bad());
@@ -352,17 +362,8 @@ fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &st
     kit::button(cx, key, label, Kind::Secondary, press).build()
 }
 
-/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
-fn in_front(card: impl Into<El>) -> El {
-    card.into().on_window_focus(|s: &mut App, on: bool, _: &mut Tx| {
-        if on {
-            again(s);
-        }
-    })
-}
-
 /// One of several in a setting's own box, as a page's rows have it.
-fn boxed(
+pub(crate) fn boxed(
     cx: &Cx<App>,
     key: impl Into<String>,
     label: impl Into<String>,
@@ -420,7 +421,7 @@ fn opener(cx: &Cx<App>, key: String, label: String, chosen: impl Into<String>, e
 }
 
 /// A field of one line for a row's end or under it, with no label of its own beside it.
-fn line_input(
+pub(crate) fn line_input(
     cx: &Cx<App>,
     key: &'static str,
     label: &str,
@@ -455,7 +456,7 @@ pub fn signin(s: &App, cx: &mut Cx<App>) -> Leaf {
     signin::page(s, cx)
 }
 
-/// Which way the agents’ browsers go out, in the cloud.
+/// Which way the agents' browsers go out, in the cloud.
 pub fn browser(s: &App, cx: &mut Cx<App>) -> Leaf {
     browser::page(s, cx)
 }
@@ -487,7 +488,12 @@ pub(crate) fn sells(s: &App) -> bool {
 }
 
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
-#[allow(dead_code)] // the bot's own pages take it next
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
+}
+
+/// The person's own spend limit in the workspace on show, a line for Account; nothing while none is set for them. What it
+/// says is read while Account is on show, as the rest here is.
+pub fn account_limit(s: &App, cx: &Cx<App>) -> Option<El> {
+    limits::of_mine(s, cx)
 }

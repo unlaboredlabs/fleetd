@@ -911,7 +911,9 @@ pub fn loading(t: &Theme, wide: f32) -> El {
             .child(row().h(30.0).pl(8.0).items_center().child(bone(head, 10.0)))
             .children(rows.iter().map(one))
     };
+    // Named, or its grey would fade out of the figures that come in its place.
     col()
+        .key("time.wait")
         .role("status")
         .label("Loading the figures")
         .w_full()

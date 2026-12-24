@@ -91,6 +91,52 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("memory-topic");
     },
   ],
+  prompts: [
+    "bots",
+    async (page, snap) => {
+      await go(page, `#/settings/prompts?for=${of}`);
+      await page.getByText("Edited", { exact: true }).first().waitFor();
+      await snap("prompts");
+      const kind = page.getByRole("button", { name: /^The lead/ }).first();
+      await kind.scrollIntoViewIfNeeded();
+      await kind.click();
+      await snap("prompts-kind");
+      await go(page, `#/settings/prompts?prompt=router&for=${of}`);
+      await page.getByRole("button", { name: /Delete/ }).first().waitFor();
+      await snap("prompt-retired");
+      await page.getByRole("button", { name: /Delete/ }).first().click();
+      await snap("prompt-retired-delete");
+      await page.keyboard.press("Escape");
+      await go(page, `#/settings/prompts?prompt=task.brief.write&for=${of}`);
+      const text = page.getByRole("textbox", { name: /: text$/ }).first();
+      await text.waitFor();
+      await snap("prompt");
+      await text.click();
+      await page.keyboard.type("Be quick. {{who}} ");
+      await page.waitForTimeout(700);
+      await page.getByRole("button", { name: /^Save/ }).first().scrollIntoViewIfNeeded();
+      await snap("prompt-typed");
+    },
+  ],
+  defaults: [
+    "bots",
+    async (page, snap) => {
+      await go(page, "#/settings/hub/agents");
+      await page.getByText("Built-in prompts", { exact: true }).first().waitFor();
+      await snap("defaults");
+      await go(page, "#/settings/hub/prompts");
+      await page.getByText("Edited", { exact: true }).first().waitFor();
+      await snap("defaults-prompts");
+      await go(page, "#/settings/hub/prompts?prompt=lead.start");
+      const reset = page.getByRole("button", { name: /^(Reset|Use the new built-in)/ }).first();
+      await reset.waitFor();
+      await snap("defaults-stale");
+      await reset.scrollIntoViewIfNeeded();
+      await snap("defaults-stale-foot");
+      await reset.click();
+      await snap("defaults-reset");
+    },
+  ],
   mine: [
     "bots",
     async (page, snap) => {

@@ -61,6 +61,8 @@ mod parts {
     pub const FACTORY: WakeKey = WakeKey::new(18);
     pub const TIME: WakeKey = WakeKey::new(19);
     pub const SCREENS: WakeKey = WakeKey::new(20);
+    /// The panel's phone tab: when who holds one is read again.
+    pub const PHONE: WakeKey = WakeKey::new(21);
 }
 #[allow(unused_imports)]
 pub use parts::*;
