@@ -402,8 +402,13 @@ fn a_workspace_is_deleted_only_once_its_name_is_typed() {
     assert_eq!(w.acts(), std::slice::from_ref(&delete));
     w.press(Key::Escape);
     assert!(w.there("admin.yes"), "it can't be taken back now");
-    w.done(delete, Some("Type its name as it is."));
+    w.done(delete.clone(), Some("Type its name as it is."));
     assert!(w.shown().contains("Type its name as it is."));
+    assert!(!w.sent.try_iter().any(|c| matches!(c, Command::Remove(_))), "it is still there");
+    // Gone from the cloud: this app forgets it too, with its key.
+    w.done(delete, None);
+    assert!(!w.there("admin.yes") && w.shown().contains("acme deleted"));
+    assert!(w.sent.try_iter().any(|c| matches!(c, Command::Remove(id) if id == "w1")));
 }
 
 /// What the search promises of Billing is there; the frame's own test has no workspace with a Billing.
