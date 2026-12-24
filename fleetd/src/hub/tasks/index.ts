@@ -1697,7 +1697,7 @@ export class Tasks {
     const now = this.now();
     for (const stored of this.tryDb(() => TaskRecords.queued(this.db)) ?? []) {
       const rec = stored.task.recovery;
-      if (recovery.parkedOn(rec) !== provider) continue;
+      if (recovery.parkedOn(rec) !== provider || !recovery.endsOnAnswer(rec!)) continue;
       const at = parseMs(rec!.nextAt!);
       const soon = now + Math.trunc(Math.random() * recovery.OVERLOADED_ANSWERED_MS);
       if (at === undefined || at <= soon) continue;

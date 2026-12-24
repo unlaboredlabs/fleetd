@@ -2,7 +2,7 @@
 // machine without a live node link wait here, in order, and go out when it comes back; each ends as one
 // write.delivered or write.expired event. Interrupts and launches are not additive, so they never come through here.
 import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
-import { diskFull } from "../../shared/errors.ts";
+import { diskFull, saysDiskFull } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { allows } from "../auth/allows.ts";
 import { chat } from "../chat/index.ts";
@@ -54,7 +54,8 @@ export type SendResult = {
 /** queue/ports.rs `ExecutorError`: why a send didn't reach the node. */
 export class WriteError extends Error {
   constructor(
-    readonly kind: "MachineNotConnected" | "ThreadNotFound" | "NodeRequestFailed",
+    /** DiskFull: the hub's or the node's, which takes the same write once there is room. */
+    readonly kind: "MachineNotConnected" | "ThreadNotFound" | "NodeRequestFailed" | "DiskFull",
     message: string,
     readonly fix?: string,
     /** A MachineNotConnected whose request went out before the link dropped: the node may have taken it. */
@@ -294,6 +295,8 @@ export class WriteQueue {
       acknowledged = true;
     } catch (error) {
       if (error instanceof WriteError && error.kind === "MachineNotConnected") return this.enqueue(target, message, clientRequestId, wakeId, opts, error.handed);
+      // The flusher sends it until there is room; the hub's own full disk refuses this too, and the caller sees that.
+      if (error instanceof WriteError && error.kind === "DiskFull") return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
       throw error;
     } finally {
       if (!acknowledged) clear?.();
@@ -724,7 +727,7 @@ export class WriteQueue {
           this.inFlight.delete(row.write_id);
         }
         if (result === TIMED_OUT) await pause(RETRY_DELAY_MS, signal);
-        else if (diskFull(result)) throw result;
+        else if (diskFull(result) || (result instanceof WriteError && result.kind === "DiskFull")) throw result;
         else if (result instanceof Error) {
           // Lost the connection mid-send: wait for it again. Refused on a live connection: retrying won't help.
           if (result instanceof WriteError && result.kind === "MachineNotConnected") {
@@ -845,6 +848,7 @@ export function executorWriter(hub: Hub): ThreadWriter {
         return await sendWith.call(ex(), target, message, clientRequestId, opts);
       } catch (error) {
         const e = error as { kind?: string; message?: string; extra?: { fix?: string; handed?: boolean } };
+        if (saysDiskFull(error)) throw new WriteError("DiskFull", e.message ?? "");
         if (e.kind === "not_connected") throw new WriteError("MachineNotConnected", e.message ?? "", undefined, e.extra?.handed === true);
         if (e.kind === "thread_not_found") throw new WriteError("ThreadNotFound", e.message ?? "");
         throw new WriteError("NodeRequestFailed", e.message ?? String(error), e.extra?.fix);

@@ -245,6 +245,8 @@ export class Slots {
   private cursor: number;
   /** The board's changes not stored yet. */
   private unsaved: Op[] = [];
+  /** Capacity was freed and the listeners not told yet. */
+  private freed = false;
 
   /**
    * Loads the board and rebuilds held claims from each bound thread's stored status; `run` then follows thread events
@@ -284,6 +286,17 @@ export class Slots {
   }
 
   private apply(page: ReturnType<EventLog["page"]>): void {
+    const from = this.cursor;
+    try {
+      this.observeAll(page);
+    } catch (error) {
+      // Not stored, as on a full disk: read again, so what they freed is stored and told once there is room.
+      this.cursor = from;
+      throw error;
+    }
+  }
+
+  private observeAll(page: ReturnType<EventLog["page"]>): void {
     this.locked(() => {
       let freed = false;
       for (const event of page.events) {
@@ -308,14 +321,19 @@ export class Slots {
     const settled = board.tick(this.clock.now());
     const held = board.heldCounts();
     const [result, freedByBody] = body(board);
-    const freed = freedByBody || settled;
-    if (freed) board.evaluate();
+    if (freedByBody || settled) {
+      board.evaluate();
+      this.freed = true;
+    }
     board.noteMoves(held);
-    // Kept until they are stored: a full disk refuses them, and the next change stores them first.
+    // Kept until they are stored: a full disk refuses them, and the next change stores them first and tells of them.
     this.unsaved.push(...board.takeOps());
     persist(this.db, this.unsaved);
     this.unsaved = [];
-    if (freed) this.notify();
+    if (this.freed) {
+      this.freed = false;
+      this.notify();
+    }
     return result;
   }
 

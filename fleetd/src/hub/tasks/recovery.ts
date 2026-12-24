@@ -188,7 +188,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
   let text: string;
   if (stalled && model !== undefined) {
     // Quiet between steps: it waited on its model, which the watchdog names (watchdog/index.ts).
-    [kind, cause, text] = ["Overloaded", "stalled", `${providerOf(model, served)} stopped answering`];
+    [kind, cause, text] = ["Overloaded", "stalled", `no answer came from ${providerOf(model, served)}`];
   } else if (stalled) {
     [kind, cause, text] = ["Stalled", "stalled", `no output for too long: ${message}`];
   } else {
@@ -385,8 +385,8 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
 /**
  * Its provider doesn't answer: parked, using none of the budget and never failed, it tries again after a backoff from a
  * minute up to `OVERLOADED_CEILING_MS`, or sooner once another agent's turn gets through that provider
- * (Tasks.providerAnswered). A spell runs on until the agent does a step again, however long each retry took to fail (the
- * node's own go on for an hour).
+ * (Tasks.providerAnswered, `endsOnAnswer`). A spell runs on until the agent does a step again, however long each retry
+ * took to fail (the node's own go on for an hour).
  */
 function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
   const resumedAt = prior?.resumedAt !== undefined ? parseMs(prior.resumedAt) : undefined;
@@ -410,6 +410,10 @@ function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, ji
 /** Whether it waits parked on a provider that doesn't answer, and which. */
 export const parkedOn = (r: TaskRecovery | undefined): string | undefined =>
   r?.nextAt !== undefined && r.signature?.startsWith(OVERLOADED_SIGNATURE) ? r.signature.slice(OVERLOADED_SIGNATURE.length) : undefined;
+
+/** Whether another agent's turn getting through its provider ends its wait. Not after a silent run: something on its own
+ * computer may have hung instead, and it would hang again at once each time; it waits its backoff out. */
+export const endsOnAnswer = (r: TaskRecovery): boolean => r.lastCause !== "stalled";
 
 /**
  * A routine task's run that failed on the ladder's first step (tasks/ladder.ts): it restarts now, fresh, on the next
@@ -446,7 +450,7 @@ export function queuedReason(r: TaskRecovery): string {
   const t = r.nextAt?.slice(11, 19);
   const provider = parkedOn(r);
   if (provider !== undefined) {
-    const at = t !== undefined && t.length === 8 ? ` at ${t} UTC, or once ${provider} answers another agent` : ` once ${provider} answers`;
+    const at = t !== undefined && t.length === 8 ? ` at ${t} UTC${endsOnAnswer(r) ? `, or once ${provider} answers another agent` : ""}` : ` once ${provider} answers`;
     return `parked: ${r.lastCauseText}; tries again${at} (uses no recoveries)`;
   }
   const how = modeOf(r) === "resume" ? "resumes" : modeOf(r) === "compact" ? "compacts and resumes" : "restarts in a fresh thread";

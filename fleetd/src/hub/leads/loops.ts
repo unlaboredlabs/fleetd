@@ -42,7 +42,7 @@ import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine, unansweredLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { runInput } from "./inputs.ts";
-import { beginRecovery, pendingRecoveries } from "./recovery.ts";
+import { beginRecovery, finishRecovery, pendingRecoveries, saveRecovery } from "./recovery.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
 import { stopOrphans, syncAfterTurn } from "./sync.ts";
@@ -455,6 +455,22 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));
+        // Silent again: it waits as after any other lost answer, and goes on unless a newer turn of its did meanwhile.
+        if (noAnswer && n > 1) {
+          const { text } = found.end;
+          const lead = area.records.leadGet(r);
+          if (!lead) return;
+          const lost = { thread: threadOf(lead), runId: run, carries };
+          saveRecovery(hub, r, lost, text);
+          void sleep(unansweredWaitMs(n - 1)).then(() => {
+            if (hub.shutdown.signal.aborted) return;
+            finishRecovery(hub, r, lost);
+            const lead = area.records.leadGet(r);
+            if (!lead || unanswered.get(key)?.run !== run || latestRun(hub, threadOf(lead))?.runId !== run) return;
+            area.wakes.trigger(r, { kind: "line", line: "cut_off", text });
+          });
+          return;
+        }
       } else if (typeof failure?.runId === "string" && noAnswer) {
         const lead = area.records.leadGet(found.project);
         if (!lead) return;

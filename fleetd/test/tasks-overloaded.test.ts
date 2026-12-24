@@ -42,7 +42,7 @@ describe("a provider that doesn't answer", () => {
     for (const [d, text] of [
       [failed({ class: "overloaded", message: "API Error: 500 Internal server error" }), "OpenAI's API failed"],
       [failed({ class: "network", message: "stream disconnected before completion: Transport error" }), "OpenAI couldn't be reached"],
-      [death("thread.failed", silent, "devbox", undefined), "OpenAI stopped answering"],
+      [death("thread.failed", silent, "devbox", undefined), "no answer came from OpenAI"],
     ] as const) expect([d.kind, d.signature, d.text]).toEqual(["Overloaded", "Overloaded: OpenAI", text]);
   });
 
@@ -96,6 +96,31 @@ describe("a provider that doesn't answer", () => {
     expect([unseen.recovery.streak, unseen.tell]).toEqual([1, undefined]);
     expect(resume(decide(d, ran, false, NOW + 2 * 60_000, 0.5, 3)).recovery.streak).toBe(2);
   });
+});
+
+test("an agent stopped for its silence waits its backoff out, whatever gets through its provider meanwhile", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    const task = await k.spawn("Dark mode");
+    k.ports.runs.set("s1", "r1");
+    k.thread("thread.failed", "s1", { runId: "r1", reason: "stalled", inTool: false, model: MODEL, error: { class: "stalled", message: "no progress for 10 min outside a tool" } });
+    await until(() => k.t.get(task.taskId)?.state === "queued" && k.t.get(task.taskId)?.recovery?.nextAt !== undefined);
+    const parked = k.t.get(task.taskId) as Task;
+    expect(parked.queuedReason).toMatch(/^parked: no answer came from OpenAI; tries again at \d\d:\d\d:\d\d UTC \(uses no recoveries\)$/);
+    const other = await k.spawn("Light mode");
+    const otherThread = k.t.get(other.taskId)!.threadRef!.threadId;
+    k.ports.runs.set(otherThread, "r2");
+    k.thread("thread.failed", otherThread, { runId: "r2", endCause: "failed", error: OVERLOADED, model: MODEL });
+    await until(() => k.t.get(other.taskId)?.recovery?.nextAt !== undefined);
+    const was = k.t.get(other.taskId)!.recovery!.nextAt;
+    // Another thread's turn gets through: it ends the wait of the one its provider refused, never the silent one's.
+    k.thread("thread.completed", "lead-thread", { runId: "x1", endCause: "completed", model: MODEL });
+    await until(() => k.t.get(other.taskId)?.recovery?.nextAt !== was);
+    expect(k.t.get(task.taskId)?.recovery?.nextAt).toBe(parked.recovery!.nextAt);
+  } finally {
+    k.hub.shutdown.abort();
+  }
 });
 
 /** Fails the task's current run in thread `s1` as overloaded, and waits for it to park. */

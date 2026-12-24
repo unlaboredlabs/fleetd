@@ -347,6 +347,48 @@ describe("the service", () => {
     s.acquire({ holder: "second", projectRef: r, priority: "work" });
     expect(held()).toEqual(["second"]);
   });
+
+  test("a slot freed while the disk is full wakes the queue once there is room, whichever change is stored first", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    s.setCap({ cap: 1 });
+    s.acquire({ holder: "first", projectRef: r, priority: "work" });
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    let wakes = 0;
+    s.onRelease(() => void wakes++);
+    wakes = 0;
+    wrapped.crash.full = true;
+    expect(() => s.release("first")).toThrow("disk is full");
+    wrapped.crash.full = false;
+    expect(wakes).toBe(0);
+    s.setCap({ cap: 1 });
+    expect([s.placeOf("second"), wakes]).toEqual([LOCAL, 1]);
+  });
+
+  test("an agent's end the board couldn't store on a full disk is read again and wakes the queue", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    s.setCap({ cap: 1 });
+    s.acquire({ holder: "first", projectRef: r, priority: "work" });
+    s.bind("first", { machineId: r.machineId, threadId: "s1" });
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    let wakes = 0;
+    s.onRelease(() => void wakes++);
+    wakes = 0;
+    events(f.hub).append({ at: "2026-10-14T00:00:00.000Z", type: "thread.completed", machineId: r.machineId, projectId: r.projectId, threadId: "s1", summary: "done", data: {} });
+    wrapped.crash.full = true;
+    expect(() => s.catchUp()).toThrow("disk is full");
+    wrapped.crash.full = false;
+    // As the follower's next try, with nothing new to read.
+    s.catchUp();
+    expect([s.placeOf("second"), wakes]).toEqual([LOCAL, 1]);
+  });
 });
 
 describe("cap_set", () => {
