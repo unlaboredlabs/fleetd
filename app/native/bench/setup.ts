@@ -1,9 +1,9 @@
 /**
- * Settings' Automations and Bot skills on a busy bot's data, in this app and in today's, by the same presses and seen from
- * outside: `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/setup.ts [--rounds N] [--only ours|today]
- * [--page automations|skills|skill] [--json FILE]`,
- * from app/native, after `cargo build --release -p probe -p ui --example scenes --bin probe`, and `pnpm build:test` in
- * app/desktop. `--shots <prefix>` keeps each run's last picture. Each press counts until the page is as it stays.
+ * New bot, and Settings' Automations and Bot skills on a busy bot's data, in this app and in today's, by the same
+ * presses and seen from outside: `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/setup.ts [--rounds N]
+ * [--only ours|today] [--page newbot|automations|skills|skill] [--json FILE]`, from app/native, after
+ * `cargo build --release -p probe -p ui --example scenes --bin probe`, and `pnpm build:test` in app/desktop.
+ * `--shots <prefix>` keeps each run's last picture. Each press counts until the page is as it stays.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,11 +50,11 @@ const now = await merge();
 const apps = {
   ours: {
     program: [path.join(root, "target/release/examples/scenes"), "--scene", "setup", "--size", "1400x900"],
-    bot: "128,186", gear: "1374,24", automations: "254,290", skills: ["click:240,256", "open:800,497:skills"], one: "560,241",
+    newbot: "233,24", bot: "128,186", gear: "1374,24", automations: "254,290", skills: ["click:240,256", "open:800,497:skills"], one: "560,241",
   },
   today: {
     program: [path.join(desktop, "node_modules/electron/dist/electron"), "-r", path.join(root, "bench/clock.cjs"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
-    bot: "128,213", gear: "1374,50", automations: "254,304", skills: ["open:240,270:skills"], one: "560,597",
+    newbot: "233,51", bot: "128,213", gear: "1374,50", automations: "254,304", skills: ["open:240,270:skills"], one: "560,597",
   },
 };
 type App = (typeof apps)[keyof typeof apps];
@@ -81,6 +81,7 @@ for (const [name, app] of Object.entries(apps)) {
   if (values.only !== undefined && values.only !== name) continue;
   const settings = [`click:${app.bot}`, `click:${app.gear}`];
   const runs: Record<string, string[]> = {
+    newbot: [`open:${app.newbot}:newbot`, "rest"],
     automations: [...settings, `open:${app.automations}:automations`, "turn:automationsTurn", "rest"],
     skills: [...settings, ...app.skills, "turn:skillsTurn"],
     skill: [...settings, ...app.skills, `open:${app.one}:skill`],

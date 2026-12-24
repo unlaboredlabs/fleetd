@@ -3,6 +3,7 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use link::calls::settings::{About, Heard as Settings};
 use link::calls::{Ask, Heard, automations as made, skills as taught};
 use link::model::{Command, Conn, Event};
 use ui::State;
