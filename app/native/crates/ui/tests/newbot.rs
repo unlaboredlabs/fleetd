@@ -38,11 +38,13 @@ fn found() -> Found {
     let remote = |repo: &str| Remote {
         repo: repo.into(),
         about: None,
+        pushed: None,
         checkouts: Vec::new(),
     };
     Found {
         best: Some("devbox".into()),
         github: GitHub {
+            on: Some("devbox".into()),
             problem: None,
             repos: vec![remote("acme/api"), remote("acme/web")],
         },

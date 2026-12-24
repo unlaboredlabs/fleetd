@@ -15,7 +15,8 @@ use link::model::{BotId, Machine, Trouble};
 use rune::{Cx, El, TextEdit, Tx};
 
 use self::discovery::{Block, Finds, Repo, Search};
-use self::flow::{First, Flow, Phase, Row};
+use self::flow::{Flow, Phase, Row};
+pub(super) use self::view::merges_switch;
 use super::settings::{self, Page};
 use super::{Part, Place};
 use crate::State as App;
@@ -54,7 +55,6 @@ struct Form {
     merges: bool,
     /// Create waits for the machines to be known.
     looking: bool,
-    first: First,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,7 +368,72 @@ fn start(mine: &mut State) -> Result<Option<Ask>, String> {
     if name.is_empty() {
         return Err("Name it, or add a repo.".into());
     }
-    Ok(Some(mine.flow.start(name, to, &form.repos, form.first.clone())))
+    Ok(Some(mine.flow.start(name, to, &form.repos, false)))
+}
+
+/// Get started's bot.
+pub(super) struct First {
+    /// When there is no repo to take it from.
+    pub name: Option<String>,
+    /// `owner/name`.
+    pub repo: Option<String>,
+    /// Its checkout, and the machine that has it.
+    pub folder: Option<(String, String)>,
+    pub merges: bool,
+}
+
+/// Makes a bot without the dialog: Get started says how it goes.
+pub(super) fn begin(s: &mut App, first: First) {
+    let mine = &mut s.screens.newbot;
+    if mine.flow.busy() {
+        return;
+    }
+    mine.fresh();
+    let repo = match (first.folder, first.repo) {
+        (Some((path, machine)), _) => Some(Repo::folder(path, Some(machine))),
+        (None, repo) => repo.map(Repo::Clone),
+    };
+    mine.form.merges = first.merges;
+    mine.form.take(repo);
+    let repos = &mine.form.repos;
+    let name = flow::name(first.name.as_deref().unwrap_or_default(), repos);
+    let create = mine.flow.start(name, None, repos, !repos.is_empty());
+    ask(s, create);
+}
+
+/// How the bot being made is doing.
+pub(super) enum Going {
+    No,
+    Creating(String),
+    Failed(String),
+}
+
+pub(super) fn going(s: &App) -> Going {
+    let mine = &s.screens.newbot;
+    match &mine.flow.phase {
+        Phase::Creating { title } => Going::Creating(title.clone()),
+        Phase::Failed { message, fix, .. } => Going::Failed(discovery::problem(message, fix.as_deref())),
+        // Its chat opens once the workspace lists it.
+        Phase::Made(bot) if mine.goes.is_some() => Going::Creating(bot.title.clone()),
+        _ => Going::No,
+    }
+}
+
+/// What the machines and GitHub had, as it was last heard.
+pub(super) fn answer(s: &App) -> Option<&Result<Found, Trouble>> {
+    s.screens.newbot.known.answer.as_ref()
+}
+
+/// This computer, when it is one of the workspace's machines.
+pub(super) fn computer(s: &App) -> Option<&Machine> {
+    s.screens.newbot.this_one()
+}
+
+/// Somebody else is done looking at what was found.
+pub(super) fn looked(s: &App) {
+    if !s.screens.newbot.open {
+        ask(s, Ask::Leave);
+    }
 }
 
 /// Everything found, put together anew.
@@ -427,7 +492,8 @@ fn made(s: &mut App, out: Result<link::calls::projects::Made, Trouble>) {
                 s.toast = Some(Toast::new(format!("{title} is ready"), "").good());
             }
         }
-        Phase::Failed { title, message, .. } if !mine.open => {
+        // Get started says it itself.
+        Phase::Failed { title, message, .. } if !mine.open && s.screen != super::Screen::Start => {
             s.toast = Some(trouble(format!("Couldn't create {title}"), message.clone()));
         }
         _ => {}
@@ -464,6 +530,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             known.answer = Some(answer);
             known.machines.clone_from(&s.machines);
             found(s);
+            super::start::found(s);
         }
         Heard::Bots(bots) => known.bots = bots,
         Heard::Hosts(names) => {

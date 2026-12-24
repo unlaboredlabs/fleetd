@@ -36,8 +36,6 @@ const LATER: &str = "/accounts/v1/start";
 wire! {
     /// This app's own, per workspace: what was picked, and what was put off.
     Kept = "" {
-        /// The person asked an owner on GitHub to install the app.
-        requested "requested": bool,
         /// Skip for now.
         later "later": bool,
         /// `owner/name`, or empty to begin without one.
@@ -192,8 +190,7 @@ impl Default for Kept {
 impl Kept {
     fn json(&self) -> String {
         let on = |o: Obj, key: &str, on: bool| if on { o.bool(key, true) } else { o };
-        let o = on(Obj::new(), "requested", self.requested);
-        let o = on(o, "later", self.later);
+        let o = on(Obj::new(), "later", self.later);
         let o = o.maybe(self.repo.as_ref(), |o, r| o.str("repo", r));
         let o = on(o, "own", self.own);
         let o = o.maybe(self.plan.as_ref(), |o, p| o.str("plan", p));
