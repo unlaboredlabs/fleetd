@@ -38,7 +38,7 @@ import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
+import { type Copies, prHasWorkflow, runsOnPr } from "./pr_workflows.ts";
 import { repoChecks, type Cached as RepoChecksCached, type TrainSettings } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -1663,21 +1663,23 @@ export class Train {
     });
   }
 
+  /** Active workflow files at `commit` (those switched off excluded), cached by commit. */
+  private async workflowFilesAt(repo: string, commit: string, ci: BaseConfig): Promise<[string, string][]> {
+    const key = `${repo}@${commit}`;
+    const files = this.workflowsAt.get(key) ?? (await hostApi(this, repo).workflowFiles(repo, commit));
+    // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
+    this.workflowsAt.set(key, files);
+    if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
+    return files.filter(([path]) => !ci.disabled?.includes(path));
+  }
+
   /**
    * `base`'s own workflow files, not the repo's list of workflows, which has GitHub's Pages and Dependabot; and those at
    * `sha`, as a PR that adds the repo's first workflow is tested by it. None that is switched off.
    */
   private async workflowCopies(repo: string, base: string, sha: string, ci: BaseConfig): Promise<Copies> {
-    const at = async (commit: string) => {
-      const key = `${repo}@${commit}`;
-      const files = this.workflowsAt.get(key) ?? (await hostApi(this, repo).workflowFiles(repo, commit));
-      // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
-      this.workflowsAt.set(key, files);
-      if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
-      return files.filter(([path]) => !ci.disabled?.includes(path));
-    };
     const tip = await hostApi(this, repo).branchSha(repo, base);
-    return { base: await at(tip), head: await at(sha), current: () => hostApi(this, repo).contains(repo, tip, sha) };
+    return { base: await this.workflowFilesAt(repo, tip, ci), head: await this.workflowFilesAt(repo, sha, ci), current: () => hostApi(this, repo).contains(repo, tip, sha) };
   }
 
   /**
@@ -1760,6 +1762,48 @@ export class Train {
   /** Whether no CI runs on the Change's PR into `base`: `goneChecks` says which it no longer waits for. */
   async withoutCi(change: Change, base: string, fresh = false): Promise<boolean> {
     return (await this.goneChecks(change, base, fresh)) !== undefined;
+  }
+
+  /**
+   * Whether no CI is known to run on PRs into `base` of `repo`, before a PR exists (used when starting a writer):
+   * `base` requires no check other than the train's own, `.fleetd/train.json` waits for none, no rule waits for a run,
+   * no active workflow on `base` runs on PRs (or pushes to `branch`), and no external CI provider reported on recent
+   * commits or PR heads. False when CI exists or when any of those can't be read.
+   */
+  async repoWithoutCi(repo: string, base: string, branch = "fleetd/branch"): Promise<boolean> {
+    if (this.options.bench) return true;
+    try {
+      const ci = await this.ciConfig(repo, base);
+      if (!ci.requiredComplete || ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return false;
+      const settings = await repoChecks(this, repo, base);
+      if (!settings || settings.fastChecks.length > 0) return false;
+      if (ci.gates?.ruled === true) return false;
+      const api = hostApi(this, repo);
+      const tip = await api.branchSha(repo, base);
+      const files = await this.workflowFilesAt(repo, tip, ci);
+      if (files.length > 0 && runsOnPr(files, { base, head: branch }) !== false) return false;
+      if ((this.github.reported.get(repo)?.size ?? 0) > 0) return false;
+      const kept = async <T>(what: string, read: () => Promise<T>): Promise<T> => {
+        let known = this.ciHistory.get(repo);
+        if (!known || this.nowMs() - known[0] >= CI_CONFIG_TTL_MS) this.ciHistory.set(repo, (known = [this.nowMs(), new Map()]));
+        if (!known[1].has(what)) known[1].set(what, await read());
+        return known[1].get(what) as T;
+      };
+      const [commits, { pulls }] = await Promise.all([
+        kept(`commits ${base}`, () => api.recentCommits(repo, base, CI_HISTORY)),
+        kept("pulls", () => api.recentPulls(repo)),
+      ]);
+      const half = Math.ceil(CI_HISTORY / 2);
+      const prShas = pulls.filter((p) => !p.head.ref.endsWith("train/batch")).slice(0, half).map((p) => p.head.sha);
+      const baseShas = [tip, ...commits].slice(0, half);
+      const shas = [...new Set([...prShas, ...baseShas])];
+      const checks = await Promise.all(
+        shas.map((sha) => kept(`checks ${sha}`, async () => ({ runs: await api.allCheckRuns(repo, sha), statuses: await api.statuses(repo, sha) }))),
+      );
+      return checks.every((shown) => reports(shown).length === 0 && !mayLack(shown));
+    } catch {
+      return false;
+    }
   }
 
   /**

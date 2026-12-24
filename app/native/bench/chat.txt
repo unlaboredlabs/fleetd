@@ -1,0 +1,1744 @@
+bot	storefront
+bot	billing
+bot	checkout
+text	can you look at the locale tests again
+text	Merged the locale tests. CI green.
+text	Nothing waiting on you. Two agents working.
+text	next: the receipt dates, round 37
+text	Looking at the receipt dates: the change is in `src/checkout/receipt/formatReceiptDate.ts`; one writer, one reviewer.
+text	next: the pricing headline, round 37
+text	Writer started on the pricing headline.\n\n- tests first\n- then the change\n- review when the PR is up
+text	next: the nightly export, round 37
+text	Review asked for one change:\n\n```ts\nexport const formatReceiptDate = (d: Date, locale: string) =>\n  new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(d);\n```\n\nWriter is applying it.
+text	next: the checkout summary, round 37
+text	Merged the checkout summary. CI green.
+text	can you look at the share card again
+text	Looking at the share card: the change is in `src/share/card.tsx`; one writer, one reviewer.
+text	ok
+text	next: the locale tests, round 37
+text	Writer started on the locale tests.\n\n- tests first\n- then the change\n- review when the PR is up
+text	next: the receipt dates, round 38
+text	next: the pricing headline, round 38
+text	Merged the pricing headline. CI green.
+text	next: the nightly export, round 38
+text	Looking at the nightly export: the change is in `jobs/export/nightly.ts`; one writer, one reviewer.
+text	can you look at the checkout summary again
+text	Writer started on the checkout summary.\n\n- tests first\n- then the change\n- review when the PR is up
+text	next: the share card, round 38
+text	next: the locale tests, round 38
+text	next: the receipt dates, round 39
+text	next: the pricing headline, round 39
+text	can you look at the nightly export again
+text	next: the checkout summary, round 39
+text	next: the share card, round 39
+text	Share card is built. Two calls before I ship it:\n\n1. **Copy link**: publish a frozen PNG at a public, unguessable URL, or copy the image only?\n   Rec: public link. Only the image is exposed, never the console.\n2. **Headline**: "$200/mo plan → $1,840 of usage this week" as you wrote it, or prorate the plan to the week ("$46 → $1,840, 40×")?\n   Rec: as you wrote it. Prorating changes the number people quote.
+text	1 go, 2 rec
+text	Done: public link, literal headline. Writer is on it; review starts when the PR is up.
+text	Receipts still use the old date format in two emails. Fix those too?
+text	do it
+text	On it. Same PR, one more file.
+text	actually nvm the second email, it's being deleted
+text	Dropped it. Only the invoice email changes.
+text	ship
+text	Merged. CI green on main.
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	h 5
+say	l 6
+say	h 7
+say	l 8
+say	h 9
+say	l 10
+say	h 11
+say	l 12
+say	h 13
+say	h 14
+say	l 15
+say	h 16
+say	l 8
+say	h 17
+say	l 18
+say	h 19
+say	l 20
+say	h 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	h 13
+say	h 25
+say	l 4
+say	h 26
+say	l 6
+say	h 27
+say	l 8
+say	h 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	h 36
+say	l 37
+say	h 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+say	h 0
+say	l 1
+say	l 2
+say	h 3
+say	l 4
+say	l 5
+say	h 6
+say	l 7
+say	l 8
+say	h 9
+say	l 10
+say	l 11
+say	h 12
+say	l 13
+say	l 14
+say	h 15
+say	l 16
+say	l 8
+say	h 17
+say	l 18
+say	l 19
+say	h 20
+say	l 21
+say	l 22
+say	h 23
+say	l 8
+say	l 2
+say	h 24
+say	l 1
+say	l 13
+say	h 25
+say	l 4
+say	l 26
+say	h 6
+say	l 27
+say	l 8
+say	h 28
+say	l 10
+say	l 29
+say	h 12
+say	l 30
+say	l 31
+say	h 32
+say	l 33
+say	l 34
+say	h 35
+say	l 36
+say	l 37
+say	h 38
+say	l 39
+say	l 0
+say	h 1
+say	l 2
+say	l 3
+say	h 4
+say	l 5
+say	l 6
+say	h 7
+say	l 8
+say	l 9
+say	h 10
+say	l 11
+say	l 12
+say	h 13
+say	l 14
+say	l 15
+say	h 16
+say	l 8
+say	l 17
+say	h 18
+say	l 19
+say	l 20
+say	h 21
+say	l 22
+say	l 23
+say	h 8
+say	l 2
+say	l 24
+say	h 1
+say	l 13
+say	l 25
+say	h 4
+say	l 26
+say	l 6
+say	h 27
+say	l 8
+say	l 28
+say	h 10
+say	l 29
+say	l 12
+say	h 30
+say	l 31
+say	l 32
+say	h 33
+say	l 34
+say	l 35
+say	h 36
+say	l 37
+say	l 38
+say	h 39
+say	l 0
+say	l 1
+say	h 2
+say	l 3
+say	l 4
+say	h 5
+say	l 6
+say	l 7
+say	h 8
+say	l 9
+say	l 10
+say	h 11
+say	l 12
+say	l 13
+say	h 14
+say	l 15
+say	l 16
+say	h 8
+say	l 17
+say	l 18
+say	h 19
+say	l 20
+say	l 21
+say	h 22
+say	l 23
+say	l 8
+say	h 2
+say	l 24
+say	l 1
+say	h 13
+say	l 25
+say	l 4
+say	h 26
+say	l 6
+say	l 27
+say	h 8
+say	l 28
+say	l 10
+say	h 29
+say	l 12
+say	l 30
+say	h 31
+say	l 32
+say	l 33
+say	h 34
+say	l 35
+say	l 36
+say	h 37
+say	l 38
+say	l 39
+delta	Here's the plan for the receipts, step b
+delta	y step. Two agents are already on the fi
+delta	rst part.\n\n## 1. Dates and totals\n\nThe r
+delta	eceipt shows the date and the total on o
+delta	ne line, and on a narrow screen the date
+delta	 wraps under the total. The writer is mo
+delta	ving them onto two lines, with the total
+delta	 right-aligned so the amounts line up.\n\n
+delta	- en-GB: 19 Oct 2026\n- de-DE: 19.10.2026
+delta	\n- ja-JP: 2026/10/19\n\nTotals round the h
+delta	alf cent the way the payment provider do
+delta	es, so a receipt never disagrees with th
+delta	e bank statement:\n\n```ts\nexport function
+delta	 roundTotal(cents: number): number {\n  c
+delta	onst whole = Math.floor(cents);\n  const 
+delta	frac = cents - whole;\n\n  // Half a cent 
+delta	goes to the even neighbour, as the provi
+delta	der rounds.\n  if (frac === 0.5) return w
+delta	hole % 2 === 0 ? whole : whole + 1;\n  re
+delta	turn Math.round(cents);\n}\n```\n\n## 2. Dis
+delta	counts\n\nDiscounts use the same rounding.
+delta	 Today they round each line first and th
+delta	en add, which can be a cent off on a lon
+delta	g order. After the change:\n\n| Order | Be
+delta	fore | After |\n| --- | --- | --- |\n| 3 ×
+delta	 0.335 | 1.02 | 1.01 |\n| 7 × 1.125 | 7.9
+delta	1 | 7.88 |\n| 12 × 0.005 | 0.12 | 0.06 |\n
+delta	\n1. Add the line amounts unrounded.\n\n2. 
+delta	Round the sum once, with `roundTotal`.\n\n
+delta	3. Show each line rounded for display on
+delta	ly.\n\n> The reviewer asked whether old re
+delta	ceipts change. They don't: a receipt kee
+delta	ps the total it was issued with, and onl
+delta	y new orders use the new rounding.\n\n## 3
+delta	. Tests\n\nQA runs the receipt tests in al
+delta	l three locales, on a phone-sized window
+delta	 and on a wide one, and checks the PDF e
+delta	xport against the screen. If any of them
+delta	 fails I'll say which and what it saw.\n\n
+delta	Once both PRs are green they go in one a
+delta	fter the other, dates first. Nothing nee
+delta	ds you yet. I'll write again when the fi
+delta	rst PR is up, and when QA has the screen
+delta	shots for you to look atHere's the plan 
+delta	for the receipts, step by step. Two agen
+delta	ts are already on the first part.\n\n## 1.
+delta	 Dates and totals\n\nThe receipt shows the
+delta	 date and the total on one line, and on 
+delta	a narrow screen the date wraps under the
+delta	 total. The writer is moving them onto t
+delta	wo lines, with the total right-aligned s
+delta	o the amounts line up.\n\n- en-GB: 19 Oct 
+delta	2026\n- de-DE: 19.10.2026\n- ja-JP: 2026/1
+delta	0/19\n\nTotals round the half cent the way
+delta	 the payment provider does, so a receipt
+delta	 never disagrees with the bank statement
+delta	:\n\n```ts\nexport function roundTotal(cent
+delta	s: number): number {\n  const whole = Mat
+delta	h.floor(cents);\n  const frac = cents - w
+delta	hole;\n\n  // Half a cent goes to the even
+delta	 neighbour, as the provider rounds.\n  if
+delta	 (frac === 0.5) return whole % 2 === 0 ?
+delta	 whole : whole + 1;\n  return Math.round(
+delta	cents);\n}\n```\n\n## 2. Discounts\n\nDiscount
+delta	s use the same rounding. Today they roun
+delta	d each line first and then add, which ca
+delta	n be a cent off on a long order. After t
+delta	he change:\n\n| Order | Before | After |\n|
+delta	 --- | --- | --- |\n| 3 × 0.335 | 1.02 | 
+delta	1.01 |\n| 7 × 1.125 | 7.91 | 7.88 |\n| 12 
+delta	× 0.005 | 0.12 | 0.06 |\n\n1. Add the line
+delta	 amounts unrounded.\n\n2. Round the sum on
+delta	ce, with `roundTotal`.\n\n3. Show each lin
+delta	e rounded for display only.\n\n> The revie
+delta	wer asked whether old receipts change. T
+delta	hey don't: a receipt keeps the total it 
+delta	was issued with, and only new orders use
+delta	 the new rounding.\n\n## 3. Tests\n\nQA runs
+delta	 the receipt tests in all three locales,
+delta	 on a phone-sized window and on a wide o
+delta	ne, and checks the PDF export against th
+delta	e screen. If any of them fails I'll say 
+delta	which and what it saw.\n\nOnce both PRs ar
+delta	e green they go in one after the other, 
+delta	dates first. Nothing needs you yet. I'll
+delta	 write again when the first PR is up, an
+delta	d when QA has the screenshots for you to
+delta	 look atHere's the plan for the receipts
+delta	, step by step. Two agents are already o
+delta	n the first part.\n\n## 1. Dates and total
+delta	s\n\nThe receipt shows the date and the to
+delta	tal on one line, and on a narrow screen 
+delta	the date wraps under the total. The writ
+delta	er is moving them onto two lines, with t
+delta	he total right-aligned so the amounts li
+delta	ne up.\n\n- en-GB: 19 Oct 2026\n- de-DE: 19
+delta	.10.2026\n- ja-JP: 2026/10/19\n\nTotals rou
+delta	nd the half cent the way the payment pro
+delta	vider does, so a receipt never disagrees
+delta	 with the bank statement:\n\n```ts\nexport 
+delta	function roundTotal(cents: number): numb
+delta	er {\n  const whole = Math.floor(cents);\n
+delta	  const frac = cents - whole;\n\n  // Half
+delta	 a cent goes to the even neighbour, as t
+delta	he provider rounds.\n  if (frac === 0.5) 
+delta	return whole % 2 === 0 ? whole : whole +
+delta	 1;\n  return Math.round(cents);\n}\n```\n\n#
+delta	# 2. Discounts\n\nDiscounts use the same r
+delta	ounding. Today they round each line firs
+delta	t and then add, which can be a cent off 
+delta	on a long order. After the change:\n\n| Or
+delta	der | Before | After |\n| --- | --- | ---
+delta	 |\n| 3 × 0.335 | 1.02 | 1.01 |\n| 7 × 1.1
+delta	25 | 7.91 | 7.88 |\n| 12 × 0.005 | 0.12 |
+delta	 0.06 |\n\n1. Add the line amounts unround
+delta	ed.\n\n2. Round the sum once, with `roundT
+delta	otal`.\n\n3. Show each line rounded for di
+delta	splay only.\n\n> The reviewer asked whethe
+delta	r old receipts change. They don't: a rec
+delta	eipt keeps the total it was issued with,
+delta	 and only new orders use the new roundin
+delta	g.\n\n## 3. Tests\n\nQA runs the receipt tes
+delta	ts in all three locales, on a phone-size
+delta	d window and on a wide one, and checks t
+delta	he PDF export against the screen. If any
+delta	 of them fails I'll say which and what i
+delta	t saw.\n\nOnce both PRs are green they go 
+delta	in one after the other, dates first. Not
+delta	hing needs you yet. I'll write again whe
+delta	n the first PR is up, and when QA has th
+delta	e screenshots for you to look atHere's t
+delta	he plan for the receipts, step by step. 
+delta	Two agents are already on the first part
+delta	.\n\n## 1. Dates and totals\n\nThe receipt s
+delta	hows the date and the total on one line,
+delta	 and on a narrow screen the date wraps u
+delta	nder the total. The writer is moving the
+delta	m onto two lines, with the total right-a
+delta	ligned so the amounts line up.\n\n- en-GB:
+delta	 19 Oct 2026\n- de-DE: 19.10.2026\n- ja-JP
+delta	: 2026/10/19\n\nTotals round the half cent
+delta	 the way the payment provider does, so a
+delta	 receipt never disagrees with the bank s
+delta	tatement:\n\n```ts\nexport function roundTo
+delta	tal(cents: number): number {\n  const who
+delta	le = Math.floor(cents);\n  const frac = c
+delta	ents - whole;\n\n  // Half a cent goes to 
+delta	the even neighbour, as the provider roun
+delta	ds.\n  if (frac === 0.5) return whole % 2
+delta	 === 0 ? whole : whole + 1;\n  return Mat
+delta	h.round(cents);\n}\n```\n\n## 2. Discounts\n\n

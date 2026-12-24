@@ -217,12 +217,13 @@ export function AgentConnector() {
 
 function ConnectionRow({ c, onPress }: { c: Connection; onPress: (() => void) | undefined }) {
   const trouble = webhookTrouble(c);
+  const used = usedWord(c, Date.now());
   const tags = [c.via === "key" ? "Key" : null, c.access === "read" ? "Read only" : null].filter((x) => x !== null).join(", ");
   return (
     <ListRow
       title={c.name}
-      value={usedWord(c, Date.now())}
-      {...(trouble !== null ? { detail: trouble.text, issue: trouble.tone === "danger" ? "danger" : "warning" } : tags === "" ? {} : { detail: tags })}
+      value={trouble !== null && used === "Not used yet" ? undefined : used}
+      {...(trouble !== null ? { detail: trouble.text, issue: trouble.tone } : tags === "" ? {} : { detail: tags })}
       {...(onPress === undefined ? {} : { onPress })}
     />
   );
@@ -330,7 +331,7 @@ export function ConnectorConnection() {
           <CheckRow key={a} title={accessWord(a)} checked={c.access === a} onPress={() => change({ access: a })} />
         ))}
       </ListSection>
-      <ListSection header="Webhook">
+      <ListSection header="Webhook" {...(!editing && trouble !== null ? { footer: trouble.detail } : {})}>
         {editing ? (
           [
             <FieldRow
@@ -357,7 +358,7 @@ export function ConnectorConnection() {
               key="url"
               title={c.webhook.url}
               selectable
-              {...(trouble === null ? {} : { detail: trouble.text, issue: trouble.tone === "danger" ? "danger" : "warning" })}
+              {...(trouble === null ? {} : { detail: trouble.text, issue: trouble.tone })}
               value="Change"
               onPress={() => setUrl(c.webhook?.url ?? "")}
               chevron={false}
