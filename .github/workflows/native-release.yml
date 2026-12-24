@@ -1,6 +1,7 @@
 # The downloads of fleetd native (app/native), the experimental Rust desktop app: built, signed, seen to update itself,
 # and, once that is switched on, put on a release of their own. Started by hand (Actions › Native release › Run
-# workflow) on main. Nothing waits for it: no check, no merge, no release of today's app.
+# workflow) on main; from another branch only the updater's trial runs, which reads no secret. Nothing waits for it: no
+# check, no merge, no release of today's app.
 #
 # Publishing is off until the repository variable FLEETD_NATIVE_PUBLISH is `true`. Until then a run leaves its files on
 # the run and changes nothing else.
@@ -28,7 +29,9 @@ env:
   VERSION: 0.1.${{ github.run_number }}
 
 jobs:
+  # Reads the signing secrets, so only as it stands on main.
   build:
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:

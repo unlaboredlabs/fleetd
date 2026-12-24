@@ -7,6 +7,7 @@ old build in a folder of its own, gives it a feed on this machine, and opens it 
   new      the new build comes in; killed twice, the third start is the old build again, and the new one stays away
   cut      a download cut off half way changes nothing; whole again, it comes in
   signed   a feed signed with another key, and a file changed on the way, change nothing
+  older    the new build, offered the old one with the right signature, stays
   dies     a build that shows no window is swapped back by itself
   falls    so is one that falls over right after its window
   hangs    and one that never shows any
@@ -54,6 +55,9 @@ def app_of(folder):
 
 
 def copy(app, to):
+    if to.is_dir():
+        shutil.rmtree(to)
+    to.unlink(missing_ok=True)
     run("cp", "-Rp", app, to)
 
 
@@ -108,8 +112,8 @@ class Scene:
     def __init__(self, name):
         self.name = name
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"fleetd-try-{name}-")).resolve()
-        for sub in ("feed", "Apps", "data", "share"):
-            (self.dir / sub).mkdir()
+        for sub in ("feed", "Apps", "data", "share", "run"):
+            (self.dir / sub).mkdir(mode=0o700)
         self.app = self.dir / "Apps" / APP
         self.update = self.dir / "data/update"
         self.feed = Feed(self.dir / "feed")
@@ -129,6 +133,8 @@ class Scene:
             "FLEETD_NATIVE_HOME": self.dir / "data",
             "FLEETD_NATIVE_FEED": self.feed.url,
             "FLEETD_NATIVE_READY": ready,
+            # Linux: where a running app says it's the one. The scenes run side by side.
+            "XDG_RUNTIME_DIR": self.dir / "run",
         }
         if MAC:
             env = [a for k, v in ours.items() for a in ("--env", f"{k}={v}")]
@@ -289,6 +295,19 @@ def signed(s):
     s.say(f"a file with one bit changed: thrown away, {OLD_VERSION} runs on")
 
 
+def older(s):
+    copy(app_of(NEW), s.app)
+    s.feed.offer(OLD_VERSION, OLD_UPDATE, KEY)
+    looked = s.looked()
+    pid = s.shows(s.open())
+    looked()
+    assert not s.waiting() and s.alive(pid) and len(s.feed.asked) == 1, s.feed.asked
+    s.kill(pid)
+    s.shows(s.open())
+    assert version(s.app) == NEW_VERSION
+    s.say(f"{NEW_VERSION} is offered {OLD_VERSION}, signed with the right key: nothing is downloaded, {NEW_VERSION} runs on")
+
+
 def bad(how):
     def scene(s):
         s.feed.offer(NEW_VERSION, bad_build(how, s.dir / "bad"), KEY)
@@ -319,10 +338,13 @@ def bad_build(how, folder):
     return next(folder.glob("*.AppImage"))
 
 
-SCENES = {"new": new, "cut": cut, "signed": signed, "dies": bad("dies"), "falls": bad("falls"), "hangs": bad("hangs")}
+SCENES = {
+    "new": new, "cut": cut, "signed": signed, "older": older,
+    "dies": bad("dies"), "falls": bad("falls"), "hangs": bad("hangs"),
+}
 BEGAN = time.monotonic()
 OLD_VERSION, NEW_VERSION = version(app_of(OLD)), version(app_of(NEW))
-UPDATE = next(NEW.glob("*.tar.xz" if MAC else "*.AppImage"))
+OLD_UPDATE, UPDATE = (next(f.glob("*.tar.xz" if MAC else "*.AppImage")) for f in (OLD, NEW))
 
 
 def play(name):
