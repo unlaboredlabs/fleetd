@@ -1,6 +1,8 @@
 //! The AI providers with their plans and keys, the endpoints a person added, the default models and those bots may use,
 //! presets and the recommended setup. What a person types that nobody may see again is in `keys.rs`.
 
+pub mod keys;
+
 use std::time::Duration;
 
 use super::{Desk, Reading};
@@ -88,6 +90,8 @@ pub enum Ask {
     /// What is on show from now on, kept fresh until the next `Show`; again: read all of it anew.
     Show(Vec<Read>),
     Do(Act),
+    /// What holds something typed that nobody may see again, and the sign-ins.
+    Typed(keys::Ask),
 }
 
 /// Something changed for good, or tested. It comes back in `Heard::Did`, so the page knows what was meant.
@@ -122,6 +126,10 @@ pub enum Act {
     AddEndpointModel(String, String, u64),
     RemoveEndpointModel(String, String),
     Tailnet,
+    /// A saved key, token or endpoint: asked for with `Ask::Typed` alone.
+    Key(Company),
+    Token,
+    Endpoint(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +193,7 @@ pub enum Heard {
     Endpoint(Box<Endpoint>),
     Tailnet(Option<Tailnet>),
     Did(Act, Result<Done, Trouble>),
+    SignIn(Company, keys::Step),
 }
 
 /// What there is to say of a thing done, besides the lists that were heard again before it.
@@ -210,6 +219,8 @@ pub enum Tag {
     /// Time to read it again.
     Again(Read),
     Did(Act),
+    /// A step of the sign-in with that number, or time for the next.
+    SignIn(u32, keys::Back),
 }
 
 wire! {
@@ -504,6 +515,9 @@ pub struct Area {
     shown: Vec<(Read, Reading)>,
     /// Those with a time to be read again at.
     waits: Vec<Read>,
+    going: Option<keys::Going>,
+    /// How many sign-ins were started.
+    runs: u32,
 }
 
 impl Area {
@@ -645,6 +659,7 @@ impl Area {
                 time = TAILNET;
                 ("tailnet_connect", Obj::new().end())
             }
+            Act::Key(_) | Act::Token | Act::Endpoint(_) => return,
         };
         desk.call(tool, &input, time, Tag::Did(act.clone()));
     }
@@ -707,9 +722,13 @@ impl Area {
                 self.again(desk, |r| *r == Read::Tailnet);
                 Done::Plain
             }
-            Act::Members(_) | Act::RemoveKey(_) | Act::RemoveAccount(..) | Act::Resume(_) => {
-                got.map(|_| Done::Plain).map_err(trouble)?
-            }
+            Act::Endpoint(id) => self.endpoint_saved(desk, id.as_deref(), got)?,
+            Act::Members(_)
+            | Act::RemoveKey(_)
+            | Act::RemoveAccount(..)
+            | Act::Resume(_)
+            | Act::Key(_)
+            | Act::Token => got.map(|_| Done::Plain).map_err(trouble)?,
         })
     }
 
@@ -845,6 +864,7 @@ impl super::Area for Area {
                 self.again(desk, |_| true);
             }
             Ask::Do(act) => Self::act(desk, act),
+            Ask::Typed(ask) => self.typed(desk, ask),
         }
     }
 
@@ -867,7 +887,9 @@ impl super::Area for Area {
                     | Act::Test(..)
                     | Act::RemoveKey(_)
                     | Act::RemoveAccount(..)
-                    | Act::Resume(_) => self.again(desk, names_accounts),
+                    | Act::Resume(_)
+                    | Act::Key(_)
+                    | Act::Token => self.again(desk, names_accounts),
                     // The page showed it before the answer: the hub's own word puts it back.
                     Act::EndpointModel(..) if done.is_err() => self.again(desk, |r| {
                         matches!(r, Read::Endpoints | Read::EndpointModels(_))
@@ -880,14 +902,19 @@ impl super::Area for Area {
                 }
                 desk.say(Heard::Did(act, done));
             }
+            Tag::SignIn(run, back) => self.signs_in(desk, run, back, got),
             Tag::Again(_) => {}
         }
     }
 
     fn back(&mut self, desk: &mut dyn Desk<Self>, tag: Tag) {
-        if let Tag::Again(read) = tag {
-            self.waits.retain(|r| *r != read);
-            self.again(desk, |r| *r == read);
+        match tag {
+            Tag::Again(read) => {
+                self.waits.retain(|r| *r != read);
+                self.again(desk, |r| *r == read);
+            }
+            Tag::SignIn(run, _) => self.look(desk, run),
+            _ => {}
         }
     }
 
@@ -1013,6 +1040,15 @@ pub const CALLS: &[&str] = &[
     "ai_connection_model_add",
     "ai_connection_model_remove",
     "tailnet_connect",
+    "claude_hub_api_set",
+    "gemini_key_set",
+    "xai_key_set",
+    "openai_key_set",
+    "claude_subscription_set",
+    "ai_connection_add",
+    "ai_connection_set",
+    "claude_signin",
+    "model_signin",
 ];
 
 /// Every `wire!` type here that the hub sends.
@@ -1021,7 +1057,8 @@ pub fn shapes() -> Vec<Shape> {
         Shape::Obj(_, fields) => Shape::Obj(def, fields),
         other => other,
     };
-    vec![
+    let mut all = keys::shapes();
+    all.extend([
         Accounts::shape(),
         like(Accounts::shape(), "ClaudeAccountsGetOutput"),
         Google::shape(),
@@ -1043,7 +1080,8 @@ pub fn shapes() -> Vec<Shape> {
         like(Tested::shape(), "GeminiKeyTestOutput"),
         like(Tested::shape(), "XaiKeyTestOutput"),
         like(Tested::shape(), "OpenaiKeyTestOutput"),
-    ]
+    ]);
+    all
 }
 
 #[cfg(test)]
