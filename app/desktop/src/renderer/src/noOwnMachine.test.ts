@@ -2,7 +2,7 @@
 // workspace of one's own), which stays as it was.
 import { describe, expect, it } from "vitest";
 import type { MachineRolesEntry } from "../../shared/contracts";
-import { machineLabel, noneOwn } from "../../shared/providers";
+import { machineLabel, noneOwn, ownMachineHint } from "../../shared/providers";
 import { carriesOnWords, tryAgainLabel, wakeOf, type WakeIn } from "../../shared/wake";
 import { heldLabel } from "../screens/chat/model";
 import { withNext } from "../screens/gitHosts/model";
@@ -21,6 +21,11 @@ describe("naming where something runs", () => {
     expect(machineLabel({}, "hosted")).toBe("fleetd's computers");
     expect(machineLabel({ devbox }, "devbox")).toBe("Devbox");
     expect(machineLabel({}, "gone")).toBe("gone");
+  });
+
+  it("says how to go on where a bot's own machine was removed", () => {
+    expect(ownMachineHint("hosted", "fleetd's computers")).toBe("Its machine was removed. Turn this off to run it on fleetd's computers.");
+    expect(ownMachineHint("devbox", "Devbox")).toContain("Agents wait for Devbox when it's full");
   });
 
   it("knows a team with none of its own from one with both", () => {

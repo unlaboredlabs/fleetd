@@ -161,3 +161,8 @@ export const machinesRun = (kind: Capability, machines: ReadonlyArray<Machine>):
   return machines.some((m) => (m.roles.includes("sessions") || m.mac !== undefined) && (m.hosts ?? []).some((h) => h.host === kind && h.off !== "unsupported"));
 };
 
+/** A bot left on by a machine that was removed is on fleetd's computers: what turning it off does, not a wait for them. */
+export const ownMachineHint = (machineId: string, machine: string): string =>
+  machineId === RUNNER_ID
+    ? "Its machine was removed. Turn this off to run it on fleetd's computers."
+    : `Agents wait for ${machine} when it's full instead of running on fleetd's computers. The lead can use machine tools only on ${machine}.`;

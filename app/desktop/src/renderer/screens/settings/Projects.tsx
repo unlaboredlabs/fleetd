@@ -16,7 +16,7 @@ import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, Tool
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
 import { SIMPLE_DESCRIPTION } from "../../../shared/simpleBot";
-import { machineLabel } from "../../../shared/providers";
+import { machineLabel, ownMachineHint, RUNNER_ID } from "../../../shared/providers";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useNoOwnMachine, useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
@@ -289,7 +289,8 @@ function ProjectPage(props: {
       <Part reveal="agents" screen="settings.agents">
         <BotModels projectRef={ref} title="Models & limits">
           <AgentsAtOnce projectRef={ref} />
-          {settings?.ownMachinesOnly !== undefined ? (
+          {/* A bot on fleetd's computers has no machine to keep to, but one left on by a removed machine needs its way off. */}
+          {settings?.ownMachinesOnly === true || (settings?.ownMachinesOnly === false && ref.machineId !== RUNNER_ID) ? (
             <OwnMachineSetting projectRef={ref} on={settings.ownMachinesOnly} locked={locked || props.readOnly} />
           ) : null}
         </BotModels>
@@ -451,7 +452,7 @@ function OwnMachineSetting({ projectRef, on, locked }: { projectRef: Ref; on: bo
   return (
     <SwitchRow
       title="Use only this bot's machine"
-      hint={`Agents wait for ${machine} when it's full instead of running on fleetd's computers. The lead can use machine tools only on ${machine}.`}
+      hint={ownMachineHint(projectRef.machineId, machine)}
       checked={on}
       disabled={locked || busy}
       line={problem ? <span role="alert">{problem}</span> : locked ? BOT_ADMIN_ONLY : null}
