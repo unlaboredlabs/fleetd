@@ -206,6 +206,33 @@ fn an_agents_page_reads_only_what_is_about_it() {
 }
 
 #[test]
+fn a_retry_that_finds_the_same_as_before_says_so() {
+    let mut t = showing();
+    let same = list(&[agent("a", "working"), agent("b", "queued")]);
+    let order = r#"{"order":{"workstreamId":"W-1","projectRef":{"machineId":"m","projectId":"p"},"title":"One","phase":"running",
+        "lanes":[],"prs":[],"settled":0,"total":1,"needsYou":0},"doneLanes":[],"steers":[]}"#;
+    t.ask(Ask::Open(Some(Page::Order("W-1".into()))));
+    t.answer("order_get", order);
+    assert!(matches!(t.table.said.last(), Some(Heard::Order(_, Ok(_)))));
+    t.ask(Ask::Again);
+    t.refuse("agents_list", CallError::offline());
+    t.refuse("order_get", CallError::offline());
+    let failed = |h: &Heard| matches!(h, Heard::NoAgents(..) | Heard::Order(_, Err(_)));
+    assert_eq!(t.table.said.iter().filter(|h| failed(h)).count(), 2);
+    t.table.said.clear();
+    t.ask(Ask::Again);
+    t.answer("agents_list", &same);
+    t.answer("order_get", order);
+    assert!(matches!(&t.table.said[..], [Heard::Agents { rows, .. }, Heard::Order(_, Ok(_))] if rows.len() == 2));
+    // Nothing new, nothing said.
+    t.table.said.clear();
+    t.ask(Ask::Again);
+    t.answer("agents_list", &same);
+    t.answer("order_get", order);
+    assert_eq!(t.table.said, []);
+}
+
+#[test]
 fn a_steer_is_sent_once_and_its_refusal_said() {
     let mut t = showing();
     t.table.said.clear();
