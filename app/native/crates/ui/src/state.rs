@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
-use link::model::{Bot, BotId, Command, Conn, Event, Message};
+use link::model::{Bot, BotId, Command, Conn, Event, Message, Person, Section, Workspace};
 
 use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
@@ -12,11 +13,27 @@ pub struct State {
     pub screens: Screens,
     pub cards: Cards,
     pub conn: Conn,
+    pub workspaces: Vec<Workspace>,
+    /// The one on show, by its id.
+    pub workspace: String,
+    /// Who is signed in there.
+    pub me: Person,
+    pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
+    /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
+    pub known: bool,
     pub open: Option<BotId>,
     /// The open chat, oldest first, ordered by `seq`.
     pub messages: Vec<Message>,
     pub more: bool,
+    /// What is typed and not sent, by bot, as the composers show it.
+    pub drafts: BTreeMap<BotId, String>,
+    /// The menu that is open, over everything.
+    pub menu: Option<crate::kit::Menu>,
+    /// What just happened, said once at the window's corner.
+    pub toast: Option<crate::kit::Toast>,
+    /// How the sidebar stands.
+    pub shell: crate::shell::Shell,
     /// To the link; `None` in tests and scenes.
     pub link: Option<Sender<Command>>,
 }
@@ -28,11 +45,45 @@ impl State {
         }
     }
 
+    /// Shows a bot's chat, at a message when one is named.
+    pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
+        self.screen = Screen::Chat;
+        self.screens.chat.goto = message;
+        self.shell.unfold(&self.sections, &bot);
+        if self.open.as_ref() == Some(&bot) {
+            return;
+        }
+        self.show(bot.clone());
+        self.send(Command::Open(bot));
+    }
+
+    fn show(&mut self, bot: BotId) {
+        self.messages.clear();
+        self.more = false;
+        self.screens.chat.opened(&bot, self.drafts.get(&bot));
+        self.open = Some(bot);
+    }
+
     pub fn apply(&mut self, event: Event) {
+        crate::screens::signin::heard(self, &event);
+        crate::screens::trouble::heard(self, &event);
         match event {
             Event::Conn(conn) => self.conn = conn,
-            Event::Bots(bots) => self.bots = bots,
-            Event::Opened(bot) => self.open = Some(bot),
+            Event::Workspaces { all, current, me } => {
+                self.workspaces = all;
+                self.workspace = current;
+                self.me = me;
+                self.meet(self.me.picture.clone());
+            }
+            Event::Sections(sections) => self.sections = sections,
+            Event::Bots(bots) => {
+                self.bots = bots;
+                self.known = true;
+                let worn: Vec<_> = self.bots.iter().map(|b| b.picture.clone()).collect();
+                worn.into_iter().for_each(|p| self.meet(p));
+                crate::screens::chat::refresh(self);
+            }
+            Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
             Event::Page {
                 bot,
                 messages,
@@ -46,23 +97,73 @@ impl State {
                 {
                     self.more = more;
                 }
+                let bot = self.bots.iter().find(|b| b.id == bot);
+                let unread = bot.map_or(0, |b| b.unread);
+                self.screens.chat.page(&messages, unread);
                 messages.into_iter().for_each(|m| self.put(m));
+                crate::screens::chat::refresh(self);
             }
             Event::Message { bot, message } if self.open.as_ref() == Some(&bot) => {
-                self.put(*message)
+                self.put(*message);
+                crate::screens::chat::refresh(self);
+            }
+            Event::Gone { bot, seqs } if self.open.as_ref() == Some(&bot) => {
+                self.messages
+                    .retain(|m| m.seq == 0 || !seqs.contains(&m.seq));
+                crate::screens::chat::refresh(self);
             }
             Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
                 if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
                     m.text.push_str(&append);
+                    self.screens.chat.touched(m, true);
                 }
             }
+            Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
+            Event::Saved { attachment, result } => {
+                crate::screens::chat::saved(self, &attachment, result);
+            }
+            Event::Image { attachment, bytes } => {
+                self.cards.image(&attachment, &bytes);
+                self.screens.chat.pictures.came(attachment, bytes);
+            }
             Event::Card(heard) => self.cards.apply(heard),
+            Event::Machines(all) => self.cards.machines(all),
+            Event::Features(all) => self.cards.features(all),
+            Event::Clone {
+                add_id,
+                phase,
+                percent,
+            } => self.cards.clone(add_id, &phase, percent),
             _ => {}
         }
     }
 
-    fn put(&mut self, message: Message) {
-        match self.messages.binary_search_by_key(&message.seq, |m| m.seq) {
+    /// Asks for a person's or a bot's picture, the first time they are met.
+    fn meet(&mut self, picture: Option<String>) {
+        if let Some(ask) = self.screens.chat.pictures.unmet(picture.as_ref()) {
+            self.send(ask);
+        }
+    }
+
+    /// The hub's messages by their number, then what is on its way in the order it was sent. The hub's answer to one of
+    /// those takes its place among the others.
+    pub(crate) fn put(&mut self, message: Message) {
+        if let Some(item) = &message.card {
+            self.cards.posted(item);
+        }
+        self.meet(message.person.as_ref().and_then(|p| p.picture.clone()));
+        self.screens.chat.touched(&message, false);
+        let sent = self.messages.partition_point(|m| m.seq != 0);
+        let same = |m: &Message| m.client_id.is_some() && m.client_id == message.client_id;
+        if let Some(i) = self.messages[sent..].iter().position(same) {
+            self.messages.remove(sent + i);
+        }
+        if message.seq == 0 {
+            self.messages.push(message);
+            return;
+        }
+        let sent = self.messages.partition_point(|m| m.seq != 0);
+        match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
             Err(i) => self.messages.insert(i, message),
         }

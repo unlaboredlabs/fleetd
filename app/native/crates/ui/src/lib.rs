@@ -2,14 +2,68 @@
 
 #![forbid(unsafe_code)]
 
+pub mod commands;
+pub mod face;
+pub mod glyph;
+pub mod icons;
+pub mod kit;
 pub mod screens;
+pub mod shell;
 mod state;
+pub mod theme;
+mod wake;
+mod words;
 
 pub use state::State;
 
-use rune::{Cx, El};
+use rune::{Cx, El, Tx};
+
+/// The two families, each one file for every weight, and their names as `AppSpec` takes them.
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../fonts/Geist.ttf"),
+    include_bytes!("../fonts/GeistMono.ttf"),
+];
+pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
 
 /// The whole window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    screens::view(s, cx)
+    over(s, cx, shell::view)
+}
+
+/// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
+pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
+    theme::choose(s.shell.look);
+    let calm = cx.is_reduced_motion() || !cx.window_focused();
+    face::settle(calm);
+    glyph::settle(calm);
+    // A click leaves the keyboard where it is; Return presses what Space does.
+    cx.keyboard_focus_only();
+    cx.press_on_return();
+    cx.help_look(theme::help(theme::of(cx)));
+    let page = page(s, cx);
+    // Every element may name its own; one root holds the screen and the open menu over it.
+    rune::col()
+        .w_full()
+        .h_full()
+        .child(page)
+        .children(screens::cards::layer(s, cx))
+        .children(screens::chat::viewer::layer(s, cx))
+        .children(kit::menu::layer(s, cx))
+        .children(kit::toast::layer(s, cx))
+}
+
+/// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    face::tick(now, tx);
+    glyph::tick(now, tx);
+    let chat = s.screens.chat.tick(now);
+    screens::chat::goto(s, tx);
+    kit::toast::tick(s, now, tx) || chat
+}
+
+/// The time now, in ms since 1970.
+fn now() -> i64 {
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_millis() as i64)
 }
