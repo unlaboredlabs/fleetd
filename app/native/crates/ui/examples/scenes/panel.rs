@@ -28,6 +28,14 @@ fn answers(s: &State, name: &str) -> Vec<Heard> {
     let live: Vec<Frame> = all("frames")
         .filter_map(|f| Frame::wire(f.get("frame")?))
         .collect();
+    // What the fixture says the hub leaves out by now.
+    let gone: Vec<String> = json
+        .get("hidden")
+        .and_then(Json::items)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| Some(h.get("where")?.get("laneId")?.str()?.into_owned()))
+        .collect();
     let mut out = Vec::new();
     for call in all("calls") {
         let tool = call.get("tool").and_then(Json::str).unwrap_or_default();
@@ -44,6 +52,7 @@ fn answers(s: &State, name: &str) -> Vec<Heard> {
                         a.lane.live = Some(lane.clone());
                     }
                 }
+                rows.retain(|a| !gone.contains(&a.lane.id));
                 out.push(Heard::Agents {
                     of: None,
                     rows,

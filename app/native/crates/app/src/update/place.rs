@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn a_new_program_still_held_open_for_a_moment_runs() {
         use std::os::unix::fs::OpenOptionsExt as _;
-        let app = super::super::scratch("busy").join("app");
+        let app = super::super::scratch("busy").join("echo");
         let mut held = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

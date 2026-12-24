@@ -219,6 +219,19 @@ fn sync(s: &mut App) {
 }
 
 impl Part for State {
+    fn wide(s: &App, tab: Tab) -> bool {
+        let open = &s.screens.sessions.open;
+        tab == Tab::Agents && open.as_ref().is_some_and(|o| o.beside)
+    }
+
+    fn back(s: &mut App, tab: Tab, _: &mut Tx) -> bool {
+        let open = Self::wide(s, tab);
+        if open {
+            s.screens.sessions.open = None;
+        }
+        open
+    }
+
     fn left(s: &mut App) {
         let me = &mut s.screens.sessions;
         me.open = me.open.take().filter(|o| o.beside);

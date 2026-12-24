@@ -41,7 +41,6 @@ const PINS: usize = 9;
 /// The longest side of a picture as it is shown.
 const PREVIEW: u64 = 720;
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
-const FILE_PIECE: u64 = 512 * 1024;
 
 /// What a call's answer is for.
 pub enum Tag {
@@ -57,7 +56,6 @@ pub enum Tag {
     Send(String),
     Piece(String),
     Image(String),
-    Save(BotId, String, PathBuf, u64),
     Stop(BotId),
     StartNow(BotId),
     Restart(BotId),
@@ -397,11 +395,6 @@ impl Space {
                     self.images.entry(attachment).or_insert(false);
                 }
             },
-            Command::Save {
-                bot,
-                attachment,
-                to,
-            } => self.save_from(io, bot, attachment, to, 0),
             _ => {}
         }
     }
@@ -1017,7 +1010,6 @@ impl Space {
                 self.unsent(failed);
             }
             Tag::Image(name) => self.image(name, answer, dropped),
-            Tag::Save(bot, id, to, at) => self.saved(io, bot, id, to, at, answer),
             Tag::Stop(bot) => {
                 if let Err(e) = answer {
                     self.say(Event::NotStopped(bot, e.message));
@@ -1362,64 +1354,6 @@ impl Space {
             attachment: name,
             bytes,
         });
-    }
-
-    fn save_from(&mut self, io: &mut Io<Tag>, bot: BotId, id: String, to: PathBuf, at: u64) {
-        let input = Obj::new()
-            .raw("projectRef", &id_json(&bot))
-            .str("attachmentId", &id)
-            .num("offset", at)
-            .num("length", FILE_PIECE)
-            .end();
-        let tag = Tag::Save(bot, id, to, at);
-        io.call("attachment_get", &input, FILE_TIMEOUT, tag);
-    }
-
-    /// A piece of a file the person saves: written beside its place, and put there once it is whole.
-    fn saved(
-        &mut self,
-        io: &mut Io<Tag>,
-        bot: BotId,
-        attachment: String,
-        to: PathBuf,
-        at: u64,
-        answer: Result<Json<'_>, CallError>,
-    ) {
-        use std::io::{Seek, Write};
-        let mut part = to.clone().into_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let words = |e: std::io::Error| e.to_string();
-        let write = |json: Json<'_>| -> Result<Option<u64>, String> {
-            let got = Bytes::wire(json).ok_or("The workspace sent no file.")?;
-            let bytes = b64::decode(&got.data).ok_or("The workspace sent no file.")?;
-            // Without an offset it is the whole file, from a hub that knows no pieces.
-            let from = got.offset.map_or(0, |_| at);
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(from == 0)
-                .open(&part)
-                .map_err(words)?;
-            file.seek(std::io::SeekFrom::Start(from)).map_err(words)?;
-            file.write_all(&bytes).map_err(words)?;
-            let next = from + bytes.len() as u64;
-            if next < got.bytes && !bytes.is_empty() && got.offset.is_some() {
-                return Ok(Some(next));
-            }
-            drop(file);
-            std::fs::rename(&part, &to).map_err(words)?;
-            Ok(None)
-        };
-        let result = match answer.map_err(|e| e.message).and_then(write) {
-            Ok(Some(next)) => return self.save_from(io, bot, attachment, to, next),
-            Ok(None) => Ok(()),
-            Err(why) => {
-                let _ = std::fs::remove_file(&part);
-                Err(why)
-            }
-        };
-        self.say(Event::Saved { attachment, result });
     }
 
     // ---- Its own work ----
