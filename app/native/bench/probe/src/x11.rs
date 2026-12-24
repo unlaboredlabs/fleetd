@@ -137,7 +137,12 @@ pub fn main() -> Res<()> {
     let until = parts
         .iter()
         .find_map(|p| p.strip_prefix("watch:")?.split(':').next()?.parse().ok())
-        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)));
+        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)))
+        // Nor does one whose agents are at work.
+        .or(parts
+            .iter()
+            .any(|p| p.starts_with("scroll:"))
+            .then_some(Duration::from_secs(6)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
         let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);

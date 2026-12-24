@@ -104,6 +104,15 @@ fn on(s: &mut State, of: part::On) {
     part::show(s, of);
 }
 
+/// The whole window, as the probe watches it beside today's app: it presses the tab itself.
+fn window(s: &mut State) {
+    load(s, Tab::Agents);
+    crate::parts::ON.set("");
+    for heard in crate::panel::answers(s, "") {
+        s.apply(Event::Heard(Any::Agents(heard)));
+    }
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -132,6 +141,7 @@ pub const ALL: &[crate::Scene] = &[
         offline(s);
     }),
     ("plan-history", |s| load(s, Tab::History)),
+    ("plan-window", window),
     ("plan-history-loading", |s| bare(s, Tab::History)),
     ("plan-history-offline", |s| {
         load(s, Tab::History);

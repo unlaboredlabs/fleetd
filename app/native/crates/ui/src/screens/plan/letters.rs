@@ -244,7 +244,7 @@ fn head(s: &App, look: &Look) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .pt(4.0)
+        .py(4.0)
         .pl(16.0)
         .pr(16.0)
         .child(
