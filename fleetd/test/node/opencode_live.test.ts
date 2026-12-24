@@ -240,6 +240,15 @@ for (const kind of KINDS) live(`${kind}: a conversation past the model's context
   });
 }, 60_000);
 
+live("the tool results of a long conversation stay the first turn's: no later turn shows or counts them again", async () => {
+  const reply = (a: Asked): Reply => (a.results < 8 ? { tool: "bash", input: { command: `seq -s ' ' ${a.results} 8000 | fold -w 200`, description: "Count" } } : { text: "Counted." });
+  await on("chat", reply, {}, async (run) => {
+    expect((await run.turn("r1", "Count.")).tool_calls).toBe(8);
+    for (const r of ["r2", "r3", "r4"]) expect(await run.turn(r, "And now?")).toMatchObject({ outcome: { Completed: { text: "Counted." } }, tool_calls: 0 });
+    expect(run.of("Item").filter((i) => i.status === "completed" && i.kind.type === "command")).toHaveLength(8);
+  });
+}, 60_000);
+
 live("fleetd's tools: called through MCP with their own names; approvals put to a person; denied and helper calls refused", async () => {
   const server = `
 for await (const line of console) {

@@ -1,9 +1,9 @@
 // How a request shows: as its chat item (approvals/mod.rs `chat_item`), and, settled, as the line in its lead's wake
 // (usage/wire_approvals.rs `request_outcome`, leads/events.rs `Event::Request`).
 import type { Attention, ChatItem, HumanRequest } from "../../shared/contracts.ts";
-import { signInDismissedLine, signInFilledLine, signInHeldLine } from "./sign_in_rules.ts";
+import { secretSkippedLine, signInDismissedLine, signInFilledLine, signInHeldLine } from "./sign_in_rules.ts";
 import { NO_ASK } from "./rules.ts";
-import { parseSecretSink } from "./sink.ts";
+import { parseSecretSink, secretEnvName } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
 
 /** A purchase's and a secure input's fill window (fleetd-contracts purchase.rs `FILL_WINDOW_MINUTES`). */
@@ -88,7 +88,8 @@ export function chatItem(r: HumanRequest): ChatItem {
       name: clip(r.secret.key, 120),
       text: line(r.text, 300) ?? "a secret",
       sink: r.secret.sink,
-      envName: r.secret.envName,
+      // A variable takes its key's name when the lead gave none.
+      envName: r.secret.envName ?? (/^(?:env|order):/u.test(r.secret.sink) ? secretEnvName(r.secret.key) : undefined),
       sealTo: r.secret.sealTo,
       secureInput: r.secureInput,
       state: r.state === "stored" ? "stored" : r.state === "withdrawn" ? "withdrawn" : "open",
@@ -143,6 +144,7 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
   const undelivered = undeliveredWhy(r);
   const byWho = r.answeredBy ? ` by ${r.answeredBy}` : "";
   const said = evidence ? `: ${evidence}` : "";
+  const byPerson = r.answeredBy?.startsWith("human:") === true;
   let outcome: string;
   if (r.state === "stored" && r.secureInput?.signIn) {
     const notSaved = evidence.startsWith("not saved to the vault: ") ? evidence.slice("not saved to the vault: ".length) : undefined;
@@ -152,7 +154,9 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
         ? signInHeldLine(form.fields, r.secureInput.site, form.held, form.saved, notSaved)
         : signInFilledLine(form.fields, r.secureInput.site, form.saved, notSaved);
   } else if (r.state === "withdrawn" && r.secureInput?.signIn) {
-    outcome = r.answeredBy?.startsWith("human:") === true ? signInDismissedLine(evidence) : "withdrawn: nothing was filled";
+    outcome = byPerson ? signInDismissedLine(evidence) : "withdrawn: nothing was filled";
+  } else if (r.state === "withdrawn" && byPerson) {
+    outcome = secretSkippedLine(evidence);
   } else if (r.state === "stored" && r.secureInput) {
     outcome = "the person entered it and fleetd filled it into that field; you never see it. Carry on with the page";
   } else if (r.state === "approved" && r.secureInput) {

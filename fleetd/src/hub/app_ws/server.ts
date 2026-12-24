@@ -76,6 +76,8 @@ export const APP_FEATURES = [
   "browser_rtc",
   "settings_quick",
   "ai_connections",
+  // sign_in_dismiss ends any secret request, not only a sign-in form: the apps show Skip on it.
+  "secret_skip",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */

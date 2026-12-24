@@ -15,7 +15,9 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   (`fleetd session-host`, `runner/host/`) that outlives the node. Claude's stream-json output is not a stable public
   API, so the runner accepts a pinned `claude` version range, and fixture tests
   (`fleetd/test/fixtures/runner/claude-<version>-*.jsonl`) hold it to recorded output. Widening the range may mean
-  re-recording the fixtures in the same PR. Antigravity and Grok Build speak ACP. For Grok Build, update the version
+  re-recording the fixtures in the same PR. How a message joins a busy turn is held to the real one by
+  `CLAUDE_TEST_BIN=/absolute/path/to/claude bun test test/node/claude_steer.test.ts` (from `fleetd/`, no key, a stand-in
+  model); without it the test runs on `fake-claude.ts`. Antigravity and Grok Build speak ACP. For Grok Build, update the version
   and platform hashes together in `grok_spec.ts` and check `grok agent stdio` with `--no-subagents` and the xAI
   API key relay. OpenAI sessions use the official Codex
   app-server over stdio. The node installs `codex` and its sibling `codex-code-mode-host` in its own directory,
@@ -37,6 +39,9 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   fence. OpenCode reads settings twice and its newer reader has no switch, so the fence also hides a repo's settings
   files from it (`FENCE`): when that test fails, a new release looks for them another way. Without
   `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
+  A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that
+  is in US dollars (`DOLLARS` in `shared/connections.ts`), else its list's price. A call that told neither leaves the turn
+  without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
   apps: the TypeScript types (`contracts.ts`), which the hub, the node and both apps import, and the JSON Schemas
   (`schema/`), which the hub decodes calls with and the app's fixtures are checked against. Both are kept by hand: a

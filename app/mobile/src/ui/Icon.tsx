@@ -88,6 +88,12 @@ const SYMBOLS = {
   browser: ["safari", "public"],
   device: ["iphone", "smartphone"],
   desktop: ["display", "desktop_windows"],
+  // What a yes to an ask leads to, drawn as outlines on its sheet's edge.
+  addPerson: ["person.badge.plus", "person_add"],
+  sendOut: ["paperplane", "send"],
+  tap: ["hand.tap", "touch_app"],
+  prompt: ["apple.terminal", "terminal"],
+  refused: ["exclamationmark.shield", "gpp_maybe"],
   hand: ["hand.raised.fill", "back_hand"],
   handBack: ["arrow.uturn.backward", "undo"],
   keyboardHide: ["keyboard.chevron.compact.down", "keyboard_hide"],

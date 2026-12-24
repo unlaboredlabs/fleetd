@@ -2739,6 +2739,11 @@
           "type": "string"
         },
         {
+          "const": "machine.claude_login",
+          "description": "Claude on the machine logged in or out, whatever the machine's status, which may stay the same; `data.claudeLogin`.",
+          "type": "string"
+        },
+        {
           "const": "machine.recovery_paused",
           "description": "Agents on the machine kept dying (claude exited, or stalled), so fleetd stopped resuming them there, or\nresumes them again; `data` is `RecoveryPausedData`, and the summary says why.",
           "type": "string"
@@ -3672,6 +3677,15 @@
       ],
       "type": "object"
     },
+    "ClaudeLogin": {
+      "description": "Whether claude is logged in on a machine, as its node last said; `unknown` when its check couldn't tell.",
+      "enum": [
+        "logged_in",
+        "logged_out",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "Machine": {
       "properties": {
         "agentsMac": {
@@ -3681,6 +3695,10 @@
         "boxPubKey": {
           "$ref": "#/$defs/BoxPublicKey",
           "description": "M8: the node's X25519 key from its hello; clients seal this machine's secrets to it. Absent: it takes no\nsecrets."
+        },
+        "claudeLogin": {
+          "$ref": "#/$defs/ClaudeLogin",
+          "description": "Whether claude is logged in there, as its node last said, whatever its status: in a workspace that runs no Claude, a\nmachine logged out of it is online all the same. `unknown`: checked, and it couldn't tell, so don't count on a login.\nAbsent: nothing said of it (no check answered yet, or an older hub)."
         },
         "degradedCause": {
           "$ref": "#/$defs/DegradedCause",
@@ -5714,7 +5732,7 @@
       "oneOf": [
         {
           "const": "queue",
-          "description": "Enter, \"add to the lead's queue\": taken in at the agent's next tool boundary, as its own turn. Never cuts a\nrunning tool.",
+          "description": "Enter, \"add to the lead's queue\": taken in at the agent's next tool boundary. Never cuts a\nrunning tool.",
           "type": "string"
         },
         {

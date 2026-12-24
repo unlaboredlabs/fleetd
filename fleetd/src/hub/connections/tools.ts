@@ -40,6 +40,7 @@ import {
   noModel,
   otherKind,
   type Passed,
+  problemOf,
   removedNext,
   runKind,
   switchedNext,
@@ -125,6 +126,18 @@ async function probeSaved(hub: Hub, c: Connection, address: string, key: Paramet
   if (!("needsModel" in first)) return first;
   const own = connections(hub).models(c.id).find((m) => m.enabled || m.typed);
   return own === undefined ? first : await probe(hub, address, key, own.id);
+}
+
+/** The key `c` is saved with, refused by a test at its own address: its row says so. Not for a test of one
+ * typed model, which a good key may simply not be allowed. */
+function noteRefused(hub: Hub, c: Connection, found: ConnectionProbe): void {
+  const s = connections(hub);
+  if (!c.hasKey || !("failure" in found) || found.failure.why !== "key") return;
+  const still = s.get(c.id);
+  if (still === undefined || still.updatedAt !== c.updatedAt || still.problem?.kind === "key") return;
+  const refused = problemOf(still.name, { class: "auth", message: "" }, now(hub))!;
+  s.putProblem(c.id, refused);
+  changed(hub, still, refused.text);
 }
 
 /** Keeps what a passed test of `c` found: how it is asked, its models, and nothing wrong with it. */
@@ -230,7 +243,8 @@ export function register(tools: Registry): void {
     const noKey = input.noKey === true;
     if (noKey && seals.length > 0) throw new ToolError("invalid", "An endpoint has a key or none, not both.", "Send sealed or noKey.");
 
-    if (address === c.address && seals.length === 0 && !(noKey && c.hasKey)) {
+    // A name alone needs no test. An address sent asks for one, the saved one too: its key or its models may have changed.
+    if (input.address === undefined && seals.length === 0 && !(noKey && c.hasKey) && model === undefined) {
       const next: Connection = { ...c, name, updatedAt: now(hub) };
       s.put(next, refOf(by));
       changed(hub, next, name === c.name ? `Changed the endpoint ${name}` : `Renamed the endpoint ${c.name} to ${name}`);
@@ -240,7 +254,9 @@ export function register(tools: Registry): void {
     const stays = keeps ? keyStays(c.address, address) : undefined;
     if (stays !== undefined) return { connection: shown(hub, caller, c), failure: stays, next: "Nothing was saved." };
     const found = await probeSaved(hub, c, address, { seals, ...(keeps ? { saved: c } : {}) }, model?.id);
-    const stopped = untried(found, shown(hub, caller, c));
+    const moves = address !== c.address;
+    if (keeps && !moves && model === undefined) noteRefused(hub, c, found);
+    const stopped = untried(found, shown(hub, caller, s.get(c.id) ?? c));
     if (stopped !== undefined) return stopped;
     // Changed or removed while the test ran: that one holds.
     const still = s.get(c.id);
@@ -252,10 +268,11 @@ export function register(tools: Registry): void {
     let sealedOn = still.sealedOn;
     let problems: string[] = [];
     const kept = (found as Passed).keyless ? [] : seals;
-    if (keeps || kept.length > 0) {
+    // A saved key that stays where it was stays on its machines, one that is offline too.
+    if (kept.length > 0 || (keeps && moves)) {
       [sealedOn, problems] = await relaySecret(hub, secret, kept, address, still.sealedOn);
       if (sealedOn.length === 0) throw new ToolError("failed", `No machine took it. ${problems.join(" ")}`, "Save it again with a machine online.");
-    } else {
+    } else if (!keeps) {
       await forgetSecret(hub, secret, still.sealedOn.map((x) => x.machineId), `the key of ${c.name}`);
       sealedOn = [];
     }
@@ -271,6 +288,7 @@ export function register(tools: Registry): void {
     const c = s.get(input.connectionId);
     if (c === undefined) throw noConnection();
     const found = await probeSaved(hub, c, c.address, { seals: [], ...(c.hasKey ? { saved: c } : {}) }, undefined);
+    noteRefused(hub, c, found);
     const still = s.get(c.id);
     if (still === undefined) throw noConnection();
     const stopped = untried(found, shown(hub, caller, still));

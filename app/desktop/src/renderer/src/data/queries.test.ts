@@ -46,7 +46,23 @@ describe("data layer", () => {
 
   it("reads Settings › AI's models again when a pick changes, as their rows name whose picks still use them", () => {
     const { invalidate } = effectsOf({ seq: 3, at: AT, type: "ai_picks.changed", summary: "Picks", data: {} });
-    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_connections_get" }, { tool: "ai_connection_models_get" }]));
+  });
+
+  it.each(["machine.online", "machine.offline"] as const)("reads what the pickers offer again on %s, as an endpoint's models need a machine that runs them", (type) => {
+    const { invalidate, resync } = effectsOf({ seq: 3, at: AT, type, summary: "Machine", machineId: "devbox", data: {} }, { devbox: {} });
+    expect(resync).toBe(false);
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_picks_get" }, { tool: "ai_chip_catalog" }]));
+  });
+
+  it("reads an endpoint's pages, and every list that offers its models, anew when one changes", () => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type: "ai_connections.changed", summary: "Endpoint", data: { connectionId: "a1b2c3d4" } });
+    expect(invalidate).toEqual(expect.arrayContaining(["ai_connections_get", "ai_connection_models_get", "ai_picks_get", "ai_models_get", "ai_chip_catalog"].map((tool) => ({ tool }))));
+  });
+
+  it.each(["ai_connections.changed", "machine.online", "machine.degraded", "machine.offline", "machine.claude_login"])("reads what Get started's model step goes by again on %s", (type) => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type, summary: "Changed", ...(type.startsWith("machine.") ? { machineId: "devbox" } : {}) }, { devbox: {} });
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_chip_catalog" }, { tool: "ai_models_get" }, { tool: "setup_list" }]));
   });
 
   it("takes a fresh snapshot when a card opens in a bot that isn't in the list, so what the icon counts can be found", () => {

@@ -24,3 +24,14 @@ describe("Settings' search for the recommended setups", () => {
     expect(found(false)).toBe(false);
   });
 });
+
+describe("Settings' search for providers and their models", () => {
+  it("finds Providers where a workspace takes endpoints, and Available models where it doesn't", () => {
+    const found = (endpoints: boolean) => searchSettings("available models", optionsFor(true, true, false, false, false, false, endpoints)).map((o) => o.key);
+    expect(found(false)).toContain("ai.models");
+    expect(found(false)).not.toContain("ai.providers");
+    expect(found(true)).toContain("ai.providers");
+    expect(found(true)).not.toContain("ai.models");
+    expect(searchSettings("endpoint", optionsFor(true)).some((o) => o.key === "ai.providers")).toBe(false);
+  });
+});

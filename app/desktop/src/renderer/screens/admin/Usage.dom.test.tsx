@@ -114,3 +114,48 @@ it("revalidates workspace_usage on remount so live usage.now counts update immed
   expect(usageCalls).toEqual([30, 30]);
   expect(host.textContent).not.toContain("1 agent running now");
 });
+
+it("says Cost unknown for reviews whose endpoint gives no price or cost, and marks a total that leaves some out", async () => {
+  const lane = (model: string, more: object) => ({ company: `@${model}`, companyName: "Acme", model, modelName: model, runs: 2, agentMs: 60_000, inputTokens: 100, outputTokens: 10, costUsd: 0, estimated: false, ...more });
+  const shows = async (lanes: object[], costUsd: number) => {
+    const usage = { ...usageFor(3, 0), review: { runs: 4, costUsd, estimated: false, lanes } } as unknown as WorkspaceUsageOutput;
+    let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+    const layer = createDataLayer({
+      call: (tool) => Promise.resolve(tool === "workspace_usage" ? { ok: true, output: usage } : { ok: false, error: { code: "not_found", message: tool } }) as never,
+      subscribe: (cb) => ((send = cb), () => undefined),
+      focus: () => Promise.resolve(),
+      resync: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    });
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <DataProvider layer={layer}>
+          <TooltipProvider>
+            <Usage />
+          </TooltipProvider>
+        </DataProvider>,
+      ),
+    );
+    act(() => {
+      send(live());
+      send(snapshot(1));
+    });
+    await settle();
+    await settle();
+    const section = host.querySelector("section[aria-label='Review']")?.textContent ?? "";
+    act(() => root?.unmount());
+    root = undefined;
+    return section;
+  };
+  const free = await shows([lane("bare", { noPrice: true })], 0);
+  expect(free.match(/Cost unknown/gu)).toHaveLength(2);
+  expect(free).not.toContain("$");
+  expect(await shows([lane("bare", { noPrice: true }), lane("priced", { costUsd: 1.5 })], 1.5)).toContain("$1.50+ · 4 runs");
+  // One without a name shows its ID's last part, and the whole ID beside another that ends the same.
+  const [ours, mine] = ["accounts/acme/models/kimi-k3", "accounts/me/models/kimi-k3"].map((id) => lane(`@a1b2c3d4/${id}`, { modelName: id }));
+  const alone = await shows([ours ?? {}], 0);
+  expect(alone).toContain("kimi-k3Acme");
+  expect(alone).not.toContain("accounts/");
+  expect(await shows([ours ?? {}, mine ?? {}], 0)).toMatch(/accounts\/acme\/models\/kimi-k3.*accounts\/me\/models\/kimi-k3/u);
+});

@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, proposal, type Proposal } from "../desktop";
+import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type SecretRequestItem, proposal, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -46,11 +46,11 @@ import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs } from "../prefsStore";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
-import { chatScreens } from "../screen";
+import { askOf, chatScreens, inChat } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
-import { answerProblem, botCard, botItemNow, waitsOnMe } from "../lists";
+import { answerProblem, approvalOutcome, botCard, botItemNow, waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
 import { type Palette, shape, space, type, useTheme } from "../theme";
 import { upload } from "../upload";
@@ -85,8 +85,8 @@ import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
 import { BotRelayRow } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
-import { SignInCard } from "./SignIn";
-import { ImportCard } from "./vault/ImportCard";
+import { SecretCard, SignInCard } from "./SignIn";
+import { ImportCard, ImportOutcomeLine } from "./vault/ImportCard";
 import type { VaultImportCard } from "./vault/types";
 import { artifactsShown, linkTarget, type ReportsState } from "./artifacts/model";
 import { ScreenRow, ScreensLive } from "./ScreenCards";
@@ -304,9 +304,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   if (lastAtOpen.current === undefined && chatState !== undefined) lastAtOpen.current = chatState.lastSeq;
   const unreadFrom = readAtOpen !== undefined && (lastAtOpen.current ?? 0) > readAtOpen ? readAtOpen : undefined;
   const worked = slice?.worked;
-  // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
+  // A screen has a card while it asks for you, where it asked (screen.ts inChat), and once it did while this chat is open; not in a window far back, which doesn't reach the newest.
   const screens = slice?.screens;
-  const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
+  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
+  const asking = screens?.filter((s) => inChat(s) && !asked.has(askOf(s))) ?? [];
+  if (asking.length > 0) setAsked(new Set([...asked, ...asking.map(askOf)]));
+  const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
   const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const { newestFirst, openAsks, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   const title = project?.title ?? "Chat";
@@ -1472,24 +1475,49 @@ function InlineAsk({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem 
     shallowEqual,
   );
   const open = slice?.open;
-  // Its card was on screen in this row: the line that takes its place is news, said as it shows.
-  const hadCard = useRef(false);
+  // Answered with its card on screen in this row, the card stays as it was and says how it went in its answers' place.
+  const seen = useRef<HumanRequest>(undefined);
   useEffect(() => {
-    if (open !== undefined) hadCard.current = true;
+    if (open !== undefined) seen.current = open;
   }, [open]);
-  if (open === undefined) return <ApprovalOutcomeLine item={item} decided={slice?.decided} justAnswered={hadCard.current} />;
+  const request = open ?? seen.current;
+  if (request === undefined) return <ApprovalOutcomeLine item={item} decided={slice?.decided} />;
   const project = slice?.project;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <ApprovalCard
-        key={open.requestId}
-        request={open}
+        key={request.requestId}
+        request={request}
         projectTitle={project?.title}
         picture={project}
         answering={slice?.answering === true}
         error={slice?.error}
-        onAnswer={(d) => session.answer(open.requestId, d, open.taskGated?.confirmationId)}
+        outcome={open === undefined ? approvalOutcome(item, slice?.decided).text : undefined}
+        onAnswer={(d) => session.answer(request.requestId, d, request.taskGated?.confirmationId)}
       />
+    </View>
+  );
+}
+
+/** What the chat asks the person to type: a secret, one field of a site's, or a sign-in. */
+function InlineSecret({ chatKey, item, at, title }: { chatKey: Key; item: SecretRequestItem; at: string; title: string }) {
+  const project = useHubSelect((s) => s.projects?.[chatKey]);
+  const Ask = item.secureInput?.signIn === undefined ? SecretCard : SignInCard;
+  return (
+    <View style={[styles.card, styles.groupGap]}>
+      <Ask item={item} who={project?.title ?? title} picture={project} at={bubbleTime(at)} />
+    </View>
+  );
+}
+
+/** A proposal to bring items from 1Password: answered with its card on screen, the card stays. */
+function InlineImport({ chatKey, card, at, title }: { chatKey: Key; card: VaultImportCard; at: string; title: string }) {
+  const project = useHubSelect((s) => s.projects?.[chatKey]);
+  const [shown] = useState(card.state === "open");
+  if (!shown) return <ImportOutcomeLine card={card} />;
+  return (
+    <View style={[styles.card, styles.groupGap]}>
+      <ImportCard card={card} who={project?.title ?? title} picture={project} at={bubbleTime(at)} />
     </View>
   );
 }
@@ -1557,29 +1585,14 @@ function ItemView({
   const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
   if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} onOpen={actions.openBot} />;
-  if (inline?.kind === "secret_request" && inline.secureInput?.signIn !== undefined) {
-    return <SignInCard item={inline} />;
-  }
-  if (inline?.kind === "secret_request") {
-    // A secure input says what it is and where it goes; either way the value is typed only where it is sealed.
-    const input = inline.secureInput;
-    const text = input === undefined ? "Asks for a secret: enter it in the desktop app." : `Asks for ${input.label} for ${input.site.name}: enter it in the desktop app.`;
-    return <Event text={text} icon="lock" />;
-  }
+  if (inline?.kind === "secret_request") return <InlineSecret chatKey={chatKey} item={inline} at={item.at} title={title} />;
   const saved = (item.message as { skillSaved?: SkillSaved } | undefined)?.skillSaved;
   if (saved !== undefined) return <SkillLine saved={saved} onPress={() => actions.openSkill(saved.name)} />;
   const changed = setupLine(item.message);
   if (changed !== undefined && item.message !== undefined) return <SetupChangedLine chatKey={chatKey} messageId={item.message.messageId} line={changed} onOpen={actions.openInfo} />;
   if (heldLine(item.message)) return <HeldLine text={item.text} onPress={actions.openMemory} />;
   const vaultImport = (item.message as { vaultImport?: VaultImportCard } | undefined)?.vaultImport;
-  if (vaultImport !== undefined)
-    return vaultImport.state === "open" ? (
-      <View style={[styles.card, styles.groupGap]}>
-        <ImportCard card={vaultImport} />
-      </View>
-    ) : (
-      <ImportCard card={vaultImport} />
-    );
+  if (vaultImport !== undefined) return <InlineImport key={vaultImport.proposalId} chatKey={chatKey} card={vaultImport} at={item.at} title={title} />;
   const published = item.message?.artifact;
   if (published !== undefined) return <ArtifactCard published={published} when={bubbleTime(item.at)} onPress={() => actions.openArtifact(published.name, published.version)} />;
   if (side === "center") return <Event text={item.text} />;

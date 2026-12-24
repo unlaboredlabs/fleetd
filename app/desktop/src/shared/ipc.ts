@@ -323,6 +323,22 @@ export const ClaudeAccountRequest = z.discriminatedUnion("account", [
 export type ClaudeAccountRequest = z.infer<typeof ClaudeAccountRequest>;
 
 /**
+ * An endpoint to add (no `id`) or change (Settings › AI & models): main seals the key to every machine in `boxes` and
+ * calls ai_connection_add or ai_connection_set. No `key`: a new one takes none, a saved one keeps its own
+ * unless `noKey` forgets it. The hub gets the boxes, never the value.
+ */
+export const ConnectionRequest = z.strictObject({
+  id: z.string().min(1).max(64).optional(),
+  name: z.string().trim().min(1).max(200),
+  address: z.string().trim().min(1).max(500),
+  key: z.string().min(1).max(SECRET_MAX_BYTES).optional(),
+  noKey: z.literal(true).optional(),
+  model: z.strictObject({ id: z.string().trim().min(1).max(200), context: z.number().int().positive() }).optional(),
+  boxes: Boxes,
+});
+export type ConnectionRequest = z.infer<typeof ConnectionRequest>;
+
+/**
  * A person's 1Password service account token (Settings › Account › 1Password): main seals it to every machine in
  * `boxes` and calls onepassword_set. The hub gets the boxes, never the value.
  */
@@ -539,6 +555,7 @@ export const REQUESTS = {
   [IPC.signInReturn]: z.tuple([HubId]),
   [IPC.signInOpen]: z.tuple([z.string().min(1).max(200).nullable(), z.string().max(8192)]),
   [IPC.claudeAccountSubmit]: z.tuple([HubId, ClaudeAccountRequest]),
+  [IPC.connectionSubmit]: z.tuple([HubId, ConnectionRequest]),
   [IPC.onePasswordSubmit]: z.tuple([HubId, OnePasswordRequest]),
   [IPC.vaultSave]: z.tuple([HubId, VaultSaveRequest]),
   [IPC.vaultReveal]: z.tuple([HubId, VaultRevealRequest]),

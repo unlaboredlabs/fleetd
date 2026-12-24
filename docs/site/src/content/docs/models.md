@@ -78,8 +78,8 @@ Enter picks. A model Claude refused for your account says so until you pick it a
 
 ### Which models are on {#models-on}
 
-**Settings › AI & models › Available models** has a row for each company you've connected. Open one to see its current models
-from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
+**Settings › AI & models** has a line under **Providers** for each company. Open a connected one to see its current
+models from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
 routing variants aren't listed; add any of them by ID (below). Each model has a switch. Only
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
@@ -99,6 +99,9 @@ ID runs even when the provider's models list leaves it out. **Remove** beside an
 Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
 keeps running on it, and its row says so, as does one on a model no longer listed; one on a company no longer
 connected says that instead.
+
+Models from anywhere else, such as OpenRouter or a server of your own, come from an endpoint you add with its address and
+a key: see [Model endpoints](/docs/model-endpoints).
 
 ### One bot's own {#bot-models}
 
@@ -181,7 +184,7 @@ Grok Build is included in [The X Subscription](https://docs.grok.com/build/agent
 (Plus, Premium, Super and Ultra). Legacy Grok Build plans also work. If you have an older SuperGrok or X Premium
 subscription, check that your account has Grok Build access. You may need to link your accounts or switch plans.
 
-Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, turn it on under **Available models** first.
+Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, open the row and switch it on first.
 fleetd installs the official Grok Build CLI and lets it refresh your sign-in. Your work uses your subscription first.
 If you reach its usage limit, work can continue on a workspace key you're allowed to use. Otherwise fleetd tells you
 the limit was reached. Wait for usage to reset or check your plan in Grok Build. In the row's **⋯** menu an admin can

@@ -40,13 +40,18 @@ payment command always asks you first.
 
 ## Approve an action {#approve}
 
-A card shows the action exactly as it will run: the tool, the recipients, the text or the command.
+A card shows what the action is about: the message, its recipients, the site, or what a command is for. Words in
+quotation marks are the bot's own. What a yes leads to stands beside them, such as **Can't be undone**, **Costs money**
+or **Sends**.
 
-1. Read the card. Click **Show command** to see a command in full.
+<img src="/docs/img/chat-command.webp" alt="A card in the chat that asks to run a command" width="1408" height="905" loading="lazy" decoding="async">
+
+1. Read the card. Click **Show command** for the whole command, exactly as it will run. Opening it approves nothing.
 2. Click **Approve** or **Deny**. With the card focused, Enter approves and Esc denies.
 3. An action that can't be undone asks once more: click **Yes, run it**.
 
-The card folds to one line, such as "Approved, ran in 12s". Click it to see the output.
+The card then says how it went, such as "Approved, ran in 12s". Next time you open the chat it's one line: click it to
+see the output.
 
 A card blocked by the checker has **Approve anyway**, which allows that exact action once.
 
@@ -82,12 +87,12 @@ When the lead needs an API key or a password, a card asks for it.
 
 <img src="/docs/img/chat-secret.webp" alt="A secret card in the chat" width="1408" height="905" loading="lazy" decoding="async">
 
-1. Paste the value into the masked field.
+1. Paste the value into the card's field, on the desktop, the web app or your phone. Its characters stay hidden.
 2. Click **Save secret**.
 
 The value is encrypted on your device and saved in the bot's [Vault](/docs/vault). It never enters the chat, and the lead sees only that it's set.
 
-Don't want to give it? Say so in the chat and the lead drops the request.
+Don't want to give it? Click **Skip**. The card closes for good, nothing is sent, and the lead is told not to ask again.
 
 For a key every agent should have, add it to the bot's Vault yourself.
 

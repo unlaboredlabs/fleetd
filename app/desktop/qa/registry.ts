@@ -30,6 +30,14 @@ export const fixtures = [
   "node-too-old",
   // Max agents and profiles per project (fixtures/settings).
   "settings-agents",
+  // Endpoints in Settings › AI & models (fixtures/ai).
+  "ai-none",
+  "ai-claude",
+  "ai-several",
+  "ai-endpoints",
+  "ai-endpoints-paused",
+  "ai-endpoints-member",
+  "ai-endpoint-removed",
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",
@@ -74,6 +82,9 @@ export const fixtures = [
   "inline-google-blocked",
   // A proposed bot's card in every state (fixtures/inline/propose.json).
   "inline-bots",
+  // Every other card that asks for something (fixtures/inline/asks.json), and the same with no answer getting through.
+  "inline-asks",
+  "inline-asks-failed",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
   "sidebar-many-hubs",
   // Several hubs: Personal and Acme in one sidebar, and Acme unreachable beside Personal.
@@ -180,6 +191,17 @@ const STRAY_BOT = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
 /** Makes a part throw while rendering, in the QA build (src/renderer/src/Boundary.tsx), so its error card shows. */
 const crash = (part: string) => async (page: Page) => {
   await page.evaluate((p) => window.dispatchEvent(new CustomEvent("fleetd:qa-crash", { detail: p })), part);
+};
+
+/** A card in the chat by its request's id: the chat draws only the rows near what it shows, so up to it, else down. */
+const askCard = async (page: Page, id: string) => {
+  const card = page.locator(`[data-request="${id}"]`);
+  for (let i = 0; i < 80 && !(await card.isVisible()); i++) {
+    await page.getByLabel("Conversation with the bot").hover();
+    await page.mouse.wheel(0, i < 30 ? -300 : 300);
+    await page.waitForTimeout(100);
+  }
+  return card;
 };
 
 export const label = (s: Pick<Screen, "id" | "variant">) => (s.variant === undefined ? s.id : `${s.id}~${s.variant}`);
@@ -356,6 +378,31 @@ export const screens: readonly Screen[] = [
       for (const name of ["Payroll", "Changelog"]) expect((await card(name).boundingBox())?.height).toBe(before?.height);
     },
   },
+  // Every kind of card that asks, with one's command open and one asking once more.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-asks"],
+    variant: "inline-asks",
+    open: async (page) => {
+      await (await askCard(page, "Q104")).getByRole("button", { name: "Show command" }).click();
+      const drop = await askCard(page, "Q101");
+      await drop.getByRole("button", { name: "Approve", exact: true }).click();
+      await drop.getByRole("button", { name: "Yes, run it" }).waitFor();
+    },
+  },
+  // A sign-in's own form, over its card.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-asks"],
+    variant: "inline-sign-in",
+    open: async (page) => {
+      const card = await askCard(page, "Q120");
+      await card.getByRole("button", { name: "Other ways" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Pick from 1Password" }).waitFor();
+    },
+  },
   // Every answer fails: one plain line with Retry, and the typed secret stays in its field.
   {
     id: "chat",
@@ -415,7 +462,33 @@ export const screens: readonly Screen[] = [
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },
   { id: "settings.hub.origin", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => openHost(page, "origin") },
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts-leaving"], variant: "leaving", open: async (page) => openHost(page, "gitcafe") },
+  // Providers and endpoints: the page, a provider's own, an endpoint's, one of its models, and a test that failed.
+  { id: "settings.ai", route: "#/settings/ai", fixtures: ["ai-none", "ai-claude", "ai-several", "ai-endpoints", "ai-endpoints-paused", "ai-endpoints-member", "ai-endpoint-removed"] },
+  { id: "settings.ai.provider", route: "#/settings/ai", fixtures: ["ai-claude"], open: async (page) => openProvider(page, "Claude") },
+  { id: "settings.ai.endpoint", route: "#/settings/ai", fixtures: ["ai-endpoints", "ai-endpoints-paused", "ai-endpoints-member"], open: async (page) => openProvider(page, "OpenRouter") },
+  {
+    id: "settings.ai.model",
+    route: "#/settings/ai",
+    fixtures: ["ai-endpoints", "ai-endpoints-member"],
+    open: async (page) => {
+      await openProvider(page, "OpenRouter");
+      await page.getByRole("button", { name: "Kimi K3", exact: true }).click();
+    },
+  },
+  {
+    id: "settings.ai.add",
+    route: "#/settings/ai",
+    fixtures: ["ai-endpoints"],
+    open: async (page) => {
+      await page.getByRole("button", { name: "Add an endpoint" }).click();
+      await page.getByRole("textbox", { name: "Address" }).fill("https://nothing.invalid/v1");
+      await page.getByRole("button", { name: "Test and add" }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+    },
+  },
 ];
+
+const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
 
 const openHost = (page: Page, host: string) => page.locator(`[data-git-host='${host}']`).getByRole("button").first().click();
 

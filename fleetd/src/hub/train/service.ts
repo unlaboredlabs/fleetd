@@ -9,6 +9,7 @@
 // (person.ts) and PRs merge one at a time, updated by a merge of the base where a push would drop the approval; where
 // the repo allows no squash, the train merges by rebase or with a merge commit. Rules it can't read change nothing.
 import { githubPrExample, type HostId, hostOf, parsePrUrl as parseAnyPr, prUrl as buildPrUrl } from "../../shared/git_host.ts";
+import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
@@ -3108,7 +3109,9 @@ export class Train {
     }
     let runs: CheckRun[];
     try {
-      runs = await hostApi(this, repo).checkRuns(repo, base, base);
+      const host = hostApi(this, repo);
+      // GitHub takes the branch's name for its last commit; the other hosts only a commit's id.
+      runs = await host.checkRuns(repo, tokenHostOf(repo) ? await host.branchSha(repo, base) : base, base);
     } catch (error) {
       return this.warnHourly([`train: main CI of ${repo} not read`], ghMessage(error), `train: main CI of ${repo} not read: ${ghMessage(error)}`);
     }

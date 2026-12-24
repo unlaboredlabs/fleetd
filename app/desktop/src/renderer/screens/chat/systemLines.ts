@@ -59,6 +59,13 @@ export function requestLabel(m: ChatMessage | undefined): SystemLabel | undefine
   return outcome === undefined ? undefined : { kind: "request", label: outcome.text };
 }
 
+/** The name a request's row keeps what the person did to it under (inline/local.ts), after its hub's. */
+export function localIdOf(row: Row): string | undefined {
+  const item = row.kind === "inline" ? (row.item.message as { readonly item?: InlineItem } | undefined)?.item : undefined;
+  if (item === undefined) return undefined;
+  return item.kind === "command_approval" && item.taskGated !== undefined ? `${item.requestId}/${item.taskGated.confirmationId}` : item.requestId;
+}
+
 /** A row's label, when it is a line that folds. */
 export function systemLabelOf(row: Row): SystemLabel | undefined {
   if (row.kind === "inline") return requestLabel(row.item.message);
@@ -114,9 +121,10 @@ const runOf = (row: Row): string | undefined => {
 
 /**
  * The rows with each run of two or more folding lines as one fold row, keyed by its first line so it stays open as the
- * run grows: lines that aren't messages, and texts back to back with the same bot. Anything else between breaks a run.
+ * run grows: lines that aren't messages, and texts back to back with the same bot. Anything else between breaks a run,
+ * as a row that `stays` what it was does: a card just answered.
  */
-export function foldRuns(rows: readonly Row[]): Row[] {
+export function foldRuns(rows: readonly Row[], stays: (row: Row) => boolean = () => false): Row[] {
   const out: Row[] = [];
   let run: Row[] = [];
   let runKind: string | undefined;
@@ -128,7 +136,7 @@ export function foldRuns(rows: readonly Row[]): Row[] {
     run = [];
   };
   for (const row of rows) {
-    const kind = runOf(row);
+    const kind = stays(row) ? undefined : runOf(row);
     if (kind !== runKind) flush();
     runKind = kind;
     if (kind === undefined) out.push(row);
