@@ -177,7 +177,7 @@ export function loudMessage(text: string, stderr: string, exit: ExitInfo | undef
   if (exit) {
     const how =
       exit.signal !== null
-        ? `${runner} was killed by ${signalName(exit.signal)} before the run finished`
+        ? `${runner} was killed by ${signalName(exit.signal)} before the run finished${exit.signal === constants.signals.SIGKILL ? ", as the kernel does when its computer runs out of memory" : ""}`
         : exit.code !== null
           ? `${runner} exited with code ${exit.code} before the run finished`
           : `${runner} exited before the run finished`;

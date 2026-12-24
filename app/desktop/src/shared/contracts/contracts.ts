@@ -1459,7 +1459,18 @@ export type AppPresenceData = {
   toMs: number;
 };
 
+/** Only on an eligible fleetd cloud connection. Both IDs are random, issued solely for analytics. */
+export type AppAnalytics = {
+  host: "https://eu.i.posthog.com";
+  token: string;
+  distinctId: string;
+  workspaceId: string;
+  internal?: boolean;
+  test?: boolean;
+};
+
 export type AppServerMessage = {
+  analytics?: AppAnalytics;
   /** The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none. */
   features?: string[];
   protocol: number;
