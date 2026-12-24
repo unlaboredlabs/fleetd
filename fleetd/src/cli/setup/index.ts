@@ -9,6 +9,7 @@ import { fleetdDir, relocated } from "../../shared/home.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, type GitIdentity, ioMessage, isLiveHubHome, isNoreply, liveHubRefusal, mkdirPrivate, parseGitIdentity, readSetup, resolveHome, type SetupState, writeSetup } from "../common.ts";
+import { leave } from "./leave.ts";
 import { keyDir, VaultKeys } from "../../hub/vault/keys.ts";
 import { machineLayout, machineLayoutAt, planMachineRemove } from "./machine_plan.ts";
 import { currentExe, DEFAULT_LISTEN, listeners, localDirs, localPlatform, localUid, parseListen, type Platform, type Probe, probeListen, processesHolding, say, SETUP_USAGE } from "./shared.ts";
@@ -389,6 +390,7 @@ export async function initCommand(argv: string[]): Promise<number> {
 }
 
 /** `fleetd uninstall`: everything fleetd runs on this machine stops and goes, its data stays (`--purge` deletes it).
+ * What fleetd downloaded and installed goes too, and the settings it changed are put back (leave.ts).
  * The node first, with the agents it left running, then the hub, then, once no fleetd service is left, the root
  * drop-in setup wrote for the user's service manager, with linger when fleetd turned that on. A machine still running
  * this hub's node elsewhere is named, with the line that removes fleetd there. */
@@ -438,6 +440,7 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
   }
   const byHand = await stopByHand(home);
   if (byHand !== undefined) return fail(byHand);
+  leaveMachine();
   const elsewhere = Object.entries(state?.machines ?? {})
     .filter(([, r]) => r.local !== true)
     .map(([id]) => id);
@@ -471,6 +474,18 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
     return fail(`cannot delete the vault's key in ${keys.dir}: ${ioMessage(error)}`);
   }
   return 0;
+}
+
+/** What fleetd downloaded and changed on this machine, taken back (leave.ts). Another workspace's fleetd here, in its own
+ * dir, shares the person's Claude Code and its settings: those stay while it is there. */
+function leaveMachine() {
+  const { home, configHome } = localDirs();
+  const fleetd = relocated();
+  const layout = fleetd === undefined ? machineLayout(home) : machineLayoutAt(home, fleetd);
+  const platform = localPlatform();
+  const units = platform === undefined ? [] : (["hub", "node"] as const).map((role) => unitPath(platform, { home, configHome }, role));
+  const other = fleetd === undefined ? [] : ["hub", "node"].map((d) => join(home, ".fleetd", d));
+  leave(fleetdDir(), layout.nodeHome, home, [...units, ...other].some((p) => existsSync(p)), say);
 }
 
 /** What fleetd started by hand on this machine (no systemd: fleetd workspace start and fleetd node run, as init
@@ -575,7 +590,7 @@ async function removeNode(platform: Platform, purge: boolean, worker: boolean): 
     if (step.title.startsWith("forget")) continue;
     say(`${step.title}${i === 0 ? ` (${file})` : ""}${stdout.trim() === "" ? "" : `: ${stdout.trim()}`}`);
   }
-  if (!purge && existsSync(layout.nodeHome)) say(`kept the node's files in ${layout.nodeHome}; --purge deletes them`);
+  if (!purge && existsSync(layout.nodeHome)) say(`kept the agents' folders and logs in ${layout.nodeHome}; --purge deletes them`);
   if (worker && typeof joined?.hub === "string" && typeof joined.machineId === "string") {
     say(`the workspace at ${joined.hub} still lists ${joined.machineId}: an admin removes it there, in ${settingsPath("Machines")}`);
   }

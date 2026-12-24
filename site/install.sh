@@ -707,6 +707,7 @@ install_app_macos() {
     done_step App "$(tilde "${apps}/fleetd.app") is there already, and updates itself"
     warn "only an admin can replace it: to reinstall, run this as an admin, or drag fleetd from the .dmg to Applications"
     installed=1
+    app_in=1
     return 0
   fi
   if ! fetch fleetd-desktop-macos-universal.zip "$tmp/app.zip" "the app"; then
@@ -724,6 +725,7 @@ install_app_macos() {
   done_step Install "$(tilde "${apps}/fleetd.app")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
+  app_in=1
 }
 
 # The GPUI app had the same bundle id and place; a copy of it still open keeps running until it quits.
@@ -822,6 +824,7 @@ DESKTOP
   done_step Menu "$(tilde "$apps_dir/fleetd-desktop.desktop")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
+  app_in=1
 }
 
 # units: fleetd's service files here, a path a line: what `fleetd init`, `machine add` and `init --join` write. One
@@ -857,6 +860,38 @@ running() {
       $2 == exe || $2 == link { print pid " " line }'
   fi | awk -v what="${1:-}" '{ sub(/[ \t]+$/, "") } what == "" || $3 == what'
 }
+# app_running: the pids of the desktop app this installer put here, its main process only (its helpers have a --type and
+# go with it). On Linux the AppImage runs from a mount, so it is known by the program's name and the APPIMAGE it was
+# started from; a terminal the app opened has that variable too, and another name.
+app_running() {
+  if [ -d /proc/self ]; then
+    # shellcheck disable=SC2012 # as in running
+    ls -l $(grep -lF "APPIMAGE=${app_dir}/" /proc/[0-9]*/environ 2>/dev/null | sed 's/environ$/exe/') /dev/null 2>/dev/null |
+      sed -n 's|^.* /proc/\([0-9]*\)/exe -> .*/fleetd-desktop\( (deleted)\)\{0,1\}$|\1|p' |
+      while IFS= read -r pid; do
+        ! tr '\000' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q -- ' --type=' || continue
+        printf '%s\n' "$pid"
+      done
+  else
+    ps -axo pid=,args= 2>/dev/null | awk -v own="$HOME/Applications/fleetd.app/Contents/MacOS/" -v sys="${sys_apps}/fleetd.app/Contents/MacOS/" -v can="$([ -w "${sys_apps}" ] && echo 1)" '
+      index($2, own) == 1 || (can == 1 && index($2, sys) == 1) { print $1 }'
+  fi
+}
+
+# close_app: the app asked to quit, as from its menu, before its files go. One that doesn't is the person's to quit.
+close_app() {
+  open="$(app_running)"
+  [ -n "$open" ] || return 0
+  # shellcheck disable=SC2086 # one pid a word
+  kill $open 2>/dev/null || true
+  i=0
+  while [ -n "$(app_running)" ] && [ "$i" -lt 10 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ -z "$(app_running)" ]; then done_step Close "the fleetd app"; else warn "the fleetd app is still open: quit it yourself"; fi
+}
+
 can_look() { [ -d /proc/self ] || ps -o pid= >/dev/null 2>&1; }
 
 user_ctl() { XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@"; }
@@ -952,6 +987,8 @@ Fix what it said, then run the uninstall again." ;;
 ${left}
 Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall again."
   fi
+  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
+  close_app
   rm -rf "$bin_dir"
   link="$HOME/.local/bin/fleetd"
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$bin_dir/fleetd" ]; then rm -f "$link"; fi
@@ -960,7 +997,6 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   rm -rf "$HOME/Applications/fleetd.app" "$app_dir" "$apps_dir/fleetd.desktop" "$apps_dir/fleetd-desktop.desktop"
   # The app in /Applications (the .dmg's, or this installer's since it went there): this user can remove it when they
   # can write the folder; else it's an admin's to remove.
-  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
   if [ -d "${sys_apps}/fleetd.app" ]; then
     if [ -w "${sys_apps}" ]; then rm -rf "${sys_apps}/fleetd.app"; else warn "$(tilde "${sys_apps}/fleetd.app") stays: only an admin can remove it, by dragging it to the Trash"; fi
   fi
@@ -987,7 +1023,7 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   ${off}pkill -u fleetd; sleep 2; userdel -r fleetd"
   fi
   if [ -n "$kept" ]; then
-    footer "Your data in ${kept} is still there; delete it yourself if you want it gone." "$user_line"
+    footer "Your data stays in ${kept}: chats, settings, sign-ins and your agents' work. Delete it yourself if you want it gone." "$user_line"
   else
     footer "fleetd is gone from this machine." "$user_line"
   fi
@@ -1358,6 +1394,7 @@ Check this machine's connection, and that the $channel channel has a release, th
     fi
   fi
   installed=0
+  app_in=0
   install_cli
   if [ "$want_app" = yes ]; then
     if [ "$os" = linux ] && [ "$arch" != x64 ]; then
@@ -1395,6 +1432,12 @@ There is no fleetd build for $os-$arch on the $channel channel yet."
     status=0
     "$bin_dir/fleetd" init </dev/tty || status=$?
     return "$status"
+  fi
+  # --no-init with the app is a computer that uses a workspace elsewhere (docs: quick start), or sets one up from the
+  # app: fleetd init here would make a second workspace.
+  if [ "$run_init" = 0 ] && [ "$app_in" = 1 ]; then
+    footer "$summary and the app" "Next, open fleetd and choose Use your own workspace"
+    return 0
   fi
   # shellcheck disable=SC2088 # the tilde is printed for the user to type
   case ":$PATH:" in

@@ -112,7 +112,7 @@ export function pick(r: Rollout, who: Picker, running: string, now: number): Pic
   const newer = mine < 0 ? !aheadOfAll(r, running) : at < mine;
   if (newer) return { kind: "move", build: target, back: false };
   if (pulled) return { kind: "move", build: target, back: true };
-  return { kind: "stay", why: "it runs a newer build than the ones that reach it" };
+  return { kind: "stay", why: "it runs a newer build than the one going out to workspaces now" };
 }
 
 /** `running` isn't listed and is newer than every listed build: a build from a branch, or one the list dropped. */

@@ -49,7 +49,8 @@ fleetd init
 
 - The CLI: `~/.fleetd/bin/fleetd`, linked from `~/.local/bin/fleetd`.
 - On a Mac: the desktop app, `/Applications/fleetd.app`, or where a copy already is (`~/Applications` when your account can't write to `/Applications`). A Mac keeps one copy: when fleetd opens and finds an older one in the other Applications folder, it moves that one to the Trash.
-- On Linux with a display: the desktop app as an AppImage, with an entry in your app menu.
+- On Linux (x64) with a display: the desktop app as an AppImage, with an entry in your app menu. On Linux arm64 you get
+  the CLI alone: agents and a workspace run there, and you use the app from another computer or your phone.
 
 Every download is checked against the release's checksums. Running the installer again replaces what it installed.
 To read the script first, open [fleetd.sh/install.sh](https://fleetd.sh/install.sh).

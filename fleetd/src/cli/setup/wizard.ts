@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NotImplemented } from "../../shared/errors.ts";
 import { fleetdDir } from "../../shared/home.ts";
+import { notingClaude } from "../../shared/installed.ts";
 import { COMPANY, type Company } from "../../../../app/desktop/src/shared/companies.ts";
 import { type GitIdentity, isMachineId, parseGitIdentity, type SetupState } from "../common.ts";
 import { localHostName, machineIdFromHost } from "../project.ts";
@@ -481,8 +482,10 @@ export function findClaude(home = process.env.HOME ?? ""): string | undefined {
 
 /** Claude's own installer, at the version fleetd is tested with: true once it ended well. Its output is shown only on a failure. */
 async function runClaudeInstall(): Promise<{ readonly ok: boolean; readonly said: string }> {
+  const installed = notingClaude();
   const run = Bun.spawn(["sh", "-c", `${CLAUDE_INSTALL} -s ${CLAUDE_TESTED}`], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code === 0) installed();
   return { ok: code === 0, said: `${out}\n${err}`.trim().split("\n").slice(-3).join(" ") };
 }
 
