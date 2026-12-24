@@ -135,7 +135,8 @@ Control) leaves only the plain count. After a yes the events go to `/visit/event
 and with `consented: true` (the yes itself is `replays_accepted`, not another `$pageview`), sign-up links take that id along as `vid`, and `replay.js` loads PostHog's recorder:
 `posthog-js`, pinned in `docs/site/package.json` and copied into `dist/posthog/` by the build. It sends replays and
 nothing else, through `/visit/s/`, with every text, input, picture and attribute that could say something masked in the
-browser. `/privacy` shows the answer and changes it. After a new version of `posthog-js`, run the check below: it unpacks
+browser. PostHog records only for the addresses on its project's list of replay domains (each written with `https://`); the
+Worker names `https://fleetd.sh` when it asks. `/privacy` shows the answer and changes it. After a new version of `posthog-js`, run the check below: it unpacks
 a replay and looks for the page's words.
 
 Tag a post's link `https://fleetd.sh/?utm_source=x&utm_medium=post&utm_campaign=launch-1`. Only the names on the lists at
