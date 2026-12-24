@@ -10,7 +10,7 @@ mod order;
 mod page;
 mod phone;
 pub mod pins;
-mod simple;
+pub(crate) mod simple;
 mod steer;
 pub mod steps;
 #[cfg(test)]

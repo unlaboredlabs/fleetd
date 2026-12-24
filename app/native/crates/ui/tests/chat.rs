@@ -8,7 +8,7 @@ use link::calls::files::{Ask, Heard, Listing, Summary, To, Version};
 use link::json::Json;
 use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
 use link::wire::{Time, Wire};
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
 use ui::screens::files;
 
@@ -125,8 +125,8 @@ fn a_file_is_saved_where_the_person_says() {
     assert_eq!(asked, Some(("a1".into(), to)));
 }
 
-#[test]
-fn show_goes_to_the_card_that_waits() {
+/// A chat that starts with a card that waits, far above what is on show.
+fn waits() -> (Runtime<State>, Receiver<Command>) {
     let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
     let mut messages = vec![Message {
         id: "ask".into(),
@@ -142,16 +142,117 @@ fn show_goes_to_the_card_that_waits() {
         text: "On it.".into(),
         ..Message::default()
     }));
-    let (mut rt, _sent) = chat(messages);
-    let in_sight = |rt: &Runtime<State>| {
-        let at = rt.presented("card.ask");
-        at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
-    };
+    chat(messages)
+}
+
+fn in_sight(rt: &Runtime<State>) -> bool {
+    let at = rt.presented("card.ask");
+    at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
+}
+
+#[test]
+fn show_goes_to_the_card_that_waits() {
+    let (mut rt, _sent) = waits();
     assert!(!in_sight(&rt));
     press(&mut rt, "waiting.show");
     rt.frame(1.2);
     rt.frame(3.0);
     assert!(in_sight(&rt), "{:?}", rt.presented("card.ask"));
+}
+
+/// History names the request; the chat has it on a message with an id of its own.
+#[test]
+fn a_request_is_found_by_its_own_id_and_a_lost_one_not_looked_for_for_ever() {
+    let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
+    let one = |seq: u64| Message {
+        id: format!("m{seq}"),
+        seq,
+        text: "On it.".into(),
+        ..Message::default()
+    };
+    let mut messages: Vec<_> = (100..160).map(one).collect();
+    messages[1].card = Json::parse(card.as_bytes())
+        .and_then(Item::wire)
+        .map(Box::new);
+    let (mut rt, sent) = chat(messages);
+    let open = rt.state.open.clone().unwrap();
+    let go = |rt: &mut Runtime<State>, id: &str, now: f64| {
+        rt.update(|s, _| s.open_chat(open.clone(), Some(id.into())));
+        for i in 0..4 {
+            let now = now + f64::from(i) * 0.5;
+            rt.update_if(|s, tx| ui::poll(s, now, tx));
+            rt.frame(now);
+        }
+    };
+    go(&mut rt, "Q2", 2.0);
+    let at = rt.presented("card.m101").expect("the card").0;
+    assert!(at[1] >= 0.0 && at[1] + at[3] <= 700.0, "{at:?}");
+    let pages = || {
+        sent.try_iter()
+            .filter(|c| matches!(c, Command::Older { .. }))
+            .count()
+    };
+    pages();
+    let mut asked = 0;
+    rt.state.more = true;
+    go(&mut rt, "Q9", 5.0);
+    for i in 0..20_u32 {
+        let n = pages();
+        asked += n;
+        if n == 0 {
+            break;
+        }
+        let older = one(99 - u64::from(i));
+        let bot = open.clone();
+        rt.update(|s, _| {
+            s.apply(Event::Page {
+                bot,
+                messages: vec![older],
+                more: true,
+            })
+        });
+        for j in 0..4 {
+            let now = 8.0 + f64::from(i) * 2.0 + f64::from(j) * 0.5;
+            rt.update_if(|s, tx| ui::poll(s, now, tx));
+            rt.frame(now);
+        }
+    }
+    assert_eq!(asked, 5);
+    assert!(rt.state.toast.is_some());
+}
+
+#[test]
+fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen() {
+    use ui::commands::{Command as Do, run};
+    use ui::screens::Screen;
+    for settings in [true, false] {
+        let (mut rt, _sent) = waits();
+        rt.update(|s, tx| match settings {
+            true => {
+                run(s, Do::Settings, tx);
+            }
+            false => s.turn(Screen::Updates),
+        });
+        rt.frame(1.5);
+        rt.frame(2.0);
+        assert_eq!(rt.presented("settings").is_some(), settings);
+        rt.update(|s, tx| {
+            run(s, Do::Palette, tx);
+        });
+        rt.frame(2.5);
+        let keys = "waiting on".chars().map(|c| Key::Text(c.to_string()));
+        for (i, key) in keys.chain([Key::Enter]).enumerate() {
+            let mods = Mods::default();
+            rt.key(KeyEvent { key, mods });
+            rt.frame(3.0 + i as f64 * 0.05);
+        }
+        for i in 0..20 {
+            rt.frame(4.0 + f64::from(i) * 0.1);
+        }
+        assert!(rt.presented("settings").is_none());
+        assert_eq!(rt.state.screen, Screen::Chat);
+        assert!(in_sight(&rt), "{settings} {:?}", rt.presented("card.ask"));
+    }
 }
 
 #[test]
@@ -657,4 +758,27 @@ fn a_message_is_pinned_from_its_menu() {
     press(&mut rt, PIN);
     let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
     assert!(sent.try_iter().any(pins));
+}
+
+/// Rune draws a field's further lines over what is below it unless a box that scrolls holds them.
+#[test]
+fn a_long_text_scrolls_in_the_composer() {
+    let (mut rt, _sent) = chat(Vec::new());
+    press(&mut rt, "composer");
+    let lines = |rt: &mut Runtime<State>| {
+        for i in 0..40 {
+            rt.frame(1.2 + f64::from(i) / 60.0);
+        }
+        let lines = rt.presented("composer.lines").expect("the lines").0;
+        (lines, rt.presented("composer").expect("the field").0)
+    };
+    let text = (1..=40).map(|i| format!("line {i}\n")).collect::<String>();
+    rt.paste_content(rune::ClipboardContent::new(text));
+    let (port, field) = lines(&mut rt);
+    assert_eq!((port[3], field[3]), (240.0, 820.0));
+    let end = |[_, y, _, h]: [f32; 4]| y + h;
+    assert_eq!(end(field), end(port), "the caret's line is in view");
+    rt.wheel(port[0] + 9.0, port[1] + 9.0, 5_000.0);
+    let (port, field) = lines(&mut rt);
+    assert_eq!(field[1], port[1], "its first line");
 }

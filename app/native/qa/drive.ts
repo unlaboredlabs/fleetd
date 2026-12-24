@@ -70,8 +70,8 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
       }
     }
   };
-  /** Turns the wheel over the window's middle until `key` is in sight, a third down what scrolls; the refusal says how far. */
-  const into = async (key: string) => {
+  /** Turns the wheel over the window's middle, or `across` where a field there scrolls by itself, until `key` is in sight, a third down what scrolls; the refusal says how far. */
+  const into = async (key: string, across = 0.6) => {
     await at(key);
     for (let left = 60; ; left--) {
       try {
@@ -79,7 +79,7 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
       } catch (error) {
         const [, y, , , , top, , height] = String(error).match(/-?[\d.]+(?=[,\]])/g)?.slice(-8).map(Number) ?? [];
         if (left === 0 || y === undefined || top === undefined || height === undefined) throw error;
-        await call("input", { type: "wheel", x: size.width * 0.6, y: size.height * 0.5, dy: top + height / 3 - y });
+        await call("input", { type: "wheel", x: size.width * across, y: size.height * 0.5, dy: top + height / 3 - y });
         await nap(50);
       }
     }

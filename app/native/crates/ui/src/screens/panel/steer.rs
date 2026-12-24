@@ -7,9 +7,9 @@ use link::conn::CallError;
 use rune::{El, Key, KeyEvent, Shortcut, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
 
 use super::look::Look;
-use crate::kit::Selects as _;
 use crate::State as App;
 use crate::icons::{self, icon};
+use crate::kit::Selects;
 use crate::theme::{self, QUICK, radius};
 
 pub const FIELD: &str = "steer.field";

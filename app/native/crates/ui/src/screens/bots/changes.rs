@@ -75,7 +75,7 @@ pub(super) fn held(s: &App, cx: &Cx<App>, bot: &BotId, all: &[Held]) -> Option<E
                 .disabled(!on && wait.is_none())
         };
         one.end(button("keep", "Keep", "Keeping…", Kind::Secondary, true))
-            .end(button("drop", "Don't keep", "Dropping…", Kind::Quiet, false))
+            .end(button("drop", "Don't keep", "Dropping…", Kind::Ghost, false))
             .build(cx)
     };
     let hint = if admin {

@@ -1,5 +1,6 @@
 use rune::{Color, El, Span, TextStyle, col, rich, row, text};
 
+use super::Selects;
 use crate::theme::{self, Theme, radius};
 
 /// The space beside inline code. Not a thin one: the app's own type has none, so a box would stand there until the
@@ -78,7 +79,7 @@ pub fn block(t: &Theme, key: &str, head: Option<&str>, code: &str) -> El {
                     .font(theme::sm().mono())
                     .color(t.text)
                     .nowrap()
-                    .selectable(true),
+                    .selects(t),
             ),
     )
 }

@@ -125,14 +125,14 @@ fn wide(s: &App) -> bool {
 /// Whether a page read in it leaves the chat its room.
 pub fn holds_page(s: &App) -> bool {
     let window = s.screens.panel.window.get();
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     window - side - CHAT >= PAGE
 }
 
 /// The least and the most it can be now, and how wide it is until the person says.
 fn room(s: &App) -> (f32, f32, f32) {
     let window = s.screens.panel.window.get();
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let room = window - side - CHAT;
     let (least, most, first) = if wide(s) {
         (PAGE, 1400.0, (window * 0.55).min(1040.0))

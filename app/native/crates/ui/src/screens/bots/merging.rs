@@ -5,8 +5,8 @@ use link::model::BotId;
 use rune::{Cx, El, TextEdit, col, row};
 
 use super::super::settings;
-use super::super::settings::parts::{Row, Tone, live, notice, setting, words_button};
-use super::bits::{area, pick};
+use super::super::settings::parts::{Row, Tone, choice_if, live, notice, setting, words_button};
+use super::bits::area;
 use super::general::with;
 use super::words::{Host, all_of, host, hosts};
 use super::{set, setting_to, settings_of, unset};
@@ -99,7 +99,7 @@ pub(super) fn who(s: &App, cx: &mut Cx<App>, bot: &Bot, may: bool) -> El {
         out = out.control(words_button(cx, "merges.rules", if is_open { "Hide rules" } else { "Rules" }, Tone::Quiet, true, press));
     }
     let of = id.clone();
-    let choice = pick(cx, "merges", "Who merges", &[(true, "You"), (false, "fleetd")], people, live(s) && may, move |s, people| {
+    let choice = choice_if(cx, "merges", "Who merges", &[(true, "You"), (false, "fleetd")], people, live(s) && may, move |s, people| {
         let to = if people { Merger::People } else { Merger::Fleetd };
         let now = super::general::known(s, &of);
         if merger(s, &now) != to {
@@ -199,7 +199,7 @@ pub(super) fn how(s: &App, cx: &mut Cx<App>, bot: &Bot, may: bool) -> Row {
     );
     let all = [(false, "Test, then merge"), (true, "Merge, then verify")];
     let of = id.clone();
-    let choice = pick(cx, "merge-mode", "How it merges", &all, after, live(s) && may, move |s, to| {
+    let choice = choice_if(cx, "merge-mode", "How it merges", &all, after, live(s) && may, move |s, to| {
         if to != after {
             set(s, &of, Set::MergeMode(if to { MergeMode::VerifyAfter } else { MergeMode::TestFirst }));
         }

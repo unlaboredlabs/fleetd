@@ -21,7 +21,7 @@ const MOST: f32 = 920.0;
 
 /// How wide the page beside the sidebar is.
 pub(super) fn wide(s: &App, cx: &Cx<App>) -> f32 {
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     cx.window_size().0 - side
 }
 
@@ -101,9 +101,9 @@ pub(super) fn digits(style: rune::TextStyle) -> rune::TextStyle {
 
 fn top(s: &App, cx: &mut Cx<App>, detail: Option<String>) -> El {
     let t = theme::of(cx);
-    let left = if s.shell.closed { cx.chrome_insets().leading.max(12.0) } else { SIDE };
-    let shut = s.shell.closed.then(|| {
-        let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
+    let left = if s.shell.closed() { cx.chrome_insets().leading.max(12.0) } else { SIDE };
+    let shut = s.shell.closed().then(|| {
+        let open = |s: &mut App, _: &mut Tx| s.shell.close(false);
         kit::icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open)
             .help("Show the sidebar")
     });

@@ -193,8 +193,29 @@ pub fn orders(s: &mut App, bot: BotId, got: Option<&[Order]>) {
     }
 }
 
+/// Puts a question away, from the chat's card or from here.
+pub fn dismiss(s: &mut App, bot: &BotId, message: &str, part: u32) {
+    s.screens.panel.simple.dismissing.insert((message.to_string(), part));
+    redraw(s, message);
+    s.send(Ask::Dismiss { bot: bot.clone(), message: message.to_string(), part }.into());
+}
+
+/// It was asked to go, and the hub hasn't said yet.
+pub fn is_going(s: &App, message: &str, part: u32) -> bool {
+    s.screens.panel.simple.dismissing.iter().any(|(m, p)| m == message && *p == part)
+}
+
+/// The chat keeps what it drew of a message until it is told.
+fn redraw(s: &mut App, message: &str) {
+    if let Some(m) = s.messages.iter().find(|m| m.id == message) {
+        s.screens.chat.redraw(m);
+    }
+}
+
 pub fn not_dismissed(s: &mut App, why: CallError) {
-    s.screens.panel.simple.dismissing.clear();
+    for (message, _) in std::mem::take(&mut s.screens.panel.simple.dismissing) {
+        redraw(s, &message);
+    }
     let more = [Some(why.message), why.fix].into_iter().flatten().collect::<Vec<_>>().join(" ");
     s.toast = Some(Toast::new("Couldn’t dismiss that question", more).bad());
 }
@@ -348,7 +369,7 @@ fn request(s: &App, look: &Look, bot: &BotId, r: &Request, busy: bool) -> El {
         out = out.child(quiet(look, named(&r.context)));
     }
     if let Some(part) = r.part.filter(|_| !r.options.is_empty()) {
-        let going = s.screens.panel.simple.dismissing.contains(&(r.message.clone(), part));
+        let going = is_going(s, &r.message, part);
         let off = busy || going;
         let choices = r.options.iter().enumerate().map(|(i, words)| {
             let quote = Quote { id: r.message.clone(), part, text: r.title.clone(), by: None };
@@ -358,12 +379,11 @@ fn request(s: &App, look: &Look, bot: &BotId, r: &Request, busy: bool) -> El {
             })
         });
         let (bot, message) = (bot.clone(), r.message.clone());
-        let dismiss = kit::Button::new(t, look.still, format!("{key}.off"), "Dismiss", Kind::Quiet, move |s: &mut App, _: &mut Tx| {
-            s.screens.panel.simple.dismissing.insert((message.clone(), part));
-            s.send(Ask::Dismiss { bot: bot.clone(), message: message.clone(), part }.into());
+        let away = kit::Button::new(t, look.still, format!("{key}.off"), "Dismiss", Kind::Quiet, move |s: &mut App, _: &mut Tx| {
+            dismiss(s, &bot, &message, part);
         });
-        let dismiss = dismiss.disabled(off).build().h(34.0).radius(radius::BUBBLE);
-        return out.child(row().w_full().flex_wrap().gap(8.0).mt(8.0).children(choices).child(dismiss));
+        let away = away.disabled(off).build().h(34.0).radius(radius::BUBBLE);
+        return out.child(row().w_full().flex_wrap().gap(8.0).mt(8.0).children(choices).child(away));
     }
     let (bot, message) = (bot.clone(), r.message.clone());
     out.child(link(look, format!("{key}.go"), r.action, move |s, _| {

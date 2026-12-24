@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Desk, Reading};
+use super::{Desk, Reading, time};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
 use crate::model::BotId;
@@ -16,6 +16,8 @@ use crate::{names, wire};
 const TOGETHER: Duration = Duration::from_secs(2);
 /// Tries after the first, a second and then two apart.
 const TRIES: u32 = 2;
+/// The last figures shown, among what the workspace's folder keeps.
+const KEPT: &str = "factory";
 
 /// Which figures. It names their answer too.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,12 +43,21 @@ impl Want {
     }
 }
 
+/// What the page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Show {
+    pub want: Want,
+    /// The filters in words that are the same tomorrow: what was last shown under them is shown while there is no
+    /// connection.
+    pub name: String,
+}
+
 #[derive(Debug)]
 pub enum Ask {
     /// Whether this workspace has figures at all.
     Probe,
     /// What the page shows from now on: read, and kept up with. `None` when it shows nothing.
-    Show(Option<Want>),
+    Show(Option<Show>),
     /// Once: one stretch of the page's own.
     Detail(Want),
 }
@@ -67,7 +78,7 @@ pub enum Tag {
 
 #[derive(Default)]
 pub struct Area {
-    shown: Option<Want>,
+    shown: Option<Show>,
     /// The reads on their way.
     reads: BTreeMap<Want, Reading>,
     probing: bool,
@@ -100,6 +111,13 @@ impl Area {
         }
     }
 
+    fn show(&mut self, desk: &mut dyn Desk<Self>) {
+        if let Some(show) = &self.shown {
+            let want = show.want.clone();
+            self.read(desk, want);
+        }
+    }
+
     /// Asked with nothing in it on purpose: a workspace that has the figures refuses it, and reads none.
     fn probe(&mut self, desk: &mut dyn Desk<Self>) {
         if !std::mem::replace(&mut self.probing, true) {
@@ -121,11 +139,9 @@ impl super::Area for Area {
     fn ask(&mut self, desk: &mut dyn Desk<Self>, ask: Ask) {
         match ask {
             Ask::Probe => self.probe(desk),
-            Ask::Show(want) => {
-                self.shown.clone_from(&want);
-                if let Some(want) = want {
-                    self.read(desk, want);
-                }
+            Ask::Show(show) => {
+                self.shown = show;
+                self.show(desk);
             }
             Ask::Detail(want) => self.read(desk, want),
         }
@@ -144,6 +160,7 @@ impl super::Area for Area {
                 }
             }
             Tag::Read(want, tries) => {
+                let raw = answer.as_ref().map(|j| j.raw()).ok();
                 let got = answer.and_then(|j| Figures::wire(j).map(Arc::new).ok_or_else(unread));
                 if let Err(e) = &got
                     && !matches!(e.code.as_str(), "invalid" | "forbidden" | "not_found")
@@ -158,6 +175,17 @@ impl super::Area for Area {
                     send(desk, want.clone(), 0);
                 } else {
                     self.reads.remove(&want);
+                }
+                if let Some(show) = self.shown.as_ref().filter(|s| s.want == want) {
+                    match (&got, raw) {
+                        (Ok(_), Some(raw)) => time::keep(desk, KEPT, &show.name, raw),
+                        (Err(e), _) if cut_off(e) => {
+                            if let Some(was) = time::kept::<_, Figures>(desk, KEPT, &show.name) {
+                                desk.say(Heard::Figures(want.clone(), Ok(Arc::new(was))));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 desk.say(Heard::Figures(want, got));
             }
@@ -177,18 +205,14 @@ impl super::Area for Area {
     /// The workspace's program may be another one now, so it is asked again what it has.
     fn connected(&mut self, desk: &mut dyn Desk<Self>, _: bool) {
         self.probe(desk);
-        if let Some(want) = self.shown.clone() {
-            self.read(desk, want);
-        }
+        self.show(desk);
     }
 
     fn back(&mut self, desk: &mut dyn Desk<Self>, tag: Tag) {
         match tag {
             Tag::Moved => {
                 self.moved = false;
-                if let Some(want) = self.shown.clone() {
-                    self.read(desk, want);
-                }
+                self.show(desk);
             }
             Tag::Retry(want, tries) => send(desk, want, tries),
             Tag::Probed | Tag::Read(..) => {}
@@ -515,6 +539,13 @@ mod tests {
         }
     }
 
+    fn show() -> Show {
+        Show {
+            want: want(),
+            name: "month".into(),
+        }
+    }
+
     fn failed(code: &str) -> CallError {
         CallError {
             code: code.into(),
@@ -538,9 +569,12 @@ mod tests {
         let mut t = Trial::<Area>::default();
         t.event(r#"{"type":"pr.merged"}"#);
         assert!(t.table.later.is_empty(), "nothing is read that isn't shown");
-        t.ask(Ask::Show(Some(want())));
+        t.ask(Ask::Show(Some(show())));
         let input = t.answer("metrics_get", EMPTY);
-        assert!(input.contains(r#""since":"2026-10-19T00:00:00.000Z""#), "{input}");
+        assert!(
+            input.contains(r#""since":"2026-10-19T00:00:00.000Z""#),
+            "{input}"
+        );
         assert!(input.contains(r#""compare":true,"projectRef":{"machineId":"devbox""#));
         assert!(matches!(&t.table.said[..], [Heard::Figures(w, Ok(f))]
             if *w == want() && f.tiles.through.spark[0].value.is_none()));
@@ -557,9 +591,30 @@ mod tests {
     }
 
     #[test]
+    fn without_a_connection_the_last_figures_stand() {
+        let mut t = Trial::<Area>::default();
+        t.ask(Ask::Show(Some(show())));
+        t.answer("metrics_get", EMPTY);
+        let kept = t.table.kept.clone();
+        for (name, stands) in [("month", true), ("week", false)] {
+            let mut t = Trial::<Area>::default();
+            t.table.kept = kept.clone();
+            // A day later the same filters start a day later.
+            let mut show = show();
+            (show.want.since, show.name) = (5, name.into());
+            t.ask(Ask::Show(Some(show)));
+            t.refuse("metrics_get", CallError::offline());
+            let ok = |h: &Heard| matches!(h, Heard::Figures(_, Ok(_)));
+            assert_eq!(t.table.said.iter().any(ok), stands, "{name}");
+            let last = t.table.said.last();
+            assert!(matches!(last, Some(Heard::Figures(_, Err(_)))));
+        }
+    }
+
+    #[test]
     fn a_busy_workspace_is_asked_again_and_a_refusal_is_said() {
         let mut t = Trial::<Area>::default();
-        t.ask(Ask::Show(Some(want())));
+        t.ask(Ask::Show(Some(show())));
         for _ in 0..TRIES {
             t.refuse("metrics_get", failed("internal"));
             assert!(t.table.said.is_empty());

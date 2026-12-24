@@ -28,6 +28,7 @@ use super::Part;
 use super::settings::parts::{self, Kept, Leaf, leaf};
 use super::settings::{self, Page};
 use crate::State as App;
+pub use defaults::LEAD_NOTE;
 use words::Now;
 
 pub use providers::{Choose, companies};

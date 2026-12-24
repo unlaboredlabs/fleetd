@@ -418,6 +418,22 @@ fn a_line_of_history_opens_its_message_further_back() {
 }
 
 #[test]
+fn a_decision_the_plan_names_is_read_without_history() {
+    let list = read(r#"{"items":[{"id":1,"text":"Merge as D2 says","state":"doing"}]}"#);
+    let (mut rt, sent) = window(Tab::Plan, vec![Heard::List(bot(), Ok(list))]);
+    assert_eq!(told(&sent), ["show Some((true, true, false, None))"]);
+    // An item that names none asks for none.
+    rt.update(|s, _| super::heard(s, self::list()));
+    pass(&mut rt, 2.0, 2.5);
+    assert_eq!(told(&sent), ["show Some((true, false, false, None))"]);
+}
+
+fn escape(rt: &mut Runtime<App>, now: f64) {
+    rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+    ticks(rt, now);
+}
+
+#[test]
 fn escape_goes_from_the_decisions_to_what_happened_and_then_closes_the_panel() {
     let mut rt = whole(Tab::Plan, &[bot()], vec![page(None, 1..3, false), decided()]);
     rt.update(|s, tx| show_decision(s, &bot(), "D2", tx));
@@ -426,17 +442,51 @@ fn escape_goes_from_the_decisions_to_what_happened_and_then_closes_the_panel() {
     press(&mut rt, &format!("{row}/Change…"), 3.0);
     assert!(rt.presented("decided.why").is_some());
     let [x, y, w, h] = rt.presented("decided.list").unwrap().0;
-    let mut escape = |now| {
+    let mut back = |now| {
         // A press under the last row, where nothing takes keys.
         rt.pointer_down(x + w / 2.0, y + h - 8.0);
         rt.pointer_up(x + w / 2.0, y + h - 8.0);
-        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
-        ticks(&mut rt, now);
+        escape(&mut rt, now);
         ["decided.why", row, "history.decisions"].map(|key| rt.presented(key).is_some())
     };
-    assert_eq!(escape(5.0), [false, true, false]);
-    assert_eq!(escape(6.0), [false, false, true]);
-    assert_eq!(escape(7.0), [false, false, false]);
+    assert_eq!(back(5.0), [false, true, false]);
+    assert_eq!(back(6.0), [false, false, true]);
+    assert_eq!(back(7.0), [false, false, false]);
+}
+
+#[test]
+fn escape_leaves_the_decisions_from_the_search_and_when_there_are_none() {
+    let empty = Heard::Decisions(bot(), Ok((Vec::new(), false)));
+    for heard in [vec![decided()], vec![empty], Vec::new()] {
+        let mut all = vec![page(None, 1..3, false)];
+        all.extend(heard);
+        let mut rt = whole(Tab::History, &[bot()], all);
+        press(&mut rt, "history.decisions", 2.0);
+        assert!(rt.presented("history.decisions").is_none());
+        if rt.presented("decided.search").is_some() {
+            press(&mut rt, "decided.search", 3.0);
+        }
+        escape(&mut rt, 4.0);
+        assert!(rt.presented("history.decisions").is_some());
+    }
+}
+
+#[test]
+fn an_undo_never_reaches_another_workspace() {
+    let (mut rt, sent) = window(Tab::Plan, vec![list()]);
+    press(&mut rt, "plan.todo.2/delete", 2.0);
+    assert!(rt.state.toast.is_some());
+    told(&sent);
+    let there = link::model::Event::Workspaces {
+        all: Vec::new(),
+        current: "two".into(),
+        me: Default::default(),
+    };
+    rt.update(|s, _| s.apply(there));
+    pass(&mut rt, 3.0, 4.0);
+    assert!(rt.state.toast.is_none());
+    let asked = told(&sent);
+    assert!(asked.iter().all(|a| !a.starts_with("remove") && !a.starts_with("keep")), "{asked:?}");
 }
 
 #[test]
@@ -465,4 +515,29 @@ fn a_message_looked_for_waits_while_other_things_are_on_show() {
     rt.update(|s, _| feed::pick(s, Some(Kind::Messages)));
     pass(&mut rt, 5.0, 6.0);
     assert!(told(&sent).contains(&r#"LettersBefore("M90")"#.to_string()));
+}
+
+#[test]
+fn the_palette_opens_what_happened_and_the_decisions_each_for_itself() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
+    let mut now = 2.0;
+    let mut pick = |words: &str| {
+        rt.update(|s, tx| {
+            crate::commands::run(s, crate::commands::Command::Palette, tx);
+        });
+        ticks(&mut rt, now);
+        for key in words.chars().map(|c| rune::Key::Text(c.to_string())).chain([rune::Key::Enter]) {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            now += 0.1;
+            rt.frame(now);
+        }
+        now += 1.0;
+        ticks(&mut rt, now);
+        now += 1.0;
+        assert_eq!(rt.state.screens.plan.tab, Some(Tab::History));
+        rt.presented("decided.merge.style@project").is_some()
+    };
+    assert!(pick("decisions"));
+    assert!(!pick("history"));
+    assert!(pick("decisions"));
 }

@@ -306,6 +306,7 @@ fn chip(ink: Ink, fill: f32, ring: f32) -> PillStyle {
 /// Where a link leads: a pull request, a report, an agent and an order open in the app, anything else in the browser.
 fn follow(s: &mut State, to: &str, tx: &mut Tx) {
     if let Some(Named::Bot(bot)) = names::named(to) {
+        tx.instant();
         return s.open_chat(bot, None);
     }
     let pull = match to.strip_prefix('#') {

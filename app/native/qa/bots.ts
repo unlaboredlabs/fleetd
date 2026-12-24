@@ -24,7 +24,8 @@ const paired = async (fixture: string) => {
   await app.key("Tab");
   await app.type(hub.code);
   await app.key("Enter");
-  await app.at("new-bot");
+  // Not the list of bots, which a narrow window puts away.
+  await app.at("send");
   await app.chord(",", "Comma");
   return { hub, app, snap: (step: string) => app.snap(join(out, `${step}-${theme}-${width}.png`)) };
 };
@@ -131,6 +132,58 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
       await snap("memory-topic");
     },
   ],
+  prompts: [
+    "bots",
+    async (at) => {
+      const { app, snap } = at;
+      await page(at, "BotMemory");
+      await app.into("builtin-prompts");
+      await app.tap("builtin-prompts");
+      await app.at("prompt.task.brief.write");
+      await snap("prompts");
+      await app.into("prompts.The lead");
+      await app.tap("prompts.The lead");
+      await app.into("prompt.lead.start");
+      await snap("prompts-kind");
+      await app.into("prompt.router");
+      await app.tap("prompt.router");
+      await app.at("prompt.delete");
+      await snap("prompt-retired");
+      await app.tap("prompt.delete");
+      await app.at("prompt.go");
+      await snap("prompt-retired-delete");
+      await app.tap("prompt.keep");
+      await app.tap("settings.back");
+      await app.tap("prompt.task.brief.write");
+      await app.at("prompt.text");
+      await snap("prompt");
+      await app.tap("prompt.text");
+      await app.type("Be quick. {{who}} ");
+      await app.at("prompt.save");
+      await app.into("prompt.save", width === "narrow" ? 0.97 : 0.87);
+      await snap("prompt-typed");
+    },
+  ],
+  defaults: [
+    "bots",
+    async ({ app, snap }) => {
+      await app.tap("page.Bots");
+      await app.tap("bots.defaults");
+      await app.at("builtin-prompts");
+      await snap("defaults");
+      await app.tap("builtin-prompts");
+      await app.at("prompt.lead.start");
+      await snap("defaults-prompts");
+      await app.tap("prompt.lead.start");
+      await app.at("prompt.theirs");
+      await snap("defaults-stale");
+      await app.into("prompt.save", width === "narrow" ? 0.97 : 0.87);
+      await snap("defaults-stale-foot");
+      await app.tap("prompt.reset");
+      await app.at("prompt.go");
+      await snap("defaults-reset");
+    },
+  ],
   mine: [
     "bots",
     async ({ app, snap }) => {
@@ -139,7 +192,7 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
       await snap("mine");
       await app.into("import.open");
       await app.tap("import.open");
-      await app.into("import.answer");
+      await app.into("import.answer.box");
       await snap("mine-import");
     },
   ],

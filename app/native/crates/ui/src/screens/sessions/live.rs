@@ -204,8 +204,8 @@ fn missing(cx: &mut Cx<App>) -> El {
 /// The bar over it: back, then what `title` made.
 fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
     let t = theme::of(cx);
-    let shut = (s.shell.closed && !beside).then(|| {
-        let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
+    let shut = (s.shell.closed() && !beside).then(|| {
+        let open = |s: &mut App, _: &mut Tx| s.shell.close(false);
         icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open).help("Show the sidebar")
     });
     let chat = !beside && s.screens.sessions.here.back == Screen::Chat;
@@ -220,7 +220,7 @@ fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
             s.turn(Screen::Chat);
         }
     };
-    let left = if s.shell.closed && !beside { cx.chrome_insets().leading.max(8.0) } else { 8.0 };
+    let left = if s.shell.closed() && !beside { cx.chrome_insets().leading.max(8.0) } else { 8.0 };
     let line = row()
         .w_full()
         .h(if beside { HEAD } else { TOP })

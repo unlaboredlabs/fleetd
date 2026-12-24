@@ -9,7 +9,7 @@ use super::{Look, capsule};
 use crate::State;
 use crate::icons;
 use crate::kit::icon_button;
-use crate::screens::Offer;
+use crate::screens::{Offer, Screen};
 use crate::screens::palette::Group;
 use crate::theme::{self, QUICK, Weight};
 use crate::words;
@@ -163,7 +163,10 @@ pub(super) fn offer(s: &State) -> Option<Offer> {
         detail: String::new(),
         group: Group::Actions,
         also: &["question", "approve", "answer"],
-        run: std::rc::Rc::new(move |s, tx| next(s, &at, tx)),
+        run: std::rc::Rc::new(move |s, tx| {
+            s.turn(Screen::Chat);
+            next(s, &at, tx);
+        }),
     })
 }
 
@@ -194,11 +197,13 @@ pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> 
             .h(28.0)
             .px(12.0)
             .gap(8.0)
+            .shrink()
             .min_w(0.0)
             .role("status")
             .label(label)
             .child(
                 row()
+                    .shrink()
                     .min_w(0.0)
                     .gap(4.0)
                     .child(
