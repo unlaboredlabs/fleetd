@@ -56,7 +56,7 @@ pub enum Tag {
     Piece(String),
     Image(String),
     Save(BotId, String, PathBuf, u64),
-    Stop,
+    Stop(BotId),
     Work(BotId),
     Agents(BotId, Vec<model::Order>),
     /// A call made through a `Handle`; the requests' list is read by the rows too.
@@ -349,7 +349,7 @@ impl Space {
                     .raw("projectRef", &id_json(&bot))
                     .str("clientRequestId", &random_id())
                     .end();
-                io.call("chat_stop", &input, CALL_TIMEOUT, Tag::Stop);
+                io.call("chat_stop", &input, CALL_TIMEOUT, Tag::Stop(bot));
             }
             Command::Send {
                 bot,
@@ -935,9 +935,9 @@ impl Space {
             }
             Tag::Image(name) => self.image(name, answer, dropped),
             Tag::Save(bot, id, to, at) => self.saved(io, bot, id, to, at, answer),
-            Tag::Stop => {
+            Tag::Stop(bot) => {
                 if let Err(e) = answer {
-                    self.say(Event::Failed(e.message));
+                    self.say(Event::NotStopped(bot, e.message));
                 }
             }
             Tag::Work(bot) => {

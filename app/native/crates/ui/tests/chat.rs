@@ -241,9 +241,26 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
         rt.frame(0.1);
     }
-    let asked = asked.try_iter();
-    let stops = asked.filter(|c| matches!(c, Command::Stop(_)));
-    assert_eq!(stops.count(), 1);
+    let stops = |asked: &std::sync::mpsc::Receiver<Command>| {
+        let asked = asked.try_iter();
+        asked.filter(|c| matches!(c, Command::Stop(_))).count()
+    };
+    assert_eq!(stops(&asked), 1);
+
+    // The hub couldn't be asked: it can be pressed again.
+    assert!(shown(
+        &mut rt,
+        vec![Event::NotStopped(id.clone(), "Offline".into())]
+    ));
+    // Its word lies over the button: the first press takes that away.
+    assert!(rt.state.toast.is_some());
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.6);
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.1);
+    assert_eq!(stops(&asked), 1);
     assert!(!shown(&mut rt, vec![bots(false)]));
 }
 
