@@ -17,11 +17,11 @@ pub fn day(at: i64) -> i64 {
     y.div_euclid(400) * 146_097 + year * 365 + year / 4 - year / 100 + of_year - 719_468
 }
 
-fn weekday(at: i64) -> &'static str {
+pub(crate) fn weekday(at: i64) -> &'static str {
     DAYS[(day(at) + 3).rem_euclid(7) as usize]
 }
 
-fn date(at: i64, now: i64) -> String {
+pub(crate) fn date(at: i64, now: i64) -> String {
     let (t, n) = (LocalTime::at(at), LocalTime::at(now));
     let month = MONTHS[usize::from(t.month as u8 - 1) % 12];
     if t.year == n.year {
