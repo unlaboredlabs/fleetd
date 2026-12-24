@@ -105,6 +105,7 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
 pub fn look_for(s: &mut State, words: &str, tx: &mut Tx) {
     open(s, tx);
     s.palette.find.typed = TextEdit::new(words);
+    s.palette.find.list = true;
     look(s, tx);
 }
 

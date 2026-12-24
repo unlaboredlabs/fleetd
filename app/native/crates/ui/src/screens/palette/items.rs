@@ -14,7 +14,7 @@ use crate::commands::{self, Command, On};
 use crate::screens::panel::Tab;
 use crate::screens::settings::{self, Page, pages};
 use crate::screens::updates::{Ask, Step};
-use crate::screens::{Act, Place, Screen, chat, go, has};
+use crate::screens::{Act, Place, Screen, chat, go, has, plan};
 use crate::shell::order::{BOTS, section_of};
 use crate::shell::place;
 
@@ -299,7 +299,11 @@ pub const WORDS: &str = "chat.find.words";
 
 pub(super) fn words(typed: &str) -> Item {
     let words = typed.to_string();
-    let run = act(move |s, tx| super::find::look_for(s, &words, tx));
+    let run = act(move |s, tx| {
+        // Its place is in the chat under Settings.
+        settings::close(s);
+        super::find::look_for(s, &words, tx);
+    });
     Item::new(WORDS, Group::Chat, format!("Find “{typed}”"), run)
 }
 
@@ -366,8 +370,11 @@ fn places(s: &State, out: &mut Vec<Item>) {
             if has(&place) {
                 let run = act(move |s, tx| {
                     go(s, place.clone(), tx);
-                    if *id == "decisions" {
-                        crate::screens::plan::decisions(s);
+                    // The History tab holds both.
+                    match *id {
+                        "activity" => plan::activity(s),
+                        "decisions" => plan::decisions(s),
+                        _ => {}
                     }
                 });
                 let item = Item::new(format!("go:{id}"), GoTo, *title, run);
