@@ -97,3 +97,25 @@ it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Sta
   expect(later).toHaveBeenCalledWith("claude");
   expect(calls.some((c) => c.tool === "claude_signin")).toBe(false);
 });
+
+it("numbers the two steps alone: what starts the bot is no step, never ticked before anything started", async () => {
+  // A workspace `fleetd init` gave a bot, with no model yet: its start read as done.
+  await act(async () => {
+    dom.root.render(
+      <UiProvider>
+        <DataProvider layer={createDataLayer(fakeHub(answer, []).hub)}>
+          <StartPage view={{ ...SAMPLES["self-model"], start: { at: "made" } } as never} actions={{}} />
+        </DataProvider>
+      </UiProvider>,
+    );
+    await settle();
+  });
+  expect([...dom.host.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).toEqual(["repo", "model"]);
+  expect(dom.host.querySelectorAll("li svg.lucide-check").length).toBeLessThanOrEqual(1);
+});
+
+it("shows Start under both steps once they are done, with no step of its own", async () => {
+  await render("start");
+  expect(dom.host.querySelectorAll("li[data-step]")).toHaveLength(2);
+  expect([...dom.host.querySelectorAll("section[aria-label='Start your bot'] button")].some((b) => /start/i.test(b.textContent))).toBe(true);
+});

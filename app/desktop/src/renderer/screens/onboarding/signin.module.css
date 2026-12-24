@@ -81,9 +81,9 @@
   background: var(--hover);
 }
 
-/* The third way sits right under the second, one quiet row after another. */
-.third {
-  margin-top: var(--space-1);
+/* Out of adding a workspace, quiet under the ways in. */
+.away {
+  margin-top: var(--space-4);
 }
 
 .secondName {

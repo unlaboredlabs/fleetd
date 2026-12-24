@@ -583,6 +583,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
               a.thumb !== undefined ? (
                 <Suspense key={a.local} fallback={null}>
                   <PictureChipView
+                    project={project}
                     a={{ ...a, thumb: a.thumb }}
                     onRetry={a.upload && !a.upload.ok && a.file !== undefined ? () => drafts.retry(projectKey, a.local) : undefined}
                     onRemove={() => setDraft((d) => ({ ...d, attached: d.attached.filter((x) => x.local !== a.local) }))}
