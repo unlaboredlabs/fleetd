@@ -239,8 +239,7 @@ pub static PAGES: [Entry; 24] = [
         ])
         .unwritten(),
     page(Page::Bots, "Bots", At::Index(Section::Bots), all, bots::page)
-        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"])
-        .unwritten(),
+        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
         .also(&["every bot", "all bots", "defaults", "workspace-wide", "skills", "prompts"])
@@ -344,8 +343,7 @@ pub static PAGES: [Entry; 24] = [
             find("agents.models", "Bot's models", &["lead model", "reasoning", "effort", "override", "profile", "which profile for what"]),
             find("projects.archive", "Archive bot", &["bring back", "unarchive", "hide", "restore"]),
             find("projects.delete", "Delete bot", &["remove", "forget", "project"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::BotVault, "Bot variables", At::Under(Page::Bot), has_vault, vault::of_bot)
         .also(&["vault", "env", ".env", "secrets", "api key", "token"])
         .unwritten(),
@@ -380,8 +378,7 @@ pub static PAGES: [Entry; 24] = [
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
             find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(cloud),
-        ])
-        .unwritten(),
+        ]),
 ];
 
 fn has_bot(s: &App) -> bool {
