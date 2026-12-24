@@ -2,7 +2,12 @@
 
 use std::sync::Arc;
 
-use rune::{Cx, El, col, text};
+use rune::{Color, Cx, El, col, hairline, row, text};
+
+use crate::icons;
+use crate::kit::{self, Kind};
+use crate::screens::Screen;
+use crate::theme::{self, Weight, radius};
 
 /// What a person asks of the updater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +58,7 @@ impl State {
             Step::Current => ("This is the newest version.".into(), check),
             Step::Downloading(v, percent) => (format!("Downloading {v}, {percent}%"), None),
             Step::Ready(v) => (
-                format!("{v} is ready. It goes in when you restart, or the next time you open the app."),
+                format!("{v} is ready. It installs when you restart the app."),
                 Some(("Restart to update", Ask::Restart)),
             ),
             Step::Failed(why) => (why.clone(), check),
@@ -62,27 +67,104 @@ impl State {
     }
 }
 
-pub fn view(s: &crate::State, _: &mut Cx<crate::State>) -> El {
+pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
+    let t = theme::of(cx);
     let u = &s.screens.updates;
-    let (words, button) = u.words();
-    let back = u.back_from.as_ref().map(|bad| {
-        text(format!("{bad} didn't work on this machine, so {} is back. The version after it is tried again.", u.version))
+    let (words, action) = u.words();
+    let failed = matches!(u.step, Step::Failed(_));
+    let version = row()
+        .w_full()
+        .center_y()
+        .gap(24.0)
+        .py(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(format!("fleetd native {}", u.version))
+                        .font(theme::md().medium())
+                        .color(t.text),
+                )
+                .child(
+                    line(words, if failed { t.danger } else { t.quiet })
+                        .key("updates.step")
+                        .role(if failed { "alert" } else { "status" }),
+                ),
+        )
+        .children(action.map(|(label, ask)| {
+            let kind = match ask {
+                Ask::Restart => Kind::Primary,
+                Ask::Check => Kind::Secondary,
+            };
+            kit::button(cx, "updates.act", label, kind, move |s: &mut crate::State| {
+                s.screens.updates.ask(ask)
+            })
+            .build()
+        }));
+    let back_from = u.back_from.as_ref().map(|bad| {
+        col()
+            .w_full()
+            .child(hairline(t.hairline))
+            .child(line(back_words(bad, &u.version), t.warning).py(12.0))
     });
     col()
+        .key("updates")
+        .role("main")
         .w_full()
         .h_full()
-        .center()
-        .gap(12.0)
-        .child(text(format!("fleetd native {}", u.version)))
-        .child(text(words))
-        .children(back)
-        .children(button.map(|(label, ask)| {
-            text(label)
-                .role("button")
-                .label(label)
-                .focusable(true)
-                .on_press(move |s: &mut crate::State| s.screens.updates.ask(ask))
-        }))
+        .fill(t.settings_canvas)
+        .items_center()
+        .px(24.0)
+        .pt(24.0)
+        .child(
+            col()
+                .w_full()
+                .max_w(600.0)
+                .child(
+                    row().child(
+                        kit::button(cx, "updates.back", "Back", Kind::Quiet, |s: &mut crate::State| {
+                            s.screen = Screen::Chat
+                        })
+                        .icon(&icons::CHEVRON_LEFT)
+                        .build()
+                        // Its chevron stands on the title's edge.
+                        .ml(-10.0),
+                    ),
+                )
+                .child(
+                    text("Updates")
+                        .role("heading")
+                        .level(1)
+                        .font(theme::xl().strong())
+                        .color(t.text)
+                        .pt(16.0)
+                        .pb(12.0),
+                )
+                .child(
+                    col()
+                        .w_full()
+                        .px(16.0)
+                        .radius(radius::ROW)
+                        .fill(t.settings_card)
+                        .border(1.0, t.settings_card_edge)
+                        .child(version)
+                        .children(back_from),
+                ),
+        )
+}
+
+fn line(words: String, color: Color) -> El {
+    text(words)
+        .font(theme::sm().features("'tnum' 1"))
+        .color(color)
+        .wrap()
+        .selectable(true)
+}
+
+fn back_words(bad: &str, version: &str) -> String {
+    format!("{bad} didn't work on this computer, so {version} is back until the next version.")
 }
 
 #[cfg(test)]

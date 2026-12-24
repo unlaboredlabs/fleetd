@@ -275,7 +275,7 @@ impl Updater {
                 }
                 Err(Failed::DoesNotRun(v)) => {
                     run.keep(|k| k.skips(v));
-                    Step::Failed(format!("{v} doesn't run on this machine, so it wasn't used."))
+                    Step::Failed(format!("{v} doesn't run on this computer, so it wasn't used."))
                 }
                 Err(Failed::Disk(e)) => Step::Failed(format!("The update couldn't be saved: {e}.")),
             };

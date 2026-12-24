@@ -101,7 +101,9 @@ name = "fleetd-native"
 version = "0.1.0"
 dependencies = [
  "link",
+ "ring",
  "rune",
+ "rustix",
  "ui",
 ]
 
