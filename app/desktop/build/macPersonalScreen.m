@@ -505,6 +505,32 @@ static void releaseAllHeldInputAndExit(BOOL shouldExit, int *outButtons, int *ou
   pthread_mutex_unlock(&gHeldLock);
 }
 
+// Posts one Unicode typing keyDown+keyUp pair atomically under gHeldLock so a concurrent SIGTERM
+// cleanup cannot exit the helper between down and up and leave a key held.
+static BOOL postUnicodeTypeChunk(const UniChar *buf, UniCharCount chunk) {
+  CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+  CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+  pthread_mutex_lock(&gHeldLock);
+  if (atomic_load(&gStopRequested)) {
+    pthread_mutex_unlock(&gHeldLock);
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return NO;
+  }
+  if (down) {
+    CGEventKeyboardSetUnicodeString(down, chunk, buf);
+    CGEventPost(kCGHIDEventTap, down);
+    CFRelease(down);
+  }
+  if (up) {
+    CGEventKeyboardSetUnicodeString(up, chunk, buf);
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(up);
+  }
+  pthread_mutex_unlock(&gHeldLock);
+  return YES;
+}
+
 static NSDictionary *releaseAllHeldInput(void) {
   int releasedButtons = 0;
   int releasedKeys = 0;
@@ -2404,17 +2430,9 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       NSUInteger chunk = MIN((NSUInteger)16, len - idx);
       UniChar buf[16];
       [text getCharacters:buf range:NSMakeRange(idx, chunk)];
-      CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
-      CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
-      if (down) {
-        CGEventKeyboardSetUnicodeString(down, chunk, buf);
-        CGEventPost(kCGHIDEventTap, down);
-        CFRelease(down);
-      }
-      if (up) {
-        CGEventKeyboardSetUnicodeString(up, chunk, buf);
-        CGEventPost(kCGHIDEventTap, up);
-        CFRelease(up);
+      if (!postUnicodeTypeChunk(buf, (UniCharCount)chunk)) {
+        releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
       }
       idx += chunk;
       if (idx < len) usleep(15 * 1000);
