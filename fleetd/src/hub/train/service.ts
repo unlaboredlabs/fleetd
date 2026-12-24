@@ -1826,7 +1826,7 @@ export class Train {
       gone = await this.ciGone(change, base, heads);
       if (!gone) return undefined;
       const api = hostApi(this, repo);
-      const last = [...(await this.prOwn(repo, heads[0]!, await api.allCheckRuns(repo, heads[0]!, base), new Map())).map((r) => r.name), ...(await api.statuses(repo, heads[0]!)).map((s) => s.context)];
+      const last = (await this.prOwn(repo, heads[0]!, await api.allCheckRuns(repo, heads[0]!, base), new Map())).map((r) => r.name);
       return last.every((name) => name === TRAIN_CONTEXT) ? gone : undefined;
     } catch {
       return undefined;
