@@ -8,9 +8,11 @@ pub mod glyph;
 pub mod icons;
 pub mod kit;
 pub mod screens;
+pub mod shell;
 mod state;
 pub mod theme;
 mod wake;
+mod words;
 
 pub use state::State;
 
@@ -25,7 +27,7 @@ pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
 
 /// The whole window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    over(s, cx, screens::view)
+    over(s, cx, shell::view)
 }
 
 /// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
@@ -41,13 +43,14 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .h_full()
         .child(page)
         .children(kit::menu::layer(s, cx))
+        .children(kit::toast::layer(s, cx))
 }
 
-/// What moves by itself. It asks for its own next wake and never makes the view run again.
-pub fn poll(_: &mut State, now: f64, tx: &mut Tx) -> bool {
+/// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     face::tick(now, tx);
     glyph::tick(now, tx);
-    false
+    kit::toast::tick(s, now, tx)
 }
 
 /// The time now, in ms since 1970.

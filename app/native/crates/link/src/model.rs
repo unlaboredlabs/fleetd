@@ -10,8 +10,14 @@ pub struct BotId {
     pub project: String,
 }
 
+impl std::fmt::Display for BotId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.machine, self.project)
+    }
+}
+
 /// A workspace the app is signed in to. Bots, sections and messages are always those of the one on show.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Workspace {
     pub id: String,
     pub name: String,
@@ -22,7 +28,7 @@ pub struct Workspace {
 }
 
 /// A person. `picture` names an image for `Command::Image`, here and below.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Person {
     pub id: String,
     pub name: String,
@@ -30,7 +36,7 @@ pub struct Person {
 }
 
 /// One of the person's own sections of bots, in their order. `HIDDEN` holds the bots they hid.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Section {
     pub id: String,
     pub name: String,
@@ -39,7 +45,7 @@ pub struct Section {
 
 pub const HIDDEN: &str = "hidden";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Bot {
     pub id: BotId,
     pub title: String,
@@ -47,7 +53,8 @@ pub struct Bot {
     pub color: String,
     pub shape: String,
     pub picture: Option<String>,
-    pub pinned: bool,
+    /// Its place among the person's pins.
+    pub pin: Option<u32>,
     /// Its lead writes or thinks now.
     pub working: bool,
     /// Its agents at work, the lead not counted.

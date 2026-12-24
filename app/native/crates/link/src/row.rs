@@ -120,8 +120,14 @@ impl Row {
             .end()
     }
 
-    /// The bot as the list shows it. `requests` are the workspace's open ones, `None` while they aren't read.
-    pub fn show(&self, people: &impl People, requests: Option<&[Request]>, pinned: bool) -> Bot {
+    /// The bot as the list shows it. `requests` are the workspace's open ones, `None` while they aren't read;
+    /// `pin` is its place among the person's pins.
+    pub fn show(
+        &self,
+        people: &impl People,
+        requests: Option<&[Request]>,
+        pin: Option<u32>,
+    ) -> Bot {
         let me = people.me();
         let mine = |who: Option<&str>| who.is_none() || me.is_none() || who == me;
         let open: Vec<&Request> = requests
@@ -165,7 +171,7 @@ impl Row {
             color: self.color.clone().unwrap_or_default(),
             shape: self.shape.clone().unwrap_or_default(),
             picture: self.picture(),
-            pinned,
+            pin,
             working: self.working,
             agents: self.running,
             needs_you,
@@ -351,7 +357,7 @@ mod tests {
     }
 
     fn said(row: &Row, requests: Option<&[Request]>) -> (String, String) {
-        let bot = row.show(&Nobody, requests, false);
+        let bot = row.show(&Nobody, requests, None);
         (bot.preview_lead, bot.preview)
     }
 
