@@ -1,6 +1,6 @@
 //! Connections and the hosts of the code, out of today's app's own made-up workspaces: `FLEETD_FIXTURE` names one
 //! (`qa/connections.ts` writes them with today's times), and `FLEETD_PRESS` what is pressed first, by its keys and
-//! with a space between: `type:words` types, with `_` for a space.
+//! with a space between: `type:words` types, with `_` for a space, and `escape` is that key.
 //!
 //! What the window asks is answered by that workspace, as today's app is answered by it.
 
@@ -13,7 +13,7 @@ use link::json::Json;
 use link::model::{Cause, Command, Conn, Event, Machine, Person, Trouble, Why, Workspace};
 use link::shapes::MachineIn;
 use link::wire::Wire;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 use ui::State;
 use ui::screens::settings::{self, Page};
 use ui::screens::{Place, go};
@@ -229,6 +229,13 @@ fn over(s: &mut State, how: Hub, open: impl Fn(&mut State, &mut rune::Tx) + 'sta
         match step.strip_prefix("type:") {
             Some(words) => {
                 w.rt.paste(words.replace('_', " "));
+                w.frames();
+            }
+            None if step == "escape" => {
+                w.rt.key(KeyEvent {
+                    key: Key::Escape,
+                    mods: Default::default(),
+                });
                 w.frames();
             }
             None => w.press(step),
