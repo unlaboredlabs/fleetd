@@ -1,5 +1,6 @@
 // The hub's skills (saves_tests.rs, install.rs tests).
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -14,6 +15,8 @@ import { registerLeadCalls } from "../src/hub/skills/calls.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const md = (name: string, description = "Does a thing.") => `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`;
+/** node:fs as it is, before a test stands in for its stamps. */
+const realFs = { ...fs };
 const tools = new Registry();
 registerAll(tools);
 const person = caller("admin", true, { personId: "p_ada", name: "Ada" });
@@ -122,4 +125,34 @@ test("external skill file edits and directory removal bypass the stat-validated 
   expect(skills.list("project", PROJECT)).toEqual([]);
   expect(skills.bundles(PROJECT)).toEqual([]);
   done();
+});
+
+test("a file added within one tick of the file system's clock after the skill was read is seen", async () => {
+  // Stamps as FUSE and older kernels give them, on a coarser tick: two changes in a row read the same.
+  const tick = (ms: number) => Math.floor(ms / 500) * 500;
+  mock.module("node:fs", () => ({
+    ...realFs,
+    statSync: (path: string) => {
+      const st = realFs.statSync(path);
+      return Object.assign(st, { size: st.isDirectory() ? 0 : st.size, mtimeMs: tick(st.mtimeMs), ctimeMs: tick(st.ctimeMs) });
+    },
+  }));
+  const { hub, done } = testHub();
+  try {
+    const skills = Skills.of(hub);
+    // Several, so one that crosses a tick can't hide it.
+    for (const name of ["one", "two", "three", "four"]) {
+      await tools.call(hub, person, "skill_set", { scope: "project", projectRef: PROJECT, name, text: md(name), create: true });
+      const dir = join(skills.scopeDir("project", PROJECT)!, name);
+      mkdirSync(join(dir, "scripts"));
+      writeFileSync(join(dir, "scripts", "run.sh"), "echo v1\n");
+      const files = () => skills.bundles(PROJECT).find((b) => b.name === name)?.files.slice(1);
+      expect(files()).toEqual([{ path: "scripts/run.sh", text: "echo v1\n" }]);
+      writeFileSync(join(dir, "scripts", "run.sh"), "echo v2\n");
+      expect(files()).toEqual([{ path: "scripts/run.sh", text: "echo v2\n" }]);
+    }
+  } finally {
+    mock.module("node:fs", () => realFs);
+    done();
+  }
 });

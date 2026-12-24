@@ -37,12 +37,20 @@ describe("Delete", () => {
     const w = deleteWords(
       project(),
       settings({ worktrees: { dir: "/w", worktrees: [{ path: "/w/a", branch: "fleetd/T1-fix", sessionId: "s1", uncommitted: true }, { path: "/w/b", sessionId: "s2", uncommitted: false }] } }),
-      "devbox",
     );
     expect(w.unsaved).toEqual(["fleetd/T1-fix"]);
-    const noBranch = deleteWords(project(), settings({ worktrees: { dir: "/w", worktrees: [{ path: "/home/ada/w/c", sessionId: "s3", uncommitted: true }] } }), "devbox");
+    const noBranch = deleteWords(project(), settings({ worktrees: { dir: "/w", worktrees: [{ path: "/home/ada/w/c", sessionId: "s3", uncommitted: true }] } }));
     expect(noBranch.unsaved).toEqual(["~/w/c"]);
-    expect(deleteWords(project(), settings(), "devbox").unsaved).toEqual([]);
+    expect(deleteWords(project(), settings()).unsaved).toEqual([]);
+  });
+
+  it("offers to keep the folder on a machine of one's own, and says it goes on fleetd's computers", () => {
+    const own = deleteWords(project(), settings());
+    expect(own.message).toContain("Its folder stays unless you tick below.");
+    expect(own.folder).toEqual({ label: "Also delete its folder", path: "~/src/shop", note: "Every file in it goes, uncommitted work included." });
+    const hosted = deleteWords(project({ machineId: "hosted" }), settings({ machineId: "hosted" }));
+    expect(hosted.message).toContain("Its folder is deleted too, with every file in it, uncommitted work included.");
+    expect(hosted.folder).toBeUndefined();
   });
 
   it("enables the delete only once its name is typed exactly", () => {

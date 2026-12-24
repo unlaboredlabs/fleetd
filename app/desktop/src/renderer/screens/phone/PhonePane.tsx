@@ -10,6 +10,7 @@ import { Smartphone } from "lucide-react";
 import { useLayoutEffect, useMemo, useState } from "react";
 import type { MachinePhone, MachineRolesEntry, PhoneAct, PhoneHolder } from "../../../shared/contracts";
 import { clock } from "../../../shared/clock";
+import { useNoOwnMachine } from "../../src/data/react";
 import { Button, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { useNow } from "../live/clock";
 import { GroupLabel, PanelEmpty } from "../panel/folds";
@@ -42,6 +43,7 @@ export function PhoneTab({ project, view, onWide }: PaneProps) {
 
 function PhonePane({ project }: { project: ProjectKey }) {
   const macs = usePhoneMacs(READ_EVERY_MS);
+  const ours = useNoOwnMachine();
   const sessions = useSessions(project);
   const phones = useMemo(() => sessions.filter((x) => x.phone === true), [sessions]);
   const ended = phones.filter((x) => !isLive(x));
@@ -50,7 +52,7 @@ function PhonePane({ project }: { project: ProjectKey }) {
   if (macs.length === 0) {
     return (
       <div className={s.pane} data-screen="phone">
-        <PanelEmpty title="No iPhone is turned on" line="An admin turns one on on its Mac’s page: Settings › Workspace › Machines." />
+        <PanelEmpty title="No iPhone is turned on" line={ours ? "It takes an iPhone plugged into a Mac of your own." : "An admin turns one on on its Mac’s page: Settings › Workspace › Machines."} />
       </div>
     );
   }

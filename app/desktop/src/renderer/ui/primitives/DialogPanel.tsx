@@ -18,6 +18,17 @@ export function DialogPanel(props: DialogProps) {
         <D.Content
           className={cx(kind === "sheet" ? s.sheet : s.dialog, kind === "dialog" && props.wide === true && s.wide, kind === "dialog" && props.wide === "medium" && s.medium)}
           {...(props.description ? {} : { "aria-describedby": undefined })}
+          {...(props.initialFocusRef
+            ? {
+                onOpenAutoFocus: (event: Event) => {
+                  const target = props.initialFocusRef?.current;
+                  if (target) {
+                    event.preventDefault();
+                    target.focus();
+                  }
+                },
+              }
+            : {})}
         >
           <div className={s.dialogHead}>
             <div className={s.dialogTitles}>

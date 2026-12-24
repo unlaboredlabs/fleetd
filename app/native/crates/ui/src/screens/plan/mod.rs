@@ -25,3 +25,8 @@ pub fn tab(_: &App, cx: &mut Cx<App>) -> El {
 pub fn history(_: &App, cx: &mut Cx<App>) -> El {
     super::missing(cx, "History")
 }
+
+/// For the panel's tabs: the to-dos still open, and what happened that hasn't been seen.
+pub fn counts(_: &App) -> (usize, usize) {
+    (0, 0)
+}

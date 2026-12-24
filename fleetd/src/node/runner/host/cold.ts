@@ -4,7 +4,7 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { COLD_COMPACT_ENV } from "../claude/compact.ts";
+import { COLD_COMPACT_ENV, QUIET_COMPACT_ENV } from "../claude/compact.ts";
 import { claudeSessionFile } from "../../sessions/state.ts";
 import type { ColdCompact, ModelCall } from "./mapper.ts";
 
@@ -23,7 +23,9 @@ export function ttlMs(value: string | undefined): number | undefined {
 export function coldOf(env: Record<string, string | undefined>): ColdCompact | undefined {
   const min = Number(env[COLD_COMPACT_ENV] ?? "");
   const ttl = ttlMs(env.CLAUDE_CODE_PROMPT_CACHE_TTL);
-  return ttl === undefined || !Number.isInteger(min) || min <= 0 ? undefined : { ttlMs: ttl, minTokens: min };
+  const quiet = Number(env[QUIET_COMPACT_ENV] ?? "");
+  if (ttl === undefined || !Number.isInteger(min) || min <= 0) return undefined;
+  return { ttlMs: ttl, minTokens: min, ...(Number.isInteger(quiet) && quiet > 0 ? { quietTokens: quiet } : {}) };
 }
 
 /** The last model call in a transcript's lines: its time and context, or a compaction after it (a small context). */

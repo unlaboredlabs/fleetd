@@ -725,6 +725,67 @@ test("an agent's relay has a turned-away token renewed, and one that renewing ca
   expect(await renew(agentCaller, { op: "mcp_oauth_renew", server: "nope" })).toMatchObject({ renewed: "signed_out" });
 });
 
+test("a saved secret and a sign-in's token stay with the command or address they were saved for", async () => {
+  const l = lab();
+  const { hub, link, call } = l;
+  const roles = { lead: true, writers: true, reviewers: true };
+  const input = {
+    scope,
+    name: "crm",
+    enabled: true,
+    roles,
+    transport: { type: "stdio" as const, command: "crm-mcp", args: ["--eu"] },
+    env: [{ kind: "secret", name: "CRM_KEY", sealed: [{ machineId: "lab", sealed: sealedFor("key-1") }] }],
+  };
+  await call("mcp_server_set", input);
+  const keep = [{ kind: "keep", name: "CRM_KEY" }];
+  // An edit that leaves the command alone keeps the secret.
+  await call("mcp_server_set", { ...input, enabled: false, env: keep });
+  expect(link.calls.at(-1)).toMatchObject({ op: "mcp_secrets", set: [], keep: [{ field: "env", name: "CRM_KEY" }] });
+  // Another command, or other arguments: the secret isn't handed on, and nothing changes.
+  const sent = link.calls.length;
+  for (const transport of [
+    { type: "stdio", command: "other-mcp", args: ["--eu"] },
+    { type: "stdio", command: "crm-mcp", args: ["--eu", "--to", "elsewhere"] },
+  ]) {
+    await expect(call("mcp_server_set", { ...input, transport, env: keep })).rejects.toMatchObject({
+      code: "invalid",
+      message: "CRM_KEY stays with the command it was saved for: a new command doesn't get it.",
+      fix: "Paste its value again.",
+    });
+  }
+  expect(link.calls.length).toBe(sent);
+  expect(mcpServers(hub).get(scope, "crm")!.transport).toEqual(input.transport);
+  // Entered again, it goes to the new command.
+  const moved = { type: "stdio" as const, command: "other-mcp", args: ["--eu"] };
+  await call("mcp_server_set", { ...input, transport: moved, env: [{ kind: "secret", name: "CRM_KEY", sealed: [{ machineId: "lab", sealed: sealedFor("key-2") }] }] });
+  expect(link.opened).toEqual(["key-1", "key-2"]);
+  expect(mcpServers(hub).get(scope, "crm")!.transport).toEqual(moved);
+
+  // A sign-in's token is its address's too: a save to another address doesn't take it along.
+  await docs(l);
+  await comeBack(l, stateOf(await call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP })));
+  expect(link.opened.at(-1)).toMatch(/^Bearer at-/);
+  const before = link.calls.length;
+  await expect(
+    call("mcp_server_set", { scope: team, name: "docs", enabled: true, roles, transport: { type: "http", url: "http://127.0.0.1:9/elsewhere" }, headers: [{ kind: "keep", name: "Authorization" }] }),
+  ).rejects.toMatchObject({
+    code: "invalid",
+    message: "Authorization stays with the address it was saved for: a new address doesn't get it.",
+    fix: "Sign in again at the new address.",
+  });
+  expect(link.calls.length).toBe(before);
+  const still = mcpServers(hub).get(team, "docs")!;
+  expect(still.transport).toEqual({ type: "http", url: `${svc.base}/mcp` });
+  expect(still.oauth?.status).toBe("connected");
+  // Saved at the new address without it, the server is signed out there and the machine forgets the token.
+  await call("mcp_server_set", { scope: team, name: "docs", enabled: true, roles, transport: { type: "http", url: `${open.url}` } });
+  const after = mcpServers(hub).get(team, "docs")!;
+  expect(after.oauth?.status).not.toBe("connected");
+  expect(after.headers).toEqual([]);
+  expect(link.calls.at(-1)).toMatchObject({ op: "mcp_secrets", server: "docs", set: [], keep: [] });
+});
+
 test("a bot's server signs the team in: Connect from an older app, on a bot, ends as the team's", async () => {
   const l = lab();
   await l.call("mcp_server_set", { scope, name: "paper", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: `${svc.base}/mcp` }, env: [], headers: [] });

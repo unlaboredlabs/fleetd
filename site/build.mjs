@@ -53,6 +53,11 @@ function measure(dir) {
 /** The commit being built, short, for visit.js to name the release an event or error comes from. */
 const release = () => /^[0-9a-f]{12}/u.exec(process.env.GITHUB_SHA ?? "")?.[0] ?? "dev";
 
+/** PostHog's library, which replay.js loads after a yes: installed with the docs (docs/site/package.json), served as
+ * /posthog/ with its licence. */
+export const POSTHOG = path.join(SITE, "..", "docs", "site", "node_modules", "posthog-js");
+export const POSTHOG_FILES = { "module.js": "dist/module.js", "recorder.js": "dist/posthog-recorder.js", LICENSE: "LICENSE" };
+
 /** Assembles `outDir` from `siteDir`, rewriting each page with `urls` (name -> R2 URL), omitting those media files,
  * inlining shared styles so cold loads pay zero render-blocking CSS round trips, and writing the commit
  * into `visit.js`. */
@@ -80,6 +85,14 @@ export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
   return measure(outDir);
 }
 
+/** Writes POSTHOG_FILES to `outDir`/posthog/, without the pointers to source maps, which aren't served. */
+export function copyPosthog(outDir = DIST, from = POSTHOG) {
+  fs.mkdirSync(path.join(outDir, "posthog"), { recursive: true });
+  for (const [name, file] of Object.entries(POSTHOG_FILES)) {
+    fs.writeFileSync(path.join(outDir, "posthog", name), fs.readFileSync(path.join(from, file), "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/u, "\n"));
+  }
+}
+
 async function build() {
   const urls = await served();
   const totalMedia = mediaFiles().length;
@@ -89,6 +102,7 @@ async function build() {
   const home = path.join(DIST, "home.html");
   fs.writeFileSync(home, minifyHome(fs.readFileSync(home, "utf8")));
   writeSitemaps(DIST);
+  copyPosthog();
   const { bytes, count } = measure(DIST);
   console.log(
     `dist: ${count} files, ${(bytes / (1024 * 1024)).toFixed(2)} MiB (media: ${urls.size} of ${totalMedia} from ${BASE}, ${fallback} fallback)`,
@@ -103,7 +117,7 @@ function check() {
     .filter((name) => includeEntry(name, r2))
     .sort();
   const errors = [];
-  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "llms.txt", "visit.js", ".well-known", "brand", "fonts", "hero"]) {
+  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "llms.txt", "visit.js", "replay.js", ".well-known", "brand", "fonts", "hero"]) {
     if (!included.includes(required)) errors.push(`site/build.mjs would omit required ${required}`);
   }
   for (const forbidden of ["README.md", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {

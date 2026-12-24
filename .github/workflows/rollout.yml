@@ -52,7 +52,10 @@ permissions:
 
 jobs:
   flag:
-    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action != 'tick' && inputs.action != 'page-withdraw'
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action != 'tick' && inputs.action != 'page-withdraw'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -85,6 +88,9 @@ jobs:
     # keeps one waiting and cancels it for the next, its archive never withdrawn); one that lost a race to another
     # fails once it reads the list back.
     if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'page-withdraw'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -116,11 +122,14 @@ jobs:
   ticker:
     needs: flag
     # A drill wrote nothing: nothing new to tick for.
-    if: always() && github.repository == 'unlaboredlabs/fleetd' && needs.flag.result != 'failure' && inputs.dry_run != true && inputs.action != 'page-withdraw'
+    if: always() && github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && needs.flag.result != 'failure' && inputs.dry_run != true && inputs.action != 'page-withdraw'
     # One ticker at a time; a newer start waits, and runs once the one ticking ends.
     concurrency:
       group: rollout-ticker
       cancel-in-progress: false
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
