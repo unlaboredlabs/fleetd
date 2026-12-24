@@ -418,6 +418,19 @@ impl Reader {
     }
 }
 
+/// A file that is whole in hand, read as a view reads it: for pictures and checks without a workspace.
+pub fn look(name: &str, mime: &str, bytes: Vec<u8>, sheet: usize) -> Result<Looked, String> {
+    let mut reader = Reader {
+        name: name.into(),
+        mime: mime.into(),
+        sheet,
+        ..Reader::default()
+    };
+    reader.held.size = bytes.len() as u64;
+    reader.held.keep(0, bytes);
+    reader.read().map_err(|e| e.words())
+}
+
 /// A text file's words: UTF-8, or UTF-16 by its mark. A letter cut in half at the end is left out.
 fn decoded(bytes: Vec<u8>) -> String {
     let wide = |read: fn([u8; 2]) -> u16| {
