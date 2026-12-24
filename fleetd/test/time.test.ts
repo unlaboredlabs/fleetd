@@ -524,3 +524,75 @@ test("fast time_breakdown and time_insights match spansOnly identically across s
     done();
   }
 });
+
+test("compare totals clip open and inverted edge spans to the full compare period", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = hub.db.conn;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const day0 = Math.floor(hub.clock.now() / DAY) - 14;
+    const now = (day0 + 14) * DAY + 12 * HOUR;
+    const curSince = now - 7 * DAY;
+    const cmpSince = now - 14 * DAY;
+    const cmpUntil = curSince;
+
+    hub.db.transaction((conn) => {
+      // Open span in a built hour of the left partial UTC day of the compare period.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "cmp-left-open-built",
+        lane: "t-open-built",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "t-open-built", role: "implementer" },
+        kind: "wait.request",
+        status: "ok",
+        startMs: cmpSince + HOUR,
+      });
+      // Open span in an unbuilt hour of the left partial UTC day of the compare period.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "cmp-left-open-unbuilt",
+        lane: "t-open-unbuilt",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "t-open-unbuilt", role: "implementer" },
+        kind: "wait.request",
+        status: "ok",
+        startMs: cmpSince + 2 * HOUR,
+      });
+      // Inverted span (endMs < startMs) in the right partial UTC day whose endMs is inside [cmpSince, whole[1]).
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "cmp-right-inverted",
+        lane: "t-inverted",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "t-inverted", role: "implementer" },
+        kind: "wait.request",
+        status: "ok",
+        startMs: cmpUntil - 2 * HOUR,
+        endMs: cmpSince + 3 * HOUR,
+      });
+      const unbuiltHour = Math.floor((cmpSince + 2 * HOUR) / HOUR);
+      for (let h = Math.floor(cmpSince / HOUR); h < Math.floor(now / HOUR); h++) {
+        if (h === unbuiltHour) continue;
+        saveHour(conn, buildHour(conn, h), now);
+      }
+      // Open span written after hour build (dirty built hour) in the left partial UTC day.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "cmp-left-open-dirty",
+        lane: "t-open-dirty",
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "t-open-dirty", role: "implementer" },
+        kind: "wait.request",
+        status: "ok",
+        startMs: cmpSince + 3 * HOUR,
+      });
+    });
+
+    const input = { scope: { kind: "fleet" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } };
+    const fast = answer(c, { tool: "time_breakdown", caller: caller("read"), now, input }, false);
+    const slow = answer(c, { tool: "time_breakdown", caller: caller("read"), now, input }, true);
+    expect(fast).toEqual(slow);
+    // All three left-edge open spans run through cmpUntil (not clipped to UTC midnight).
+    const expectedOpenMs = (cmpUntil - (cmpSince + HOUR)) + (cmpUntil - (cmpSince + 2 * HOUR)) + (cmpUntil - (cmpSince + 3 * HOUR));
+    expect((fast as { compare?: { agentMs: number } }).compare?.agentMs).toBe(expectedOpenMs);
+  } finally {
+    done();
+  }
+});

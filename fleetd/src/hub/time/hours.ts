@@ -257,6 +257,7 @@ export function digestRead(
   until: number,
   skip?: [number, number],
   mode: DigestMode = "breakdown",
+  period?: [number, number],
 ): Merged {
   const insightsOnly = mode === "insights";
   const totalsOnly = mode === "totals";
@@ -312,7 +313,7 @@ export function digestRead(
     }
   }
 
-  const base = { ...pick.filter, sinceMs: since, untilMs: until };
+  const base = { ...pick.filter, sinceMs: period ? period[0] : since, untilMs: period ? period[1] : until };
   let interiorEntry: InteriorEntry | undefined;
   if (interiorSet) {
     const skipKey = skip ? `${skip[0]}:${skip[1]}` : "";
@@ -522,7 +523,7 @@ export function digestRead(
     }
     if (h.live !== "[]") for (const id of JSON.parse(h.live) as number[]) leftOut.push(id);
   }
-  if (leftOut.length > 0) take({ ...base, startFrom: since, ids: leftOut });
+  if (leftOut.length > 0) take({ ...base, startFrom: since, startBefore: until, ids: leftOut });
 
   if (live.length > 0) {
     const byHour = new Map<number, Row[]>();

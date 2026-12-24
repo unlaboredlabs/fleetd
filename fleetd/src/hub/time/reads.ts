@@ -607,9 +607,10 @@ function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string
   let restKinds: (add: Add) => void;
   if (totalsOnly) {
     if (whole) {
-      // Whole UTC days come from time_rollups; read only the partial edge fragments from digests.
-      const left = since < whole[0] ? digestRead(j.c, sel, since, whole[0], undefined, "totals") : undefined;
-      const right = whole[1] < until ? digestRead(j.c, sel, whole[1], until, undefined, "totals") : undefined;
+      // Whole UTC days come from time_rollups; read only the partial edge fragments from digests,
+      // clipping live/open spans to the full compare period [since, until].
+      const left = since < whole[0] ? digestRead(j.c, sel, since, whole[0], undefined, "totals", [since, until]) : undefined;
+      const right = whole[1] < until ? digestRead(j.c, sel, whole[1], until, undefined, "totals", [since, until]) : undefined;
       m = left ?? right ?? { d: { kinds: new Map(), profiles: new Map(), labels: new Map(), seqs: new Map(), rows: [] }, seqs: new Map() };
       restKinds = (add) => {
         if (left) addKinds(left, add);
