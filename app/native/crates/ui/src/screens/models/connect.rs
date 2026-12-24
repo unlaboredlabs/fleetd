@@ -43,9 +43,9 @@ pub enum Form {
 
 #[derive(Debug, Default)]
 enum Stands {
-    /// Since when, in milliseconds.
     #[default]
     Idle,
+    /// Since when, in milliseconds.
     Waiting(i64),
     Page(String),
     /// The code is on its way.
@@ -61,8 +61,8 @@ enum Stands {
 pub struct State {
     open: Option<(Company, Form)>,
     key: TextEdit,
-    /// Another endpoint for the key; not asked for until wanted.
-    at: Option<()>,
+    /// Whether another endpoint for the key was asked for.
+    elsewhere: bool,
     endpoint: TextEdit,
     code: TextEdit,
     token: TextEdit,
@@ -77,7 +77,7 @@ impl Default for State {
         State {
             open: None,
             key: TextEdit::new("").secure(),
-            at: None,
+            elsewhere: false,
             endpoint: TextEdit::new(""),
             code: TextEdit::new(""),
             token: TextEdit::new("").secure(),
@@ -85,6 +85,15 @@ impl Default for State {
             copied: false,
             moved: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+impl State {
+    /// All that is typed here now.
+    pub fn typed(&self) -> String {
+        let all = [&self.key, &self.endpoint, &self.code, &self.token];
+        all.map(|t| t.text.as_str()).concat()
     }
 }
 
@@ -192,7 +201,7 @@ pub fn open(s: &mut App, c: Company, form: Form) {
     let mine = &mut s.screens.models.connect;
     mine.open = Some((c, form));
     if let (Form::Key, Some(at)) = (form, saved) {
-        mine.at = Some(());
+        mine.elsewhere = true;
         mine.endpoint = TextEdit::new(at);
     }
     s.screens.models.focus = Some(match form {
@@ -344,10 +353,11 @@ fn save_key(s: &mut App) {
         return;
     }
     let key = Secret::new(if empty { "" } else { &mine.key.text });
-    let endpoint = mine
-        .at
-        .map(|()| mine.endpoint.text.clone())
-        .unwrap_or_default();
+    let endpoint = if mine.elsewhere {
+        mine.endpoint.text.clone()
+    } else {
+        String::new()
+    };
     typed(
         s,
         &done,
@@ -363,7 +373,11 @@ fn save_key(s: &mut App) {
 fn key_changed(s: &App, c: Company) -> bool {
     let mine = &s.screens.models.connect;
     let saved = saved_at(s, c).unwrap_or_default();
-    let now = mine.at.map_or("", |()| mine.endpoint.text.trim());
+    let now = if mine.elsewhere {
+        mine.endpoint.text.trim()
+    } else {
+        ""
+    };
     let now = if c == Company::Claude && now.trim_end_matches('/') == ANTHROPIC {
         ""
     } else {
@@ -406,7 +420,7 @@ fn key_form(s: &App, cx: &mut Cx<App>, c: Company) -> Vec<El> {
         .on_submit(|s, _| save_key(s))
         .build(),
     ];
-    if mine.connect.at.is_some() {
+    if mine.connect.elsewhere {
         let own = format!("{name}'s own");
         let edit = &mine.connect.endpoint;
         let field = field(cx, AT, "Endpoint", edit, |s| {
@@ -456,7 +470,7 @@ fn key_form(s: &App, cx: &mut Cx<App>, c: Company) -> Vec<El> {
             cancel,
         ));
     foot = foot.child(el().grow(1.0));
-    if endpointed(s) && mine.connect.at.is_none() {
+    if endpointed(s) && !mine.connect.elsewhere {
         let more = kit::button(
             cx,
             "ai.key.more",
@@ -465,7 +479,7 @@ fn key_form(s: &App, cx: &mut Cx<App>, c: Company) -> Vec<El> {
             move |s: &mut App| {
                 let own = if c == Company::Claude { ANTHROPIC } else { "" };
                 let mine = &mut s.screens.models;
-                mine.connect.at = Some(());
+                mine.connect.elsewhere = true;
                 mine.connect.endpoint = TextEdit::new(own);
                 mine.focus = Some(AT.into());
             },
