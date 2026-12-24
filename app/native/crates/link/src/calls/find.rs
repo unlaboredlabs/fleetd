@@ -497,6 +497,7 @@ mod tests {
         let entry = |id: &str, name: &str| crate::book::Entry {
             id: id.into(),
             name: name.into(),
+            color: None,
             hub: "https://devbox.example".into(),
             cloud: false,
         };

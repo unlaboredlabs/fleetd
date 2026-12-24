@@ -11,7 +11,7 @@ use super::parts::{
 };
 use super::version;
 use crate::State as App;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::updates::{Ask, Step};
 use crate::theme;
 
@@ -183,7 +183,7 @@ fn foot(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let of = |what: &str, version: &str| {
         let words = format!("{what} {}", version::label(version)?);
-        Some(text(words).font(theme::sm()).color(t.quiet).selectable(true))
+        Some(text(words).font(theme::sm()).color(t.quiet).selects(t))
     };
     let pages = [
         ("Privacy policy", "https://fleetd.sh/privacy"),
