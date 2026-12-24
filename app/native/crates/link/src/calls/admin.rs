@@ -234,7 +234,7 @@ wire! {
     Usage = "UsageStatusOutput" { machines "machines": Vec<OnMachine> }
     OnMachine = "UsageStatus" { machine "machineId": String, own "breaker": Breaker, accounts "accounts": Vec<OnAccount> }
     OnAccount = "UsageAccount" { account "account": Raw, breaker "breaker": Breaker }
-    Breaker = "UsageBreaker" { state "state": Broken, until "until": Option<Time>, message "message": Option<String> }
+    Breaker = "UsageBreaker" { state "state": Broken, until "until": Option<Time>, next "checkAt": Option<Time>, message "message": Option<String> }
 
     InvitesIn = "" { invites "invites": Vec<EmailInvite> }
     EmailInvite = "AccountsInvite" { id "inviteId": String, email "email": String, role "role": Role, until "expiresAt": Time }
@@ -324,6 +324,7 @@ pub struct Github {
 pub struct Pause {
     pub machine: String,
     pub whose: Whose,
+    /// When it goes on, or is tried again.
     pub until: Option<i64>,
     pub why: Option<String>,
 }
@@ -544,7 +545,7 @@ fn pauses(all: Usage) -> Vec<Pause> {
                 out.push(Pause {
                     machine: on.machine.clone(),
                     whose,
-                    until: b.until.map(|t| t.0),
+                    until: b.until.or(b.next).map(|t| t.0),
                     why: b.message,
                 });
             }
