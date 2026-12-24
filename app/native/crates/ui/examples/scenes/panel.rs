@@ -24,7 +24,8 @@ fn bare(s: &mut State, name: &str) {
     *s = fixture::load(&name, "storefront");
 }
 
-fn answers(s: &State, name: &str) -> Vec<Heard> {
+/// What the hub answers the panel, in the fixture `FLEETD_FIXTURE` names, else in `name`.
+pub fn answers(s: &State, name: &str) -> Vec<Heard> {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or(name.into());
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
@@ -79,6 +80,14 @@ fn answers(s: &State, name: &str) -> Vec<Heard> {
                 let bot = s.open.clone().expect("a bot");
                 let items = WorkIn::wire(got).expect("work").items;
                 out.push(Heard::Also(bot, Ok(items)));
+            }
+            "orders_board" => {
+                let board = agents::BoardIn::wire(got).expect("the board");
+                out.push(Heard::Orders(s.open.clone().expect("a bot"), board.orders));
+            }
+            "agent_messages" if call.get("input").and_then(|i| i.get("taskId")).is_none() => {
+                let total = got.get("total").and_then(Json::u64).unwrap_or(0);
+                out.push(Heard::Letters(s.open.clone().expect("a bot"), total));
             }
             "order_get" => {
                 let page = agents::OrderPage::wire(got).expect("an order");

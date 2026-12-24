@@ -13,6 +13,10 @@ What is measured here, on one machine and with the same made-up data as today's 
   that show the floor. Its Rune features can be turned off one by one.
 - `probe/`: starts any X11 program and looks at it only from outside, so both apps are measured alike: when its first
   picture shows, when the last known chat does, when a pressed key changes the box, how often it draws.
+- `reach.ts`: a search over months of work, in both apps. `bun bench/reach.ts $PWD/target/reach.json`, then for this one
+  `xvfb-run -a -s "-screen 0 1920x1200x24" env FLEETD_FIXTURE=$PWD/target/reach.json target/release/probe
+  search:k:receipt -- target/release/examples/scenes --scene find-months --size 1400x900`; `search:f:receipt` is find in
+  the chat. The same probe starts today's app as `run.ts` does.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
 

@@ -2,7 +2,7 @@
 //! sight, Up and Down go from bubble to bubble, Right into a bubble's own actions and Left back, Return opens its
 //! menu, Escape goes back to writing.
 
-use link::model::{Message, Part};
+use link::model::Message;
 use rune::{El, Key, KeyEvent, Tx, el};
 
 use super::rows::{self, Row};
@@ -15,11 +15,7 @@ const DOOR: &str = "messages.door";
 
 /// The parts of a message that are drawn.
 fn shown(m: &Message) -> Vec<usize> {
-    if m.parts.is_empty() {
-        return if m.text.trim().is_empty() { Vec::new() } else { vec![0] };
-    }
-    let drawn = |p: &Part| p.block.is_some() || !p.text.trim().is_empty();
-    (0..m.parts.len()).filter(|i| drawn(&m.parts[*i])).collect()
+    bubble::lines(m).into_iter().map(|(part, _)| part).collect()
 }
 
 pub(super) fn name(message: &str, part: usize) -> String {

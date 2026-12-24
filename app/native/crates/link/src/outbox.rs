@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use crate::conn::CallError;
 use crate::json::{Json, Obj};
-use crate::model::{Author, BotId, File, Image, Message, Quote, Upload};
+use crate::model::{Author, BotId, File, Image, Mention, Message, Named, Quote, Say, Upload};
 use crate::row::id_json;
-use crate::shapes::{Piece, ReplyTo, Stored};
+use crate::shapes::{MentionIn, Piece, ReplyTo, Stored};
 use crate::store::Store;
 use crate::wire::{Time, Wire};
 use crate::{b64, wire, words};
@@ -32,6 +32,9 @@ wire! {
         /// The words it replies to, and who wrote them.
         quote "quote": Option<String>,
         by "by": Option<String>,
+        mentions "mentions": Vec<MentionIn>,
+        skills "skills": Vec<String>,
+        now "now": bool,
         files "files": Vec<Enclosed>,
         failed "failed": Option<String>,
     }
@@ -106,6 +109,9 @@ impl Out {
             .maybe(l.reply.as_ref(), |o, r| o.raw("reply", &reply_json(r)))
             .maybe(l.quote.as_deref(), |o, q| o.str("quote", q))
             .maybe(l.by.as_deref(), |o, q| o.str("by", q))
+            .raw("mentions", &names(&l.mentions, true))
+            .strs("skills", l.skills.iter().map(String::as_str))
+            .bool("now", l.now)
             .raw("files", &format!("[{}]", files.join(",")))
             .maybe(l.failed.as_deref(), |o, f| o.str("failed", f))
             .end();
@@ -127,6 +133,12 @@ impl Out {
                 text: l.quote.clone().unwrap_or_default(),
                 by: l.by.clone(),
             }),
+            mentions: l
+                .mentions
+                .iter()
+                .cloned()
+                .filter_map(MentionIn::read)
+                .collect(),
             ..Message::default()
         };
         for f in &l.files {
@@ -167,6 +179,13 @@ impl Out {
                     o.strs("attachments", f)
                 })
                 .maybe(l.reply.as_ref(), |o, r| o.raw("replyTo", &reply_json(r)))
+                .maybe((!l.mentions.is_empty()).then_some(&l.mentions), |o, all| {
+                    o.raw("mentions", &names(all, false))
+                })
+                .maybe((!l.skills.is_empty()).then_some(&l.skills), |o, all| {
+                    o.strs("skills", all.iter().map(String::as_str))
+                })
+                .maybe(l.now.then_some(()), |o, _| o.bool("now", true))
                 .maybe(time_zone().as_deref(), |o, tz| o.str("tz", tz));
             return Step::Send(id, input.end());
         };
@@ -198,6 +217,45 @@ fn reply_json(r: &ReplyTo) -> String {
         .end()
 }
 
+/// Who is named, as the hub takes it; `whole` with the names too, as they are kept here.
+fn names(all: &[MentionIn], whole: bool) -> String {
+    let one = |m: &MentionIn| {
+        let id =
+            |o: Obj, key: &str, v: &Option<String>| o.maybe(v.as_deref(), |o, v| o.str(key, v));
+        let out = Obj::new().str("kind", if m.person.is_some() { "person" } else { "bot" });
+        let out = id(out, "machineId", &m.machine);
+        let out = id(id(out, "projectId", &m.project), "personId", &m.person);
+        match whole {
+            true => id(id(out, "title", &m.title), "name", &m.name).end(),
+            false => out.end(),
+        }
+    };
+    format!("[{}]", all.iter().map(one).collect::<Vec<_>>().join(","))
+}
+
+fn kept(m: Mention) -> MentionIn {
+    let none = MentionIn {
+        machine: None,
+        project: None,
+        title: None,
+        person: None,
+        name: None,
+    };
+    match m.who {
+        Named::Bot(bot) => MentionIn {
+            machine: Some(bot.machine),
+            project: Some(bot.project),
+            title: Some(m.name),
+            ..none
+        },
+        Named::Person(id) => MentionIn {
+            person: Some(id),
+            name: Some(m.name),
+            ..none
+        },
+    }
+}
+
 /// The link's fault, not the hub's: it goes again.
 fn link_down(code: &str) -> bool {
     matches!(code, "disconnected" | "offline" | "timeout")
@@ -223,15 +281,8 @@ impl Outbox {
     }
 
     /// A message to send, or one to send again.
-    pub fn put(
-        &mut self,
-        store: &Store,
-        bot: &BotId,
-        id: String,
-        text: String,
-        reply: Option<Quote>,
-        files: Vec<Upload>,
-    ) -> Message {
+    pub fn put(&mut self, store: &Store, bot: &BotId, id: String, say: Say) -> Message {
+        let Say { text, files, .. } = say;
         let mut failed = None;
         let mut keep = |n: usize, f: &Upload| {
             if let Err(e) = store.save_file(&id, n, &f.bytes) {
@@ -255,7 +306,7 @@ impl Outbox {
             }
         });
         let files = enclosed.collect();
-        let (reply, quote, by) = match reply {
+        let (reply, quote, by) = match say.reply_to {
             Some(q) => (
                 Some(ReplyTo {
                     message: q.id,
@@ -274,6 +325,9 @@ impl Outbox {
             reply,
             quote,
             by,
+            mentions: say.mentions.into_iter().map(kept).collect(),
+            skills: say.skills,
+            now: say.now,
             files,
             failed,
         });
@@ -402,4 +456,47 @@ pub fn time_zone() -> Option<String> {
     let link = std::fs::read_link("/etc/localtime").ok()?;
     let name = link.to_str()?.split_once("zoneinfo/")?.1.to_owned();
     (name.len() <= 64).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::Temp;
+
+    /// Whom a message names, and that it can't wait, outlive a restart; the hub is told who by id alone.
+    #[test]
+    fn a_waiting_message_keeps_whom_it_names() {
+        let dir = Temp::new("outbox-names");
+        let store = Store::open(dir.0.clone());
+        let bot = |id: &str| BotId {
+            machine: "devbox".into(),
+            project: id.into(),
+        };
+        let say = Say {
+            text: "@Docs @Ada $tone".into(),
+            mentions: vec![
+                Mention {
+                    who: Named::Bot(bot("docs")),
+                    name: "Docs".into(),
+                },
+                Mention {
+                    who: Named::Person("p1".into()),
+                    name: "Ada".into(),
+                },
+            ],
+            skills: vec!["tone".into()],
+            now: true,
+            ..Say::default()
+        };
+        let told = say.mentions.clone();
+        Outbox::default().put(&store, &bot("website"), "c1".into(), say);
+        let mut kept = Outbox::load(&store);
+        assert_eq!(kept.waiting(&bot("website"))[0].mentions, told);
+        let steps = kept.steps(&store);
+        let [Step::Send(_, input)] = &steps[..] else {
+            panic!("one call");
+        };
+        let ids = r#""mentions":[{"kind":"bot","machineId":"devbox","projectId":"docs"},{"kind":"person","personId":"p1"}],"skills":["tone"],"now":true"#;
+        assert!(input.contains(ids), "{input}");
+    }
 }

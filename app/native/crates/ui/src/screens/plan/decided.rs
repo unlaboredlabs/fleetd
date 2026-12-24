@@ -493,8 +493,8 @@ fn details(s: &App, look: &Look, key: &str, bot: &BotId, one: &Thread, form: Opt
                 row()
                     .justify_end()
                     .gap(8.0)
-                    .child(one_of("Revoke…", Kind::Quiet, false))
-                    .child(one_of("Change…", Kind::Secondary, true)),
+                    .child(one_of("Change…", Kind::Secondary, true))
+                    .child(one_of("Revoke…", Kind::Quiet, false)),
             );
         }
         None => {}
@@ -541,7 +541,7 @@ fn fields(look: &Look, one: &Thread, form: &Form) -> El {
             .child(
                 parts::typing(look, edit, key, label)
                     .fill(t.bg)
-                    .min_h(56.0)
+                    .min_h(36.0)
                     .max_h(180.0)
                     .px(12.0)
                     .py(8.0)

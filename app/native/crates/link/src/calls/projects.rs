@@ -31,10 +31,16 @@ wire! {
 
     /// What a bot can be made of.
     Found = "ProjectDiscoverOutput" { best "best": Option<String>, github "github": GitHub, machines "machines": Vec<Place> }
-    GitHub = "GitHubRepos" { problem "problem": Option<Problem>, repos "repos": Vec<Remote> }
+    GitHub = "GitHubRepos" {
+        /// The machine whose GitHub CLI was asked.
+        on "ghOn": Option<String>,
+        problem "problem": Option<Problem>,
+        repos "repos": Vec<Remote>,
+    }
     Remote = "GitHubCandidate" {
         repo "repo": String,
         about "description": Option<String>,
+        pushed "pushedAt": Option<String>,
         checkouts "checkouts": Vec<Checkout>,
     }
     Checkout = "Checkout" { machine "machineId": String, project "projectId": Option<String> }
@@ -160,8 +166,6 @@ pub struct New {
     pub repos: bool,
     /// Its lead reads the repo and writes first, whatever it is made of.
     pub intro: bool,
-    /// What its lead runs on, when that isn't the workspace's own choice.
-    pub profile: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,7 +462,6 @@ impl super::Area for Area {
                 if plain || new.intro {
                     input = input.bool("intro", true);
                 }
-                let input = input.maybe(new.profile, |o, v| o.str("leadProfile", &v));
                 desk.call("project_add", &input.end(), SLOW, Tag::Made);
             }
             Ask::Add {

@@ -3,6 +3,7 @@
 mod feed;
 mod finished;
 mod frame;
+mod lanes;
 mod list;
 mod look;
 mod order;
@@ -57,10 +58,19 @@ pub struct State {
     stopped: HashSet<String>,
     /// What orders are called.
     orders: HashMap<String, String>,
+    /// The pull requests on the board of the bot on show.
+    prs: Option<(BotId, Vec<agents::Pr>)>,
+    /// How many messages a bot's agents wrote to each other, and whether the link was told to count them.
+    letters: Option<(BotId, u64)>,
+    counts: bool,
+    /// The card with the agents, over the composer.
+    card: bool,
     /// What an agent was told, over the window.
     told_open: Option<told::Open>,
     /// How wide the window is. The view knows, and the view can't change the state.
     window: Cell<f32>,
+    /// And the composer.
+    composer: Cell<f32>,
     /// It was asked for in a window that has no room for it.
     asked: Cell<bool>,
     /// How wide it was as its edge was taken hold of.
@@ -95,6 +105,7 @@ pub enum Tab {
 impl Part for State {
     fn bot(s: &mut App) {
         s.screens.panel.page = None;
+        s.screens.panel.card = false;
         s.screens.panel.agents.open.clear();
     }
 
@@ -120,6 +131,15 @@ impl Part for State {
             s.screens.panel.also = list;
             s.send(Ask::Also(list).into());
         }
+        // An older hub doesn't count them.
+        let counts = s.screens.panel.shown.is_some() && super::plan::has_letters(s);
+        if s.screens.panel.counts != counts {
+            s.screens.panel.counts = counts;
+            s.send(Ask::Letters(counts).into());
+        }
+        if s.screens.panel.card && !lanes::any(s) {
+            s.screens.panel.card = false;
+        }
         let draw = page::tick(s, list);
         let mine = &mut s.screens.panel;
         if !std::mem::take(&mut mine.fresh) && mine.due.is_none_or(|due| now < due) {
@@ -136,7 +156,7 @@ impl Part for State {
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        told::layer(s, cx)
+        told::layer(s, cx).or_else(|| lanes::card(s, cx))
     }
 
     fn on(s: &App, command: Command) -> On {
@@ -195,7 +215,12 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             mine.agents.also.insert(bot, items);
         }
         Heard::Also(_, Err(_)) => {}
-        Heard::Orders(_, orders) => mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title))),
+        Heard::Orders(bot, mut orders) => {
+            let prs = orders.iter_mut().flat_map(|o| std::mem::take(&mut o.prs)).collect();
+            mine.prs = Some((bot, prs));
+            mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title)));
+        }
+        Heard::Letters(bot, count) => mine.letters = Some((bot, count)),
         Heard::Order(id, got) => page::heard_order(s, &id, got),
         Heard::Task(id, got) => page::heard_task(s, &id, got),
         Heard::Work { thread, before, work } => {
@@ -229,7 +254,7 @@ pub(crate) fn at_work<'a>(s: &'a App, task: Option<&str>, thread: Option<&str>) 
 }
 
 /// What an agent or an order is called.
-fn name(s: &App, id: &str) -> Option<String> {
+pub(super) fn name(s: &App, id: &str) -> Option<String> {
     let mine = &s.screens.panel;
     let listed = || {
         let all = mine.agents.by.values().flatten().map(|a| &a.lane);
@@ -286,7 +311,5 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
     frame::width(s, cx)
 }
 
-/// The rows of work under way that stand over the composer; without them the chat counts the agents there.
-pub fn lanes(_: &App, _: &mut Cx<App>) -> Option<El> {
-    None
-}
+/// The capsule that stands over the composer while the bot has agents in play, and the row's key that its card stands on.
+pub use lanes::{BAND, pill};

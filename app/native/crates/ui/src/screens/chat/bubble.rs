@@ -1,11 +1,11 @@
 //! One message: who says it, what it answers, its bubbles and blocks, what stands beside them on hover.
 
-use link::model::{Author, Bot, Message, Part, Quote, Relay};
+use link::model::{Author, Block, Bot, Image, Mention, Message, Named, Part, Quote, Relay};
 use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 
-use super::markdown;
+use super::{ids, markdown};
 use super::prose::{self, Ink};
-use super::{Look, blocks, picture, reply};
+use super::{Look, blocks, picture, reply, rows};
 use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
@@ -43,9 +43,14 @@ fn who(s: &State, m: &Message, l: &Look) -> Who {
         };
     }
     let bot = s.bots.iter().find(|b| s.open.as_ref() == Some(&b.id));
-    let by = m.by.as_deref().filter(|_| m.author != Author::Lead);
+    if let (Author::Agent, Some(by)) = (&m.author, &m.by) {
+        return Who {
+            name: by.clone(),
+            face: kit::person(l.t, by, 20.0),
+        };
+    }
     Who {
-        name: by.map_or_else(|| bot.map_or(String::new(), |b| b.title.clone()), Into::into),
+        name: bot.map_or(String::new(), |b| b.title.clone()),
         face: face_of(s, l, bot, Mood::Idle, 20.0),
     }
 }
@@ -93,12 +98,9 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     } else {
         &m.parts[..]
     };
-    let shown: Vec<(usize, &Part)> = parts
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.block.is_some() || !p.text.trim().is_empty())
-        .collect();
-    for (n, (i, part)) in shown.iter().enumerate() {
+    let shown = lines(m);
+    for (n, (i, folded)) in shown.iter().enumerate() {
+        let part = &parts[*i];
         let (top, last) = (n == 0 && first, n + 1 == shown.len());
         if let Some(q) = &part.answers {
             out = out.child(answers(t, q, mine, l.wide).mt(if n > 0 { 8.0 } else { 0.0 }));
@@ -109,15 +111,17 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
             top,
             end: last && end && m.images.is_empty() && m.files.is_empty(),
             last,
+            folded: *folded,
         };
         out = out.child(line(s, m, part, &place, l));
     }
     if !m.images.is_empty() {
-        out = out.child(picture::strip(s, &m.images, l));
+        out = out.child(picture::strip(s, &m.images.iter().collect::<Vec<_>>(), l, l.wide));
     }
     for f in &m.files {
         out = out.child(files::card(s, t, f, &key, l.still));
     }
+    out = out.children(met(s, m, l));
     if m.stopped {
         out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
     }
@@ -127,12 +131,82 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     out
 }
 
+/// Under a message: the other bots it went to, or the one whose chat it came from.
+fn met(s: &State, m: &Message, l: &Look) -> Option<El> {
+    let t = l.t;
+    let mut bots = Vec::new();
+    match &m.from {
+        Some(from) if m.author == Author::Human => {
+            bots.push((from.bot.clone(), &from.title, Some(from.message.clone())));
+        }
+        Some(_) => {}
+        None => bots.extend(m.mentions.iter().filter_map(|n| match &n.who {
+            Named::Bot(bot) => Some((bot.clone(), &n.name, None)),
+            Named::Person(_) => None,
+        })),
+    }
+    if bots.is_empty() {
+        return None;
+    }
+    let says = |words: &str| text(words.to_string()).font(theme::xs()).color(t.quiet);
+    let mut out = row().flex_wrap().max_w(l.wide).items_center().gap(4.0).pt(1.0).px(8.0);
+    out = out.child(says(if m.from.is_some() { "From" } else { "Sent to" }));
+    let last = bots.len() - 1;
+    for (i, (bot, title, message)) in bots.into_iter().enumerate() {
+        let known = s.bots.iter().find(|b| b.id == bot);
+        let title = known.map_or(title, |b| &b.title);
+        let link = row()
+            .key(format!("met.{}.{i}", super::rows::key(m)))
+            .items_center()
+            .gap(4.0)
+            .px(2.0)
+            .radius(radius::XS)
+            .hover(t.hover)
+            .role("link")
+            .label(format!("Open {title}"))
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .child(super::names::bot_face(s, l, &bot, 16.0))
+            .child(says(title).truncate())
+            .on_press(move |s: &mut State, _: &mut Tx| s.open_chat(bot.clone(), message.clone()));
+        out = out.child(row().max_w_full().child(link).children((i < last).then(|| says(","))));
+    }
+    Some(out)
+}
+
 struct Place<'a> {
     key: &'a str,
     part: usize,
     top: bool,
     end: bool,
     last: bool,
+    /// How many pictures one after the other it stands for.
+    folded: usize,
+}
+
+fn image(part: &Part) -> Option<&Image> {
+    match &part.block {
+        Some(Block::Image { image, .. }) => Some(image),
+        _ => None,
+    }
+}
+
+/// The parts of a message that show, by place: the first of a row of pictures stands for all of them, so many.
+pub(super) fn lines(m: &Message) -> Vec<(usize, usize)> {
+    if m.parts.is_empty() {
+        return if m.text.trim().is_empty() { Vec::new() } else { vec![(0, 0)] };
+    }
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, part) in m.parts.iter().enumerate() {
+        let picture = image(part).is_some();
+        match out.last_mut() {
+            _ if part.block.is_none() && part.text.trim().is_empty() => {}
+            // One that answers a message of its own starts anew.
+            Some((_, n)) if *n > 0 && picture && part.answers.is_none() => *n += 1,
+            _ => out.push((i, usize::from(picture))),
+        }
+    }
+    out
 }
 
 /// A bubble or a block with what stands beside it.
@@ -142,6 +216,10 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let wide = part.block.as_ref().is_some_and(blocks::is_wide);
     let most = if l.wide < 480.0 { l.wide } else { (l.wide * 0.86).floor() };
     let body = match &part.block {
+        Some(_) if p.folded > 1 => {
+            let run: Vec<&Image> = m.parts[p.part..].iter().filter_map(image).take(p.folded).collect();
+            picture::strip(s, &run, l, most)
+        }
         Some(block) => {
             let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), m, l);
             if wide { drawn.w(l.wide) } else { drawn.max_w(most) }
@@ -261,8 +339,12 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
         );
     }
     let flips = &s.screens.chat.flips;
+    let me = |n: &Mention| n.who == Named::Person(s.me.id.clone());
+    let hailed = !m.mine && m.mentions.iter().any(me);
     let (ink, fill) = if m.mine {
         (Ink::mine(t, flips), t.accent_deep)
+    } else if hailed {
+        (Ink::page(t, flips), theme::toward(t.bubble, t.text, 0.04))
     } else {
         (Ink::page(t, flips), t.bubble)
     };
@@ -274,15 +356,14 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     } else {
         [top, big, big, foot]
     };
-    let read = if m.mine { markdown::read(&part.text) } else { markdown::read(&files::marked(&part.text)) };
+    let mut read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
+    markdown::named(&mut read, &m.mentions, &s.me.id);
+    ids::name(s, &mut read);
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
-    col()
-        .max_w(most)
-        .px(14.0)
-        .py(9.0)
-        .corners(corners)
-        .fill(fill)
+    let out = col().max_w(most).px(14.0).py(9.0).corners(corners).fill(fill);
+    let out = if hailed { out.border(1.0, t.text.alpha(0.15)) } else { out };
+    out
         .child(prose::blocks(ink, &format!("{id}."), &read, theme::body()))
         .children(reports)
 }
@@ -494,7 +575,8 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
     let body = open.then(|| {
         let mut list = col().w_full().max_w(560.0).mt(6.0).gap(6.0);
         for m in all {
-            let read = markdown::read(&m.text);
+            let mut read = markdown::said(&m.text);
+            ids::name(s, &mut read);
             let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
             let head = format!("{head} {}", words::clock(m.at, l.h24));
             list = list.child(
@@ -520,29 +602,44 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 }
 
 /// A line of the hub's own, centred and quiet.
-pub fn event(m: &Message, l: &Look) -> El {
+pub fn event(s: &State, m: &Message, l: &Look) -> El {
     let t = l.t;
     let words = match m.text.trim() {
         "" => "A request this app can't show yet. Answer it in today's fleetd app.",
         words => words,
     };
+    let mut read = markdown::said(words);
+    ids::name(s, &mut read);
+    let ink = Ink { text: t.quiet, ..Ink::page(t, &s.screens.chat.flips) };
+    let style = rune::TextStyle::new(12.0, 400.0).lh(18.0);
     row()
         .w_full()
         .pt(16.0)
         .justify_center()
         .gap(8.0)
-        .child(
-            text(words.to_string())
-                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
-                .color(t.quiet)
-                .wrap()
-                .selectable(true)
-                .max_w(480.0),
-        )
+        .child(col().max_w(480.0).child(prose::blocks(ink, &format!("{}.", rows::key(m)), &read, style)))
         .child(
             text(crate::words::clock(m.at, l.h24))
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))
                 .color(t.faint)
                 .nowrap(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_one_after_the_other_are_one_line() {
+        let picture = || Part {
+            block: Some(Block::Image { image: Image::default(), caption: String::new() }),
+            ..Part::default()
+        };
+        let says = |text: &str| Part { text: text.into(), ..Part::default() };
+        let answer = Part { answers: Some(Quote::default()), ..picture() };
+        let parts = vec![says("two"), picture(), says(" "), picture(), says("one"), picture(), answer, picture()];
+        let m = Message { parts, ..Message::default() };
+        assert_eq!(lines(&m), [(0, 0), (1, 2), (4, 0), (5, 1), (6, 2)]);
+    }
 }

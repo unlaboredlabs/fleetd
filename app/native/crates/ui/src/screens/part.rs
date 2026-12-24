@@ -126,6 +126,7 @@ impl State {
         if from != to {
             super::left(self, from);
             super::came(self, to);
+            self.screens.chat.hail |= to == Screen::Chat;
         }
     }
 }

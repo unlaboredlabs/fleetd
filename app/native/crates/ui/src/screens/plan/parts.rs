@@ -149,20 +149,29 @@ pub fn said(s: &App, bot: &BotId, words: &str, style: TextStyle, color: Color) -
         return text(plain).font(style).color(color);
     }
     let mut all = String::with_capacity(words.len() + 32);
-    let (mut spans, mut links) = (Vec::new(), Vec::new());
+    let (mut spans, mut links, mut after) = (Vec::new(), Vec::new(), None);
     for part in parts {
         let (of, id) = match part {
             Part::Words(words) => {
+                if words.starts_with(' ') && after == Some(all.len()) {
+                    all.push('\u{2009}');
+                }
                 all.push_str(&words);
                 continue;
             }
             Part::Id(of, id) => (of, id),
         };
         let (name, opens) = named(s, bot, of, id);
+        let chip = name.is_some() || opens;
+        // Its fill reaches past its letters: a thin space keeps it off the words beside it.
+        if chip && all.ends_with(' ') {
+            all.push('\u{2009}');
+        }
         let start = all.len();
         all.push_str(name.as_deref().unwrap_or(id));
         let mut link = Link::new(start..all.len(), id).help(format!("{} {id}", of.noun()));
-        if name.is_some() || opens {
+        if chip {
+            after = Some(all.len());
             spans.push(
                 Span::new(start, all.len())
                     .weight(500.0)

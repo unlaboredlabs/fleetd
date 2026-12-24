@@ -311,6 +311,65 @@ fn an_id_opens_the_decision_it_names() {
     assert!(rt.presented("decided.api.path@project").is_some());
 }
 
+/// The whole window, its panel beside the chat, with nothing but the app's own tick moving it.
+fn whole(tab: Tab, bots: &[BotId], heard: Vec<Heard>) -> Runtime<App> {
+    let one = |id: &BotId| Bot { id: id.clone(), ..Bot::default() };
+    let mut s = App {
+        bots: bots.iter().map(one).collect(),
+        known: true,
+        open: Some(bot()),
+        ..App::default()
+    };
+    heard.into_iter().for_each(|h| super::heard(&mut s, h));
+    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+    rt.window_focus(true);
+    ticks(&mut rt, 0.0);
+    rt.update(|s, tx| go(s, Place::Tab(bot(), tab), tx));
+    ticks(&mut rt, 1.0);
+    rt
+}
+
+fn ticks(rt: &mut Runtime<App>, from: f64) {
+    for i in 0..4 {
+        let now = from + f64::from(i) * 0.2;
+        rt.update_if(|s, tx| crate::poll(s, now, tx));
+        rt.frame(now);
+    }
+}
+
+#[test]
+fn a_decision_named_in_the_plan_opens_among_the_decisions() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
+    assert!(rt.presented("plan.todo.1").is_some());
+    rt.update(|s, tx| show_decision(s, &bot(), "D1", tx));
+    ticks(&mut rt, 2.0);
+    assert!(rt.presented("decided.api.path@project").is_some());
+    // Gone back to later, History begins with what happened.
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::Plan), tx));
+    ticks(&mut rt, 3.0);
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::History), tx));
+    ticks(&mut rt, 4.0);
+    assert!(rt.presented("decided.api.path@project").is_none());
+}
+
+#[test]
+fn another_bot_shows_its_own_rows() {
+    let other = BotId { project: "billing".into(), ..bot() };
+    let theirs = read(r#"{"items":[{"id":1,"text":"Send the invoices","state":"doing"}]}"#);
+    let ours = read(r#"{"items":[{"id":1,"text":"Ship the shop","state":"doing"}]}"#);
+    let heard = vec![Heard::List(bot(), Ok(ours)), Heard::List(other.clone(), Ok(theirs))];
+    let mut rt = whole(Tab::Plan, &[bot(), other.clone()], heard);
+    let shows = |rt: &Runtime<App>, words: &str| {
+        let all = rt.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words))
+    };
+    assert!(shows(&rt, "Ship the shop"));
+    rt.update(|s, _| s.open_chat(other.clone(), None));
+    ticks(&mut rt, 2.0);
+    assert!(shows(&rt, "Send the invoices"));
+    assert!(!shows(&rt, "Ship the shop"));
+}
+
 #[test]
 fn a_line_of_history_opens_its_message_further_back() {
     let letters = |from: u64, n: u64, more: bool| -> link::calls::plan::Letters {
