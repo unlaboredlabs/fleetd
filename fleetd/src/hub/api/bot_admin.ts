@@ -7,6 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { allows } from "../auth/allows.ts";
 import { requester } from "../leads/inputs.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
 import { isHuman } from "./grants.ts";
@@ -62,8 +63,8 @@ export function requireBotAdmin(hub: Hub, caller: Caller, r: ProjectRef, setting
 /** Display recipients, orders and unattended work confer no admin role. */
 export function requireLeadForAdmin(hub: Hub, r: ProjectRef, setting: BotSetting): PersonRef {
   const person = requester(hub, r);
-  if (!person || !isAdminPerson(hub, person.personId)) throw botAdminRefusal(setting);
-  return person;
+  if (person && isAdminPerson(hub, person.personId)) return person;
+  throw ownTurn(hub, r, undefined, (p) => isAdminPerson(hub, p.personId)) ?? botAdminRefusal(setting);
 }
 
 /**

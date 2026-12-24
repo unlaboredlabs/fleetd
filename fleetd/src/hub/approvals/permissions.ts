@@ -423,6 +423,10 @@ async function checked(
     await answerByRule(a, project, machine, threadId, prompt, ALLOW);
     return;
   }
+  if ("later" in verdict) {
+    await answerByRule(a, project, machine, threadId, prompt, deny(verdict.later));
+    return;
+  }
   const note = verdict.note;
   if (note.verdict === "go") {
     await go(a, project, machine, threadId, prompt, action, "checker", note.reason);

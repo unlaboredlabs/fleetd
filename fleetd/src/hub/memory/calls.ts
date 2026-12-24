@@ -9,6 +9,7 @@ import type { MemoryChange, MemoryScope, PersonId, PersonRef, ProjectRef, Rememb
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { requester } from "../leads/inputs.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../leads/seams.ts";
@@ -65,6 +66,8 @@ function whose(hub: Hub, caller: LeadCaller, scope: MemoryScope): PersonId | und
   const you = refresh ? refreshYou(hub.db, r) : caller.agent.kind === "lead" ? youForTurn(hub, r) : { kind: "nobody" as const };
   if (you.kind === "person") return you.person;
   if (you.kind === "shared") return undefined;
+  const own = refresh || caller.agent.kind !== "lead" ? undefined : ownTurn(hub, r);
+  if (own) throw own;
   throw new ToolError(
     "invalid",
     "User memory is each person's own, and no one person's message is behind this turn.",
