@@ -8,6 +8,7 @@ mod code;
 mod dialog;
 pub mod field;
 mod keycap;
+pub(crate) mod light;
 pub mod menu;
 pub(crate) mod toast;
 
