@@ -288,14 +288,9 @@ pub fn on(s: &State, command: Command) -> On {
     }
 }
 
-/// The bots as the sidebar shows them, without the ones the person hid.
+/// The bots as the sidebar shows them.
 fn sidebar(s: &State) -> impl Iterator<Item = &link::model::Bot> {
-    let hidden: &[BotId] = s
-        .sections
-        .iter()
-        .find(|section| section.id == HIDDEN)
-        .map_or(&[], |section| &section.bots);
-    s.bots.iter().filter(move |bot| !hidden.contains(&bot.id))
+    crate::shell::order::shown(s).into_iter()
 }
 
 /// The next bot from the open one that `takes` accepts, around the end.

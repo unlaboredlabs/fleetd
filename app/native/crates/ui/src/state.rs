@@ -20,6 +20,7 @@ pub struct State {
     pub me: Person,
     pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
+    known: bool,
     pub open: Option<BotId>,
     /// The open chat, oldest first, ordered by `seq`.
     pub messages: Vec<Message>,
@@ -28,6 +29,10 @@ pub struct State {
     pub drafts: BTreeMap<BotId, String>,
     /// The menu that is open, over everything.
     pub menu: Option<crate::kit::Menu>,
+    /// What just happened, said once at the window's corner.
+    pub toast: Option<crate::kit::Toast>,
+    /// How the sidebar stands.
+    pub shell: crate::shell::Shell,
     /// To the link; `None` in tests and scenes.
     pub link: Option<Sender<Command>>,
 }
@@ -37,6 +42,11 @@ impl State {
         if let Some(link) = &self.link {
             let _ = link.send(command);
         }
+    }
+
+    /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
+    pub fn known(&self) -> bool {
+        self.known
     }
 
     /// Shows a bot's chat, at a message when one is named.
@@ -63,7 +73,10 @@ impl State {
                 self.me = me;
             }
             Event::Sections(sections) => self.sections = sections,
-            Event::Bots(bots) => self.bots = bots,
+            Event::Bots(bots) => {
+                self.bots = bots;
+                self.known = true;
+            }
             Event::Opened(bot) => self.open = Some(bot),
             Event::Page {
                 bot,
@@ -88,6 +101,7 @@ impl State {
                     m.text.push_str(&append);
                 }
             }
+            Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Card(heard) => self.cards.apply(heard),
             _ => {}
         }
