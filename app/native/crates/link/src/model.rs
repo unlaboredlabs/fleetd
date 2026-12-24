@@ -31,6 +31,28 @@ pub struct Workspace {
     pub color: String,
 }
 
+/// What goes with the fleetd account when it is deleted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountTakes {
+    /// The workspaces only this person is in.
+    pub deletes: Vec<Taken>,
+    /// Those the person leaves.
+    pub leaves: Vec<String>,
+    /// Those with others in them and no other owner: while there is one, nothing is deleted.
+    pub blocked: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Taken {
+    pub name: String,
+    pub plan: Option<String>,
+    /// Paid for and not used, in cents.
+    pub credits: i64,
+    pub refundable: bool,
+    /// Whether it ever paid, as far as the cloud says.
+    pub paid: Option<bool>,
+}
+
 /// Those a workspace can have, by the names today's app keeps them under.
 pub const COLORS: [&str; 6] = ["blue", "green", "amber", "rose", "violet", "slate"];
 
@@ -488,6 +510,9 @@ pub enum Event {
         current: String,
         me: Person,
     },
+    AccountTakes(Result<AccountTakes, Trouble>),
+    /// Why the account is still there. Without a reason it is gone, and its workspaces with it.
+    AccountDeleted(Option<Trouble>),
     /// How `Command::Label` went, for which workspace: why it is as it was.
     Labelled(String, Option<Trouble>),
     /// The person's own sections, whole.
@@ -585,6 +610,16 @@ pub enum Command {
     SignOut,
     /// The same with nothing said to the hub, for one that refused the key or is gone.
     Forget,
+    /// `SignOut` of any one workspace, on show or not. Of the account's it takes this one alone; the account goes with
+    /// its last.
+    Remove(String),
+    /// Out of the fleetd account and every workspace it brought, whichever is on show. The others stay.
+    AccountOut,
+    /// What deleting the fleetd account would take, asked anew each time: `Event::AccountTakes`.
+    AccountLook,
+    /// Deletes the fleetd account for good. It is the person's address, typed again: the cloud checks it.
+    /// `Event::AccountDeleted` answers.
+    AccountDelete(String),
     /// Try now: the person asked, the computer woke, or its network changed.
     Retry,
     Woke,

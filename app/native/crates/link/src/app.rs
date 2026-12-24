@@ -16,7 +16,9 @@ use crate::conn::{self, CallError, Io, Owner, Target, Turn};
 use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{self, tries};
-use crate::model::{COLORS, Command, Conn, Event, PairStart, Person, SignInStep, Trouble};
+use crate::model::{
+    AccountTakes, COLORS, Command, Conn, Event, PairStart, Person, SignInStep, Trouble,
+};
 use crate::net::{Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
@@ -58,6 +60,9 @@ enum Did {
     Finished(Result<Account, Trouble>),
     /// A workspace's new name and colour, taken or not where it is named.
     Label(String, String, String, Result<(), Trouble>),
+    Takes(Result<AccountTakes, Trouble>),
+    /// The cloud has deleted the account, or why it hasn't.
+    Deleted(Result<(), Trouble>),
     /// What the cloud calls the workspace now.
     Name(String, String),
     /// The keyring asks the person for its password, or is done asking.
@@ -124,8 +129,8 @@ enum SignIn {
 enum Go {
     /// Connects anew: another workspace, another key, or the person asked.
     Dial,
-    /// This workspace leaves the app; `tell`: its key is given back.
-    Out { tell: bool },
+    /// These workspaces leave the app, the one on show among them (`App::leave`).
+    Out { ids: Vec<String>, tell: bool },
 }
 
 struct App {
@@ -152,6 +157,11 @@ fn cloud(book: &Book, config: &Option<Config>) -> Event {
         available: config.is_some(),
         email: book.email.clone(),
     }
+}
+
+fn no_account() -> Trouble {
+    let message = "No workspace of a fleetd account is in this app.";
+    trouble("", message, "Sign in first.")
 }
 
 fn none_on_show(emit: &dyn Fn(Event)) {
@@ -324,7 +334,7 @@ impl App {
             }
         }
         match self.go.take() {
-            Some(Go::Out { tell }) => self.out(tell),
+            Some(Go::Out { ids, tell }) => self.drop(&ids, tell),
             Some(Go::Dial) | None => self.after(),
         }
     }
@@ -347,20 +357,30 @@ impl App {
         self.open(true);
     }
 
-    /// Out of the workspace on show; for one of the cloud account, out of the account and all it brought.
-    fn out(&mut self, tell: bool) {
-        let Some(entry) = self.book.now().cloned() else {
+    /// Has these workspaces leave the app; `tell`: their keys are given back. The one on show goes once its connection
+    /// has ended.
+    fn leave(&mut self, ids: Vec<String>, tell: bool) {
+        if ids.contains(&self.book.current) {
+            self.go = Some(Go::Out { ids, tell });
             return;
-        };
-        let all = tell && entry.cloud;
-        let ids: Vec<String> = self
-            .book
-            .all
-            .iter()
-            .filter(|e| e.id == entry.id || all && e.cloud)
-            .map(|e| e.id.clone())
-            .collect();
+        }
         self.drop(&ids, tell);
+        if let Some(space) = &mut self.space {
+            space.news = true;
+        }
+    }
+
+    /// The account's workspaces.
+    fn brought(&self) -> Vec<String> {
+        let all = self.book.all.iter().filter(|e| e.cloud);
+        all.map(|e| e.id.clone()).collect()
+    }
+
+    /// Where the account is asked about itself: at any workspace of it.
+    fn account(&self) -> Option<String> {
+        let now = self.book.now().filter(|e| e.cloud);
+        let one = now.or_else(|| self.book.all.iter().find(|e| e.cloud))?;
+        Some(one.hub.clone())
     }
 
     /// Takes workspaces out: from the window and the disk at once, then, behind it, their keys off their hubs.
@@ -441,8 +461,38 @@ impl App {
                 }
             }
             Command::Label { id, name, color } => self.label(id, &name, color),
-            Command::SignOut => self.go = Some(Go::Out { tell: true }),
-            Command::Forget => self.go = Some(Go::Out { tell: false }),
+            Command::SignOut => match self.book.now() {
+                Some(entry) if entry.cloud => self.leave(self.brought(), true),
+                Some(entry) => self.leave(vec![entry.id.clone()], true),
+                None => {}
+            },
+            Command::Forget => {
+                if let Some(entry) = self.book.now() {
+                    self.leave(vec![entry.id.clone()], false);
+                }
+            }
+            Command::Remove(id) => {
+                if self.book.all.iter().any(|e| e.id == id) {
+                    self.leave(vec![id], true);
+                }
+            }
+            Command::AccountOut => self.leave(self.brought(), true),
+            Command::AccountLook => match self.account() {
+                Some(at) => {
+                    let dir = self.dir.clone();
+                    let look = move || Did::Takes(cloud::takes(&dir, &at));
+                    self.handle.aside("account", look);
+                }
+                None => self.say(Event::AccountTakes(Err(no_account()))),
+            },
+            Command::AccountDelete(email) => match self.account() {
+                Some(at) => {
+                    let dir = self.dir.clone();
+                    let delete = move || Did::Deleted(cloud::delete(&dir, &at, &email));
+                    self.handle.aside("account", delete);
+                }
+                None => self.say(Event::AccountDeleted(Some(no_account()))),
+            },
 
             Command::PairLook => {
                 let keys = self.keys.clone();
@@ -711,6 +761,13 @@ impl App {
             }
             Did::Label(id, _, _, Err(why)) => self.say(Event::Labelled(id, Some(why))),
             Did::Name(id, name) => self.relabel(&id, &name, None),
+            Did::Takes(it) => self.say(Event::AccountTakes(it)),
+            Did::Deleted(Err(why)) => self.say(Event::AccountDeleted(Some(why))),
+            Did::Deleted(Ok(())) => {
+                self.say(Event::AccountDeleted(None));
+                // Its keys have ended already: nobody is left to give them back to.
+                self.leave(self.brought(), false);
+            }
             Did::Asks(now) => self.say(Event::KeyringAsks(now)),
             Did::Finished(result) => {
                 self.signing = None;

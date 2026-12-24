@@ -95,6 +95,36 @@ impl Trial {
         })
     }
 
+    /// Nothing of `id` is left on this computer, its key, on a thread, last.
+    fn gone(&mut self, id: &str) {
+        assert!(!self.home.0.join("w").join(id).exists(), "{id}: its folder");
+        let book = fs::read_to_string(self.home.0.join("workspaces")).unwrap();
+        assert!(!book.contains(&format!(r#""id":"{id}""#)), "{id}: its line");
+        let key = self.home.0.join("keys").join(id);
+        self.until(|_| !key.exists());
+    }
+
+    fn whole(&self, id: &str) {
+        assert!(
+            self.home.0.join("w").join(id).join("kept").exists(),
+            "{id}: its folder"
+        );
+        assert!(self.home.0.join("keys").join(id).exists(), "{id}: its key");
+        assert!(Book::read(&self.home.0).all.iter().any(|e| e.id == id));
+    }
+
+    fn email(&self) -> Option<String> {
+        Book::read(&self.home.0).email
+    }
+
+    /// What follows a connection that has ended.
+    fn goes(&mut self) {
+        match self.app.go.take() {
+            Some(Go::Out { ids, tell }) => self.app.drop(&ids, tell),
+            _ => panic!("the one on show stays"),
+        }
+    }
+
     fn names(&self) -> Vec<(String, String)> {
         let all = Book::read(&self.home.0).show(false);
         all.into_iter().map(|w| (w.name, w.color)).collect()
@@ -148,4 +178,101 @@ fn the_clouds_is_named_there_first_and_a_refusal_changes_nothing() {
     let asked = asked.join().unwrap();
     assert!(asked[1].starts_with("POST /accounts/v1/team HTTP/1.1\r\n"));
     assert!(asked[1].ends_with(r#"{"name":"Shop"}"#));
+}
+
+#[test]
+fn one_that_is_not_on_show_leaves_nothing_behind_and_touches_no_other() {
+    let all = [
+        ("a", PAIRED, true),
+        ("b", PAIRED, true),
+        ("c", PAIRED, false),
+    ];
+    let mut t = Trial::new("remove", &all, None);
+    t.ask(Command::Remove("b".into()));
+    assert!(t.app.go.is_none(), "the one on show stays connected");
+    t.gone("b");
+    t.whole("a");
+    t.whole("c");
+    assert_eq!(t.email().as_deref(), Some("ada@example.com"));
+    let told = t.said(|e| match e {
+        Event::Workspaces { all, current, .. } => Some((all.len(), current.clone())),
+        _ => None,
+    });
+    assert_eq!(told, Some((2, "a".into())));
+    t.ask(Command::Remove("b".into()));
+    t.ask(Command::Remove("a".into()));
+    t.goes();
+    t.gone("a");
+    t.gone(SESSION);
+    assert_eq!(t.email(), None, "the account goes with its last workspace");
+    t.whole("c");
+}
+
+#[test]
+fn out_of_the_account_its_session_ends_and_a_paired_workspace_stays() {
+    let (at, asked) = served(vec![OK.into()]);
+    let config = Config::new(&at, "client", true);
+    let all = [
+        ("own", PAIRED, false),
+        ("a", PAIRED, true),
+        ("b", PAIRED, true),
+    ];
+    let mut t = Trial::new("out", &all, config);
+    t.ask(Command::AccountOut);
+    t.gone("a");
+    t.gone("b");
+    t.gone(SESSION);
+    assert_eq!(t.email(), None);
+    t.whole("own");
+    let asked = asked.join().unwrap();
+    assert!(asked[0].starts_with("POST /v1/app/sign-out "));
+    assert!(asked[0].ends_with(r#"{"sessionId":"session-1"}"#));
+    let said = t.said(|e| match e {
+        Event::Cloud { email, .. } => Some(email.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        said,
+        Some(None),
+        "the window hears that nobody is signed in"
+    );
+}
+
+#[test]
+fn an_account_is_deleted_there_first_and_a_refusal_takes_nothing() {
+    let takes = r#"{"email":"ada@example.com","deletes":[],"leaves":["Docs"],"blocked":[]}"#;
+    let takes = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{takes}").into_bytes();
+    let (at, asked) = served(vec![takes, refusal(), OK.into()]);
+    let mut t = Trial::new("delete", &[("own", PAIRED, false), ("a", &at, true)], None);
+    t.ask(Command::AccountLook);
+    let takes = |t: &Trial| {
+        t.said(|e| match e {
+            Event::AccountTakes(it) => Some(it.clone()),
+            _ => None,
+        })
+    };
+    t.until(|t| takes(t).is_some());
+    assert_eq!(takes(&t).unwrap().unwrap().leaves, ["Docs"]);
+    let deleted = |t: &Trial| {
+        t.said(|e| match e {
+            Event::AccountDeleted(why) => Some(why.clone()),
+            _ => None,
+        })
+    };
+    t.ask(Command::AccountDelete("ada@example.org".into()));
+    t.until(|t| deleted(t).is_some());
+    assert!(deleted(&t).unwrap().is_some());
+    t.whole("a");
+    t.whole("own");
+    assert!(t.home.0.join("keys").join(SESSION).exists() && t.email().is_some());
+    t.said.lock().unwrap().clear();
+    t.ask(Command::AccountDelete(" ada@example.com ".into()));
+    t.until(|t| deleted(t).is_some());
+    assert_eq!(deleted(&t), Some(None));
+    t.gone("a");
+    t.gone(SESSION);
+    t.whole("own");
+    let asked = asked.join().unwrap();
+    assert!(asked[2].starts_with("POST /accounts/v1/account/delete "));
+    assert!(asked[2].ends_with(r#"{"email":"ada@example.com"}"#));
 }
