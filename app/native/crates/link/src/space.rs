@@ -59,6 +59,8 @@ pub enum Tag {
     Image(String),
     Save(BotId, String, PathBuf, u64),
     Stop(BotId),
+    StartNow(BotId),
+    Restart(BotId),
     Work(BotId),
     Agents(BotId, Vec<model::Order>),
     /// A call made through a `Handle`; the requests' list is read by the rows too.
@@ -356,6 +358,18 @@ impl Space {
                     .str("clientRequestId", &random_id())
                     .end();
                 io.call("chat_stop", &input, CALL_TIMEOUT, Tag::Stop(bot));
+            }
+            Command::StartNow(bot) => {
+                let input = format!(r#"{{"projectRef":{}}}"#, id_json(&bot));
+                io.call("chat_start_now", &input, CALL_TIMEOUT, Tag::StartNow(bot));
+            }
+            Command::Restart(bot) => {
+                let input = Obj::new()
+                    .str("machineId", &bot.machine)
+                    .str("projectId", &bot.project)
+                    .raw("leadRestart", "true")
+                    .end();
+                io.call("project_set", &input, CALL_TIMEOUT, Tag::Restart(bot));
             }
             Command::Send {
                 bot,
@@ -1008,6 +1022,20 @@ impl Space {
                 if let Err(e) = answer {
                     self.say(Event::NotStopped(bot, e.message));
                 }
+            }
+            Tag::StartNow(bot) => {
+                let result = answer.map_err(|e| e.message).map(|json| {
+                    let started = json.get("started").is_some_and(|v| v.raw() == "true");
+                    let next = json.get("next").and_then(Json::str);
+                    let next = next.map(|n| n.trim().to_string());
+                    let next = next.filter(|n| !n.is_empty());
+                    (!started).then(|| next.unwrap_or_else(|| "Nothing to retry".into()))
+                });
+                self.say(Event::Asked(bot, result));
+            }
+            Tag::Restart(bot) => {
+                let result = answer.map(|_| None).map_err(|e| e.message);
+                self.say(Event::Asked(bot, result));
             }
             Tag::Work(bot) => {
                 let Some(board) = answer.ok().and_then(Board::wire) else {

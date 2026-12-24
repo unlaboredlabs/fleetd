@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::approvals::Item;
 use link::json::Json;
-use link::model::{Author, Bot, BotId, Command, Event, File, Message};
+use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
 use link::wire::Wire;
 use rune::{Env, Runtime};
 use ui::State;
@@ -208,6 +208,7 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
             id: format!("m{seq}"),
             seq,
             mine,
+            author: if mine { Author::Human } else { Author::Lead },
             text: "Words".into(),
             ..Message::default()
         }),
@@ -217,6 +218,10 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         link: Some(link),
         ..State::default()
     };
+    s.apply(Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    }));
     s.apply(bots(true));
     s.apply(Event::Opened(id.clone()));
     s.apply(says(1, false));
@@ -252,11 +257,8 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         &mut rt,
         vec![Event::NotStopped(id.clone(), "Offline".into())]
     ));
-    // Its word lies over the button: the first press takes that away.
+    // Its word stands clear of the button.
     assert!(rt.state.toast.is_some());
-    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
-    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
-    rt.frame(0.6);
     rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
     rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
     rt.frame(0.1);
@@ -276,6 +278,10 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
     };
     let rise = |still: bool| {
         let mut s = State::default();
+        s.apply(Event::Conn(Conn::Live {
+            hub: String::new(),
+            protocol: link::PROTOCOL,
+        }));
         s.apply(Event::Bots(vec![Bot {
             id: bot(),
             working: true,

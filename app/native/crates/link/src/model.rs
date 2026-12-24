@@ -575,6 +575,8 @@ pub enum Event {
     Heard(calls::Heard),
     /// The bot's turn goes on: it couldn't be asked to stop, in words to show.
     NotStopped(BotId, String),
+    /// What `Command::StartNow` or `Restart` came to: it goes, why it can't in the hub's words, or why it wasn't asked.
+    Asked(BotId, Result<Option<String>, String>),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -639,6 +641,10 @@ pub enum Command {
     },
     /// Stop the lead's turn.
     Stop(BotId),
+    /// A start that waits for its next try goes now.
+    StartNow(BotId),
+    /// Start the lead again; its chat and its work stay.
+    Restart(BotId),
     /// Show this chat: its stored page first, then the hub's, then its live words.
     Open(BotId),
     /// The page before `seq`.

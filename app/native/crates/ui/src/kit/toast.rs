@@ -4,6 +4,7 @@ use rune::{Cx, El, IntoPressHandler, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
+use crate::screens::{self, Screen};
 use crate::theme::{self, Weight, radius};
 
 pub struct Toast {
@@ -14,6 +15,8 @@ pub struct Toast {
 }
 
 const STAYS: f64 = 6.0;
+/// The composer's room at the chat's end, with one line in it.
+const COMPOSER: f32 = 76.0;
 
 impl Toast {
     pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {
@@ -76,6 +79,8 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .child(row().h(20.0).items_center().child(dot(t.quiet, 6.0)))
         .child(words)
         .transition(theme::pop(cx.is_reduced_motion()));
+    // Over the composer, never on its Send and Stop.
+    let chat = s.open.is_some() && screens::shown(s) == Screen::Chat;
     Some(
         col()
             .key("toasts")
@@ -83,6 +88,7 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .w(w)
             .h(h)
             .padding(16.0)
+            .pb(if chat { COMPOSER } else { 16.0 })
             .items_end()
             .justify_end()
             .child(t.menu_lift(card)),
