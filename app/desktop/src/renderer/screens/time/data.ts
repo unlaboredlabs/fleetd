@@ -497,6 +497,8 @@ export interface Linked {
   readonly check?: string;
   /** Exactly these spans, as a finding or the critical path names them. */
   readonly spanIds?: readonly number[];
+  /** They are the compared period's steps: a finding that fired only then. */
+  readonly before?: boolean;
   /** Spans already lit on the timeline: listed from here, never asked again by rule or kind. */
   readonly ids?: ReadonlySet<number>;
   /** When the list was opened: a hub answer read before then may describe a wait that has since ended. */
@@ -562,6 +564,7 @@ export const useLinked = (
   const role = query.breakdown.filters?.role;
   const input = {
     ...spansInput(query, undefined),
+    ...(linked?.before === true ? query.insights.compare : undefined),
     ...(linked?.rule === undefined ? {} : { rule: linked.rule }),
     ...(linked?.kinds === undefined || linked.kinds.length === 0 ? {} : { kinds: [...linked.kinds] }),
     ...(linked?.label === undefined ? {} : { label: linked.label }),

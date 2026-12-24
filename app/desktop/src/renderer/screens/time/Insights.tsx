@@ -60,7 +60,7 @@ export function Insights({ insights, compare, everyRole, onLinked, dimmed }: Ins
         {insights.map((ins, ix) => {
           // A title is plain text: the hub's backticks only mark code inside the message.
           const n = ins.spanIds.length;
-          const linked: Linked = { title: capitalized(ins.message).replace(/`/gu, ""), rule: ins.rule, ...(n === 0 ? {} : { spanIds: ins.spanIds }) };
+          const linked: Linked = { title: capitalized(ins.message).replace(/`/gu, ""), rule: ins.rule, ...(n === 0 ? {} : { spanIds: ins.spanIds }), ...(ins.firedIn === "compare" ? { before: true } : {}) };
           const fired = ins.firedIn === undefined ? undefined : FIRED[ins.firedIn];
           return (
             <li key={`${ins.rule}-${ix}`} className={cx(s.insight)}>

@@ -16,7 +16,7 @@ import { UiProvider } from "../../ui";
 import { TimeScreen } from "./TimeScreen";
 import { FIXTURE_ORDER, fixtureAnswers } from "./fixture";
 import type { Filters } from "./filters";
-import type { Span, TimeBreakdownInput, TimeBreakdownOutput, TimeInsightsOutput, TimeSpansInput, TimeSpansOutput } from "./types";
+import type { Span, TimeBreakdownInput, TimeBreakdownOutput, TimeInsightsInput, TimeInsightsOutput, TimeSpansInput, TimeSpansOutput } from "./types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Away from UTC, so a UTC day shown as the reader's own fails here.
@@ -415,6 +415,28 @@ it("asks for the picked role's findings and exactly the steps each one names", a
   await h.answer(list, answerOf([step(4, 1_000), step(5, 2_000), step(9, 3_000)], { role: "reviewer" }));
   expect(sheet()).toContain("2 steps");
   expect(sheet()).not.toContain("every role");
+});
+
+it("lists a finding of the period before from that period, and the others from the picked one", async () => {
+  const h = createHarness();
+  h.render({ now: NOW_0, initialFilters: { range: "week", compare: true } });
+  await h.connect();
+  await pickTab("Insights");
+  const asked = h.take("time_insights");
+  const { since, compare } = asked.input as TimeInsightsInput;
+  const finding = { rule: "repeat_no_change", message: "`npm test` ran again", numbers: [], compare: [] } as const;
+  await h.answer(asked, { insights: [{ ...finding, spanIds: [4, 9], firedIn: "compare" }, { ...finding, spanIds: [12], firedIn: "both" }] });
+
+  await press((b) => b.textContent === "Show 2 steps");
+  const list = h.take("time_spans");
+  expect(list.input).toMatchObject({ ids: [4, 9], since: compare?.since, until: compare?.until });
+  await h.answer(list, answerOf([step(4, 1_000), step(9, 3_000)]));
+  expect(sheet()).toContain("2 steps");
+
+  await press((b) => b.textContent === "Show 1 step");
+  const now = h.take("time_spans");
+  expect(now.input).toMatchObject({ ids: [12], since });
+  expect((now.input as TimeSpansInput).until).toBeUndefined();
 });
 
 it("says so when an older workspace sends every role's findings or steps", async () => {
