@@ -420,8 +420,8 @@ pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
     });
 }
 
-/// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
-/// it is.
+/// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
+/// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -429,7 +429,8 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.screens.chat.goto.take() else {
         return;
     };
-    if s.messages.iter().any(|m| m.id == id) {
+    let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
+    if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
         show(s, &id, tx);
     } else if s.more {
         older(s);

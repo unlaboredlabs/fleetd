@@ -6,10 +6,11 @@ use std::hash::Hash;
 use link::calls::plan::refs::{self, Kind as Of, Part};
 use link::model::{BotId, Conn};
 use rune::{
-    Align, Color, Cx, El, GrowthSpec, Icon, Link, LinkPaint, PointerPress, ScrollSpec, Span, TextStyle, Tx, col, el,
-    memo, rich, row, text,
+    Align, Color, Cx, El, GrowthSpec, Icon, Link, LinkPaint, PointerPress, ScrollSpec, Span, TextEdit, TextStyle, Tx,
+    col, el, memo, rich, row, text, text_input,
 };
 
+use super::pages::Older;
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{self, Button, Item, Kind, Menu, dot, item};
@@ -64,19 +65,27 @@ pub fn live(s: &App) -> bool {
     matches!(s.conn, Conn::Live { .. })
 }
 
+/// What a list is made of.
+pub trait Row {
+    fn key(&self) -> String;
+    /// It holds a field, which changes without the rest: drawn anew each time.
+    fn typed(&self) -> bool {
+        false
+    }
+}
+
 /// One list that scrolls, as long as it likes: only the rows in sight are built. The arrows go through its rows, Tab
 /// into what one holds.
-pub fn list<R: 'static>(
+pub fn list<R: Row + 'static>(
     key: &str,
     label: &str,
     look: Look,
     s: &App,
     rows: fn(&App) -> &[R],
-    name: fn(&R) -> String,
     draw: impl Fn(&App, &R, &str, &Look) -> El + 'static,
 ) -> El {
     let version = s.screens.plan.version;
-    let named = move |s: &App, i: usize| rows(s).get(i).map_or(String::new(), name);
+    let named = move |s: &App, i: usize| rows(s).get(i).map_or(String::new(), Row::key);
     let rows = col()
         .key(format!("{key}.rows"))
         .w_full()
@@ -93,7 +102,10 @@ pub fn list<R: 'static>(
                 let Some(one) = rows(s).get(i) else {
                     return el();
                 };
-                let key = name(one);
+                let key = one.key();
+                if one.typed() {
+                    return draw(s, one, &key, &look).key(key).w_full();
+                }
                 memo(key.clone(), (version, look.env()), || {
                     draw(s, one, &key, &look).w_full()
                 })
@@ -337,6 +349,114 @@ pub fn chevron(look: &Look, open: bool) -> El {
     icon(&icons::CHEVRON_RIGHT, 12.0, look.t.faint)
         .icon_rotation(turn)
         .motion(TRAVEL)
+}
+
+/// A day over what came in it.
+pub fn day(look: &Look, at: i64) -> El {
+    row().role("heading").pt(12.0).pb(4.0).px(8.0).child(
+        text(words::day_word(at, look.now))
+            .font(theme::xs().strong())
+            .color(look.t.quiet),
+    )
+}
+
+/// When, at a row's end.
+pub fn clock(look: &Look, at: i64) -> El {
+    text(words::clock(at, look.h24))
+        .font(figures(theme::xs()))
+        .color(look.t.faint)
+        .help(look.whole(at))
+}
+
+/// A line of quiet words that is cut.
+pub fn cut(words: impl Into<String>, style: TextStyle, color: Color) -> El {
+    let words = words.into();
+    text(words.clone())
+        .font(style)
+        .color(color)
+        .truncate()
+        .min_w(0.0)
+        .help_when_truncated(words)
+}
+
+/// "Fix the login → Test the login": each name keeps its beginning where there is no room for all.
+pub fn route(words: &str, style: TextStyle, color: Color) -> El {
+    // "the bot" cut in half says less than the letter it saves.
+    let name = |words: &str| match words.chars().count() {
+        ..=10 => text(words.to_string()).font(style).color(color),
+        _ => cut(words, style, color).shrink(),
+    };
+    let mut out = row().gap(4.0).min_w(0.0);
+    let mut rest = words;
+    while let Some((at, arrow)) = rest.char_indices().find(|(_, c)| matches!(c, '→' | '↔')) {
+        out = out
+            .child(name(rest[..at].trim_end()))
+            .child(text(arrow.to_string()).font(style).color(color));
+        rest = rest[at + arrow.len_utf8()..].trim_start();
+    }
+    out.child(name(rest))
+}
+
+/// A row's own verb, in the words' own size.
+pub fn act(
+    look: &Look,
+    key: String,
+    label: &str,
+    press: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    let t = look.t;
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_group_item(false)
+        .px(4.0)
+        .radius(radius::XS)
+        .hover(t.hover)
+        .focus_ring(2.0, 0.0, t.focus)
+        .on_press(press)
+        .child(text(label.to_string()).font(theme::xs()).color(t.link))
+}
+
+/// The last row of a list that has older ones to read: seeing it reads them.
+pub fn end(look: &Look, older: &Older, all: &str, load: fn(&mut App)) -> El {
+    let words = match older {
+        Older::Failed => "Couldn’t load the older ones.",
+        Older::None => all,
+        _ => "Loading older ones…",
+    };
+    let line = row()
+        .role("status")
+        .center()
+        .gap(8.0)
+        .min_h(28.0)
+        .pt(12.0)
+        .child(text(words.to_string()).font(theme::xs()).color(look.t.quiet));
+    match older {
+        Older::Some => line.on_mount(move |s: &mut App, _: &mut Tx| load(s)),
+        Older::Failed => {
+            line.child(small(look, "history.older", "Retry", move |s, _| load(s)))
+        }
+        _ => line,
+    }
+}
+
+/// The style of what is typed in, here and in the search.
+pub fn typing(look: &Look, edit: &TextEdit, key: &str, label: &str) -> El {
+    let t = look.t;
+    text_input(edit, theme::md())
+        .key(key.to_string())
+        .label(label)
+        .color(t.text)
+        .caret(t.text, t.link.alpha(0.28))
+        .w_full()
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_border(t.field_border_focus)
+        .focus_ring(3.0, 0.0, t.field_border_focus.alpha(if t.dark { 0.3 } else { 0.22 }))
+        .focus_ring_always()
 }
 
 /// One quiet line where rows would be.
