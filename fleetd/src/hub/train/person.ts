@@ -184,8 +184,13 @@ async function keepCurrent(t: Train, change: Change, pull: Pull): Promise<boolea
   }
 }
 
-/** Forgets what is kept in memory for `repo`'s Changes that left the line. */
-export function forget(t: Train, repo: string, live: Set<string>): void {
-  const gone = (id: string) => !live.has(id) && (t.records.get(id)?.repo ?? repo) === repo;
-  for (const map of [t.decisions, t.personChecks, t.heldUpdates, t.pullFiles, t.patchBases]) for (const id of [...map.keys()]) if (gone(id)) map.delete(id);
+/**
+ * Forgets what is kept in memory for `repo`'s Changes that left the line (`waiting`). Of one the train has in CI
+ * (`taken`) it keeps what its patch was read against: without it, a PR of a batch given up after a long CI is read
+ * again where it should go alone, and rides in the next batch instead.
+ */
+export function forget(t: Train, repo: string, waiting: Set<string>, taken: Set<string>): void {
+  const gone = (id: string) => !waiting.has(id) && (t.records.get(id)?.repo ?? repo) === repo;
+  for (const map of [t.decisions, t.personChecks, t.heldUpdates, t.pullFiles]) for (const id of [...map.keys()]) if (gone(id)) map.delete(id);
+  for (const id of [...t.patchBases.keys()]) if (gone(id) && !taken.has(id)) t.patchBases.delete(id);
 }

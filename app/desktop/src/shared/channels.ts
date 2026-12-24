@@ -285,6 +285,8 @@ export const IPC = {
   /** invoke(boolean | null) → boolean. App presence (src/main/presence.ts): null only reads; a boolean turns it on or off. */
   appPresence: "app:presence",
   appMetrics: "app:metrics",
+  /** invoke(HubId, ReplayAction) → boolean. Part of a masked replay for main to send; false: stop recording. */
+  appReplay: "app:replay",
   /** invoke(MenuCommand[]) → void. The menu commands enabled now; main greys out the rest. */
   appMenuState: "app:menuState",
   /** invoke(ErrorReport) → void. An error the page caught (an error card, an uncaught error); main logs it, scrubbed. */

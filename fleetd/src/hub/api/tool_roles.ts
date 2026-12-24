@@ -26,6 +26,8 @@ export const TOOLS = {
   person_avatar_get: { scope: "read", module: "src/hub/people" },
   person_leave: { scope: "read", module: "src/hub/people" },
   person_name_set: { scope: "read", module: "src/hub/people" },
+  replay_answer_get: { scope: "read", module: "src/hub/people" },
+  replay_answer_set: { scope: "read", module: "src/hub/people" },
   project_icon_set: { scope: "operate", module: "src/hub/projects" },
   project_sites: { scope: "read", module: "src/hub/project_lead" },
   project_site_revoke: { scope: "operate", module: "src/hub/project_lead" },
@@ -325,7 +327,7 @@ export type ToolName = keyof typeof TOOLS;
 export const APP_ONLY = new Set<string>(["review_amend"]);
 
 /** The tools only fleetd's cloud serves: a self-hosted hub runs no hosted sandboxes, computer images or browser address
- * of the workspace's own (its browsers run on its own machines). */
+ * of the workspace's own (its browsers run on its own machines), and its apps are never recorded. */
 export const CLOUD: ReadonlySet<ToolName> = new Set<ToolName>([
   "sandbox_get",
   "sandbox_connect",
@@ -336,4 +338,6 @@ export const CLOUD: ReadonlySet<ToolName> = new Set<ToolName>([
   "project_image_rebuild",
   "browser_egress_get",
   "browser_egress_set",
+  "replay_answer_get",
+  "replay_answer_set",
 ]);

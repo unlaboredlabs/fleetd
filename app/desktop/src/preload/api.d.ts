@@ -1,4 +1,4 @@
-import type { MetricsAction } from "../shared/metricsGrant";
+import type { MetricsAction, ReplayAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";
@@ -431,6 +431,8 @@ export interface FleetdApi {
      */
     presence(on: boolean | null): Promise<boolean>;
     metrics?(hub: HubId, action: MetricsAction): void;
+    /** Sends part of a masked replay (renderer/src/replay), or with no events asks whether to record; null ends it and drops what is unsent. False: stop recording. Never rejects. */
+    replay?(hub: HubId, action: ReplayAction): Promise<boolean>;
     /** The menu commands enabled now; main greys out the other menu items. */
     setMenuState(enabled: ReadonlyArray<MenuCommand>): Promise<void>;
     /** Logs an error the page caught to the app log (main scrubs it). Never rejects. */

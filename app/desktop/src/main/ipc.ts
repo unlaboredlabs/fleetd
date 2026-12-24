@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { AppMetrics } from "../shared/appMetrics";
+import { AppReplay } from "../shared/appReplay";
 import { liveGrant } from "../shared/metricsGrant";
 import { IPC, type InvokeChannel } from "../shared/channels";
 import type { AppLog } from "./applog";
@@ -393,10 +394,27 @@ export const registerIpc = (
     nativeTheme.themeSource = mode;
   });
   handle(IPC.appLinkHandler, (_event, claim) => (claim === null ? linkHandlerStatus() : claimLinkHandler(claim)));
-  const metrics = new AppMetrics("desktop", () => frame.renderer?.version() ?? app.getVersion(), (id) =>
-    liveGrant(hubs.list().some((entry) => entry.id === id && entry.cloud === true), hubs.get(id)?.state()),
-  );
-  handle(IPC.appMetrics, (_event, id, action) => metrics.update(id, action));
+  const granted = (id: string) => liveGrant(hubs.list().some((entry) => entry.id === id && entry.cloud === true), hubs.get(id)?.state());
+  const metrics = new AppMetrics("desktop", () => frame.renderer?.version() ?? app.getVersion(), granted);
+  const replays = new AppReplay("desktop", granted);
+  const endReplay = () => {
+    replays.stop();
+    metrics.session = undefined;
+  };
+  handle(IPC.appMetrics, (_event, id, action) => {
+    if (action === null) endReplay();
+    metrics.update(id, action);
+  });
+  handle(IPC.appReplay, async (_event, id, action) => {
+    if (action === null) {
+      endReplay();
+      return false;
+    }
+    // An end while it was on its way answers false too, so a session that is over is never named again.
+    const sent = await replays.send(id, action);
+    if (!sent || action.events.length > 0) metrics.session = sent ? action.session : undefined;
+    return sent;
+  });
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
   handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));

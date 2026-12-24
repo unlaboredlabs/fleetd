@@ -68,6 +68,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "general.appearance", label: "Appearance", tab: "general", keywords: ["theme", "dark", "light", "mode", "match system", "see-through sidebar", "transparent", "solid sidebar"] },
   { key: "general.presence", label: "Time in the app", tab: "general", keywords: ["presence", "focus", "activity", "privacy", "minutes", "tracking"] },
   { key: "general.analytics", label: "Share usage and errors", tab: "general", keywords: ["collect", "collection", "data", "privacy", "analytics", "PostHog", "tracking"] },
+  { key: "general.replays", label: "Share masked replays", tab: "general", keywords: ["recording", "record", "session replay", "privacy", "PostHog", "masked"] },
   {
     key: "general.personal-computer",
     label: "Let bots use this computer",
@@ -228,7 +229,7 @@ export const optionsFor = (
       (administers || !isHubTab(o.tab) || o.key === "hub.people") &&
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
-      (analytics || o.key !== "general.analytics") &&
+      (analytics || (o.key !== "general.analytics" && o.key !== "general.replays")) &&
       (desktop || o.key !== "general.personal-computer") &&
       o.key !== (endpoints ? "ai.models" : "ai.providers") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&

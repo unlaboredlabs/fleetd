@@ -9,11 +9,11 @@ import { useLayoutEffect, useState } from "react";
 import { RefreshControl, ScrollView } from "react-native";
 import {
   BOT_ADMIN_ONLY,
-  linesOf,
   MERGE_MODE_WORDS,
   MERGE_MODES,
   mergeModeOf,
   mergesOf,
+  RULES_CHANGED,
   RULES_WORDS,
   rulesText,
   sharedText,
@@ -33,7 +33,7 @@ import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
-import { readMergeSettings, setMergeMode, setRules, setWhoMerges, turnOffUpToDate } from "./api";
+import { readMergeSettings, saveRules, setMergeMode, setWhoMerges, turnOffUpToDate, type TypedRules } from "./api";
 import { CheckRow, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useRead } from "./parts";
 
 export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
@@ -64,17 +64,21 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   // A pick shows at once, until the hub's own word on it comes back (as the desktop's).
   const [picked, setPicked] = useState<{ to: Merger; over: Merger } | null>(null);
   const [pickedMode, setPickedMode] = useState<{ to: MergeMode; over: MergeMode } | null>(null);
-  const [itself, setItself] = useState<string | null>(null);
-  const [person, setPerson] = useState<string | null>(null);
+  // The rules as typed, until they are saved.
+  const [typed, setTyped] = useState<TypedRules | null>(null);
+  const [joined, setJoined] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
   const locked = useBotLocked();
   const shown = picked !== null && picked.over === saved ? picked.to : saved;
   const mode = pickedMode !== null && pickedMode.over === savedMode ? pickedMode.to : savedMode;
   const rule = mode === "verify_after" && read.value?.ok === true ? read.value.value.upToDate.find((r) => hostOf(r.repo).can.batches) : undefined;
-  const itselfText = itself ?? (rules === undefined ? "" : rulesText(rules.itself));
-  const personText = person ?? (rules === undefined ? "" : rulesText(rules.person));
-  const dirty = rules !== undefined && (itselfText !== rulesText(rules.itself) || personText !== rulesText(rules.person));
+  const itselfText = typed?.itself ?? (rules === undefined ? "" : rulesText(rules.itself));
+  const personText = typed?.person ?? (rules === undefined ? "" : rulesText(rules.person));
+  const dirty = typed !== null && (typed.itself !== rulesText(typed.from.itself) || typed.person !== rulesText(typed.from.person));
+  const type = (text: Partial<Omit<TypedRules, "from">>) => {
+    if (rules !== undefined) setTyped((was) => ({ ...(was ?? { from: rules, itself: rulesText(rules.itself), person: rulesText(rules.person) }), ...text }));
+  };
 
   const pick = async (to: Merger) => {
     if (busy || to === shown) return;
@@ -119,18 +123,20 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   };
 
   const save = async () => {
-    if (!dirty || busy) return;
+    if (typed === null || !dirty || busy) return;
     setBusy(true);
     setError(null);
-    const r = await setRules(session, ref, { itself: linesOf(itselfText), person: linesOf(personText) });
+    setJoined(false);
+    const r = await saveRules(session, ref, typed);
     setBusy(false);
     if (!r.ok) {
       haptics.warning();
       return setError(r.error);
     }
-    haptics.success();
-    setItself(null);
-    setPerson(null);
+    setTyped(r.value);
+    setJoined(r.value !== null);
+    if (r.value === null) haptics.success();
+    else haptics.warning();
     read.reload();
   };
 
@@ -155,11 +161,12 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
       {locked ? <Note>{BOT_ADMIN_ONLY}</Note> : null}
       {shown === "people" && rules !== undefined ? (
         <>
+          {joined && dirty ? <Note>{RULES_CHANGED}</Note> : null}
           <ListSection header="Merges itself when every file matches">
-            <FieldRow value={itselfText} onChangeText={setItself} multiline autoCapitalize="none" clearButtonMode="never" editable={live && !locked && !busy} accessibilityLabel="Merges itself" />
+            <FieldRow value={itselfText} onChangeText={(itself) => type({ itself })} multiline autoCapitalize="none" clearButtonMode="never" editable={live && !locked && !busy} accessibilityLabel="Merges itself" />
           </ListSection>
           <ListSection header="Always a person when any file matches" footer={RULES_WORDS}>
-            <FieldRow value={personText} onChangeText={setPerson} multiline autoCapitalize="none" clearButtonMode="never" editable={live && !locked && !busy} accessibilityLabel="Always a person" />
+            <FieldRow value={personText} onChangeText={(person) => type({ person })} multiline autoCapitalize="none" clearButtonMode="never" editable={live && !locked && !busy} accessibilityLabel="Always a person" />
           </ListSection>
         </>
       ) : null}

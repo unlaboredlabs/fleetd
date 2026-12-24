@@ -396,12 +396,13 @@ const format = (opts: Intl.DateTimeFormatOptions, timeZone: string | undefined):
   return f;
 };
 
-/** "09:46" today, "Sat 09:46" this week, "12 Oct" before; in local time. */
+/** "09:46" today, "Sat 09:46" this week, "12 Oct" before, "12 Oct 2025" in another year; in local time. */
 export const when = (iso: string, nowMs: number, timeZone?: string): string => {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return "";
   const day = (t: number) => format({ year: "numeric", month: "2-digit", day: "2-digit" }, timeZone).format(t);
   if (day(ms) === day(nowMs)) return clockFormat(timeZone).format(ms);
   if (ms <= nowMs && nowMs - ms < 6 * 86_400_000) return clockFormat(timeZone, { weekday: "short" }).format(ms);
-  return format({ day: "numeric", month: "short" }, timeZone).format(ms);
+  const year = (t: number) => format({ year: "numeric" }, timeZone).format(t);
+  return format({ day: "numeric", month: "short", ...(year(ms) === year(nowMs) ? {} : { year: "numeric" }) }, timeZone).format(ms);
 };
