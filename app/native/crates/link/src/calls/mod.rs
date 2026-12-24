@@ -9,6 +9,7 @@
 //! against today's schemas. Test an area with [`trial::Trial`].
 
 use std::fmt::Debug;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::app::Handle;
@@ -16,6 +17,7 @@ use crate::conn::{CallError, Io};
 use crate::json::Json;
 use crate::model::{Command, Event};
 use crate::space::{self, Emit};
+use crate::store::Store;
 use crate::wire::Shape;
 
 pub mod alerts;
@@ -57,6 +59,12 @@ pub trait Desk<A: Area> {
     fn say(&mut self, heard: A::Heard);
     /// The workspace's own address, `https://…`: a file's link from a self-hosted hub is relative to it.
     fn address(&self) -> &str;
+    /// The folder this app keeps its data in, every workspace's.
+    fn home(&self) -> &Path;
+    /// Keeps a text under a name of this area's own for the next start, in the workspace's folder and gone with it:
+    /// the last content, to show while offline, or what the hub has yet to be told. Whole each time; empty is none.
+    fn keep(&mut self, name: &str, text: &str);
+    fn kept(&self, name: &str) -> Option<String>;
     /// `tag` comes to `Area::back` once `after` has passed.
     fn later(&mut self, after: Duration, tag: A::Tag);
     /// Runs what has to wait (a file, a hash) on a thread of its own; what it gives comes to `Area::back`.
@@ -90,6 +98,8 @@ struct Hold {
     /// Which workspace, counted: what comes back for an earlier one is nobody's.
     run: u64,
     address: String,
+    home: PathBuf,
+    store: Option<Store>,
     times: Vec<(Instant, Tag)>,
     emit: Emit,
     handle: Handle,
@@ -98,6 +108,7 @@ struct Hold {
 struct Seat<'a, A: Area> {
     io: &'a mut Io<space::Tag>,
     hold: &'a mut Hold,
+    of: &'static str,
     tag: fn(A::Tag) -> Tag,
     heard: fn(A::Heard) -> Heard,
 }
@@ -112,6 +123,18 @@ impl<A: Area> Desk<A> for Seat<'_, A> {
     }
     fn address(&self) -> &str {
         &self.hold.address
+    }
+    fn home(&self) -> &Path {
+        &self.hold.home
+    }
+    fn keep(&mut self, name: &str, text: &str) {
+        if let Some(store) = &self.hold.store {
+            store.save_note(&format!("{}/{name}", self.of), text);
+        }
+    }
+    fn kept(&self, name: &str) -> Option<String> {
+        let store = self.hold.store.as_ref()?;
+        store.note(&format!("{}/{name}", self.of))
     }
     fn later(&mut self, after: Duration, tag: A::Tag) {
         let at = Instant::now() + after;
@@ -159,14 +182,15 @@ macro_rules! areas {
         }
 
         impl Areas {
-            pub fn new(handle: Handle, emit: Emit) -> Self {
-                let hold = Hold { run: 0, address: String::new(), times: Vec::new(), emit, handle };
+            pub fn new(home: PathBuf, handle: Handle, emit: Emit) -> Self {
+                let hold = Hold { run: 0, address: String::new(), home, store: None, times: Vec::new(), emit, handle };
                 Areas { hold, $($file: Default::default(),)* }
             }
 
-            /// Another workspace, at this address, or none.
-            pub fn clear(&mut self, address: String) {
+            /// Another workspace, at this address and with this store, or none.
+            pub fn clear(&mut self, address: String, store: Option<Store>) {
                 self.hold.address = address;
+                self.hold.store = store;
                 self.hold.run += 1;
                 self.hold.times.clear();
                 $(self.$file = Default::default();)*
@@ -176,7 +200,7 @@ macro_rules! areas {
                 let hold = &mut self.hold;
                 match ask {
                     $(Ask::$name(ask) => {
-                        let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                        let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                         self.$file.ask(&mut seat, ask);
                     })*
                 }
@@ -195,7 +219,7 @@ macro_rules! areas {
                 }
                 match tag {
                     $(Tag::$name(tag) => {
-                        let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                        let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                         self.$file.answer(&mut seat, tag, answer);
                     })*
                 }
@@ -208,7 +232,7 @@ macro_rules! areas {
                 }
                 match tag {
                     $(Tag::$name(tag) => {
-                        let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                        let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                         self.$file.back(&mut seat, tag);
                     })*
                 }
@@ -217,7 +241,7 @@ macro_rules! areas {
             pub fn event(&mut self, io: &mut Io<space::Tag>, kind: &str, event: Json<'_>) {
                 $({
                     let hold = &mut self.hold;
-                    let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                    let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                     self.$file.event(&mut seat, kind, event);
                 })*
             }
@@ -225,7 +249,7 @@ macro_rules! areas {
             pub fn connected(&mut self, io: &mut Io<space::Tag>, resumed: bool) {
                 $({
                     let hold = &mut self.hold;
-                    let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                    let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                     self.$file.connected(&mut seat, resumed);
                 })*
             }
@@ -233,7 +257,7 @@ macro_rules! areas {
             pub fn frame(&mut self, io: &mut Io<space::Tag>, kind: &str, frame: Json<'_>) {
                 $({
                     let hold = &mut self.hold;
-                    let mut seat = Seat { io, hold, tag: Tag::$name, heard: Heard::$name };
+                    let mut seat = Seat { io, hold, of: stringify!($file), tag: Tag::$name, heard: Heard::$name };
                     self.$file.frame(&mut seat, kind, frame);
                 })*
             }
