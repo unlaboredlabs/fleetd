@@ -456,6 +456,13 @@ button.open:focus-visible::after {
   font-size: var(--text-md);
   line-height: var(--leading-md);
 }
+.fact:has(.troubleDetail) {
+  align-items: flex-start;
+  padding-block: 10px;
+}
+.fact:has(.troubleDetail) > .factEnd {
+  margin-top: -4px;
+}
 .factLabel {
   flex: none;
   width: 116px;
@@ -467,6 +474,9 @@ button.open:focus-visible::after {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+.fact:has(.troubleDetail) > .factValue {
+  gap: 6px;
 }
 .factEnd {
   display: flex;
@@ -482,6 +492,18 @@ button.open:focus-visible::after {
 }
 .wrap > :first-child {
   margin-top: 6px;
+}
+.troubleBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  text-wrap: pretty;
+}
+.troubleDetail {
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
 }
 .none {
   color: var(--quiet);

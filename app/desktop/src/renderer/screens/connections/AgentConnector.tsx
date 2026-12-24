@@ -101,7 +101,7 @@ export function AppRow({ connection: conn, bots, manage, onOpen, onDialog }: { c
       has={conn.bots === null ? null : { text: `Only ${botsWord(conn, titleIn(bots))}`, bots: bots.filter((b) => hasBot(conn, b)) }}
       word={usedWord(conn, now)}
       trouble={trouble}
-      fix={fix === null || !manage ? null : { label: fix.label, onClick: webhook }}
+      fix={fix === null ? null : { label: fix.label, onClick: onOpen }}
       onOpen={onOpen}
       menu={
         !manage
@@ -136,7 +136,7 @@ export function AppPage({ connection: conn, bots, manage, onDialog }: { connecti
     setProblem(null);
     call(request).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
-  const { trouble } = appStand(conn);
+  const trouble = webhookTrouble(conn);
   const reach = botsWord(conn, titleIn(bots));
   const webhook = () => onDialog({ kind: "webhook", connection: conn });
   return (
@@ -171,13 +171,13 @@ export function AppPage({ connection: conn, bots, manage, onDialog }: { connecti
           end={
             manage ? (
               <Button size="sm" onClick={webhook}>
-                {conn.webhook === null ? "Add" : trouble === null ? "Change" : "Fix"}
+                {conn.webhook === null ? "Add" : "Change"}
               </Button>
             ) : null
           }
         >
           {conn.webhook === null ? <span className={c.none}>None</span> : <Truncate className={c.address}>{conn.webhook.url}</Truncate>}
-          {trouble === null ? null : <Trouble trouble={trouble} wrap />}
+          {trouble === null ? null : <Trouble trouble={trouble} detail={trouble.detail} wrap />}
         </Fact>
         <Problem text={problem} />
       </div>
@@ -460,7 +460,7 @@ function Webhook({ connection, onClose }: { connection: Connection; onClose: () 
             </div>
           </Field>
         )}
-        {tested === null && trouble !== null ? <Trouble trouble={{ ...trouble, text: trouble.text.replace(/^Webhook: /u, "") }} wrap /> : null}
+        {tested === null && trouble !== null ? <Trouble trouble={trouble} detail={trouble.detail} wrap /> : null}
         {tested === null ? null : (
           <span className={c.line} data-tone={tested.ok ? "success" : "danger"} role="status">
             {tested.text}
