@@ -16,6 +16,9 @@ export const SWITCHES: readonly { readonly key: SwitchKey; readonly title: strin
   { key: "machineOffline", title: "A machine goes offline" },
 ];
 
+/** The switches a team sees: with no machine of its own (`ours`), none of one going offline. */
+export const switchesFor = (ours: boolean): typeof SWITCHES => (ours ? SWITCHES.filter((s) => s.key !== "machineOffline") : SWITCHES);
+
 /** What was kept, each switch on unless kept off; anything unreadable is on. */
 export const parseSwitches = (raw: unknown): Switches => {
   const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};

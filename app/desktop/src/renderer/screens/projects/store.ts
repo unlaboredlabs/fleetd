@@ -8,10 +8,11 @@ import { useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState } from "../../src/data/store";
 import { toast } from "../../ui";
 import type { Machine } from "./contracts";
-import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
+import { awaited, botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
+import { machineLabel } from "../../../shared/providers";
 
 export interface Note {
   readonly text: string;
@@ -60,7 +61,7 @@ let layer: DataLayer | undefined;
 const hubState = (): DataState | undefined => layer?.store.getState();
 
 /** A machine's name from the store, else its id. */
-export const machineName = (id: string): string => hubState()?.machines[id]?.name ?? id;
+export const machineName = (id: string): string => machineLabel(hubState()?.machines ?? {}, id);
 
 /** Stops waiting for the bot just made to be listed. */
 let stopWaiting: (() => void) | undefined;
@@ -91,7 +92,7 @@ const dispatch = (msg: CreateMsg) => {
   const [next, calls] = createStep(ui.add, msg);
   set({ ...ui, add: next });
   for (const c of calls) run(c);
-  if (before.phase.kind === "creating" && next.phase.kind === "made") {
+  if (before.phase.kind !== "made" && next.phase.kind === "made") {
     // Made: its chat opens behind the dialog at once, which stays to show its repos coming in, if it has any.
     if (layer !== undefined) openWhenListed(next.phase.bot.project, layer);
     if (ui.merges === "fleetd" && layer !== undefined) letFleetdMerge(next.phase.bot, layer);
@@ -235,8 +236,8 @@ export const showAddProject = (): void => {
 /** Esc, Cancel, Done, or a bot opened from it: the screen behind is as it was. */
 export const closeAddProject = (): void => {
   if (!ui.open) return;
-  // A finished or untouched dialog starts fresh next time; one still adding keeps going out of sight.
-  if (busy(ui.add)) {
+  // A finished or untouched dialog starts fresh next time; one still adding, or whose bot may still come, goes on out of sight.
+  if (busy(ui.add) || awaited(ui.add)) {
     set({ ...ui, open: false });
     return;
   }
@@ -301,7 +302,7 @@ export const create = (machineId: string | undefined, why?: string, typed?: Repo
   }
   // Made on the hub it is on now, which it keeps until it is done, whichever hub is on view meanwhile.
   set(layer === undefined ? shown : { ...shown, hub: layer.hub });
-  dispatch({ t: "start", draft: { name, ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos } });
+  dispatch({ t: "start", draft: { name, ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos }, projects: Object.values(hubState()?.projects ?? {}) });
 };
 
 /**

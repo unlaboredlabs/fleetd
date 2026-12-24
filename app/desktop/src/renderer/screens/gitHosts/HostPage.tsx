@@ -5,7 +5,7 @@ import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { HostApp, HostAppHost, HostAppReposOutput } from "../../../shared/contracts";
 import { pathOf } from "../../../../../../fleetd/src/shared/git_host.ts";
-import { useCloudTeam, useToolQueries } from "../../src/data/react";
+import { useCloudTeam, useNoOwnMachine, useToolQueries } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
@@ -223,6 +223,7 @@ function Disconnecting({ host, app, left, onLeft, onEnded }: { host: HostAppHost
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const ours = useNoOwnMachine();
   const uninstall = app.uninstallUrl;
   const line = app.disconnect?.said ?? `Uninstall fleetd on ${name} to finish.`;
   const check = () => {
@@ -231,7 +232,7 @@ function Disconnecting({ host, app, left, onLeft, onEnded }: { host: HostAppHost
     hubCall("host_app_disconnect", { host }, { timeoutMs: HOST_CALL_MS })
       .then(
         (out) => (out.done ? onEnded({ said: out.said, uninstallUrl: out.uninstallUrl }) : onLeft(leftOf(out))),
-        (e: unknown) => setProblem(withNext(host, errorText(e))),
+        (e: unknown) => setProblem(withNext(host, errorText(e), ours)),
       )
       .finally(() => {
         setBusy(false);

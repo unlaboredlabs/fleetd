@@ -95,7 +95,7 @@ if members may use it. Both are connected in **Settings › AI & models**.
 2. Open the page it shows, sign in with the Claude account you want your work to use, and paste the code that page
    shows back into the row.
 
-One of the workspace's machines makes the sign-in, and fleetd brings it to every machine that runs your agents. To
+One of the workspace's machines, or one of fleetd's computers, makes the sign-in, and fleetd brings it wherever your agents run. To
 sign in with another account, use **Sign in with another account** in the row's **⋯** menu.
 
 If the sign-in fails (a machine's fleetd too old for it, say), the row offers **Sign in with Claude Code instead**: run

@@ -7,6 +7,7 @@
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
 import { hostOf, repoText } from "../../../shared/gitHost";
+import { machineLabel, RUNNER_ID } from "../../../shared/providers";
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
@@ -14,7 +15,7 @@ import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, typ
 import { discovery as discoveryOf, orList, projectHome, pickLabel, refusedRepo, repoSearch, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
-import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
+import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
 import { listWords } from "../github/words";
@@ -26,7 +27,7 @@ import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
 import { NAME_MAX, nameProblem } from "./model";
-import { otherHost, tilde } from "./source";
+import { NO_FOLDERS, otherHost, tilde } from "./source";
 import {
   addRepo,
   back,
@@ -115,7 +116,7 @@ const useDiscovery = (): Discovery | null => {
   const { repos: hosts } = useHostRepos();
   const machines = useData((d) => d.machines);
   return useMemo(() => {
-    const name = (id: string) => machines[id]?.name ?? id;
+    const name = (id: string) => machineLabel(machines, id);
     const homes = Object.values(machines)
       .filter(projectHome)
       .map((m) => ({ machineId: m.machineId, name: m.name, online: m.status !== "offline" }));
@@ -178,10 +179,14 @@ function HubPick() {
 /** Nothing at all runs agents: said with the way to fix it (Machines, for an admin), and Create stays off until then. */
 export const NOTHING_RUNS = "Nothing runs agents yet.";
 
+/** The team has no machine of its own, and fleetd's computers don't answer: nothing here to start. */
+const OURS_NOT_READY = "fleetd's computers aren't answering. Try again in a few minutes.";
+
 /** Why the bot can't be made as it stands (`typed`: the add field's text, which goes in too), with the fix; null when it can. */
 const blocker = (to: Worker | null, d: Discovery | null, repos: ReadonlyArray<RepoDraft>, typed: string | null): string | null => {
   if (d === null) return null;
   if (to === null && d.workers.length === 0) return NOTHING_RUNS;
+  if (to === null && d.workers.every((w) => w.machineId === RUNNER_ID)) return OURS_NOT_READY;
   if (to === null) return `No machine is online: start fleetd on ${orList(d.workers.map((w) => w.name))}.`;
   return d.workers.some((w) => w.machineId === to.machineId) ? needsUpdate(to, repos, typed) : null;
 };
@@ -194,6 +199,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const block = blocker(to, d, ui.repos, ui.adding);
   const nothing = block === NOTHING_RUNS;
   const cloud = useCloudTeam();
+  const ours = useNoOwnMachine();
   const role = useHubRole();
   const hub = useHub();
   /** A folder that is a bot already: adding it would take that bot's place, so it isn't added. */
@@ -213,7 +219,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const go = () => {
     if (problem !== undefined) return;
     // A repo typed but not yet added goes in with the rest, or Create says why it can't.
-    const typed = ui.adding === null ? null : typedRepo(ui.adding);
+    const typed = ui.adding === null ? null : typedRepo(ui.adding, ours);
     if (typed !== null && "why" in typed) return refuseCreate(typed.why);
     const bot = typed?.repo.kind === "folder" ? botAt(typed.repo.path) : undefined;
     if (typed?.repo.kind === "folder" && bot !== undefined) return refuseCreate(`${tilde(typed.repo.path)} is already the bot ${bot}: open it from the sidebar.`);
@@ -311,7 +317,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           <div role="status" className={s.refused} data-looking="">
             <StateGlyph state="thinking" />
             <Text size="sm" tone="quiet">
-              Looking for machines…
+              {ours ? "One moment…" : "Looking for machines…"}
             </Text>
           </div>
         ) : ui.refused || block ? (
@@ -392,14 +398,16 @@ function AddRepo({
   connectGithub: (() => void) | undefined;
 }) {
   const cloud = useCloudTeam();
+  const ours = useNoOwnMachine();
   const { names: hosts } = useHostRepos();
   const { list, empty, refused } = useMemo(() => repoSearch(text, d, taken), [text, d, taken]);
   const [sel, setSel] = useState<{ list: typeof list; n: number }>({ list, n: 0 });
   const selected = sel.list === list ? sel.n : 0;
-  const other = otherHost(text);
+  const other = otherHost(text, ours);
   const pick = (r: RepoDraft | undefined) => {
     if (r === undefined) return;
     if (r.kind === "folder") {
+      if (ours) return setNote({ text: NO_FOLDERS, problem: true });
       if (!r.path.startsWith("/")) return setNote({ text: "Type the folder's full path, starting with /.", problem: true });
       const bot = botAt(r.path, r.machineId);
       if (bot !== undefined) return setNote({ text: `${tilde(r.path)} is already the bot ${bot}: open it from the sidebar.`, problem: true });
@@ -438,7 +446,7 @@ function AddRepo({
           role="combobox"
           aria-expanded={list.length > 0}
           aria-controls="new-bot-found"
-          placeholder={`owner/repo, a ${hosts.length === 0 ? "GitHub" : "repo's"} URL, or a folder's path`}
+          placeholder={ours ? `owner/repo or a ${hosts.length === 0 ? "GitHub" : "repo's"} URL` : `owner/repo, a ${hosts.length === 0 ? "GitHub" : "repo's"} URL, or a folder's path`}
           value={text}
           onChange={(e) => setAdding(e.target.value)}
           onKeyDown={onKey}
@@ -478,7 +486,7 @@ function AddRepo({
         </div>
       ) : d === null ? (
         <Text as="p" size="sm" tone="quiet" className={cx(s.none)}>
-          {`Looking for repos on your machines and on ${listWords(["GitHub", ...hosts])}…`}
+          {`Looking for repos on ${ours ? "" : "your machines and on "}${listWords(["GitHub", ...hosts])}…`}
         </Text>
       ) : refused !== undefined ? null : empty !== undefined ? (
         <div className={cx(s.none, s.connectLine)} role="status">
@@ -573,7 +581,8 @@ function Progress({ ui }: { ui: AddUi }) {
   return (
     <>
       <div className={s.body} data-screen={running ? "projects.add.cloning" : "projects.add.ready"}>
-        {ui.add.phase.kind === "made" ? (
+        {/* Where its folder is, on a machine of the team's: on fleetd's computers a path says nothing. */}
+        {ui.add.phase.kind === "made" && ui.add.phase.bot.project.machineId !== RUNNER_ID ? (
           <Truncate size="sm" tone="quiet" className={cx(s.where)}>{`In ${tilde(ui.add.phase.bot.path)}`}</Truncate>
         ) : null}
         <ul className={s.repos} aria-label="Repos">

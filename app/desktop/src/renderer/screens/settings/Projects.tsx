@@ -16,8 +16,9 @@ import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, Tool
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
 import { SIMPLE_DESCRIPTION } from "../../../shared/simpleBot";
+import { machineLabel } from "../../../shared/providers";
 import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useSectionShown } from "../../src/data/react";
+import { useData, useDataLayer, useNoOwnMachine, useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
 import { projectKey } from "../../src/data/store";
 import { RemoveProjectDialog, type RemoveTarget } from "../projects/RemoveProjectDialog";
@@ -432,7 +433,7 @@ function IssueOrdersSetting({ projectRef, on, limited }: { limited: boolean; pro
 function OwnMachineSetting({ projectRef, on, locked }: { projectRef: Ref; on: boolean; locked: boolean }) {
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const machine = useData((data) => data.machines[projectRef.machineId]?.name ?? projectRef.machineId);
+  const machine = useData((data) => machineLabel(data.machines, projectRef.machineId));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const flip = async (next: boolean) => {
@@ -720,6 +721,7 @@ function EnvEditor(props: {
   onSave: (v: ProjectEnvRequest["set"][number]) => Promise<void>;
 }) {
   const was = props.editing;
+  const ours = useNoOwnMachine();
   const [name, setName] = useState(was?.name ?? "");
   const [kind, setKind] = useState<EnvKind>(was?.kind === "secret" ? "secret" : "plain");
   // A secret's value never comes back: editing one means typing a new one.
@@ -734,7 +736,7 @@ function EnvEditor(props: {
       open
       onOpenChange={(open) => !open && !busy && props.onClose()}
       title={was ? `Edit ${was.name}` : "Add a variable"}
-      description={kind === "secret" ? "Stored encrypted on the workspace's machines. Never shown again." : "Shown here and kept by the workspace."}
+      description={kind === "secret" ? `Stored encrypted${ours ? "" : " on the workspace's machines"}. Never shown again.` : "Shown here and kept by the workspace."}
       footer={
         <>
           <Button onClick={props.onClose} disabled={busy}>
@@ -869,12 +871,13 @@ function PasteEnv(props: { env: ReadonlyArray<ProjectEnvVar>; onClose: () => voi
 
 function ConfirmRemove(props: { v: ProjectEnvVar; onClose: () => void; onRemove: () => Promise<void> }) {
   const { busy, error, attempt } = useAttempt();
+  const ours = useNoOwnMachine();
   return (
     <Dialog
       open
       onOpenChange={(open) => !open && !busy && props.onClose()}
       title={`Remove ${props.v.name}?`}
-      description={props.v.kind === "secret" ? "Its value is deleted from the machine; set it again to bring it back." : "New agents of the bot start without it."}
+      description={props.v.kind === "secret" ? `Its value is deleted${ours ? "" : " from the machine"}; set it again to bring it back.` : "New agents of the bot start without it."}
       footer={
         <>
           <Button onClick={props.onClose} disabled={busy}>

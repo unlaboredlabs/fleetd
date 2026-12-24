@@ -10,7 +10,7 @@ import { SAME_REPO_THERE, type ToolInput } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { ADD_EVENTS, type CloneProgressData, type HubEvent, type ProjectAddFailedData, type ProjectAddOutput, type ProjectAddedData, type ProjectSummary } from "./contracts";
 import { progress, type ProjectKey } from "./discovery";
-import { addSource, baseName, otherHost, tilde } from "./source";
+import { addSource, baseName, NO_FOLDERS, otherHost, tilde } from "./source";
 
 /** One repo in the list: a GitHub repo to clone, or a folder already on a machine. */
 export type RepoDraft = { readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string; readonly repo?: string };
@@ -39,16 +39,17 @@ const trimmed = (path: string): string => path.replace(/(.)\/+$/u, "$1");
 
 /**
  * What the add field's text adds as it stands, for a Create pressed before it was added: the repo, or why it can't
- * be added yet. Null when the field is empty, so there is nothing to add.
+ * be added yet (`ours`: the team has no machine of its own, so no folder). Null when the field is empty, so there is nothing to add.
  */
-export const typedRepo = (text: string): { readonly repo: RepoDraft } | { readonly why: string } | null => {
+export const typedRepo = (text: string, ours = false): { readonly repo: RepoDraft } | { readonly why: string } | null => {
   const t = text.trim();
   if (t === "") return null;
-  const other = otherHost(t);
+  const other = otherHost(t, ours);
   if (other !== null) return { why: other };
   const src = addSource(t);
   if (src === null) return { why: `"${t}" isn't a repo yet: pick one from the list, or clear the field.` };
   if (src.kind === "github") return { repo: { kind: "clone", repo: src.repo } };
+  if (ours) return { why: NO_FOLDERS };
   if (!src.path.startsWith("/")) return { why: "Type the folder's full path, starting with /." };
   return { repo: { kind: "folder", path: trimmed(src.path) } };
 };
@@ -120,10 +121,13 @@ export interface Bot {
 
 export type Phase =
   | { readonly kind: "form" }
-  /** project_add is out. */
-  | { readonly kind: "creating"; readonly title: string }
-  /** The bot wasn't made; Back goes to the form as it was. */
-  | { readonly kind: "failed"; readonly title: string; readonly message: string; readonly fix?: string }
+  /** project_add is out. `known`: the bots there were when it went. */
+  | { readonly kind: "creating"; readonly title: string; readonly known: ReadonlyArray<string> }
+  /**
+   * The bot wasn't made; Back goes to the form as it was. `lost`: the answer never came, so it may have been: the bots
+   * there were before, to tell it from once the workspace lists it.
+   */
+  | { readonly kind: "failed"; readonly title: string; readonly message: string; readonly fix?: string; readonly lost?: ReadonlyArray<string> }
   /** The bot is made; its repos are being added, or are. */
   | { readonly kind: "made"; readonly bot: Bot };
 
@@ -145,12 +149,15 @@ export type Call =
 export type Outcome = { readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError };
 
 export type CreateMsg =
-  | { readonly t: "start"; readonly draft: Draft }
+  /** `projects`: the bots there are already. */
+  | { readonly t: "start"; readonly draft: Draft; readonly projects: ReadonlyArray<ProjectKey> }
   | { readonly t: "answer"; readonly call: Call; readonly outcome: Outcome }
   | { readonly t: "event"; readonly event: HubEvent }
   | { readonly t: "live"; readonly live: boolean }
   /** A snapshot after a drop: a repo the bot now lists was added while the link was down. */
   | { readonly t: "snapshot"; readonly projects: ReadonlyArray<ProjectSummary> }
+  /** The bots changed: one whose create lost its answer may be among them. */
+  | { readonly t: "listed"; readonly projects: ReadonlyArray<ProjectSummary> }
   /** `use`: for a clone whose folder already holds the repo, use that copy (`same`) or make a separate one (`copy`). */
   | { readonly t: "retry"; readonly key: string; readonly use?: CopyChoice }
   /** A failed row taken out of the list: nothing on the hub changes. */
@@ -164,7 +171,7 @@ export type Step_ = readonly [CreateState, ReadonlyArray<Call>];
 const CONNECTION = new Set(["disconnected", "offline", "timeout"]);
 const EARLY_MAX = 64;
 const LOST_CREATE = "Lost the connection to the workspace before it answered.";
-const LOST_CREATE_FIX = "If the bot was made, it shows in the sidebar once the workspace is back; else create it again.";
+const LOST_CREATE_FIX = "If the bot was made, it opens with its repos once the workspace is back; else create it again.";
 const LOST_REPO = "Lost the connection: it shows here once the workspace is back.";
 
 const str = (data: unknown, key: string): string | undefined => {
@@ -223,7 +230,9 @@ const sendRepo = (s: CreateState, bot: ProjectKey, key: string, use: CopyChoice 
   return [next, [{ kind: "repo", gen: s.gen, key, input: repoInput(bot, job.draft, use) }]];
 };
 
-const start = (s: CreateState, draft: Draft): Step_ => {
+const idOf = (p: ProjectKey): string => `${p.machineId}/${p.projectId}`;
+
+const start = (s: CreateState, draft: Draft, projects: ReadonlyArray<ProjectKey>): Step_ => {
   const title = botName(draft.name, draft.repos);
   const own = ownRepo(draft.repos);
   const seen = new Set<string>();
@@ -243,13 +252,14 @@ const start = (s: CreateState, draft: Draft): Step_ => {
     own === undefined
       ? { ...(folderMachine === undefined ? {} : { machineId: folderMachine }), create: true, title, ...plain }
       : { ...(folderMachine === undefined ? {} : { machineId: folderMachine }), path: own.kind === "folder" ? own.path : "", title };
-  return [{ phase: { kind: "creating", title }, jobs, early: [], gen, live: s.live }, [{ kind: "create", gen, input }]];
+  return [{ phase: { kind: "creating", title, known: projects.map(idOf) }, jobs, early: [], gen, live: s.live }, [{ kind: "create", gen, input }]];
 };
 
-const onCreated = (s: CreateState, out: ProjectAddOutput, title: string, ownKey: string | undefined): Step_ => {
+const onCreated = (s: CreateState, out: Pick<ProjectAddOutput, "machineId" | "projectId" | "path">, title: string): Step_ => {
   if (out.projectId === undefined) {
     return [{ ...s, phase: { kind: "failed", title, message: "The workspace made it but sent no details.", fix: "Find it in the sidebar; if it isn't there, create it again." } }, []];
   }
+  const ownKey = s.jobs.find((j) => j.draft.kind === "folder")?.key;
   const bot: Bot = { project: { machineId: out.machineId, projectId: out.projectId }, title, path: out.path };
   let next: CreateState = { ...s, phase: { kind: "made", bot }, jobs: s.jobs.map((j) => (j.key === ownKey ? { key: j.key, draft: j.draft, state: { t: "added", path: out.path } } : j)) };
   const calls: Array<Call> = [];
@@ -271,10 +281,9 @@ const answer = (s: CreateState, c: Call, outcome: Outcome): Step_ => {
       const lost = CONNECTION.has(outcome.error.code);
       const message = lost ? LOST_CREATE : sentence(outcome.error.message);
       const fix = lost ? LOST_CREATE_FIX : outcome.error.fix;
-      return [{ ...s, phase: { kind: "failed", title, message, ...(fix?.trim() ? { fix: sentence(fix) } : {}) } }, []];
+      return [{ ...s, phase: { kind: "failed", title, message, ...(fix?.trim() ? { fix: sentence(fix) } : {}), ...(lost ? { lost: s.phase.known } : {}) } }, []];
     }
-    const own = s.jobs.find((j) => j.draft.kind === "folder");
-    return onCreated(s, outcome.output as ProjectAddOutput, title, own?.key);
+    return onCreated(s, outcome.output as ProjectAddOutput, title);
   }
   const job = s.jobs.find((j) => j.key === c.key);
   if (job === undefined || job.awaiting !== true) return [s, []];
@@ -319,6 +328,17 @@ const onEvent = (s: CreateState, e: HubEvent): CreateState => {
   return withJob(s, job.key, (j) => ({ key: j.key, draft: j.draft, state: failed(f.message, f.fix, f.code === "dest_exists" && sameRepoThere(f)) }));
 };
 
+/** A bot whose create lost its answer, listed after all: it is the one made, and its repos go on. Never a second create. */
+const found = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): Step_ => {
+  if (s.phase.kind !== "failed" || s.phase.lost === undefined) return [s, []];
+  const { title, lost } = s.phase;
+  const p = projects.find((x) => x.title === title && x.archivedAt === undefined && !lost.includes(idOf(x)));
+  return p === undefined ? [s, []] : onCreated(s, { machineId: p.machineId, projectId: p.projectId, path: p.workspaceRoot }, title);
+};
+
+/** A create whose answer was lost: its bot may still come, so the dialog closed keeps it. */
+export const awaited = (s: CreateState): boolean => s.phase.kind === "failed" && s.phase.lost !== undefined;
+
 /** After a drop: a repo the bot now lists (by its folder) was added meanwhile. */
 const settle = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): CreateState => {
   if (s.phase.kind !== "made") return s;
@@ -339,7 +359,7 @@ const settle = (s: CreateState, projects: ReadonlyArray<ProjectSummary>): Create
 export const createStep = (s: CreateState, msg: CreateMsg): Step_ => {
   switch (msg.t) {
     case "start":
-      return busy(s) ? [s, []] : start(s, msg.draft);
+      return busy(s) ? [s, []] : start(s, msg.draft, msg.projects);
     case "answer":
       return answer(s, msg.call, msg.outcome);
     case "event":
@@ -347,7 +367,9 @@ export const createStep = (s: CreateState, msg: CreateMsg): Step_ => {
     case "live":
       return [{ ...s, live: msg.live }, []];
     case "snapshot":
-      return [settle(s, msg.projects), []];
+      return s.phase.kind === "made" ? [settle(s, msg.projects), []] : found(s, msg.projects);
+    case "listed":
+      return found(s, msg.projects);
     case "retry": {
       if (s.phase.kind !== "made") return [s, []];
       const job = s.jobs.find((j) => j.key === msg.key);
@@ -387,6 +409,7 @@ export const hubMessages = (prev: HubView | undefined, next: HubView, lastSeq: n
   const out: Array<CreateMsg> = [];
   if (prev === undefined || prev.live !== next.live) out.push({ t: "live", live: next.live });
   if (next.fresh && (prev === undefined || !prev.fresh)) out.push({ t: "snapshot", projects: Object.values(next.projects) });
+  else if (next.fresh && prev !== undefined && prev.projects !== next.projects) out.push({ t: "listed", projects: Object.values(next.projects) });
   if (prev !== undefined) for (const event of next.events) if (lastSeq === undefined || event.seq > lastSeq) out.push({ t: "event", event });
   return out;
 };

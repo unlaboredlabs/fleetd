@@ -52,7 +52,8 @@ On a repository the App is installed on:
   them. Reviewers carry on.
 - **Work nobody started** (automations, fixes fleetd opens while merging): agents act as the App.
 
-On a repository without the App, agents use the `gh` login of the machine they run on.
+On a repository without the App, agents use the `gh` login of the machine they run on. fleetd's computers have none, so
+install the App on every repository your bots use there.
 
 If GitHub is down when a token needs renewing, agents keep their work and try again. They never fall back to another
 login.

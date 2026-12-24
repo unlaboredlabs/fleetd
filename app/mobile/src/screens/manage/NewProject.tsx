@@ -8,8 +8,9 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, NO_FOLDERS, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
+import { oursOnly } from "../../machines";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -36,6 +37,7 @@ export function NewProject({ navigation }: Props) {
   const slice = useHubSelect((s) => ({ machines: s.machines, projects: s.projects, live: s.hub.phase === "live" }), shallowEqual);
   const machines = slice?.machines ?? EMPTY_MACHINES;
   const projects = slice?.projects;
+  const ours = oursOnly(machines);
   const live = slice?.live ?? false;
   const names = useCallback((id: string) => machineName(machines, id, paired.cloud === true), [machines, paired.cloud]);
   // The agents' Mac is no bot's home: neither offered nor searched.
@@ -58,7 +60,7 @@ export function NewProject({ navigation }: Props) {
   const send = useCallback(
     (msg: CreateMsg) => {
       const [next, calls] = createStep(flow.current, msg);
-      const made = flow.current.phase.kind === "creating" && next.phase.kind === "made" ? next.phase.bot : undefined;
+      const made = flow.current.phase.kind !== "made" && next.phase.kind === "made" ? next.phase.bot : undefined;
       flow.current = next;
       // Made with Let fleetd merge picked: set on the bot now it exists. Refused, it stays You, and an alert says so.
       if (made !== undefined && mergesNow.current === "fleetd")
@@ -89,11 +91,11 @@ export function NewProject({ navigation }: Props) {
   const nameable = named !== "" || (adding ?? "").trim() !== "";
   // A machine whose node can't make a bot's folder takes one listed, or typed in the add field.
   const toWorker = d?.workers.find((w) => w.machineId === to?.machineId);
-  const block = to === null ? "No machine is online: start fleetd on one of your computers, or connect one in the desktop app." : toWorker === undefined ? undefined : (needsUpdate(toWorker, repos, adding) ?? undefined);
+  const block = to === null ? ours ? "fleetd's computers aren't answering. Try again in a few minutes." : "No machine is online: start fleetd on one of your computers, or connect one in the desktop app." : toWorker === undefined ? undefined : (needsUpdate(toWorker, repos, adding) ?? undefined);
   const create = () => {
     if (nameIssue !== undefined) return;
     // A repo typed but not yet added goes in with the rest, or Create says why it can't.
-    const typed = adding === null ? null : typedRepo(adding);
+    const typed = adding === null ? null : typedRepo(adding, ours);
     const typedBot = typed !== null && "repo" in typed && typed.repo.kind === "folder" ? botAtFolder(projects ?? {}, to?.machineId, typed.repo.path) : undefined;
     const all = typed !== null && "repo" in typed && !repos.some((x) => repoKey(x) === repoKey(typed.repo)) ? [...repos, typed.repo] : repos;
     const mirrored = refusedRepo(all, d);
@@ -110,7 +112,7 @@ export function NewProject({ navigation }: Props) {
     haptics.tap();
     const own = all.find((r) => r.kind === "folder");
     const folderMachine = own?.kind === "folder" ? (own.machineId ?? to.machineId) : undefined;
-    send({ t: "start", draft: { name: botName(name, all), ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos: all } });
+    send({ t: "start", draft: { name: botName(name, all), ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos: all }, projects: Object.values(projects ?? {}) });
   };
   // The bar's ✓ is set once per phase, so it calls Create as it is now: with the field's text, the repos and the name typed since.
   const createNow = useRef(create);
@@ -180,6 +182,7 @@ export function NewProject({ navigation }: Props) {
 
   const add = (r: RepoPick | undefined) => {
     if (r === undefined) return;
+    if (r.kind === "folder" && ours) return setRefused(NO_FOLDERS);
     if (r.kind === "folder" && !r.path.startsWith("/")) return setRefused("Type the folder's full path, starting with /.");
     // A folder that is a bot already would take that bot's place: not added.
     const bot = r.kind === "folder" ? botAtFolder(projects ?? {}, r.machineId ?? to?.machineId, r.path) : undefined;
@@ -193,7 +196,7 @@ export function NewProject({ navigation }: Props) {
     );
     setAdding(null);
   };
-  const other = adding === null ? null : otherHost(adding);
+  const other = adding === null ? null : otherHost(adding, ours);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: space.xxl }} style={{ backgroundColor: t.grouped }}>
       <ListSection header="Name">
@@ -242,7 +245,7 @@ export function NewProject({ navigation }: Props) {
                 setAdding(v);
                 setRefused(undefined);
               }}
-              placeholder="owner/repo, a URL or a folder's path"
+              placeholder={ours ? "owner/repo or a URL" : "owner/repo, a URL or a folder's path"}
               autoFocus
               autoCapitalize="none"
               autoCorrect={false}

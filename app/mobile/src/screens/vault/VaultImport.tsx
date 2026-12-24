@@ -157,7 +157,7 @@ export function VaultImport() {
             {searching ? <ActivityIndicator color={t.secondary} /> : null}
           </View>
           {hits === null && searching ? (
-            <Text style={[type.footnote, styles.note, { color: t.secondary }]}>Reading your 1Password. The first time on a machine, this can take a few minutes.</Text>
+            <Text style={[type.footnote, styles.note, { color: t.secondary }]}>Reading your 1Password. The first time, this can take a few minutes.</Text>
           ) : null}
           <Problem text={problem} />
           {hits !== null && hits.length === 0 && !searching ? (
