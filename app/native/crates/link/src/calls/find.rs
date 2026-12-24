@@ -499,6 +499,7 @@ mod tests {
             name: name.into(),
             hub: "https://devbox.example".into(),
             cloud: false,
+            color: None,
         };
         let book = Book {
             all: vec![entry("w1", "Home"), entry("w2", "Work"), entry("w3", "New")],
