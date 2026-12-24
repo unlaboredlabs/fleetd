@@ -98,7 +98,6 @@ pub enum Act {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Set {
-    Title(String),
     Color(String),
     Shape(String),
     Issues(bool),
@@ -262,7 +261,7 @@ impl Area {
             let one = self.reads.entry(read.clone()).or_default();
             if !std::mem::replace(&mut one.said, true) {
                 let kept = kept_as(read).and_then(|name| desk.kept(&name));
-                let got = kept.as_deref().and_then(Json::parse_str).and_then(|j| wired(read, j));
+                let got = kept.as_deref().and_then(Json::parse_str).and_then(|j| answer(read, j));
                 if let Some(got) = got {
                     desk.say(Heard::Got(read.clone(), Ok(got.into())));
                 }
@@ -410,7 +409,7 @@ impl super::Area for Area {
                         desk.keep(&name, &text);
                     }
                 }
-                let got = got.and_then(|json| wired(&read, json).map(Box::new).ok_or_else(unread));
+                let got = got.and_then(|json| answer(&read, json).map(Box::new).ok_or_else(unread));
                 desk.say(Heard::Got(read.clone(), got.map_err(Into::into)));
                 let one = self.reads.entry(read.clone()).or_default();
                 one.said = true;
@@ -502,6 +501,12 @@ impl super::Area for Area {
 }
 
 fn send(desk: &mut dyn Desk<Area>, read: &Read) {
+    let (tool, input, timeout) = question(read);
+    desk.call(tool, &input, timeout, Tag::Got(read.clone()));
+}
+
+/// The hub's tool for it, and what that is asked.
+pub fn question(read: &Read) -> (&'static str, String, Duration) {
     let (tool, input, timeout) = match read {
         Read::Fleet => ("fleetd_status", Obj::new(), CALL_TIMEOUT),
         // Without its machine: the workspace answers at once, also while that is away.
@@ -526,10 +531,11 @@ fn send(desk: &mut dyn Desk<Area>, read: &Read) {
         Read::Prompts(bot) => ("prompt_get", of_bot(bot), CALL_TIMEOUT),
         Read::Prompt(bot, id) => ("prompt_get", of_bot(bot).str("id", id), CALL_TIMEOUT),
     };
-    desk.call(tool, &input.end(), timeout, Tag::Got(read.clone()));
+    (tool, input.end(), timeout)
 }
 
-fn wired(read: &Read, json: Json<'_>) -> Option<Got> {
+/// What the hub's answer to it says.
+pub fn answer(read: &Read, json: Json<'_>) -> Option<Got> {
     Some(match read {
         Read::Fleet => Got::Fleet(Fleet::wire(json)?),
         Read::Settings(_) => Got::Settings(Of::wire(json)?),
@@ -647,7 +653,6 @@ fn request(act: &Act) -> (&'static str, String, Duration) {
     let set = |bot: &BotId, set: &Set| {
         let o = flat(bot);
         match set {
-            Set::Title(t) => o.str("title", t),
             Set::Color(c) => o.str("avatarColor", c),
             Set::Shape(s) => o.str("avatarShape", s),
             Set::Issues(on) => o.bool("issueOrders", *on),

@@ -32,6 +32,8 @@ wire! {
         base "base": Option<String>,
         /// Whether the merge train watches it, and where: `github.com/acme/web`.
         key "repoKey": Option<String>,
+        /// The bot whose folder it is: this one, or one of its other repositories'.
+        checkout "checkout": BotId,
     }
 
     /// How many agents run at once, and where.
@@ -57,7 +59,7 @@ wire! {
     OfBot = "SlotStatePerProject" { bot "projectRef": BotId, most "maxAgents": u64, own "own": bool, running "running": u64, queued "queued": u64 }
 
     /// The computers a self-hosted workspace may start agents on, besides its machines.
-    Boxes = "SandboxState" { places "providers": Vec<Place> }
+    Boxes = "SandboxState" { places "providers": Vec<Place>, linux "linux": Option<String> }
     Place = "SandboxProviderState" { provider "provider": String, connected "connected": bool, limit "limit": u64, running "running": Option<u64> }
 
     Of = "ProjectSettingsGetOutput" { read_only "readOnly": bool, settings "settings": Settings }
