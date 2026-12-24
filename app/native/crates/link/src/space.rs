@@ -175,6 +175,8 @@ pub struct Space {
 
     shown: Vec<Bot>,
     changed: bool,
+    /// The workspace's whole list has just come.
+    listed: bool,
     save_due: Option<Instant>,
     /// The person signed in reads differently now: the workspaces' line has to be told again.
     pub news: bool,
@@ -230,6 +232,7 @@ impl Space {
             images: BTreeMap::new(),
             shown: Vec::new(),
             changed: false,
+            listed: false,
             save_due: None,
             news: true,
         };
@@ -521,6 +524,7 @@ impl Space {
         }
         self.status_of.insert(None);
         self.status_due = Some(now);
+        self.listed = true;
         self.start_marks();
         self.find_lines(true);
         self.touch();
@@ -1332,6 +1336,12 @@ impl Space {
                 self.say(Event::Bots(self.shown.clone()));
             }
         }
+        if std::mem::take(&mut self.listed) {
+            let open = self.chat.as_ref().map(|c| &c.bot);
+            if !self.rows.iter().any(|r| Some(&r.bot) == open) {
+                self.say(Event::NoChat);
+            }
+        }
     }
 
     /// Does what is due, and asks the hub what is wanted of it.
@@ -1718,6 +1728,39 @@ mod tests {
         assert_eq!(hear("streaming", "Let me look", "01"), []);
         let whole = hear("final", "Done.", "02");
         assert!(matches!(&whole[..], [Event::Message { message, .. }] if message.text == "Done."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn says_when_the_list_is_in_and_no_chat_of_it_is_open() {
+        let (mut space, all, dir) = heard("nochat");
+        let list =
+            r#"{"projects":[{"machineId":"devbox","projectId":"website","title":"Website"}]}"#;
+        let asks = |space: &mut Space, snapshot: Option<&str>| {
+            if let Some(json) = snapshot {
+                space.snapshot(Json::parse_str(json).unwrap(), false);
+            }
+            space.settled();
+            let told: Vec<Event> = all.lock().unwrap().drain(..).collect();
+            let at = |e: fn(&Event) -> bool| told.iter().position(e);
+            assert!(at(|e| matches!(e, Event::NoChat)).is_none_or(|n| {
+                at(|e| matches!(e, Event::Bots(_))).is_none_or(|bots| bots < n)
+            }));
+            told.contains(&Event::NoChat)
+        };
+        space.tell();
+        assert!(
+            !asks(&mut space, None),
+            "the stored list isn't the workspace's"
+        );
+        assert!(asks(&mut space, Some(list)));
+        assert!(!asks(&mut space, None), "once a list");
+        let (machine, project) = ("devbox".into(), "website".into());
+        space.chat = Some(Chat::new(BotId { machine, project }));
+        assert!(
+            !asks(&mut space, Some(list)),
+            "the chat that was open stays"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

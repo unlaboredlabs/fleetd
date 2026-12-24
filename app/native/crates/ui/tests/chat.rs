@@ -150,6 +150,46 @@ fn show_goes_to_the_card_that_waits() {
 }
 
 #[test]
+fn the_first_bot_of_the_list_opens_when_none_is_open() {
+    let bot = |project: &str, pin| Bot {
+        id: BotId {
+            machine: "devbox".into(),
+            project: project.into(),
+        },
+        pin,
+        ..Bot::default()
+    };
+    let workspace = |id: &str| Event::Workspaces {
+        all: Vec::new(),
+        current: id.into(),
+        me: Default::default(),
+    };
+    let (link, asked) = std::sync::mpsc::channel();
+    let mut s = State {
+        link: Some(link),
+        ..State::default()
+    };
+    let list = vec![bot("a", None), bot("b", Some(0))];
+    s.apply(workspace("one"));
+    s.apply(Event::Bots(list.clone()));
+    assert_eq!(s.open, None, "the chat kept from last time may still come");
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(list[1].id.clone()));
+    assert!(matches!(asked.try_recv(), Ok(Command::Open(id)) if id == list[1].id));
+    // One picked meanwhile stays.
+    s.open_chat(list[0].id.clone(), None);
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(list[0].id.clone()));
+    // Another workspace never opened before has none of these.
+    s.apply(workspace("two"));
+    let other = bot("c", None);
+    s.apply(Event::Bots(vec![other.clone()]));
+    assert_eq!(s.open, None);
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(other.id));
+}
+
+#[test]
 fn stop_stands_only_on_a_turn_that_answers_me() {
     let id = BotId {
         machine: "devbox".into(),

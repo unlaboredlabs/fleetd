@@ -78,6 +78,10 @@ impl State {
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
                 let moved = std::mem::replace(&mut self.workspace, current) != self.workspace;
+                if moved {
+                    self.open = None;
+                    self.messages.clear();
+                }
                 self.me = me;
                 self.meet(self.me.picture.clone());
                 if moved {
@@ -93,6 +97,16 @@ impl State {
                 crate::screens::chat::refresh(self);
             }
             Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
+            Event::NoChat => {
+                let shown = crate::shell::order::shown(self);
+                let first = shown.first().copied().or(self.bots.first());
+                let first = first.map(|b| b.id.clone());
+                let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
+                if let Some(bot) = first.filter(|_| !listed) {
+                    self.show(bot.clone());
+                    self.send(Command::Open(bot));
+                }
+            }
             Event::Page {
                 bot,
                 messages,

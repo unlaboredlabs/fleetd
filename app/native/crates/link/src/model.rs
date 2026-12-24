@@ -487,6 +487,8 @@ pub enum Event {
     Bots(Vec<Bot>),
     /// The chat to show at start: the one that was open. Its `Page` follows.
     Opened(BotId),
+    /// The workspace's own list is in, and no bot of it is open: the app opens one.
+    NoChat,
     /// Messages of `bot`, oldest first, to merge by `seq`; one already there may be left out, so it can be empty.
     /// `more`: older ones exist before the first that is held.
     Page {
