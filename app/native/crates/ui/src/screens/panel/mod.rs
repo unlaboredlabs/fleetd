@@ -178,6 +178,11 @@ impl Part for State {
     }
 }
 
+/// A machine went or came back: its agents' lines are said anew.
+pub(crate) fn machines(s: &mut App) {
+    s.screens.panel.fresh = true;
+}
+
 /// What the link says.
 pub(crate) fn heard(s: &mut App, heard: Heard) {
     let mine = &mut s.screens.panel;

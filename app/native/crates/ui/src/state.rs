@@ -184,6 +184,7 @@ impl State {
             Event::Heard(heard) => crate::screens::heard(self, heard),
             Event::Machines(all) => {
                 self.machines.clone_from(&all);
+                crate::screens::panel::machines(self);
                 crate::screens::chat::refresh(self);
                 self.cards.machines(all);
             }
