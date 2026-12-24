@@ -76,6 +76,10 @@ impl Window {
         self.rt.paste(words);
         self.frames();
     }
+    fn focused(&self) -> Option<String> {
+        let all = self.rt.elements();
+        all.iter().find(|e| e.focused)?.key.clone()
+    }
     fn mine(&self) -> &State {
         &self.rt.state.screens.settings
     }
@@ -544,4 +548,14 @@ fn nothing_in_the_sheet_is_inside_what_has_the_keyboard_at_first() {
     assert_eq!(held.key.as_deref(), Some("settings.held"));
     let within = format!("{}/", held.path);
     assert!(!all.iter().any(|e| e.path.starts_with(&within)));
+}
+
+/// A press takes the keyboard from where it was, and no field may have it for that: the search least of all.
+#[test]
+fn a_press_with_the_pointer_gives_the_search_no_ring() {
+    let mut a = account(false, &["devbox"]);
+    for key in ["settings.inside", "devices.pair"] {
+        a.w.click(key);
+        assert_ne!(a.w.focused().as_deref(), Some("settings.search"), "{key}");
+    }
 }
