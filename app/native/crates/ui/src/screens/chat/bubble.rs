@@ -10,6 +10,7 @@ use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, item};
+use crate::screens::files;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 
@@ -115,7 +116,7 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         out = out.child(picture::strip(s, &m.images, l));
     }
     for f in &m.files {
-        out = out.child(blocks::chip(t, f, &key));
+        out = out.child(files::card(s, t, f, &key, l.still));
     }
     if m.stopped {
         out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
@@ -197,7 +198,9 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         )
     });
     let beside = row().children(stamp).child(aside);
-    let line = row().key(beside_key).items_end().max_w_full().hover_group();
+    // The bubble gives way to what stands beside it.
+    let body = body.shrink().min_w(0.0);
+    let line = row().key(beside_key).items_end().max_w(most).hover_group();
     if mine {
         line.child(beside.mr(4.0)).children(mark).child(body)
     } else {
@@ -271,14 +274,17 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     } else {
         [top, big, big, foot]
     };
-    let read = markdown::read(&part.text);
+    let read = if m.mine { markdown::read(&part.text) } else { markdown::read(&files::marked(&part.text)) };
+    let id = format!("{}.{}", p.key, p.part);
+    let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
     col()
         .max_w(most)
         .px(14.0)
         .py(9.0)
         .corners(corners)
         .fill(fill)
-        .child(prose::blocks(ink, &format!("{}.{}.", p.key, p.part), &read, theme::body()))
+        .child(prose::blocks(ink, &format!("{id}."), &read, theme::body()))
+        .children(reports)
 }
 
 /// One to three emoji by themselves are drawn large.

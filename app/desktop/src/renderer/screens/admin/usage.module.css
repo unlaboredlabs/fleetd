@@ -234,6 +234,12 @@
   gap: var(--space-2) var(--space-6);
 }
 
+.notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
 /* While the workspace adds up its token history: a quiet well of the lead's size, so the rest hardly moves when it comes. */
 .pending {
   display: flex;

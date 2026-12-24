@@ -4,13 +4,16 @@
 //! What is typed is asked for at once, with one question on its way at a time: while it is, only the newest waits. So
 //! a fast hub answers each key, a slow one the last, and nobody waits for a pause in the typing.
 
+use std::path::Path;
 use std::time::Duration;
 
 use super::Desk;
+use crate::book::Book;
 use crate::conn::CallError;
 use crate::json::{Json, Obj};
 use crate::model::{BotId, Trouble};
 use crate::shapes::People;
+use crate::store::Store;
 use crate::wire::{Shape, Time, Wire};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -48,6 +51,8 @@ pub struct Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
+    /// The bots of every workspace that isn't on show.
+    Others(Vec<Other>),
     Agents(Vec<Agent>),
     Pulls(BotId, Vec<Pull>),
     Files(BotId, Vec<File>),
@@ -64,6 +69,15 @@ pub struct File {
     pub title: String,
     pub artifact: bool,
     pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    /// Its workspace's id and name.
+    pub workspace: String,
+    pub name: String,
+    pub bot: BotId,
+    pub title: String,
 }
 
 /// Hits, newest first.
@@ -96,7 +110,8 @@ pub struct Hit {
 
 crate::wire! {
     Agent = "AgentRow" {
-        id "laneId": String,
+        lane "laneId": String,
+        task "taskId": Option<String>,
         title "title": String,
         role "role": String,
         status "status": String,
@@ -245,6 +260,7 @@ impl Query {
 
 /// What a call's answer is known by.
 pub enum Tag {
+    Others(Vec<Other>),
     Agents,
     Pulls(BotId),
     Files(BotId),
@@ -277,6 +293,8 @@ impl super::Area for Area {
     fn ask(&mut self, desk: &mut dyn Desk<Self>, ask: Ask) {
         match ask {
             Ask::Reach { open } => {
+                let home = desk.home().to_path_buf();
+                desk.aside("others", Box::new(move || Tag::Others(others(&home))));
                 desk.call("agents_list", "{}", TIMEOUT, Tag::Agents);
                 if let Some(bot) = open {
                     let input = of(&bot).end();
@@ -300,6 +318,7 @@ impl super::Area for Area {
         answer: Result<Json<'_>, CallError>,
     ) {
         let heard = match tag {
+            Tag::Others(_) => None,
             Tag::Agents => read(answer).map(|out: AgentsOut| Heard::Agents(out.agents)),
             Tag::Pulls(bot) => read(answer).map(|out: PullsOut| Heard::Pulls(bot, out.prs)),
             Tag::Files(bot) => read(answer).map(|out| Heard::Files(bot, files(out))),
@@ -321,6 +340,38 @@ impl super::Area for Area {
             desk.say(heard);
         }
     }
+
+    fn back(&mut self, desk: &mut dyn Desk<Self>, tag: Tag) {
+        if let Tag::Others(others) = tag {
+            desk.say(Heard::Others(others));
+        }
+    }
+}
+
+/// From what this computer keeps of each workspace: none of them has to answer for it.
+fn others(home: &Path) -> Vec<Other> {
+    let book = Book::read(home);
+    let mut out = Vec::new();
+    for entry in book.all.iter().filter(|e| e.id != book.current) {
+        let Some(list) = Store::open(entry.dir(home)).list() else {
+            continue;
+        };
+        let bots = Json::parse_str(&list).and_then(|j| j.get("bots"));
+        for bot in bots.and_then(Json::items).into_iter().flatten() {
+            if let (Some(id), Some(title)) = (
+                bot.get("bot").and_then(BotId::wire),
+                bot.get("title").and_then(Json::str),
+            ) {
+                out.push(Other {
+                    workspace: entry.id.clone(),
+                    name: entry.name.clone(),
+                    bot: id,
+                    title: title.into(),
+                });
+            }
+        }
+    }
+    out
 }
 
 fn read<T: Wire>(answer: Result<Json<'_>, CallError>) -> Option<T> {
@@ -438,5 +489,32 @@ mod tests {
         assert_eq!(&text[8..12], "plan");
         let leap = Time(951_782_400_000);
         assert_eq!(Time::parse(&iso(leap.0)), Some(leap));
+    }
+
+    #[test]
+    fn the_bots_of_the_other_workspaces_are_what_this_computer_keeps() {
+        let home = crate::store::tests::Temp::new("others");
+        let entry = |id: &str, name: &str| crate::book::Entry {
+            id: id.into(),
+            name: name.into(),
+            hub: "https://devbox.example".into(),
+            cloud: false,
+            color: None,
+        };
+        let book = Book {
+            all: vec![entry("w1", "Home"), entry("w2", "Work"), entry("w3", "New")],
+            current: "w1".into(),
+            email: None,
+        };
+        book.save(&home.0);
+        for (id, title) in [("w1", "Shop"), ("w2", "Ledger")] {
+            let list = format!(
+                r#"{{"bots":[{{"bot":{{"machineId":"m","projectId":"p"}},"title":"{title}"}},{{"title":"no id"}}]}}"#
+            );
+            Store::open(home.0.join("w").join(id)).save_list(&list);
+        }
+        let found = others(&home.0);
+        let found: Vec<_> = found.iter().map(|o| (&*o.workspace, &*o.name, &*o.title)).collect();
+        assert_eq!(found, [("w2", "Work", "Ledger")]);
     }
 }

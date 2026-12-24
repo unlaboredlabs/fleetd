@@ -264,12 +264,10 @@ pub static PAGES: [Entry; 24] = [
         .finds(&[
             find("hub.invite", "Invite someone", &["team", "join", "link", "add person"]),
             find("hub.invites", "Waiting to join", &["open", "pending", "revoke"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::SignIn, "Sign-in", At::Under(Page::People), cloud_admin, admin::signin)
         .about("People: how people sign in to the workspace")
-        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"])
-        .unwritten(),
+        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
     page(Page::Hosts, "Connections", At::Index(Section::Workspace), admin, connections::hosts)
         .about("The workspace's GitHub App, and the apps and servers bots reach")
         .also(&["github", "github app", "repositories", "repos", "install"])
@@ -316,7 +314,7 @@ pub static PAGES: [Entry; 24] = [
         .about("Time and spend by person and bot")
         .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"])
         .unwritten(),
-    page(Page::Billing, "Billing", At::Index(Section::Administration), cloud_admin, admin::billing)
+    page(Page::Billing, "Billing", At::Index(Section::Administration), admin::sells, admin::billing)
         .about("The plan, credits, spend cap and invoices")
         .also(&["payment", "pay", "stripe", "invoice", "card", "subscription"])
         .finds(&[
@@ -327,8 +325,7 @@ pub static PAGES: [Entry; 24] = [
             find("hub.billing.cap", "Spend cap", &["budget", "monthly"]),
             find("hub.billing.warnings", "Spend warnings", &["alert", "email", "50%", "80%", "low credits", "notify"]),
             find("hub.billing.limits", "Spend limits", &["per member", "per person", "per bot", "budget"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Audit, "Audit log", At::Index(Section::Administration), admin, admin::audit)
         .about("Who did what in the workspace")
         .also(&["history", "who did", "security", "compliance", "export", "csv", "activity"])

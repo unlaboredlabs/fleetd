@@ -1,5 +1,7 @@
 //! Settings, its pages one by one. A scene's name begins with its part's: "settings-…".
 
+mod admin;
+
 use link::calls::settings::{About, Code, Device, Heard};
 use link::model::{
     AccountTakes, Cause, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Why,
@@ -191,6 +193,9 @@ pub const ALL: &[crate::Scene] = &[
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
     ("settings-bot", |s| on(s, Page::Bot)),
+    ("settings-people", |s| admin::on(s, Page::People)),
+    ("settings-signin", |s| admin::on(s, Page::SignIn)),
+    ("settings-billing", |s| admin::on(s, Page::Billing)),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {

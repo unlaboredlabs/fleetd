@@ -139,7 +139,8 @@ pub enum Open {
     Order(String),
     /// The repository as today's links name it, and the number.
     Pull(String, u64),
-    Decisions,
+    /// What was decided, at this one.
+    Decisions(Option<String>),
     /// The messages between agents, at this one.
     Messages(Option<String>),
     /// A request, by its id.
@@ -448,7 +449,12 @@ pub fn line(event: Json<'_>, bot: &BotId) -> Option<Line> {
             Tone::Quiet,
             "Decision recorded",
             decided(&summary),
-            Some(Open::Decisions),
+            Some(Open::Decisions(
+                summary
+                    .split_once(' ')
+                    .filter(|(id, _)| decided(&format!("{id} ")).is_empty())
+                    .map(|(id, _)| id.into()),
+            )),
         ),
         "agents.cap" => with(
             Icon::Cap,
@@ -572,7 +578,10 @@ fn messaged(data: &Data, blank: Line) -> Option<Line> {
         Some(t) => format!("started {} again · {said}", id(t)),
         None => said,
     };
-    let text = format!("{from} → {}", ids.join(", "));
+    let text = match &ids[..] {
+        [one] => format!("{from} → {one}"),
+        all => format!("{from} → {} +{}", all[0], all.len() - 1),
+    };
     let mut all = ids;
     all.push(from);
     all.sort();
@@ -738,16 +747,6 @@ pub fn layout(
     rows
 }
 
-/// Puts `more` among `lines`, newest first, each once.
-pub fn merge(lines: &mut Vec<Line>, more: Vec<Line>) {
-    if more.is_empty() {
-        return;
-    }
-    lines.extend(more);
-    lines.sort_by_key(|l| std::cmp::Reverse(l.seq));
-    lines.dedup_by_key(|l| l.seq);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,7 +799,11 @@ mod tests {
             open("pr.merged", r#"{"prUrl":"git.cafe/a/b/pulls/3"}"#),
             Some(Open::Pull("git.cafe/a/b".into(), 3))
         );
-        assert_eq!(open("decision.recorded", "{}"), Some(Open::Decisions));
+        let decided = event(1, "24T08:00:00", "decision.recorded", "D4 a = b", "{}");
+        assert_eq!(
+            decided.unwrap().open,
+            Some(Open::Decisions(Some("D4".into())))
+        );
         for url in [
             "https://github.com/a/b/pull/31",
             "https://git.cafe/a/b/pull/3",
@@ -853,7 +856,7 @@ mod tests {
         let start = r#"{"taskId":"T1","workstreamId":"W1"}"#;
         let message = |seq, at| event(seq, at, "agent.messaged", "x", dm).unwrap();
         let started = |seq, at| event(seq, at, "task.started", "x", start).unwrap();
-        let mut lines = vec![
+        let lines = vec![
             started(7, "24T10:00:00"),
             started(6, "24T09:30:00"),
             started(5, "24T09:00:00"),
@@ -895,8 +898,5 @@ mod tests {
         assert_eq!(rows(None, &[], 2 * 3_600_000).iter().filter(|r| matches!(r, Row::Day(_))).count(), 1);
         let run = lines[3].run.as_ref().unwrap();
         assert_eq!(run.label(2), "2 DMs · T1 ↔ T2");
-        let again = vec![lines[2].clone(), started(8, "24T11:00:00")];
-        merge(&mut lines, again);
-        assert_eq!(lines.iter().map(|l| l.seq).collect::<Vec<_>>(), [8, 7, 6, 5, 4, 3, 2, 1]);
     }
 }

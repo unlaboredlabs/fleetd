@@ -36,15 +36,15 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
+    kit::light::settle(calm);
     // A click leaves the keyboard where it is; Return presses what Space does.
     cx.keyboard_focus_only();
     cx.press_on_return();
     cx.help_look(theme::help(theme::of(cx)));
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
-    rune::col()
-        .w_full()
-        .h_full()
+    let root = rune::col().w_full().h_full();
+    screens::newbot::drops(root)
         .child(page)
         .children(screens::cards::layer(s, cx))
         .children(screens::chat::viewer::layer(s, cx))
@@ -55,9 +55,11 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
 
 /// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    wake::frame(now);
     face::tick(now, tx);
     glyph::tick(now, tx);
-    let chat = s.screens.chat.tick(now);
+    kit::light::tick(now, face::held(now), tx);
+    let chat = s.screens.chat.tick(now) | screens::chat::tick(s, now, tx);
     screens::chat::goto(s, tx);
     let parts = screens::tick(s, now, tx);
     kit::toast::tick(s, now, tx) || chat || parts

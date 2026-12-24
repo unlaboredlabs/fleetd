@@ -150,17 +150,13 @@ pub fn state(m: &Letter, name: impl Fn(&Recipient) -> String) -> State {
     })
 }
 
-/// "Fix the login → Test the login": who wrote to whom.
+/// "Fix the login → Test the login +2": who wrote to whom.
 pub fn route(m: &Letter, name: impl Fn(&str, Option<&str>) -> String) -> String {
-    let to = match m.note {
-        true => "the bot".into(),
-        false => {
-            let all: Vec<_> =
-                m.to.iter()
-                    .map(|t| name(&t.agent, t.title.as_deref()))
-                    .collect();
-            all.join(", ")
-        }
+    let to = match &m.to[..] {
+        _ if m.note => "the bot".into(),
+        [] => String::new(),
+        [one] => name(&one.agent, one.title.as_deref()),
+        [one, rest @ ..] => format!("{} +{}", name(&one.agent, one.title.as_deref()), rest.len()),
     };
     format!("{} → {to}", name(&m.from.agent, m.from.title.as_deref()))
 }
@@ -240,6 +236,6 @@ mod tests {
     fn the_route_says_titles() {
         let m = letter(&[("T2", "held", ""), ("T3", "held", "")]);
         let name = |_: &str, title: Option<&str>| title.unwrap().to_owned();
-        assert_eq!(route(&m, name), "First → Agent T2, Agent T3");
+        assert_eq!(route(&m, name), "First → Agent T2 +1");
     }
 }
