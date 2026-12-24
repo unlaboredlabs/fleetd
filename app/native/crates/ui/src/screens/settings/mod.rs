@@ -4,7 +4,7 @@
 //! To write a page:
 //!
 //! 1. Its function is there already, in its own folder: `screens/vault/mod.rs` has `page(s, cx) -> Leaf`. Its line in
-//!    `pages.rs` says where it stands, who has it and what finds it. Take `.unwritten()` off that line: from then on the
+//!    `pages.rs` says where it stands, who has it and what finds it: the
 //!    search and the palette offer the page and its `finds`.
 //! 2. What it shows comes from its own area of the link, `link/src/calls/<area>.rs`, kept in the folder's `State`.
 //!    A `Kept<T>` draws what was read last, the loading, the failure with "Try again" and being offline.
@@ -15,8 +15,8 @@
 //!    `leaf().title(name).back("Machines", row_key, |s, _| …)`. Never a dialog, never unfolded in the list; a dialog is
 //!    for what must be confirmed or typed.
 //! 5. Every `find` in `pages.rs` names the `reveal` of a card or a row (or an `entry`'s key): opened from the search it
-//!    scrolls into sight and gives the keyboard to its first control (`.choice()` to the one chosen). A test holds each
-//!    of them to its page.
+//!    scrolls into sight and gives the keyboard to its first control, of a `choice` to the one chosen. One that is
+//!    off until the page has read it gets it then, if no key was pressed since. A test holds each of them to its page.
 //! 6. For a bot's page `settings::bot_id(s)` says whose, `settings::bot(s)` what the sidebar knows of it (nothing of an
 //!    archived one); `settings::open_bot(s, id, page)` opens one on a bot.
 //!    `settings::about(s)` has what the workspace says of itself: `admin`, and `serves("a_call")`.
@@ -51,6 +51,9 @@ pub struct State {
     /// The sheet is up.
     pub open: bool,
     pub page: Page,
+    /// An admin's page this person asked for, while they aren't one: in place of `page`, which is General then, so
+    /// nothing of it is drawn or read.
+    refused: Option<Page>,
     /// Whose pages a bot's are.
     bot: Option<BotId>,
     /// In the search.
@@ -65,6 +68,7 @@ impl Default for State {
         State {
             open: false,
             page: Page::General,
+            refused: None,
             bot: None,
             typed: TextEdit::new(""),
             about: None,
@@ -112,16 +116,18 @@ pub fn open_bot(s: &mut App, bot: BotId, page: Page) {
     show(s, page);
 }
 
-/// Shows a page, the sheet with it. One this person has no part in is General.
+/// Shows a page, the sheet with it. An admin's says to anyone else who it is for; one that isn't here at all is General.
 pub fn show(s: &mut App, page: Page) {
     if page != Page::Account {
         leave(s);
     }
     let may = (pages::entry(page).shows)(s);
+    let refused = (!may && pages::refused(s, page)).then_some(page);
     let mine = &mut s.screens.settings;
     mine.typed.clear();
     mine.open = true;
     mine.page = if may { page } else { Page::General };
+    mine.refused = refused;
     mine.general = general::State::default();
     if s.screens.settings.about.is_none() {
         s.send(Ask::About.into());
@@ -151,13 +157,18 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
         };
     }
     match hit.find {
-        Some(find) => {
-            show_at(s, hit.entry.page, find.key, tx);
-            if find.choice {
-                tx.focus_next_in(find.key, true);
-            }
-        }
+        Some(find) => show_at(s, hit.entry.page, find.key, tx),
         None => show(s, hit.entry.page),
+    }
+}
+
+/// The workspace said who this person is: the page they asked for opens, or the one on show is no longer theirs.
+fn settle(s: &mut App) {
+    let mine = &s.screens.settings;
+    let page = mine.refused.unwrap_or(mine.page);
+    let refused = pages::refused(s, page);
+    if mine.open && refused != mine.refused.is_some() {
+        show(s, page);
     }
 }
 
@@ -206,7 +217,7 @@ impl Part for State {
         }
     }
     fn offers(s: &App) -> Vec<Offer> {
-        let told = |hit: &Hit| !hit.entry.to_come && !hit.about().is_empty();
+        let told = |hit: &Hit| !hit.about().is_empty();
         let offer = |hit: Hit| Offer {
             id: format!("settings:{}", hit.key()),
             title: hit.label().into(),
@@ -232,7 +243,10 @@ pub(crate) fn told(s: &mut App, event: &Event) {
 /// What the link says.
 pub fn heard(s: &mut App, heard: Heard) {
     match heard {
-        Heard::About(about) => s.screens.settings.about = Some(about),
+        Heard::About(about) => {
+            s.screens.settings.about = Some(about);
+            settle(s);
+        }
         heard => account::heard(s, heard),
     }
 }

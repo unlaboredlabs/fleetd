@@ -8,7 +8,7 @@ use super::{Dialog, OFFLINE, TABS};
 use crate::State as App;
 use crate::icons;
 use crate::kit::{self, Item, Kind, Menu, button, icon_button, item};
-use crate::screens::Screen;
+use crate::screens::{Place, Screen};
 use crate::screens::time::custom::Custom;
 use crate::screens::time::format::stamp;
 use crate::theme::{self, Theme, Weight};
@@ -69,9 +69,10 @@ pub(crate) fn top(
         .children(end)
 }
 
-/// Output and Agent time; none in a workspace from before the figures, which has the second only.
+/// Output and Agent time; none where there is only one of them: in a workspace from before the figures, or an app whose
+/// Agent time isn't built.
 pub(crate) fn tabs(s: &App, cx: &Cx<App>, on: Screen) -> Option<El> {
-    if s.screens.factory.has == Some(false) {
+    if s.screens.factory.has == Some(false) || !crate::screens::has(&Place::Time(None)) {
         return None;
     }
     let at = |screen| TABS.iter().find(|(s, ..)| *s == screen).map_or("", |t| t.1);

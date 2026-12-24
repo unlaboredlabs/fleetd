@@ -139,12 +139,6 @@ impl From<El> for Leaf {
     }
 }
 
-/// The empty place of a page nobody has written yet.
-pub fn to_come<S>(cx: &Cx<S>) -> Leaf {
-    let says = "This page isn’t in this app yet. Open it in fleetd.";
-    leaf().child(plain_card(cx).child(note(cx, says)))
-}
-
 pub struct Card {
     t: &'static Theme,
     title: Option<String>,
@@ -248,6 +242,7 @@ impl From<Card> for El {
 pub struct Row {
     t: &'static Theme,
     title: String,
+    mark: Option<Option<Tone>>,
     reveal: Option<String>,
     hint: Option<String>,
     line: Option<El>,
@@ -260,6 +255,7 @@ pub fn setting<S>(cx: &Cx<S>, title: impl Into<String>) -> Row {
     Row {
         t: theme::of(cx),
         title: title.into(),
+        mark: None,
         reveal: None,
         hint: None,
         line: None,
@@ -269,6 +265,11 @@ pub fn setting<S>(cx: &Cx<S>, title: impl Into<String>) -> Row {
 }
 
 impl Row {
+    /// How what it is about stands, as a dot before its title: quiet is ready, none is not there yet.
+    pub fn mark(mut self, tone: Option<Tone>) -> Self {
+        self.mark = Some(tone);
+        self
+    }
     pub fn reveal(mut self, name: impl Into<String>) -> Self {
         self.reveal = Some(name.into());
         self
@@ -312,7 +313,14 @@ impl From<Row> for El {
     fn from(it: Row) -> El {
         let t = it.t;
         let title = text(it.title.clone()).font(theme::md()).color(t.text).wrap();
-        let title = hinted(t, title, it.hint, it.controls.is_empty());
+        let mut title = hinted(t, title, it.hint, it.controls.is_empty());
+        if let Some(tone) = it.mark {
+            let dot = el().size(8.0, 8.0).radius(4.0).absolute(-20.0, 6.0);
+            title = el().child(title).child(match tone {
+                Some(tone) => dot.fill(tone.color(t)),
+                None => dot.border(1.5, t.faint),
+            });
+        }
         let words = col().grow(1.0).min_w(0.0).items_start().gap(2.0).child(title);
         let mut head = row()
             .w_full()
@@ -325,6 +333,9 @@ impl From<Row> for El {
             head = head.child(row().items_center().gap(8.0).children(it.controls));
         }
         let mut out = col().w_full().role("group").label(it.title).child(head);
+        if it.mark.is_some() {
+            out = out.pl(20.0);
+        }
         if let Some(name) = it.reveal {
             out = out.key(name);
         }
@@ -765,9 +776,15 @@ pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
     let out = out.fill(t.settings_fill).role("radiogroup").label(label);
     let out = out.key(key.to_string()).children(all.iter().map(one));
     let seat = all.iter().find(|(it, _)| *it == chosen);
-    let seat = seat.map(|(_, words)| format!("{key}.{words}"));
-    // An arrow presses the one it goes to, as Rune does for every radio.
-    out.focus_group().focus_group_active(seat.unwrap_or_default())
+    let seat = seat.map(|(_, words)| format!("{key}.{words}")).unwrap_or_default();
+    // An arrow presses the one it goes to. Found by the search, the first has the keyboard: it belongs to the one chosen.
+    out.focus_group()
+        .focus_group_active(seat.clone())
+        .on_focus_within_change_any(move |came, tx: &mut Tx| {
+            if came && tx.focus_visible() && !seat.is_empty() && tx.focused() != Some(&seat) {
+                tx.focus(seat.clone(), true);
+            }
+        })
 }
 
 /// What a page has read from the workspace. It stays when a later read fails or the link goes.

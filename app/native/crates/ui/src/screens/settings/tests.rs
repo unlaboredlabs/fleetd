@@ -1,6 +1,6 @@
 use link::calls::settings::{Code, Device};
 use link::model::{
-    AccountTakes, Bot, BotId, Command, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Workspace,
+    AccountTakes, Bot, BotId, Cause, Command, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Workspace,
 };
 use rune::{Env, Key, KeyEvent, Runtime};
 
@@ -54,6 +54,16 @@ impl Window {
             self.at += 0.1;
             self.rt.frame(self.at);
         }
+    }
+    /// After a change that no press or key made.
+    fn redrawn(&mut self) {
+        self.rt.invalidate();
+        self.frames();
+    }
+    fn shown(&self, words: &str) -> bool {
+        let is = |own: Option<&str>| own == Some(words);
+        let all = self.rt.elements();
+        all.iter().any(|e| is(e.text.as_deref()) || is(e.accessible_name.as_deref()))
     }
     /// Where everything is drawn, how solid, and whether it is leaving.
     fn drawn(&self) -> Vec<([f32; 4], f32, u16)> {
@@ -202,8 +212,78 @@ fn a_member_sees_no_page_of_an_admins() {
     assert!(w.there("page.Account") && !w.there("page.Audit"));
     let s = &mut w.rt.state;
     assert!(search(s, "audit").is_empty());
+    // A link brought them there: the page says who it is for, and is General for all that reads by the page on show.
     show(s, Page::Audit);
-    assert_eq!(s.screens.settings.page, Page::General);
+    w.redrawn();
+    assert_eq!(w.mine().page, Page::General);
+    assert!(w.shown(DENIED) && w.shown("Audit log"));
+    assert!(!w.there("page.Audit"), "it isn't in the sidebar either");
+    w.click("page.General");
+    assert!(!w.shown(DENIED));
+}
+
+const DENIED: &str = "This page is for the workspace's owners and admins. Ask one of them for what you need.";
+
+#[test]
+fn every_page_of_an_admins_says_so_to_a_member() {
+    for cloud in [true, false] {
+        let mut about = of(false);
+        about.without.extend(cloud.then(|| "hub_restart".to_owned()));
+        // Asked as an admin of the cloud would be, whose are all.
+        let mut admins = about.clone();
+        admins.admin = true;
+        let whole = window(Page::General, admins);
+        let mut w = window(Page::General, about);
+        for entry in PAGES.iter().filter(|e| e.at != At::Elsewhere) {
+            show(&mut w.rt.state, entry.page);
+            w.redrawn();
+            let is = |w: &Window| (entry.shows)(&w.rt.state);
+            // Billing shows once the workspace said it sells anything, which only an admin is told.
+            let theirs = is(&whole) || (cloud && entry.page == Page::Billing);
+            assert_eq!(w.shown(DENIED), theirs && !is(&w), "{:?}, cloud {cloud}", entry.page);
+        }
+    }
+}
+
+#[test]
+fn an_admins_page_waits_for_who_the_person_is() {
+    for admin in [true, false] {
+        let mut w = window(Page::General, of(true));
+        w.rt.state.screens.settings.about = None;
+        w.rt.state.apply(live());
+        show(&mut w.rt.state, Page::Audit);
+        w.redrawn();
+        assert!(w.shown("Loading…") && w.shown("Audit log"));
+        w.rt.state.apply(Event::Conn(Conn::Offline {
+            hub: HERE.into(),
+            cloud: false,
+            cause: Cause::default(),
+            retry_at: 0,
+        }));
+        w.redrawn();
+        assert!(w.shown("Connect to a workspace to see and change this."));
+        heard(&mut w.rt.state, Heard::About(of(admin)));
+        w.redrawn();
+        assert_eq!(w.mine().page == Page::Audit, admin);
+        assert_eq!(w.shown(DENIED), !admin);
+    }
+}
+
+#[test]
+fn an_admins_page_goes_with_the_role() {
+    let mut w = window(Page::Audit, of(true));
+    assert!(w.there("page.Audit") && !w.shown(DENIED));
+    heard(&mut w.rt.state, Heard::About(of(false)));
+    w.redrawn();
+    assert!(!w.there("page.Audit") && w.shown(DENIED));
+    heard(&mut w.rt.state, Heard::About(of(true)));
+    w.redrawn();
+    assert_eq!(w.mine().page, Page::Audit);
+    // Closed, it stays closed.
+    close(&mut w.rt.state);
+    heard(&mut w.rt.state, Heard::About(of(false)));
+    w.redrawn();
+    assert!(!w.mine().open);
 }
 
 #[test]
@@ -238,7 +318,7 @@ fn every_page_draws_at_the_smallest_window_and_says_its_name_once() {
 /// What the search and the palette promise is on the page: `key` is what they scroll to.
 #[test]
 fn every_setting_the_search_offers_is_on_its_page() {
-    for entry in PAGES.iter().filter(|e| !e.to_come && e.at != At::Elsewhere) {
+    for entry in PAGES.iter().filter(|e| e.at != At::Elsewhere) {
         let w = window(entry.page, of(true));
         // One this workspace doesn't have is looked at where there is one.
         if w.mine().page != entry.page {
@@ -307,6 +387,23 @@ fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
     w.types("appearance");
     w.press(&[Key::Enter]);
     assert_eq!(w.focused().as_deref(), Some("look.Light"));
+}
+
+#[test]
+fn with_less_motion_it_opens_and_closes_in_one_picture() {
+    let mut w = window(Page::General, of(true));
+    // Anything may move here, as after a press.
+    w.rt.set_system_reduced_motion(true);
+    w.rt.update(|s, _| close(s));
+    w.frames();
+    for there in [true, false] {
+        w.rt.update(|s, _| if there { show(s, Page::General) } else { close(s) });
+        w.rt.frame(0.016);
+        let first = w.drawn();
+        assert_eq!(w.there("page.General"), there);
+        w.frames();
+        assert_eq!(first, w.drawn(), "open: {there}");
+    }
 }
 
 #[test]
@@ -388,6 +485,65 @@ fn a_choice_that_is_off_shows_the_chosen_one_and_takes_no_press() {
     rt.frame(0.2);
     assert_eq!(rt.state.0, 1);
     assert!(rt.elements().iter().all(|e| !e.focused));
+}
+
+/// A choice of a page that has read which one is chosen, or not yet; and what was picked.
+#[derive(Default)]
+struct Read {
+    chosen: Option<u8>,
+    picked: Vec<u8>,
+}
+
+fn reading() -> Runtime<Read> {
+    let view = |s: &Read, cx: &mut rune::Cx<Read>| {
+        let all = [(1, "One"), (2, "Two"), (3, "Three")];
+        let pick = |s: &mut Read, to| {
+            s.chosen = Some(to);
+            s.picked.push(to);
+        };
+        let now = s.chosen.unwrap_or(0);
+        let choice = parts::choice_if(cx, "pick", "Pick", &all, now, s.chosen.is_some(), pick);
+        let held = rune::el().key("held").size(1.0, 1.0).focusable(true);
+        rune::col().child(held).child(rune::col().key("card").child(choice))
+    };
+    let mut rt = Runtime::new(Read::default(), view, (400.0, 100.0), Env::new(false, 1.0));
+    rt.frame(0.1);
+    rt.update(|_, tx| tx.focus("held", false));
+    rt.frame(0.1);
+    rt.update(|_, tx| tx.focus_when_shown("card", true));
+    rt.frame(0.1);
+    rt
+}
+
+fn has(rt: &Runtime<Read>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(key))
+}
+
+fn key(rt: &mut Runtime<Read>, key: Key) {
+    rt.key(KeyEvent { key, mods: Default::default() });
+    rt.frame(0.1);
+}
+
+#[test]
+fn what_the_search_found_has_the_keyboard_once_it_is_read_and_an_arrow_picks_once() {
+    let mut rt = reading();
+    assert!(has(&rt, "held"));
+    rt.update(|s, _| s.chosen = Some(2));
+    rt.frame(0.1);
+    assert!(has(&rt, "pick.Two"));
+    assert!(rt.state.picked.is_empty(), "the keyboard's coming picks nothing");
+    key(&mut rt, Key::Right);
+    assert!(has(&rt, "pick.Three"));
+    assert_eq!(rt.state.picked, [3]);
+}
+
+#[test]
+fn what_the_search_found_takes_no_keyboard_from_who_went_on() {
+    let mut rt = reading();
+    key(&mut rt, Key::Text("a".into()));
+    rt.update(|s, _| s.chosen = Some(2));
+    rt.frame(0.1);
+    assert!(has(&rt, "held"));
 }
 
 #[test]
@@ -670,13 +826,13 @@ fn a_workspaces_name_and_color_are_saved_as_they_change() {
     a.w.press(&[Key::End]);
     a.w.types(" Inc");
     a.w.press(&[Key::Enter]);
-    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme Inc", color: "" }"#]);
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: Some("Acme Inc"), color: None }"#]);
     a.apply(Event::Labelled("acme".into(), Some(no("Too long."))));
     assert!(a.says("Too long."));
     a.w.press(&[Key::Escape]);
     assert!(!a.says("Too long.") && a.sent().is_empty() && a.w.mine().open);
     a.w.click("hubs.color.rose");
-    assert_eq!(a.sent(), [r#"Label { id: "acme", name: "Acme", color: "rose" }"#]);
+    assert_eq!(a.sent(), [r#"Label { id: "acme", name: None, color: Some("rose") }"#]);
     a.w.click("settings.back");
     assert!(a.w.there("hubs.acme.more"));
 }

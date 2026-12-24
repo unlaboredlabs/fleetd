@@ -247,10 +247,7 @@ pub fn open_card(s: &mut App, host: &str, tx: &mut Tx) {
 }
 
 /// The window has the person again, maybe from the host's own page: what may have changed there is read again.
-fn again(s: &mut App, on: bool, _: &mut Tx) {
-    if !on {
-        return;
-    }
+pub(super) fn again(s: &mut App) {
     let me = &mut mine(s).hosted;
     me.asked_repos.clear();
     me.asked_rules.clear();
@@ -413,19 +410,15 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     if let Some(host) = shown(s) {
         let from = s.screens.connections.nav.from_list.clone();
         let out = leaf().title(name_of(host)).back("Connections", from, super::back);
-        return out.child(watch(col().w_full().gap(22.0).children(host_page(s, cx, host))));
+        return out.child(col().w_full().gap(22.0).children(host_page(s, cx, host)));
     }
     if let Some(open) = sheet::inline_page(s, cx) {
         return open;
     }
     let mut out = vec![github::admin_card(s, cx)];
     out.extend(cards(s, cx));
-    let hosts = watch(col().w_full().gap(22.0).children(out));
+    let hosts = col().w_full().gap(22.0).children(out);
     leaf().child(hosts).children(sheet::inline(s, cx))
-}
-
-fn watch(el: El) -> El {
-    el.key("connections.hosts").on_window_focus(again)
 }
 
 fn cards(s: &App, cx: &Cx<App>) -> Vec<El> {

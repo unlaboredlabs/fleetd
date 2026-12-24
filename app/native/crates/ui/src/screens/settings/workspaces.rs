@@ -231,6 +231,9 @@ fn workspace(s: &App, cx: &mut Cx<App>, w: &Workspace) -> Row {
     if let (Some(at), false) = (address(&s.conn), w.cloud) {
         out = out.points_at(at);
     }
+    if let Some(line) = crate::screens::admin::account_limit(s, cx) {
+        out = out.below(line);
+    }
     if let Some(why) = failed {
         out = out.below(notice(cx, Tone::Danger, why, None));
     }
@@ -370,7 +373,7 @@ fn typed(s: &mut App) -> &mut TextEdit {
     &mut mine(s).named.get_or_insert_with(|| Named::new("", "")).name
 }
 
-/// Its name as it is typed, or the colour just picked.
+/// Its name as it is typed, or the colour just picked: each by itself, as the other may be on its way still.
 fn save(s: &mut App, picked: Option<&str>) {
     let Some(it) = &s.screens.settings.account.workspaces.named else {
         return;
@@ -383,13 +386,13 @@ fn save(s: &mut App, picked: Option<&str>) {
         }
         None => Command::Label {
             id: w.id.clone(),
-            name: typed.into(),
-            color: w.color.clone(),
+            name: Some(typed.into()),
+            color: None,
         },
         Some(color) => Command::Label {
             id: w.id.clone(),
-            name: w.name.clone(),
-            color: color.into(),
+            name: None,
+            color: Some(color.into()),
         },
     };
     s.send(label);

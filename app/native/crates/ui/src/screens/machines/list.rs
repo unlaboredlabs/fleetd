@@ -3,7 +3,7 @@
 use link::calls::machines::{Act, Computer, Role, SetupDone, Slots, Status};
 use rune::{Cx, El, Tx, el, text};
 
-use super::{State, act, busy, failed, look, open, places, updates};
+use super::{State, act, adding, busy, failed, look, moving, open, places, updates};
 use crate::State as App;
 use crate::icons;
 use crate::kit::{self, Kind};
@@ -37,12 +37,12 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         ("hub.recordings", runs.is_some() && kept),
     ];
     names.extend(missing.into_iter().filter(|(_, there)| !there).map(|(name, _)| name));
-    let mut page = leaf().child(found(names, card(cx, "Computers").children(rows)));
+    let mut page = leaf().children(adding::shown(s, cx)).child(found(names, card(cx, "Computers").children(rows)));
     if !none {
         page = page.aside(add(s, cx));
     }
     page = page.children(providers).children(runs).children(updates::card(s, cx));
-    page.child(elsewhere(s, cx))
+    page.child(elsewhere(s, cx)).children(moving::line(s, cx))
 }
 
 /// The names a search lands on this by, besides its own.
@@ -51,9 +51,8 @@ pub(super) fn found(names: impl IntoIterator<Item = &'static str>, out: impl Int
 }
 
 fn add(s: &App, cx: &Cx<App>) -> El {
-    let press = |_: &mut App, _: &mut Tx| {};
-    let out = kit::button(cx, "hub.add-machine", "Add machine", Kind::Secondary, press);
-    out.icon(&icons::PLUS).disabled(!live(s)).build()
+    let out = kit::button(cx, "hub.add-machine", "Add machine", Kind::Secondary, adding::start);
+    out.icon(&icons::PLUS).disabled(!live(s) || s.screens.machines.adds.ways).build()
 }
 
 fn computers(s: &App, cx: &Cx<App>, all: &Status) -> Vec<El> {

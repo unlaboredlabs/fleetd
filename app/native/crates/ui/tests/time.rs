@@ -140,6 +140,22 @@ impl Window {
     }
 }
 
+/// Figures of one piece of work: the second of its commands alone was on the critical path; steps are kept from `since`.
+fn with_path(since: i64) -> Figures {
+    let mut f = figures(30);
+    let start = long(1, 0).start;
+    f.path = Some(read(&format!(
+        r#"{{"startMs":{start},"endMs":{},"nothingRunningMs":0,"offPathMs":0,"segmentsTruncated":false,
+        "totals":[{{"cat":"tools","ms":600000,"kinds":[{{"kind":"tool.bash","ms":600000,"n":1}}]}}],
+        "segments":[{{"cat":"tools","kind":"tool.bash","spanId":2,"startMs":{},"endMs":{}}}]}}"#,
+        start + 90 * MINUTE,
+        start + 40 * MINUTE,
+        start + 50 * MINUTE,
+    )));
+    f.coverage.since = Some(link::wire::Time(since));
+    f
+}
+
 /// Ten minutes from `minute` on.
 fn long(id: u64, minute: i64) -> Step {
     let mut step = step(id, minute - 60);
@@ -346,4 +362,76 @@ fn a_lane_is_looked_at_by_its_name_in_the_smallest_window_too() {
     });
     w.later();
     assert!(w.at("time.card").is_some(), "the focus reads it as well");
+}
+
+#[test]
+fn steps_that_come_after_their_work_was_left_are_there_when_it_opens_again() {
+    let mut w = Window::on_work();
+    w.rt.update(|s, _| page::of_order(s, None));
+    w.hear(steps(vec![long(4, 60)], true));
+    w.rt.update(|s, _| page::of_order(s, Some("order".into())));
+    w.later();
+    assert!(w.at(LANE).is_some(), "its steps aren't sent again");
+    w.press("time.tab/Breakdown");
+    w.press(COMMANDS);
+    w.press("time.lit.list");
+    for id in 1..=4 {
+        assert!(w.at(&format!("time.step/{id}")).is_some(), "step {id}");
+    }
+}
+
+#[test]
+fn a_part_of_the_critical_path_leads_to_the_paths_own_steps() {
+    let mut w = Window::on_work();
+    let scope = Scope::Order("order".into());
+    w.rt.update(|s, _| page::of_order(s, Some("order".into())));
+    let want = w.show().want;
+    assert_eq!(want.scope, scope);
+    w.hear(Heard::Figures(want, Ok(Arc::new(with_path(0)))));
+    w.press("time.tab/Breakdown");
+    w.press("time.path/Commands");
+    w.press("time.lit.list");
+    assert!(w.at("time.step/2").is_some());
+    assert!(w.at("time.step/1").is_none() && w.at("time.step/3").is_none());
+}
+
+#[test]
+fn work_begun_after_the_oldest_kept_step_misses_none() {
+    let start = long(1, 0).start;
+    for (since, missing) in [(start - MINUTE, false), (start + MINUTE, true)] {
+        let mut w = Window::on_work();
+        w.rt.update(|s, _| page::of_order(s, Some("order".into())));
+        let want = w.show().want;
+        w.hear(Heard::Figures(want, Ok(Arc::new(with_path(since)))));
+        w.press("time.tab/Breakdown");
+        assert_eq!(w.at("time.missing").is_some(), missing);
+    }
+}
+
+#[test]
+fn what_was_lit_or_open_goes_with_its_work() {
+    let mut w = Window::on_work();
+    w.press("time.tab/Breakdown");
+    w.press(COMMANDS);
+    w.press("time.lit.list");
+    w.rt.update(|s, _| page::of_order(s, None));
+    w.later();
+    assert!(w.at("time.step/1").is_none(), "the list");
+    w.rt.update(|s, _| page::of_order(s, Some("order".into())));
+    w.later();
+    assert!(w.at(LANE).is_some() && w.at("time.lit.clear").is_none());
+}
+
+#[test]
+fn findings_that_cannot_be_read_anew_say_so() {
+    let mut w = Window::new();
+    let show = w.show();
+    w.hear(Heard::Figures(show.want, Ok(Arc::new(figures(30)))));
+    w.press("time.tab/Insights");
+    let show = w.show();
+    let found = |answer| Heard::Findings(show.want.clone(), show.before, answer);
+    w.hear(found(Ok(Arc::new(Vec::new()))));
+    assert!(w.at("time.reread").is_none());
+    w.hear(found(Err(CallError::offline())));
+    assert!(w.at("time.reread").is_some());
 }

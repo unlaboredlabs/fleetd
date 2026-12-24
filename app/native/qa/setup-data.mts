@@ -31,6 +31,32 @@ const made: Record<string, [from: string, change: (f: Fixture) => void]> = {
       f.calls.push({ tool: "project_archive", outcome: { ok: true, output: { ok: true } } });
     },
   ],
+  // A bot whose own skill was changed twice since it was first saved.
+  skills: [
+    "typical",
+    (f) => {
+      const of = { origin: "project", name: "checkout-qa" };
+      const now = f.calls.find((c) => c.tool === "skill_get" && same(c.input, of));
+      if (!now?.outcome.ok) return;
+      const { output } = now.outcome;
+      const first = output.text as string;
+      const second = first.replace(/\n$/, "\n\nThen refund one item, and look at the order in the portal.\n");
+      const texts = [first, second, second.replace("in the portal", "in the new portal")];
+      const versions = [
+        { version: 3, author: "agent", by: "Checkout lead", at: "2026-10-19T08:12:00.000Z", why: "The portal moved to a new address." },
+        { version: 2, author: "person", by: "Sam", at: "2026-10-16T14:40:00.000Z" },
+        { version: 1, author: "agent", by: "Checkout lead", at: "2026-10-02T09:05:00.000Z", why: "Worked out while testing the refund flow." },
+      ];
+      const got = (text: string | undefined) => ({ ok: true as const, output: { ...output, text, versions } });
+      now.outcome = got(texts[2]);
+      // An answer holds for whatever else is asked for: those of one version come first.
+      for (const { version } of versions) f.calls.unshift({ tool: "skill_get", input: { ...(now.input as object), version }, outcome: got(texts[version - 1]) });
+      for (const c of f.calls) {
+        if (c.tool !== "skills_list" || !c.outcome.ok) continue;
+        for (const skill of c.outcome.output.skills) if (same(skill, of)) skill.changed = versions[0];
+      }
+    },
+  ],
   // A workspace with its machines and a model and no bot yet: the first one is made, and answers.
   "first-start": [
     "setup-done",

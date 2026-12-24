@@ -171,8 +171,20 @@ pub const ENTER: Curve = Curve::tween(0.1, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 /// What travels: a row to its new place, a fold.
 pub const TRAVEL: Spring = Spring::from_response(0.36, 1.0);
 
+thread_local! {
+    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the person wants less motion: then nothing below fades either, as in today's app. Said once a view.
+pub fn settle(still: bool) {
+    STILL.set(still);
+}
+
 /// How a menu, a popover or a dialog comes: from a hair smaller. It is gone at once.
 pub fn pop(still: bool) -> Transition {
+    if STILL.get() {
+        return Transition::none();
+    }
     Transition {
         insertion: Effect {
             opacity: 0.0,

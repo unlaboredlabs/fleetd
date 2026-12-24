@@ -377,7 +377,7 @@ pub fn view(p: &Paper) -> El {
         }),
         picks: true,
     };
-    let body = reads(body, t, over, how, hovering, move |i| {
+    let body = reads(body, t, p.s.aimed(KEY), how, hovering, move |i| {
         [slots.at(i), TOP - 16.0]
     });
 

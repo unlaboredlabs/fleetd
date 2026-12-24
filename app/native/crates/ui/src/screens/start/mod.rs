@@ -5,12 +5,15 @@
 mod model;
 mod view;
 
+use link::calls::connections::{Account, Act, Ask as Connect, What};
 use link::calls::projects;
 use link::calls::start::{Ask, Company, Facts, Heard, Kept};
 use link::model::{Conn, Trouble};
 use rune::{TextEdit, Tx};
 
 use self::model::{Computer, Model, Repo, Run};
+use super::connections;
+use super::models;
 use super::newbot::{self, Going};
 use super::palette::Group;
 use super::settings::{self, Page};
@@ -55,6 +58,24 @@ pub struct State {
     /// The join line that was copied.
     copied: Option<String>,
     settings: bool,
+    trip: Trip,
+    /// Why the last trip to GitHub came to nothing.
+    trip_wrong: Option<String>,
+    /// fleetd's GitHub app is on an account of the workspace.
+    installed: bool,
+    /// Which of the companies' keys and sign-ins this page's own facts were read after.
+    models: u64,
+}
+
+/// In the browser, at GitHub.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Trip {
+    #[default]
+    No,
+    /// The person's own account signs in; `on` to the app's page after it, whatever it is on already.
+    Account { on: bool },
+    /// The app's page, where its repositories are chosen; `signed`: it is the second try, after a sign-in.
+    Repos { signed: bool },
 }
 
 /// To pick from.
@@ -216,6 +237,7 @@ impl Part for State {
             return s.turn(Screen::Chat);
         }
         s.screens.start.since = crate::now();
+        s.screens.start.models = models::changed(s);
         s.send(Ask::Show { cloud: settings::cloud(s) }.into());
         if !settings::cloud(s) {
             s.send(projects::Ask::Look.into());
@@ -230,7 +252,9 @@ impl Part for State {
         (mine.line, mine.line_wanted, mine.copied) = (None, false, None);
         (mine.here, mine.pay) = (Here::Todo, Pay::No);
         (mine.trouble, mine.pressed) = (None, None);
+        (mine.trip, mine.trip_wrong) = (Trip::No, None);
         s.send(Ask::Leave.into());
+        models::stand(s, false);
         if !settings::cloud(s) {
             newbot::looked(s);
         }
@@ -241,6 +265,13 @@ impl Part for State {
             Screen::Chat => lead(s),
             Screen::Start => go_on(s),
             _ => false,
+        }
+    }
+
+    /// What was done in the browser meanwhile shows.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && s.screen == Screen::Start {
+            looked_again(s);
         }
     }
 
@@ -320,9 +351,17 @@ fn go_on(s: &mut App) -> bool {
             s.send(projects::Ask::Look.into());
         }
     }
+    let changed = models::changed(s);
+    if std::mem::replace(&mut s.screens.start.models, changed) != changed {
+        s.send(Ask::Again.into());
+    }
+    if go_there(s) {
+        return true;
+    }
     let owner = match shown(s) {
         Shown::Unsure => return false,
         Shown::Team => {
+            models::stand(s, false);
             if !s.screens.start.again && settings::admin(s) {
                 s.turn(Screen::Chat);
                 return true;
@@ -331,6 +370,7 @@ fn go_on(s: &mut App) -> bool {
         }
         Shown::Owner(owner) => owner,
     };
+    models::stand(s, owner.open() == Step::Model);
     if owner.left() == 0 && !s.screens.start.again {
         s.turn(Screen::Chat);
         return true;
@@ -353,6 +393,83 @@ fn go_on(s: &mut App) -> bool {
         return true;
     }
     false
+}
+
+/// The person's own account on GitHub, while it is connected.
+fn account(s: &App) -> Option<&Account> {
+    connections::github(s)?.me.as_ref().filter(|me| me.lapsed != Some(true))
+}
+
+fn installed(s: &App) -> bool {
+    let app = connections::github(s).and_then(|g| g.app.as_ref());
+    app.is_some_and(|app| !app.installations.is_empty())
+}
+
+/// To GitHub in the browser: the person signs in, where they haven't, and chooses which repositories fleetd's app
+/// reaches. `more`: some are chosen already.
+pub fn to_github(s: &mut App, more: bool) {
+    s.screens.start.trip_wrong = None;
+    match account(s) {
+        Some(_) => to_repos(s, false),
+        None => sign_in(s, more),
+    }
+}
+
+fn sign_in(s: &mut App, on: bool) {
+    s.screens.start.trip = Trip::Account { on };
+    connections::begin(s, Act::Account, Connect::Account);
+}
+
+fn to_repos(s: &mut App, signed: bool) {
+    s.screens.start.trip = Trip::Repos { signed };
+    connections::begin(s, Act::GitHubPage, Connect::GitHubPage);
+}
+
+fn not_to_github(s: &mut App) {
+    if matches!(s.screens.start.trip, Trip::Account { .. }) {
+        s.send(Connect::StopGitHub.into());
+    }
+    s.screens.start.trip = Trip::No;
+}
+
+/// The next leg of the trip to GitHub, once one is over; and the repositories, once there are any.
+fn go_there(s: &mut App) -> bool {
+    let on = installed(s);
+    if std::mem::replace(&mut s.screens.start.installed, on) != on && on {
+        repos_later(s);
+    }
+    let trip = s.screens.start.trip;
+    let act = match trip {
+        Trip::No => return false,
+        Trip::Account { .. } => Act::Account,
+        Trip::Repos { .. } => Act::GitHubPage,
+    };
+    let wrong = match connections::doing(s, &act) {
+        Some(None) => return false,
+        Some(Some(why)) => Some((why.code.clone(), self::why(why))),
+        None => None,
+    };
+    match (trip, wrong) {
+        (Trip::Account { on: more }, None) if more || (settings::admin(s) && !on) => to_repos(s, true),
+        (Trip::Account { .. }, None) => {
+            s.screens.start.trip = Trip::No;
+            repos_later(s);
+        }
+        // It is open in the browser: the window in front again says that the person is back.
+        (Trip::Repos { .. } | Trip::No, None) => return false,
+        // What was read of the account is older than what the workspace knows.
+        (Trip::Repos { signed: false }, Some((code, _))) if connections::sign_in_first(&code) => sign_in(s, true),
+        (_, Some((code, says))) => {
+            s.screens.start.trip = Trip::No;
+            s.screens.start.trip_wrong = (code != "cancelled").then_some(says);
+        }
+    }
+    true
+}
+
+/// Asks for them once more. Those on show stay until the answer is in.
+fn repos_later(s: &mut App) {
+    s.screens.start.asking = false;
 }
 
 /// New bot heard what the machines have.
@@ -478,8 +595,14 @@ fn skip(s: &mut App) {
 
 /// The window is in front again: what was done in the browser meanwhile shows.
 fn looked_again(s: &mut App) {
-    if s.screens.start.repos.as_ref().is_some_and(|r| r.no_app) {
-        s.screens.start.asking = false;
+    let gone = connections::doing(s, &Act::GitHubPage).is_none();
+    let back = gone && matches!(s.screens.start.trip, Trip::Repos { .. });
+    if back {
+        s.screens.start.trip = Trip::No;
+        s.send(Connect::Show(What::GitHub).into());
+    }
+    if back || s.screens.start.repos.as_ref().is_some_and(|r| r.no_app) {
+        repos_later(s);
     }
 }
 

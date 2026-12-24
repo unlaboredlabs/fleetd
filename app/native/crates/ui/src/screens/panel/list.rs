@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::rc::Rc;
 
 use link::calls::agents::{Agent, Ask, Item, Lane, Role, Status, lead_id};
 use link::model::{BotId, Conn};
 use rune::{
-    Align, Cx, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
+    Align, Cx, El, GrowthSpec, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
 };
 
 use super::look::Look;
@@ -315,6 +316,26 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
     })
 }
 
+/// A bot's agents, a busy one's by the hundred: only the rows in sight are made.
+fn many(key: &str, look: &Look, bot: &BotId, agents: &[&Agent]) -> El {
+    let ids: Rc<[String]> = agents.iter().map(|a| a.lane.id.clone()).collect();
+    let (look, bot, of) = (*look, bot.clone(), ids.clone());
+    col()
+        .key(key)
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(&ids)
+        .virtual_rows(
+            ids.len(),
+            45.0,
+            move |_: &App, i| format!("a.{}", ids[i]).into(),
+            move |s: &App, i| {
+                let agent = s.screens.panel.agents.find(&bot, &of[i]);
+                agent.map_or_else(el, |a| agent_row(s, &look, a))
+            },
+        )
+}
+
 /// "40 min", "9 h", "2 days": to come, at least a minute.
 fn span(ms: i64) -> String {
     match ((ms + 59_999) / 60_000).max(1) {
@@ -528,12 +549,12 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         .w_full()
         .focus_group()
         .focus_group_memory(true);
-    if agents.is_empty() {
-        rows = rows.child(note(look.t, "No agents are working."));
-    }
-    rows = rows
-        .children(agents.iter().map(|a| agent_row(s, &look, a)))
-        .children(screens);
+    rows = if agents.is_empty() {
+        rows.child(note(look.t, "No agents are working."))
+    } else {
+        rows.child(many("panel.own", &look, bot, &agents))
+    };
+    rows = rows.children(screens);
     if !also.is_empty() {
         let open = held.open.contains("repo");
         rows = rows.child(fold(
@@ -555,9 +576,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         if open {
             for (id, agents) in others {
                 let label = group(look.t, &agents[0].of.bot_title, agents.len(), None);
-                rows = rows
-                    .child(label.key(format!("bot.{}/{}", id.machine, id.project)))
-                    .children(agents.iter().map(|a| agent_row(s, &look, a)));
+                let key = format!("bot.{}/{}", id.machine, id.project);
+                let own = many(&format!("{key}.own"), &look, id, &agents);
+                rows = rows.child(label.key(key)).child(own);
             }
         }
     }

@@ -39,7 +39,7 @@ fn is_login(name: &str) -> bool {
 
 /// The team wants the person's own GitHub first, whatever the last read said.
 fn first(why: &Trouble) -> bool {
-    matches!(why.code.as_str(), "409" | "connect_first" | "github_connect_first")
+    super::sign_in_first(&why.code)
 }
 
 fn plain(t: &Theme, words: &str) -> El {

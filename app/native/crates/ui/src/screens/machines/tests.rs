@@ -33,8 +33,14 @@ const HOSTS: &str = r#"{"hosts":[{"machineId":"lab","joined":true,"source":"set_
 const BOXES: &str = r#"{"boxPubKey":"hlLeW6mod+bgBTbWuOfMEw==","placing":true,"linux":"ours_first","providers":[{"provider":"acme","connected":false,"limit":0}]}"#;
 const UPDATE: &str = r#"{"ready":"0.9.1","settings":{"auto":false,"drainMinutes":60,"speed":"steady"}}"#;
 
+mod adding;
+mod here;
+mod joins;
+mod moving;
+
 struct Window {
-    rt: Runtime<App>,
+    /// Boxed: a few of them in one test are more than its thread's stack holds.
+    rt: Box<Runtime<App>>,
     sent: Receiver<Command>,
     at: f64,
 }
@@ -68,7 +74,7 @@ fn window(admin: bool, cloud: bool) -> Window {
         hear(&mut s, What::Update, UPDATE);
     }
     let rt = Runtime::new(s, crate::view, (1180.0, 820.0), Env::new(false, 1.0));
-    let mut w = Window { rt, sent, at: 0.0 };
+    let mut w = Window { rt: Box::new(rt), sent, at: 0.0 };
     settings::show(&mut w.rt.state, Page::Machines);
     w.frames();
     w
@@ -183,8 +189,8 @@ fn a_member_has_no_machines_page() {
         let mut w = window(false, cloud);
         assert_eq!(w.rt.state.screens.settings.page, Page::General);
         assert!(!w.there("page.Machines"));
-        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.is_empty());
-        assert!(!w.asked().iter().any(read), "nothing of it is read for them");
+        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.iter().all(|w| *w == What::Move));
+        assert!(!w.asked().iter().any(read), "nothing of its pages is read for them");
     }
 }
 
@@ -195,14 +201,15 @@ fn the_list_says_how_each_stands_and_reads_only_what_the_workspace_has() {
     for says in ["The disk is full", "Claude isn't logged in", "Agents' Mac", "Offline since", "Update available"] {
         assert!(words.contains(says), "{says} in {words}");
     }
-    let of = |asked: Vec<Ask>| match &asked[..] {
-        [Ask::Show(what)] => what.clone(),
+    // Machines being added are followed wherever they can be, and whether it moved.
+    let of = |w: &mut Window| match &w.asked()[..] {
+        [Ask::Show(what)] => what.iter().copied().filter(|w| !matches!(w, What::Runs | What::Move)).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
-    let all = [What::Status, What::Roles, What::Checks, What::Setup, What::Boxes, What::Update];
-    assert_eq!(of(w.asked()), all);
+    let all = [What::Status, What::Roles, What::Checks, What::Hosts, What::Setup, What::Boxes, What::Update];
+    assert_eq!(of(&mut w), all);
     let mut w = window(true, true);
-    assert_eq!(of(w.asked()), [What::Status, What::Roles, What::Boxes]);
+    assert_eq!(of(&mut w), [What::Status, What::Roles, What::Boxes]);
     assert!(w.shown().contains("4 agents · 2 screens"), "no checks there, so no sign-in to say");
     assert!(!w.there("updates.status") && !w.shown().contains("Where the workspace listens"), "fleetd runs those itself");
 }
@@ -294,6 +301,42 @@ fn a_mac_for_agents_has_its_own_switch_and_phone() {
     assert_eq!(w.acts(), [Act::Mac { machine: "mini".into(), on: false }]);
     w.click("phone.agents.switch");
     assert_eq!(w.acts(), [Act::Phone { machine: "mini".into(), on: true }]);
+}
+
+#[test]
+fn a_macs_setup_shows_its_own_checks_where_the_workspace_runs_none() {
+    let mut w = window(true, true);
+    w.click("machine.mini");
+    assert!(w.shown().contains("Waiting for this Mac's first checks"));
+    let fix = link::calls::machines::Fix { label: "Accept it".into(), command: Some("sudo xcodebuild -license".into()), on: None };
+    let check = Check {
+        id: "mini/mac_xcode".into(),
+        on: link::calls::machines::On::Machine,
+        machine: Some("mini".into()),
+        status: link::calls::machines::Level::Warn,
+        message: "Its license isn't accepted.".into(),
+        fix: Some(fix),
+    };
+    w.hears(Heard::Macs(vec![("mini".into(), vec![check])]));
+    assert!(w.there("mac.xcode.copy") && !w.shown().contains("Waiting for this Mac's first checks"));
+}
+
+#[test]
+fn the_live_feed_is_on_while_a_page_of_machines_is() {
+    let mut w = window(true, false);
+    let feeds = |w: &mut Window| {
+        let of = |c| match c {
+            Command::Ask(calls::Ask::Agents(agents::Ask::Feed(on))) => Some(on),
+            _ => None,
+        };
+        w.sent.try_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(feeds(&mut w), [true], "with no bot's chat behind it");
+    w.click("machine.rack");
+    assert!(feeds(&mut w).is_empty());
+    settings::show(&mut w.rt.state, Page::General);
+    w.frames();
+    assert_eq!(feeds(&mut w), [false]);
 }
 
 #[test]
