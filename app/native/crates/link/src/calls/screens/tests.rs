@@ -250,3 +250,21 @@ fn a_recording_that_cant_be_read_says_so_and_goes_on_from_there() {
     t.answer("browser_recording_get", r#"{"dataB64":"","bytes":9,"offset":9}"#);
     assert_eq!(t.table.said.len(), 1);
 }
+
+#[test]
+fn a_start_without_the_hub_shows_what_was_there_last() {
+    let mut t = Trial::<Area>::default();
+    let show = |t: &mut Trial<Area>| {
+        let bots = vec![bot("shop")];
+        t.ask(Ask::Lists { bots, steps: false });
+    };
+    show(&mut t);
+    t.answer("browser_sessions", &listed("T1"));
+    let mut later = Trial::<Area>::default();
+    later.table.kept = std::mem::take(&mut t.table.kept);
+    show(&mut later);
+    let Heard::Listed(of, Ok(list)) = &later.table.said[0] else {
+        panic!("{:?}", later.table.said)
+    };
+    assert_eq!((of, list.sessions[0].id.as_str(), list.waits.len()), (&bot("shop"), "B1", 1));
+}

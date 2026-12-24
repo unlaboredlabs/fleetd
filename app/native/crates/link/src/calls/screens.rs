@@ -132,6 +132,8 @@ wire! {
         thread "threadRef": Option<ThreadRef>,
         title "title": String,
         role "role": String,
+        /// What it thinks with, by its short name.
+        model "modelName": Option<String>,
     }
     ThreadRef = "ThreadRef" { id "threadId": String }
     Agents = "AgentsListOutput" { agents "agents": Vec<Agent> }
@@ -339,6 +341,8 @@ pub enum Tag {
 struct Shown {
     bot: BotId,
     reading: Reading,
+    /// What is kept of it for a start without the hub, by its hash.
+    kept: u64,
 }
 
 struct Watch {
@@ -541,8 +545,14 @@ impl super::Area for Area {
                 self.lists.retain(|s| bots.contains(&s.bot));
                 for bot in bots {
                     if !self.lists.iter().any(|s| s.bot == bot) {
-                        let reading = Reading::default();
-                        self.lists.push(Shown { bot, reading });
+                        if let Some(list) = desk.kept(&kept_as(&bot)).and_then(|t| listed(Json::parse_str(&t)?)) {
+                            desk.say(Heard::Listed(bot.clone(), Ok(list)));
+                        }
+                        self.lists.push(Shown {
+                            bot,
+                            reading: Reading::default(),
+                            kept: 0,
+                        });
                     }
                 }
                 // Those that showed already may have been read before the person looked away.
@@ -603,21 +613,23 @@ impl super::Area for Area {
                 if shown.reading.came() {
                     Self::list(desk, &bot);
                 }
-                let listed = answer.and_then(|j| Listed::wire(j).ok_or_else(unreadable));
-                if let Ok(listed) = &listed {
+                let list = answer.and_then(|j| {
+                    let list = listed(j).ok_or_else(unreadable)?;
+                    let hash = hash(j.raw());
+                    if std::mem::replace(&mut shown.kept, hash) != hash {
+                        desk.keep(&kept_as(&bot), j.raw());
+                    }
+                    Ok(list)
+                });
+                if let Ok(list) = &list {
                     let known = self.met.len();
-                    let tasks = listed.sessions.iter().filter_map(|s| s.task.clone());
+                    let tasks = list.sessions.iter().filter_map(|s| s.task.clone());
                     self.met.extend(tasks);
                     // One opened since the agents were read.
                     if self.met.len() > known {
                         self.name_agents(desk);
                     }
                 }
-                let list = listed.map(|l| List {
-                    sessions: l.sessions,
-                    waits: l.waits,
-                    kept: l.kept,
-                });
                 desk.say(Heard::Listed(bot, list));
             }
             Tag::Agents => {
@@ -707,6 +719,37 @@ impl super::Area for Area {
             _ => {}
         }
     }
+}
+
+/// What a bot has, as the hub's own answer (or one kept from it) says.
+pub fn listed(j: Json<'_>) -> Option<List> {
+    let l = Listed::wire(j)?;
+    Some(List {
+        sessions: l.sessions,
+        waits: l.waits,
+        kept: l.kept,
+    })
+}
+
+/// The agents of an `agents_list` answer.
+pub fn agents(j: Json<'_>) -> Vec<Agent> {
+    Agents::wire(j).map_or(Vec::new(), |a| a.agents)
+}
+
+/// The computers of a `machine_roles` answer.
+pub fn hosts(j: Json<'_>) -> Option<Vec<Host>> {
+    Hosts::wire(j).map(|h| h.machines)
+}
+
+fn kept_as(bot: &BotId) -> String {
+    format!("{}.{}", bot.machine, bot.project)
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 fn thumbs(desk: &mut dyn Desk<Area>, on: bool) {
