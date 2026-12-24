@@ -37,9 +37,28 @@ export const copyElectronLicences = (context: ExtractContext): void => {
 export const afterExtract = (context: ExtractContext): void => {
   copyElectronLicences(context);
   if (context.electronPlatformName !== "darwin" || process.platform !== "darwin") return;
+  const resourcesDir = join(licencesDir(context), "..");
+  const contentsDir = join(resourcesDir, "..");
+  const helpersDir = join(contentsDir, "Helpers");
+  mkdirSync(helpersDir, { recursive: true });
+  const nodeInclude = join(process.execPath, "../../include/node");
   execFileSync("/usr/bin/clang", [
     "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-bundle", "-undefined", "dynamic_lookup",
-    "-fobjc-arc", "-framework", "UserNotifications", "-framework", "Foundation", "-I", join(process.execPath, "../../include/node"),
-    "build/macNotifications.m", "-o", join(licencesDir(context), "..", "macNotifications.node"),
+    "-fobjc-arc", "-framework", "UserNotifications", "-framework", "Foundation", "-I", nodeInclude,
+    "build/macNotifications.m", "-o", join(resourcesDir, "macNotifications.node"),
+  ]);
+  execFileSync("/usr/bin/clang", [
+    "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-bundle", "-undefined", "dynamic_lookup",
+    "-fobjc-arc", "-framework", "ApplicationServices", "-framework", "CoreGraphics", "-framework", "Foundation",
+    "-I", nodeInclude,
+    "build/macPersonalTcc.m", "-o", join(resourcesDir, "macPersonalTcc.node"),
+  ]);
+  execFileSync("/usr/bin/clang", [
+    "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-O2",
+    "-fobjc-arc",
+    "-framework", "Foundation", "-framework", "AppKit", "-framework", "ApplicationServices",
+    "-framework", "CoreGraphics", "-framework", "ImageIO",
+    "-weak_framework", "ScreenCaptureKit",
+    "build/macPersonalScreen.m", "-o", join(helpersDir, "fleetd-mac-screen"),
   ]);
 };

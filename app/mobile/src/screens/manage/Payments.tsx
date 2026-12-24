@@ -186,7 +186,7 @@ export function Payments({ route }: ChatInfoProps<"Payments">) {
             </ListSection>
           ) : null}
           {cards === "reading" ? (
-            <ListSection header="Your cards" footer="Reading your 1Password. The first time on a machine, this can take a few minutes.">
+            <ListSection header="Your cards" footer="Reading your 1Password. The first time, this can take a few minutes.">
               <ListRow title="Reading…" accessory={spinner} />
             </ListSection>
           ) : cards !== null && !cards.ok ? (

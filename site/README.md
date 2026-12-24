@@ -120,7 +120,7 @@ the Terms bring it in; then take off the note, the marks and `noindex`, and add 
 
 `visit.js`, on every page and the docs, counts visits, where they came from, six clicks (sign up, sign in, download,
 pricing, docs, copying the install command) and errors in the site's own code, in PostHog (EU). It stores nothing on the
-device, and its `ALLOWED` list names every event and field: anything else is dropped in the browser. It posts to
+device for that, and its `ALLOWED` list names every event and field: anything else is dropped in the browser. It posts to
 `/visit/count`, which the Worker passes on, so the page talks to no other address and the Content-Security-Policy names
 none. It isn't on `/phone`, whose address can hold a pairing grant, nor on the DPA's draft, and does nothing under
 `?app=1`, on a preview or for a robot. A link within the site, and to sign up or in, takes the visit's source along
@@ -129,11 +129,21 @@ from another page of the site: anywhere else it is something the link's author t
 A referring site goes by its registered name only (`example.com`; of shared hosting, `github.io`), as a subdomain can
 hold a private id; ours are `fleetd`, and a name that looks like an id or has an unknown ending is `other`.
 
+Home and pricing ask one question, in the page's flow and below what is on screen: may we replay the visit and know the
+browser again. Everyone is asked, wherever they are, so nobody's country has to be guessed. A no (or Global Privacy
+Control) leaves only the plain count. After a yes the events go to `/visit/event` under a random id kept in local storage
+and with `consented: true` (the yes itself is `replays_accepted`, not another `$pageview`), sign-up links take that id along as `vid`, and `replay.js` loads PostHog's recorder:
+`posthog-js`, pinned in `docs/site/package.json` and copied into `dist/posthog/` by the build. It sends replays and
+nothing else, through `/visit/s/`, with every text, input, picture and attribute that could say something masked in the
+browser. `/privacy` shows the answer and changes it. After a new version of `posthog-js`, run the check below: it unpacks
+a replay and looks for the page's words.
+
 Tag a post's link `https://fleetd.sh/?utm_source=x&utm_medium=post&utm_campaign=launch-1`. Only the names on the lists at
 the top of `visit.js` count, as a free word could be an id, a repo or a branch: add a new place or kind of post there
 first. A source that isn't listed counts as `other`; another unlisted tag is dropped.
 `utm_source=test` marks a visit as a test (`test: true`), which the dashboard leaves out.
-`node .github/site-visit-check.mjs --print` (CI's `site` job) proves all of this in Chrome and prints a visit's fields.
+`node .github/site-visit-check.mjs --print` (CI's `site` job) proves all of this in Chrome and prints a visit's fields;
+`--pictures <dir>` takes the question's pictures.
 `/privacy#analytics` says what is counted in words: change `visit.js` and the page together.
 
 ## A page that answers a search

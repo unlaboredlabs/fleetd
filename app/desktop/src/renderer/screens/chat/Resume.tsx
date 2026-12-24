@@ -5,12 +5,12 @@
 import { useState } from "react";
 import { Button, toast } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
-import { RUNNER_ID } from "../../../shared/providers";
+import { machineLabel } from "../../../shared/providers";
 import { resumedWords, STILL_LIMITED } from "../../../shared/usageResume";
 
 export function ResumeButton({ machineId }: { machineId: string }) {
   const layer = useDataLayer();
-  const name = useData((d) => d.machines[machineId]?.name ?? (machineId === RUNNER_ID ? "fleetd's computers" : machineId));
+  const name = useData((d) => machineLabel(d.machines, machineId));
   const [busy, setBusy] = useState(false);
   const resume = async () => {
     setBusy(true);

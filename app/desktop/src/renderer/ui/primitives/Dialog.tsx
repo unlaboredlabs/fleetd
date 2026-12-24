@@ -1,4 +1,4 @@
-import { Suspense, useState, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode, type RefObject } from "react";
 import { preloadable, preloadWhenIdle } from "../lib/idle";
 
 export interface DialogProps {
@@ -15,6 +15,8 @@ export interface DialogProps {
   kind?: "dialog" | "sheet";
   /** Wider than a plain dialog: `medium` for a row of tiles, true for a page's worth. */
   wide?: boolean | "medium";
+  /** Element to focus when the dialog opens instead of the first tabbable control (Close). */
+  initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
 const DialogPanel = preloadable(() => import("./DialogPanel").then((m) => m.DialogPanel));
