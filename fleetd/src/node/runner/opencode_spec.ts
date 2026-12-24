@@ -248,7 +248,9 @@ export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: 
     snapshot: false,
     formatter: false,
     lsp: false,
-    compaction: { auto: true, prune: true },
+    // Its trimming of old tool results is off, as by its default: it tells of each trimmed call as if it were new, and the
+    // endpoint then reads the whole conversation again at full price.
+    compaction: { auto: true, prune: false },
     experimental: {
       // A tool fleetd refuses is an answer the model reads, not the turn's end.
       continue_loop_on_deny: true,

@@ -14055,7 +14055,7 @@ export type WorkspaceUsageReviewLane = {
   model: string;
   /** Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`). */
   modelName: string;
-  /** Runs on an added endpoint that publishes no price: `costUsd` leaves them out. */
+  /** Runs on an added endpoint that publishes no price, or left what they cost unknown: `costUsd` leaves them out. */
   noPrice?: true;
   /** Output tokens across the lane's runs. */
   outputTokens: number;
