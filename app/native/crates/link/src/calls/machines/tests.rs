@@ -119,3 +119,88 @@ fn a_machine_is_added_and_its_steps_come() {
     t.event(r#"{"type":"machine_add.step"}"#);
     assert_eq!(t.table.calls.len(), 1);
 }
+
+const KEY: &str = "sk-made-up-0123456789";
+
+#[test]
+fn a_providers_key_leaves_only_sealed() {
+    let mut t = Desk::<Area>::default();
+    let ask = |key: &str| Ask::Connect {
+        to: crate::b64::standard(&[9; 32]),
+        provider: "acme".into(),
+        key: Secret::new(key),
+    };
+    assert!(!format!("{:?}", ask(KEY)).contains(KEY));
+    t.ask(ask(" "));
+    assert!(t.table.calls.is_empty());
+    assert!(matches!(t.table.said.pop(), Some(Heard::Done(Act::Connect(_), Err(_)))));
+    t.ask(ask(KEY));
+    let boxes = r#"{"boxPubKey":"a","placing":true,"providers":[]}"#;
+    let input = t.answer("sandbox_connect", boxes);
+    assert!(input.starts_with(r#"{"provider":"acme","sealed":""#) && !input.contains(KEY));
+    assert!(t.table.kept.is_empty() && !format!("{:?}", t.table.said).contains(KEY));
+}
+
+#[test]
+fn a_sign_in_starts_and_ends_with_its_code() {
+    let mut t = Desk::<Area>::default();
+    let ask = |code: Option<&str>| Ask::SignIn {
+        machine: "devbox".into(),
+        by: By::Google,
+        code: code.map(Secret::new),
+    };
+    t.ask(ask(None));
+    let input = t.answer(
+        "machine_antigravity_login",
+        r#"{"machineId":"devbox","message":"Sign in.","loginUrl":"file:///etc/passwd"}"#,
+    );
+    assert_eq!(input, r#"{"machineId":"devbox"}"#);
+    let said = |t: &Desk<Area>| match &t.table.said[0] {
+        Heard::SignIn(it) => it.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said(&t).url.is_none(), "only a page is opened");
+    t.table.said.clear();
+    let ends = ask(Some(" c0de#1 "));
+    assert!(!format!("{ends:?}").contains("c0de"));
+    t.ask(ends);
+    let input = t.answer(
+        "machine_antigravity_login",
+        r#"{"machineId":"devbox","message":"Signed in.","signedIn":"Google AI Pro"}"#,
+    );
+    assert_eq!(input, r#"{"machineId":"devbox","code":"c0de#1"}"#);
+    assert_eq!(said(&t).done.as_deref(), Some("Google AI Pro"));
+    assert!(!format!("{:?}", t.table.said).contains("c0de"));
+}
+
+#[test]
+fn a_macs_code_is_asked_after_while_it_shows() {
+    let mut t = Desk::<Area>::default();
+    t.ask(Ask::Show(vec![What::Code, What::Status]));
+    assert_eq!(t.table.calls.len(), 1, "no code yet");
+    t.ask(Ask::Do(Act::Code { at: None }));
+    t.answer(
+        "mac_code_create",
+        r#"{"code":"123456","machineId":"mac","expiresAt":"2026-01-01T00:10:00Z"}"#,
+    );
+    assert!(!format!("{:?}", t.table.said).contains("123456"));
+    assert_eq!(t.answer("mac_code_status", r#"{"state":"used"}"#), r#"{"code":"123456"}"#);
+    assert_eq!(t.table.said.pop(), Some(Heard::CodeIs(Some(CodeState::Used))));
+    t.back();
+    assert_eq!(t.table.calls.len(), 2);
+    t.event(r#"{"type":"machine.online","machineId":"mac"}"#);
+    assert_eq!(t.table.said.pop(), Some(Heard::Back("mac".into())));
+    t.answer("mac_code_status", "{}");
+    t.ask(Ask::Show(Vec::new()));
+    t.table.calls.clear();
+    while !t.table.later.is_empty() {
+        t.back();
+    }
+    assert!(t.table.calls.is_empty());
+
+    t.ask(Ask::Do(Act::Line { machine: "mac".into(), again: true, mac: true }));
+    let line = r#"{"line":"curl made-up | sh","code":"c","hubUrl":"https://devbox.example","expiresAt":"2026-01-01T00:10:00Z"}"#;
+    assert_eq!(t.answer("machine_join", line), r#"{"machineId":"mac","rejoin":true,"mac":true}"#);
+    assert!(matches!(&t.table.said[..], [.., Heard::Line(it), _] if it.line.0.starts_with("curl")));
+    assert!(!format!("{:?}", t.table.said).contains("curl"));
+}

@@ -45,7 +45,7 @@ wire! {
 }
 
 /// Opened in the browser: https, or a preview on this computer itself.
-pub(super) fn openable(url: &str) -> bool {
+pub(in crate::calls) fn openable(url: &str) -> bool {
     let rest = url.strip_prefix("http://").unwrap_or_default();
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let name = host.split(':').next().unwrap_or_default();

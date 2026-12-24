@@ -4,6 +4,7 @@
 //! changed. An update that goes on is read twice a second while it is on show, as each of its parts takes about one.
 
 mod add;
+mod keys;
 mod now;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 pub use add::{Found, From, How, Plan, Run, Standing as StepState, Step};
 use add::Runs;
+pub use keys::{Code, CodeState, Line, SignIn};
 pub use now::{
     Boxes, Check, Computer, Done as SetupDone, Fix, Host, Hosted, Hosting, Level, Link, Mac, Off, On, Phone,
     PhoneCheck, Provider, Recordings, Role, Roles, Seat, Setup, Sims, Slots, Standing, Status, Stretch, Trial,
@@ -20,10 +22,12 @@ pub use now::{
 };
 pub use update::{Going, Kind as PartKind, Part, Release, Settings, Stage, Update};
 
+use super::admin::Once;
 use super::{Desk, Reading};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
 use crate::model::Trouble;
+use crate::seal::{Refused, Secret};
 use crate::wire::{Shape, Wire};
 
 /// What is read.
@@ -43,8 +47,10 @@ pub enum What {
     Runs,
     /// Machines the workspace finds over SSH.
     Hosts,
+    /// How the code of [`Act::Code`] stands.
+    Code,
 }
-const WHATS: usize = What::Hosts as usize + 1;
+const WHATS: usize = What::Code as usize + 1;
 
 /// Agents start and end all the time: what they change is read once for all of a moment's.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -54,6 +60,10 @@ const FOLLOW: Duration = Duration::from_millis(500);
 const CHECKING: Duration = Duration::from_secs(120);
 /// A machine taken out has what was set up on it undone first.
 const SLOW: Duration = Duration::from_secs(100);
+/// The first sign-in with Google puts its program on the machine.
+const FIRST: Duration = Duration::from_secs(610);
+/// How often to ask whether a Mac took its code.
+const TAKEN: Duration = Duration::from_secs(5);
 
 impl What {
     fn from(self) -> &'static str {
@@ -66,6 +76,7 @@ impl What {
             What::Update => "hub_update_status",
             What::Runs => "machine_add_status",
             What::Hosts => "machine_hosts",
+            What::Code => "mac_code_status",
         }
     }
 
@@ -77,7 +88,7 @@ impl What {
             What::Roles => machine || kind == "browser.session",
             What::Checks => machine || kind == "doctor.changed",
             What::Setup => matches!(kind, "people.changed" | "doctor.changed"),
-            What::Boxes => false,
+            What::Boxes | What::Code => false,
             What::Update => kind == "hub.update",
             What::Runs => kind == "machine_add.step",
             What::Hosts => kind == "machine.removed",
@@ -99,6 +110,27 @@ pub enum Ask {
     /// Just this, once more.
     Read(What),
     Do(Act),
+    /// Signs in on a machine; with the code its page showed, ends that. How it went is of [`Act::SignIn`].
+    SignIn {
+        machine: String,
+        by: By,
+        code: Option<Secret>,
+    },
+    /// Connects a provider with its key, for the workspace alone (`to`: [`Boxes::key`]); how it went is of
+    /// [`Act::Connect`].
+    Connect {
+        to: String,
+        provider: String,
+        key: Secret,
+    },
+}
+
+/// Whose sign-in a machine keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Claude,
+    /// For Antigravity's agents.
+    Google,
 }
 
 /// A change to make.
@@ -137,17 +169,25 @@ pub enum Act {
     /// What would run to add the host; none: the workspace's own machine.
     Plan(Option<String>),
     Add(Option<String>),
+    /// The command that joins this machine; again when it was one before, and as the agents' Mac.
+    Line { machine: String, again: bool, mac: bool },
+    /// Six digits for a Mac to join with; `at`: where it reaches the workspace, as this app does.
+    Code { at: Option<String> },
+    /// Only what [`Ask::SignIn`] and [`Ask::Connect`] are called when they are done.
+    SignIn { machine: String, by: By, ends: bool },
+    Connect(String),
 }
 
 impl Act {
-    fn way(&self) -> (&'static str, String) {
+    /// The call and what it takes; none for one a secret goes with, which is asked for on its own.
+    fn way(&self) -> Option<(&'static str, String)> {
         let of = |machine: &String| Obj::new().str("machineId", machine);
         let most = |machine, key, auto, most: &Option<u64>| match most {
             Some(n) => of(machine).num(key, *n).end(),
             None => of(machine).bool(auto, true).end(),
         };
         let roles = "machine_roles_set";
-        match self {
+        Some(match self {
             Act::Cap(n) => ("cap_set", Obj::new().num("cap", *n).end()),
             Act::Agents { machine, most: n } => {
                 let machine = most(machine, "maxAgents", "auto", n);
@@ -193,13 +233,30 @@ impl Act {
             }
             Act::Plan(host) => ("machine_add_plan", at(host)),
             Act::Add(host) => ("machine_add", at(host)),
-        }
+            Act::Line { machine, again, mac } => {
+                let input = of(machine);
+                let input = if *again { input.bool("rejoin", true) } else { input };
+                let input = if *mac { input.bool("mac", true) } else { input };
+                ("machine_join", input.end())
+            }
+            Act::Code { at } => {
+                let input = Obj::new().maybe(at.as_deref(), |o, at| o.str("hubUrl", at));
+                ("mac_code_create", input.end())
+            }
+            Act::SignIn { .. } | Act::Connect(_) => return None,
+        })
     }
 
     fn timeout(&self) -> Duration {
         match self {
             Act::Check => CHECKING,
+            Act::SignIn {
+                by: By::Google,
+                ends: false,
+                ..
+            } => FIRST,
             Act::Remove { .. } | Act::Plan(_) | Act::Try(_) => SLOW,
+            Act::SignIn { .. } | Act::Connect(_) => SLOW,
             _ => CALL_TIMEOUT,
         }
     }
@@ -211,6 +268,7 @@ impl Act {
             Act::Mac { .. } => &[What::Status],
             Act::Remove { .. } => &[What::Status, What::Roles, What::Hosts],
             Act::Add(_) => &[What::Runs],
+            Act::SignIn { ends: true, .. } => &[What::Status, What::Checks],
             _ => &[],
         }
     }
@@ -240,6 +298,13 @@ pub enum Heard {
     Run(Run),
     Hosts(Result<Vec<Found>, Trouble>),
     Plan(Plan),
+    Line(Line),
+    Code(Code),
+    /// None: the workspace has no such code any more.
+    CodeIs(Option<CodeState>),
+    SignIn(SignIn),
+    /// This machine is back, which an online one is only after it started anew.
+    Back(String),
     /// It is done, with what the workspace has to add; or why it isn't.
     Done(Act, Result<Option<String>, Trouble>),
 }
@@ -250,6 +315,8 @@ pub enum Tag {
     Settled(What),
     /// The update that goes on is read again.
     Follow,
+    /// Whether the Mac took its code meanwhile.
+    Taken,
     Did(Act),
 }
 
@@ -260,13 +327,24 @@ pub struct Area {
     /// It is read again in a moment.
     waits: [bool; WHATS],
     follows: bool,
+    /// The Mac's code that is on show, to ask how it stands.
+    code: Option<Once>,
 }
 
 impl Area {
     fn read(&mut self, desk: &mut dyn Desk<Self>, what: What) {
-        if self.shown.contains(&what) && self.reads[what as usize].want() {
-            fetch(desk, what);
+        let there = what != What::Code || self.code.is_some();
+        if there && self.shown.contains(&what) && self.reads[what as usize].want() {
+            self.fetch(desk, what);
         }
+    }
+
+    fn fetch(&self, desk: &mut dyn Desk<Self>, what: What) {
+        let input = match (&self.code, what) {
+            (Some(code), What::Code) => Obj::new().str("code", &code.0).end(),
+            _ => "{}".into(),
+        };
+        desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Got(what));
     }
 
     /// An update that goes on is followed.
@@ -303,13 +381,21 @@ impl Area {
             }
             Act::Plan(_) => desk.say(Heard::Plan(Plan::wire(j).ok_or_else(odd)?)),
             Act::Add(_) => desk.say(Heard::Run(j.get("run").and_then(Run::wire).ok_or_else(odd)?)),
+            Act::Line { .. } => desk.say(Heard::Line(keys::Line::wire(j).ok_or_else(odd)?)),
+            Act::Code { .. } => {
+                let code = keys::Code::wire(j).ok_or_else(odd)?;
+                self.code = Some(code.code.clone());
+                self.reads[What::Code as usize] = Reading::default();
+                desk.say(Heard::Code(code));
+                self.read(desk, What::Code);
+            }
+            Act::SignIn { machine, by, .. } => {
+                desk.say(Heard::SignIn(keys::sign_in(machine, *by, j).ok_or_else(odd)?));
+            }
+            Act::Connect(_) => desk.say(Heard::Boxes(Ok(Boxes::wire(j).ok_or_else(odd)?))),
         }
         Ok(next)
     }
-}
-
-fn fetch(desk: &mut dyn Desk<Area>, what: What) {
-    desk.call(what.from(), "{}", CALL_TIMEOUT, Tag::Got(what));
 }
 
 impl super::Area for Area {
@@ -321,15 +407,36 @@ impl super::Area for Area {
         match ask {
             Ask::Show(what) => {
                 self.shown = what;
+                if !self.shown.contains(&What::Code) {
+                    self.code = None;
+                }
                 for what in self.shown.clone() {
                     self.read(desk, what);
                 }
             }
             Ask::Read(what) => self.read(desk, what),
             Ask::Do(act) => {
-                let (tool, input) = act.way();
+                if let Some((tool, input)) = act.way() {
+                    desk.call(tool, &input, act.timeout(), Tag::Did(act));
+                }
+            }
+            Ask::SignIn { machine, by, code } => {
+                let tool = match by {
+                    By::Claude => "machine_claude_login",
+                    By::Google => "machine_antigravity_login",
+                };
+                let input = keys::signing(&machine, code.as_ref());
+                let ends = code.is_some();
+                let act = Act::SignIn { machine, by, ends };
                 desk.call(tool, &input, act.timeout(), Tag::Did(act));
             }
+            Ask::Connect { to, provider, key } => match keys::connecting(&to, &provider, &key) {
+                Ok(input) => {
+                    let act = Act::Connect(provider);
+                    desk.call("sandbox_connect", &input, act.timeout(), Tag::Did(act));
+                }
+                Err(why) => desk.say(Heard::Done(Act::Connect(provider), Err(refused(why)))),
+            },
         }
     }
 
@@ -342,9 +449,12 @@ impl super::Area for Area {
                     let going = matches!(&**it, Ok(it) if it.goes());
                     self.follow(desk, going);
                 }
+                if what == What::Code && !std::mem::replace(&mut self.waits[What::Code as usize], true) {
+                    desk.later(TAKEN, Tag::Taken);
+                }
                 heard.into_iter().for_each(|it| desk.say(it));
                 if self.reads[what as usize].came() {
-                    fetch(desk, what);
+                    self.fetch(desk, what);
                 }
             }
             Tag::Did(act) => {
@@ -356,11 +466,17 @@ impl super::Area for Area {
                 }
                 desk.say(Heard::Done(act, how));
             }
-            Tag::Settled(_) | Tag::Follow => {}
+            Tag::Settled(_) | Tag::Follow | Tag::Taken => {}
         }
     }
 
-    fn event(&mut self, desk: &mut dyn Desk<Self>, kind: &str, _: Json<'_>) {
+    fn event(&mut self, desk: &mut dyn Desk<Self>, kind: &str, event: Json<'_>) {
+        if kind == "machine.online"
+            && self.shown.contains(&What::Status)
+            && let Some(machine) = event.get("machineId").and_then(Json::str)
+        {
+            desk.say(Heard::Back(machine.into_owned()));
+        }
         for what in self.shown.clone() {
             if !what.changed(kind) {
                 continue;
@@ -400,6 +516,10 @@ impl super::Area for Area {
                 self.follows = false;
                 self.read(desk, What::Update);
             }
+            Tag::Taken => {
+                self.waits[What::Code as usize] = false;
+                self.read(desk, What::Code);
+            }
             Tag::Got(_) | Tag::Did(_) => {}
         }
     }
@@ -416,6 +536,7 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Update => Heard::Update(Box::new(read(got, Update::wire))),
         What::Runs => Heard::Runs(got.ok().and_then(Runs::wire)?.runs),
         What::Hosts => Heard::Hosts(read(got, add::hosts)),
+        What::Code => Heard::CodeIs(got.ok().and_then(keys::CodeIs::wire)?.state),
     })
 }
 
@@ -423,6 +544,14 @@ fn odd() -> Trouble {
     Trouble {
         message: "The workspace's answer couldn't be read.".into(),
         fix: Some("Update fleetd on this computer or on the workspace.".into()),
+        ..Trouble::default()
+    }
+}
+
+fn refused(why: Refused) -> Trouble {
+    Trouble {
+        message: why.message.into(),
+        fix: Some(why.fix.into()).filter(|f: &String| !f.is_empty()),
         ..Trouble::default()
     }
 }
@@ -461,6 +590,12 @@ pub const CALLS: &[&str] = &[
     "machine_add_plan",
     "machine_add_status",
     "machine_hosts",
+    "machine_join",
+    "machine_claude_login",
+    "machine_antigravity_login",
+    "mac_code_create",
+    "mac_code_status",
+    "sandbox_connect",
 ];
 
 /// Every `wire!` type here that the hub sends.
@@ -468,5 +603,6 @@ pub fn shapes() -> Vec<Shape> {
     let mut out = now::shapes();
     out.extend(update::shapes());
     out.extend(add::shapes());
+    out.extend(keys::shapes());
     out
 }
