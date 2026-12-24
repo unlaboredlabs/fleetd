@@ -41,6 +41,10 @@ pub(super) fn typed(s: &mut State) {
 }
 
 pub(super) fn send(s: &mut State, tx: &mut Tx) {
+    post(s, false, tx);
+}
+
+fn post(s: &mut State, now: bool, tx: &mut Tx) {
     let words = s.screens.chat.edit.text.trim().to_string();
     let Some(with) = with(s) else { return };
     if words.is_empty() && with.files.is_empty() {
@@ -50,7 +54,7 @@ pub(super) fn send(s: &mut State, tx: &mut Tx) {
     let skills = names::skills(&s.screens.chat.names, &words);
     s.screens.chat.edit = TextEdit::new("");
     typed(s);
-    go(s, Say { text: words, reply_to: reply, files, mentions, skills }, tx);
+    go(s, Say { text: words, reply_to: reply, files, mentions, skills, now }, tx);
 }
 
 /// Sends, and shows it at once in the conversation, as on its way.
@@ -275,6 +279,11 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             if names::key(s, e, tx) {
                 return true;
             }
+            if e.key == Key::Enter && (e.mods.cmd || e.mods.ctrl) && !e.mods.shift && !e.mods.alt {
+                let works = s.bots.iter().any(|b| s.open.as_ref() == Some(&b.id) && b.working);
+                post(s, works, tx);
+                return true;
+            }
             let reply = with_reply(s);
             if e.key == Key::Escape && reply {
                 if let Some(with) = self::with(s) {
@@ -374,7 +383,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
                 .child(attach)
                 .child(row().grow(1.0).min_w(0.0).px(4.0).py(6.0).child(line))
                 .children(stop)
-                .child(key(l, ready)),
+                .child(key(l, ready, bot.working)),
         ),
     )
 }
@@ -383,8 +392,10 @@ fn with_reply(s: &mut State) -> bool {
     with(s).is_some_and(|w| w.reply.is_some())
 }
 
-fn key(l: &Look, ready: bool) -> El {
+fn key(l: &Look, ready: bool, works: bool) -> El {
     let t = l.t;
+    let keys = "mod+enter".parse::<rune::Shortcut>().map_or_else(|_| String::new(), |k| k.menu_display());
+    let help = if works { format!("Send · {keys} stops its step and sends now") } else { "Send".into() };
     let (fill, ink) = if ready {
         (t.accent_fill, t.on_accent)
     } else {
@@ -398,7 +409,7 @@ fn key(l: &Look, ready: bool) -> El {
         .fill(fill)
         .role("button")
         .label("Send")
-        .help("Send")
+        .help(help)
         .help_above()
         .child(icon(&icons::ARROW_UP, 16.0, ink));
     if !ready {

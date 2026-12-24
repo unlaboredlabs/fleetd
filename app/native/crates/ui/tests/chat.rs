@@ -511,3 +511,31 @@ fn a_name_is_picked_from_the_list_and_sent() {
         (vec![ada], vec!["tone".to_string()])
     );
 }
+
+/// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.
+#[test]
+fn a_message_can_stop_the_step_the_bot_is_at() {
+    let sends = |working: bool, cmd: bool| {
+        let (mut rt, sent) = window(Message::default());
+        rt.state.bots[0].working = working;
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        rt.ime(rune::Ime::Commit("wait".into()));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.1);
+        let said = sent.try_iter().find_map(|c| match c {
+            Command::Send { say, .. } => Some((say.text, say.now)),
+            _ => None,
+        });
+        said.unwrap()
+    };
+    assert_eq!(sends(true, false), ("wait".into(), false));
+    assert_eq!(sends(true, true), ("wait".into(), true));
+    assert_eq!(sends(false, true), ("wait".into(), false));
+}

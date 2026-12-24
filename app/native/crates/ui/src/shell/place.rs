@@ -272,6 +272,19 @@ pub fn pin(s: &mut State, id: &BotId, at: usize) {
     }
 }
 
+/// Moves its pin on by a key; false when it is the first or last already.
+pub fn step(s: &mut State, id: &BotId, by: isize) -> bool {
+    let pins = pinned(s);
+    let Some(at) = pins.iter().position(|p| p == id) else {
+        return true;
+    };
+    let to = at.saturating_add_signed(by).min(pins.len() - 1);
+    if to != at {
+        pin(s, id, to);
+    }
+    to != at
+}
+
 pub fn unpin(s: &mut State, id: &BotId) {
     let mut pins = pinned(s);
     let was = pins.len();
@@ -399,6 +412,12 @@ mod tests {
         // Up onto the place for a first pin, then down out of the pins.
         lift(&mut s, a.clone(), [60.0, 10.0]);
         assert_eq!(s.bots[0].pin, Some(0));
+        let (first, second) = (s.bots[0].id.clone(), s.bots[1].id.clone());
+        pin(&mut s, &second, 1);
+        assert!(step(&mut s, &second, -1) && !step(&mut s, &second, -1));
+        assert_eq!((s.bots[0].pin, s.bots[1].pin), (Some(1), Some(0)));
+        unpin(&mut s, &second);
+        assert_eq!(pinned(&s), [first]);
         let under = layout(&s).under_pins + 20.0;
         lift(&mut s, a.clone(), [60.0, under]);
         assert_eq!(s.bots[0].pin, None);

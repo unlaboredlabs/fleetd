@@ -420,6 +420,7 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
             reply_to: m.reply_to,
             files,
             mentions: m.mentions,
+            now: false,
         },
     });
 }
