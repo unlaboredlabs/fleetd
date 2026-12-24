@@ -11,4 +11,5 @@ rune.workspace = true
 rune-markdown.workspace = true
 
 [dev-dependencies]
+pages.workspace = true
 rune = { workspace = true, features = ["headless", "json", "tooling"] }

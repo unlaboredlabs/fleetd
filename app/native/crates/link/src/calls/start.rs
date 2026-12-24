@@ -121,7 +121,8 @@ pub enum Company {
 impl Company {
     pub const ALL: [Company; 4] = [Company::Claude, Company::Google, Company::OpenAi, Company::Xai];
 
-    fn word(self) -> &'static str {
+    /// The workspace's word for it.
+    pub fn word(self) -> &'static str {
         match self {
             Company::Claude => "claude",
             Company::Google => "google",

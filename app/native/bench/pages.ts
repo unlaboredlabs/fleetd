@@ -1,8 +1,9 @@
 /**
  * Factory and Time on months of data, in this app and in today's, by the same presses and seen from outside:
  * `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/pages.ts [--rounds N] [--only ours|today] [--json FILE]`, from
- * app/native, after `cargo build --release -p probe -p ui --example scenes --bin probe`, and `pnpm build:test` in
- * app/desktop, which also writes the made-up data. Each press counts until the page is as it stays.
+ * app/native, after `cargo build --release -p probe -p ui --example scenes --bin probe`; in app/desktop `pnpm build:test`
+ * and `node fixtures/build.ts typical time-heavy`, then `bun qa/months.ts $PWD/../desktop/fixtures/months.json` here.
+ * Each press counts until the page is as it stays. Time's page is short: more turns of the wheel would only reach its end.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,7 +78,7 @@ for (const [name, app] of Object.entries(apps)) {
   if (values.only !== undefined && values.only !== name) continue;
   const factory = ["open:ctrl+;:factory"];
   const quarter = [...factory, `click:${app.range}`, `open:${app.quarter}:quarter`, `over:${app.chart}:chart`, "turn:factoryTurn"];
-  const time = [...factory, `open:${app.agentTime}:time`, "turn:timeTurn", `click:${app.work}`, `open:${app.order}:order`, `over:${app.steps}:steps`];
+  const time = [...factory, `open:${app.agentTime}:time`, "turn:timeTurn:12", `click:${app.work}`, `open:${app.order}:order`, `over:${app.steps}:steps`];
   results[name] = { ...(await times(() => probe(app, `${name}-quarter`, quarter))), ...(await times(() => probe(app, `${name}-order`, time))) };
   console.log(`${name}: ${JSON.stringify(results[name])}`);
 }

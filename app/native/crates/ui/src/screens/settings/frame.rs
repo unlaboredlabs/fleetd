@@ -1,13 +1,14 @@
 //! The sheet: the sidebar with its search, and the page on show with its title, way back and scrolling. A page brings
 //! only its `Leaf`.
 
+use link::model::Conn;
 use rune::{
     Current, Cx, El, Key, KeyEvent, Spring, SpringPair, TextStyle, Transition, Tx, col, el, row, text,
     text_input,
 };
 
 use super::pages::{self, At, Entry, Hit, PAGES, Page, Section};
-use super::parts::{Back, Leaf, tight};
+use super::parts::{Back, Leaf, leaf, note, tight};
 use super::{bot, bot_id, close, open, show};
 use crate::State as App;
 use crate::face::{self, Look};
@@ -41,8 +42,12 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
     let top = if cfg!(target_os = "macos") { 48.0 } else { foot };
     let (wide, high) = ((w - side * 2.0).min(1032.0), (h - top - foot).min(758.0));
 
-    let entry = pages::entry(s.screens.settings.page);
-    let leaf = (entry.view)(s, cx);
+    let mine = &s.screens.settings;
+    let entry = pages::entry(mine.refused.unwrap_or(mine.page));
+    let leaf = match mine.refused {
+        Some(_) => refused(s, cx),
+        None => (entry.view)(s, cx),
+    };
     let index = match pages::row_of(entry.page).at {
         At::Bot => bot_index(s, cx, t, room, entry, leaf.back.as_ref()),
         _ => index(s, cx, t, room, entry, leaf.back.as_ref()),
@@ -68,7 +73,7 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         .radius(radius::SHEET)
         .child(held)
         .child(index)
-        .child(page(cx, t, room, entry, leaf));
+        .child(page(s, cx, t, room, entry, leaf));
     let sheet = el()
         .key(SHEET)
         .role("dialog")
@@ -89,14 +94,25 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         .absolute(0.0, 0.0)
         .size(w, h)
         .fill(t.settings_scrim)
-        .on_press(close)
-        .transition(if still {
-            Transition::identity()
-        } else {
-            theme::fade()
-        });
+        .on_press(close);
+    // Less motion: whole in one picture. A layer that only doesn't move would leave what is in it to fade in by itself.
+    let over = if still {
+        over.transition(Transition::none()).mount_whole()
+    } else {
+        over.transition(theme::fade())
+    };
     let at = col().w_full().h_full().pt(top).pb(foot).center();
     crate::kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
+}
+
+/// In place of an admin's page: why it isn't there.
+fn refused(s: &App, cx: &Cx<App>) -> Leaf {
+    let words = match &s.screens.settings.about {
+        Some(_) => "This page is for the workspace's owners and admins. Ask one of them for what you need.",
+        None if matches!(s.conn, Conn::Starting | Conn::Connecting { .. } | Conn::Live { .. }) => "Loading…",
+        None => "Connect to a workspace to see and change this.",
+    };
+    leaf().child(note(cx, words).role("status"))
 }
 
 fn lift(t: &Theme, el: El) -> El {
@@ -119,7 +135,7 @@ fn lift(t: &Theme, el: El) -> El {
 /// It rises eight points as it comes, and is gone at once.
 fn rise(still: bool) -> Transition {
     if still {
-        return Transition::identity();
+        return Transition::none();
     }
     let mut out = theme::pop(false);
     out.insertion.offset = rune::Vec2::new(0.0, 8.0);
@@ -448,7 +464,7 @@ fn keep_ring(tx: &mut Tx, key: &str) {
     }
 }
 
-fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf: Leaf) -> El {
+fn page(s: &App, cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf: Leaf) -> El {
     let title = leaf.title.unwrap_or_else(|| entry.name.into());
     let (start_side, end_side) = if room.narrow { (24.0, 24.0) } else { (32.0, 54.0) };
     // The scrolling column keeps eight points on both sides for its bar; the title stands over the cards.
@@ -466,7 +482,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         arrow(cx, &b.to, press)
     });
     let back = back.or_else(|| match entry.at {
-        At::Under(over) => {
+        At::Under(over) if (pages::entry(over).shows)(s) => {
             let press = move |s: &mut App, _: &mut Tx| show(s, over);
             Some(arrow(cx, pages::entry(over).name, press))
         }

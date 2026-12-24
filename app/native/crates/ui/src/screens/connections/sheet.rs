@@ -725,7 +725,8 @@ fn sheet(s: &App, cx: &Cx<App>) -> El {
         .min_h(floor)
         .max_h(high)
         .fill(t.sheet)
-        .clip_rounded(radius::SHEET)
+        // Not a clip: the whole sheet would be drawn through one on each turn of the wheel.
+        .radius(radius::SHEET)
         .on_layout(|s: &mut App, [_, _, _, h]| {
             let me = mine(s);
             let whole = me.nav.view == View::List && me.find.text.is_empty();
@@ -757,7 +758,7 @@ fn sheet(s: &App, cx: &Cx<App>) -> El {
         .on_press(close)
         .transition(if still { Transition::identity() } else { theme::fade() });
     let at = col().w_full().h_full().pt(top).items_center();
-    over.child(at.child(lift(t, sheet).transition(rise(still))))
+    kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
 }
 
 fn lift(t: &Theme, el: El) -> El {

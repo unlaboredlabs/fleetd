@@ -15,9 +15,11 @@ mod signin;
 mod tests;
 mod usage;
 
+pub(crate) use self::usage::model::ago;
+
 use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
-use link::model::{BotId, Trouble};
+use link::model::{BotId, Command, Trouble};
 use rune::{Cx, El, TextEdit, Tx, row, text, text_input};
 
 use super::Part;
@@ -159,6 +161,14 @@ impl Part for State {
         turned || other
     }
 
+    /// Reads it again when the window is back in front: what these two show is also changed in the browser.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        let settings = &s.screens.settings;
+        if on && settings.open && matches!(settings.page, Page::SignIn | Page::Billing) {
+            again(s);
+        }
+    }
+
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         if !s.screens.settings.open {
             return None;
@@ -263,8 +273,14 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
             type_in(mine, "");
         }
         (Act::Remove(id), Some(Over::Remove(on))) if id == on => mine.over = None,
-        (Act::Limit { .. }, Some(Over::Limit(_))) | (Act::Delete(_), Some(Over::Delete)) => {
+        (Act::Limit { .. }, Some(Over::Limit(_))) => mine.over = None,
+        // Its key opens nothing now: this app forgets it, as leaving it does.
+        (Act::Delete(_), _) => {
             mine.over = None;
+            let id = s.workspace.clone();
+            let name = s.workspaces.iter().find(|w| w.id == id).map_or("The workspace", |w| &w.name);
+            s.toast = Some(Toast::new(format!("{name} deleted"), ""));
+            s.send(Command::Remove(id));
         }
         (Act::Resume(_), _) => {
             s.toast = Some(Toast::new("Work goes on there", "").good());
@@ -366,15 +382,6 @@ fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &st
     };
     let label = if copied { "Copied" } else { label };
     kit::button(cx, key, label, Kind::Secondary, press).build()
-}
-
-/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
-fn in_front(card: impl Into<El>) -> El {
-    card.into().on_window_focus(|s: &mut App, on: bool, _: &mut Tx| {
-        if on {
-            again(s);
-        }
-    })
 }
 
 /// One of several in a setting's own box, as a page's rows have it.
@@ -505,4 +512,10 @@ pub(crate) fn sells(s: &App) -> bool {
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
+}
+
+/// The person's own spend limit in the workspace on show, a line for Account; nothing while none is set for them. What it
+/// says is read while Account is on show, as the rest here is.
+pub fn account_limit(s: &App, cx: &Cx<App>) -> Option<El> {
+    limits::of_mine(s, cx)
 }

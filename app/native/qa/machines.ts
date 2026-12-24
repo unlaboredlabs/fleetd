@@ -133,7 +133,75 @@ export function computers(f: Json, cloud: boolean, answer: Answer, at: (days: nu
       { machineId: "nas", host: "nas", joined: false, source: "ssh_config" },
     ] });
   }
+  joining(f, cloud, answer, at);
   const connected = { connected: true, limit: 10, running: 2, check: { ok: true, at: at(-0.5) } };
   answer(f, "sandbox_get", boxes(f, connected, cloud ? { provided: true } : {}));
   return f;
+}
+
+const INSTALL = "cat > ~/.local/share/fleetd/fleetd.new && chmod 755 ~/.local/share/fleetd/fleetd.new && mv ~/.local/share/fleetd/fleetd.new ~/.local/bin/fleetd";
+/** What adding nas runs there, each with its command. */
+const plan = [
+  { title: "install fleetd 0.9.0", command: INSTALL },
+  { title: "install Claude Code", command: "curl -fsSL https://claude.ai/install.sh | bash" },
+  { title: "join the workspace", command: "fleetd node enroll --hub https://devbox.example:4790 --machine-id nas" },
+  { title: "start fleetd at boot", command: "systemctl --user enable --now fleetd-node && loginctl enable-linger" },
+];
+
+/** What the ways in answer: nas over SSH, any other machine's command, and a Mac's code. */
+function joining(f: Json, cloud: boolean, answer: Answer, at: (days: number) => string): void {
+  const hubUrl = cloud ? "https://acme.fleetd.example" : "http://127.0.0.1:4790";
+  const line = `curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=made-up-code sh -s -- --join ${hubUrl} --machine-id laptop --version 0.9.0`;
+  answer(f, "machine_join", { machineId: "laptop", line, code: "made-up-code", hubUrl, expiresAt: at(1.1), gitIdentity: "Alice <alice@example.com>" });
+  answer(f, "mac_code_create", { code: "482913", machineId: "mac", hubUrl, expiresAt: at(1.1) });
+  answer(f, "mac_code_status", { state: "open" });
+  if (cloud) return;
+  const notes = ["Claude Code isn't logged in there: log in on its page once it is online.", "Agents on it commit as Alice <alice@example.com>."];
+  const steps = plan.map((step) => ({ ...step, state: "planned" }));
+  answer(f, "machine_add_plan", { machineId: "nas", host: "nas", platform: "linux-x64", joined: false, steps, notes });
+  answer(f, "machine_add_status", { runs: [] });
+}
+
+/** Adding nas goes on, or stopped at its third step. */
+export function adding(f: Json, failed: boolean, answer: Answer, at: (days: number) => string): Json {
+  const output = "error: https://devbox.example:4790 didn't answer in 10 s\nchecked with: curl -m 10 https://devbox.example:4790/version";
+  const steps = plan.map((step, i) => {
+    if (i < 2) return { ...step, state: "done", ...(i === 0 && { output: "0.9.0" }) };
+    if (i > 2) return { ...step, state: "planned" };
+    return failed ? { ...step, state: "failed", output } : { ...step, state: "running" };
+  });
+  const why = { message: "nas can't reach the workspace: https://devbox.example:4790 didn't answer.", fix: "open port 4790 on devbox for nas, then Retry" };
+  const run = { runId: "run_1", machineId: "nas", host: "nas", state: failed ? "failed" : "running", steps, notes: [], startedAt: at(-0.001), ...(failed && why) };
+  answer(f, "machine_add_status", { runs: [run] });
+  answer(f, "machine_add", { run });
+  return f;
+}
+
+/** Move to the cloud: the workspaces to choose from, none yet, and each way a move stands. */
+export function moving(own: () => Json, answer: Answer, at: (days: number) => string): Record<string, Json> {
+  const team = (hub: string, name: string, takes: string, more: Json = {}) => ({ hub, name, address: `${hub}.fleetd.example`, takes, ...more });
+  const moveTargets = [
+    team("acme-cloud", "acme cloud", "yes", { bots: 0, people: 1, joinedMs: Date.parse(at(-0.2)), made: true }),
+    team("northwind", "Northwind Studio", "has_data", { bots: 4, people: 6, usedMs: Date.parse(at(-0.01)) }),
+    team("lab", "Lab", "offline", { joinedMs: Date.parse(at(-40)) }),
+  ];
+  const states = ["joined", "updating", "rejoining", "waiting", "offline"];
+  const machines = (all: string[]) => ["devbox", "buildbox", "render", "studio", "attic"].map((name, i) => ({ machineId: name, name, state: all[i] }));
+  const waiting = machines(["waiting", "waiting", "waiting", "waiting", "offline"]);
+  const paused = { team: "acme cloud", url: "https://acme-cloud.fleetd.example", since: at(-0.01) };
+  const failure = { reason: "unreachable", message: "The upload to acme cloud stopped: the connection was lost.", fix: "Check this workspace's connection, then press Try again. Nothing changed on either side." };
+  const one = (move: Json, cloud: Json = {}): Json => {
+    const f = own();
+    answer(f, "hub_move_status", { move: { team: "acme cloud", machines: waiting, ...move } });
+    f.cloud = { ...cloud };
+    return f;
+  };
+  return {
+    "move-pick": one({ phase: "idle", team: undefined }, { email: "alice@example.com", moveTargets }),
+    "move-signin": one({ phase: "idle", team: undefined }),
+    "move-goes": one({ phase: "uploading", bytes: 310_000_000, totalBytes: 480_000_000, paused }),
+    "move-packs": one({ phase: "packing", paused }),
+    "move-done": one({ phase: "done", machines: machines(states), skipped: ["Screen recordings (3 files, 1.2 GB) stay on this workspace for now."], paused }),
+    "move-failed": one({ phase: "failed", failure }),
+  };
 }

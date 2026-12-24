@@ -4,17 +4,22 @@
 //! changed. An update that goes on is read twice a second while it is on show, as each of its parts takes about one.
 
 mod add;
+mod here;
 mod keys;
+mod moves;
 mod now;
 #[cfg(test)]
 mod tests;
 mod update;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub use add::{Found, From, How, Plan, Run, Standing as StepState, Step};
 use add::Runs;
+pub use here::{HERE, Here, Holds, Went};
 pub use keys::{Code, CodeState, Line, SignIn};
+pub use moves::{Failure, Move, Mover, Phase, Progress, Rejoin};
 pub use now::{
     Boxes, Check, Computer, Done as SetupDone, Fix, Host, Hosted, Hosting, Level, Link, Mac, Off, On, Phone,
     PhoneCheck, Provider, Recordings, Role, Roles, Seat, Setup, Sims, Slots, Standing, Status, Stretch, Trial,
@@ -24,6 +29,7 @@ pub use update::{Going, Kind as PartKind, Part, Release, Settings, Stage, Update
 
 use super::admin::Once;
 use super::{Desk, Reading};
+pub use crate::cloud::{Takes, Target};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
 use crate::model::Trouble;
@@ -49,8 +55,12 @@ pub enum What {
     Hosts,
     /// How the code of [`Act::Code`] stands.
     Code,
+    /// What this computer is to the workspace.
+    Here,
+    /// How Move to the cloud goes.
+    Move,
 }
-const WHATS: usize = What::Code as usize + 1;
+const WHATS: usize = What::Move as usize + 1;
 
 /// Agents start and end all the time: what they change is read once for all of a moment's.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -77,6 +87,8 @@ impl What {
             What::Runs => "machine_add_status",
             What::Hosts => "machine_hosts",
             What::Code => "mac_code_status",
+            What::Here => "hub_info",
+            What::Move => "hub_move_status",
         }
     }
 
@@ -88,7 +100,7 @@ impl What {
             What::Roles => machine || kind == "browser.session",
             What::Checks => machine || kind == "doctor.changed",
             What::Setup => matches!(kind, "people.changed" | "doctor.changed"),
-            What::Boxes | What::Code => false,
+            What::Boxes | What::Code | What::Here | What::Move => false,
             What::Update => kind == "hub.update",
             What::Runs => kind == "machine_add.step",
             What::Hosts => kind == "machine.removed",
@@ -105,11 +117,20 @@ fn works(kind: &str) -> bool {
 
 #[derive(Debug)]
 pub enum Ask {
-    /// The page on show has these; again after a failure, to read them once more. None: no page of these is up.
+    /// The page on show has these; the same again reads them all once more. None: no page of these is up.
     Show(Vec<What>),
     /// Just this, once more.
     Read(What),
     Do(Act),
+    /// Makes this computer the machine of this name. How it goes is a [`Heard::Run`] called [`HERE`].
+    Join(String),
+    /// Move to the cloud's sheet opened, or closed: how it goes is read each second meanwhile.
+    Near(bool),
+    /// Which of the account's workspaces could take this one: [`Heard::Targets`].
+    Targets,
+    /// Hands the hub the account's workspace at this address, with this computer's key there. How it went is of
+    /// [`Act::MoveInto`].
+    MoveInto(String),
     /// Signs in on a machine; with the code its page showed, ends that. How it went is of [`Act::SignIn`].
     SignIn {
         machine: String,
@@ -176,6 +197,12 @@ pub enum Act {
     /// Only what [`Ask::SignIn`] and [`Ask::Connect`] are called when they are done.
     SignIn { machine: String, by: By, ends: bool },
     Connect(String),
+    /// What [`Ask::MoveInto`] is called when it is done.
+    MoveInto,
+    /// Stops the move that goes on; nothing has changed then.
+    MoveStop,
+    /// This copy runs again, in place of the one it moved to.
+    MoveUndo,
 }
 
 impl Act {
@@ -243,7 +270,9 @@ impl Act {
                 let input = Obj::new().maybe(at.as_deref(), |o, at| o.str("hubUrl", at));
                 ("mac_code_create", input.end())
             }
-            Act::SignIn { .. } | Act::Connect(_) => return None,
+            Act::MoveStop => ("hub_move_cancel", "{}".into()),
+            Act::MoveUndo => ("hub_move_resume", "{}".into()),
+            Act::SignIn { .. } | Act::Connect(_) | Act::MoveInto => return None,
         })
     }
 
@@ -294,8 +323,9 @@ pub enum Heard {
     Boxes(Result<Boxes, Trouble>),
     Update(Box<Result<Update, Trouble>>),
     Runs(Vec<Run>),
-    /// The one just started.
+    /// The one just started, or this computer's at each step.
     Run(Run),
+    Here(Here),
     Hosts(Result<Vec<Found>, Trouble>),
     Plan(Plan),
     Line(Line),
@@ -303,7 +333,13 @@ pub enum Heard {
     /// None: the workspace has no such code any more.
     CodeIs(Option<CodeState>),
     SignIn(SignIn),
-    /// This machine is back, which an online one is only after it started anew.
+    Move(Box<Move>),
+    Targets(Vec<Target>),
+    /// Signed in to fleetd cloud with this workspace still on show; None: the person stopped it.
+    Signed(Result<(), Option<Trouble>>),
+    /// The new workspace, or why there is none.
+    Made(Result<Target, Trouble>),
+    /// This machine's fleetd linked up anew: it came back, or started again without being missed.
     Back(String),
     /// It is done, with what the workspace has to add; or why it isn't.
     Done(Act, Result<Option<String>, Trouble>),
@@ -318,6 +354,15 @@ pub enum Tag {
     /// Whether the Mac took its code meanwhile.
     Taken,
     Did(Act),
+    /// What this computer is was looked up.
+    Here(Here),
+    /// Of this computer's own join.
+    Join(Went),
+    /// How the move goes is read again.
+    Moves(u64),
+    Targets(Vec<Target>),
+    /// What `hub_move_start` takes, the key in it.
+    Hand(Result<Secret, Trouble>),
 }
 
 #[derive(Default)]
@@ -329,6 +374,10 @@ pub struct Area {
     follows: bool,
     /// The Mac's code that is on show, to ask how it stands.
     code: Option<Once>,
+    here: here::Mine,
+    moves: moves::Mine,
+    /// When each machine's link came up, as last said: a quick restart moves only this, its status stays online.
+    since: BTreeMap<String, String>,
 }
 
 impl Area {
@@ -393,6 +442,11 @@ impl Area {
                 desk.say(Heard::SignIn(keys::sign_in(machine, *by, j).ok_or_else(odd)?));
             }
             Act::Connect(_) => desk.say(Heard::Boxes(Ok(Boxes::wire(j).ok_or_else(odd)?))),
+            Act::MoveInto | Act::MoveStop | Act::MoveUndo => {
+                let it = moves::moves(j).ok_or_else(odd)?;
+                self.moves.told(&it);
+                desk.say(Heard::Move(Box::new(it)));
+            }
         }
         Ok(next)
     }
@@ -406,12 +460,16 @@ impl super::Area for Area {
     fn ask(&mut self, desk: &mut dyn Desk<Self>, ask: Ask) {
         match ask {
             Ask::Show(what) => {
-                self.shown = what;
+                let before = std::mem::replace(&mut self.shown, what);
                 if !self.shown.contains(&What::Code) {
                     self.code = None;
                 }
+                // What stays on show is told of its changes; the same once more is asked for to be read again.
+                let again = before == self.shown;
                 for what in self.shown.clone() {
-                    self.read(desk, what);
+                    if again || !before.contains(&what) {
+                        self.read(desk, what);
+                    }
                 }
             }
             Ask::Read(what) => self.read(desk, what),
@@ -420,6 +478,10 @@ impl super::Area for Area {
                     desk.call(tool, &input, act.timeout(), Tag::Did(act));
                 }
             }
+            Ask::Join(id) => self.here.join(desk, id),
+            Ask::Near(near) => self.near(desk, near),
+            Ask::Targets => self.targets(desk),
+            Ask::MoveInto(to) => self.move_into(desk, to),
             Ask::SignIn { machine, by, code } => {
                 let tool = match by {
                     By::Claude => "machine_claude_login",
@@ -442,6 +504,13 @@ impl super::Area for Area {
 
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, got: Result<Json<'_>, CallError>) {
         match tag {
+            Tag::Got(What::Here) => {
+                self.here.look(desk, got.ok());
+                if self.reads[What::Here as usize].came() {
+                    self.fetch(desk, What::Here);
+                }
+            }
+            Tag::Join(went) => self.here.answer(desk, &went, got),
             Tag::Got(what) => {
                 let heard = told(what, got.map_err(trouble));
                 if let Some(Heard::Update(it)) = &heard {
@@ -449,8 +518,18 @@ impl super::Area for Area {
                     let going = matches!(&**it, Ok(it) if it.goes());
                     self.follow(desk, going);
                 }
-                if what == What::Code && !std::mem::replace(&mut self.waits[What::Code as usize], true) {
+                let over = matches!(
+                    &heard,
+                    Some(Heard::CodeIs(Some(CodeState::Expired | CodeState::Closed | CodeState::Revoked)))
+                );
+                if what == What::Code && !over && !std::mem::replace(&mut self.waits[What::Code as usize], true) {
                     desk.later(TAKEN, Tag::Taken);
+                }
+                if let Some(Heard::Move(it)) = &heard {
+                    self.moves.told(it);
+                }
+                if what == What::Move {
+                    self.moves.next(desk, self.shown.contains(&What::Status));
                 }
                 heard.into_iter().for_each(|it| desk.say(it));
                 if self.reads[what as usize].came() {
@@ -466,7 +545,8 @@ impl super::Area for Area {
                 }
                 desk.say(Heard::Done(act, how));
             }
-            Tag::Settled(_) | Tag::Follow | Tag::Taken => {}
+            Tag::Settled(_) | Tag::Follow | Tag::Taken | Tag::Here(_) => {}
+            Tag::Moves(_) | Tag::Targets(_) | Tag::Hand(_) => {}
         }
     }
 
@@ -490,6 +570,15 @@ impl super::Area for Area {
     }
 
     fn frame(&mut self, desk: &mut dyn Desk<Self>, kind: &str, frame: Json<'_>) {
+        let all = frame.get("machines").filter(|_| kind == "live").and_then(Json::items);
+        for m in all.into_iter().flatten() {
+            let word = |key| m.get(key).and_then(Json::str);
+            let (Some(machine), Some(since)) = (word("machineId"), word("linkedSince")) else { continue };
+            let before = self.since.insert(machine.clone().into(), since.clone().into());
+            if before.is_some_and(|before| before != since) && self.shown.contains(&What::Status) {
+                desk.say(Heard::Back(machine.into()));
+            }
+        }
         // What each machine runs, for whoever follows it: it is newer than what was read.
         if kind == "live"
             && self.shown.contains(&What::Status)
@@ -520,7 +609,12 @@ impl super::Area for Area {
                 self.waits[What::Code as usize] = false;
                 self.read(desk, What::Code);
             }
-            Tag::Got(_) | Tag::Did(_) => {}
+            Tag::Here(it) => desk.say(Heard::Here(it)),
+            Tag::Join(went) => self.here.back(desk, went),
+            Tag::Moves(turn) if self.moves.due(turn) => self.read(desk, What::Move),
+            Tag::Targets(all) => desk.say(Heard::Targets(all)),
+            Tag::Hand(got) => moves::hand(desk, got),
+            Tag::Moves(_) | Tag::Got(_) | Tag::Did(_) => {}
         }
     }
 }
@@ -537,6 +631,10 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Runs => Heard::Runs(got.ok().and_then(Runs::wire)?.runs),
         What::Hosts => Heard::Hosts(read(got, add::hosts)),
         What::Code => Heard::CodeIs(got.ok().and_then(keys::CodeIs::wire)?.state),
+        // A workspace that can't say leaves what it said last.
+        What::Move => Heard::Move(Box::new(got.ok().and_then(moves::moves)?)),
+        // It takes a look at this computer too.
+        What::Here => return None,
     })
 }
 
@@ -595,7 +693,12 @@ pub const CALLS: &[&str] = &[
     "machine_antigravity_login",
     "mac_code_create",
     "mac_code_status",
+    "hub_info",
     "sandbox_connect",
+    "hub_move_status",
+    "hub_move_start",
+    "hub_move_cancel",
+    "hub_move_resume",
 ];
 
 /// Every `wire!` type here that the hub sends.
@@ -604,5 +707,7 @@ pub fn shapes() -> Vec<Shape> {
     out.extend(update::shapes());
     out.extend(add::shapes());
     out.extend(keys::shapes());
+    out.extend(here::shapes());
+    out.extend(moves::shapes());
     out
 }

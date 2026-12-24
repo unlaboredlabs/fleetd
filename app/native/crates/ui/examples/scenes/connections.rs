@@ -243,6 +243,11 @@ fn over(s: &mut State, how: Hub, open: impl Fn(&mut State, &mut rune::Tx) + 'sta
     }
     *s = std::mem::take(&mut w.rt.state);
     s.link = None;
+    // Closes what stands open here: a sheet that never goes would count as over the page in the real window too, and the
+    // faces there would stand still for good.
+    w.rt.invalidate();
+    w.frames();
+    w.frames();
 }
 
 fn sheet(s: &mut State, tx: &mut rune::Tx) {

@@ -250,6 +250,67 @@ fn a_message_written_offline_says_so_and_can_be_taken_back() {
     assert!(sent.try_iter().any(gone));
 }
 
+/// History names the request; the chat has it on a message with an id of its own.
+#[test]
+fn a_request_is_found_by_its_own_id_and_a_lost_one_not_looked_for_for_ever() {
+    let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
+    let one = |seq: u64| Message {
+        id: format!("m{seq}"),
+        seq,
+        text: "On it.".into(),
+        ..Message::default()
+    };
+    let mut messages: Vec<_> = (100..160).map(one).collect();
+    messages[1].card = Json::parse(card.as_bytes())
+        .and_then(Item::wire)
+        .map(Box::new);
+    let (mut rt, sent) = chat(messages);
+    let open = rt.state.open.clone().unwrap();
+    let go = |rt: &mut Runtime<State>, id: &str, now: f64| {
+        rt.update(|s, _| s.open_chat(open.clone(), Some(id.into())));
+        for i in 0..4 {
+            let now = now + f64::from(i) * 0.5;
+            rt.update_if(|s, tx| ui::poll(s, now, tx));
+            rt.frame(now);
+        }
+    };
+    go(&mut rt, "Q2", 2.0);
+    let at = rt.presented("card.m101").expect("the card").0;
+    assert!(at[1] >= 0.0 && at[1] + at[3] <= 700.0, "{at:?}");
+    let pages = || {
+        sent.try_iter()
+            .filter(|c| matches!(c, Command::Older { .. }))
+            .count()
+    };
+    pages();
+    let mut asked = 0;
+    rt.state.more = true;
+    go(&mut rt, "Q9", 5.0);
+    for i in 0..20_u32 {
+        let n = pages();
+        asked += n;
+        if n == 0 {
+            break;
+        }
+        let older = one(99 - u64::from(i));
+        let bot = open.clone();
+        rt.update(|s, _| {
+            s.apply(Event::Page {
+                bot,
+                messages: vec![older],
+                more: true,
+            })
+        });
+        for j in 0..4 {
+            let now = 8.0 + f64::from(i) * 2.0 + f64::from(j) * 0.5;
+            rt.update_if(|s, tx| ui::poll(s, now, tx));
+            rt.frame(now);
+        }
+    }
+    assert_eq!(asked, 5);
+    assert!(rt.state.toast.is_some());
+}
+
 #[test]
 fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen() {
     use ui::commands::{Command as Do, run};

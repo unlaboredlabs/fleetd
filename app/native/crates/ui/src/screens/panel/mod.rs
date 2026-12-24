@@ -46,6 +46,8 @@ pub struct State {
     also: bool,
     /// The tab the others were last told is seen.
     told: Option<Tab>,
+    /// For what a wake was asked, to tell them.
+    woke: Cell<Option<Option<Tab>>>,
     /// What the hub said since the last look at the agents' lines.
     fresh: bool,
     /// When the next line may take its place.
@@ -213,11 +215,12 @@ impl Part for State {
                 frame::show(s, Tab::Agents);
                 if simple::is(s) {
                     // Its panel has no agents to open.
-                    return tx.animated();
+                    return;
                 }
                 s.screens.panel.page = page;
                 page::open(s, id, order);
-                tx.animated();
+                // One page's words fading through the other's can't be read.
+                tx.instant();
             }
             _ => {}
         }

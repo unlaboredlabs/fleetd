@@ -45,7 +45,7 @@ use rows::Row;
 /// What this screen keeps while it is open.
 #[derive(Default)]
 pub struct State {
-    /// A message to bring into view once it is here.
+    /// A message to bring into view once it is here, by its own id or that of the request it carries.
     pub goto: Option<String>,
     /// The one of those that the page around was asked for.
     sought: Option<String>,
@@ -282,6 +282,10 @@ impl State {
         if !self.flips.remove(id) {
             self.flips.insert(id.to_string());
         }
+    }
+
+    pub(crate) fn seek(&mut self, message: Option<String>) {
+        (self.goto, self.sought, self.looked) = (message, None, 0);
     }
 
     /// `first`: none was here before it. Answers whether the message to go to is given up on: the page asked for on the

@@ -33,7 +33,7 @@ use link::model::{BotId, Trouble};
 use rune::{Cx, El, Tx};
 
 use super::Part;
-use super::settings::parts::{Kept, Leaf, Tone, live, notice, said, to_come};
+use super::settings::parts::{Kept, Leaf, Tone, leaf, live, note, notice, plain_card, said};
 use super::settings::{self, Page};
 use crate::State as App;
 use crate::kit::Toast;
@@ -354,7 +354,7 @@ fn whose(s: &App) -> Option<BotId> {
 fn about_bot(s: &App, cx: &mut Cx<App>, show: impl FnOnce(&App, &mut Cx<App>, &BotId) -> Leaf) -> Leaf {
     match whose(s) {
         Some(bot) => show(s, cx, &bot),
-        None => to_come(cx),
+        None => leaf().child(plain_card(cx).child(note(cx, "This belongs to a bot: make one first."))),
     }
 }
 

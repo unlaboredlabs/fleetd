@@ -272,6 +272,32 @@ fn an_admin_edits_what_every_bot_gets() {
 }
 
 #[test]
+fn a_skill_of_every_bot_opens_in_the_page_s_place() {
+    use link::calls::skills::{Heard as Skills, List, Origin, Skill};
+    let mut w = window(Page::BotDefaults);
+    let one = Skill {
+        name: "standup".into(),
+        origin: Origin::Global,
+        about: "What was done since yesterday".into(),
+        path: None,
+        files: Vec::new(),
+        install: None,
+        changed: None,
+        updated: None,
+        used: None,
+        off: false,
+        shadowed: None,
+    };
+    let list = Ok(List { skills: vec![one], no_repo: None });
+    w.rt.update(|s, _| crate::screens::automations::learned(s, Skills::List { place: None, list }));
+    w.frames();
+    w.click("skill.global/standup");
+    assert!(!w.there("hub.tools") && !w.there("builtin-prompts"), "only the skill");
+    w.click("settings.back");
+    assert!(w.there("hub.tools") && w.there("builtin-prompts"));
+}
+
+#[test]
 fn a_member_never_lands_on_what_every_bot_gets() {
     let w = of(Page::BotDefaults, false);
     assert!(!w.there("hub.tools"));

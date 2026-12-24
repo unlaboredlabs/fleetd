@@ -187,7 +187,8 @@ fn wanted(s: &App) -> Option<Show> {
     Some(Show {
         bot: s.open.clone()?,
         asks: tab == Tab::Plan,
-        decisions: past,
+        // Also for a decision the plan names: only one that is known opens.
+        decisions: past || held.todo.decides,
         history: (past && !dms).then(|| History {
             only,
             types: types(only, &s.features).collect(),
@@ -400,7 +401,7 @@ fn pull(s: &mut App, bot: &BotId, url: &str, tx: &mut Tx) {
 /// Opens the bot's decisions at one.
 pub fn show_decision(s: &mut App, bot: &BotId, id: &str, tx: &mut Tx) {
     go(s, Place::Tab(bot.clone(), Tab::History), tx);
-    decided::open(s, bot, Some(id));
+    decided::open(s, bot, Some(id), tx);
 }
 
 /// Nothing to show of a bot that isn't there any more.

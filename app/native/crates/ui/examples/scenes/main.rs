@@ -19,6 +19,8 @@ mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod setup;
+mod skills;
 mod start;
 mod time;
 mod vault;
@@ -51,7 +53,12 @@ fn updates(s: &mut State, step: Step) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
-    fixture::poll(s, now, tx) | models::poll(s, now, tx) | ui::poll(s, now, tx) | vault::poll(s, tx)
+    fixture::poll(s, now, tx)
+        | models::poll(s, now, tx)
+        | ui::poll(s, now, tx)
+        | vault::poll(s, tx)
+        | settings::admin::poll(s)
+        | panel::poll(s, tx)
 }
 
 /// A picture's name, and what makes the state it shows.
@@ -70,6 +77,9 @@ const PARTS: &[Scene] = &[
 ];
 
 fn main() {
+    if ::pages::first() {
+        return;
+    }
     rune::text::set_pretty_wrap(true);
     let app = App::new(AppSpec {
         fonts: ui::FONTS,
@@ -93,6 +103,7 @@ fn main() {
             find::ALL,
             newbot::ALL,
             automations::ALL,
+            skills::ALL,
             settings::ALL,
             start::ALL,
             models::ALL,
@@ -102,11 +113,16 @@ fn main() {
             vault::ALL,
             pages::ALL,
             screens::ALL,
+            setup::ALL,
         ]
         .concat()
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
-    });
+    })
+    .settle_ready(
+        std::time::Duration::from_secs(20),
+        ui::screens::files::settled,
+    );
     pages::WINDOW.set(app.handle()).ok();
     app.run();
 }

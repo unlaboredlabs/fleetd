@@ -8,7 +8,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LEFT_OUT } from "../../desktop/fixtures/cloud/index.ts";
-import { computers, nothing } from "./machines.ts";
+import { adding, computers, moving, nothing } from "./machines.ts";
 
 const [out] = process.argv.slice(2);
 if (out === undefined) throw new Error("bun app/native/qa/admin.ts <empty folder>");
@@ -195,6 +195,9 @@ const all: Record<string, Json> = {
   "own-none": without(seen("Sam", false)),
   machines: computers(seen("Alice", true), true, answer, at),
   "own-machines": computers(seen("Alice", false), false, answer, at),
+  "add-goes": adding(computers(seen("Alice", false), false, answer, at), false, answer, at),
+  "add-failed": adding(computers(seen("Alice", false), false, answer, at), true, answer, at),
+  ...moving(() => computers(seen("Alice", false), false, answer, at), answer, at),
   // Usage where little ran, where one model did, where nothing did, and while the workspace still counts.
   quiet: read("usage-quiet"),
   one: read("usage-one-model"),

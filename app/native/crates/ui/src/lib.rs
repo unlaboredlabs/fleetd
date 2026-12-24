@@ -33,6 +33,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
 pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
     theme::choose(s.shell.look);
+    theme::settle(cx.is_reduced_motion());
     s.shell.sized(cx.window_size().0);
     s.screens.chat.attended.set(cx.window_focused());
     let calm = cx.is_reduced_motion() || !cx.window_focused();
@@ -45,8 +46,14 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     cx.help_look(theme::help(theme::of(cx)));
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
-    let look = |_: &mut State, _: bool, tx: &mut Tx| tx.wake_at_key(wake::LOOK, 0.0);
-    let root = rune::col().w_full().h_full().on_window_focus(look);
+    let root = rune::col()
+        .w_full()
+        .h_full()
+        .on_window_focus(|s: &mut State, on, tx: &mut Tx| {
+            kit::toast::front(s, on, tx);
+            screens::front(s, on, tx);
+            tx.wake_at_key(wake::LOOK, 0.0);
+        });
     let root = screens::newbot::drops(root).child(page);
     kit::cover::front(|| {
         root.children(screens::cards::layer(s, cx))
