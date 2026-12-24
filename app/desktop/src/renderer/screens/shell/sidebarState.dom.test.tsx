@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The list of bots under a finger: on a tablet held upright it and the panel take turns, so a panel that leaves it no
 // room never folds it for good; held sideways the panel's width decides, as in any window.
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TOUCH } from "../../ui/lib/touch";
@@ -16,7 +16,10 @@ let root: Root;
 let shown: ReturnType<typeof useSidebarBeside>;
 
 function Beside({ noRoom }: { noRoom: boolean }) {
-  shown = useSidebarBeside(useSidebar(), noRoom);
+  const beside = useSidebarBeside(useSidebar(), noRoom);
+  useLayoutEffect(() => {
+    shown = beside;
+  });
   return null;
 }
 const render = (noRoom: boolean) => act(() => root.render(<Beside noRoom={noRoom} />));
