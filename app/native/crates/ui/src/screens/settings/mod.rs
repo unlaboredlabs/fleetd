@@ -22,16 +22,19 @@
 //! 7. Scenes go in `examples/scenes/settings.rs`, on made-up data: loading, empty, a failure, offline, a long list.
 
 mod account;
+mod devices;
 mod frame;
 mod general;
 pub mod pages;
 pub mod parts;
+mod qr;
 #[cfg(test)]
 mod tests;
 mod version;
+mod workspaces;
 
-use link::calls::settings::{About, Heard};
-use link::model::{Bot, BotId};
+use link::calls::settings::{About, Ask, Heard};
+use link::model::{Bot, BotId, Event};
 use rune::{Cx, El, TextEdit, Tx};
 
 pub use general::{presence, tells, test_by};
@@ -53,6 +56,7 @@ pub struct State {
     typed: TextEdit,
     about: Option<About>,
     general: general::State,
+    account: account::State,
 }
 
 impl Default for State {
@@ -64,6 +68,7 @@ impl Default for State {
             typed: TextEdit::new(""),
             about: None,
             general: general::State::default(),
+            account: account::State::default(),
         }
     }
 }
@@ -108,12 +113,21 @@ pub fn open_bot(s: &mut App, bot: BotId, page: Page) {
 
 /// Shows a page, the sheet with it. One this person has no part in is General.
 pub fn show(s: &mut App, page: Page) {
+    if page != Page::Account {
+        leave(s);
+    }
     let may = (pages::entry(page).shows)(s);
     let mine = &mut s.screens.settings;
     mine.typed.clear();
     mine.open = true;
     mine.page = if may { page } else { Page::General };
     mine.general = general::State::default();
+    if s.screens.settings.about.is_none() {
+        s.send(Ask::About.into());
+    }
+    if s.screens.settings.page == Page::Account {
+        account::opened(s);
+    }
 }
 
 /// Shows a page at one of its settings, which has the keyboard then.
@@ -135,7 +149,15 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     }
 }
 
+/// What a page began that nobody would see go on.
+fn leave(s: &mut App) {
+    if s.screens.settings.open && s.screens.settings.page == Page::Account {
+        super::signin::account::left(s);
+    }
+}
+
 pub fn close(s: &mut App) {
+    leave(s);
     s.screens.settings.open = false;
     s.screens.settings.typed.clear();
 }
@@ -151,7 +173,7 @@ impl Part for State {
         s.screens.settings.bot = None;
     }
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        (s.screens.settings.open && can(s)).then(|| frame::sheet(s, cx))
+        (s.screens.settings.open && can(s)).then(|| frame::sheet(s, cx).children(account::dialog(s, cx)))
     }
     fn on(s: &App, command: Command) -> On {
         match command {
@@ -183,6 +205,16 @@ impl Part for State {
         };
         pages::hits(s).filter(told).map(offer).collect()
     }
+}
+
+/// The time the pages go by: a picture's own, or now.
+fn now(s: &App) -> i64 {
+    s.shell.now.unwrap_or_else(crate::now)
+}
+
+/// What the link says of itself and of the workspaces, before the window has it.
+pub(crate) fn told(s: &mut App, event: &Event) {
+    account::told(s, event);
 }
 
 /// What the link says.

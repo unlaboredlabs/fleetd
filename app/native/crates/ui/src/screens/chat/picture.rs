@@ -2,14 +2,16 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use link::model::{Command, Image, Message};
+use link::model::{BotId, Command, Image, Message};
 use rune::{El, ImageCache, SurfaceFit, Tx, row, text};
 
 use super::Look;
 use crate::State;
 use crate::icons::{self, icon};
+use crate::screens::files::picture as files;
 use crate::theme::{Weight, radius};
 
 #[derive(Default)]
@@ -18,10 +20,8 @@ pub struct Pictures {
     /// Makes the view run once a picture is decoded, on a thread of its own.
     pub waker: Option<rune::Waker>,
     ready: HashMap<String, Result<rune::Image, ()>>,
-    /// As they came, for one to be seen large.
+    /// As they came: a small one is its own original.
     whole: HashMap<String, Arc<[u8]>>,
-    /// The one seen large.
-    large: Option<(String, rune::Image)>,
     asked: HashSet<String>,
 }
 
@@ -61,7 +61,6 @@ impl Pictures {
 
     /// Another chat opens: this one's pictures go, and its portraits stay.
     pub(super) fn leave(&mut self) {
-        self.large = None;
         self.whole.clear();
         self.ready.retain(|name, _| is_portrait(name));
         self.asked.retain(|name| is_portrait(name));
@@ -83,34 +82,25 @@ impl Pictures {
         }
         // Twice the largest it is drawn at: sharp on every screen, and no more memory than that.
         let bytes: Arc<[u8]> = bytes.into();
-        let image = cache.load_scaled(bytes.clone(), 480.0, 2.0);
+        let image = files::decoded(cache, bytes.clone(), 480.0);
         self.whole.insert(attachment.clone(), bytes);
         self.ready.insert(attachment, Ok(image));
     }
 
-    /// Decodes it as large as a window shows it; until that is here the small one stands in.
-    pub(super) fn enlarge(&mut self, attachment: &str) {
-        let (Some(bytes), Some(cache)) = (self.whole.get(attachment), &*self.cache.borrow()) else {
-            return;
-        };
-        let image = cache.load_scaled(bytes.clone(), 1600.0, 2.0);
-        self.large = Some((attachment.to_string(), image));
+    /// Its file as it came, unless it isn't here.
+    pub(crate) fn bytes(&self, attachment: &str) -> Option<Arc<[u8]>> {
+        self.whole.get(attachment).cloned()
     }
 
-    pub(super) fn shrink(&mut self) {
-        self.large = None;
+    /// The picture as the chat has it; an error when it can't be shown.
+    pub(super) fn get(&self, attachment: &str) -> Option<Result<&rune::Image, ()>> {
+        let image = self.ready.get(attachment)?;
+        Some(image.as_ref().ok().filter(|i| i.error().is_none()).ok_or(()))
     }
 
-    pub(super) fn has(&self, attachment: &str) -> bool {
-        self.ready.get(attachment).is_some_and(Result::is_ok)
-    }
-
-    pub(super) fn large(&self, attachment: &str) -> Option<&rune::Image> {
-        let large = self.large.as_ref().filter(|(of, i)| of == attachment && i.is_ready());
-        match large {
-            Some((_, image)) => Some(image),
-            None => self.ready.get(attachment)?.as_ref().ok(),
-        }
+    /// Whether it has to be asked for: the first time only.
+    pub(super) fn lacks(&mut self, attachment: &str) -> bool {
+        self.asked.insert(attachment.to_string())
     }
 
     /// Until every picture here is decoded, for a picture of the window.
@@ -203,14 +193,18 @@ fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
         .label(name.to_string());
     let pictures = &s.screens.chat.pictures;
     match pictures.ready.get(&i.attachment) {
-        Some(Ok(image)) if image.error().is_none() => el
-            .pixels_fit(image.pixels(), fit)
-            .cursor(rune::Cursor::ZoomIn)
-            .focusable(true)
-            .on_press({
-                let id = i.attachment.clone();
-                move |s: &mut State, _: &mut Tx| super::viewer::open(s, &id)
-            }),
+        Some(Ok(image)) if image.error().is_none() => {
+            let id = i.attachment.clone();
+            let el = el
+                .pixels_fit(image.pixels(), fit)
+                .cursor(rune::Cursor::ZoomIn)
+                .focusable(true)
+                .on_press(move |s: &mut State, _: &mut Tx| super::viewer::open(s, &id));
+            match &s.open {
+                Some(bot) => offers(s, el, l, bot, i),
+                None => el,
+            }
+        }
         Some(_) => el.child(icon(&icons::IMAGE_OFF, 16.0, t.quiet)),
         None => {
             let id = i.attachment.clone();
@@ -223,4 +217,37 @@ fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
             })
         }
     }
+}
+
+/// Saving and copying it: a button over its corner while the pointer is on it, and the menu of a right press.
+fn offers(s: &State, el: El, l: &Look, bot: &BotId, i: &Image) -> El {
+    let of = Rc::new((bot.clone(), i.clone()));
+    let menu = of.clone();
+    let busy = files::busy(s, &i.attachment);
+    let name = if i.name.is_empty() { "image" } else { &i.name };
+    let save = l
+        .t
+        .glass_lift(row())
+        .key(format!("picture.{}.save", i.attachment))
+        .pin(None, Some(8.0), Some(8.0), None)
+        .size(32.0, 32.0)
+        .center()
+        .radius(radius::PILL)
+        .fill(l.t.raised)
+        .hover_fill(l.t.raised.mix(l.t.text, 0.06))
+        .border(1.0, l.t.glass_edge_open)
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label(format!("Save {name}"))
+        .help("Save to Downloads")
+        .focusable(true)
+        .disabled(busy)
+        .group_opacity(if busy { 1.0 } else { 0.0 }, 1.0)
+        .on_press(move |s: &mut State, _: &mut Tx| files::download(s, &of.0, &of.1))
+        .child(icon(&icons::DOWNLOAD, 14.0, if busy { l.t.quiet } else { l.t.text }));
+    el.hover_group()
+        .on_secondary_press(move |s: &mut State, p, _: &mut Tx| {
+            s.menu = Some(files::menu(p, &menu.0, &menu.1));
+        })
+        .child(save)
 }

@@ -1,30 +1,349 @@
 //! What only owners and admins have: people, usage, billing, the audit log. Pages of Settings.
+//!
+//! What a page shows is read while it is on show (`State::tick` tells the link which), and a change is an [`Act`]: on its
+//! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
-use link::calls::admin::Heard;
-use rune::Cx;
+mod billing;
+mod limits;
+pub(crate) mod money;
+mod people;
+mod signin;
+#[cfg(test)]
+mod tests;
+
+use link::calls::admin::{Act, Ask, Heard, Of, What};
+use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
+use link::model::{BotId, Trouble};
+use rune::{Cx, El, TextEdit, Tx, row, text};
 
 use super::Part;
-use super::settings::parts::{Leaf, to_come};
+use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said, to_come};
+use super::settings::{self, Page, admin, cloud};
 use crate::State as App;
+use crate::icons::{self, icon};
+use crate::kit::{self, Kind, Toast};
+use crate::kit::menu::{At, Item, Menu};
+use crate::theme::{self, QUICK, radius};
 
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    /// What the link was told is on show.
+    shows: &'static [What],
+    people: Kept<People>,
+    claude: Vec<RunsOn>,
+    github: Option<Vec<Github>>,
+    pauses: Vec<Pause>,
+    invites: Kept<Vec<EmailInvite>>,
+    billing: Kept<Billing>,
+    signin: Kept<SignIn>,
+    /// On their way.
+    busy: Vec<Act>,
+    failed: Vec<(Act, Trouble)>,
+    over: Option<Over>,
+    /// In the dialog's field.
+    typed: TextEdit,
+    /// Return or its button was pressed with something wrong in it.
+    tried: bool,
+    /// In Billing's own field, while it is edited.
+    cap: Option<TextEdit>,
+    /// The same of a bot's limit, on its page.
+    limit: Option<(String, TextEdit)>,
+    /// What is bought next is for a business.
+    business: bool,
+    /// Whose Copy was pressed, and when.
+    copied: Option<(&'static str, i64)>,
+    /// Whether this workspace has a Billing at all was asked, by its id.
+    asked: Option<String>,
+    /// For the browser, which only a frame can open.
+    opens: Option<String>,
+}
 
-impl Part for State {}
+/// The dialog over Settings.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Over {
+    Invite { admin: bool },
+    /// The link just made, shown this once.
+    Made(Link),
+    Email { admin: bool, sent: Option<String> },
+    /// Of a person, by their id.
+    Owner(String),
+    Remove(String),
+    Limit(String),
+    Delete,
+}
+
+const COPIED_MS: i64 = 2000;
+
+const PEOPLE: &[What] = &[What::People, What::Claude, What::Github, What::Pauses];
+const TEAM: &[What] = &[
+    What::People,
+    What::Claude,
+    What::Github,
+    What::Pauses,
+    What::Invites,
+    What::Billing,
+    What::SignIn,
+];
+
+/// What the page on show reads.
+fn shows(s: &App) -> &'static [What] {
+    let settings = &s.screens.settings;
+    if !settings.open {
+        return &[];
+    }
+    match settings.page {
+        Page::People if cloud(s) => TEAM,
+        Page::People => PEOPLE,
+        Page::SignIn => &[What::SignIn],
+        // Who may delete the workspace, at its foot.
+        Page::Billing => &[What::Billing, What::People],
+        // A bot's own limit, and the person's.
+        Page::Rules | Page::Account if cloud(s) => &[What::Billing],
+        _ => &[],
+    }
+}
+
+impl Part for State {
+    fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+        let settings = &s.screens.settings;
+        if settings.open && cloud(s) && admin(s) {
+            // Billing is a page only once fleetd's computers are on for the workspace: what says so is read once.
+            if s.screens.admin.asked.as_ref() != Some(&s.workspace) {
+                s.screens.admin.asked = Some(s.workspace.clone());
+                s.send(Ask::Read(What::Billing).into());
+            }
+            let off = s.screens.admin.billing.last.as_ref().is_some_and(|b| !money::on(b));
+            if settings.page == Page::Billing && off {
+                settings::show(s, Page::Usage);
+            }
+        }
+        let now = shows(s);
+        let mine = &mut s.screens.admin;
+        if let Some(url) = mine.opens.take() {
+            let _ = tx.open_url(&url);
+        }
+        if mine.shows != now {
+            mine.shows = now;
+            (mine.over, mine.cap, mine.limit) = (None, None, None);
+            mine.failed.clear();
+            s.send(Ask::Show(now).into());
+        }
+        false
+    }
+
+    fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
+        let over = s.screens.admin.over.as_ref()?;
+        if !s.screens.settings.open {
+            return None;
+        }
+        match over {
+            Over::Invite { admin } => Some(people::inviting(s, cx, *admin)),
+            Over::Made(link) => Some(people::made(s, cx, link)),
+            Over::Email { admin, sent } => Some(people::emailing(s, cx, *admin, sent.as_deref())),
+            Over::Owner(id) => people::owning(s, cx, id),
+            Over::Remove(id) => people::removing(s, cx, id),
+            Over::Limit(id) => limits::dialog(s, cx, id),
+            Over::Delete => Some(billing::deleting(s, cx)),
+        }
+    }
+}
 
 /// What the link says.
-pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
+pub(crate) fn heard(s: &mut App, heard: Heard) {
+    let mine = &mut s.screens.admin;
+    match heard {
+        Heard::People(got) => mine.people.heard(got),
+        Heard::Claude(all) => mine.claude = all,
+        Heard::Github(all) => mine.github = all,
+        Heard::Pauses(all) => mine.pauses = all,
+        Heard::Invites(got) => mine.invites.heard(got),
+        Heard::Billing(got) => mine.billing.heard(*got),
+        Heard::SignIn(got) => mine.signin.heard(got),
+        // Closed meanwhile: it opens all the same, as this is the only time the link is shown.
+        Heard::Invited(link) => mine.over = Some(Over::Made(link)),
+        Heard::Page(url) => mine.opens = Some(url),
+        Heard::Done(act, why) => done(s, act, why),
+    }
+}
+
+fn done(s: &mut App, act: Act, why: Option<Trouble>) {
+    let mine = &mut s.screens.admin;
+    mine.busy.retain(|a| *a != act);
+    if let Some(why) = why {
+        if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
+            let fix = why.fix.unwrap_or_default();
+            s.toast = Some(Toast::new(why.message, fix).bad());
+        } else {
+            mine.failed.push((act, why));
+        }
+        return;
+    }
+    // As it is now, before the workspace says so again: nothing on show steps back meanwhile.
+    match &act {
+        Act::Role { person, role } => {
+            let all = mine.people.last.iter_mut().flat_map(|all| &mut all.people);
+            all.filter(|p| p.id == *person).for_each(|p| p.role = role.clone());
+        }
+        Act::Require(way) => {
+            if let Some(it) = &mut mine.signin.last {
+                it.require = way.clone();
+            }
+        }
+        Act::DomainJoin(on) => {
+            if let Some(it) = &mut mine.signin.last {
+                it.join = *on;
+            }
+        }
+        Act::Cap(_) | Act::Limit { .. } | Act::Warnings(_) => {
+            if let Some(b) = &mut mine.billing.last {
+                limits::kept(b, &act);
+            }
+            match &act {
+                Act::Cap(_) => mine.cap = None,
+                Act::Limit { of: Of::Bot(_), .. } => mine.limit = None,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    match (&act, &mine.over) {
+        (Act::Email { to, .. }, Some(Over::Email { admin, .. })) => {
+            let (admin, sent) = (*admin, Some(to.clone()));
+            mine.over = Some(Over::Email { admin, sent });
+            type_in(mine, "");
+        }
+        (Act::Remove(id), Some(Over::Remove(on))) if id == on => mine.over = None,
+        (Act::Limit { .. }, Some(Over::Limit(_))) | (Act::Delete(_), Some(Over::Delete)) => {
+            mine.over = None;
+        }
+        (Act::Resume(_), _) => {
+            s.toast = Some(Toast::new("Work goes on there", "").good());
+        }
+        _ => {}
+    }
+}
+
+/// Asks for a change, once.
+fn act(s: &mut App, act: Act) {
+    let mine = &mut s.screens.admin;
+    if mine.busy.contains(&act) {
+        return;
+    }
+    let kind = std::mem::discriminant(&act);
+    mine.failed.retain(|(a, _)| std::mem::discriminant(a) != kind);
+    mine.busy.push(act.clone());
+    s.send(Ask::Do(act).into());
+}
+
+/// Reads what is on show once more.
+fn again(s: &mut App) {
+    s.send(Ask::Show(s.screens.admin.shows).into());
+}
+
+fn busy(s: &App, of: impl Fn(&Act) -> bool) -> bool {
+    s.screens.admin.busy.iter().any(of)
+}
+
+/// Why the last such change isn't made, as one line.
+fn failed(s: &App, of: impl Fn(&Act) -> bool) -> Option<String> {
+    let mut all = s.screens.admin.failed.iter();
+    all.find(|(a, _)| of(a)).map(|(_, why)| said(why))
+}
+
+fn over(s: &mut App, over: Over, typed: &str) {
+    let mine = &mut s.screens.admin;
+    mine.failed.clear();
+    type_in(mine, typed);
+    mine.over = Some(over);
+}
+
+fn type_in(mine: &mut State, words: &str) {
+    mine.typed = TextEdit::new(words);
+    mine.tried = false;
+}
+
+fn shut(s: &mut App) {
+    s.screens.admin.over = None;
+}
+
+/// A dialog's last word on what went wrong, over its buttons.
+fn wrong(cx: &Cx<App>, why: Option<String>) -> Option<El> {
+    why.map(|why| notice(cx, Tone::Danger, why, None))
+}
+
+/// Why the row's last change isn't made, under it.
+fn fail_line(cx: &Cx<App>, row: Row, why: Option<String>) -> Row {
+    match why {
+        Some(why) => row.below(notice(cx, Tone::Danger, format!("Not changed: {why}"), None)),
+        None => row,
+    }
+}
+
+/// Copies the words, and says so for a moment.
+fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &str) -> El {
+    let until = match s.screens.admin.copied {
+        Some((at, when)) if at == key => when + COPIED_MS,
+        _ => 0,
+    };
+    let copied = cx.unix_ms() < until;
+    if copied {
+        cx.wake_at_unix(until);
+    }
+    let words = words.to_string();
+    let press = move |s: &mut App, tx: &mut Tx| {
+        tx.copy(&words);
+        s.screens.admin.copied = Some((key, crate::now()));
+    };
+    let label = if copied { "Copied" } else { label };
+    kit::button(cx, key, label, Kind::Secondary, press).build()
+}
+
+/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
+fn in_front(card: impl Into<El>) -> El {
+    card.into().on_window_focus(|s: &mut App, on: bool, _: &mut Tx| {
+        if on {
+            again(s);
+        }
+    })
+}
+
+/// One of several, behind its button: `items` are its menu's.
+pub(crate) fn select(
+    cx: &Cx<App>,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: impl Into<String>,
+    enabled: bool,
+    items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
+) -> El {
+    let t = theme::of(cx);
+    let (key, label, chosen) = (key.into(), label.into(), chosen.into());
+    let color = if enabled { t.text } else { t.faint };
+    let out = row().center().h(28.0).pl(10.0).pr(6.0).gap(4.0).radius(radius::SM);
+    let out = out.key(key.clone()).role("combobox").label(label.clone());
+    let out = out.a11y_value(chosen.clone()).focusable(true).mr(-6.0);
+    let out = out
+        .child(text(chosen).font(theme::md()).color(color))
+        .child(icon(&icons::CHEVRON_DOWN, 14.0, if enabled { t.quiet } else { t.faint }));
+    if !enabled {
+        return out.disabled(true);
+    }
+    out.hover(t.hover)
+        .hover_motion(QUICK, QUICK)
+        .on_press(move |s: &mut App| {
+            let at = At::UnderEnd(key.clone());
+            s.menu = Some(Menu::new(at, label.clone(), items.clone()));
+        })
 }
 
 /// Who is in the workspace.
-pub fn people(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn people(s: &App, cx: &mut Cx<App>) -> Leaf {
+    people::page(s, cx)
 }
 
 /// How they sign in, in the cloud.
-pub fn signin(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn signin(s: &App, cx: &mut Cx<App>) -> Leaf {
+    signin::page(s, cx)
 }
 
 /// Which way the agents’ browsers go out, in the cloud.
@@ -43,11 +362,23 @@ pub fn usage(_: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// The plan, credits and invoices, in the cloud.
-pub fn billing(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn billing(s: &App, cx: &mut Cx<App>) -> Leaf {
+    billing::page(s, cx)
 }
 
 /// Who did what.
 pub fn audit(_: &App, cx: &mut Cx<App>) -> Leaf {
     to_come(cx)
+}
+
+/// Whether this person has a Billing here: fleetd's computers are on for the workspace, and they run it. Not until it has
+/// said so.
+pub(crate) fn sells(s: &App) -> bool {
+    admin(s) && s.screens.admin.billing.last.as_ref().is_some_and(money::on)
+}
+
+/// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
+#[allow(dead_code)] // the bot's own pages take it next
+pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
+    limits::of_bot(s, cx, bot)
 }

@@ -48,6 +48,16 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         _ => index(s, cx, t, room, entry, leaf.back.as_ref()),
     };
     let still = cx.is_reduced_motion();
+    // Has the keyboard at first, and after a press with the pointer, which takes it from where it was: Tab goes on to
+    // the search, and nothing wears a ring. The sheet's first stop, as the first is what gets a lost keyboard. Beside
+    // the page and not around it, as every field in a focused element wears its own ring with it.
+    let held = el()
+        .key("settings.held")
+        .absolute(0.0, 0.0)
+        .size(1.0, 1.0)
+        .focusable(true)
+        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT)
+        .autofocus();
     let inside = row()
         .key("settings.inside")
         .w_full()
@@ -55,11 +65,7 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         .items_stretch()
         .fill(t.settings_canvas)
         .clip_rounded(radius::SHEET)
-        // The sheet itself has the keyboard at first: Tab goes to the search, and nothing wears a ring.
-        .focusable(true)
-        .tab_index(-1)
-        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT)
-        .autofocus()
+        .child(held)
         .child(index)
         .child(page(cx, t, room, entry, leaf));
     let sheet = el()
