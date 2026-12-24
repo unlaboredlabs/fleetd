@@ -14,8 +14,6 @@ use rune::Tx;
 use ui::State;
 use ui::screens::settings::{Page, show};
 
-use crate::fixture;
-
 const DATA: &str = include_str!("vault.json");
 
 /// How the workspace answers.
@@ -34,7 +32,7 @@ thread_local! {
 }
 
 fn on(s: &mut State, page: Page, how: How, admin: bool) {
-    *s = fixture::load("typical", "storefront");
+    super::panel::load(s, "typical");
     let version = "0.9.4+20261123.5877c50".into();
     let about = About {
         version,
