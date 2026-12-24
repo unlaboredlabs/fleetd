@@ -9,6 +9,11 @@
 // ends the one before at GitHub, so whichever of those made it hands the new one to every open order of theirs before
 // it goes on (`spread`).
 //
+// What a token may do follows its agent's kind of work (shared/repo_access.ts). A writer's is the order's `GH_TOKEN`.
+// An agent that only reads or reviews gets one of its own that can only read, kept on its node under another name, and
+// its sessions read it as `GH_TOKEN` in place of the writer's. Each is kept, renewed and taken back by itself. A node
+// from before read tokens (no `repo_access`) holds one token an order, as before.
+//
 // Never anyone else's account (D187). A writer whose order's starter hasn't connected GitHub is refused at spawn
 // (`refusal`) and at launch. When a person's token is taken back (they disconnect, GitHub lapses it, or they leave
 // the hub), their orders' agents get `BLOCKED_TOKEN` in its place, so `gh` fails there rather than run on the
@@ -18,6 +23,8 @@
 // the hub was away before the hub reads its sessions or sends its agents anything (`renewOnLink`).
 import { githubRepoOfKey, ownerOf } from "../../shared/git_host.ts";
 import type { MachineId, PersonId, ProjectRef, RepoId, TaskKind, WorkstreamId } from "../../shared/contracts.ts";
+import { CAP_REPO_ACCESS } from "../../shared/node_link.ts";
+import { keptName, type RepoAccess } from "../../shared/repo_access.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import { marginMs } from "../host_tokens/rules.ts";
@@ -44,12 +51,14 @@ const REQUEST_ID = "github";
 /** Whose GitHub an order's agents use: the person who started it, or the App's own. */
 export type GithubAs = { kind: "person"; person: PersonId } | { kind: "app" };
 
-/** An order's delivered token, as `github_order_tokens` keeps it. */
+/** An order's delivered token, as `github_order_tokens` keeps it, or, a read one, `github_order_read_tokens`. */
 export type Kept = {
   /** The order's project. */
   r: ProjectRef;
   order: WorkstreamId;
   checkout: ProjectRef;
+  /** What it may do: a writer's, or one for the order's agents that only read or review. */
+  access: RepoAccess;
   repoId?: RepoId;
   person?: PersonId;
   expiresMs: number;
@@ -58,10 +67,17 @@ export type Kept = {
   blocked: boolean;
 };
 
-/** Logs that `what` failed for the order's token at `checkout`, once per change of why; undefined: a try that worked. */
-function warnOnce(hub: Hub, checkout: ProjectRef, order: WorkstreamId, what: string, e: string | undefined): void {
+type At = Pick<Kept, "checkout" | "order" | "access">;
+/** One token's place: its checkout, order and access. */
+const placeOf = (at: At) => `${seams.refKey(at.checkout)}\u0000${at.order}\u0000${at.access}`;
+/** Under `warned`: the line the order's lead last got about its tokens at a checkout, so its two tokens say it once. */
+const toldKey = (at: At) => `${seams.refKey(at.checkout)}\u0000${at.order}\u0000told`;
+
+/** Logs that `what` failed for the order's token at `at`, once per change of why; undefined: a try that worked. */
+function warnOnce(hub: Hub, at: At, what: string, e: string | undefined): void {
+  const { order } = at;
   const warned = githubApps(hub).warned;
-  const key = `${seams.refKey(checkout)}\u0000${order}\u0000${what}`;
+  const key = `${placeOf(at)}\u0000${what}`;
   if (e === undefined) {
     warned.delete(key);
   } else if (warned.get(key) !== e) {
@@ -70,10 +86,13 @@ function warnOnce(hub: Hub, checkout: ProjectRef, order: WorkstreamId, what: str
   }
 }
 
+/** The table an access's records are rows of. */
+const TABLES: Record<RepoAccess, string> = { write: "github_order_tokens", read: "github_order_read_tokens" };
+
 export function keep(hub: Hub, k: Kept): void {
   hub.db.conn
     .query(
-      `INSERT INTO github_order_tokens (machine_id, project_id, workstream_id, checkout_machine_id,
+      `INSERT INTO ${TABLES[k.access]} (machine_id, project_id, workstream_id, checkout_machine_id,
          checkout_project_id, repo_id, person_id, expires_ms, margin_ms, blocked)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (workstream_id, checkout_machine_id, checkout_project_id) DO UPDATE SET
@@ -94,15 +113,17 @@ export function keep(hub: Hub, k: Kept): void {
     );
 }
 
-function forget(hub: Hub, checkout: ProjectRef, order: WorkstreamId): void {
-  const baseKey = `${seams.refKey(checkout)}\u0000${order}`;
+function forget(hub: Hub, at: At): void {
+  const { checkout, order } = at;
+  const baseKey = placeOf(at);
   const prefix = `${baseKey}\u0000`;
   const warned = githubApps(hub).warned;
   for (const key of [...warned.keys()]) if (key.startsWith(prefix)) warned.delete(key);
+  warned.delete(toldKey(at));
   asked.get(hub)?.delete(baseKey);
   try {
     hub.db.conn
-      .query("DELETE FROM github_order_tokens WHERE workstream_id = ? AND checkout_machine_id = ? AND checkout_project_id = ?")
+      .query(`DELETE FROM ${TABLES[at.access]} WHERE workstream_id = ? AND checkout_machine_id = ? AND checkout_project_id = ?`)
       .run(order, checkout.machineId, checkout.projectId);
   } catch (error) {
     console.warn(`github: the order's token not forgotten: ${error} (order ${order})`);
@@ -115,6 +136,7 @@ type KeptRow = {
   workstream_id: string;
   checkout_machine_id: string;
   checkout_project_id: string;
+  access: string;
   repo_id: string | null;
   person_id: string | null;
   expires_ms: number;
@@ -122,11 +144,19 @@ type KeptRow = {
   blocked: number;
 };
 
+const COLUMNS = "machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id, expires_ms, margin_ms, blocked";
+/** The records of both tables that are `where` (its values given once per table), each order's writer's before its read one. */
+const both = (where: string) =>
+  `SELECT ${COLUMNS}, 'write' AS access FROM ${TABLES.write} ${where}
+   UNION ALL SELECT ${COLUMNS}, 'read' AS access FROM ${TABLES.read} ${where}
+   ORDER BY workstream_id, checkout_machine_id, checkout_project_id, access DESC`;
+
 function rowToKept(row: KeptRow): Kept {
   const k: Kept = {
     r: { machineId: row.machine_id, projectId: row.project_id },
     order: row.workstream_id,
     checkout: { machineId: row.checkout_machine_id, projectId: row.checkout_project_id },
+    access: row.access === "read" ? "read" : "write",
     expiresMs: row.expires_ms,
     marginMs: row.margin_ms,
     blocked: row.blocked !== 0,
@@ -140,20 +170,8 @@ function rowToKept(row: KeptRow): Kept {
 export function kept(hub: Hub, machine?: MachineId): Kept[] {
   const rows =
     machine === undefined
-      ? hub.db.conn
-          .query<KeptRow, []>(
-            `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
-               expires_ms, margin_ms, blocked
-             FROM github_order_tokens ORDER BY workstream_id, checkout_machine_id, checkout_project_id`,
-          )
-          .all()
-      : hub.db.conn
-          .query<KeptRow, [string]>(
-            `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
-               expires_ms, margin_ms, blocked
-             FROM github_order_tokens WHERE checkout_machine_id = ? ORDER BY workstream_id, checkout_project_id`,
-          )
-          .all(machine);
+      ? hub.db.conn.query<KeptRow, []>(both("")).all()
+      : hub.db.conn.query<KeptRow, [string, string]>(both("WHERE checkout_machine_id = ?")).all(machine, machine);
   return rows.map(rowToKept);
 }
 
@@ -252,9 +270,17 @@ export function refusal(
  * a token handed there before is withdrawn. Throws why it couldn't, for a launch to refuse rather than run as the
  * machine's login.
  */
-export async function deliver(hub: Hub, r: ProjectRef, order: WorkstreamId, repoId: RepoId | undefined, writer: boolean): Promise<void> {
-  await deliverOn(hub, r, order, repoId, writer, undefined);
+export async function deliver(hub: Hub, r: ProjectRef, order: WorkstreamId, repoId: RepoId | undefined, writer: boolean, access: RepoAccess = "write"): Promise<void> {
+  await deliverOn(hub, r, order, repoId, writer, undefined, access);
 }
+
+/**
+ * The access of the token a task of `kind` launched on `machine` gets: a writer's, or a read one for a task that only
+ * reads or reviews. A node from before read tokens holds one an order, which that task reads as before; a node that is
+ * offline now isn't taken for one.
+ */
+export const accessFor = (hub: Hub, machine: MachineId, kind: TaskKind): RepoAccess =>
+  kind !== "write" && !seams.nodeLacks(hub, machine, CAP_REPO_ACCESS) ? "read" : "write";
 
 /** `deliver`, for a task launched in the checkout `on`. */
 export async function deliverOn(
@@ -264,8 +290,9 @@ export async function deliverOn(
   repoId: RepoId | undefined,
   writer: boolean,
   on: ProjectRef | undefined,
+  access: RepoAccess = "write",
 ): Promise<void> {
-  await hand(hub, r, order, repoId, writer, on, false);
+  await hand(hub, r, order, repoId, writer, on, false, access);
 }
 
 /** `deliverOn` at a task's launch: GitHub giving no token now doesn't stop it; `TOKEN_PENDING` is what it is told. */
@@ -276,8 +303,9 @@ export async function deliverAtLaunch(
   repoId: RepoId | undefined,
   writer: boolean,
   on: ProjectRef,
+  access: RepoAccess = "write",
 ): Promise<string | undefined> {
-  return (await hand(hub, r, order, repoId, writer, on, true)) ? undefined : TOKEN_PENDING;
+  return (await hand(hub, r, order, repoId, writer, on, true, access)) ? undefined : TOKEN_PENDING;
 }
 
 async function hand(
@@ -288,6 +316,7 @@ async function hand(
   writer: boolean,
   on: ProjectRef | undefined,
   wait: boolean,
+  access: RepoAccess,
 ): Promise<boolean> {
   if (offlineBench(hub)) return true;
   const at = repoAt(hub, r, repoId);
@@ -295,12 +324,12 @@ async function hand(
   const checkout = on && on.machineId !== at.checkout.machineId ? on : at.checkout;
   const github = githubAs(hub, r, order, at.repo);
   if (!github) {
-    await withdrawAt(hub, checkout, order);
+    await withdrawAt(hub, { checkout, order, access });
     return true;
   }
   const person = github.kind === "person" ? github.person : undefined;
   const marginMs = github.kind === "person" ? SESSION_MARGIN_MS : APP_MARGIN_MS;
-  const pending: Kept = { r, order, checkout, expiresMs: hub.clock.now(), marginMs, blocked: true };
+  const pending: Kept = { r, order, checkout, access, expiresMs: hub.clock.now(), marginMs, blocked: true };
   if (repoId !== undefined) pending.repoId = repoId;
   if (person !== undefined) pending.person = person;
   const apps = githubApps(hub);
@@ -323,7 +352,7 @@ async function hand(
     if (got) {
       raw = got.token;
       try {
-        token = await scopedUserToken(apps, github.person, got, botRepos(hub, r, at.repo));
+        token = await scopedUserToken(apps, github.person, got, botRepos(hub, r, at.repo), access);
       } catch (error) {
         const e = (error as Error).message;
         if (wait) return waitForToken(hub, pending, e);
@@ -336,13 +365,14 @@ async function hand(
     } else if (writer) {
       throw new Error(`${GITHUB_CONNECT_REFUSAL} Its starter connects GitHub in Settings › Account › GitHub`);
     } else {
-      // A reader or reviewer opens no PR: it goes on, but never on a token of theirs taken back.
-      const k = keptAt(hub, checkout, order);
+      // A reader or reviewer opens no PR: it goes on, but never on a token of theirs taken back. The order's first one
+      // that only reads, where its writer's was taken back, holds the same placeholder.
+      const k = keptAt(hub, pending) ?? (access === "read" && keptAt(hub, { ...pending, access: "write" }) ? { ...pending, blocked: false } : undefined);
       if (k) await blockAt(hub, k, { kind: "disconnected" });
       return true;
     }
   } else {
-    const got = await apps.installationToken(at.repo, APP_MARGIN_MS, botRepos(hub, r, at.repo));
+    const got = await apps.installationToken(at.repo, APP_MARGIN_MS, botRepos(hub, r, at.repo), access);
     if (!got) {
       const e = `GitHub gave the workspace's App no token for ${at.repo}`;
       if (wait) return waitForToken(hub, pending, e);
@@ -350,15 +380,16 @@ async function hand(
     }
     token = got;
   }
-  await put(hub, checkout, order, token.token);
+  await put(hub, pending, token.token);
   keep(hub, { ...pending, expiresMs: token.expiresMs, blocked: false });
+  apps.warned.delete(toldKey(pending));
   if (person !== undefined) {
     // A refresh while this was handed over ended this token, and handed the new one to the records it read, maybe
     // before this one was kept: this checkout gets it too.
     const now = await personToken(hub, person).catch(() => undefined);
-    const narrowed = now && now.token !== raw ? await scopedUserToken(apps, person, now, botRepos(hub, r, at.repo)).catch(() => undefined) : undefined;
+    const narrowed = now && now.token !== raw ? await scopedUserToken(apps, person, now, botRepos(hub, r, at.repo), access).catch(() => undefined) : undefined;
     if (narrowed) {
-      await put(hub, checkout, order, narrowed.token);
+      await put(hub, pending, narrowed.token);
       keep(hub, { ...pending, expiresMs: narrowed.expiresMs, blocked: false });
     }
   }
@@ -371,13 +402,13 @@ const personToken = (hub: Hub, person: PersonId) =>
 
 /** A launch GitHub gave no token for: its agents hold `UNRENEWED_TOKEN` under a blocked record the sweep renews. */
 async function waitForToken(hub: Hub, pending: Kept, e: string): Promise<boolean> {
-  const k = keptAt(hub, pending.checkout, pending.order);
+  const k = keptAt(hub, pending);
   // The order's agents there hold one that still works: this one reads it too.
   if (k && !k.blocked && k.expiresMs > hub.clock.now()) return true;
   // They already wait for one.
   if (k?.blocked) return false;
   console.warn(`github: no token for the order's launch yet, the sweep delivers it: ${e} (order ${pending.order})`);
-  await put(hub, pending.checkout, pending.order, UNRENEWED_TOKEN);
+  await put(hub, pending, UNRENEWED_TOKEN);
   keep(hub, pending);
   return false;
 }
@@ -395,13 +426,13 @@ async function spread(hub: Hub, person: PersonId, token: string, expiresMs: numb
     let narrowed: { token: string; expiresMs: number };
     try {
       const repo = repoAt(hub, k.r, k.repoId)?.repo ?? "";
-      narrowed = await scopedUserToken(apps, person, { token, expiresMs }, botRepos(hub, k.r, repo));
-      await put(hub, k.checkout, k.order, narrowed.token);
+      narrowed = await scopedUserToken(apps, person, { token, expiresMs }, botRepos(hub, k.r, repo), k.access);
+      await put(hub, k, narrowed.token);
     } catch (error) {
-      warnOnce(hub, k.checkout, k.order, "the refreshed token not handed over yet", (error as Error).message);
+      warnOnce(hub, k, "the refreshed token not handed over yet", (error as Error).message);
       continue;
     }
-    warnOnce(hub, k.checkout, k.order, "the refreshed token not handed over yet", undefined);
+    warnOnce(hub, k, "the refreshed token not handed over yet", undefined);
     handed++;
     try {
       keep(hub, { ...k, expiresMs: narrowed.expiresMs, blocked: false });
@@ -420,40 +451,40 @@ function isOpen(hub: Hub, order: WorkstreamId): boolean {
   }
 }
 
-function keptAt(hub: Hub, checkout: ProjectRef, order: WorkstreamId): Kept | undefined {
+function keptAt(hub: Hub, at: At): Kept | undefined {
   const row = hub.db.conn
-    .query<KeptRow, [string, string, string]>(
-      `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
-         expires_ms, margin_ms, blocked
-       FROM github_order_tokens
+    .query<Omit<KeptRow, "access">, [string, string, string]>(
+      `SELECT ${COLUMNS} FROM ${TABLES[at.access]}
        WHERE workstream_id = ? AND checkout_machine_id = ? AND checkout_project_id = ?`,
     )
-    .get(order, checkout.machineId, checkout.projectId);
-  return row ? rowToKept(row) : undefined;
+    .get(at.order, at.checkout.machineId, at.checkout.projectId);
+  return row ? rowToKept({ ...row, access: at.access }) : undefined;
 }
 
 /**
- * Has the checkout's node forget the order's `GH_TOKEN`, if it holds one, and forgets it here once it has. A node
- * offline keeps the record, and the next sweep tries again.
+ * Has the checkout's node forget the order's token of that access, if it holds one, and forgets it here once it has. A
+ * node offline keeps the record, and the next sweep tries again.
  */
-async function withdrawAt(hub: Hub, checkout: ProjectRef, order: WorkstreamId): Promise<void> {
+async function withdrawAt(hub: Hub, at: At): Promise<void> {
+  const { checkout, order } = at;
+  const name = keptName(GITHUB_TOKEN_ENV, at.access);
   let held;
   try {
-    held = seams.orderEnv.list(hub.db.conn, checkout, order).find((v) => v.name === GITHUB_TOKEN_ENV);
+    held = seams.orderEnv.list(hub.db.conn, checkout, order).find((v) => v.name === name);
   } catch {
     held = undefined;
   }
-  if (!held) return forget(hub, checkout, order);
+  if (!held) return forget(hub, at);
   try {
-    await orderEnvDrop(hub, checkout, order, GITHUB_TOKEN_ENV, held.fingerprint);
+    await orderEnvDrop(hub, checkout, order, name, held.fingerprint);
     try {
-      seams.orderEnv.forgetOne(hub.db.conn, checkout, order, GITHUB_TOKEN_ENV);
+      seams.orderEnv.forgetOne(hub.db.conn, checkout, order, name);
     } catch (error) {
       console.warn(`github: the withdrawn token's row stays: ${error} (order ${order})`);
     }
-    forget(hub, checkout, order);
+    forget(hub, at);
   } catch (error) {
-    warnOnce(hub, checkout, order, "the order's token not withdrawn yet", (error as Error).message);
+    warnOnce(hub, at, "the order's token not withdrawn yet", (error as Error).message);
   }
 }
 
@@ -472,11 +503,11 @@ async function blockAt(hub: Hub, k: Kept, why: Block): Promise<void> {
   const TAKEN_BACK = "the order's token not taken back yet";
   if (k.blocked) return;
   try {
-    await put(hub, k.checkout, k.order, why.kind === "disconnected" ? BLOCKED_TOKEN : UNRENEWED_TOKEN);
+    await put(hub, k, why.kind === "disconnected" ? BLOCKED_TOKEN : UNRENEWED_TOKEN);
   } catch (error) {
-    return warnOnce(hub, k.checkout, k.order, TAKEN_BACK, (error as Error).message);
+    return warnOnce(hub, k, TAKEN_BACK, (error as Error).message);
   }
-  warnOnce(hub, k.checkout, k.order, TAKEN_BACK, undefined);
+  warnOnce(hub, k, TAKEN_BACK, undefined);
   try {
     keep(hub, { ...k, blocked: true });
   } catch (error) {
@@ -484,6 +515,10 @@ async function blockAt(hub: Hub, k: Kept, why: Block): Promise<void> {
   }
   const name = nameOf(hub, k.person);
   const text = blockedLine(k.order, name, why);
+  // The order's other token at this checkout, taken back for the same reason, said it already.
+  const warned = githubApps(hub).warned;
+  if (warned.get(toldKey(k)) === text) return;
+  warned.set(toldKey(k), text);
   seams.leadWakes(hub).trigger(k.r, { kind: "line", line: "request", text });
 }
 
@@ -504,7 +539,7 @@ export async function forgetPerson(hub: Hub, person: PersonId): Promise<void> {
 
 /** Takes back every token the App handed out: it was removed. */
 export async function withdrawAll(hub: Hub): Promise<void> {
-  for (const k of kept(hub)) await withdrawAt(hub, k.checkout, k.order);
+  for (const k of kept(hub)) await withdrawAt(hub, k);
 }
 
 /** `token` sealed to machine `m`'s box key, standard base64: only its node opens it. */
@@ -516,15 +551,22 @@ export function sealedTo(hub: Hub, m: MachineId, token: string): string {
   return Buffer.from(seal(pub, new TextEncoder().encode(token))).toString("base64");
 }
 
-/** Seals `token` to the checkout machine's box key and has its node keep it as the order's `GH_TOKEN` there. */
-async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string): Promise<void> {
+/**
+ * Seals `token` to the checkout machine's box key and has its node keep it there: as the order's `GH_TOKEN`, or, a
+ * read one, under the name its sessions that only read or review take theirs from.
+ */
+async function put(hub: Hub, at: At, token: string): Promise<void> {
+  const { checkout: r, order } = at;
+  const name = keptName(GITHUB_TOKEN_ENV, at.access);
   const m = r.machineId;
   if (!seams.machine(hub.db.conn, m)) {
     throw new Error(
       `${m} isn't one of the workspace's machines now (removed, or enrolled again under another id): the token waits until it's back`,
     );
   }
-  if (seams.nodeLacks(hub, m, CAP_ORDER_ENV)) throw new Error(`fleetd on ${m} is too old to hand agents a GitHub token: update fleetd there`);
+  if (seams.nodeLacks(hub, m, CAP_ORDER_ENV) || (at.access === "read" && seams.nodeLacks(hub, m, CAP_REPO_ACCESS))) {
+    throw new Error(`fleetd on ${m} is too old to hand agents a GitHub token: update fleetd there`);
+  }
   if (!seams.nodeCan(hub, m, CAP_ORDER_ENV)) {
     throw new NodeCommandError(m, "offline", `${m} is offline: it gets the token soon after it reconnects`);
   }
@@ -534,7 +576,7 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
       sink: `order:${m}:${order}`,
       sealed: sealedTo(hub, m, token),
       secretKey: "github.token",
-      envName: GITHUB_TOKEN_ENV,
+      envName: name,
       projectId: r.projectId,
     })) as unknown as Record<string, unknown>;
   } catch (error) {
@@ -552,7 +594,7 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
   }
   // Recorded as the order's other variables are, so it goes when the order closes.
   seams.orderEnv.save(hub.db.conn, r, order, {
-    name: GITHUB_TOKEN_ENV,
+    name,
     fingerprint,
     bytes: Buffer.byteLength(token),
     requestId: REQUEST_ID,
@@ -571,15 +613,15 @@ export async function renew(hub: Hub, machine?: MachineId): Promise<void> {
   const apps = githubApps(hub);
   for (const listed of kept(hub, machine)) {
     // Read again: a refresh for an order before it in this sweep may have handed it its token already.
-    const k = keptAt(hub, listed.checkout, listed.order);
+    const k = keptAt(hub, listed);
     if (!k) continue;
     if (!isOpen(hub, k.order)) {
-      forget(hub, k.checkout, k.order);
+      forget(hub, k);
       continue;
     }
     const at = repoAt(hub, k.r, k.repoId);
     if (!at || !apps.reaches(at.repo)) {
-      await withdrawAt(hub, k.checkout, k.order);
+      await withdrawAt(hub, k);
       continue;
     }
     if (k.person !== undefined) {
@@ -600,11 +642,11 @@ export async function renew(hub: Hub, machine?: MachineId): Promise<void> {
     if (!k.blocked && k.expiresMs - now >= k.marginMs) continue;
     const RENEWED = "the order's token not renewed";
     try {
-      await deliverOn(hub, k.r, k.order, k.repoId, false, k.checkout);
-      warnOnce(hub, k.checkout, k.order, RENEWED, undefined);
+      await deliverOn(hub, k.r, k.order, k.repoId, false, k.checkout, k.access);
+      warnOnce(hub, k, RENEWED, undefined);
     } catch (error) {
       const e = (error as Error).message;
-      warnOnce(hub, k.checkout, k.order, RENEWED, e);
+      warnOnce(hub, k, RENEWED, e);
       // Ended unrenewed: the agents are told so, never left to fall back to the machine's login.
       if (k.expiresMs <= now) await blockAt(hub, k, { kind: "not_renewed", why: e });
     }
@@ -651,12 +693,8 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
 export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId): Promise<RenewedNow> {
   if (offlineBench(hub)) return { renewed: "no", problem: "Offline Bench agents have no GitHub token" };
   const here = hub.db.conn
-    .query<KeptRow, [string, string]>(
-      `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
-         expires_ms, margin_ms, blocked
-       FROM github_order_tokens WHERE workstream_id = ? AND checkout_machine_id = ? ORDER BY checkout_project_id`,
-    )
-    .all(order, machine)
+    .query<KeptRow, [string, string, string, string]>(both("WHERE workstream_id = ? AND checkout_machine_id = ?"))
+    .all(order, machine, order, machine)
     .map(rowToKept);
   if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
   let asks = asked.get(hub);
@@ -664,7 +702,7 @@ export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId
   const problems: string[] = [];
   let renewed = false;
   for (const k of here) {
-    const key = `${seams.refKey(k.checkout)}\u0000${k.order}`;
+    const key = placeOf(k);
     const last = asks.get(key);
     let problem: string | undefined;
     if (last?.running) {
@@ -673,11 +711,11 @@ export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId
       problem = working(hub, k) ? undefined : "it was asked for moments ago";
     } else {
       const ask = { atMs: hub.clock.now(), running: undefined as Promise<string | undefined> | undefined };
-      ask.running = deliverOn(hub, k.r, k.order, k.repoId, false, k.checkout).then(
+      ask.running = deliverOn(hub, k.r, k.order, k.repoId, false, k.checkout, k.access).then(
         () => {
           // Handed, or taken back (the App reaches the repository no more): only a working one is a yes.
           if (!working(hub, k)) return "GitHub no longer gives the workspace a token for this order's repository";
-          warnOnce(hub, k.checkout, k.order, "the order's token not renewed", undefined);
+          warnOnce(hub, k, "the order's token not renewed", undefined);
           return undefined;
         },
         (error: unknown) => (error as Error).message,
@@ -697,7 +735,7 @@ export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId
 
 /** Whether the order's agents at `k`'s checkout hold a token GitHub takes, as its record says now. */
 function working(hub: Hub, k: Kept): boolean {
-  const held = keptAt(hub, k.checkout, k.order);
+  const held = keptAt(hub, k);
   return held !== undefined && !held.blocked && held.expiresMs > hub.clock.now();
 }
 

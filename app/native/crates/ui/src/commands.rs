@@ -237,6 +237,13 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     if on(s, command) != On::Yes {
         return false;
     }
+    // Their place is in the chat under Settings.
+    if matches!(
+        command,
+        Command::Find | Command::FocusComposer | Command::Attach
+    ) {
+        crate::screens::settings::close(s);
+    }
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),
@@ -250,6 +257,8 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
         Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
         Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
         Command::Attach => crate::screens::chat::composer::pick(s, tx),
+        Command::Palette => crate::screens::palette::toggle(s, tx),
+        Command::Shortcuts => crate::screens::palette::toggle_sheet(s),
         Command::PreviousWorkspace => workspace(s, false),
         Command::NextWorkspace => workspace(s, true),
         Command::About
@@ -267,12 +276,12 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
                 program(s, command, tx);
             }
         }
-        _ => return false,
+        _ => crate::screens::run(s, command, tx),
     }
     true
 }
 
-/// A command whose screen isn't in this app yet is hidden; its screen's writer gives it a line here and in `run`.
+/// A screen's own commands are answered in its folder (`Part::on`, `Part::run`); one without a screen yet is hidden.
 pub fn on(s: &State, command: Command) -> On {
     let when = |yes: bool| if yes { On::Yes } else { On::Grey };
     match command {
@@ -280,7 +289,7 @@ pub fn on(s: &State, command: Command) -> On {
         Command::NextNeedsYou => {
             when(sidebar(s).any(|b| b.needs_you && s.open.as_ref() != Some(&b.id)))
         }
-        Command::ToggleSidebar => On::Yes,
+        Command::ToggleSidebar | Command::Palette | Command::Shortcuts => On::Yes,
         Command::FocusComposer | Command::Attach => {
             when(s.screen == crate::screens::Screen::Chat && s.open.is_some())
         }
@@ -299,7 +308,7 @@ pub fn on(s: &State, command: Command) -> On {
         | Command::RevealLogs
         | Command::CopyDiagnostics
         | Command::Licences => On::Yes,
-        _ => On::Hidden,
+        _ => crate::screens::on(s, command),
     }
 }
 

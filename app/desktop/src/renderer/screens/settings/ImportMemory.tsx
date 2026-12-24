@@ -9,7 +9,7 @@ import { Button, copyText, Text, Textarea } from "../../ui";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { openAddProject } from "../projects/store";
 import { SettingsRow, SettingsSection } from "./parts";
 import m from "./Memory.module.css";
@@ -50,6 +50,7 @@ export function importSummary(out: MemoryImportOutput): string {
 
 export function ImportMemory() {
   const live = useLive();
+  const shown = useShown();
   const read = useToolQuery("memory_import", {}, { enabled: live });
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -62,7 +63,7 @@ export function ImportMemory() {
   const [open, setOpen] = useState(false);
 
   // A hub from before Import memory has no such call: the section isn't there.
-  if (!live || (read.error instanceof CallError && lacksTool(read.error.error))) return null;
+  if (!shown || (read.error instanceof CallError && lacksTool(read.error.error))) return null;
   const prompt = read.data?.prompt;
 
   const copy = () => {

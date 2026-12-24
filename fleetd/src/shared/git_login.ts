@@ -19,13 +19,15 @@ type Login = {
   prefix: string;
   /** The Basic login's name. */
   user: string;
-  /** All a token handed to agents may do: read and push the repos' contents. */
+  /** All a token handed to a writer may do: read and push the repos' contents. */
   scopes: readonly string[];
+  /** All one handed to an agent that only reads or reviews may do (./repo_access.ts): read them. */
+  read: readonly string[];
 };
 
 export const LOGINS = {
-  gitcafe: { prefix: "gct_", user: "x-access-token", scopes: ["repo:contents:write"] },
-  origin: { prefix: "oit_", user: "x-access-token", scopes: ["r:contents:write"] },
+  gitcafe: { prefix: "gct_", user: "x-access-token", scopes: ["repo:contents:write"], read: ["repo:contents:read"] },
+  origin: { prefix: "oit_", user: "x-access-token", scopes: ["r:contents:write"], read: ["r:contents:read"] },
 } as const satisfies Record<TokenHost, Login>;
 
 export const TOKEN_HOSTS = Object.keys(LOGINS) as TokenHost[];

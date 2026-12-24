@@ -11,7 +11,7 @@ import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Button } from "../../ui";
 import { dayWords } from "../github/words";
 import { ConfirmRemove, Problem } from "./claudeParts";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { RowMenu, SettingsRow } from "./parts";
 import { onWeb } from "../../src/web";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -23,10 +23,11 @@ const HINT = "The pull requests agents open for the orders you start open as thi
 /** GitHub, as one row of Your accounts. */
 export function GithubSettings() {
   const live = useLive();
+  const shown = useShown();
   const cloud = useHub().cloud === true;
   const read = useToolQuery("github_app_get", noInput, { enabled: live });
   const note = (line: string, tone: "quiet" | "danger" = "quiet") => <SettingsRow reveal="github" mark="off" title="GitHub" hint={HINT} line={line} lineTone={tone} />;
-  if (!live) return note("Not connected. Connect to a workspace to connect your GitHub.");
+  if (!shown) return note("Not connected. Connect to a workspace to connect your GitHub.");
   if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace opens pull requests with the GitHub login of each machine. Update fleetd on the workspace to connect your own GitHub.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");

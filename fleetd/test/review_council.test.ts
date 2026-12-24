@@ -5,7 +5,8 @@ import { withReviews } from "../src/hub/reviews/service.ts";
 import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { checkCall } from "../src/hub/lead_calls/policy.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
 import { Hub } from "../src/hub/api/hub.ts";
@@ -32,6 +33,16 @@ let kits: Kit[] = [];
 afterEach(() => {
   for (const k of kits) k.done();
   kits = [];
+});
+
+// The rule: a lead call that comes from no session carries no person's identity, so it answers no review for one.
+test("a lead call from no session answers no review, whatever the choice", () => {
+  for (const choice of ["merge", "round"] as const) {
+    const call = { op: "review_choose", repo: REPO, number: 7, choice } as LeadCall;
+    expect(() => checkCall({ kind: "person" }, call), choice).toThrow("no workspace identity to answer a review");
+    // A lead still asks: what it may choose is the handler's to say.
+    expect(() => checkCall({ kind: "lead" }, call), choice).not.toThrow();
+  }
 });
 
 test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + putCouncilSnapshot", async () => {
@@ -179,6 +190,11 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
   await expect(
     leadHandler({ projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } }, { op: "review_choose", repo: REPO, number: 7, choice: "merge" }),
   ).rejects.toThrow("Only a person may choose Merge as is.");
+  // Whoever makes the lead call: it names no person, so it records no person's choice.
+  await expect(
+    leadHandler({ projectRef: PROJECT, by: "local", agent: { kind: "person" } }, { op: "review_choose", repo: REPO, number: 7, choice: "merge" }),
+  ).rejects.toThrow("Only a person may choose Merge as is.");
+  expect((await tools.call(hub, caller("read", true), "pr_get", { repo: REPO, number: 7 })) as typeof got).toMatchObject({ output: { pr: { council: { verdict: "needs-you" } } } });
 
   // The PR belongs to this project even when a different bot runs the shared repo's train.
   const owner = { machineId: "devbox", projectId: "queue-owner" };

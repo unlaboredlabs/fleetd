@@ -145,7 +145,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Steer or resume (now interrupts). For ask_lead, set answerTo to its questionId.",
+   "description": "Steer or resume (now interrupts). For ask_lead, set answerTo to its questionId. A writer done for over 5 minutes: start a new one with a short handoff instead. One waiting on CI or a monitor wakes itself.",
    "inputSchema": {
     "properties": {
      "answerTo": {
@@ -301,6 +301,7 @@
         "type": "string"
        },
        "incident": {
+        "description": "For something people rely on failing now. report: what they saw fail. retry: that same action, tried again to prove it is back.",
         "properties": {
          "report": {
           "type": "string"
@@ -350,9 +351,11 @@
       "type": "object"
      },
      "recurred": {
+      "description": "The incident was reported again.",
       "type": "boolean"
      },
      "requestedBy": {
+      "description": "The person's message that asked (m12). Omit only if no person did.",
       "pattern": "^m[1-9][0-9]*$",
       "type": "string"
      },
@@ -743,10 +746,11 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Save memory: user for personal preferences, project for this bot. Core loads every session; topic files hold details. replaces: old entry verbatim. Merge entries at cap. Chat shows Undo. Never store secrets.",
+   "description": "Save memory: user for personal preferences, project for this bot. Core loads every session; topic files hold details. replaces: old entry verbatim. Merge entries at cap. Never store secrets.",
    "inputSchema": {
     "properties": {
      "effect": {
+      "description": "Project scope: loosens if it means asking less, or merging or deploying with less review; an admin then confirms.",
       "enum": [
        "none",
        "loosens"
@@ -754,6 +758,7 @@
       "type": "string"
      },
      "own": {
+      "description": "Your own lesson, not theirs.",
       "type": "boolean"
      },
      "replaces": {
@@ -892,7 +897,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Make an automation for this bot: name, prompt (each run gives it to you as a new order), optional schedule: cron to recur (0 9 * * 1-5) or at for once (2026-11-03T18:00). tz: absent, the last writer's zone. Runs start on their own; reviews, train and approvals apply. Only a person adds a webhook. For runs that send or change something, call automation_confirm after. watch makes a watcher (your prompt's Automations).",
+   "description": "Make an automation for this bot: name, prompt (each run gives it to you as a new order), optional schedule: cron to recur (0 9 * * 1-5) or at for once (2026-11-03T18:00). tz: absent, the last writer's zone. Only a person adds a webhook. For runs that send or change something, call automation_confirm after. watch makes a watcher.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1004,7 +1009,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Change an automation's name, prompt or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay. Paused, nothing starts it; resumed, its schedule runs from now.",
+   "description": "Change an automation's name, prompt or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
    "inputSchema": {
     "properties": {
      "automationId": {
@@ -1268,7 +1273,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Install skills (SKILL.md workflows) for this bot from a skills.sh source (owner/repo, owner/repo@skill, a GitHub URL), pinned to the commit fetched; the human updates it in Settings › Bots › this bot › Memory › Skills. Agents list them as fleetd:<name>. The chat shows what it installed.",
+   "description": "Install skills (SKILL.md workflows) for this bot from a skills.sh source (owner/repo, owner/repo@skill, a GitHub URL), pinned to the commit fetched. Agents list them as fleetd:<name>.",
    "inputSchema": {
     "properties": {
      "scope": {
@@ -1304,7 +1309,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Save one of your own skills, new or changed, as its whole SKILL.md (frontmatter with name and description, then the steps), with why in one line. No one approves it: the person sees every version in your Skills and can edit, revert or turn it off. Your next session lists it as fleetd:<name>.",
+   "description": "Save one of your own skills, new or changed, as its whole SKILL.md (frontmatter with name and description, then the steps), with why in one line. The person can edit or revert it. Your next session lists it as fleetd:<name>.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1339,7 +1344,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks: add a repo to your bot, by url (a GitHub URL or owner/repo, cloned onto its machine) or path (a checkout already there). You are woken when the clone ends, or fails, with the fix. The chat gets a line the person can undo. A folder that is already another bot is the person's to add.",
+   "description": "When a person asks: add a repo to your bot, by url (a GitHub URL or owner/repo, cloned onto its machine) or path (a checkout already there). You are woken when the clone ends, or fails, with the fix. A folder that is already another bot is the person's to add.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1368,7 +1373,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Only on the person's yes: make a GitHub repo for your bot with its GitHub connection and add it as repo_add does: name, private as the person said (ask if they didn't), owner only for an organisation. You are woken when its clone is ready, or fails, with the fix. A refusal names the one step the connection lacks: pass it on, never ask for a token or a hand-made repo.",
+   "description": "Only on the person's yes: make a GitHub repo for your bot and add it as repo_add does: name, private as the person said (ask if they didn't), owner only for an organisation. You are woken when its clone is ready or fails. A refusal names the one step the connection lacks: pass it on.",
    "inputSchema": {
     "properties": {
      "description": {
@@ -1406,7 +1411,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks: take a repo out of your bot, by name. Its checkout stays on disk; agents working in it are stopped. The chat gets a line the person can undo.",
+   "description": "When a person asks: take a repo out of your bot, by name. Its checkout stays on disk; agents working in it are stopped.",
    "inputSchema": {
     "properties": {
      "repo": {
@@ -1426,7 +1431,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Repo setup (sh -c commands for new worktrees; [] turns off). On request: title, icon or picture (image file), color, shape, env (plain variables; secrets via request_secret), archive; approvals and merges only stricter.",
+   "description": "Repo setup (sh -c commands a fresh computer needs before work starts; [] turns off). On request: title, icon or picture (image file), color, shape, env (plain variables; secrets via request_secret), archive; approvals and merges only stricter.",
    "inputSchema": {
     "properties": {
      "approvals": {
@@ -1720,7 +1725,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Read the messages around one of your chat's, by its id from chat_search, oldest first: before and after say how many on each side (5 when absent, at most 10); both 0 reads that one whole. Read-only.",
+   "description": "Read the messages around one of your chat's, by its id from chat_search, oldest first: before and after say how many on each side (5 when absent, at most 10); both 0 reads that one whole.",
    "inputSchema": {
     "properties": {
      "after": {
@@ -2029,7 +2034,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Ask your lead a question. Carry on with what you can; the answer arrives as a message. If you can't go on without it, end your turn: the answer continues this thread. For a variable that is not set, name it and say why; never put a secret's value in the question.",
+   "description": "Ask your lead a question. Carry on with what you can; the answer arrives as a message. If you can't go on without it, end your turn: the answer continues this thread. For a variable or setup step this computer lacks, name it and say why; never put a secret's value in the question.",
    "inputSchema": {
     "properties": {
      "question": {
@@ -2061,7 +2066,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Write to one to five other agents of your bot by id (to: [T<n>]; `agents` lists them): an overlap, your PR's number, a finding they need. A running agent takes it at its next tool boundary. One that has finished is woken with it, a wait_ci or Monitor of its own still armed; what else is sent to it within a few seconds goes in the same wake, at most one wake a minute or two (woke). One that waits for an answer (its ask_lead question, or what it asked you and you now reply to), this continues (woke). One that failed, or a review that filed its verdict, isn't woken (not_woken): it gets it only if its lead continues it; one cancelled or in a closed order doesn't get it (refused). Or post a note to the whole bot (to: [\"bot\"]): one line of at most 300 characters, a claim or finding on something shared outside your files (\"moving the cloud pin in #404\"). A note wakes nobody: every agent of the bot but reviews sees the newest at the top of `agents` while your task is live, a day at most; reviews post none. Product questions and scope go to your lead (ask_lead). Your lead and the person see every message.",
+   "description": "Write to one to five other agents of your bot by id (to: [T<n>]; `agents` lists them): an overlap, your PR's number, a finding they need. It reaches a running agent between its commands and wakes a finished one; the answer says who got it, and who can't be woken. Or post a note to the whole bot (to: [\"bot\"]): one line of at most 300 characters on something shared outside your files (\"moving the cloud pin in #404\"), which wakes nobody and shows at the top of `agents`. What the task should be goes to your lead (ask_lead). Your lead and the person see every message.",
    "inputSchema": {
     "properties": {
      "text": {
@@ -2093,7 +2098,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Be woken when CI finishes: a GitHub Actions run, or the checks on a PR's current head. url is the run's (`https://github.com/<owner>/<repo>/actions/runs/<id>`; `gh run view <id> --json url -q .url`) or the PR's. Then end your turn: when it finishes, this thread continues with one line, the outcome and the failing jobs. With merged: true on a PR's URL, be woken when that PR merges instead, or if it fails on the merge train or is closed unmerged: one call per PR your next step builds on (a stacked PR, another writer's seam; `agents` gives its PR). Your own open PR needs no wait: the train sends red CI, conflicts and blocking findings back to you; wait on its merge only for a live check after it lands. Never end a turn saying you'll wait for a run or a merge without it, or ask your lead to ping you: nothing else wakes you.",
+   "description": "Be woken when CI finishes: a GitHub Actions run (`https://github.com/<owner>/<repo>/actions/runs/<id>`) or the checks on a PR's current head, by its URL. Then end your turn: a message brings the outcome and the failing jobs. With merged: true on a PR's URL, be woken when that PR merges, fails on the merge train or is closed unmerged: one call per PR your next step builds on. Your own open PR needs no wait, as the train sends back what goes wrong with it; wait on its merge only for a live check after it lands.",
    "inputSchema": {
     "properties": {
      "merged": {
@@ -2190,7 +2195,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Start a helper: a cheap agent on Haiku that looks into one question for you and reports, while you go on. It searches code, reads files and logs, and runs tests in a worktree of its own at the default branch, and edits nothing. Its answer, file:line pointers and a short summary, arrives as a message from it; end your turn and it wakes you. Use one for looking that would fill your context: where something is defined or used, what a log or a failing test says, how an area works. Ask one clear question each; several at once are fine (4 at most). Open what it points to yourself before you edit or decide on it. Only while your bot's cheap helpers are on: otherwise it refuses, and you look yourself.",
+   "description": "Start a helper: a cheap agent that looks into one question for you while you go on, such as where something is used, what a log or a failing test says or how an area works. It reads and runs tests in a worktree of its own at the default branch and edits nothing; its answer, with file:line pointers, arrives as a message and wakes you. At most 4 at once. Open what it points to yourself before you edit or decide on it. Only while your bot's cheap helpers are on: otherwise it refuses, and you look yourself.",
    "inputSchema": {
     "properties": {
      "question": {
@@ -2212,7 +2217,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Run a shell command in the background and wake this agent when it prints a line (paced to at most once a minute), exits, or times out (up to 30 minutes). Use for long builds, background checks, or waiting on a local/remote job; then end your turn to wait. For GitHub CI or PR merges, use wait_ci instead.",
+   "description": "Run a shell command in the background and wake this agent when it prints a line (paced to at most once a minute), exits, or times out (up to 30 minutes). Use for long builds, background checks, or waiting on a local/remote job; then end your turn to wait. Best is one line at the end with the exit code; for `mac run --bg`, exactly `mac logs <job> -f`. For GitHub CI or PR merges, use wait_ci instead.",
    "inputSchema": {
     "properties": {
      "command": {
@@ -2491,7 +2496,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Share a server on a port of your own machine as a link only the workspace's signed-in members open, on a computer or phone. For a preview people will look at, build first and share the production server; share a dev server only for your own checks. Give command, with nothing on the port yet: fleetd runs it, keeps it running after you end until the link ends or your order closes, and a person's Restart runs it again. Returns the link and a block: put the block in your result as a ```fleetd-block fence for an Open preview card. Sharing the port again renews it.",
+   "description": "Share a server on a port of your own machine as a link only the workspace's signed-in members open, on a computer or phone. For people to look at, build first and share the production server. Give command, with nothing on the port yet: fleetd runs it and keeps it running after you end, until the link ends or your order closes. Returns the link and a block: put the block in your result as a ```fleetd-block fence for an Open preview card. Sharing the port again renews it.",
    "inputSchema": {
     "properties": {
      "command": {
@@ -3060,7 +3065,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn, nobody sees it; the chat shows it with Undo.",
+   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn; nobody sees it.",
    "inputSchema": {
     "properties": {
      "all": {
@@ -3092,7 +3097,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Search the person's 1Password for logins, cards and addresses to import into fleetd's workspace vault: titles, kinds, vaults and sites, never a value. query matches a title or a site; kinds narrows. Then propose the ones needed with vault_import_propose.",
+   "description": "Search the person's 1Password for logins, cards and addresses to import: titles, kinds, vaults and sites, never a value. query matches a title or a site.",
    "inputSchema": {
     "properties": {
      "kinds": {
@@ -3134,7 +3139,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Propose importing 1Password items into fleetd's workspace vault: refs from vault_import_search, why one line. The chat shows an import card; the person ticks and taps Import, and fleetd reads the items sealed, so you never see them. Once imported, any bot's agents fill them from the vault.",
+   "description": "Propose importing 1Password items into fleetd's vault: refs from vault_import_search, why one line. The person picks on a card and fleetd reads the items sealed. Once imported, any bot's agents can fill them.",
    "inputSchema": {
     "properties": {
      "refs": {
@@ -3356,7 +3361,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Sign in on a login page: site, why, each field's CSS selector (username, password, otp); one shown is enough, later pages' fill as they show. A vault login fills at once; else the person fills a secure form in chat, saved to the vault; you're woken. Code next: call with otp.",
+   "description": "Sign in on a login page: site, why, each field's CSS selector (username, password, otp); one shown is enough, later pages' fill as they show. A vault login fills at once; else the person fills a secure form in chat, saved to the vault; you're woken. A code by mail: read it with a connected mail server if you have one, else call with otp.",
    "inputSchema": {
     "properties": {
      "otp": {

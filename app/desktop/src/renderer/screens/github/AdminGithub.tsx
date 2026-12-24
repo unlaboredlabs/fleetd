@@ -20,7 +20,7 @@ import { Button, Field, Input, Text } from "../../ui";
 import { useServes } from "../admin/role";
 import { useNow } from "../live";
 import { useHubState } from "../onboarding/hooks";
-import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "../settings/hub";
 import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { ConfirmRemove } from "../settings/claudeParts";
 import { when } from "../live/when";
@@ -55,6 +55,7 @@ const installUrl = (app: GithubApp): string => `https://github.com/apps/${app.sl
 export function AdminGithub({ title }: { title?: string } = {}) {
   const named = title === undefined ? {} : { title };
   const live = useLive();
+  const shown = useShown();
   const { id: hub, cloud: onCloud } = useHub();
   const cloud = onCloud === true;
   // fleetd cloud leaves the hub's own App out (hub_info's leftOut): nothing to create there.
@@ -69,8 +70,8 @@ export function AdminGithub({ title }: { title?: string } = {}) {
     if (back.at === "requested") writeKept(hub, { github: "requested" });
     else if (back.at !== "failed") writeKept(hub, { github: null });
   }, [back, hub]);
-  if (!live || read.data === undefined) {
-    const text = !live ? "Not connected. Connect to a workspace to set up GitHub." : read.error !== null ? errorText(read.error) : "Loading…";
+  if (!shown || read.data === undefined) {
+    const text = !shown ? "Not connected. Connect to a workspace to set up GitHub." : read.error !== null ? errorText(read.error) : "Loading…";
     const old = read.error instanceof CallError && lacksTool(read.error.error);
     return (
       <SettingsSection reveal="admin.github" {...named}>

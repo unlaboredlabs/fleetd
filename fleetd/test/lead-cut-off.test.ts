@@ -21,19 +21,20 @@ const loggedOut = { runner: "claude", supported: ">=2", versionOk: true, login: 
 const followUps = ["Check the delay", "Fix it", "Tell me when it's verified", "Keep going until then"];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
+test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, as often as it takes, without authority: %s", async (outcome) => {
   const inputs = outcome === "joined" ? ["Check the queue", ...followUps] : followUps;
   const fixture = testHub();
   const { clock } = fixture;
   let hub = fixture.hub;
   const at = () => new Date((clock.ms += 1000)).toISOString();
   const pending: (() => void)[] = [];
+  const waits: { ms: number; done: () => void }[] = [];
   const sends: string[] = [];
   const runs: string[] = [];
   const wire = () => {
     const wakes = leads(hub).wakes as { debouncer: Debouncer<Trigger> };
     wakes.debouncer = new Debouncer(() => clock.ms, 10, 20, 5, () => new Promise<void>((resolve) => pending.push(resolve)));
-    start(hub);
+    start(hub, { sleep: (ms) => new Promise<void>((resolve) => waits.push({ ms, done: resolve })) });
     const writer = writeQueue(hub).writer;
     writer.isConnected = () => true;
     writer.sendWith = async (target, text, id) => {
@@ -43,7 +44,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale",
     };
     executors(hub).views.runs = async () => runs.map((id, index) => {
       if (outcome === "joined") return { id, ordinal: index + 1, status: "failed" as const, ...(index && index < inputs.length ? { joinedTo: runs[0] } : {}) };
-      const next = index < followUps.length - 1 || (outcome === "steer" && index === 4) ? runs[index + 1] : undefined;
+      const next = index < followUps.length - 1 || (outcome === "steer" && index === 4) || (outcome === "next" && index === 5) ? runs[index + 1] : undefined;
       return { id, ordinal: index + 1, ...(next ? { status: "interrupted" as const, supersededBy: next } : { status: "failed" as const }) };
     });
     executors(hub).call = async () => ({ kind: "done" });
@@ -189,24 +190,33 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale",
       const last = runs.at(-1)!;
       await failed(last, "network");
       await failed(last, "network");
-      expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity")).toHaveLength(1);
-      if (newer) {
-        expect(chatState(hub, project).waitEndedAt).toBeUndefined();
-        expect(chat(hub).open(project).map((message) => message.messageId)).toEqual([newer.messageId]);
-      } else {
-        expect(chatState(hub, project).waitEndedNotice?.label).toBe("The model request failed again. Check what ran before asking the lead to continue.");
-      }
-      expect(messages.every((id) => chat(hub).byId(id)?.turnFailed === last)).toBe(true);
+      // Its provider still doesn't answer: nothing is failed or asked of the person, who read one line of it. The lead
+      // waits, then carries on with the same messages.
+      expect(waits.map((w) => w.ms / 60_000)).toEqual([1]);
+      expect(leads(hub).wakes.pending(project)).toBe(false);
+      waits.pop()?.done();
+      await tick();
+      expect(leads(hub).wakes.pending(project)).toBe(true);
+      expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity").map((event) => event.summary)).toEqual([
+        expect.stringContaining("isn't answering. The lead keeps trying and carries on by itself once it does."),
+      ]);
+      expect(chatState(hub, project).waitEndedNotice).toBeUndefined();
+      expect(chatState(hub, project).waitEndedAt).toBeUndefined();
+      expect(messages.some((id) => chat(hub).byId(id)?.turnFailed)).toBe(false);
+      expect(chat(hub).open(project).map((message) => message.messageId).sort()).toEqual([...messages, ...(newer ? [newer.messageId] : [])].sort());
+      await flush();
+      const again = sends.at(-1)!;
+      expect(messages.every((id) => again.split(`[${id}]`).length === 2)).toBe(true);
       if (outcome === "next") {
+        status("running", runs.at(-1)!);
         const { message } = await send(hub, caller("operate", true), { projectRef: project, text: "Please continue", clientRequestId: "continue" });
-        const next = runs.at(-1)!;
-        status("running", next);
-        await failed(next);
-        await failed(next);
+        await failed(runs.at(-1)!);
+        expect(waits.map((w) => w.ms / 60_000)).toEqual([2]);
+        waits.pop()?.done();
+        await tick();
         await flush();
-        expect(sends).toHaveLength(7);
-        expect(sends[6]).toContain(`[${message.messageId}]`);
-        expect(sends[6]).not.toContain(markers);
+        expect([...messages, message.messageId].every((id) => sends.at(-1)!.split(`[${id}]`).length === 2)).toBe(true);
+        expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity")).toHaveLength(1);
       }
     }
     expect(pending).toHaveLength(0);

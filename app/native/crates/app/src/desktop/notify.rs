@@ -54,7 +54,8 @@ impl Notices {
 
     fn show(&mut self, s: &State, alert: Alert, looking: bool) -> Change {
         let mut change = Change::default();
-        if looking && looks_at(s, alert.bot.as_ref()) {
+        let wanted = ui::screens::settings::tells(s, alert.kind);
+        if !wanted || looking && looks_at(s, alert.bot.as_ref()) {
             return change;
         }
         if let Some(message) = &alert.message {
@@ -191,6 +192,16 @@ pub fn notification(s: &State, id: &str, alert: &Alert) -> Notification {
     }
 }
 
+pub const TEST: &str = "test";
+
+/// The one Settings sends on request; a click leads back there.
+pub fn test() -> Notification {
+    let says = "Notifications are on. This is how fleetd tells you something needs you.";
+    Notification::new(TEST, "fleetd")
+        .body(says)
+        .info("id", TEST)
+}
+
 /// Where a click leads: the notification's id, its chat and the message in it.
 pub struct Lead {
     pub id: String,
@@ -305,6 +316,19 @@ mod tests {
         s.conn = link::model::Conn::SignedOut { note: None };
         let hidden = n.heard(&s, alert("a", Kind::Other, Some("m3")), true, NOW);
         assert_eq!(posted(&hidden), ["m3"]);
+    }
+
+    #[test]
+    fn what_is_switched_off_in_settings_shows_none() {
+        let (mut n, mut s) = (Notices::default(), state(&[("a", 0, true)]));
+        s.shell.keep("settings", "no-needs");
+        let mut shows = |s: &State, kind| {
+            let change = n.heard(s, alert("a", kind, None), false, NOW);
+            !change.post.is_empty()
+        };
+        assert!(!shows(&s, Kind::Approval) && !shows(&s, Kind::Reply) && shows(&s, Kind::Done));
+        s.shell.keep("settings", "");
+        assert!(shows(&s, Kind::Approval));
     }
 
     #[test]

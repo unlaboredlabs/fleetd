@@ -9,6 +9,7 @@ import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx
 import { REF_NOUN, type Ref } from "../../../shared/refs";
 import { useRoute } from "../shell/navigation";
 import { panelRoute, toHash, type PanelView, type ProjectKey } from "../shell/routes";
+import { NAMES_FEATURE, useName } from "./names";
 import s from "./refs.module.css";
 
 interface Named {
@@ -20,14 +21,25 @@ interface Named {
 
 const NO_PROJECT = { machineId: "", projectId: "" };
 
-/** Mounted only when an agent ref is not in the live maps and the board has loaded. */
+/** An agent or order the live maps don't have, once the board has loaded: read with every other one on screen. */
+function HistoricChip(props: RefChipProps) {
+  const together = useData((d) => d.features.includes(NAMES_FEATURE));
+  if (together) return <NamedChip {...props} />;
+  return props.of.kind === "agent" ? <HistoricTaskChip {...props} /> : <HistoricOrderChip {...props} />;
+}
+
+function NamedChip(props: RefChipProps) {
+  const name = useName(props.of.id);
+  return <Chip {...props} named={name != null ? { title: name.title, project: name.projectRef } : {}} />;
+}
+
+/** On a workspace without names_get: a read of its own for each. */
 function HistoricTaskChip(props: RefChipProps) {
   const task = useToolQuery("task_get", { taskId: props.of.id });
   const t = task.data?.task;
   return <Chip {...props} named={t !== undefined ? { title: t.title, project: t.projectRef } : {}} />;
 }
 
-/** Mounted only when an order ref is not in the open orders map and the board has loaded. */
 function HistoricOrderChip(props: RefChipProps) {
   const opened = useToolQuery("order_get", { workstreamId: props.of.id });
   const o = opened.data?.order;
@@ -45,7 +57,7 @@ function LiveAgentChip(props: RefChipProps) {
   if (props.title !== undefined && props.project !== undefined) {
     return <Chip {...props} named={{ title: props.title, project: props.project }} />;
   }
-  if (boardRead) return <HistoricTaskChip {...props} />;
+  if (boardRead) return <HistoricChip {...props} />;
   return <Chip {...props} named={{}} />;
 }
 
@@ -54,7 +66,7 @@ function LiveOrderChip(props: RefChipProps) {
   const card = useData((d) => d.orders?.[id]);
   const boardRead = useData((d) => d.orders !== undefined);
   if (card !== undefined) return <Chip {...props} named={{ title: card.title, project: card.projectRef }} />;
-  if (boardRead) return <HistoricOrderChip {...props} />;
+  if (boardRead) return <HistoricChip {...props} />;
   return <Chip {...props} named={{}} />;
 }
 

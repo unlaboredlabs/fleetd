@@ -35,16 +35,17 @@
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
-import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatSection } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
+import { AddProjectScreen } from "../projects/addScreen";
 import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
 import { isArchived } from "../projects/model";
 import { useBotLocked } from "../settings/botAdmin";
-import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { Arriving, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
@@ -135,7 +136,7 @@ export function SidebarTop({ go, hub }: { go: (screen: Screen) => void; hub: str
         <HubSwitcher hub={hub} />
         <SearchButton />
         <Tooltip content="New bot">
-          <button type="button" className={s.circle} aria-label="New bot" data-opens="projects.add" onClick={() => go({ id: "projects.add", at: hub })}>
+          <button type="button" className={s.circle} aria-label="New bot" data-opens="projects.add" {...preloadOnReach(AddProjectScreen)} onClick={() => go({ id: "projects.add", at: hub })}>
             <Plus aria-hidden />
           </button>
         </Tooltip>
@@ -218,9 +219,9 @@ function HubSwitcher({ hub: id }: { hub: string }) {
         </MenuContent>
       </Menu>
       {from === null || !asked ? null : (
-        <Suspense fallback={null}>
+        <Arriving fallback={null}>
           <NewWorkspaceDialog from={from} open={making} onClose={() => setMaking(false)} />
-        </Suspense>
+        </Arriving>
       )}
     </>
   );
@@ -723,7 +724,7 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
     );
   };
   const dialogs = !asked ? null : (
-    <Suspense fallback={null}>
+    <Arriving fallback={null}>
       <RenameProjectDialog project={renaming} onClose={() => setRenaming(null)} />
       <RemoveProjectDialog project={deleting} onClose={() => setDeleting(null)} />
       <SectionNameDialog
@@ -732,7 +733,7 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
         onName={(n, name) => change((now) => (n.t === "new" ? addSection(now, newSectionId(), name, n.chat) : renameSection(now, n.section.id, name)))}
         onClose={() => setNaming(null)}
       />
-    </Suspense>
+    </Arriving>
   );
   return { layer, sections, change, pinned, pinOn, openRow, prefetch, menu, setNaming, dialogs };
 }

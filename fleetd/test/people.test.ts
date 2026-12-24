@@ -147,6 +147,58 @@ test("a person leaves by themselves: their devices go; the only owner can't, and
   expect((await refusal(call(agent(), "person_leave", {}))).code).toBe("forbidden");
 });
 
+// The rule: when a person goes, the open invites they made go with them; a change of role ends none.
+test("a removed person's open invites end with them, and someone only such an invite brought in goes too; a demotion ends none", async () => {
+  const { hub, call, device } = testHub({ url: URL_ });
+  const owner = ownerDevice(hub, device as never);
+  const ada = people(hub).create("Ada", "admin");
+  const adaDevice = device(undefined, ada.personId, "ada");
+  const bea = people(hub).create("Bea", "member");
+  device(undefined, bea.personId, "bea");
+  type Made = { code: string; invite: { inviteId: string; person: { personId: string } } };
+  const invite = (by: Caller, input: Record<string, unknown>) => call<Made>(by, "invite_create", input);
+  const cy = await invite(adaDevice, { name: "Cy" });
+  const dee = await invite(adaDevice, { name: "Dee" });
+  const deeAgain = await invite(owner, { personId: dee.invite.person.personId });
+  const beaPhone = await invite(adaDevice, { personId: bea.personId });
+  const eve = await invite(owner, { name: "Eve" });
+  const open = () => (hub.db.all<{ invite_id: string }>("SELECT invite_id FROM pair_codes WHERE invite_id IS NOT NULL AND used_ms IS NULL AND revoked_ms IS NULL ORDER BY created_ms, rowid")).map((r) => r.invite_id);
+  const all = [cy, dee, deeAgain, beaPhone, eve].map((i) => i.invite.inviteId);
+  expect(open()).toEqual(all);
+
+  // A demotion changes nothing.
+  await call(owner, "person_set", { personId: ada.personId, role: "member" });
+  expect(open()).toEqual(all);
+
+  await call(owner, "person_remove", { personId: ada.personId });
+  expect(open()).toEqual([deeAgain.invite.inviteId, eve.invite.inviteId]);
+  for (const gone of [cy, dee, beaPhone]) expect(await redeem(hub, gone.code)).toBe(401);
+  // Cy never joined and has no invite left; Dee still has the owner's; Bea was here before.
+  const names = () => people(hub).list(false).map((p) => p.name);
+  expect(names()).toEqual([String(owner.person?.name), "Bea", "Dee", "Eve"]);
+  const said = eventsOf(hub, "people.changed").filter((e) => e.data?.change === "invite_revoked");
+  const removal = `${owner.person?.name} removed Ada from the workspace`;
+  expect(said.map((e) => [e.summary, e.data?.inviteId])).toEqual([
+    [`The invite for Cy ended: ${removal}`, cy.invite.inviteId],
+    [`The invite for Dee ended: ${removal}`, dee.invite.inviteId],
+    [`The invite for Bea ended: ${removal}`, beaPhone.invite.inviteId],
+  ]);
+  // Invites of people still here join as before.
+  const joined = await redeem(hub, eve.code);
+  expect(typeof joined === "number" ? joined : joined.caller.person?.name).toBe("Eve");
+  const deeJoined = await redeem(hub, deeAgain.code);
+  expect(typeof deeJoined === "number" ? deeJoined : deeJoined.caller.person?.name).toBe("Dee");
+
+  // The same when the person leaves by themselves.
+  const fay = people(hub).create("Fay", "admin");
+  const fayDevice = device(undefined, fay.personId, "fay");
+  const gus = await invite(fayDevice, { name: "Gus" });
+  await call(fayDevice, "person_leave", {});
+  expect(await redeem(hub, gus.code)).toBe(401);
+  expect(names()).not.toContain("Gus");
+  expect(eventsOf(hub, "people.changed").at(-1)?.summary).toBe("The invite for Gus ended: Fay left the workspace");
+});
+
 test("an older workspace's human keys all bind to one owner made from the machine's user", () => {
   const db = HubDb.memory();
   db.conn.run("INSERT INTO agent_keys (key_id, hash, prefix, name, grants, created_ms, kind) VALUES ('k1', 'h1', 'fld_a', 'a', '[]', 1, 'human')");

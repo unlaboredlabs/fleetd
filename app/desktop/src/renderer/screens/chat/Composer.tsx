@@ -132,7 +132,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const held = useData(selectLeadHeld(projectKey));
   // The hub restarting: what is sent waits for it, and the box says so.
   const away = useData((d) => ((d.hub.phase === "connecting" || d.hub.phase === "retrying") && d.hub.restarting !== undefined ? hubName(d.hub.hub) : undefined));
-  const { chat } = useDataLayer();
+  const layer = useDataLayer();
+  const { chat } = layer;
   const box = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const pendingCaret = useRef<{ readonly text: string; readonly caret: number } | null>(null);
@@ -140,6 +141,17 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const fileInput = useRef<HTMLInputElement>(null);
   const pastes = useRef(0);
   const mentionsServed = useData((st) => st.features.includes(MENTIONS_FEATURE));
+  const mentionsLive = useData((st) => st.fresh && st.hub.phase === "live");
+  // Who `@` can name is read as the box gets the focus, so the first `@` lists them at once; again when the box already
+  // has it as the bot changes or the connection comes up. What was read is kept until an event says it changed.
+  const { machineId, projectId } = project;
+  const readMentions = () => {
+    if (mentionsServed && mentionsLive) layer.queryClient.query(layer.toolQuery("chat_mentions", { projectRef: { machineId, projectId } })).catch(() => undefined);
+  };
+  useEffect(() => {
+    if (document.activeElement === box.current) readMentions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layer, machineId, projectId, mentionsServed, mentionsLive]);
   const [mentionCaret, setMentionCaret] = useState(0);
   const mountMentionPicker = (mentionsServed && draft.hasAt) || draftMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0;
   const hydrateMentions = (restored: readonly DraftMention[]) =>
@@ -625,6 +637,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             onScroll={(e) => {
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
             }}
+            onFocus={readMentions}
             onKeyDown={onKeyDown}
             onBlur={models.close}
             onMouseDown={models.close}

@@ -376,12 +376,21 @@ test("a run queued behind a waiting permission is preserved when the session die
     expect(sent2).toMatchObject({ kind: "sent", queued: true });
     const pid = service.store.session("q-die")?.local.pid;
     expect(typeof pid).toBe("number");
+    // Recovery wake respawns agy and delivers the queued message ahead of the cut-off wake, even when it comes the moment
+    // the turn is told failed, before the dead process's exit is.
+    const wake = Promise.withResolvers<unknown>();
+    let woken = false;
+    const update = service.update.bind(service);
+    service.update = ((id: string, ...rest: [never]) => {
+      const out = update(id, ...rest);
+      if (id === "q-die" && !woken && service.store.run(id, "r1")?.status === "failed") {
+        woken = true;
+        wake.resolve(ok("send", { sessionId: "q-die", runId: "r3", text: "Your last turn was cut off. Carry on." }));
+      }
+      return out;
+    }) as typeof service.update;
     process.kill(pid!, "SIGTERM");
-    await until("q-die exits waiting", () => summary("q-die")?.status === "failed" && !summary("q-die")?.pendingPermission);
-    expect(service.store.session("q-die")?.local.unsent).toEqual(["sign in again is broken"]);
-
-    // Recovery wake respawns agy and delivers the queued message ahead of the cut-off wake.
-    await ok("send", { sessionId: "q-die", runId: "r3", text: "Your last turn was cut off. Carry on." });
+    await wake.promise.finally(() => (service.update = update));
     await until("q-die recovery completes", () => summary("q-die")?.latestRun?.id === "r3" && summary("q-die")?.latestRun?.status === "completed");
     expect(service.store.session("q-die")?.local.unsent).toBeUndefined();
     expect(prompts().at(-1)).toContain("sign in again is broken");

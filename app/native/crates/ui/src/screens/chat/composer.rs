@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use link::model::{Author, Bot, Command, Message, Quote, Upload};
 use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, capsule, latest};
+use super::{Look, PAD, With, blocks, capsule, latest, waiting};
 use crate::State;
-use crate::glyph::{Glyph, glyph};
+use crate::glyph::{Glyph, glyph_in};
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, radius};
@@ -182,6 +182,14 @@ pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
 /// What floats over the conversation's end: the band with its capsules, then the box.
 pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
     let t = l.t;
+    let shade = el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert()
+        .gradient(t.bg.alpha(0.0), t.bg);
+    let lanes = crate::screens::panel::lanes(s, cx);
+    let fleet = lanes.is_none().then(|| fleet(bot, l)).flatten();
     let band = row()
         .w_full()
         .h(36.0)
@@ -189,21 +197,22 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .justify_center()
         .gap(8.0)
         .pb(8.0)
-        .children(fleet(bot, l))
+        .children(fleet)
+        .children(waiting::pill(s, cx, l))
         .children(latest(s, t));
-    let shade = el()
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .inert()
-        .gradient(t.bg.alpha(0.0), t.bg);
     col()
         .key(super::DOCK)
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .items_center()
         .pb(PAD)
         .child(shade)
-        .child(col().w(l.wide).child(band).child(field(s, cx, bot, l)))
+        .child(
+            col()
+                .w(l.wide)
+                .child(band)
+                .children(lanes)
+                .child(field(s, cx, bot, l)),
+        )
 }
 
 /// "2 agents", over the box while the bot's agents work.
@@ -218,10 +227,10 @@ fn fleet(bot: &Bot, l: &Look) -> Option<El> {
             .key("fleet")
             .h(28.0)
             .px(12.0)
-            .gap(5.0)
+            .gap(3.0)
             .role("status")
             .label(format!("{} {quiet} at work", bot.agents))
-            .child(glyph(t, Glyph::Working, "fleet", 3.0))
+            .child(glyph_in(t.text, Glyph::Working, "fleet", 3.0).mr(3.0))
             .child(
                 text(bot.agents.to_string())
                     .font(theme::xs().features("'tnum' 1"))
@@ -237,10 +246,16 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
     let with = chat.with.get(&bot.id);
     let ready = !chat.edit.text.trim().is_empty() || with.is_some_and(|w| !w.files.is_empty());
     let style = rune::TextStyle::new(15.0, 400.0).lh(20.0);
+    let to = format!("Message {}", bot.title);
+    let held = matches!(chat.beside.step, Some(super::turn::Step::Failed { .. }));
+    let says = match bot.working && chat.own && !held {
+        true => format!("{to}. It reads this at its next step."),
+        false => to.clone(),
+    };
     let line = text_input(&chat.edit, style)
         .key(FIELD)
-        .label(format!("Message {}", bot.title))
-        .placeholder(format!("Message {}", bot.title), t.faint)
+        .label(to)
+        .placeholder(says, t.faint)
         .color(t.text)
         .caret(t.text, t.link.alpha(0.28))
         .dir_by_paragraph()
@@ -249,7 +264,10 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .min_h(20.0)
         .max_h(240.0)
         .on_edit(|s: &mut State| &mut s.screens.chat.edit)
-        .on_input_change(|s: &mut State, _: &mut Tx| typed(s))
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            crate::face::hold(tx.clock());
+            typed(s);
+        })
         .on_submit(send)
         .on_input_paste(paste)
         .on_input_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
@@ -276,22 +294,18 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .radius(radius::SM)
         .help("Attach a file")
         .help_above();
-    let stop = bot.working.then(|| {
-        icon_button(
-            cx,
-            "stop",
-            &icons::SQUARE,
-            format!("Stop {}", bot.title),
-            32.0,
-            |s: &mut State, _: &mut Tx| {
-                if let Some(bot) = s.open.clone() {
-                    s.send(Command::Stop(bot));
-                }
-            },
-        )
-        .border(1.0, t.hairline)
-        .help(format!("Stop {} and its agents", bot.title))
-        .help_above()
+    // Only on a turn that answers me: the bot's own turns (an agent's news) end by themselves, and stop from its menu.
+    let stop = chat.own.then(|| {
+        let says = match chat.stopping {
+            true => format!("Stopping {} and its agents…", bot.title),
+            false => format!("Stop {} and its agents", bot.title),
+        };
+        icon_button(cx, "stop", &icons::SQUARE, says.clone(), 32.0, |s: &mut State, _: &mut Tx| super::stop(s))
+            .border(1.0, t.hairline)
+            .disabled(chat.stopping)
+            .opacity(if chat.stopping { 0.5 } else { 1.0 })
+            .help(says)
+            .help_above()
     });
     let mut box_ = col()
         .w_full()

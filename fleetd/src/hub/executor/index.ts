@@ -22,6 +22,7 @@ import { keyFallbackMove } from "../claude_accounts/fallback.ts";
 import { getOn } from "../people/store.ts";
 import { ProfileStore } from "../projects/profiles.ts";
 import { executorHooks } from "./hooks.ts";
+import { pause } from "../serve/every.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { type StoredThread as StoreThread, store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
@@ -41,6 +42,7 @@ import { type SendOpts, sendWith as sendThread } from "./sessions.ts";
 import { Views } from "./views.ts";
 import { backoffMs, fromSessionError, namesAPr, PATIENCE_MS, READ_TIMEOUT_MS } from "./rules.ts";
 import { newUuid } from "./ids.ts";
+import { diskFull } from "../../shared/errors.ts";
 import { step } from "../../shared/timing.ts";
 
 export { ExecutorError, type NodeOperation } from "./error.ts";
@@ -117,6 +119,8 @@ type Slot = {
   /** What the hub settles at each link before it subscribes (`sinks.beforeSubscribe`): every send there waits on it. */
   settling?: Promise<void>;
   shell: ShellState;
+  /** The event being applied: a new link's supervisor starts after it, as a full disk can hold it. */
+  applying?: Promise<void>;
   /** Calls in flight on the current link, by frame id. */
   pending: Map<string, Pending>;
 };
@@ -495,6 +499,8 @@ export class Executors {
 
   /** One link's lifetime: subscribe after the stored cursor, then apply the machine stream until detached. */
   private async supervise(machineId: MachineId, slot: Slot, linkId: number, signal: AbortSignal): Promise<void> {
+    if (slot.applying) await slot.applying;
+    if (signal.aborted) return;
     const cursor = store(this.hub).cursorGet(machineId);
     // A replay only carries changed rows, and project counts need every row, so the first stream in this process
     // starts from a snapshot; it is diffed against the stored summaries, so nothing is missed.
@@ -532,7 +538,7 @@ export class Executors {
         if (signal.aborted) return;
         const delay = backoffMs(attempt++, Math.random());
         console.warn(`node ${machineId} refused the session subscription; retrying in ${delay} ms: ${(error as Error).message}`);
-        await sleep(delay, signal);
+        await pause(delay, signal);
       }
     }
     if (signal.aborted || slot.link?.linkId !== linkId) return;
@@ -554,11 +560,9 @@ export class Executors {
         slot.wake = undefined;
         continue;
       }
-      try {
-        await this.handleMachineEvent(machineId, frame.seq, frame.event, baseline);
-      } catch (error) {
-        console.error(`executor: machine event from ${machineId} failed:`, error);
-      }
+      slot.applying = this.handleMachineEvent(machineId, frame.seq, frame.event, baseline).catch((error) => console.error(`executor: machine event from ${machineId} failed:`, error));
+      await slot.applying;
+      slot.applying = undefined;
     }
     signal.removeEventListener("abort", wake);
   }
@@ -571,7 +575,8 @@ export class Executors {
     this.recordKeyFallback(machineId, event);
     if (event.type === "steer") {
       const { type: _type, ...receipt } = event;
-      this.sinks.steer?.(machineId, receipt);
+      const held = this.write("steer receipt write", () => this.sinks.steer?.(machineId, receipt));
+      if (held) await held;
     }
     const slot = this.machines.get(machineId);
     if (!slot) return;
@@ -601,49 +606,71 @@ export class Executors {
     }
     // A snapshot's projects first: its sessions' rows go only to projects the hub has.
     if (applied.projects.length > 0) {
-      try {
-        store(this.hub).projectsUpsertMany(machineId, applied.projects as never);
-      } catch (error) {
-        console.error("executor: project write failed:", error);
-      }
+      const held = this.write("project write", () => store(this.hub).projectsUpsertMany(machineId, applied.projects as never));
+      if (held) await held;
     }
     // TODO(executor): a long reply's headline from a thread read, once the thread views are ported.
     for (const u of upserts) {
-      try {
+      const held = this.write("thread write", () => {
         // A session its node kept of a removed project is no row of the hub's: each start's erase of what deleted
         // projects left found them again and erased them for 20 s before machines could link.
-        if (!store(this.hub).projectKnown({ machineId, projectId: u.summary.projectId })) continue;
+        if (!store(this.hub).projectKnown({ machineId, projectId: u.summary.projectId })) return;
         // A computer that went to sleep or woke changes no status: its chat is told here.
         const was = store(this.hub).threadGet(threadRef(machineId, u.summary.threadId))?.thread.asleep === true;
+        store(this.hub).threadUpsert(fromStored(u));
         if (was !== (u.summary.asleep === true)) {
           const thread = { machineId, threadId: u.summary.threadId, projectId: u.summary.projectId };
           queueMicrotask(() => executorHooks(this.hub).sleptOrWoke(thread));
         }
-        store(this.hub).threadUpsert(fromStored(u));
-      } catch (error) {
-        console.error("executor: thread write failed:", error);
-      }
+      });
+      if (held) await held;
     }
     if (applied.present) {
       // Rows the node has no session for never resume.
-      try {
-        store(this.hub).threadsMarkStale(machineId, applied.present, now);
-      } catch (error) {
-        console.error("executor: stale marking failed:", error);
-      }
+      const { present } = applied;
+      const held = this.write("stale marking", () => store(this.hub).threadsMarkStale(machineId, present, now));
+      if (held) await held;
     }
     if (event.type === "project_removed" || event.type === "snapshot") this.pruneProjects(machineId, slot, event, now);
     for (const t of applied.transitions) {
       const tracked = slot.shell.threads.get(t.threadId);
-      if (tracked) this.append(transitionEvent(t, tracked, machineId));
+      if (!tracked) continue;
+      const event = transitionEvent(t, tracked, machineId);
+      const held = this.write("event append", () => events(this.hub).append(event));
+      if (held) await held;
     }
-    if (applied.cursor !== undefined) {
-      try {
-        store(this.hub).cursorSet(machineId, applied.cursor);
-      } catch (error) {
-        console.error("executor: cursor write failed:", error);
+    const { cursor } = applied;
+    if (cursor !== undefined) {
+      const held = this.write("cursor write", () => store(this.hub).cursorSet(machineId, cursor));
+      if (held) await held;
+    }
+  }
+
+  /**
+   * One write of what a node's event changes. While the disk is full it is tried again until there is room, and the
+   * node's later events wait their turn behind it: a write given up on was a run's end nobody ever heard of, as the
+   * next event's cursor went past it. Any other error is logged and passed over. Undefined once done, so an event is
+   * applied in one go but for a full disk.
+   */
+  private write(what: string, run: () => void): Promise<void> | undefined {
+    try {
+      run();
+      return undefined;
+    } catch (error) {
+      console.error(`executor: ${what} failed:`, error);
+      if (!diskFull(error)) return undefined;
+    }
+    return (async () => {
+      const { signal } = this.hub.shutdown;
+      while (!signal.aborted) {
+        await pause(DISK_FULL_RETRY_MS, signal);
+        try {
+          return run();
+        } catch (error) {
+          if (!diskFull(error)) return console.error(`executor: ${what} failed:`, error);
+        }
       }
-    }
+    })();
   }
 
   /**
@@ -843,17 +870,8 @@ export class Executors {
   }
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
+/** How long a write a full disk refused waits for its next try. */
+const DISK_FULL_RETRY_MS = 1_000;
 
 /** The hub's executor, `hub.area("executors")`. */
 export const executors = (hub: Hub) => hub.area("executors", (h) => new Executors(h));

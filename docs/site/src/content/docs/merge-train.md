@@ -1,6 +1,6 @@
 ---
 title: Merge train
-description: How fleetd reviews and merges pull requests, who merges, and how to hold a PR.
+description: See how fleetd queues pull requests from coding agents, runs reviews and CI checks in batches, and lets you hold a change or merge it yourself.
 ---
 
 fleetd's merge train tests and merges approved pull requests one batch at a time. It lines up each agent's pull
@@ -155,6 +155,7 @@ Otherwise the train records them as notes and sends them to the lead for separat
 After **3 rounds**, the train grants one more round whenever there are fewer blockers than in the previous round.
 If the count stays flat or grows at the limit, the PR pauses and wakes the bot's lead. The lead can
 grant **One more round** (`review_choose`); **Merge as is** is a person-only action on the PR page, never prompted.
+You choose it in the app, on your phone or with your own key, never through a lead's tools.
 
 ### People's reviews on GitHub {#people}
 

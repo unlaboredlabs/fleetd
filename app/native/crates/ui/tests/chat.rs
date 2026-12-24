@@ -1,8 +1,11 @@
-//! The open chat: what didn't go goes again or comes back, once, a file can be saved, and an answer grows with its words.
+//! The open chat: what didn't go goes again or comes back, once, a file can be saved, and an answer rises into its place.
 
 use std::sync::mpsc::{Receiver, channel};
 
-use link::model::{Bot, BotId, Command, Event, File, Message};
+use link::calls::approvals::Item;
+use link::json::Json;
+use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
+use link::wire::Wire;
 use rune::{Env, Runtime};
 use ui::State;
 
@@ -14,6 +17,10 @@ fn bot() -> BotId {
 }
 
 fn window(message: Message) -> (Runtime<State>, Receiver<Command>) {
+    chat(vec![message])
+}
+
+fn chat(messages: Vec<Message>) -> (Runtime<State>, Receiver<Command>) {
     let (link, sent) = channel();
     let mut s = State {
         link: Some(link),
@@ -27,7 +34,7 @@ fn window(message: Message) -> (Runtime<State>, Receiver<Command>) {
     s.apply(Event::Opened(bot()));
     s.apply(Event::Page {
         bot: bot(),
-        messages: vec![message],
+        messages,
         more: false,
     });
     let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
@@ -114,52 +121,208 @@ fn a_file_is_saved_where_the_person_says() {
 }
 
 #[test]
-fn an_answer_is_as_tall_as_its_words_while_it_grows() {
+fn show_goes_to_the_card_that_waits() {
+    let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
+    let mut messages = vec![Message {
+        id: "ask".into(),
+        seq: 1,
+        card: Json::parse(card.as_bytes())
+            .and_then(Item::wire)
+            .map(Box::new),
+        ..Message::default()
+    }];
+    messages.extend((2..60).map(|seq| Message {
+        id: format!("m{seq}"),
+        seq,
+        text: "On it.".into(),
+        ..Message::default()
+    }));
+    let (mut rt, _sent) = chat(messages);
+    let in_sight = |rt: &Runtime<State>| {
+        let at = rt.presented("card.ask");
+        at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
+    };
+    assert!(!in_sight(&rt));
+    press(&mut rt, "waiting.show");
+    rt.frame(1.2);
+    rt.frame(3.0);
+    assert!(in_sight(&rt), "{:?}", rt.presented("card.ask"));
+}
+
+#[test]
+fn the_first_bot_of_the_list_opens_when_none_is_open() {
+    let bot = |project: &str, pin| Bot {
+        id: BotId {
+            machine: "devbox".into(),
+            project: project.into(),
+        },
+        pin,
+        ..Bot::default()
+    };
+    let workspace = |id: &str| Event::Workspaces {
+        all: Vec::new(),
+        current: id.into(),
+        me: Default::default(),
+    };
+    let (link, asked) = std::sync::mpsc::channel();
+    let mut s = State {
+        link: Some(link),
+        ..State::default()
+    };
+    let list = vec![bot("a", None), bot("b", Some(0))];
+    s.apply(workspace("one"));
+    s.apply(Event::Bots(list.clone()));
+    assert_eq!(s.open, None, "the chat kept from last time may still come");
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(list[1].id.clone()));
+    assert!(matches!(asked.try_recv(), Ok(Command::Open(id)) if id == list[1].id));
+    // One picked meanwhile stays.
+    s.open_chat(list[0].id.clone(), None);
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(list[0].id.clone()));
+    // Another workspace never opened before has none of these.
+    s.apply(workspace("two"));
+    let other = bot("c", None);
+    s.apply(Event::Bots(vec![other.clone()]));
+    assert_eq!(s.open, None);
+    s.apply(Event::NoChat);
+    assert_eq!(s.open, Some(other.id));
+}
+
+#[test]
+fn stop_stands_only_on_a_turn_that_answers_me() {
     let id = BotId {
         machine: "devbox".into(),
         project: "a".into(),
     };
-    let mut s = State::default();
-    s.apply(Event::Bots(vec![Bot {
-        id: id.clone(),
-        ..Bot::default()
-    }]));
-    s.apply(Event::Opened(id.clone()));
-    let words = "Here's the plan for the receipts, step by step. Two agents are already on the first part.\n\n## 1. Dates and totals\n\nThe receipt shows the date and the total on one line, and on a narrow screen the date wraps under the total. The writer is moving them onto two lines, with the total right-aligned so the amounts line up.\n\n- en-GB: 19 Oct 2026\n- de-DE: 19.10.2026\n\n";
-    let answer = |text: String, streaming| Event::Message {
+    let bots = |working| {
+        Event::Bots(vec![Bot {
+            id: id.clone(),
+            working,
+            ..Bot::default()
+        }])
+    };
+    let says = |seq: u64, mine| Event::Message {
         bot: id.clone(),
         message: Box::new(Message {
-            id: "m1".into(),
-            seq: 1,
-            text,
-            streaming,
+            id: format!("m{seq}"),
+            seq,
+            mine,
+            author: if mine { Author::Human } else { Author::Lead },
+            text: "Words".into(),
             ..Message::default()
         }),
     };
-    // A few letters at a time, as they come.
-    let whole: Vec<char> = words.repeat(8).chars().collect();
-    let mut pieces = whole.chunks(40).map(String::from_iter);
+    let (link, asked) = std::sync::mpsc::channel();
+    let mut s = State {
+        link: Some(link),
+        ..State::default()
+    };
+    s.apply(Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    }));
+    s.apply(bots(true));
+    s.apply(Event::Opened(id.clone()));
+    s.apply(says(1, false));
     let mut rt = Runtime::new(s, ui::view, (900.0, 600.0), Env::new(false, 1.0));
-    rt.frame(0.0);
-    rt.state
-        .apply(answer(pieces.next().unwrap_or_default(), true));
-    rt.invalidate();
-    rt.frame(0.1);
-    for append in pieces {
-        rt.state.apply(Event::Delta {
-            bot: id.clone(),
-            id: "m1".into(),
-            append,
-        });
+    let shown = |rt: &mut Runtime<State>, events: Vec<Event>| {
+        events.into_iter().for_each(|e| rt.state.apply(e));
         rt.invalidate();
         rt.frame(0.1);
+        rt.frame(1.0);
+        rt.presented("stop").is_some()
+    };
+    // Its own turn, an agent's news: nothing here changes.
+    assert!(!shown(&mut rt, vec![]));
+    // Mine, and it stays when the first words of the answer are there.
+    assert!(shown(&mut rt, vec![says(2, true)]));
+    assert!(shown(&mut rt, vec![says(3, false)]));
+
+    // Pressed twice it asks once, and stands until the turn is over.
+    let at = rt.presented("stop").expect("it").0;
+    for _ in 0..2 {
+        rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+        rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+        rt.frame(0.1);
     }
-    let tall = |rt: &Runtime<State>| rt.presented("say.m1.0").expect("the bubble").0[3];
-    rt.frame(2.0);
-    let grown = tall(&rt);
-    rt.state.apply(answer(words.repeat(8), false));
-    rt.invalidate();
+    let stops = |asked: &std::sync::mpsc::Receiver<Command>| {
+        let asked = asked.try_iter();
+        asked.filter(|c| matches!(c, Command::Stop(_))).count()
+    };
+    assert_eq!(stops(&asked), 1);
+
+    // The hub couldn't be asked: it can be pressed again.
+    assert!(shown(
+        &mut rt,
+        vec![Event::NotStopped(id.clone(), "Offline".into())]
+    ));
+    // Its word stands clear of the button.
+    assert!(rt.state.toast.is_some());
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
     rt.frame(0.1);
-    rt.frame(2.0);
-    assert_eq!(grown, tall(&rt));
+    assert_eq!(stops(&asked), 1);
+    assert!(!shown(&mut rt, vec![bots(false)]));
+}
+
+#[test]
+fn an_answer_rises_from_where_the_bot_was_at_work() {
+    let said = |seq: u64, mine: bool| Message {
+        id: format!("m{seq}"),
+        seq,
+        mine,
+        author: if mine { Author::Human } else { Author::Lead },
+        text: "One line.\n\n".repeat(if mine { 1 } else { 5 }),
+        ..Message::default()
+    };
+    let rise = |still: bool| {
+        let mut s = State::default();
+        s.apply(Event::Conn(Conn::Live {
+            hub: String::new(),
+            protocol: link::PROTOCOL,
+        }));
+        s.apply(Event::Bots(vec![Bot {
+            id: bot(),
+            working: true,
+            ..Bot::default()
+        }]));
+        s.apply(Event::Opened(bot()));
+        s.apply(Event::Page {
+            bot: bot(),
+            messages: (1..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
+            more: false,
+        });
+        let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
+        // As in the app's window: a change no press made stands at once, unless it asks to move.
+        rt.core_mut().enable_motion_needs_cause();
+        rt.set_system_reduced_motion(still);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let top = |rt: &Runtime<State>| rt.presented("say.m19.0").expect("my question").0[1];
+        let mut tops = vec![top(&rt)];
+        rt.update(|s, tx| {
+            let message = Box::new(said(20, false));
+            s.hear(
+                Event::Message {
+                    bot: bot(),
+                    message,
+                },
+                tx,
+            );
+        });
+        for _ in 1..40 {
+            rt.frame(1.0 / 60.0);
+            tops.push(top(&rt));
+        }
+        tops
+    };
+    let tops = rise(false);
+    assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
+    assert!(tops[0] - tops[1] < 30.0, "not in one step: {tops:?}");
+    assert!(tops.is_sorted_by(|a, b| a >= b), "and never back: {tops:?}");
+
+    let tops = rise(true);
+    assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
+    assert_eq!(tops[1], tops[39], "at once for who wants less motion");
 }

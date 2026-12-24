@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::book::{Book, label, named_after};
 use crate::calls::approvals::{Approvals, Calls, Done};
+use crate::calls::{self, Areas};
 use crate::cloud::{self, Account, Cancel, Config, Joined, SignedIn};
 use crate::conn::{self, CallError, Io, Owner, Target, Turn};
 use crate::json::Json;
@@ -38,6 +39,8 @@ enum Job {
         done: Done,
     },
     Did(Did),
+    /// What an area had done aside, and for which workspace.
+    Area(u64, calls::Tag),
 }
 
 /// What a thread of its own came back with.
@@ -79,6 +82,18 @@ impl Handle {
             .name(name.into())
             .spawn(move || handle.push(Job::Did(f())));
     }
+    /// The same for an area.
+    pub(crate) fn area(
+        &self,
+        run: u64,
+        name: &str,
+        f: impl FnOnce() -> calls::Tag + Send + 'static,
+    ) {
+        let handle = self.clone();
+        let _ = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || handle.push(Job::Area(run, f())));
+    }
 }
 
 impl Calls for Handle {
@@ -112,6 +127,7 @@ struct App {
     emit: Emit,
     handle: Handle,
     cards: Approvals<Handle>,
+    areas: Areas,
     keys: Keys,
     book: Book,
     config: Option<Config>,
@@ -201,6 +217,7 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
         book: Book::read(&dir),
         config: Config::built(),
         cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
+        areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
         dir,
         emit,
         handle,
@@ -228,6 +245,11 @@ impl App {
     /// Opens the workspace on show from its store. `tell`: the window hasn't it yet.
     fn open(&mut self, tell: bool) {
         self.key = None;
+        let now = self.book.now();
+        let origin = now.and_then(|e| e.origin());
+        let store = now.map(|e| Store::open(e.dir(&self.dir)));
+        self.areas
+            .clear(origin.map(|o| o.to_string()).unwrap_or_default(), store);
         let Some(entry) = self.book.now() else {
             if tell {
                 none_on_show(&*self.emit);
@@ -400,6 +422,7 @@ impl App {
             Command::NetworkChanged => return Turn::Probe,
             Command::Front => return Turn::Check,
             Command::Card(act) => self.cards.act(act),
+            Command::Ask(ask) => self.areas.ask(io, ask),
             Command::Setup => self.handle.aside("setup", || Did::Setup(terminal::setup())),
             Command::Switch(id) => {
                 if self.book.current != id && self.book.all.iter().any(|e| e.id == id) {
@@ -741,40 +764,43 @@ impl Owner for App {
         self.told(conn);
     }
 
-    fn ready(&mut self, io: &mut Io<Tag>, features: Vec<String>) {
+    fn ready(&mut self, _: &mut Io<Tag>, features: Vec<String>) {
         if let Some(space) = &mut self.space {
-            space.ready(io, features);
+            space.ready(features);
         }
     }
 
-    fn snapshot(&mut self, _: &mut Io<Tag>, snapshot: Json<'_>, resumed: bool) {
+    fn snapshot(&mut self, io: &mut Io<Tag>, snapshot: Json<'_>, resumed: bool) {
         if let Some(space) = &mut self.space {
             space.snapshot(snapshot, resumed);
         }
         self.cards.reread();
+        self.areas.connected(io, resumed);
     }
 
     fn event(&mut self, io: &mut Io<Tag>, event: Json<'_>) {
         if let Some(space) = &mut self.space {
             space.event(io, event);
         }
-        let kind = event.get("type").and_then(Json::str);
-        if kind.is_some_and(|k| k.starts_with("request.")) {
+        let Some(kind) = event.get("type").and_then(Json::str) else {
+            return;
+        };
+        if kind.starts_with("request.") {
             self.cards.reread();
         }
+        self.areas.event(io, &kind, event);
     }
 
-    fn delta(&mut self, _: &mut Io<Tag>, delta: Json<'_>) {
-        if let Some(space) = &mut self.space {
-            space.delta(delta);
-        }
+    fn frame(&mut self, io: &mut Io<Tag>, kind: &str, frame: Json<'_>) {
+        self.areas.frame(io, kind, frame);
     }
 
     fn answer(&mut self, io: &mut Io<Tag>, tag: Tag, answer: Result<Json<'_>, CallError>) {
-        if let Some(space) = &mut self.space {
-            space.answer(io, tag, answer);
-        } else if let Tag::Ext(_, done) = tag {
-            done(answer);
+        match (tag, &mut self.space) {
+            (Tag::Area(run, tag), _) => self.areas.answer(io, run, tag, answer),
+            (tag, Some(space)) => space.answer(io, tag, answer),
+            (Tag::Ext(_, done), None) => done(answer),
+            _ => {}
         }
     }
 
@@ -807,6 +833,7 @@ impl Owner for App {
                     io.call(&tool, &input, timeout, Tag::Ext(requests, done));
                 }
                 Job::Did(did) => self.did(did),
+                Job::Area(run, tag) => self.areas.back(io, run, tag),
             }
             // What follows is for the workspace that is next.
             if self.go.is_some() {
@@ -817,6 +844,7 @@ impl Owner for App {
             space.work(io);
             space.settled();
         }
+        self.areas.work(io);
         self.news();
         turn
     }
@@ -826,6 +854,7 @@ impl Owner for App {
     }
 
     fn due(&self) -> Option<Instant> {
-        self.space.as_ref().and_then(Space::due)
+        let space = self.space.as_ref().and_then(Space::due);
+        space.into_iter().chain(self.areas.due()).min()
     }
 }

@@ -1,6 +1,6 @@
 // The browser's WebSocket as the hub client's transport, with the socket faked.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HubClient, QUIET_PING_MS, QUIET_PONG_MS } from "../main/hub/client";
+import { HubClient, QUIET_PING_MS, QUIET_PONG_MS, WAKE_PROBE_MS } from "../main/hub/client";
 import type { ConnectionEvents } from "../main/hub/link";
 import type { HubFrame } from "../shared/hub";
 import { earlySocketUrl } from "./first";
@@ -94,5 +94,23 @@ describe("the hub client over the browser's WebSocket", () => {
     expect(frames.filter((f) => f.t === "snapshot")).toHaveLength(1);
     expect(client.state.phase).toBe("live");
     expect(FakeSocket.made).toHaveLength(1);
+  });
+
+  it("leaves a link whose answer may still be crossing alone as the page comes back, and dials beside one that owes none", () => {
+    const { client, hub } = live();
+    hub({ t: "snapshot", cursor: 41, machines: [] });
+    void client.call({ tool: "x", input: {} });
+    client.check();
+    vi.advanceTimersByTime(QUIET_PONG_MS - 1);
+    expect(FakeSocket.made).toHaveLength(1);
+    hub({ t: "result", id: "c1", output: {} });
+    client.check();
+    vi.advanceTimersByTime(WAKE_PROBE_MS);
+    expect(FakeSocket.made).toHaveLength(2);
+    // It answers after all: the new one goes.
+    hub({ t: "pong" });
+    expect(FakeSocket.made[1]?.closed).toBe(1000);
+    expect(client.state.phase).toBe("live");
+    client.stop();
   });
 });

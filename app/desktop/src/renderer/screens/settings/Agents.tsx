@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectRef, SlotState } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useSectionShown, useToolQuery } from "../../src/data/react";
+import { known } from "../../src/data/store";
 import { useBotSettings } from "./botSettings";
 import { Button, Text } from "../../ui";
 import {
@@ -30,7 +31,7 @@ import {
   type MachineAgents,
 } from "./agentsModel";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
-import { errorText, useHubCall, useLive } from "./hub";
+import { errorText, useHubCall, useLive, useShown } from "./hub";
 import { useFocusProjectSlider } from "./focusProject";
 import { GroupNote, HintLines, SettingsRow } from "./parts";
 import { useAdministers } from "../admin/role";
@@ -39,8 +40,8 @@ import { RUNNER_ID } from "../../../shared/providers";
 import { revealNext } from "./search";
 import s from "./settings.module.css";
 
-/** The hub's slot state for this connection; undefined until it is fresh (never the last connection's numbers). */
-const useSlots = (): SlotState | undefined => useData((st) => (st.fresh ? (st.live.slots ?? st.slots) : undefined));
+/** The hub's slot state, as last known; undefined until its first snapshot. */
+const useSlots = (): SlotState | undefined => useData((st) => (known(st) ? (st.live.slots ?? st.slots) : undefined));
 
 /**
  * A change applied: from what, to what, and how many agents it paused. `follow`: it went back to the default;
@@ -346,8 +347,8 @@ function AtTop(props: { a: ReturnType<typeof projectAgents>; value: number; clou
 /** A machine's agents, on its page: how many it runs at once, where that comes from, and the slider that changes it. */
 export function MachineCap({ machineId }: { machineId: string }) {
   const slots = useSlots();
-  const live = useLive();
-  if (!live || !slots) return <GroupNote>{live ? "Loading…" : "Connect to a workspace to see and change this."}</GroupNote>;
+  const shown = useShown();
+  if (!shown || !slots) return <GroupNote>{shown ? "Loading…" : "Connect to a workspace to see and change this."}</GroupNote>;
   const m = machineAgents(slots).find((x) => x.machineId === machineId);
   if (m === undefined) return <GroupNote>This machine hasn&apos;t said how many agents it can run yet.</GroupNote>;
   return <MachinePanel machine={m} top={Math.max(1, sliderTop(slots), m.cap)} />;
@@ -389,8 +390,8 @@ function MachinePanel({ machine: m, top }: { machine: MachineAgents; top: number
  */
 export function AgentsAtOnce({ projectRef }: { projectRef: ProjectRef }) {
   const slots = useSlots();
-  const live = useLive();
-  useFocusProjectSlider(live && slots !== undefined);
-  if (!live) return null;
+  const shown = useShown();
+  useFocusProjectSlider(shown && slots !== undefined);
+  if (!shown) return null;
   return slots ? <AgentsPanel projectRef={projectRef} slots={slots} /> : <GroupNote>Loading…</GroupNote>;
 }

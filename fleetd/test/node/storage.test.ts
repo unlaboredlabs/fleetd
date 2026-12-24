@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { addToPath } from "../../src/node/bun_copies.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
-import { checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
+import { beforeSetup, checkOutputs, recordSetup } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -118,11 +118,51 @@ test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup
     storage.claim(path, kind, "session:ended");
     writeFileSync(join(path, ".gitignore"), "out-*\n");
     for (let index = 0; index < 130; index++) writeFileSync(join(path, `out-${index}`), "generated");
-    await recordOutputs(path, new Set());
+    await recordSetup(path, new Set());
     writeFileSync(join(path, "out-draft"), "unknown");
     expect((await checkOutputs(path)).held).toBe(true);
     expect(existsSync(join(path, "out-129"))).toBe(kind === "scratch");
     expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[kind === "scratch" ? 0 : 8]]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("setup's files are fingerprinted behind the agent's start, and one the agent changed meanwhile is never setup's", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const path = join(home.dir, "tree");
+  const store = join(home.dir, "store");
+  const recorded = () => db.query("SELECT count(*) FROM storage_outputs").values()[0]![0];
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0);
+    storage.claim(path, "worktree", "session:s");
+    writeFileSync(join(path, ".gitignore"), "out-*\n");
+    const before = (await beforeSetup(path))!;
+    for (let index = 0; index < 300; index++) writeFileSync(join(path, `out-${index}`), "generated");
+    // As a package store's file, linked into the worktree.
+    writeFileSync(store, "package");
+    linkSync(store, join(path, "out-linked"));
+    await Bun.sleep(20);
+    await recordSetup(path, before);
+    expect(recorded()).toBe(0);
+    // The agent is at work: a file edited with its old time put back, one replaced, one new; and another worktree links the package.
+    await Bun.sleep(20);
+    const edited = join(path, "out-298");
+    const { atime, mtime } = statSync(edited);
+    writeFileSync(edited, "the agent");
+    utimesSync(edited, atime, mtime);
+    writeFileSync(join(home.dir, "moved"), "the agent");
+    renameSync(join(home.dir, "moved"), join(path, "out-299"));
+    writeFileSync(join(path, "out-new"), "the agent");
+    linkSync(store, join(home.dir, "other"));
+    // A check of the files waits for the fingerprints.
+    expect((await checkOutputs(path, path, true)).held).toBe(true);
+    expect(recorded()).toBe(1);
+    expect(readdirSync(path).filter((name) => name.startsWith("out-")).sort()).toEqual(["out-298", "out-299", "out-new"]);
   } finally {
     await storage.close();
     db.close();

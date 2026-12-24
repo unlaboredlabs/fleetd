@@ -5,14 +5,14 @@
 import { hostNames, hostOf, projectHosts } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { PrListOutput, PrRow, ProjectRef } from "../../../shared/contracts";
-import { useData, useToolQuery } from "../../src/data/react";
+import { useData, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { selectNotLive } from "../../src/data/selectors";
 import { Button, Dot, Text } from "../../ui";
 import { PanelEmpty } from "../panel/folds";
 import { navigate } from "../shell/navigation";
 import { listView, panelRoute, type PrKey } from "../shell/routes";
-import { PrDetail, PrTop, WithCode, type PrTab } from "./PrDetail";
+import { WithCode } from "./Bits";
+import { PrDetail, PrTop, type PrTab } from "./PrDetail";
 import { useMoving } from "../train/MergingNow";
 import { PrList } from "./PrList";
 import { useOlderPrs } from "./pages";
@@ -54,7 +54,7 @@ const screenOf = (at: "train" | null, list: "ready" | "loading" | "error", train
 
 export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
   const fresh = useData((st) => st.fresh);
-  const notLive = useData(selectNotLive);
+  const notLive = useNotLive("pr_list", { projectRef: project });
   const repos = useData((st) => st.projects[projectKey(project)]?.repos);
   const { missing, list } = usePrList(project, true);
   const { rows, more, older } = useOlderPrs(project, list.data);
@@ -119,6 +119,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
           at={at}
           project={project}
           nowMs={hubNow ?? 0}
+          changes={tab === "changes"}
         />
       ) : list.isError ? (
         <div className={s.listEmpty} role="alert">

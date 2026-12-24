@@ -1,9 +1,28 @@
-use rune::{Cx, El};
+//! Providers, the default models and those one may pick: a page of Settings.
 
-/// What this screen keeps while it is open.
+use link::calls::models::Heard;
+use rune::Cx;
+
+use super::Part;
+use super::settings::parts::{Leaf, to_come};
+use crate::State as App;
+
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
-    super::missing(cx, "AI and models")
+impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
+
+/// AI & models.
+pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
+    to_come(cx)
+}
+
+/// "AI plans" on the person's Account page: a card of its own, or nothing.
+pub fn account_plans(_: &App, _: &mut Cx<App>) -> Option<rune::El> {
+    None
 }

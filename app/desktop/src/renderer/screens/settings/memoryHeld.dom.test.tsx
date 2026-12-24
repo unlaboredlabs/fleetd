@@ -5,6 +5,7 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { MemoryFile, MemoryGetOutput, MemoryHeld } from "../../../shared/contracts";
+import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, project, snapshot } from "../../src/data/fixtures.test-util";
@@ -29,7 +30,13 @@ const SMALL = "- Use pnpm.\n- The site job fails on the dom.host's name.\n";
  * `role` as this app's person's.
  */
 async function mount(role: "admin" | "member", { core = SMALL, topics = [] as MemoryFile[], held = [HELD] } = {}) {
-  const hub = { held, calls: [] as { tool: string; input: unknown }[] };
+  const hub = {
+    held,
+    calls: [] as { tool: string; input: unknown }[],
+    send: (frame: HubFrame) => act(() => send(frame)),
+    /** Set, memory_get answers once this is done. */
+    slow: undefined as Promise<void> | undefined,
+  };
   const file: MemoryFile = {
     scope: "project",
     text: core,
@@ -53,7 +60,7 @@ async function mount(role: "admin" | "member", { core = SMALL, topics = [] as Me
       }
       if (tool === "memory_get") {
         const out: MemoryGetOutput = { user: { scope: "user", text: "", chars: 0, cap: 16000, notes: [] }, files: [file, ...topics], projectCap: 128000, ...(hub.held.length > 0 ? { held: hub.held } : {}) };
-        return Promise.resolve({ ok: true, output: out });
+        return (hub.slow ?? Promise.resolve()).then(() => ({ ok: true as const, output: out }));
       }
       return Promise.resolve({ ok: true, output: {} });
     },
@@ -129,4 +136,42 @@ it("holds a quiet restart back while an entry's edit is unsaved, and lets go whe
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
   expect(heldOnReload(), "dropped").toBe(false);
+});
+
+it("keeps the page through a drop, with nothing to answer until it is read again, and says so after a long one", async () => {
+  const hub = await mount("admin");
+  const shows = () => ({ line: dom.host.textContent.includes("Use pnpm."), keep: button("Keep")?.disabled === false, said: dom.host.textContent.includes("Not connected") });
+  expect(shows()).toEqual({ line: true, keep: true, said: false });
+  const away: HubFrame = { t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } };
+
+  // Away for a moment: all of it stays, and nothing can be kept meanwhile.
+  hub.send(away);
+  await settle();
+  expect(shows()).toEqual({ line: true, keep: false, said: false });
+
+  // Back, too much missed to resume: still there, and still not to be answered while it is read again.
+  let answer: () => void = () => undefined;
+  hub.slow = new Promise((resolve) => (answer = resolve));
+  hub.held = [];
+  hub.send(live());
+  hub.send(snapshot(900));
+  await settle();
+  expect(shows()).toEqual({ line: true, keep: false, said: false });
+  // Someone else answered it: it goes as the new list lands.
+  answer();
+  await settle();
+  expect(held()).toBeNull();
+  expect(shows()).toEqual({ line: true, keep: false, said: false });
+
+  // Away for longer than a restart takes: not connected, as ever.
+  vi.useFakeTimers();
+  try {
+    hub.send(away);
+    act(() => void vi.advanceTimersByTime(9_000));
+    expect(shows().said).toBe(false);
+    act(() => void vi.advanceTimersByTime(1_500));
+    expect(shows()).toEqual({ line: false, keep: false, said: true });
+  } finally {
+    vi.useRealTimers();
+  }
 });

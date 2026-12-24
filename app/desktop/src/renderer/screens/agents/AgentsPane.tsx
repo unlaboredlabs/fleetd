@@ -9,9 +9,9 @@
 import { LayoutGrid } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
-import { useData, useToolQuery } from "../../src/data/react";
+import { useData, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { selectLiveAgents, selectNotLive, selectProjects, type LiveAgent } from "../../src/data/selectors";
+import { selectLiveAgents, selectProjects, type LiveAgent } from "../../src/data/selectors";
 import { Button, ContextMenu, Dot, IdChip, ROLE_WORD, Text, Tooltip, Truncate, VirtualList, cx, useArrivals, useArrived, useLeavers } from "../../ui";
 import { ActivityLine, useSteadyLine } from "../live/parts";
 import { describe, onOfflineMachine } from "../live/words";
@@ -113,7 +113,7 @@ export function AgentsPane({ project, agent, at = null }: { project: ProjectKey;
 function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | null }) {
   const project = projectKey(ref);
   const fresh = useData((st) => st.fresh);
-  const notLive = useData(selectNotLive);
+  const notLive = useNotLive("agents_list", ALL);
   const query = useToolQuery("agents_list", ALL);
   const all = useData(selectLiveAgents);
   const agents = useMemo(() => (all === undefined ? undefined : projectList(all, project)), [all, project]);

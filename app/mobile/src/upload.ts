@@ -77,7 +77,7 @@ export const upload = async (call: Call, bytes: Uint8Array, name: string, mime: 
     wait,
     undefined,
     // A fitted photo goes in two calls on a good link: a small piece that measures it, then the rest with the put.
-    UP_LAST_PIECE_BYTES,
+    UP_LAST_PIECE_BYTES.phone,
   );
   return sent.ok ? { ok: true, ref: { attachmentId: sent.attachmentId, name, mime, bytes: sent.bytes } } : sent;
 };

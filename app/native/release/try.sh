@@ -7,7 +7,7 @@ mkdir -p "$work"
 work="$(cd "$work" && pwd)"
 cd "$(dirname "$0")/.."
 # A Mac's own openssl has no Ed25519.
-if [ "$(uname -s)" = Darwin ]; then export OPENSSL="${OPENSSL:-$(brew --prefix)/bin/openssl}"; fi
+if [ "$(uname -s)" = Darwin ]; then export OPENSSL="${OPENSSL:-$(brew --prefix openssl@3)/bin/openssl}"; fi
 "${OPENSSL:=openssl}" genpkey -algorithm ed25519 -out "$work/key.pem"
 FLEETD_NATIVE_UPDATE_KEYS="$(release/key.sh "$work/key.pem")"
 export FLEETD_NATIVE_UPDATE_KEYS

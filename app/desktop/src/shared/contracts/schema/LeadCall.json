@@ -376,6 +376,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/BrowserCheckCall",
+          "properties": {
+            "op": {
+              "const": "browser_check",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/FillCredentialCall",
           "properties": {
             "op": {
@@ -519,6 +532,29 @@
           "type": "object"
         }
       ]
+    },
+    "BrowserCheckCall": {
+      "description": "`browser_check`: reads the newest tab's heading, address, a field or a link, and says whether it is `expected`.",
+      "properties": {
+        "expected": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "heading",
+            "url",
+            "field",
+            "link"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
     },
     "BrowserCallFrame": {
       "description": "A browser tool call of an agent's (`fleetd agent-mcp`); the node names the session it comes from by the calling\nprocess, as for a lead call, and answers it itself.",

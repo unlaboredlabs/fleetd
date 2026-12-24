@@ -9,6 +9,11 @@ Leads remember how you work and what each bot decided, so you never say the same
 
 When you correct the lead or state a rule, it remembers it in that turn. The change passes briefly as a status and stays in **Settings › Memory** and **Activity** with **Undo**. When something no longer holds, the lead forgets it, and you can undo it from **Settings › Memory** or **Activity**.
 
+A line a person taught a bot changes only on a person's word. While it answers your message, the lead can replace or forget
+it. In a turn nobody asked for (another bot's message, an automation, a wake), the lead only adds lines, and raises the
+change when that person next writes. The [nightly refresh](#memory-refresh) tidies as before, and a line it rewords
+stays that person's.
+
 There are two kinds of memory:
 
 - **Your memory**: how you work, across every bot. Only you can read or edit it.

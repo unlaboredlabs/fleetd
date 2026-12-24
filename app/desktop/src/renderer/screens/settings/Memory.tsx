@@ -10,9 +10,9 @@ import { ChevronDown, ChevronRight, MessageSquareText, Pencil, Trash2 } from "lu
 import { useRef, useState, type ReactNode } from "react";
 import type { ChatMessage, MemoryChange, MemoryFile, MemoryHeld, MemoryNote, MemorySetInput, ProjectRef } from "../../../shared/contracts";
 import { Button, ContextMenu, ContextMenuItem, cx, Field, Input, Text, Textarea, toast, Tooltip } from "../../ui";
-import { useToolQuery } from "../../src/data/react";
+import { useActable, useToolQuery } from "../../src/data/react";
 import { projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import {
   authorWord,
   capState,
@@ -48,6 +48,7 @@ type Target = Omit<MemorySetInput, "text">;
 /** Memory, on a project's Memory: the project's own files. Yours is on You › Your memory. */
 export function Memory({ project }: { project: Scope | null }) {
   const live = useLive();
+  const shown = useShown();
   const [query, setQuery] = useState("");
   // The topic open as its own page in this one's place (ListDetail.tsx), keeping the search for the way back.
   const [opened, setOpened] = useState<string | null>(null);
@@ -65,7 +66,7 @@ export function Memory({ project }: { project: Scope | null }) {
   };
 
   const head = "What the lead remembers about this bot. Edit or delete anything that's wrong.";
-  if (!live) {
+  if (!shown) {
     return (
       <SettingsSection title="Memory" reveal="memory" hint={head}>
         <GroupNote>Not connected. Connect to a workspace to see what its leads remember.</GroupNote>
@@ -178,6 +179,7 @@ export function HeldMemory({ project }: { project: Scope | null }) {
  */
 export function YourMemory() {
   const live = useLive();
+  const shown = useShown();
   const read = useToolQuery("memory_get", {}, { enabled: live });
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -189,7 +191,7 @@ export function YourMemory() {
   const tidy = read.data?.tidied;
   const tidyRun = read.data?.tidyRun;
   const searching = query.trim() !== "";
-  if (!live) {
+  if (!shown) {
     return (
       <SettingsSection>
         <GroupNote>Not connected. Connect to a workspace to see what its leads remember about you.</GroupNote>
@@ -648,6 +650,8 @@ function HeldLines({ project, held }: { project: ProjectRef; held: ReadonlyArray
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [all, setAll] = useState(false);
+  // Kept on screen through a drop, one may be answered by now: none is again until the list is read again.
+  const actable = useActable("memory_get", { projectRef: project });
   // Answered one at a time, in order; the first refusal stops the rest and says why.
   const answer = (hs: ReadonlyArray<MemoryHeld>, keep: boolean) => {
     setBusy(hs.length === 1 ? (hs[0]?.messageId ?? null) : "all");
@@ -676,7 +680,7 @@ function HeldLines({ project, held }: { project: ProjectRef; held: ReadonlyArray
       intro={plural(held.length, "change")}
       aside={
         locked || held.length < 2 ? undefined : (
-          <Button size="sm" variant="primary" disabled={busy !== null} onClick={() => answer(held, true)}>
+          <Button size="sm" variant="primary" disabled={!actable || busy !== null} onClick={() => answer(held, true)}>
             {busy === "all" ? "Keeping…" : `Keep all ${String(held.length)}`}
           </Button>
         )
@@ -685,7 +689,7 @@ function HeldLines({ project, held }: { project: ProjectRef; held: ReadonlyArray
     >
       <ul className={m.entries} aria-label="Waiting for an admin">
         {shown.map((h) => (
-          <HeldLine key={h.messageId} held={h} locked={locked} busy={busy !== null} onAnswer={(keep) => answer([h], keep)} />
+          <HeldLine key={h.messageId} held={h} locked={locked} busy={!actable || busy !== null} onAnswer={(keep) => answer([h], keep)} />
         ))}
         {folds ? (
           <li className={m.more}>

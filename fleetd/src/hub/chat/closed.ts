@@ -4,7 +4,7 @@
 import type { ChatClosed, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { readWorkstream } from "../leads/records.ts";
-import { runWindow } from "../leads/requested.ts";
+import { getRequested, runWindow } from "../leads/requested.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "./index.ts";
 
@@ -26,8 +26,11 @@ export function runClosed(hub: Hub, r: ProjectRef, thread: string, endMs: number
   );
   for (const done of dones) {
     const w = done.w === null ? undefined : readWorkstream(hub.db.conn, done.w);
-    const start = parseMs(w?.createdAt ?? "");
-    if (w === undefined || !sameRef(w.projectRef, r) || start === undefined || done.created_ms < start) continue;
+    if (w === undefined || !sameRef(w.projectRef, r)) continue;
+    const created = parseMs(w.createdAt);
+    if (created === undefined || done.created_ms < created) continue;
+    const requested = getRequested(hub.db, w);
+    const start = requested.basis === "chat" && requested.atMs <= created ? requested.atMs : created;
     const agents = hub.db.all<{ n: number }>(
       `SELECT COUNT(*) AS n FROM tasks WHERE workstream_id = ?1
          AND NOT (json_extract(data, '$.kind') IS 'review' AND COALESCE(json_extract(data, '$.qa'), 0) = 0)`,

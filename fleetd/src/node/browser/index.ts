@@ -397,6 +397,9 @@ function nodeHost(node: Node, broker: () => Broker): BrokerHost {
     vaultFor: vaultFor(home),
     // What a held session's snapshot holds changed: kept again, so even a node that dies takes it over at its start.
     changed: (thread) => broker().keepHeld(thread),
+    // The recording is in this machine's folder, whatever comes of the session's box; one a stop cuts short is ended and
+    // sent by the next node's sweep.
+    answersEarly: true,
     // A hub that doesn't take the word drops the link on a frame it doesn't know: it gets none.
     gone: (sessionId) => {
       const link = node.area("link").current;
