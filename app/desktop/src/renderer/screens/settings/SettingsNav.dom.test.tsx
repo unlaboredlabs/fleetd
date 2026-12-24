@@ -143,12 +143,12 @@ it("opens on the list of pages on a phone, whichever workspace it is on, and on 
   const listed = () => dom.host.querySelector("[data-index-open]") !== null;
   await render("#/settings/general?at=acme", true);
   expect(listed()).toBe(false);
-  await act(async () => dom.root.render(null));
+  act(() => dom.root.render(null));
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PHONE, addEventListener: () => undefined, removeEventListener: () => undefined }));
   for (const [hash, list] of [["#/settings/general", true], ["#/settings/general?at=acme", true], ["#/settings/devices?at=acme", false]] as const) {
     await render(hash, true);
     expect(listed(), hash).toBe(list);
-    await act(async () => dom.root.render(null));
+    act(() => dom.root.render(null));
   }
 });
 
