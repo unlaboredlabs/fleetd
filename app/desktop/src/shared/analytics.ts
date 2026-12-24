@@ -82,7 +82,7 @@ feed files finished first focusProject folds format github globe go hand held hi
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
 libsodium-wrappers live lock machineText mail main map-pin markdown message-square-text model modelChips
 navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
-profiles projectModel projects prose provided providers python queries reach react recorder removal reopen reveal
+profiles projectModel projects projects.module prose provided providers python queries reach react recorder removal reopen reveal
 role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
