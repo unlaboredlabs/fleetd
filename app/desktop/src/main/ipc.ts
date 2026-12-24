@@ -18,7 +18,7 @@ import { cancelGithubConnect, connectGithub } from "./githubConnect";
 import { signInReturn, signInStart } from "./signInReturn";
 import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
 import { applyMenuState } from "./menuState";
-import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
+import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
 import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
@@ -31,6 +31,7 @@ import type { JoinHere } from "../shared/joinHere";
 import { hubOrigin, MacSetup, realMacPorts, signedInPorts } from "./macSetup";
 import { MAC_PERSONAL_PANE_URLS, readMacPersonalPermissions, requestMacPersonalPermission } from "./macPersonalTcc";
 import type { MenuBar } from "./menuBar";
+import type { PersonalComputerController } from "./personalComputer";
 import { fixtureMacPorts } from "./macSetupFixture";
 import { softwareCompositing } from "./compositing";
 import { isOwnPage } from "./security";
@@ -77,6 +78,8 @@ export const registerIpc = (
     macSetupWindow: { show(): void; exit(): void };
     /** The agents' Mac's menu bar icon and its popover. */
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
+    /** "Let bots use this computer" (main/personalComputer.ts). */
+    personalComputer: PersonalComputerController;
     /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
     reportProblem: (details?: string) => void;
     /** Renderer hot updates (renderer-hot.ts), in a release build that takes them. */
@@ -150,30 +153,28 @@ export const registerIpc = (
   handle(IPC.connectionSubmit, (_event, id, request) => submitConnection(request, call(id)));
   handle(IPC.claudeAccountSubmit, (_event, id, request) => submitClaudeAccount(request, call(id)));
   handle(IPC.onePasswordSubmit, (_event, id, request) => submitOnePassword(request, call(id)));
-  // A vault value is shown or copied only once the person proves they're here: Touch ID where this Mac has it, else a
-  // native confirm, which the page can't answer for them.
+  // A vault value is shown or copied only once the person proves they're here (main/vault.ts proveHere): macOS's own
+  // dialog on a Mac, which takes Touch ID or the Mac's password; elsewhere a native confirm the page can't answer.
   const vaultAuthorize = authorizer({
     now: () => Date.now(),
-    authorize: async (what) => {
-      if (process.platform === "darwin" && systemPreferences.canPromptTouchID()) {
-        return systemPreferences.promptTouchID(what).then(
-          () => true,
-          () => false,
-        );
-      }
-      const verb = what.split(" ")[0] ?? "show";
-      const options = {
-        type: "question" as const,
-        buttons: [verb.charAt(0).toUpperCase() + verb.slice(1), "Cancel"],
-        defaultId: 0,
-        cancelId: 1,
-        message: `${what.charAt(0).toUpperCase()}${what.slice(1)}?`,
-        detail: "It's shown for 30 seconds, and a copy leaves the clipboard after a minute. Every reveal is in the vault's activity.",
-      };
-      const win = BrowserWindow.getFocusedWindow();
-      const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
-      return answer.response === 0;
-    },
+    prove: proveHere({
+      platform: process.platform,
+      ownerAuth: (what) => systemPreferences.promptTouchID(what),
+      confirm: async (what) => {
+        const verb = what.split(" ")[0] ?? "show";
+        const options = {
+          type: "question" as const,
+          buttons: [verb.charAt(0).toUpperCase() + verb.slice(1), "Cancel"],
+          defaultId: 0,
+          cancelId: 1,
+          message: `${what.charAt(0).toUpperCase()}${what.slice(1)}?`,
+          detail: "It's shown for 30 seconds, and a copy leaves the clipboard after a minute. Every reveal is in the vault's activity.",
+        };
+        const win = BrowserWindow.getFocusedWindow();
+        const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
+        return answer.response === 0;
+      },
+    }),
   });
   handle(IPC.vaultSave, (_event, id, request) => saveVaultItem(request, call(id)));
   handle(IPC.vaultReveal, (_event, id, request) => revealVaultItem(request, call(id), vaultAuthorize, id));
@@ -272,6 +273,17 @@ export const registerIpc = (
   handle(IPC.menuBarFit, (_event, height) => frame.menuBar.fit(height));
   handle(IPC.menuBarHide, () => frame.menuBar.hide());
   handle(IPC.menuBarMenu, () => frame.menuBar.showMenu());
+  handle(IPC.personalComputerState, (_event, id) => frame.personalComputer.snapshot(id));
+  handle(IPC.personalComputerEnable, (_event, id) => frame.personalComputer.enable(id));
+  handle(IPC.personalComputerDisable, (_event, id) => frame.personalComputer.disable(id));
+  handle(IPC.personalComputerStop, (_event, id, runId) => frame.personalComputer.stop(id, runId));
+  handle(IPC.personalComputerActive, () => frame.personalComputer.active());
+  frame.personalComputer.onChange((id, snapshot) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerChanged, id, snapshot);
+  });
+  frame.personalComputer.onActiveChange((active) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerActiveChanged, active);
+  });
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
   handle(IPC.softwareCompositing, compositesInSoftware);

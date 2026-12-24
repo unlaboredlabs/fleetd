@@ -120,8 +120,8 @@ The [vault](/docs/vault) keeps logins, cards, addresses and variables encrypted 
   uses it.
 - **Filled, never shown.** Agents fill a login only on that login's own sites, and a card only at a checkout they
   recorded first. They have no tool to show, change or delete an item. Fills are limited in how often they can happen, and logged, never with a value.
-- **Revealed only by people.** An item's creator or an admin can reveal it, behind Touch ID, Face ID or a system
-  confirm, at most 30 times an hour.
+- **Revealed only by people.** An item's creator or an admin can reveal it, behind Touch ID or the Mac's password, the
+  phone's Face ID, fingerprint or passcode, or a confirmation on other computers, at most 30 times an hour.
 - **Its limit.** An agent on the workspace's machine can read the root key file and the database, so the whole vault. Run
   agents on other machines if that matters to you.
 
@@ -168,7 +168,9 @@ files on that computer as your OS user, without a card per command.
   `fleetd machine add` read a release's build and its checksums out of files signed with fleetd's updates key
   ([Signed files](/docs/releases#signed)), and refuse any download that doesn't match them. A release without those
   files, or with ones another key signed, installs nothing.
-- **Installs are checksummed.** The installer refuses any file that doesn't match the release's `SHA256SUMS`.
+- **The install line takes only a release fleetd has signed.** The installer reads the release's build and checksums
+  out of the same signed file, checked against the certificates in the script itself, and refuses any download that
+  doesn't match them.
 - **Models only through `claude`.** fleetd never calls a model API itself.
 
 ## On fleetd cloud {#cloud}

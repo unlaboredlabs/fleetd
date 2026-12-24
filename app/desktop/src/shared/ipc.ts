@@ -348,7 +348,7 @@ export type OnePasswordRequest = z.infer<typeof OnePasswordRequest>;
 const VaultId = z.string().regex(/^V[0-9a-f]{32}$/u);
 /** A field's name as a kind has it: `password`, `number`, `postalCode`. */
 const VaultField = z.string().regex(/^[a-zA-Z0-9]{1,32}$/u);
-/** What an item is called in Touch ID's prompt and the confirm: "Amazon's password", its label and a field's name. */
+/** What an item is called in the computer's own check (main/vault.ts proveHere): "Amazon's password", its label and a field's name. */
 const VaultLabel = z.string().min(1).max(200);
 /** The hub's longest item label (vault fields.ts LABEL_MAX). */
 const VAULT_LABEL_MAX = 120;
@@ -376,7 +376,7 @@ export const VaultSaveRequest = z.strictObject({
 });
 export type VaultSaveRequest = z.infer<typeof VaultSaveRequest>;
 
-/** Some of an item's fields to show, after Touch ID or a confirm naming `label`. */
+/** Some of an item's fields to show, after the computer's own check, which names `label`. */
 export const VaultRevealRequest = z.strictObject({ itemId: VaultId, label: VaultLabel, fields: z.array(VaultField).min(1).max(12) });
 export type VaultRevealRequest = z.infer<typeof VaultRevealRequest>;
 export type VaultRevealOutcome = { readonly ok: true; readonly fields: Record<string, string> } | { readonly ok: false; readonly error: HubError };
@@ -584,6 +584,11 @@ export const REQUESTS = {
   [IPC.menuBarFit]: z.tuple([z.number().int().min(80).max(4000)]),
   [IPC.menuBarHide]: none,
   [IPC.menuBarMenu]: none,
+  [IPC.personalComputerState]: z.tuple([HubId]),
+  [IPC.personalComputerEnable]: z.tuple([HubId]),
+  [IPC.personalComputerDisable]: z.tuple([HubId]),
+  [IPC.personalComputerStop]: z.tuple([HubId, z.string().min(1).max(1024)]),
+  [IPC.personalComputerActive]: none,
   [IPC.projectsPickFolder]: none,
   [IPC.projectsReadDrop]: z.tuple([DropPath]),
   [IPC.softwareCompositing]: none,

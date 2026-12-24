@@ -28,6 +28,7 @@ import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, parseHash, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
+import { PersonalComputerLine } from "./PersonalComputerLine";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
@@ -506,6 +507,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 <RestartLine />
               </Suspense>
             ) : null}
+            {chrome ? <PersonalComputerLine /> : null}
             {chrome ? <ConnectionBanner /> : null}
             {chrome && movedBanner ? (
               <Suspense fallback={null}>

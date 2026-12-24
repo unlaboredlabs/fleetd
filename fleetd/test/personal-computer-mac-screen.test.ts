@@ -188,7 +188,7 @@ function setupRig() {
         reconnectBaseMs: 50,
         reconnectMaxMs: 200,
         ...(macScreen ? { macScreen } : {}),
-        onState: (s) => activeStates.push(s.active),
+        onState: (s) => activeStates.push(s.runs[0] ?? null),
         onPermissionNeeded: (info) => permissionPrompts.push(info),
       },
     );

@@ -601,7 +601,7 @@ test("after a yes: an event goes without the visitor's address, a replay with Po
   assert.deepEqual(sent, [
     ["https://eu.i.posthog.com/i/v0/e/", "POST", { "content-type": "application/json" }],
     ["https://eu.i.posthog.com/s/?compression=gzip-js&ver=1.467.13", "POST", { "content-type": "text/plain" }],
-    ["https://eu-assets.i.posthog.com/array/phc_abc123/config", undefined, undefined],
+    ["https://eu-assets.i.posthog.com/array/phc_abc123/config", undefined, { origin: "https://fleetd.sh" }],
   ]);
 
   for (const [status, ...request] of [
