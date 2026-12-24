@@ -120,8 +120,9 @@ async function check(hub: Hub, r: ProjectRef, threadId: string, action: Paramete
       today: isoMs(hub.clock.now()).slice(0, 10),
     };
     const verdict = await judge(hub, checkerSeams(hub).turn, r, undefined, settings, action, context);
-    // Their own word may allow it: no card before the turn that has it.
-    const own = "note" in verdict && verdict.note.verdict === "ask" ? ownTurn(hub, r, threadId) : undefined;
+    // Their own word may allow it, whatever was asked or blocked without it: no card before the turn that has it. Only
+    // the fixed floors, which nobody's word opens, block at once.
+    const own = "note" in verdict && verdict.note.verdict !== "go" && floor(action) === undefined ? ownTurn(hub, r, threadId) : undefined;
     return own ? { later: `${own.message} ${own.fix}` } : verdict;
   } catch (error) {
     return { note: { verdict: "ask", reason: clip(`the checker couldn't run: ${(error as Error).message}`, 300) } };
