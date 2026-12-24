@@ -1,13 +1,15 @@
 // The waits a person has inside the web app, timed click by click in Google Chrome against a made-up workspace that
 // answers late: `node perf/waits.ts --dir <out/web of a build>` after `pnpm build:web` and `pnpm fixtures`. Run it on
 // two builds for a before and an after.
-//   node perf/waits.ts [--dir out/web] [--rtt 45] [--runs 3] [--mbit 0] [--rest 0] [--only settings,pages,panel,history,menu,pr,approve] [--old-hub] [--shot <path prefix>] [--dark]
+//   node perf/waits.ts [--dir out/web] [--rtt 45] [--runs 3] [--mbit 0] [--up 0] [--loss 0] [--rest 0] [--only settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub] [--old-hub] [--shot <path prefix>] [--dark]
 // Every file and every answer waits --rtt; GitHub's reads in pr_get, pr_files and pr_diff wait GITHUB on top, kept for
 // the next read as the workspace keeps them. --old-hub: a workspace without names_get that reads a pull request's files
-// after its detail. --rest: how long the pointer rests on what it presses first. A step's time runs from the press to the
+// after its detail. --up: the line's speed for what the app sends, in Mbit/s; --loss: the share of frames, in percent, held
+// back as a lost packet holds them, with all behind them. --rest: how long the pointer rests on what it presses first. A step's time runs from the press to the
 // frame its words are on screen; `calls` counts what it asked.
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { chromium, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 const desktopDir = path.resolve(import.meta.dirname, "..");
@@ -19,17 +21,28 @@ const arg = (name: string, fallback: string) => {
 const WEB = path.resolve(arg("dir", path.join(desktopDir, "out", "web")));
 const RTT = Number(arg("rtt", "45"));
 const RUNS = Number(arg("runs", "3"));
-const ONLY = arg("only", "settings,pages,panel,history,menu,pr,approve").split(",");
+const ONLY = arg("only", "settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub").split(",");
 /** The line's speed in Mbit/s; 0, no limit. */
 const MBIT = Number(arg("mbit", "0"));
+const UP = Number(arg("up", "0"));
+const LOSS = Number(arg("loss", "0")) / 100;
 const REST = Number(arg("rest", "0"));
 const OLD_HUB = args.includes("--old-hub");
 const SHOT = arg("shot", "");
 /** How long GitHub takes for a pull request's detail and for its files, and the workspace to carry an approval out. */
 const GITHUB = { detail: 520, files: 380 };
 const APPROVE = 900;
+/**
+ * What a file's calls took fleetd cloud on 24 December 2026: each piece, a put, and each kept piece the put reads back
+ * (a 3 MB picture in six pieces and a put took 7.4 s, its first piece and the rest in one put 2.0 s, one put 1.1 s).
+ */
+const FILE_CALLS = { piece: 650, put: 900, kept: 450 };
+/** A lost packet is sent again after about this long. */
+const LOST_MS = 300;
 /** An order's own read carries its whole record: 1,330 KB for 137 orders and 138 agents on a seeded workspace (test/hub_seed.ts). */
 const ORDER_BYTES = 9000;
+/** The pull request whose repository the workspace can't read. */
+const NO_GITHUB = 230;
 /** The approval the workspace refuses. */
 const REFUSED = "Q124";
 const ORIGIN = "https://standin.test";
@@ -54,7 +67,7 @@ const BOT = { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ff
 const CHAT = `#/project/${BOT.machineId}/${BOT.projectId}`;
 const ok = (output: unknown): Outcome => ({ ok: true, output });
 /** A call's input: only the fields the made-up workspace reads. */
-interface Input { readonly taskId?: string; readonly workstreamId?: string; readonly number?: number; readonly requestId?: string; readonly ids?: readonly string[] }
+interface Input { readonly taskId?: string; readonly workstreamId?: string; readonly number?: number; readonly requestId?: string; readonly ids?: readonly string[]; readonly uploadId?: string; readonly dataB64?: string }
 
 /** History: 50 rows a page, each naming an agent and an order the board no longer has. */
 const EVENTS = Array.from({ length: 50 }, (_, i) => ({
@@ -82,15 +95,54 @@ const github = () => {
 const FILE = { path: "src/pay.ts", status: "modified", additions: 2, deletions: 1, diffLines: 4 };
 const DIFF = { lines: [{ kind: "hunk", text: "@@ -1,2 +1,3 @@" }, { kind: "del", old: 1, text: "charge(order);" }, { kind: "add", new: 1, text: "if (order.paid) return;" }, { kind: "add", new: 2, text: "charge(order);" }], total: 4 };
 
+/** A picture of about 3 MB that a browser draws: 1000 by 1000 pixels, kept uncompressed. */
+const picture = () => {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([size, body, crc]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(1000, 0);
+  head.writeUInt32BE(1000, 4);
+  head.set([8, 2], 8);
+  const rows = Buffer.alloc(3001 * 1000, 120);
+  for (let y = 0; y < 1000; y++) rows[y * 3001] = 0;
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(rows, { level: 0 })), chunk("IEND", Buffer.alloc(0))]);
+};
+
 interface Ask { readonly tool: string; readonly input: Input; readonly at: number }
 
-function workspace(fixture: Fixture, asked: Ask[]) {
+/** The line to a made-up workspace: `dead` once what is open stops answering without closing; each new link, as it is dialled and as its first frames land. */
+class Line {
+  opened = 0;
+  dead = 0;
+  dialled: number[] = [];
+  ready: number[] = [];
+}
+
+function workspace(fixture: Fixture, asked: Ask[], line: Line, only: string) {
   const gh = github();
+  let kept = 0;
   const found = (tool: string, input: Input) => fixture.calls.find((c) => c.tool === tool && (c.input === undefined || matches(c.input, input)))?.outcome;
   const answer = async (tool: string, input: Input): Promise<Outcome> => {
     if (tool === "names_get" && !OLD_HUB) return ok({ names: (input.ids ?? []).map((id) => ({ id, projectRef: BOT, title: `Past work ${id}` })) });
     if (tool === "task_get" && /^T7\d{3}$/u.test(input.taskId ?? "")) return ok({ task: { taskId: input.taskId, projectRef: BOT, title: `Past work ${input.taskId}`, kind: "write", state: "done" } });
     if (tool === "order_get" && /^W8\d{3}$/u.test(input.workstreamId ?? "")) return ok({ order: { workstreamId: input.workstreamId, projectRef: BOT, title: `Past work ${input.workstreamId}`, state: "done", record: "x".repeat(ORDER_BYTES) } });
+    if (tool === "attachment_part") {
+      await new Promise((r) => setTimeout(r, FILE_CALLS.piece));
+      kept++;
+      return ok({ uploadId: "up-1" });
+    }
+    if (tool === "attachment_put") {
+      await new Promise((r) => setTimeout(r, FILE_CALLS.put + kept * FILE_CALLS.kept));
+      kept = 0;
+      return ok({ attachmentId: "F900", bytes: 3_000_000 });
+    }
+    if (tool === "chat_mentions") return ok({ bots: [{ ...BOT, title: "Billing" }], people: [] });
+    if (only === "nogithub" && (tool === "pr_files" || tool === "pr_diff")) return { ok: false, error: { code: "failed", message: "GitHub isn't connected: an admin connects it in Connections." } };
     if (tool === "events_list") return ok({ events: EVENTS, more: false });
     if (tool === "pr_get") await gh.detail(input.number ?? 0);
     if (tool === "pr_files" || tool === "pr_diff") {
@@ -110,14 +162,24 @@ function workspace(fixture: Fixture, asked: Ask[]) {
     }
     return found(tool, input) ?? { ok: false, error: { code: "not_found", message: `no answer for ${tool}` } };
   };
-  return (ws: WebSocketRoute) => {
+  return async (ws: WebSocketRoute) => {
+    const link = ++line.opened;
+    const dead = () => link <= line.dead;
+    line.dialled.push(performance.now());
+    // The connection, its encryption and its upgrade: a round trip each.
+    await new Promise((r) => setTimeout(r, 3 * RTT));
     // A round trip late, and after what is already on the line.
     let free = 0;
+    let upFree = 0;
     const send = (frame: object) => {
       const text = JSON.stringify(frame);
       const now = performance.now();
-      free = Math.max(free, now) + (MBIT === 0 ? 0 : (text.length * 8) / (MBIT * 1000));
-      setTimeout(() => { try { ws.send(text); } catch { /* closed */ } }, free - now + RTT);
+      free = Math.max(free, now) + (MBIT === 0 ? 0 : (text.length * 8) / (MBIT * 1000)) + (Math.random() < LOSS ? LOST_MS : 0);
+      setTimeout(() => {
+        if (dead()) return;
+        if (line.ready.length < link) line.ready.push(performance.now());
+        try { ws.send(text); } catch { /* closed */ }
+      }, free - now + RTT);
     };
     const replay = () => {
       for (const frame of fixture.frames) {
@@ -126,11 +188,19 @@ function workspace(fixture: Fixture, asked: Ask[]) {
         else if (frame.t === "live") send({ t: "live", ...(frame["frame"] as object) });
       }
     };
-    const ready = () => send({ t: "ready", protocol: 1, features: OLD_HUB ? [] : ["names"] });
+    const ready = () => send({ t: "ready", protocol: 1, features: ["chat_mentions", ...(OLD_HUB ? [] : ["names"])] });
     ready();
     replay();
     let early: "auth" | "snapshot" | "none" = "auth";
     ws.onMessage((data) => {
+      const now = performance.now();
+      upFree = Math.max(upFree, now) + (UP === 0 ? 0 : (data.length * 8) / (UP * 1000));
+      // In order, once the line has carried it.
+      if (upFree > now) setTimeout(() => { heard(data); }, upFree - now);
+      else heard(data);
+    });
+    const heard = (data: string | Buffer) => {
+      if (dead()) return;
       const frame = JSON.parse(String(data)) as { t: string; id?: string; tool?: string; input?: Input };
       const was = early;
       early = was === "auth" && frame.t === "auth" ? "snapshot" : "none";
@@ -142,7 +212,7 @@ function workspace(fixture: Fixture, asked: Ask[]) {
         asked.push({ tool: frame.tool ?? "", input: frame.input ?? {}, at: Date.now() });
         void answer(frame.tool ?? "", frame.input ?? {}).then((out) => send(out.ok ? { t: "result", id: frame.id, output: out.output } : { t: "error", id: frame.id, ...out.error }));
       }
-    });
+    };
   };
 }
 
@@ -152,9 +222,10 @@ const TEAMS = ["Perf", "Shop", "Studio", "Lab"].map((name, i) => ({ id: `team_${
 const errors = new Set<string>();
 const browser = await chromium.launch({ channel: "chrome" });
 
-async function open(fixture: string, hash: string, teams = 1, width = 1360) {
+async function open(fixture: string, hash: string, teams = 1, width = 1360, only = "") {
   const context = await browser.newContext({ viewport: { width, height: 860 }, deviceScaleFactor: SHOT === "" ? 1 : 2, serviceWorkers: "block", colorScheme: args.includes("--dark") ? "dark" : "light" });
   const asked: Ask[] = [];
+  const line = new Line();
   const data = load(fixture);
   await context.route(`${ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -166,7 +237,7 @@ async function open(fixture: string, hash: string, teams = 1, width = 1360) {
     const from = at ?? path.join(WEB, "index.html");
     return route.fulfill({ body: fs.readFileSync(from), contentType: TYPES[path.extname(from)] ?? "application/octet-stream" });
   });
-  await context.routeWebSocket(/\/t\/team_\d+\/app/u, workspace(data, asked));
+  await context.routeWebSocket(/\/t\/team_\d+\/app/u, workspace(data, asked, line, only));
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => void errors.add(e.message.slice(0, 400)));
@@ -174,7 +245,7 @@ async function open(fixture: string, hash: string, teams = 1, width = 1360) {
   // Everything the app loads by itself once idle has loaded: what is timed is what a person's press waits for.
   await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the bot"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 20_000 });
   await page.waitForTimeout(1200);
-  return { page, asked, close: () => context.close() };
+  return { page, asked, line, close: () => context.close() };
 }
 
 /** What a step waits for: every one of `words` inside `within` with `heading` as its title, and nothing of it busy unless `partly`. */
@@ -188,7 +259,7 @@ async function time(page: Page, asked: Ask[], act: () => Promise<unknown>, goals
     const w = window as unknown as { __wait: Promise<{ shown: number | null; last: number }[]> };
     let from = 0;
     const press = () => (from ||= performance.now());
-    for (const kind of ["pointerdown", "keydown", "hashchange"]) window.addEventListener(kind, press, { capture: true, once: true });
+    for (const kind of ["pointerdown", "keydown", "hashchange", "change"]) window.addEventListener(kind, press, { capture: true, once: true });
     w.__wait = new Promise((resolve) => {
       const seen = goals.map(() => ({ shown: null as number | null, last: 0, was: "" }));
       const frame = () => {
@@ -222,6 +293,7 @@ async function time(page: Page, asked: Ask[], act: () => Promise<unknown>, goals
 
 /** A mouse that comes from elsewhere and presses after --rest: at 0, no rest over the button for a read-ahead to use. */
 const press = async (page: Page, at: Locator) => {
+  await at.waitFor();
   const box = await at.boundingBox();
   if (box === null) throw new Error("not on screen");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -300,6 +372,14 @@ const suites: Record<string, () => Promise<void>> = {
     await time(page, asked, () => press(page, row(229)), [pr("PR opens, again", changes)]);
     await close();
   },
+  async prnow() {
+    // Changes pressed the moment the pull request has shown, not after a look at it.
+    const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`);
+    await press(page, page.locator('#project-panel a[data-pr="229"]').first());
+    await page.waitForFunction(() => document.querySelector("[data-screen^='prs.detail']")?.querySelector("[aria-busy=true]") === null);
+    await time(page, asked, () => press(page, page.locator("[data-changes]")), [{ step: "PR Changes tab, at once", within: "[data-screen^='prs.detail']", words: ["charge(order);"] }]);
+    await close();
+  },
   async approve() {
     const { page, asked, close } = await open("inline-asks", CHAT);
     const answer = async (id: string, step: string) => {
@@ -323,6 +403,50 @@ const suites: Record<string, () => Promise<void>> = {
     if (refused.includes("Approved") || !refused.includes("Approve")) throw new Error(`a refused approval must be open again: ${refused}`);
     await close();
   },
+  async attach() {
+    const { page, asked, close } = await open("showcase-hero", CHAT);
+    const file = { name: "photo.png", mimeType: "image/png", buffer: picture() };
+    await time(page, asked, () => page.locator("input[type=file]").first().setInputFiles(file), [{ step: "3 MB picture attached", within: "[data-composer] [data-attached]:not([data-uploading]):not(:has([aria-label^='Try ']))", partly: true }], UP > 0 ? 60_000 : 12_000);
+    await shot(page, "attach");
+    await close();
+  },
+  async mention() {
+    const { page, asked, close } = await open("showcase-hero", CHAT);
+    await press(page, page.locator("[data-composer] textarea"));
+    await page.waitForTimeout(400);
+    await time(page, asked, () => page.keyboard.press("@"), [{ step: "@ list, first", within: "[data-mention-picker]", words: ["Billing"] }]);
+    await shot(page, "mention");
+    await close();
+  },
+  async dead() {
+    const { page, line, close } = await open("showcase-hero", CHAT);
+    const back = async () => {
+      const at = performance.now();
+      const links = line.opened;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page.waitForTimeout(8000);
+      return { at, links, dialled: line.dialled[links], ready: line.ready[links] };
+    };
+    // A good link, however late it answers, is kept.
+    const good = await back();
+    took.set("Good link, window back: links dialled", [...(took.get("Good link, window back: links dialled") ?? []), { shown: 0, last: 0, calls: line.opened - good.links }]);
+    line.dead = line.opened;
+    const lost = await back();
+    const ms = (t: number | undefined) => (t === undefined ? null : t - lost.at);
+    for (const [step, t] of [["Dead link, window back: noticed", lost.dialled], ["Dead link, window back: live again", lost.ready]] as const)
+      took.set(step, [...(took.get(step) ?? []), { shown: ms(t), last: ms(t) ?? 0, calls: line.opened - lost.links }]);
+    await close();
+  },
+  async nogithub() {
+    const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`, 1, 1360, "nogithub");
+    const row = page.locator(`#project-panel a[data-pr="${String(NO_GITHUB)}"]`).first();
+    await row.waitFor();
+    await press(page, row);
+    await page.waitForTimeout(1500);
+    await time(page, asked, () => press(page, page.locator("[data-changes]")), [{ step: "Changes, GitHub not connected", within: "[data-screen^='prs.detail']", words: ["Couldn’t load the changed files."], partly: true }], 6000);
+    await shot(page, "nogithub");
+    await close();
+  },
 };
 
 for (let run = 0; run < RUNS; run++) await Promise.all(ONLY.map(async (name) => { await suites[name]?.(); }));
@@ -333,5 +457,5 @@ const mid = (xs: readonly (number | null)[]) => {
   const at = [...xs].map((x) => x ?? Infinity).sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? NaN;
   return Number.isFinite(at) ? String(Math.round(at)) : "never";
 };
-console.log(`${WEB}, ${OLD_HUB ? "a workspace without names_get" : "a workspace with names_get"}, ${String(RTT)} ms a round trip, ${String(RUNS)} runs, ${String(REST)} ms over it first: median ms shown / last change, calls`);
+console.log(`${WEB}, ${UP > 0 ? `${String(UP)} Mbit/s up, ` : ""}${LOSS > 0 ? `${String(LOSS * 100)}% lost, ` : ""}${OLD_HUB ? "a workspace without names_get" : "a workspace with names_get"}, ${String(RTT)} ms a round trip, ${String(RUNS)} runs, ${String(REST)} ms over it first: median ms shown / last change, calls`);
 for (const [step, runs] of took) console.log(`${step.padEnd(38)} ${mid(runs.map((r) => r.shown)).padStart(6)} / ${mid(runs.map((r) => r.last)).padStart(5)}  ${mid(runs.map((r) => r.calls)).padStart(4)}`);
