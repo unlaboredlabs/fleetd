@@ -28,6 +28,8 @@ pub struct State {
     pub more: bool,
     /// What is typed and not sent, by bot, as the composers show it.
     pub drafts: BTreeMap<BotId, String>,
+    /// Search and the sheet of shortcuts, over the window.
+    pub palette: crate::screens::palette::Palette,
     /// The menu that is open, over everything.
     pub menu: Option<crate::kit::Menu>,
     /// What just happened, said once at the window's corner.

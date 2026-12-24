@@ -14,6 +14,7 @@ use link::model::{BotId, HIDDEN, Section};
 use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 
 use crate::State;
+use crate::screens::palette::Uses;
 use crate::screens::{self, Screen};
 use crate::theme;
 pub(crate) use list::{bot_menu_under, mood};
@@ -29,6 +30,8 @@ pub struct Shell {
     pub folded: BTreeMap<String, bool>,
     /// Light, dark, or the system's.
     pub look: ColorScheme,
+    /// What was run from the palette: the most used comes first.
+    pub uses: Uses,
     /// The clock, held still for pictures.
     pub now: Option<i64>,
     /// The rows as they were when the pointer came over them.
@@ -59,6 +62,7 @@ impl Default for Shell {
             compact: false,
             folded: BTreeMap::new(),
             look: ColorScheme::System,
+            uses: Uses::new(),
             now: None,
             held: None,
             jump: false,
@@ -90,6 +94,10 @@ impl Shell {
     /// What outlives the window, as text for a file.
     pub fn saved(&self) -> String {
         let folded = self.folded.iter();
+        let uses = self.uses.iter().fold(Obj::new(), |all, (id, (n, last))| {
+            let one = Obj::new().num("count", *n).num("last", *last as u64);
+            all.raw(id, &one.end())
+        });
         Obj::new()
             .num("width", self.width as u64)
             .bool("closed", self.closed)
@@ -109,6 +117,7 @@ impl Shell {
                     .fold(Obj::new(), |all, (id, yes)| all.bool(id, *yes))
                     .end(),
             )
+            .raw("uses", &uses.end())
             .end()
     }
 
@@ -135,6 +144,15 @@ impl Shell {
             .flatten()
             .filter_map(|(id, yes)| Some((id.into(), yes.bool()?)))
             .collect();
+        let uses = saved.get("uses").and_then(Json::entries);
+        let one = |(id, one): (_, Json)| {
+            let num = |key| one.get(key).and_then(Json::f64);
+            Some((
+                String::from(id),
+                (num("count")? as u64, num("last")? as i64),
+            ))
+        };
+        self.uses = uses.into_iter().flatten().filter_map(one).collect();
     }
 
     fn fold(&mut self, section: &str) {
@@ -231,6 +249,7 @@ mod tests {
         let mut left = Shell::default();
         (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
         left.fold("one");
+        left.uses.insert("bot:devbox/a".into(), (3, 7));
         let mut back = Shell::default();
         back.restore("nothing a sidebar wrote");
         back.restore(&left.saved());

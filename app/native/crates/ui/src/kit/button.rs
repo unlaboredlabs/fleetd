@@ -22,6 +22,8 @@ pub struct Button {
     label: String,
     kind: Kind,
     icon: Option<&'static Icon>,
+    /// Its shortcut, as shown.
+    keys: Option<String>,
     press: TxHandler,
     busy: bool,
     disabled: bool,
@@ -63,6 +65,7 @@ impl Button {
             label: label.into(),
             kind,
             icon: None,
+            keys: None,
             press: press.into_tx_handler(),
             busy: false,
             disabled: false,
@@ -93,6 +96,11 @@ impl Button {
         self
     }
 
+    pub fn keys(mut self, keys: Option<String>) -> Self {
+        self.keys = keys;
+        self
+    }
+
     pub fn build(self) -> El {
         let t = self.t;
         let off = self.disabled || self.busy;
@@ -120,6 +128,7 @@ impl Button {
         }
         el = el
             .child(label)
+            .children(self.keys.map(|k| super::keycap(t, &k)))
             .role("button")
             .focusable(true)
             .label(self.label)

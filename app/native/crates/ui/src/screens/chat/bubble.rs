@@ -70,11 +70,12 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         let who = who(s, m, l);
         out = out.child(
             row()
+                .max_w(l.wide)
                 .items_center()
                 .gap(4.0)
                 .mb(1.0)
                 .child(who.face)
-                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate())
+                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate().min_w(0.0))
                 .a11y_hidden(),
         );
     }
@@ -149,7 +150,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let (words, quote) = about(m, p.part);
     let key = super::keys::name(p.key, p.part);
     let menu_quote = quote.clone();
-    let body = body
+    let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
         .focusable(true)
         .tab_index(-1)
@@ -518,13 +519,17 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 /// A line of the hub's own, centred and quiet.
 pub fn event(m: &Message, l: &Look) -> El {
     let t = l.t;
+    let words = match m.text.trim() {
+        "" => "A request this app can't show yet. Answer it in today's fleetd app.",
+        words => words,
+    };
     row()
         .w_full()
         .pt(16.0)
         .justify_center()
         .gap(8.0)
         .child(
-            text(m.text.clone())
+            text(words.to_string())
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(t.quiet)
                 .wrap()
@@ -532,7 +537,7 @@ pub fn event(m: &Message, l: &Look) -> El {
                 .max_w(480.0),
         )
         .child(
-            text(words::clock(m.at, l.h24))
+            text(crate::words::clock(m.at, l.h24))
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))
                 .color(t.faint)
                 .nowrap(),

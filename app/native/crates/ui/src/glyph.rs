@@ -104,6 +104,11 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
         Glyph::Paused => t.quiet,
         Glyph::Failed => t.danger,
     };
+    glyph_in(color, glyph, seed, cell)
+}
+
+/// The same in a colour of its own.
+pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
     let side = 3.0 * cell + 2.0;
     let phase = seed.bytes().fold(7, |h, b| (h * 31 + usize::from(b)) % 997) % 4;
     if !matches!(
@@ -112,7 +117,8 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
     ) {
         return canvas(drawn(Shape::new(), (glyph, phase, cell), color, None)).size(side, side);
     }
-    let key = (glyph, phase, cell.to_bits(), t.dark);
+    let hue = [color.r, color.g, color.b, color.a].map(f32::to_bits);
+    let key = (glyph, phase, cell.to_bits(), hue);
     let shape = STAGE.with_borrow_mut(|s| {
         let beat = (!s.calm).then_some(s.beat);
         s.marks
@@ -145,7 +151,7 @@ struct Mark {
 
 #[derive(Default)]
 struct Stage {
-    marks: BTreeMap<(Glyph, usize, u32, bool), Mark>,
+    marks: BTreeMap<(Glyph, usize, u32, [u32; 4]), Mark>,
     beat: u64,
     calm: bool,
 }
