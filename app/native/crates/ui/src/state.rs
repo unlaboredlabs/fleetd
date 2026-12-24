@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
 use link::model::{Bot, BotId, Command, Conn, Event, Machine, Message, Person, Section, Workspace};
+use rune::Tx;
 
 use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
@@ -162,6 +163,15 @@ impl State {
         }
     }
 
+    /// What the link says while the window is open: a message that comes last rises into its place, and the ones above
+    /// it make room. Without a word nothing moves that no press moved.
+    pub fn hear(&mut self, event: Event, tx: &mut Tx) {
+        self.apply(event);
+        if std::mem::take(&mut self.screens.chat.arrived) {
+            tx.animated();
+        }
+    }
+
     /// Asks for a person's or a bot's picture, the first time they are met.
     fn meet(&mut self, picture: Option<String>) {
         if let Some(ask) = self.screens.chat.pictures.unmet(picture.as_ref()) {
@@ -189,7 +199,10 @@ impl State {
         let sent = self.messages.partition_point(|m| m.seq != 0);
         match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
-            Err(i) => self.messages.insert(i, message),
+            Err(i) => {
+                self.screens.chat.arrived |= i == sent;
+                self.messages.insert(i, message);
+            }
         }
     }
 }

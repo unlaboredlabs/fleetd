@@ -250,7 +250,7 @@ pub fn heard(s: &mut State, event: Event, tx: &mut Tx) {
             release(s, tx);
         }
         event => {
-            s.apply(event);
+            s.hear(event, tx);
             settle(s, tx);
         }
     }

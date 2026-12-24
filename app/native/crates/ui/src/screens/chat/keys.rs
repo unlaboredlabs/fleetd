@@ -128,7 +128,7 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     };
     if let Some((m, part)) = to {
         let id = rows::key(m);
-        tx.scroll_into_view(format!("row.{id}"));
+        tx.scroll_into_view(s.screens.chat.row_of(id));
         tx.focus_when_shown(name(id, part), true);
     }
     true

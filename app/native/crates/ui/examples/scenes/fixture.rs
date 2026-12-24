@@ -224,7 +224,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let since = (now - *start.get_or_insert(now)) * 1000.0;
         let due = later.iter().take_while(|(t, _)| *t <= since).count();
         for (_, event) in later.drain(..due) {
-            s.apply(event);
+            s.hear(event, tx);
         }
         if let Some((t, _)) = later.first() {
             let wait = std::time::Duration::from_secs_f64((t - since) / 1000.0);
