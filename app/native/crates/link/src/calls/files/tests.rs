@@ -374,6 +374,13 @@ impl Desk<Area> for Busy {
     fn address(&self) -> &str {
         "http://devbox:4790"
     }
+    fn home(&self) -> &std::path::Path {
+        std::path::Path::new("/nowhere")
+    }
+    fn keep(&mut self, _: &str, _: &str) {}
+    fn kept(&self, _: &str) -> Option<String> {
+        None
+    }
     fn later(&mut self, _: Duration, _: Tag) {}
     fn aside(&mut self, _: &str, run: Box<dyn FnOnce() -> Tag + Send>) {
         let (send, end) = channel();
