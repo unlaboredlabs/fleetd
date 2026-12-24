@@ -138,7 +138,10 @@ impl State {
                 }
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
-                self.screens.chat.page(&messages, unread);
+                if self.screens.chat.page(&messages, unread) {
+                    let why = "The older messages didn’t load.";
+                    self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
+                }
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
             }
