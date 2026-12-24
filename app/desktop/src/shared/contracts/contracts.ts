@@ -1604,6 +1604,11 @@ export type ArtifactsListOutput = {
  * it; an agent's message never does. A command that needs approval still goes through `gated_run`.
  */
 export type AskBlock = {
+  /**
+   * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
+   * the card says so and the lead is woken; no answer is sent.
+   */
+  connect?: "google" | "notion" | "paper";
   options?: string[];
   question: string;
 };
@@ -3447,6 +3452,8 @@ export type ChatPart = {
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
+  /** An ask whose service was connected; `dismissed` is set with it. */
+  connected?: boolean;
   dismissed?: boolean;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */

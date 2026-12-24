@@ -47,6 +47,7 @@ import { leadEventsRef } from "../leads/start_retry.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
+import { mcpServers } from "../mcp_servers/index.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
 import { writer as writerName } from "../people/store.ts";
@@ -1218,8 +1219,15 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
+/** The chat's asks for a service's Connect button go once this bot has it: now, or already as the ask landed. */
+export function settleConnects(hub: Hub, { machineId, projectId }: ProjectRef): void {
+  const r = { machineId, projectId };
+  if (chat(hub).settleConnects(r, (service) => mcpServers(hub).connected(r, service).length > 0)) state(hub, r);
+}
+
 /** A lead's reply is final: a block in it that didn't show wakes the lead to fix it; one that showed otherwise than written, with its next wake. */
-function unshown(hub: Hub, r: ProjectRef, text: string): void {
+function unshown(hub: Hub, r: ProjectRef, { text, parts }: ChatMessage): void {
+  if (parts?.some((p) => p.block?.kind === "ask" && p.block.connect !== undefined)) settleConnects(hub, r);
   const told = unshownBlocks(text);
   if (told !== undefined) leads(hub).wakes.trigger(r, { kind: "line", line: told.failed ? "event" : "quiet", text: told.line });
 }
@@ -1287,7 +1295,7 @@ export async function mirror(
     try {
       const existing = c.bySource(r, m.source ?? "");
       if (existing) {
-        if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
+        if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? ""));
         continue;
       }
       // A turn's final text that only repeats the `reply` it posted last, to the same messages, with no message of the
@@ -1328,7 +1336,7 @@ export async function mirror(
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
-        unshown(hub, r, added.message.text);
+        unshown(hub, r, added.message);
       }
     } catch (error) {
       console.warn("chat: lead message not added:", error);
@@ -1480,6 +1488,7 @@ const FOLLOWED: HubEventType[] = [
   "write.delivered",
   "request.opened",
   "request.updated",
+  "mcp.oauth",
 ];
 
 /** The events that end a lead's run. */
@@ -1493,6 +1502,11 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     case "request.updated": {
       const id = (event.data as { requestId?: unknown } | undefined)?.requestId;
       if (typeof id === "string") await showRequest(hub, id);
+      return;
+    }
+    case "mcp.oauth": {
+      if ((event.data as { status?: unknown } | undefined)?.status !== "connected") return;
+      for (const r of store(hub).projectsList()) settleConnects(hub, r);
       return;
     }
     case "write.expired": {
