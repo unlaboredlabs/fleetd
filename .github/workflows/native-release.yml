@@ -54,6 +54,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy squashfs-tools
       - run: release/licences.py ${{ matrix.target }} > "$RUNNER_TEMP/licences.txt"
       - run: |
           release/build.sh "$VERSION" out
@@ -120,7 +122,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # What packs an AppImage, and what a window needs.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy squashfs-tools dbus xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 libvulkan1 mesa-vulkan-drivers
       - run: release/try.sh "$RUNNER_TEMP/try"
+        env:
+          # The runner has no FUSE to mount an AppImage with.
+          APPIMAGE_EXTRACT_AND_RUN: 1
 
   publish:
     needs: [build, try]

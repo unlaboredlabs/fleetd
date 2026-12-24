@@ -62,15 +62,21 @@ pub fn here() -> Here {
 }
 
 /// The app's folder takes a new file: replacing it is one more file there and a rename.
+/// Tried under a name of this run's own: the updater may be laying the next app out beside it right now.
 fn writable(app: &Path) -> bool {
-    let new = beside(app);
+    let mut probe = beside(app).into_os_string();
+    probe.push(format!(".{}", std::process::id()));
+    let probe = PathBuf::from(probe);
     let made = if app.is_dir() {
-        fs::create_dir(&new)
+        fs::create_dir(&probe)
     } else {
-        fs::File::create(&new).map(drop)
-    };
-    remove(&new);
-    made.is_ok()
+        fs::File::create_new(&probe).map(drop)
+    }
+    .is_ok();
+    if made {
+        remove(&probe);
+    }
+    made
 }
 
 /// Where the next app is laid out before it takes `app`'s name: same folder, so the last step is one rename.
@@ -295,6 +301,21 @@ mod tests {
         assert!(put(&dir.join("none"), &app).is_err());
         assert_eq!(fs::read(&app).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_start_leaves_the_next_app_being_laid_out_alone() {
+        let dir = super::super::scratch("writable");
+        let (app, folder) = (dir.join("app"), dir.join("a.app"));
+        fs::write(&app, "old").unwrap();
+        fs::write(beside(&app), "half").unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(beside(&folder)).unwrap();
+        assert!(writable(&app) && writable(&folder));
+        assert_eq!(fs::read(beside(&app)).unwrap(), b"half");
+        assert!(beside(&folder).exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(!writable(&dir.join("none/app")));
     }
 
     #[cfg(target_os = "macos")]
