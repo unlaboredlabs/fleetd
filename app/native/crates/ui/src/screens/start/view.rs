@@ -311,9 +311,7 @@ fn repo(s: &App, cx: &Cx<App>, t: &'static Theme, o: &Owner) -> Vec<El> {
         };
         let none = kit::button(cx, "start.without", "Start without a repo", Kind::Quiet, without).tall().build();
         if mine.trip != Trip::No {
-            let mut out = at_github(cx, t, mine.trip);
-            out.push(line([none]));
-            return out;
+            return at_github(cx, t, mine.trip, Some(none));
         }
         let label = if signed { "Choose repositories" } else { "Connect GitHub" };
         let connect = |s: &mut App, _: &mut Tx| super::to_github(s, false);
@@ -325,7 +323,7 @@ fn repo(s: &App, cx: &Cx<App>, t: &'static Theme, o: &Owner) -> Vec<El> {
     // Which of them fleetd's app reaches.
     let to_github = |label| {
         if mine.trip != Trip::No {
-            return col().w_full().gap(8.0).children(at_github(cx, t, mine.trip));
+            return col().w_full().gap(8.0).children(at_github(cx, t, mine.trip, None));
         }
         let wrong = mine.trip_wrong.as_deref().map(|why| problem(t, why).key("start.github.wrong"));
         let more = link(cx, "start.choose", label, |s, _| super::to_github(s, true));
@@ -395,7 +393,7 @@ fn repo(s: &App, cx: &Cx<App>, t: &'static Theme, o: &Owner) -> Vec<El> {
 }
 
 /// The trip to GitHub, which goes on in the browser.
-fn at_github(cx: &Cx<App>, t: &'static Theme, trip: Trip) -> Vec<El> {
+fn at_github(cx: &Cx<App>, t: &'static Theme, trip: Trip, or: Option<El>) -> Vec<El> {
     let (says, label, key, press): (_, _, _, fn(&mut App, &mut Tx)) = match trip {
         Trip::Repos { .. } => (
             "Choose the repositories on GitHub, open in your browser, then come back here.",
@@ -410,7 +408,7 @@ fn at_github(cx: &Cx<App>, t: &'static Theme, trip: Trip) -> Vec<El> {
             |s, _| super::not_to_github(s),
         ),
     };
-    vec![waits(t, Glyph::Thinking, says), link(cx, key, label, press)]
+    vec![waits(t, Glyph::Thinking, says), line([link(cx, key, label, press)].into_iter().chain(or))]
 }
 
 fn find(t: &'static Theme, query: &rune::TextEdit) -> El {

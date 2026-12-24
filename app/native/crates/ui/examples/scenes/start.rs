@@ -60,19 +60,6 @@ pub const ALL: &[crate::Scene] = &[
     ("start-model", |s| {
         cloud(s, |k, _| k.repo = Some(REPO.into()))
     }),
-    ("start-model-testing", |s| {
-        cloud(s, |k, f| {
-            k.repo = Some(REPO.into());
-            f.reach[0] = Some(Reach {
-                key: KeyIs::Testing,
-                ..Reach::default()
-            });
-            f.reach[2] = Some(Reach {
-                key: KeyIs::Failed("OpenAI refused this key.".into()),
-                ..Reach::default()
-            });
-        });
-    }),
     ("start-start", |s| cloud(s, picked)),
     ("start-without-repo", |s| {
         cloud(s, |k, f| {

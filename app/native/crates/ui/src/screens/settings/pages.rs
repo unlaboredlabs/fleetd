@@ -142,6 +142,7 @@ impl Entry {
     const fn finds(self, finds: &'static [Find]) -> Self {
         Self { finds, ..self }
     }
+    #[allow(dead_code, reason = "every page there is, is written: the next one takes it until it is")]
     const fn unwritten(self) -> Self {
         Self {
             to_come: true,

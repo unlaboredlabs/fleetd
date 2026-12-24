@@ -338,7 +338,9 @@ fn company(s: &App, cx: &mut Cx<App>, c: Company, on: On) -> El {
     } else if matches!(on, On::Whole(_)) && connected {
         Some(facts.words.join(" · "))
     } else if !connected && facts.sign_in() && !matches!(on, On::Page) {
-        which(c).map(Into::into)
+        // Get started's column has no room for it, and Grok's name says it already.
+        let cut = matches!(on, On::Whole(Some(_))) && c == Company::Xai;
+        which(c).filter(|_| !cut).map(Into::into)
     } else {
         None
     };
