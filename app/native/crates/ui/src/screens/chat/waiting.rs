@@ -121,7 +121,10 @@ fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     if !super::open_bot(s).is_some_and(|b| b.needs_you) {
         return None;
     }
-    for m in s.messages.iter().rev() {
+    // No further back than messages are missing: one of them may have answered.
+    let whole = s.screens.chat.gaps.last().copied().unwrap_or(0);
+    let known = s.messages.iter().rev().take_while(|m| m.seq == 0 || m.seq > whole);
+    for m in known {
         match m.author {
             Author::Human if m.mine => return None,
             Author::Lead if m.relay.is_none() => {}

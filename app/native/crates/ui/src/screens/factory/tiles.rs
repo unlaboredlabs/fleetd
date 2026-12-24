@@ -5,11 +5,11 @@ use rune::{Align, Cursor, El, Shape, Tx, col, el, row, text};
 
 use super::model;
 use super::parts::{Paper, dot, linkish, quiet, say, title, xs};
-use super::plot::{self, Plot};
 use super::requests::took;
 use super::{Dialog, bot_title, of_bot};
 use crate::State as App;
 use crate::kit;
+use crate::screens::blocks::plot::{self, Plot};
 use crate::screens::time::format::{Delta, Unit, about, count, delta, ms, plural};
 use crate::theme::{self, Theme, Weight};
 

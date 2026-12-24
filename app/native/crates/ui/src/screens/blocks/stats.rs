@@ -4,6 +4,7 @@ use rune::{El, LineCap, Path, Shape, TextStyle, col, el, row, text};
 
 use super::pen::{self, Pen};
 use super::spec::{Delta, Head, Tile, Way};
+use crate::kit::Selects;
 use crate::theme::{self, Weight};
 
 const LEAST: f32 = 160.0;
@@ -22,7 +23,7 @@ fn tile(p: Pen, tile: &Tile, wide: f32) -> El {
     let t = p.t;
     let foot = (tile.delta.is_some() || !tile.note.is_empty()).then(|| {
         let note = text(tile.note.clone()).font(theme::sm()).color(t.quiet).wrap();
-        let note = (!tile.note.is_empty()).then(|| note.selectable(true).copy_breaks(1, 1));
+        let note = (!tile.note.is_empty()).then(|| note.selects(t).copy_breaks(1, 1));
         row().w_full().flex_wrap().gaps(2.0, 8.0).children(tile.delta.as_ref().map(|d| delta(p, d))).children(note)
     });
     let label = text(tile.label.clone()).font(theme::sm()).color(t.quiet).wrap().max_lines(2);
@@ -36,8 +37,8 @@ fn tile(p: Pen, tile: &Tile, wide: f32) -> El {
         .gap(2.0)
         .role("group")
         .label(tile.label.clone())
-        .child(label.selectable(true).copy_breaks(1, 1))
-        .child(value.selectable(true).copy_breaks(1, 1))
+        .child(label.selects(t).copy_breaks(1, 1))
+        .child(value.selects(t).copy_breaks(1, 1))
         .children(foot)
         .children(line)
 }

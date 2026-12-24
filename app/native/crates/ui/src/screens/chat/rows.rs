@@ -2,6 +2,7 @@
 
 use link::model::{Author, Message};
 
+use super::bubble;
 use crate::words;
 
 /// By place in the messages, so that a row is small and never holds words.
@@ -9,6 +10,8 @@ use crate::words;
 pub enum Row {
     /// What stands over the oldest message.
     Top,
+    /// After the message of this seq some are missing, until they are read.
+    Gap(u64),
     /// The first message not yet seen comes next.
     New,
     /// A day, or a pause of an hour.
@@ -43,8 +46,10 @@ fn same_writer(a: &Message, b: &Message) -> bool {
     a.author == b.author && a.mine == b.mine && a.person == b.person && a.by == b.by
 }
 
-/// `new` is the message the "New" line stands over; `wake` whether the bot works in silence.
-pub fn derive(messages: &[Message], new: Option<&str>, wake: bool) -> Vec<Row> {
+/// `new` is the message the "New" line stands over; `gaps` the seqs after which messages are missing; `wake` whether the
+/// bot works in silence; `simple` whether its chat leaves out its work.
+pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool, simple: bool) -> Vec<Row> {
+    let gap = |a: &Message, b: &Message| gaps.iter().copied().find(|&g| a.seq <= g && g < b.seq);
     let mut rows = Vec::with_capacity(messages.len() + messages.len() / 8 + 2);
     rows.push(Row::Top);
     // The message a run would go on from.
@@ -53,6 +58,14 @@ pub fn derive(messages: &[Message], new: Option<&str>, wake: bool) -> Vec<Row> {
     let mut i = 0;
     while i < messages.len() {
         let m = &messages[i];
+        if simple && bubble::is_bare(m) {
+            i += 1;
+            continue;
+        }
+        if let Some(gap) = last.and_then(|l| gap(l, m)) {
+            rows.push(Row::Gap(gap));
+            (before, last) = (None, None);
+        }
         if last.is_none_or(|l| words::day(l.at) != words::day(m.at) || m.at - l.at > PAUSE) {
             rows.push(Row::Stamp(i));
             before = None;
@@ -62,8 +75,10 @@ pub fn derive(messages: &[Message], new: Option<&str>, wake: bool) -> Vec<Row> {
             before = None;
         }
         if m.relay.is_some() {
-            let more = messages[i + 1..].iter().take_while(|n| {
-                n.relay.is_some()
+            let more = messages[i..].windows(2).take_while(|two| {
+                let n = &two[1];
+                gap(&two[0], n).is_none()
+                    && n.relay.is_some()
                     && n.by == m.by
                     && words::day(n.at) == words::day(m.at)
                     && new != Some(key(n))
@@ -148,7 +163,7 @@ mod tests {
         ];
         let message = |at, first, end| Row::Message { at, first, end };
         assert_eq!(
-            derive(&all, Some("f"), true),
+            derive(&all, Some("f"), &[], true, false),
             [
                 Row::Top,
                 Row::Stamp(0),
@@ -167,6 +182,39 @@ mod tests {
                 Row::Card(7),
                 message(8, true, true),
                 Row::Wake,
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_runs_on_over_messages_that_are_missing() {
+        let said = |seq: u64, relay: bool| Message {
+            id: format!("m{seq}"),
+            seq,
+            at: 1_792_400_587_195 + seq as i64,
+            author: Author::Lead,
+            relay: relay.then_some(Relay::From),
+            ..Message::default()
+        };
+        let all = [(3, false), (4, false), (90, false), (91, true), (200, true), (0, false)];
+        let all = all.map(|(seq, relay)| said(seq, relay));
+        let message = |at, first, end| Row::Message { at, first, end };
+        let relays = |from| Row::Relays { from, to: from + 1, first: true };
+        assert_eq!(
+            derive(&all, None, &[5, 91], false, false),
+            [
+                Row::Top,
+                Row::Stamp(0),
+                message(0, true, false),
+                message(1, false, true),
+                Row::Gap(5),
+                Row::Stamp(2),
+                message(2, true, true),
+                relays(3),
+                Row::Gap(91),
+                Row::Stamp(4),
+                relays(4),
+                message(5, true, true),
             ]
         );
     }

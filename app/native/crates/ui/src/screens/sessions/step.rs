@@ -20,6 +20,8 @@ pub enum Does {
     Take,
     HandBack,
     End,
+    /// How the screen itself is: quiet.
+    Held,
     Other,
 }
 
@@ -104,6 +106,22 @@ const DEVICE: &[(&str, &str)] = &[
     ("snapshot", "Read the screen"),
 ];
 
+/// What a computer writes down of the screen itself. A failed one says why itself.
+const SCREEN: &[(&str, &str)] = &[
+    ("sim_resumed", "Went on after an update"),
+    ("desktop_adopted", "Went on after an update"),
+    ("device_adopted", "Went on after an update"),
+    ("device_reconnected", "Reached the phone again"),
+    ("device_gone", "The phone was gone"),
+    ("desktop_gone", "The desktop was gone"),
+    ("video_lost", "The video up to here was lost"),
+    ("lease_taken", "Took the Mac’s mouse and keys"),
+    ("lease_lost", "Let go of the Mac’s mouse and keys"),
+    ("agent_resumed", "Its agent went on"),
+    ("agent_session_ended", "Its agent finished"),
+    ("idle", "Nothing happened for a while"),
+];
+
 fn said(list: &[(&str, &'static str)], verb: &str) -> Option<&'static str> {
     let verb = verb.to_lowercase();
     list.iter().find(|(v, _)| *v == verb).map(|(_, words)| *words)
@@ -149,6 +167,21 @@ fn desktop(action: &str, text: Option<&str>) -> String {
     }
 }
 
+/// How a phone is held: "On its side and open".
+fn held(turned: Option<&str>, fold: Option<&str>) -> String {
+    let turned = match turned {
+        Some("landscape_left" | "landscape_right") => "On its side",
+        Some("portrait_upside_down") => "Upside down",
+        _ => "Upright",
+    };
+    match fold {
+        Some("open") => format!("{turned} and open"),
+        Some("closed") => format!("{turned} and closed"),
+        Some(_) => format!("{turned} and half open"),
+        None => turned.into(),
+    }
+}
+
 impl Did {
     /// None for a line that touched no page: the browser tool's own help.
     pub fn of(step: &Step) -> Option<Did> {
@@ -175,8 +208,23 @@ impl Did {
             }
             "agent-device" => did.text = Some(device(&arg("command").unwrap_or_default())),
             "desktop" => did.text = Some(desktop(&arg("action").unwrap_or_default(), arg("text").as_deref())),
-            "session_start" => did.does = Does::Start,
-            "session_end" => did.does = Does::End,
+            "session_start" => {
+                did.does = Does::Start;
+                did.text = match arg("kind").as_deref() {
+                    Some("android") => Some("an Android phone".into()),
+                    Some("linux_desktop") => Some("a Linux desktop".into()),
+                    Some("mac") => Some("on the agents’ Mac".into()),
+                    _ => None,
+                };
+            }
+            "sim_start" => (did.does, did.text) = (Does::Start, arg("device").map(Into::into)),
+            "device" => {
+                did.does = Does::Held;
+                did.text = Some(held(arg("orientation").as_deref(), arg("fold").as_deref()));
+            }
+            "session_end" | "sim_end" => did.does = Does::End,
+            "app_started" => did.text = Some(format!("Started {}", arg("command").as_deref().unwrap_or("an app"))),
+            "app_claimed" => did.text = Some(format!("Took {} for itself", arg("app").as_deref().unwrap_or("an app"))),
             "fill_credential" => {
                 did.does = Does::Login;
                 did.target = arg("target").unwrap_or_default().into();
@@ -190,7 +238,14 @@ impl Did {
             }
             "takeover" | "take_over" => (did.does, did.by_person) = (Does::Take, true),
             "handback" | "hand_back" => (did.does, did.by_person) = (Does::HandBack, true),
-            other => did.text = Some(other.replace('_', " ")),
+            other => match said(SCREEN, other) {
+                Some(words) => {
+                    let why = did.failed.take().and_then(|_| arg("why"));
+                    did.text = Some(why.map_or(words.into(), |why| format!("{words}: {why}")));
+                    did.does = if step.ok { Does::Held } else { Does::Other };
+                }
+                None => did.text = Some(other.replace('_', " ")),
+            },
         }
         // What the computer saw it act on outranks what the command named: a ref has a selector here too.
         if let Some(target) = &step.target {
@@ -258,7 +313,7 @@ impl Did {
             None => format!("{verb} {plain}"),
         };
         let (words, tone) = match self.does {
-            Does::Start => ("Started a fresh browser".into(), Tone::Quiet),
+            Does::Start => (format!("Started {}", text.unwrap_or("a fresh browser")), Tone::Quiet),
             Does::Open => {
                 let page = page_name(text.or(title), Some(&self.target));
                 (format!("Opened {}", page.as_deref().unwrap_or("a page")), Tone::Plain)
@@ -275,6 +330,7 @@ impl Did {
             Does::Take => ("You took over".into(), Tone::Quiet),
             Does::HandBack => ("You handed back".into(), Tone::Quiet),
             Does::End => ("Ended the screen".into(), Tone::Quiet),
+            Does::Held => (given.into(), Tone::Quiet),
             Does::Other => (given.into(), Tone::Plain),
         };
         match &self.failed {
@@ -290,4 +346,30 @@ impl Did {
 /// An agent's last step while its screen is live.
 pub fn doing(step: &Step) -> String {
     Did::of(step).map_or_else(|| "Working in the page".into(), |d| d.line(None, None).words)
+}
+
+#[cfg(test)]
+mod tests {
+    use link::json::Json;
+    use link::wire::Wire;
+
+    use super::*;
+
+    fn said(tool: &str, args: &str) -> String {
+        let step = format!(r#"{{"seq":1,"offsetMs":0,"durationMs":0,"tool":"{tool}","args":{args},"ok":true}}"#);
+        let step = Json::parse_str(&step).and_then(Step::wire).expect("a step");
+        Did::of(&step).expect("something done").line(None, None).words
+    }
+
+    #[test]
+    fn what_was_done_to_a_screen_itself_is_in_words_too() {
+        assert_eq!(said("session_start", "{}"), "Started a fresh browser");
+        assert_eq!(said("session_start", r#"{"kind":"android"}"#), "Started an Android phone");
+        assert_eq!(said("session_start", r#"{"kind":"linux_desktop"}"#), "Started a Linux desktop");
+        assert_eq!(said("session_start", r#"{"kind":"mac"}"#), "Started on the agents’ Mac");
+        assert_eq!(said("sim_start", r#"{"device":"iPhone Duo on iOS 27.2"}"#), "Started iPhone Duo on iOS 27.2");
+        assert_eq!(said("device", r#"{"orientation":"landscape_left","fold":"open"}"#), "On its side and open");
+        assert_eq!(said("sim_end", "{}"), "Ended the screen");
+        assert_eq!(said("app_started", r#"{"command":"xterm"}"#), "Started xterm");
+    }
 }

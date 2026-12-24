@@ -480,6 +480,7 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
             author: match &m.author {
                 Author::Lead => "lead".into(),
                 Author::Human => "human".into(),
+                Author::Agent => "agent".into(),
                 Author::Other(who) => who.clone(),
             },
             by: m.by.clone(),

@@ -365,7 +365,7 @@ fn plainly(reason: &str) -> String {
 
 /// A queued agent's reason, and whether it is stuck: its machine is offline, or an admin has to change a setting. Only
 /// the reason's first clause counts; why it doesn't go elsewhere is the lead's.
-fn queued_words(reason: Option<&str>) -> (String, bool) {
+pub(crate) fn queued_words(reason: Option<&str>) -> (String, bool) {
     let calm = |words: String| (words, false);
     let Some(reason) = reason else {
         return calm("waiting to start".into());
@@ -439,6 +439,64 @@ pub fn waited_words(ms: i64) -> String {
         min @ ..1440 => two(min / 60, "h", min % 60, "min"),
         min => two(min / 1440, "d", min / 60 % 24, "h"),
     }
+}
+
+/// "now", "42s", "4m 12s", "41m", "1h 12m", "3d": by the second for its first ten minutes.
+pub fn tick(ms: i64) -> String {
+    match ms.max(0) / 1000 {
+        0 => "now".into(),
+        s @ ..60 => format!("{s}s"),
+        s @ ..600 => format!("{}m {:02}s", s / 60, s % 60),
+        s @ ..3600 => format!("{}m", s / 60),
+        s @ ..86_400 => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
+/// "1,204".
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.char_indices() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What an agent at work does, in a few words: the kind of work, never its command or its file.
+pub fn doing(lane: &Lane, line: &Line) -> String {
+    let words = &*line.words;
+    if matches!(line.tone, Tone::Warning | Tone::Danger) {
+        return words.into();
+    }
+    match (&lane.pr, &lane.role) {
+        (Some(pr), Role::Reviewer) => return format!("reviewing #{}", pr.number),
+        (Some(pr), Role::Qa | Role::Verifier) => return format!("testing #{}", pr.number),
+        _ => {}
+    }
+    let now = lane.live.as_ref().and_then(|l| l.now.as_ref());
+    let begins = |word: &str| words.strip_prefix(word).is_some_and(ends);
+    let named = line.machine.is_some();
+    match (now.map(|n| &*n.activity.kind), words) {
+        (Some("read"), _) if words.starts_with("searching") => "searching the code",
+        (Some("read"), _) => "reading code",
+        (Some("edit"), _) => "editing code",
+        (Some("web"), _) => "reading the web",
+        (_, "running the tests") => "running tests",
+        (_, "running the checks") => "running checks",
+        (_, "running the linter") => "linting",
+        (_, "building the app") => "building",
+        (_, "checking the PR") => "reading the PR",
+        _ if named && begins("reading") => "reading code",
+        _ if named && begins("searching") => "searching the code",
+        _ if named && (begins("editing") || begins("writing")) => "editing code",
+        (_, "running") if named => "running a script",
+        _ => words,
+    }
+    .into()
 }
 
 /// "4:12" under an hour, then "1h 05m".
@@ -787,7 +845,7 @@ pub fn whole_id(model: Option<&str>) -> Option<&str> {
 }
 
 /// A model's short name as it ran: the hub's, or an id's last part where that is all there is.
-fn ran_name<'a>(name: Option<&'a str>, model: Option<&'a str>) -> &'a str {
+pub fn ran_name<'a>(name: Option<&'a str>, model: Option<&'a str>) -> &'a str {
     let name = name.filter(|n| !n.is_empty());
     let Some(id) = whole_id(model) else {
         return name.or(model).unwrap_or_default();
@@ -921,6 +979,14 @@ mod tests {
     use link::wire::Wire;
 
     use super::*;
+
+    #[test]
+    fn a_time_that_goes_on() {
+        let at = [0, 999, 42_000, 252_000, 599_999, 2_460_000, 4_320_000, 3 * 86_400_000];
+        let want = ["now", "now", "42s", "4m 12s", "9m 59s", "41m", "1h 12m", "3d"];
+        assert_eq!(at.map(tick), want);
+        assert_eq!([7, 1204, 1_000_000].map(grouped), ["7", "1,204", "1,000,000"]);
+    }
 
     fn rows(key: &str) -> Vec<Vec<Json<'static>>> {
         let all = Json::parse_str(include_str!("words.json")).unwrap();

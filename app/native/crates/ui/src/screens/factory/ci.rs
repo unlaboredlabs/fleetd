@@ -3,14 +3,15 @@
 use std::rc::Rc;
 
 use link::calls::factory::{Figures, Job, Merge};
-use rune::{El, LineCap, Shape, col, el, row, text};
+use rune::{El, LineCap, Shape, Tx, col, el, row, text};
 
 use super::columns::{BOTTOM, LEFT, PLOT_H, TOP, gutter, key, legend, time};
 use super::model;
 use super::page::Page;
-use super::parts::{Line, Paper, Reads, Tick, Tone, dot, quiet, reads, segmented, tick, title, xs};
-use super::plot::{self, Axis, Plot, Slots};
+use super::parts::{Line, Paper, Reads, Tick, Tone, dot, quiet, reads, tick, title, xs};
 use crate::State as App;
+use crate::kit;
+use crate::screens::blocks::plot::{self, Axis, Plot, Slots};
 use crate::screens::time::format::{Unit, day_label, delta, ms, parse_day, plural};
 
 pub const KEY: &str = "factory.ci";
@@ -175,15 +176,15 @@ pub fn view(p: &Paper) -> Option<El> {
         .gap(16.0)
         .child(title(t, "CI time per PR"))
         .child(el().grow(1.0))
-        .child(segmented(
+        .child(kit::segmented(
             t,
             "factory.ci.by",
             "CI time",
-            &[(false, "Wall time"), (true, "Runner time")],
-            runner,
-            |s: &mut App, to, _| {
+            &[("wall", "Wall time"), ("runner", "Runner time")],
+            if runner { "runner" } else { "wall" },
+            |s: &mut App, to: &str, _: &mut Tx| {
                 let page = &mut s.screens.factory;
-                page.runner = to;
+                page.runner = to == "runner";
                 page.point(KEY, None);
             },
         ));

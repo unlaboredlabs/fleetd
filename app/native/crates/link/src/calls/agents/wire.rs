@@ -2,7 +2,7 @@
 
 use crate::json::Json;
 use crate::model::{BotId, Part};
-use crate::shapes::PartIn;
+use crate::shapes::{PartIn, PersonRef, Who};
 use crate::wire::{Shape, Time, Wire};
 use crate::{chat, names, wire};
 
@@ -40,6 +40,8 @@ wire! {
         url "url": String,
         repo "repo": String,
         place "position": Option<u32>,
+        /// The agent that opened it.
+        task "taskId": Option<String>,
     }
 
     /// What it does this moment. Which of these are there depends on the kind.
@@ -114,6 +116,19 @@ wire! {
         total "total": u32,
         needs_you "needsYou": u32,
     }
+    LettersIn = "AgentMessagesOutput" { total "total": u64 }
+    /// A message pinned in a bot's chat. `text`: how it begins, plain.
+    Pin = "ChatMessagePin" {
+        message "messageId": String,
+        author "author": Who,
+        by "by": Option<String>,
+        person "person": Option<PersonRef>,
+        text "text": String,
+        at "createdAt": Time,
+        pinned "pinnedAt": Time,
+        pinned_by "pinnedBy": PersonRef,
+    }
+    PinsIn = "ChatMessagePinsOutput" { pins "pins": Vec<Pin> }
     BoardIn = "OrdersBoardOutput" { orders "orders": Vec<Order> }
     OrderPage = "OrderGetOutput" { order "order": Order, done "doneLanes": Vec<Lane>, steers "steers": Vec<Steer> }
 
@@ -266,6 +281,7 @@ pub(super) fn shapes() -> Vec<Shape> {
         Lane::shape(),
         AgentsIn::shape(),
         BoardIn::shape(),
+        LettersIn::shape(),
         OrderPage::shape(),
         Work::shape(),
         TaskOut::shape(),

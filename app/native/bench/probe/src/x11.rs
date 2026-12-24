@@ -137,7 +137,12 @@ pub fn main() -> Res<()> {
     let until = parts
         .iter()
         .find_map(|p| p.strip_prefix("watch:")?.split(':').next()?.parse().ok())
-        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)));
+        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)))
+        // Nor does one whose agents are at work.
+        .or(parts
+            .iter()
+            .any(|p| p.starts_with("scroll:"))
+            .then_some(Duration::from_secs(6)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
         let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);
@@ -186,8 +191,7 @@ pub fn main() -> Res<()> {
         ));
     }
     for at in parts.iter().filter_map(|p| p.strip_prefix("click:")) {
-        let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
-        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        w.point(spot(at)?)?;
         w.press(4, 5, 1)?;
         sleep(Duration::from_secs(1));
     }
@@ -197,6 +201,39 @@ pub fn main() -> Res<()> {
             w.press(4, 5, 5)?;
             sleep(Duration::from_millis(16));
         }
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("open:")) {
+        let (at, name) = part.split_once(':').ok_or("open:<x>,<y>:<name>")?;
+        w.point(spot(at)?)?;
+        let whole = Area(0, 0, w.size.0, w.size.1);
+        while w.changed(Duration::from_millis(300))? {}
+        let (before, cpu) = (w.picture(whole)?, cpu_ms(pid)?);
+        let from = Instant::now();
+        w.press(4, 5, 1)?;
+        let mut seen = vec![(0.0, before)];
+        let mut last = Instant::now();
+        // What takes long to come says so in one small moving sign, which isn't waited for forever.
+        while last.elapsed() < Duration::from_secs(4) && from.elapsed() < Duration::from_secs(60) {
+            if !w.changed(Duration::from_millis(1))? {
+                continue;
+            }
+            let (at, picture) = (ms(from.elapsed()), w.picture(whole)?);
+            if differ(&seen[seen.len() - 1].1, &picture) > 60 {
+                seen.push((at, picture));
+                last = Instant::now();
+                // Only the first and the latest are looked at again.
+                if seen.len() > 60 {
+                    seen.remove(1);
+                }
+            }
+        }
+        let end = seen[seen.len() - 1].1.clone();
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) < 400);
+        out.push(format!(
+            "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
+            shown.map_or(0.0, |(at, _)| *at),
+            cpu_ms(pid)? - cpu
+        ));
     }
     if has("rest") {
         sleep(Duration::from_secs(10));
@@ -218,12 +255,48 @@ pub fn main() -> Res<()> {
             at(&waits, 1.0)
         ));
     }
+    if let Some(part) = parts.iter().find_map(|p| p.strip_prefix("search:")) {
+        let (letter, words) = part.split_once(':').ok_or("search:<letter>:<words>")?;
+        let letter = *letter.as_bytes().first().ok_or("search:<letter>:<words>")?;
+        let (open, first, stand) = w.search(letter, words.as_bytes())?;
+        out.push(format!(
+            "\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
+            at(&first, 0.5),
+            at(&first, 0.95),
+            at(&stand, 0.5),
+            at(&stand, 0.95),
+            at(&stand, 1.0)
+        ));
+    }
     if has("scroll") {
         w.point(chat)?;
         let before = cpu_ms(pid)?;
         let took = Duration::from_secs(4);
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 4))?;
         out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("scroll:")) {
+        let (at, long) = part.split_once(':').unwrap_or((part, "4"));
+        let (x, y) = at.split_once(',').ok_or("scroll:<x>,<y>:<for s>")?;
+        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("list", &drawn, took, cpu_ms(pid)? - before));
+        out.push(format!("\"listPssMb\":{:.1}", memory(pid).0));
+    }
+    if has("down") {
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("wheel:")) {
+        let (at, name) = part.split_once(':').ok_or("wheel:<x>,<y>:<name>")?;
+        w.point(spot(at)?)?;
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part
@@ -320,6 +393,80 @@ impl Win {
         Ok(())
     }
 
+    /// The key that writes a letter or is one of the others, by the X protocol's number for it.
+    fn keyboard(&self) -> Res<impl Fn(u32) -> Option<u8> + use<>> {
+        let map = self.x.get_keyboard_mapping(8, 248)?.reply()?;
+        Ok(move |sym| {
+            map.keysyms
+                .chunks(map.keysyms_per_keycode as usize)
+                .position(|k| k[0] == sym)
+                .map(|i| i as u8 + 8)
+        })
+    }
+
+    /// Presses a key and, for as long, notes when the window's picture first changed and when it last did: a caret
+    /// that blinks is no change.
+    fn follow(&self, key: u8, long: Duration) -> Res<(Option<f64>, f64)> {
+        while self.changed(Duration::ZERO)? {}
+        let whole = Area(0, 0, self.size.0, self.size.1);
+        let mut before = self.picture(whole)?;
+        let from = Instant::now();
+        self.press(2, 3, key)?;
+        let (mut first, mut last) = (None, 0.0);
+        while from.elapsed() < long {
+            if self.changed(Duration::from_millis(1))? {
+                let now = ms(from.elapsed());
+                let picture = self.picture(whole)?;
+                if columns(&before, &picture, self.size.0 as usize) >= 5 {
+                    first = first.or(Some(now));
+                    last = now;
+                    before = picture;
+                }
+            }
+        }
+        Ok((first, last))
+    }
+
+    /// Opens a search with Ctrl and this letter, and types the words with 400 ms after each letter, four times over:
+    /// how long until it is open, and from each press to its letter and to the last change of what was found.
+    fn search(&self, open: u8, words: &[u8]) -> Res<(f64, Vec<f64>, Vec<f64>)> {
+        const CONTROL: u32 = 0xffe3;
+        const ESCAPE: u32 = 0xff1b;
+        self.x
+            .set_input_focus(InputFocus::PARENT, self.id, x11rb::CURRENT_TIME)?;
+        let key = self.keyboard()?;
+        let code = |sym: u32| key(sym).ok_or("no such key");
+        let (mut opened, mut first, mut stand) = (Vec::new(), Vec::new(), Vec::new());
+        for round in 0..5 {
+            self.x
+                .xtest_fake_input(2, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
+            let open = self.follow(code(u32::from(open))?, Duration::from_secs(1))?;
+            self.x
+                .xtest_fake_input(3, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
+            self.x.flush()?;
+            opened.push(open.1);
+            for letter in words {
+                let (at, last) =
+                    self.follow(code(u32::from(*letter))?, Duration::from_millis(400))?;
+                // The first round warms it up.
+                if round > 0 {
+                    first.push(at.ok_or("a letter never showed")?);
+                    stand.push(last);
+                }
+            }
+            if round < 4 {
+                self.press(2, 3, code(ESCAPE)?)?;
+                sleep(Duration::from_millis(400));
+                self.press(2, 3, code(ESCAPE)?)?;
+                sleep(Duration::from_millis(400));
+            }
+        }
+        for all in [&mut opened, &mut first, &mut stand] {
+            all.sort_by(f64::total_cmp);
+        }
+        Ok((at(&opened, 0.5), first, stand))
+    }
+
     fn keys(&mut self) -> Res<Vec<f64>> {
         let (w, h) = self.size;
         // No window manager runs, so nobody else gives the window the keyboard.
@@ -330,13 +477,7 @@ impl Win {
         self.point(Area(strip.0, (h - up) as i16, strip.2, 0))?;
         self.press(4, 5, 1)?;
         sleep(Duration::from_millis(500));
-        let map = self.x.get_keyboard_mapping(8, 248)?.reply()?;
-        let key = |c: u8| {
-            map.keysyms
-                .chunks(map.keysyms_per_keycode as usize)
-                .position(|k| k[0] == u32::from(c))
-                .map(|i| i as u8 + 8)
-        };
+        let key = self.keyboard()?;
         let (mut waits, mut missed) = (Vec::new(), 0);
         for (n, letter) in b"a cow moved some deep snow and a hen saw some ax become a dune "
             .iter()
@@ -344,7 +485,7 @@ impl Win {
             .take(110)
             .enumerate()
         {
-            let code = key(*letter).ok_or("no such key")?;
+            let code = key(u32::from(*letter)).ok_or("no such key")?;
             while self.changed(Duration::ZERO)? {}
             let before = self.picture(strip)?;
             let from = Instant::now();
@@ -371,6 +512,12 @@ impl Win {
         waits.sort_by(f64::total_cmp);
         Ok(waits)
     }
+}
+
+/// `<x>,<y>` in the window.
+fn spot(at: &str) -> Res<Area> {
+    let (x, y) = at.split_once(',').ok_or("a spot is <x>,<y>")?;
+    Ok(Area(x.parse()?, y.parse()?, 0, 0))
 }
 
 fn ms(d: Duration) -> f64 {
