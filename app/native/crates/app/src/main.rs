@@ -25,7 +25,7 @@ pub const VERSION: &str = match option_env!("FLEETD_NATIVE_VERSION") {
 };
 
 fn main() {
-    if update::first(&dirs::data()) {
+    if pages::first() || update::first(&dirs::data()) {
         return;
     }
     crash::start(&dirs::data());

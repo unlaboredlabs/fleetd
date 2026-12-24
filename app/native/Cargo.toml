@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/link", "crates/ui", "crates/app", "bench/window", "bench/probe"]
+members = ["crates/link", "crates/pages", "crates/ui", "crates/app", "bench/window", "bench/probe"]
 # `cargo build` and `cargo check` mean the app; the bench is named: -p bench-window.
-default-members = ["crates/link", "crates/ui", "crates/app"]
+default-members = ["crates/link", "crates/pages", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 link = { path = "crates/link" }
+pages = { path = "crates/pages" }
 ui = { path = "crates/ui" }
 # One commit of Rune's `dev`, everywhere. Features are named one by one: each costs size (bench/README.md).
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [

@@ -64,6 +64,9 @@ const PARTS: &[Scene] = &[
 ];
 
 fn main() {
+    if pages::first() {
+        return;
+    }
     rune::text::set_pretty_wrap(true);
     App::new(AppSpec {
         fonts: ui::FONTS,
@@ -91,5 +94,9 @@ fn main() {
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
+    .settle_ready(
+        std::time::Duration::from_secs(20),
+        ui::screens::files::settled,
+    )
     .run();
 }

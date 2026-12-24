@@ -1,7 +1,8 @@
 /**
- * One throwaway workspace with made-up files for both apps: `bun bench/files.ts <folder> [picture…]` starts it, writes
- * how to reach it to `<folder>/hub.json` and gives a new pairing code to each GET. The bot Atlas holds very big files,
- * for `probe` to watch either app open and scroll them; the bot Storefront holds everyday ones, for pictures of both.
+ * One throwaway workspace with made-up files for both apps: `bun bench/files.ts <folder> [picture or PDF…]` starts it,
+ * writes how to reach it to `<folder>/hub.json` and gives a new pairing code to each GET. The bot Atlas holds very big
+ * files, for `probe` to watch either app open and scroll them; the bot Storefront holds everyday ones, for pictures of
+ * both.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -61,7 +62,8 @@ const report = `# Every route of the year\n\n${upTo(1.8 * MB, section)}`;
 
 type Kept = [name: string, mime: string, bytes: Uint8Array];
 const text = (s: string) => new TextEncoder().encode(s);
-const picture = (p: string): Kept => [path.basename(p), p.endsWith(".png") ? "image/png" : "image/jpeg", readFileSync(p)];
+const kinds: Record<string, string> = { ".png": "image/png", ".pdf": "application/pdf" };
+const picture = (p: string): Kept => [path.basename(p), kinds[path.extname(p)] ?? "image/jpeg", readFileSync(p)];
 const tell = (bot: Bot, name: string, title: string, format: string, content: string) =>
   publish(hub, { projectRef: bot, by: "Lead", agent: { kind: "lead" } }, { name, title, format, content });
 /** Keeps the file as the bot's, and says its id. */
@@ -126,6 +128,7 @@ const everyday: Kept[] = [
   ["retry.ts", "text/plain", text(retry)],
   ["deploy.log", "text/plain", text(deploy.join("\n"))],
   ["notes.md", "text/plain", text(notes)],
+  picture(path.resolve(import.meta.dir, "../crates/ui/tests/handbook.pdf")),
 ];
 const kept: Record<string, string> = {};
 for (const file of [...everyday, ...pictures.filter((p) => p.includes("page")).map(picture)]) kept[file[0]] = await keep(shop, file);
