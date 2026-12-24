@@ -4,9 +4,11 @@
 //! A repo is added with one call. A clone goes on after its answer and says how far it is in events that carry the
 //! answer's id; one can come before that answer. The window hears each step under the key it gave the repo.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::Desk;
+use super::dropped::{self, Dropped};
 use super::shown::unread;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
@@ -184,6 +186,8 @@ pub enum Ask {
     Look,
     /// It closed.
     Leave,
+    /// Something was dropped on the window.
+    Drop(PathBuf),
     Create(New),
     Add {
         bot: BotId,
@@ -210,6 +214,9 @@ pub enum Ask {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
+    /// What this computer calls itself.
+    Computer(String),
+    Dropped(Dropped),
     Team(Team),
     Found(Result<Found, Trouble>),
     Bots(Vec<Known>),
@@ -296,6 +303,7 @@ pub enum Act {
 }
 
 pub enum Tag {
+    Dropped(Option<Dropped>),
     Info,
     Found,
     Bots,
@@ -429,9 +437,15 @@ impl super::Area for Area {
         match ask {
             Ask::Look => {
                 self.looking = true;
+                desk.say(Heard::Computer(computer()));
                 self.look(desk);
             }
             Ask::Leave => self.looking = false,
+            Ask::Drop(path) => {
+                desk.say(Heard::Computer(computer()));
+                let read = move || Tag::Dropped(dropped::read(&path));
+                desk.aside("drop", Box::new(read));
+            }
             Ask::Create(new) => {
                 if std::mem::replace(&mut self.creating, true) {
                     return;
@@ -641,7 +655,7 @@ impl super::Area for Area {
                 let out = answer.map(|_| ()).map_err(Into::into);
                 desk.say(Heard::Did { bot, act, out });
             }
-            Tag::Silent(_) => {}
+            Tag::Silent(_) | Tag::Dropped(_) => {}
         }
     }
 
@@ -709,12 +723,19 @@ impl super::Area for Area {
     }
 
     fn back(&mut self, desk: &mut dyn Desk<Self>, tag: Tag) {
-        if let Tag::Silent(bot) = tag
-            && self.jobs.iter().any(|j| j.bot == bot && !j.heard)
-        {
-            self.repos(desk, bot, true);
+        match tag {
+            Tag::Silent(bot) if self.jobs.iter().any(|j| j.bot == bot && !j.heard) => {
+                self.repos(desk, bot, true);
+            }
+            Tag::Dropped(Some(what)) => desk.say(Heard::Dropped(what)),
+            _ => {}
         }
     }
+}
+
+fn computer() -> String {
+    let system = rustix::system::uname();
+    system.nodename().to_string_lossy().into_owned()
 }
 
 /// An older hub says it only in what to do about it.
