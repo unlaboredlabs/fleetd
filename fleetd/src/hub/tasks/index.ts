@@ -1220,14 +1220,14 @@ export class Tasks {
     });
   }
 
-  /** The thread's last action, else its headline: what a dead run was doing. */
+  /** The thread's last step, else its headline: what a dead run was doing. */
   private async lastDoing(thread: ThreadRef): Promise<string> {
-    return doing(this.hub, thread, await this.lastAction(thread));
+    return doing(this.hub, thread, (await this.lastStep(thread))?.[0]);
   }
 
-  private async lastAction(thread: ThreadRef): Promise<string | undefined> {
-    const actions = await this.bounded(this.ports.actionTexts(thread, 1));
-    return actions?.[0]?.[0];
+  private async lastStep(thread: ThreadRef): Promise<[text: string, at?: string] | undefined> {
+    const step = (await this.bounded(this.ports.actionTexts(thread, 1)))?.[0];
+    return step && [step[0], step[2]];
   }
 
   /** FIFO over every project's queue; each task is tried once. Call with the lock held. */
@@ -1474,13 +1474,13 @@ export class Tasks {
     const runId = typeof data?.runId === "string" ? data.runId : undefined;
     const startedRun = this.ports.startedRun(thread);
     const ran = runId !== undefined && (startedRun === undefined || startedRun === runId);
-    const last = await this.lastAction(thread);
+    const [last, steppedAt = ""] = (await this.lastStep(thread)) ?? [];
     const death = recovery.death(event.type, data, thread.machineId, last, (model) => servedBy(this.hub, model));
     const opened = ran ? this.countDeath(task, death.kind) : undefined;
     // A node going away says nothing of the work: a merge it ran on past ends nothing.
     const mergedAfter = death.kind === "NodeLost" ? event.seq : this.runStartedAt(thread, event);
     const stopped = !ran || this.stopped(task, mergedAfter);
-    const action = recovery.decide(death, task.recovery, stopped, this.now(), Math.random(), recovery.RECOVERY_MAX);
+    const action = recovery.decide(death, task.recovery, stopped, this.now(), Math.random(), recovery.RECOVERY_MAX, steppedAt);
     // The watchdog's stall, which the thread row does not hold yet.
     const message = (data?.error as { message?: unknown } | undefined)?.message;
     const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;
@@ -1524,7 +1524,7 @@ export class Tasks {
           this.recover({ task, pendingMessage: withPending(input, withSteers.pendingMessage) }, { ...action.recovery, mode: "resume" }, runId);
         } else this.recover(withSteers, action.recovery, runId);
         this.holdIfPaused(task.taskId, thread.machineId);
-        // Parked on an overloaded provider for long: its lead hears so once, and needn't act.
+        // Parked for long on a provider that doesn't answer: its lead hears so once, and needn't act.
         if (action.tell) {
           const minutes = Math.trunc((this.now() - (parseMs(action.recovery.parkedSince ?? "") ?? this.now())) / 60_000);
           this.ports.wake(task.projectRef, "recovery", taskParkedLines(task, action.recovery.lastCauseText, recovery.parkedOn(action.recovery) ?? "its provider", minutes), undefined, task.workstreamId);
@@ -1687,7 +1687,7 @@ export class Tasks {
   }
 
   /**
-   * A turn got through its provider (any thread's, a lead's too): the agents parked on that provider being overloaded
+   * A turn got through its provider (any thread's, a lead's too): the agents parked on that provider not answering
    * go on within `OVERLOADED_ANSWERED_MS`, each at its own moment, rather than at the end of their backoff.
    */
   private providerAnswered(event: HubEvent): void {
@@ -1697,7 +1697,7 @@ export class Tasks {
     const now = this.now();
     for (const stored of this.tryDb(() => TaskRecords.queued(this.db)) ?? []) {
       const rec = stored.task.recovery;
-      if (recovery.parkedOn(rec) !== provider) continue;
+      if (recovery.parkedOn(rec) !== provider || !recovery.endsOnAnswer(rec!)) continue;
       const at = parseMs(rec!.nextAt!);
       const soon = now + Math.trunc(Math.random() * recovery.OVERLOADED_ANSWERED_MS);
       if (at === undefined || at <= soon) continue;
@@ -2004,7 +2004,7 @@ export class Tasks {
       if (!resumed) return;
       this.resumed.delete(task.taskId);
       if (!task.recovery) return;
-      // A retry on an overloaded provider is no news to its lead.
+      // A retry on a provider that didn't answer is no news to its lead.
       if (task.recovery.signature?.startsWith(recovery.OVERLOADED_SIGNATURE)) return;
       const [doing, before] = resumed;
       const now = this.ports.recreatedFrom(threadRef);

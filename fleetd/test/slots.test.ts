@@ -12,6 +12,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { minFreeBytes, noRoom } from "../src/node/load/index.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { computerSize } from "../src/shared/sandbox.ts";
+import { crashable } from "./property/crash-db.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 describe("sizing", () => {
@@ -329,6 +330,64 @@ describe("the service", () => {
     observe(30_000);
     expect(wakes).toEqual([undefined, LOCAL]);
     expect(ask("last").granted).toBe(false);
+  });
+
+  test("a slot freed while the disk is full is stored as free once there is room", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    expect(s.acquire({ holder: "first", projectRef: r, priority: "work" })).toEqual(GRANTED);
+    const held = () => f.db.all<{ holder: string }>("SELECT holder FROM slot_claims").map((c) => c.holder);
+    expect(held()).toEqual(["first"]);
+    wrapped.crash.full = true;
+    expect(() => s.release("first")).toThrow("disk is full");
+    wrapped.crash.full = false;
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    expect(held()).toEqual(["second"]);
+  });
+
+  test("a slot freed while the disk is full wakes the queue once there is room, whichever change is stored first", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    s.setCap({ cap: 1 });
+    s.acquire({ holder: "first", projectRef: r, priority: "work" });
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    let wakes = 0;
+    s.onRelease(() => void wakes++);
+    wakes = 0;
+    wrapped.crash.full = true;
+    expect(() => s.release("first")).toThrow("disk is full");
+    wrapped.crash.full = false;
+    expect(wakes).toBe(0);
+    s.setCap({ cap: 1 });
+    expect([s.placeOf("second"), wakes]).toEqual([LOCAL, 1]);
+  });
+
+  test("an agent's end the board couldn't store on a full disk is read again and wakes the queue", () => {
+    const f = fresh();
+    const wrapped = crashable(f.db.conn);
+    (f.db as unknown as { conn: unknown }).conn = wrapped.conn;
+    const s = f.open();
+    const r = project_("pa");
+    s.setCap({ cap: 1 });
+    s.acquire({ holder: "first", projectRef: r, priority: "work" });
+    s.bind("first", { machineId: r.machineId, threadId: "s1" });
+    s.acquire({ holder: "second", projectRef: r, priority: "work" });
+    let wakes = 0;
+    s.onRelease(() => void wakes++);
+    wakes = 0;
+    events(f.hub).append({ at: "2026-10-14T00:00:00.000Z", type: "thread.completed", machineId: r.machineId, projectId: r.projectId, threadId: "s1", summary: "done", data: {} });
+    wrapped.crash.full = true;
+    expect(() => s.catchUp()).toThrow("disk is full");
+    wrapped.crash.full = false;
+    // As the follower's next try, with nothing new to read.
+    s.catchUp();
+    expect([s.placeOf("second"), wakes]).toEqual([LOCAL, 1]);
   });
 });
 
