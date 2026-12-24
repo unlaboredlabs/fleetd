@@ -16,8 +16,10 @@ const SILENT_PUSHES = 2;
 type Report = { check: string; provider?: string; at?: number; sha?: string };
 /** A check, and the commit it last reported on. */
 export type Seen = Report & { sha: string };
-/** A check's newest report the train has read; `branches`: those it has read any report of the check on, this one or an older one. */
-export type Known = Seen & { branches: string[] };
+/** Every report the train has read, by check, then by the commit it is on. */
+export type Known = Map<string, Map<string, Seen>>;
+/** The commits kept of each check. */
+const KEPT = 1000;
 
 /** A push as the host tells it: the commit it left the branch at, and when. A commit's own date can be old or false. */
 export type Push = { sha: string; at: number };
@@ -31,16 +33,17 @@ export type History = {
   heads: string[];
   /** When the PR opened, and its branch's pushes, newest first: none where the host doesn't tell them. */
   pr: () => Promise<{ opened?: string | null; pushes: Push[] }>;
-  /** The default branch's name, its newest commits, newest first, and its pushes, as the PR's. */
-  branch: () => Promise<string>;
+  /**
+   * The default branch's newest commits, newest first, and its pushes, as the PR's. A merge commit brings the merged PR's
+   * own commits among the first, which were never pushed there: only the pushes say what runs on the branch.
+   */
   main: () => Promise<string[]>;
   mainPushes: () => Promise<Push[]>;
   /** The repo's newest pushes, over all its branches, as the PR's: other PRs' earlier heads too, but not those of forks. */
   others: () => Promise<Pushes>;
-  /** The newest report of each of the repo's checks that the train has read (`remember`), whatever is listed of it now. */
-  known: () => Known[];
-  /** What a commit shows; `branch`: one it is on, to be remembered with its checks. */
-  checks: (sha: string, branch?: string) => Promise<Shown>;
+  /** What the train has read of the repo (`remember`), whatever is listed of it now. */
+  known: () => Known | undefined;
+  checks: (sha: string) => Promise<Shown>;
 };
 
 const time = (...stamps: (string | null | undefined)[]): number | undefined => stamps.map((s) => Date.parse(s ?? "")).find((t) => !Number.isNaN(t));
@@ -66,49 +69,37 @@ export function reports({ runs, statuses, sha }: Shown, actions = false): Report
 const keyOf = (r: Report) => JSON.stringify([r.check, r.provider]);
 
 /**
- * Keeps in `known`, by check, the newest report the train has read, from what a commit shows: lists of commits are cut
- * off, and a report no longer listed is still one. `asked`: what the host was asked for, a commit or a branch. A report
- * that names no commit is on that commit, but not on that branch: it moves on. One with no time isn't kept, as nothing
- * could ever come after it. The branch is kept with the check: `asked` by its name, or `on`, the one the caller knows the
- * commit to be on.
+ * Keeps in `known` what a commit shows: lists of commits are cut off, and a report no longer listed is still one. `asked`:
+ * what the host was asked for, a commit or a branch. A report that names no commit is on that commit, but not on that
+ * branch: it moves on. One with no commit or time isn't kept, as nothing could ever come after it.
  */
-export function remember(known: Map<string, Known>, asked: string, shown: Shown, on?: string): void {
-  const commit = isSha(asked) ? asked.toLowerCase() : undefined;
-  const branch = commit === undefined ? asked : on;
+export function remember(known: Known, asked: string, shown: Shown): void {
   for (const r of reports(shown)) {
-    const [last, sha] = [known.get(keyOf(r)), r.sha ?? commit];
-    const newer = sha !== undefined && r.at !== undefined && r.at > (last?.at ?? 0);
-    const kept = newer ? { ...r, sha, branches: last?.branches ?? [] } : last;
-    if (!kept) continue;
-    if (branch !== undefined && !kept.branches.includes(branch)) kept.branches.push(branch);
-    known.set(keyOf(r), kept);
+    const sha = r.sha ?? (isSha(asked) ? asked.toLowerCase() : undefined);
+    const on = known.get(keyOf(r)) ?? new Map<string, Seen>();
+    if (sha === undefined || r.at === undefined || r.at <= (on.get(sha)?.at ?? 0)) continue;
+    on.delete(sha);
+    known.set(keyOf(r), on.set(sha, { ...r, sha }));
+    if (on.size > KEPT) on.delete(on.keys().next().value!);
   }
 }
 
+/** A push, and `from`: when checks could start on it, later than the push for one the PR opened with. */
+type HeadPush = { at: number; from: number };
+
 /**
  * The PR's heads, its current one first, and when each was pushed: its pushes, reviewed or not, and those its reviews
- * know. Its branch's pushes from before it opened aren't the PR's, but the last of them, which it opened with: checks
- * could start there only then.
+ * know. Its branch's pushes from before it opened aren't the PR's, but the last of them, which it opened with.
  */
-async function headsOf(h: History): Promise<Map<string, number | undefined>> {
+async function headsOf(h: History): Promise<Map<string, HeadPush | undefined>> {
   const { opened, pushes } = await h.pr();
   const from = time(opened);
   const first = from === undefined ? -1 : pushes.findIndex((p) => p.at <= from);
-  const own = from === undefined ? [] : (first < 0 ? pushes : pushes.slice(0, first + 1)).map((p) => ({ sha: p.sha, at: Math.max(p.at, from) }));
-  const heads = new Map<string, number | undefined>([[h.heads[0]!, undefined]]);
-  for (const p of own) if (heads.get(p.sha) === undefined) heads.set(p.sha, p.at);
-  for (const sha of h.heads) if (!heads.has(sha)) heads.set(sha, own.find((p) => p.sha === sha)?.at);
+  const own = from === undefined ? [] : first < 0 ? pushes : pushes.slice(0, first + 1);
+  const heads = new Map<string, HeadPush | undefined>([[h.heads[0]!, undefined]]);
+  for (const { sha, at } of own) if (heads.get(sha) === undefined) heads.set(sha, { at, from: Math.max(at, from!) });
+  for (const sha of h.heads) if (!heads.has(sha)) heads.set(sha, undefined);
   return heads;
-}
-
-/** The default branch: `newest`, its newest commits; `at`, its pushes; `look`, what a commit shows, read as the branch's where it is. */
-async function mainOf(h: History) {
-  const [branch, newest] = [await h.branch(), new Set(await h.main())];
-  // Oldest first, so that a commit pushed twice has its newest time.
-  const at = new Map((await h.mainPushes()).toReversed().map((p) => [p.sha, p.at]));
-  const has = (sha: string) => newest.has(sha) || at.has(sha);
-  const look = async (sha: string, actions = false): Promise<Seen[]> => reports(await h.checks(sha, has(sha) ? branch : undefined), actions).map((r) => ({ ...r, sha }));
-  return { branch, newest, at, has, look };
 }
 
 /**
@@ -118,7 +109,8 @@ async function mainOf(h: History) {
  * with `CHECKS_START_WAIT_MS` of its own before the next one counted or now (the time after which the train says that no
  * check started), so one outage over a burst of pushes is one silence.
  * The silent head has that time too, whatever came before it: a provider may skip pushes by their files. The default
- * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. Where the repo's
+ * branch's pushes count only for a check that ran there: one that runs on PRs alone is always silent on them, and shows on
+ * the branch only by what it reported before its commit was pushed there (a merge queue's, a batch's). Where the repo's
  * list of pushes is cut off, a push counts only from when CI on those before it is over: a report the train never read may
  * be newer than an earlier one. A report or a push the host gives no time for never makes a provider gone.
  */
@@ -127,16 +119,19 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
   const own = reports(await h.checks(head)).map((r) => ({ ...r, sha: head }));
   if (own.length > 0) return newest(own);
   const heads = await headsOf(h);
-  const main = await mainOf(h);
+  const main = new Set(await h.main());
+  const mainPushes = await h.mainPushes();
+  // Newest first, so each commit's first push there stays.
+  const toMain = new Map(mainPushes.map((p) => [p.sha, p.at]));
   const read = new Map<string, Seen[]>([[head, own]]);
   const look = async (sha: string) => {
-    const seen = await main.look(sha);
+    const seen = reports(await h.checks(sha)).map((r) => ({ ...r, sha }));
     read.set(sha, seen);
     return seen;
   };
   const shows = (sha: string, check: Seen) => read.get(sha)?.some((s) => same(s, check)) === true;
-  const reported = (check: Seen): (Seen & Partial<Known>)[] => [...[...read.values()].flat(), ...h.known()].filter((s) => same(s, check));
-  const onMain = (check: Seen) => reported(check).some((s) => main.has(s.sha) || s.branches?.includes(main.branch));
+  const reported = (check: Seen): Seen[] => [...[...read.values()].flat().filter((s) => same(s, check)), ...(h.known()?.get(keyOf(check))?.values() ?? [])];
+  const ranOnMain = (check: Seen) => reported(check).some((s) => s.at! >= toMain.get(s.sha)!);
   const waited = async (check: Seen): Promise<Seen | undefined> => {
     const all = reported(check);
     const last = newest(all)!;
@@ -144,17 +139,18 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     // A fork's pushes aren't told. Once the default branch's newest commits show the check no more, its pushes alone
     // judge it, or the PR would wait for good.
     const pushed = heads.get(head);
-    if (pushed === undefined ? [...main.newest].some((sha) => shows(sha, check)) : now - pushed < CHECKS_START_WAIT_MS) return last;
-    const mains = onMain(check);
+    if (pushed === undefined ? [...main].some((sha) => shows(sha, check)) : now - pushed.from < CHECKS_START_WAIT_MS) return last;
+    const mains = ranOnMain(check) ? mainPushes : [];
     const pushes = [...read.keys()].flatMap((sha) => {
-      const at = heads.get(sha) ?? (mains ? main.at.get(sha) : undefined);
-      return at !== undefined && !shows(sha, check) ? [at] : [];
-    }).sort((a, b) => b - a);
+      const at = mains.find((p) => p.sha === sha)?.at;
+      const push = heads.get(sha) ?? (at === undefined ? undefined : { at, from: at });
+      return push && !shows(sha, check) ? [push] : [];
+    }).sort((a, b) => b.at - a.at);
     const goneSince = (since: number) => {
       let silent = 0;
       let until = now;
-      for (const at of pushes) {
-        if (at <= since || until - at < CHECKS_START_WAIT_MS) continue;
+      for (const { at, from } of pushes) {
+        if (at <= since || [at, from].some((t) => Math.abs(until - t) < CHECKS_START_WAIT_MS)) continue;
         silent++;
         until = at;
       }
@@ -170,18 +166,21 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     }
     return undefined;
   };
-  const before: Seen[] = [];
-  for (const sha of heads.keys()) if (sha !== head) before.push(...(await look(sha)));
-  // Newest first: the pushes after a commit's report are read by then, so a provider still at work ends it here.
-  for (const sha of main.newest) {
+  const candidates: Seen[] = [];
+  for (const sha of heads.keys()) if (sha !== head) candidates.push(...(await look(sha)));
+  // Newest first: the pushes after a commit's report are read by then, so a provider still at work on main ends it here. Of
+  // one not known to run there an older commit may still tell.
+  for (const sha of main) {
     if (heads.has(sha)) continue;
     for (const s of await look(sha)) {
-      const last = await waited(s);
+      candidates.push(s);
+      const last = ranOnMain(s) && (await waited(s));
       if (last) return last;
     }
   }
   // With those whose reports on the default branch have left the lists. One seen on other PRs alone may never run on this one.
-  for (const s of [...before, ...h.known().filter(onMain)]) {
+  const known = [...(h.known()?.values() ?? [])].flatMap((on) => [...on.values()].slice(0, 1));
+  for (const s of [...candidates, ...known.filter(ranOnMain)]) {
     const last = await waited(s);
     if (last) return last;
   }
@@ -197,9 +196,8 @@ export async function lastSeen(h: History, now: number, wanted: string[]): Promi
   const asked = (s: Seen) => (waits ? same(s, waits) : wanted.length === 0 || wanted.some((w) => gatedName(w, s.check)));
   const seen: Seen[] = [];
   // All of them: checks don't finish in the order of their pushes.
-  const main = await mainOf(h);
-  for (const sha of new Set([...(await headsOf(h)).keys(), ...main.newest, ...(await h.others()).pushes.map((p) => p.sha)])) seen.push(...(await main.look(sha, true)));
-  seen.push(...h.known());
+  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main()), ...(await h.others()).pushes.map((p) => p.sha)])) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
+  for (const on of h.known()?.values() ?? []) seen.push(...on.values());
   return newest(seen.filter(asked)) ?? newest(seen);
 }
 

@@ -32,11 +32,12 @@ providers (CircleCI, Buildkite, Jenkins) count too.
 
 The train stops waiting for such a provider once it's gone: it stayed silent on two pushes in a row after its last
 report, for at least 15 minutes each. Pushes to the PR count, reviewed or not, and so do pushes to the default branch if
-the provider reported there before. The PR's newest push always gets its 15 minutes. With nothing else to wait for, the
-PR merges on its review alone.
+the provider has reported on such a push before. What it reported on a PR's own commits, before they were merged, doesn't
+make it one that runs on the default branch. The PR's newest push always gets its 15 minutes. With nothing else to wait
+for, the PR merges on its review alone.
 
 A PR waits for a provider that reported on its own earlier pushes or on the default branch: on one of its 10 newest
-commits, or on an older one if the train has read that report since it started. A provider seen only on other PRs isn't
+commits, or on one of its 100 newest pushes if the train has read that report since it started. A provider seen only on other PRs isn't
 waited for.
 
 The last report is the newest of those on the PR's pushes, the default branch's 10 newest commits, the repo's 100 newest
