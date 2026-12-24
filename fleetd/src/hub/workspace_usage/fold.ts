@@ -11,8 +11,8 @@ import { parseMs } from "../store/time.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import type { SpanExtra } from "../../shared/contracts.ts";
 import type { Kind } from "./read.ts";
-import { type PaidBy, payerOf } from "./payer.ts";
-import { runRows, SLOT_MS, workKind } from "./tokens.ts";
+import { payerOf } from "./payer.ts";
+import { type PaidBy, runRows, SLOT_MS, workKind } from "./tokens.ts";
 
 /** Rows read per source table per fold: a year of history folds in a few hundred milliseconds' steps. */
 export const BATCH = 2_000;

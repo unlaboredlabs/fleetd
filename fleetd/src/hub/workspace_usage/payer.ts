@@ -1,13 +1,7 @@
 // Who paid for a run: the account its thread is on (`thread_accounts`), or, for a run from before the thread moved to the
 // workspace's key, the person's plan it moved from (its `usage.key_fallback` event, claude_accounts/fallback.ts).
 import type { Database } from "bun:sqlite";
-
-/** Who pays: the workspace's own key, a person's plan or key, or not known (a machine's own sign-in). */
-export type PaidBy = "key" | "plan" | "";
-
-/** Who pays for a session, from the account its thread runs on (`thread_accounts`): "hub" is the workspace's own key. */
-export const paidBy = (usageAccount: string | null | undefined): PaidBy =>
-  usageAccount === null || usageAccount === undefined || usageAccount === "" ? "" : /(?:^|:)hub$/u.test(usageAccount) ? "key" : "plan";
+import { type PaidBy, paidBy } from "./tokens.ts";
 
 export function payerOf(c: Database, machineId: string | null, threadId: string | null, startMs: number): PaidBy {
   if (machineId === null || threadId === null) return "";

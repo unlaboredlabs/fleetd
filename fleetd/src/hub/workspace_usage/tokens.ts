@@ -14,15 +14,14 @@ import { columnSpeed, shortName } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
 import { apart, listedId, type TokenCounts, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
-import type { PaidBy } from "./payer.ts";
-
-export { type PaidBy, paidBy } from "./payer.ts";
 
 export const SLOT_MS = 900_000;
 /** The longest model id kept: an added endpoint's own can have 200 characters, after `@<connection id>/`. */
 const MODEL_MAX = 220;
 
 export type WorkKind = WorkspaceUsageWork["kind"];
+/** Who pays: the workspace's own key, a person's plan or key, or not known (a machine's own sign-in). */
+export type PaidBy = "key" | "plan" | "";
 
 /** Sums of the runs that share everything above `runs`. */
 export type TokenRow = {
@@ -76,6 +75,10 @@ export type FinishedRun = {
 /** The kind of work a session does. `role`: its span's; `task`: whether it is an agent of an order. */
 export const workKind = (role: string | null | undefined, task: boolean): WorkKind =>
   role === "lead" ? "lead" : role === "reviewer" || role === "qa" ? "review" : role === "implementer" || role === "reader" || task ? "agent" : "other";
+
+/** Who pays for a session, from the account its thread runs on (`thread_accounts`): "hub" is the workspace's own key. */
+export const paidBy = (usageAccount: string | null | undefined): PaidBy =>
+  usageAccount === null || usageAccount === undefined || usageAccount === "" ? "" : /(?:^|:)hub$/u.test(usageAccount) ? "key" : "plan";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
