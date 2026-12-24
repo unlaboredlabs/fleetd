@@ -356,6 +356,7 @@ const shapes: Record<string, (w: string[]) => string> = {
   "KEBAB-CASE": (w) => w.join("-").toUpperCase(),
 };
 
+// Every name of up to three words takes 4 to 5 s alone.
 test.each(Object.entries(shapes))("the hook's matcher lets through every name the rule holds (%s)", (_, shape) => {
   const re = new RegExp(matcher(["acme"]));
   const other = "create make place submit new add write schedule process execute capture confirm approve complete authorize initiate refund link intent get list update user channel history template and or call run item".split(" ");
@@ -386,4 +387,4 @@ test.each(Object.entries(shapes))("the hook's matcher lets through every name th
   expect(re.test("mcp__acme__x\nsend")).toBe(true);
   // The sieve is no wider than it must be for the common names that never ask.
   for (const name of ["list_channels", "get_page", "create_ticket", "update_record", "search", "run_query", "createIssue"]) expect(re.test(`mcp__acme__${name}`)).toBe(false);
-});
+}, 30_000);

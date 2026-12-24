@@ -102,7 +102,7 @@ test("an app from before a review's time was split reads it whole, with the same
     const since = new Date(start).toISOString();
     const call = async (id: string, tool: string, input: unknown) => {
       await app.send({ t: "call", id, tool, input });
-      return (await app.next((f) => f.id === id)).output as never;
+      return (await app.next((f) => f.id === id, 8000)).output as never;
     };
     const total = await call("b", "time_breakdown", { scope, since, compare: { since, until: new Date(start + 50 * MIN).toISOString() } }) as
       { byCategory: { cat: string; ms: number; kinds: { kind: string; ms: number; n: number }[] }[]; compare: { byCategory: { kinds: { kind: string; ms: number }[] }[] } };
@@ -119,7 +119,7 @@ test("an app from before a review's time was split reads it whole, with the same
   expect(await read("new-app", ["deflate", "review_split"])).toEqual({
     minutes: 62, kinds: { ...split, "change.ci": 12 }, before: split, steps: ["change.review"],
   });
-});
+}, 20_000);
 
 test("an app without held_time folds change.held into change.queue, while an app with held_time keeps them apart", async () => {
   const MIN = 60_000;

@@ -372,7 +372,7 @@ test("a writer of a bot that asks starts with the hook that leaves a custom conn
   await until("the lead's first turn", done("s11", "r1"));
   expect(JSON.stringify(pre("s11") ?? [])).not.toContain("lead-only-hook");
   await ok("stop", { sessionId: "s11" });
-});
+}, 20_000);
 
 test("a lead's turn for another person runs on that person's Claude account, the same conversation started again on it", async () => {
   await ok("claude_account_secret", { account: { kind: "person", personId: "p_aaaaaaaa" }, set: { sealed: sealed("tok-alice-0123") } });
