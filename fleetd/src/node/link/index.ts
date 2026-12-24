@@ -177,6 +177,8 @@ export type RunNodeOptions = {
   /** Runs after the first welcome of a link that carried the enroll token, with the id the hub enrolled it as and
    * what the welcome said the machine sets up (none from a hub before it). */
   onEnrolled?: (machineId: string, uses?: JoinUses) => void;
+  /** Runs at every welcome with whether the workspace currently has at least one enabled personal computer. */
+  onPersonalComputers?: (enabled: boolean) => void;
   /** What the hello lists, at each link. */
   capabilities: () => string[];
   /** The heartbeat's fields beyond `at`, every 15 s. */
@@ -459,6 +461,7 @@ function runLinkOnce(
           live = ctx(hubId, caps);
           // A code minted for no machine: the hub says which id it settled on.
           onWelcome(hubId, typeof frame.machineId === "string" ? frame.machineId : options.settings.machineId, joinUsesOf(frame.uses));
+          options.onPersonalComputers?.(frame.personalComputers === true);
           detach = options.attach(live);
           heartbeat();
           watchQuiet();

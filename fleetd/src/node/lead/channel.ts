@@ -350,7 +350,11 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
     );
   }
   const callWaitMs = op === "share_port" ? SHARE_WAIT_MS : op === "personal_computer" ? PC_WAIT_MS : undefined;
-  return reply(await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, callWaitMs));
+  const res = await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, callWaitMs);
+  if (op === "personal_computer" && attributed.call.action !== "fetch_file" && res.result !== undefined) {
+    return reply({ ...res, result: masker.value(res.result) });
+  }
+  return reply(res);
 }
 
 /** One connection to a box's node.sock forward (../sandbox/box.ts), as one to the socket: a line in, one line out,

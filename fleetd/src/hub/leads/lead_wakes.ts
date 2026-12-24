@@ -33,6 +33,7 @@ import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { ORDER_LINES, OWED_LINE, wakeFacts } from "./owed_rules.ts";
 import { asksToGo, askTaken } from "./owed.ts";
 import { proofOn } from "./steps.ts";
+import { personalComputerDigestLine } from "../personal_computers/index.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
 const triggerKind = (t: Trigger) => (t.kind === "intent" ? "intent" : t.line);
@@ -315,6 +316,7 @@ export class LeadWakes {
       }
     }
     const red = includeRed ? redNotices(this.hub, r) : [];
+    const personalComputer = personalComputerDigestLine(this.hub);
     const text = renderLeadDigest({
       projectRef: r,
       title: project?.title ?? r.projectId,
@@ -347,6 +349,7 @@ export class LeadWakes {
       })(),
       facts: this.workstreamFacts(workstreams),
       proofByUse: proofOn(this.hub, r),
+      ...(personalComputer === undefined ? {} : { personalComputer }),
     });
     return { text, red: red.filter((notice) => text.includes(notice.text)), ...(idleSince === undefined ? {} : { idleSince }) };
   }

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newCallId } from "../../shared/lead_once.ts";
 import { MAX_INPUT_BYTES, validateJob } from "../../shared/jobs.ts";
+import { PC_FETCH_CHUNK_BYTES, PC_FETCH_FILE_BYTES } from "../../shared/personal_computer.ts";
 import { withSessionFile } from "../../node/actions/image.ts";
 import { VERSION } from "../../shared/version.ts";
 import { CODE_CHECKOUT } from "../../shared/lean_writer.ts";
@@ -255,6 +256,131 @@ export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolRe
   return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: ${open}.` }], isError: false };
 }
 
+/**
+ * `personal_computer` `fetch_file`: streams a file from the owner's personal computer a chunk at a time into this
+ * session's TMPDIR, verifies its byte length and SHA-256 on disk, and returns the local path for Read or chat_file.
+ */
+export async function savePersonalFile(call: Call, deps: LeadDeps): Promise<ToolResult> {
+  const remotePath = typeof call.path === "string" ? call.path : "";
+  if (!remotePath) return errorResult("Give `path` for fetch_file.");
+  const computer = typeof call.computer === "string" ? call.computer : undefined;
+  let file: string | undefined;
+  let part: string | undefined;
+  let name = "";
+  let computerName = "";
+  let size = 0;
+  let expectedSha: string | undefined;
+  const fail = (why: string): ToolResult => {
+    if (part !== undefined) rmSync(part, { force: true });
+    return errorResult(why);
+  };
+  let written = 0;
+  for (let offset = 0; file === undefined || offset < size; ) {
+    let answer: Record<string, unknown>;
+    try {
+      answer = await sendCall(
+        {
+          op: "personal_computer",
+          action: "fetch_file",
+          ...(computer !== undefined ? { computer } : {}),
+          path: remotePath,
+          offset,
+          length: PC_FETCH_CHUNK_BYTES,
+        },
+        deps,
+      );
+    } catch (unreachable) {
+      if (part !== undefined) rmSync(part, { force: true });
+      return unreachableResult(unreachable);
+    }
+    if (!("result" in answer)) {
+      if (part !== undefined) rmSync(part, { force: true });
+      return toolResult(answer);
+    }
+    const result = answer.result;
+    const rawB64 = at(result, "dataB64");
+    if (typeof rawB64 !== "string" || rawB64.length % 4 !== 0 || !VALID_B64.test(rawB64)) {
+      return fail(`File not fetched: workspace sent invalid file data at offset ${offset}.`);
+    }
+    const returnedOffset = at(result, "offset");
+    if (typeof returnedOffset === "number" && returnedOffset !== offset) {
+      return fail(`File not fetched: workspace returned offset ${returnedOffset}, expected ${offset}.`);
+    }
+    const piece = Buffer.from(rawB64, "base64");
+    const rawBytes = at(result, "bytes");
+    const rawSha = at(result, "sha256");
+    if (file === undefined) {
+      name = String(at(result, "name") ?? "file");
+      computerName = String(at(result, "computer") ?? computer ?? "personal computer");
+      if (typeof rawBytes !== "number" || !Number.isSafeInteger(rawBytes) || rawBytes < 0 || rawBytes > PC_FETCH_FILE_BYTES) {
+        return fail(`${name} not fetched: invalid file size (${String(rawBytes)}).`);
+      }
+      size = rawBytes;
+      if (typeof rawSha === "string" && rawSha !== "") expectedSha = rawSha.toLowerCase();
+      if (piece.length === 0 && size > 0) {
+        return fail(`${name} not fetched: returned 0 of ${size} bytes.`);
+      }
+      if (piece.length > size) {
+        return fail(`${name} not fetched: returned ${piece.length} bytes, more than the recorded ${size} bytes.`);
+      }
+      try {
+        const dir = join(deps.tmp ?? tmpdir(), "fleetd-personal-files", randomUUID());
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const safeName = name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || "file";
+        file = join(dir, safeName);
+        part = `${file}.${randomUUID()}.part`;
+        writeFileSync(part, piece, { mode: 0o600 });
+      } catch (error) {
+        return fail(`${name} not fetched: ${osError(error)}.`);
+      }
+    } else {
+      if (typeof rawBytes === "number" && rawBytes !== size) {
+        return fail(`${name} not fetched: file size changed while reading (${size} -> ${rawBytes} bytes).`);
+      }
+      if (typeof rawSha === "string" && rawSha !== "" && expectedSha !== undefined && rawSha.toLowerCase() !== expectedSha) {
+        return fail(`${name} not fetched: file changed while reading.`);
+      }
+      if (piece.length === 0) {
+        return fail(`${name} not fetched: returned ${written} of ${size} bytes (stopped early at offset ${offset}).`);
+      }
+      if (written + piece.length > size) {
+        return fail(`${name} not fetched: returned ${written + piece.length} bytes, more than the recorded ${size} bytes.`);
+      }
+      try {
+        appendFileSync(part!, piece);
+      } catch (error) {
+        return fail(`${name} not fetched: ${osError(error)}.`);
+      }
+    }
+    written += piece.length;
+    offset += piece.length;
+    if (size === 0) break;
+  }
+  if (file === undefined || part === undefined) {
+    return fail("File not fetched: workspace returned no file data.");
+  }
+  try {
+    const onDisk = statSync(part).size;
+    if (onDisk !== size) {
+      return fail(`${name} not fetched: file on disk is ${onDisk} bytes, expected ${size} bytes.`);
+    }
+    if (expectedSha !== undefined) {
+      const actualSha = sha256File(part);
+      if (actualSha !== expectedSha) {
+        return fail(`${name} not fetched: SHA-256 mismatch (expected ${expectedSha}, got ${actualSha}).`);
+      }
+    }
+    renameSync(part, file);
+  } catch (error) {
+    return fail(`${name} not fetched: ${osError(error)}.`);
+  }
+  const open = process.env.FLEETD_CODEX_MCP === "1" ? "open images with view_image, share in chat with chat_file, or inspect with shell tools" : "open it with Read or share it in chat with chat_file";
+  return {
+    content: [{ type: "text", text: `Fetched ${name} (${size} bytes) from ${computerName} to ${file}: ${open}.` }],
+    isError: false,
+  };
+}
+
 async function prepareJobFiles(call: Call, deps: LeadDeps) {
   if (!Array.isArray(call.files)) return;
   let remaining = MAX_INPUT_BYTES;
@@ -296,6 +422,7 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
     return errorResult(String(why));
   }
   if (call.op === "attachment_read") return saveAttachment(call, deps);
+  if (call.op === "personal_computer" && call.action === "fetch_file") return savePersonalFile(call, deps);
   if (call.op === "vault_store") return storeSecret(call, deps, role);
   if (call.op === "job_run" && (typeof call.secretFile === "string" || typeof call.setupSecretFile === "string")) {
     if (call.secretName !== undefined && call.secretFile !== undefined) return errorResult("Choose either secretName or secretFile.");
