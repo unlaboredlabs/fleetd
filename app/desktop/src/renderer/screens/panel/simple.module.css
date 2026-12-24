@@ -55,6 +55,7 @@
   margin-top: 3px;
   color: var(--success);
 }
+.row[data-todo="todo"] > svg { color: var(--quiet); }
 .page small, .page p {
   display: block;
   color: var(--quiet);
@@ -64,8 +65,8 @@
 .page summary:hover, button.request:hover { background: var(--hover); }
 .scheduled { padding-block: var(--space-3); }
 .scheduled > span:first-child { flex: 0 0 34%; font-size: var(--text-md); font-variant-numeric: tabular-nums; }
-.scheduled > span:last-child { font-weight: 500; }
-.scheduled svg { display: inline-block; vertical-align: middle; width: 15px; height: 15px; margin-left: var(--space-2); color: var(--quiet); }
+.scheduled > span:last-child { flex: 1; display: flex; justify-content: space-between; font-weight: 500; }
+.scheduled svg { flex: none; margin-top: 3px; width: 15px; height: 15px; margin-left: var(--space-2); color: var(--quiet); }
 .detail { margin-inline-start: calc(34% + var(--space-3)); }
 .request {
   display: flex;

@@ -23,7 +23,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type SecretRequestItem, proposal, type Proposal } from "../desktop";
+import { messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type SecretRequestItem, proposal, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -375,7 +375,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
   // Bots aren't tied to a machine, so no "on <machine>" subtitle at rest.
-  const quiet = run === "blocked" ? "Blocked" : undefined;
+  const quiet = run === "blocked" ? blockedStatus(slice?.leadActivity) : undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
   const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, me), quiet });
@@ -932,6 +932,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress),
     [session],
   );
+  // What to say first: in the empty chat, and under its hello until someone writes.
+  const starters = useMemo(() => chatStarters(project), [project]);
+  const sayStarter = useCallback((text: string) => now.current.send(text), []);
+  const hello = chat.loaded && !chat.hasOlder && win === undefined && !working && items.length > 0 && onlyHello(items);
   const listHeader = useMemo(
     () => (
       <View>
@@ -941,12 +945,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
         ) : slot.slot ? (
           <WakeSlot />
+        ) : hello ? (
+          <Starters starters={starters} onPick={sayStarter} style={styles.startersUnder} />
         ) : null}
         {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
         <View style={{ height: composerHeight + TURN_BAND }} />
       </View>
     ),
-    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight],
+    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight, hello, starters, sayStarter],
   );
   const listFooter = useMemo(
     () => (
@@ -1024,7 +1030,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
               ListHeaderComponent={listHeader}
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={project?.simpleMode ? PERSONAL_STARTERS : chatStarters(project?.repos)} onPick={(s) => now.current.send(s)} /> })}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={starters} onPick={sayStarter} /> })}
               // The list is upside down: its footer is the top, under the clear header.
               ListFooterComponent={listFooter}
               renderItem={renderRow}
@@ -1157,21 +1163,28 @@ function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured |
     <View style={styles.emptyThread}>
       <Avatar name={title} size={88} picture={picture} />
       <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
-      <View style={styles.starters}>
-        {starters.map((s) => (
-          <Pressable
-            key={s}
-            accessibilityRole="button"
-            onPress={() => {
-              haptics.tap();
-              onPick(s);
-            }}
-            style={({ pressed }) => [styles.starter, { backgroundColor: t.fillQuiet }, pressed && styles.pressed]}
-          >
-            <Text style={[type.subhead, { color: t.label }]}>{s}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <Starters starters={starters} onPick={onPick} />
+    </View>
+  );
+}
+
+function Starters({ starters, onPick, style }: { starters: readonly string[]; onPick: (text: string) => void; style?: ViewStyle }) {
+  const t = useTheme();
+  return (
+    <View style={[styles.starters, style]}>
+      {starters.map((s) => (
+        <Pressable
+          key={s}
+          accessibilityRole="button"
+          onPress={() => {
+            haptics.tap();
+            onPick(s);
+          }}
+          style={({ pressed }) => [styles.starter, { backgroundColor: t.fillQuiet }, pressed && styles.pressed]}
+        >
+          <Text style={[type.subhead, { color: t.label }]}>{s}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -2414,6 +2427,7 @@ const styles = StyleSheet.create({
   emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [{ scaleY: -1 }] },
   center: { textAlign: "center" },
   starters: { alignSelf: "stretch", gap: space.sm, marginTop: space.lg },
+  startersUnder: { paddingHorizontal: space.lg },
   starter: { borderRadius: shape.highlight, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: 12 },
   older: { paddingVertical: space.md },
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },

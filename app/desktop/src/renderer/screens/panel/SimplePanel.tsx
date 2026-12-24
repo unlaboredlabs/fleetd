@@ -1,6 +1,6 @@
-import { ArrowLeft, ArrowUpRight, CircleDashed, FileText, Pin, Repeat2, Settings } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
+import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button } from "../../ui";
@@ -35,10 +35,12 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   });
   const board = useToolQuery("orders_board", { projectRef });
   const scheduled = useToolQuery("automation_list", { projectRef });
+  const checklist = useToolQuery("checklist_get", { projectRef });
   const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn });
   const screens = sessions.data?.sessions ?? [];
   const pins = usePins(project);
   const orders = board.data?.orders.filter((order) => order.state === "open") ?? [];
+  const todos = openTodos(checklist.data?.items);
   const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
   const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
   const takeovers = chatScreens(screens);
@@ -87,6 +89,17 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
           {orders.map((order) => <div key={order.workstreamId} className={styles.row}><CircleDashed /><span>{order.title}</span></div>)}
         </section>
       ) : null}
+      {todos.length > 0 ? (
+        <section>
+          <h2>To do</h2>
+          {todos.map((item) => (
+            <div key={item.id} className={styles.row} data-todo={item.state}>
+              {item.state === "doing" ? <CircleDot aria-label="Doing" /> : <Circle aria-label="To do" />}
+              <span>{item.text}</span>
+            </div>
+          ))}
+        </section>
+      ) : null}
       {upcomingTasks.length > 0 ? (
         <section>
           <h2>Coming up</h2>
@@ -104,8 +117,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
           ))}
         </section>
       ) : null}
-      {board.isError || scheduled.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
-      {loaded && !count && !orders.length && !upcomingTasks.length && board.data && scheduled.data ? (
+      {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
+      {loaded && !count && !orders.length && !todos.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
         <section><h2>Nothing pending</h2><p>Ask {name} to set a reminder or help plan a trip. You’ll see it here.</p></section>
       ) : null}
       {files || pins.length ? (

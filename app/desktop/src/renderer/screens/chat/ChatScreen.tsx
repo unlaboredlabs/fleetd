@@ -43,6 +43,7 @@ import { navigate } from "../shell/navigation";
 import { projectPanel, usePanelHandle } from "../shell/panel";
 import { useCommands } from "../palette";
 import { display } from "../../../shared/shortcuts";
+import { onlyHello } from "../../../shared/simpleBot";
 import { usePersonNames } from "../admin/names";
 import { useHubRole, useSettledAdministers } from "../admin/role";
 import { useBlockedFixes } from "./blockedFixes";
@@ -276,6 +277,10 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   // A chat known to hold nothing (a bot just made: its state says no message yet) is empty before its first read too,
   // not "Loading the conversation…" for one that can't have anything.
   const empty = (view !== undefined && view.items.length === 0 && !view.hasOlder) || (view === undefined && lastSeq === 0);
+  // Its hello is no reason to take the starters away: they stay under it until someone writes.
+  const starters = !empty && !connect && view !== undefined && view.window === undefined && !view.hasOlder && onlyHello(view.items);
+  // No model connected: the empty chat or the line under your message says so, once.
+  const askedModel = connect && (empty || view?.items.at(-1)?.author === "human");
   // Who a search's from: can name: the hub's people, and you.
   const who = useMemo(() => ({ people: [...names].map(([personId, name]) => ({ personId, name })), me }), [names, me]);
   const title = data.title ?? "";
@@ -286,7 +291,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const skew = useData((d) => d.live.skewMs ?? 0);
   const justDone = useJustDone(turnUntil, skew);
   const held = view?.held === true;
-  const bot = { needs: barWaiting !== undefined, blocked: !held && data.blocked !== undefined, done: justDone };
+  const bot = { needs: barWaiting !== undefined, blocked: !held && !connect && data.blocked !== undefined, done: justDone };
   // The lead's own turns (an agent's news, an automation) change nothing over the composer, Stop included (D855): any
   // turn stops from here, the title's right-click menu, as from the palette's lead.stop.
   const leadAtWork = useData(selectLeadAtWork(key));
@@ -643,6 +648,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               openPart={shown?.part}
               openTop={shown?.top}
               visitSeq={visitSeq}
+              starters={starters}
               sent={sent}
               replied={replied}
               entering={arrived?.entering}
@@ -679,7 +685,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                   <AttentionLine
                     waiting={simple && panel?.shown && barWaiting?.question ? undefined : barWaiting}
                     // As the held chip says: a held chat doesn't say what the project is now.
-                    blocked={view?.held === true ? undefined : data.blocked}
+                    blocked={view?.held === true || askedModel ? undefined : data.blocked}
                     which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
                     resume={view?.held === true ? undefined : data.usagePausedOn}
                     onOpenMachine={view?.held === true ? undefined : openMachine}

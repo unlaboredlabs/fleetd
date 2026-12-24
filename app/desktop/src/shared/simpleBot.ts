@@ -1,8 +1,25 @@
 import { questionParts } from "./chatQuestions";
-import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef } from "./contracts";
+import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef, ProjectSummary, TodoItem } from "./contracts";
 
-export const PERSONAL_STARTERS = ["Plan a weekend away", "Find a table for two this Friday", "Remind me to call home at six"];
 export const SIMPLE_DESCRIPTION = "Show requests, tasks and reminders on one page for everyone using this bot.";
+
+/** A Simple bot with no repo: the parts about code (who merges, variables, how many agents) wait until it has one. */
+export const withoutCode = (bot: Pick<ProjectSummary, "simpleMode" | "repos"> | undefined): boolean =>
+  bot?.simpleMode === true && !(bot.repos ?? []).some((repo) => repo.repoKey !== undefined);
+
+/** What is still open on its to-do list, what it is on first. */
+export const openTodos = (items: readonly TodoItem[] | undefined): readonly TodoItem[] =>
+  ["doing", "todo"].flatMap((state) => (items ?? []).filter((item) => item.state === state));
+
+/** Only its hello so far: no person wrote, and it asks no more than what to do. The starter questions still fit. */
+export const onlyHello = (items: readonly { author: string; text: string; message?: Pick<ChatMessage, "item" | "parts"> | undefined }[]): boolean =>
+  !items.some((i) => {
+    const asks = i.author === "lead" ? questionParts(i.text, i.message?.parts) : [];
+    return i.author === "human" || i.message?.item !== undefined || i.message?.parts?.some((part) => part.block?.kind === "ask") || asks.reduce((n, ask) => n + ask.count, 0) > 1;
+  });
+
+/** Watchers of a repo's CI and deployments, which look every few minutes: no reminder to wait for. */
+const CODE_WATCHES: readonly string[] = ["main_ci", "deploys"];
 
 export const showBlock = (kind: string, simple?: boolean) => !simple || !["pr", "agent", "checklist", "diff"].includes(kind);
 
@@ -83,11 +100,11 @@ export function upcoming(automations: readonly Automation[], now: number) {
   const tomorrow = new Date(now);
   tomorrow.setDate(today.getDate() + 1);
   return automations.flatMap((entry) => {
-    if (entry.paused || entry.doneAt || !entry.nextRunAt || (entry.watch && entry.watch.kind !== "checkin")) return [];
+    if (entry.paused || entry.doneAt || !entry.nextRunAt || (entry.watch && CODE_WATCHES.includes(entry.watch.kind))) return [];
     const date = new Date(entry.nextRunAt);
     if (!Number.isFinite(date.getTime())) return [];
     const day = date.toDateString() === today.toDateString() ? "Today" : date.toDateString() === tomorrow.toDateString() ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
     const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    return [{ entry, at: date.getTime(), day, time, repeats: !!entry.schedule?.cron }];
+    return [{ entry, at: date.getTime(), day, time, repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);
 }

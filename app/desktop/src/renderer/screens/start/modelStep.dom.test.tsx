@@ -88,7 +88,10 @@ it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Sta
   const calls: Call[] = [];
   const later = vi.fn();
   await render("model", calls, { onModelLater: later });
-  await click(press("xai", "Sign in with your Grok subscription"));
+  // Four equal rows, OpenAI's by the name people know it by.
+  for (const company of ["claude", "openai", "google", "xai"]) expect(controls(company).at(-1)).toBe("Sign in");
+  expect(row("openai").textContent).toContain("OpenAI (ChatGPT)");
+  await click(press("xai", "Sign in"));
   expect(later).toHaveBeenCalledWith("xai");
   expect(calls.some((c) => c.tool === "model_signin")).toBe(false);
   expect(controls("claude")).toEqual(["Use an API key", "Sign in"]);

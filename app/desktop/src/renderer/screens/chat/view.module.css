@@ -551,6 +551,15 @@ a.head:hover .fromName {
   padding-top: var(--space-3);
   min-width: 0;
 }
+/* A new bot's starter questions, under its hello until a person writes. */
+.startersRow {
+  max-width: calc(var(--measure) + 2 * var(--pad));
+  margin: 0 auto;
+  padding: var(--space-4) var(--pad) 0;
+}
+.startersRow > * {
+  max-width: 480px;
+}
 /* A system line ("PR #10 is in review…", "Memory tidied…"): one quiet centred style, whatever draws its words: 12/18
    in --quiet, its time last on the same baseline a gap after them, its links and buttons at the same size. */
 .event.event,

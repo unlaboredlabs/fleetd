@@ -189,3 +189,10 @@ it("a session's window never sends a removal the app's window is still waiting o
   await undoGone();
   expect(hub.removes).toEqual([]);
 });
+
+it("fills its bar by what is done alone, so one item just started leaves it empty", async () => {
+  await mount([todo(1, "doing", "Report")]);
+  const bar = host.querySelector("[role='progressbar']");
+  expect(bar?.getAttribute("aria-valuetext")).toBe("0 of 1 done");
+  expect([...(bar?.children ?? [])].map((x) => (x as HTMLElement).style.width)).toEqual(["0%"]);
+});

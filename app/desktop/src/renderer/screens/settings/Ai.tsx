@@ -43,11 +43,11 @@ const useOpenai = (): OpenaiStatusOutput | undefined => useToolQuery("openai_sta
 export type Company = "claude" | KnownModelProvider;
 
 /** Each company as the page names it: its row, its sign-in, where its keys are made. */
-const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
-  claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
-  google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
-  xai: { name: "Grok Build", signIn: "Sign in with your Grok subscription", keysAt: "the xAI Console", keysUrl: "https://console.x.ai/team/default/api-keys", keyHint: "xai-…" },
-  openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
+const COMPANY: Record<Company, { name: string; listed?: string; keysAt: string; keysUrl: string; keyHint: string }> = {
+  claude: { name: "Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
+  google: { name: "Google Antigravity", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
+  xai: { name: "Grok Build", keysAt: "the xAI Console", keysUrl: "https://console.x.ai/team/default/api-keys", keyHint: "xai-…" },
+  openai: { name: "OpenAI", listed: "OpenAI (ChatGPT)", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
 };
 
 /** The workspace's key for a company, wherever it is kept. */
@@ -300,7 +300,7 @@ function CompanyRow(props: {
       {props.signIn === undefined ? null : (
         <Tooltip content={props.later === true ? "You sign in after you subscribe" : null}>
           <Button size="sm" onClick={props.signIn}>
-            {props.company === "xai" ? co.signIn : "Sign in"}
+            Sign in
           </Button>
         </Tooltip>
       )}
@@ -309,7 +309,7 @@ function CompanyRow(props: {
   );
   // In Providers' list, a connected one is one line that opens its page; what it needs still says so under it.
   if (place?.kind === "list" && props.ready && props.connected && !props.panelOpen)
-    return <SettingsListRow name={co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
+    return <SettingsListRow name={co.listed ?? co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
   const paged = place?.kind === "page";
   // Not connected as yours, but the workspace has it (a machine's own sign-in, someone else's plan): its sign-in stays
   // here, and the row opens its page for its models.
@@ -331,7 +331,7 @@ function CompanyRow(props: {
   return (
     // While a form is open under it, no hover hint: it would cover the rows below while the person types.
     <SettingsListRow
-      name={paged ? (words ?? "Not connected") : co.name}
+      name={paged ? (words ?? "Not connected") : (co.listed ?? co.name)}
       label={co.name}
       meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}

@@ -14,7 +14,7 @@ import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, retrying, type ChatItem, type ChatSend } from "./chat";
 import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
-import { leadRun } from "../../../shared/wake";
+import { blockedStatus, leadRun } from "../../../shared/wake";
 
 export { leadLaneId };
 
@@ -287,7 +287,7 @@ export const selectProjectList = memo(
         const leadWorking = run === "working";
         const needsYou = waitsOnMe(chat, me);
         const working = running > 0 || leadWorking;
-        const status = run === "blocked" ? "Blocked" : chat?.status?.line;
+        const status = (run === "blocked" ? blockedStatus(leadLane(liveLanes, key)?.activity?.activity) : undefined) ?? chat?.status?.line;
         const row = { key, project, needsYou, running, working, leadWorking, status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;

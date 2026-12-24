@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { openAskParts, selectThread, threadRows, withScreens } from "./chatView";
+import { chatStarters, openAskParts, selectThread, threadRows, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
@@ -34,4 +34,12 @@ it.each(["10:01", "10:03"])("updates the streaming reply without losing a change
   expect(check([dismissed, longer]).openAsks.size).toBe(0);
   const final = [dismissed, { ...longer, state: "sent" as const }];
   expect(check(final).arrivalItems).toBe(final);
+});
+
+it("offers a coder's questions only for a bot with a remote repo out of Simple view", () => {
+  const shop = { repoId: "shop", name: "shop", path: "/home/l/shop", checkout: { machineId: "devbox", projectId: "shop" }, repoKey: "github.com/acme/shop" };
+  const { repoKey: _, ...folder } = shop;
+  expect(chatStarters({ repos: [shop] })).toContain("What failed in CI?");
+  for (const bot of [undefined, { repos: [] }, { repos: [folder] }, { repos: [shop], simpleMode: true }])
+    expect(chatStarters(bot)).toEqual(["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"]);
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { readWaiting, requestsForMe, upcoming, waitingKey, type ProjectSummary } from "../../desktop";
+import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -55,6 +55,8 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
     () => peekAutomations(session, projectRef),
   );
   const { reload: refreshSchedules } = schedules;
+  const checklist = useRead(() => session.call("checklist_get", { projectRef }), [session, key, live]);
+  const { reload: refreshChecklist } = checklist;
   useEffect(() => {
     if (live) void session.readScreens(key);
   }, [session, key, live]);
@@ -66,12 +68,14 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           invalidateAutomations(session, projectRef);
           refreshSchedules();
         }
+        if (event.type === "checklist.changed") refreshChecklist();
       }),
-    [session, project.projectId, project.machineId, projectRef, refreshSchedules],
+    [session, project.projectId, project.machineId, projectRef, refreshSchedules, refreshChecklist],
   );
   // Reuse store.orders (live-synced via workstream.* events) instead of issuing a redundant orders_board RPC.
   const orders = useMemo(() => allOrders.filter((order) => keyOf(order.projectRef) === key && order.state === "open"), [allOrders, key]);
   const scheduled = useMemo(() => upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs), [schedules.value, now.nowMs]);
+  const todos = useMemo(() => openTodos(checklist.value?.ok ? checklist.value.output.items : []), [checklist.value]);
   const current = waiting.value?.version === version ? waiting.value.messages : undefined;
   const requests = useMemo(() => requestsForMe(chat, messages, me, meRole === "owner" || meRole === "admin", current), [chat, messages, me, meRole, current]);
   const takeovers = useMemo(() => chatScreens(screens), [screens]);
@@ -82,7 +86,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const count = requests.length + takeovers.length;
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); void session.readScreens(key); }} />}>
+      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); void session.readScreens(key); }} />}>
       {!current && !waiting.reading ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
       {count > 0 ? (
         <View style={styles.group}>
@@ -128,6 +132,18 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           ))}
         </View>
       ) : null}
+      {todos.length ? (
+        <View style={styles.group}>
+          <Text accessibilityRole="header" style={heading}>To do</Text>
+          {todos.map((item) => (
+            <View style={styles.status} key={item.id}>
+              <Icon name="unchecked" size={15} color={item.state === "doing" ? theme.success : theme.tertiary} />
+              <Text style={[text, styles.wrap]}>{item.text}</Text>
+              {item.state === "doing" ? <Text style={quiet}>In progress</Text> : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
       {scheduled.length ? (
         <View style={styles.group}>
           <Text accessibilityRole="header" style={heading}>Coming up</Text>
@@ -139,8 +155,8 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           ))}
         </View>
       ) : null}
-      {schedules.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
-      {current && schedules.value?.ok && !count && !orders.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
+      {schedules.value?.ok === false || checklist.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
+      {current && schedules.value?.ok && checklist.value?.ok && !count && !orders.length && !todos.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
       <View style={styles.options}>
         <Button kind="plain" label="Memory" onPress={() => navigation.navigate("Memory", { key })} />
         {artifactsShown(hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

@@ -9,7 +9,7 @@
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
-export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
+export { onlyHello, openTodos, readWaiting, requestsForMe, showBlock, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
 export type {
   AgentKeyInfo,
   AiChipModel,
@@ -181,7 +181,7 @@ export {
   createStep,
   initialCreate,
   needsUpdate,
-  outcomeLine,
+  failedLine,
   ownRepo,
   repoKey,
   repoLabel,
@@ -236,6 +236,7 @@ export { doingWords, leadLaneId, sentenceCase, workedFor, workedToward, type Tur
 export { lineWords, requestWhat, rowLine as rowSay, type RowLine, type Waiting } from "../../desktop/src/shared/rowLine";
 export { changeStat, changeTotals, computerWord, endedWord, fileParts, ranFor, reviewModel, runModel, withLevel } from "../../desktop/src/shared/finished";
 export {
+  blockedStatus,
   askedAt,
   ColdTurns,
   heldWords,

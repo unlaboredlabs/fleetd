@@ -2,7 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectRepo, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { columnSpeed, speedColumn, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
@@ -19,7 +19,8 @@ export type Kept = {
   issueOrdersOff?: true;
   /** A person turned its check-changes-on-screens switch on; absent: off. */
   proofByUse?: true;
-  simpleMode?: true;
+  /** A person's own pick of its view, or `untilRepo` for a bot made without a repo; absent: the developer view. */
+  simpleMode?: true | "untilRepo";
   /** fleetd's merge train merges its PRs; absent: people do, the default. */
   merges?: "fleetd";
   /** Its PRs merge, then verify; absent: test, then merge, the default. */
@@ -42,6 +43,9 @@ type KeptRow = {
   review_level: string | null;
 };
 
+/** `simple_mode` of a bot made without a repo: Simple until it has one, unless a person picks its view. */
+const SIMPLE_UNTIL_REPO = 2;
+
 function keptFromRow(row: KeptRow): Kept {
   const out: Kept = {};
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
@@ -51,6 +55,7 @@ function keptFromRow(row: KeptRow): Kept {
   if (row.issue_orders === 0) out.issueOrdersOff = true;
   if (row.proof_by_use === 1) out.proofByUse = true;
   if (row.simple_mode === 1) out.simpleMode = true;
+  else if (row.simple_mode === SIMPLE_UNTIL_REPO) out.simpleMode = "untilRepo";
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
   return out;
@@ -122,11 +127,18 @@ export function setProofByUse(db: Database, r: ProjectRef, on: boolean): void {
   ).run(r.machineId, r.projectId, on ? 1 : null);
 }
 
-export function setSimpleMode(db: Database, ref: ProjectRef, on: boolean): void {
+/** Whether the bot shows its Simple view. The empty repo of its own folder is not yet a repo: nobody added it. */
+export function simpleOn(kept: Kept | undefined, ref: ProjectRef, held: ProjectRepo[]): boolean {
+  if (kept?.simpleMode !== "untilRepo") return kept?.simpleMode === true;
+  return held.every((repo) => repo.repoKey === undefined && repo.checkout.machineId === ref.machineId && repo.checkout.projectId === ref.projectId);
+}
+
+/** A person's pick of the bot's view, or `untilRepo` as it is made without a repo. */
+export function setSimpleMode(db: Database, ref: ProjectRef, on: boolean | "untilRepo"): void {
   db.query(
     `INSERT INTO project_settings (machine_id, project_id, simple_mode) VALUES (?1, ?2, ?3)
        ON CONFLICT (machine_id, project_id) DO UPDATE SET simple_mode = excluded.simple_mode`,
-  ).run(ref.machineId, ref.projectId, on ? 1 : null);
+  ).run(ref.machineId, ref.projectId, on === "untilRepo" ? SIMPLE_UNTIL_REPO : on ? 1 : null);
 }
 
 /** Turns the bot's cheap-helpers switch on or off; off, the default, is kept as none. */

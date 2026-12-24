@@ -130,6 +130,12 @@ export const messagePlaceholder = (title: string | undefined, working = false, a
 const heldStartReason = (activity: Activity | undefined): string | undefined =>
   activity?.kind === "starting" && activity.failed?.retryAt === undefined ? activity.failed?.reason : undefined;
 
+/** The list's and the title's word for a lead whose start is held; none while a model is what's missing: the chat says that. */
+export const blockedStatus = (activity: Activity | undefined): string | undefined => {
+  const reason = heldStartReason(activity);
+  return reason === undefined || needsModel(reason) ? undefined : "Blocked";
+};
+
 export const leadRun = (working: boolean, activity: Activity | undefined): "idle" | "working" | "blocked" =>
   !working ? "idle" : heldStartReason(activity) === undefined ? "working" : "blocked";
 

@@ -130,7 +130,7 @@ afterEach(() => {
 });
 const dom = domRoot();
 
-const render = async () => {
+const render = async (tab: "projects" | "rules" = "projects") => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -208,7 +208,7 @@ const render = async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
-          <ProjectSettings route={{ tab: "projects", prompt: null, for: routeFor }} />
+          <ProjectSettings route={{ tab, prompt: null, for: routeFor }} />
         </DataProvider>
       </UiProvider>,
     );
@@ -305,6 +305,46 @@ describe("Settings → Bots", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.textContent).toContain("devbox's node did not answer.");
     expect(calls.some((c) => c.tool === "project_remove")).toBe(false);
+  });
+});
+
+describe("Settings → Bots, in Simple view", () => {
+  const CODE = ["Environment variables", "Models & limits"];
+  const text = () => document.body.textContent;
+
+  it("leaves out what is about code until the bot has a repo, but not the way to add one", async () => {
+    answers = [{ ...settings, env: [] }];
+    summaryExtra = { simpleMode: true, proofByUse: true, issueOrders: false };
+    await render();
+    for (const words of CODE) expect(text()).not.toContain(words);
+    expect(document.querySelector('section[aria-label="Code"]')).not.toBeNull();
+    dom.remount();
+    await render("rules");
+    expect(text()).toContain("Ask me before");
+    expect(text()).not.toContain("Who merges");
+    dom.remount();
+
+    repos = [web];
+    await render();
+    for (const words of CODE) expect(text()).toContain(words);
+    dom.remount();
+    await render("rules");
+    expect(text()).toContain("Who merges");
+  });
+
+  it("keeps every part outside Simple view, repo or not", async () => {
+    summaryExtra = { simpleMode: false };
+    await render();
+    for (const words of CODE) expect(text()).toContain(words);
+    dom.remount();
+    await render("rules");
+    expect(text()).toContain("Who merges");
+  });
+
+  it("shows the variables a bot without code already has", async () => {
+    summaryExtra = { simpleMode: true };
+    await render();
+    expect(text()).toContain("Environment variables");
   });
 });
 
