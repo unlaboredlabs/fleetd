@@ -4,13 +4,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod address;
 pub mod calls;
+pub mod http;
+pub mod json;
 pub mod model;
+pub mod net;
+pub mod wire;
+pub mod ws;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub use model::{Command, Event};
+
+/// The version of the hub's app protocol this build speaks (`PROTOCOL_VERSION` in today's contracts).
+pub const PROTOCOL: u32 = 1;
 
 /// What the last run left, for the first frame: the bots, the chat that was open and its newest page. It is read on the
 /// window's thread before anything is drawn, so it reads only that and touches no network.
@@ -29,6 +38,6 @@ pub fn start(dir: PathBuf, emit: impl Fn(Event) + Send + 'static) -> Sender<Comm
 }
 
 fn run(_dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event)) {
-    emit(Event::Conn(model::Conn::SignedOut));
+    emit(Event::Conn(model::Conn::SignedOut { note: None }));
     for _command in commands {}
 }
