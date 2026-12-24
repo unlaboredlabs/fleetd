@@ -98,6 +98,9 @@ jobs:
     # so a reader never sees a manifest whose archive isn't up yet. Never over a newer commit's of the same contract.
     needs: [check, build]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

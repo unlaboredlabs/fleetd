@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Publishes the assets in dist/ to a GitHub release: the rolling `edge` prerelease (CHANNEL=edge) or the release of
-# the pushed v* tag (CHANNEL=stable).
+# Publishes the assets in dist/ to a GitHub release: the rolling `edge` prerelease (CHANNEL=edge) or the stable
+# release v<VERSION> (CHANNEL=stable), whose tag it makes on the commit built (release.yml, started by hand on main).
 #
 # Next to the assets it uploads SHA256SUMS (plain `sha256sum` output, one line per asset), release.json
 # ({channel, version, build, commit, date, cliVersion, appVersion, appCommit, sha256}), which `fleetd update`, the app's update
@@ -52,7 +52,7 @@
 # no longer waits the 2 minutes they take.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
-# built; GITHUB_SHA without it), GITHUB_REF_NAME, UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
+# built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
 set -euo pipefail
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -75,7 +75,7 @@ for target in linux-x64 darwin-arm64 darwin-x64; do
   fi
 done
 
-if [ "$CHANNEL" = edge ]; then tag=edge; else tag="${GITHUB_REF_NAME:?}"; fi
+if [ "$CHANNEL" = edge ]; then tag=edge; else tag="v$VERSION"; fi
 # One line for whoever updates from before the Electron app (see the retired zip above).
 upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
 
@@ -347,7 +347,7 @@ if [ "$CHANNEL" = edge ]; then
   wait "$nightly_pid" || nightly_rc=$?
   [ "$edge_rc" -eq 0 ] && [ "$nightly_rc" -eq 0 ]
 else
-  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
+  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$RELEASE_SHA" --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
   # The pins first: the release.json that names them goes up after them.
   if [ ${#pins[@]} -gt 0 ]; then upload_many "$tag" "${pins[@]}"; fi
   upload "$tag" . ${feeds[@]+"${feeds[@]}"}
