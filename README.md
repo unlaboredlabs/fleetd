@@ -3,8 +3,9 @@
 <!-- The lead clip's poster; the clips themselves play on https://fleetd.sh (site/README.md). -->
 [![The fleetd app on a busy storefront: you asked to save carts across the web and the iPhone app, the lead split it into three parts, each with its own writer, and #231 is up with a reviewer on it; the panel lists ten agents at work on four orders](site/showcase-lead-light.jpg)](https://fleetd.sh)
 
-fleetd runs Claude Code on your machines: you type what you want, and it plans the work, runs the agents, opens pull
-requests it has checked, and asks you only about real decisions.
+fleetd is an open-source software factory. Tell one lead agent what you want. It runs Claude Code, Codex and
+Antigravity agents in parallel on your machines or in the cloud. Each change gets a pull request, a review and
+tests. Merge it yourself or let fleetd merge it when the checks pass.
 
 ```sh
 curl -fsSL https://fleetd.sh | sh

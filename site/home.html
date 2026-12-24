@@ -10,6 +10,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#121212">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/hero/back.webp" as="image" media="(min-width:681px)" fetchpriority="high">
+<link rel="preload" href="/hero/fold-wide-closed.webp" as="image" media="(min-width:681px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
+<link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <script>
 // Light or Dark, from the footer's switch; Dark until the reader picks Light. Kept under the docs' own key (Starlight's
 // starlight-theme: "light", "dark", or empty for its Auto), so the choice carries over between this page and /docs;
@@ -33,10 +37,10 @@
   apply();
 })();
 </script>
-<title>fleetd: a software factory on your own machines</title>
-<meta name="description" content="fleetd is a software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
-<meta property="og:title" content="fleetd: a software factory on your own machines">
-<meta property="og:description" content="A software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
+<title>fleetd: an open-source software factory for coding agents</title>
+<meta name="description" content="Tell one lead agent what you want. It runs Claude Code, Codex and Antigravity agents in parallel on your machines, reviews and tests changes, and prepares pull requests.">
+<meta property="og:title" content="fleetd: an open-source software factory for coding agents">
+<meta property="og:description" content="Tell one lead agent what you want. It runs Claude Code, Codex and Antigravity agents in parallel on your machines, reviews and tests changes, and prepares pull requests.">
 <link rel="canonical" href="https://fleetd.sh/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="fleetd">
@@ -48,7 +52,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","legalName":"Unlabored Labs, Inc.","url":"https://fleetd.sh/","logo":"https://fleetd.sh/apple-touch-icon.png","email":"support@fleetd.dev","sameAs":["https://github.com/unlaboredlabs/fleetd"]},
+{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/","logo":"https://fleetd.sh/apple-touch-icon.png","sameAs":["https://github.com/unlaboredlabs/fleetd"]},
+{"@type":"WebSite","name":"fleetd","url":"https://fleetd.sh/","publisher":{"@id":"https://fleetd.sh/#org"}},
 {"@type":"SoftwareApplication","name":"fleetd","url":"https://fleetd.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@id":"https://fleetd.sh/#org"},"image":"https://fleetd.sh/card.jpg","description":"A software factory: one lead agent for the whole team, which runs coding agents on your own machines or fleetd's computers and readies checked pull requests, or merges them."}
 ]}
 </script>
@@ -56,10 +61,6 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/fleetd.txt" title="fleetd.sh as plain text">
-<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/hero/back.webp" as="image" media="(min-width:681px)" fetchpriority="high">
-<link rel="preload" href="/hero/fold-wide-closed.webp" as="image" media="(min-width:681px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
-<link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <style>
 @font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:400 700;font-display:swap}
 @font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
