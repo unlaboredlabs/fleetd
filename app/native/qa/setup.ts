@@ -89,7 +89,7 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
 
 const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));
 write(join(out, "data"), wanted.map(([, [fixture]]) => fixture));
-for (const [name, [fixture, step]] of wanted) {
+const one = async ([name, [fixture, step]]: (typeof wanted)[number]) => {
   const at = await paired(fixture);
   try {
     await step(at);
@@ -102,5 +102,11 @@ for (const [name, [fixture, step]] of wanted) {
     await at.app.end();
     await at.hub.stop();
   }
-}
+};
+// Two at once: more make a small computer miss a step's time.
+const left = wanted.slice();
+const lane = async () => {
+  for (let next = left.shift(); next; next = left.shift()) await one(next);
+};
+await Promise.all([lane(), lane()]);
 process.exit();

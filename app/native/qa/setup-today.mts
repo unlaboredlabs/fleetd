@@ -82,8 +82,7 @@ const steps: Record<string, [fixture: string, Step]> = {
 
 const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));
 write(join(out, "data"), wanted.map(([, [fixture]]) => fixture));
-// One at a time: a fixture's timed frames run from the launch.
-for (const [name, [fixture, step]] of wanted) {
+const one = async ([name, [fixture, step]]: (typeof wanted)[number]) => {
   const app = await launch(fixture as never);
   app.page.setDefaultTimeout(12_000);
   try {
@@ -102,4 +101,10 @@ for (const [name, [fixture, step]] of wanted) {
   } finally {
     await app.close();
   }
-}
+};
+// Two at once, each on its own hub: a fixture's timed frames run from the launch.
+const left = wanted.slice();
+const lane = async () => {
+  for (let next = left.shift(); next; next = left.shift()) await one(next);
+};
+await Promise.all([lane(), lane()]);

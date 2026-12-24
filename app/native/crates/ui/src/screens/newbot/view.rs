@@ -34,7 +34,8 @@ pub fn dialog(s: &App, cx: &Cx<App>) -> El {
     let mut head = theme::xl().strong();
     head.tracking = -0.015;
     let head = text(title.clone()).font(head).color(t.text).role("heading").wrap();
-    let top = (h * 0.2).max(48.0).min(((h - 520.0) / 2.0).max(24.0));
+    // A fifth down, and higher in a short window: its list needs the room.
+    let top = (h * 0.2).min((h - 480.0) / 2.0).max(24.0);
     let card = col()
         .key("newbot")
         .role("dialog")
