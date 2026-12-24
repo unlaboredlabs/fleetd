@@ -208,7 +208,14 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         })
         .help(name)
         .help_above()
-        .child(kit::person(t, &s.me.name, 24.0));
+        .child({
+            let own = s
+                .screens
+                .chat
+                .pictures
+                .portrait(s.me.picture.as_ref(), 24.0);
+            own.unwrap_or_else(|| kit::person(t, &s.me.name, 24.0))
+        });
     let on = s.screen == Screen::Connections;
     let connections = row()
         .key("connections")

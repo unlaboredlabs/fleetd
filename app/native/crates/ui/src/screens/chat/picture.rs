@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use link::model::{Command, Image, Message};
 use rune::{El, ImageCache, SurfaceFit, Tx, row, text};
@@ -17,10 +18,55 @@ pub struct Pictures {
     /// Makes the view run once a picture is decoded, on a thread of its own.
     pub waker: Option<rune::Waker>,
     ready: HashMap<String, Result<rune::Image, ()>>,
+    /// As they came, for one to be seen large.
+    whole: HashMap<String, Arc<[u8]>>,
+    /// The one seen large.
+    large: Option<(String, rune::Image)>,
     asked: HashSet<String>,
 }
 
+/// A bot's or a person's own picture, by what the hub names it, and not one of a message.
+fn is_portrait(name: &str) -> bool {
+    name.starts_with("bot/") || name.starts_with("person/")
+}
+
 impl Pictures {
+    /// A portrait to ask for, the first time it is met.
+    pub(crate) fn unmet(&mut self, picture: Option<&String>) -> Option<Command> {
+        let attachment = picture.filter(|p| !self.asked.contains(*p))?.clone();
+        self.asked.insert(attachment.clone());
+        Some(Command::Image { attachment })
+    }
+
+    /// A round portrait, once it is here.
+    pub(crate) fn portrait(&self, picture: Option<&String>, size: f32) -> Option<El> {
+        let image = self.ready.get(picture?)?.as_ref().ok()?;
+        let here = image.is_ready() && image.error().is_none();
+        here.then(|| {
+            row()
+                .size(size, size)
+                .clip_rounded(size / 2.0)
+                .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                .a11y_hidden()
+        })
+    }
+
+    /// How many portraits are here, for the memos of what wears them.
+    pub(crate) fn portraits(&self) -> usize {
+        let worn = |(name, i): &(&String, &Result<rune::Image, ()>)| {
+            is_portrait(name) && i.as_ref().is_ok_and(rune::Image::is_ready)
+        };
+        self.ready.iter().filter(worn).count()
+    }
+
+    /// Another chat opens: this one's pictures go, and its portraits stay.
+    pub(super) fn leave(&mut self) {
+        self.large = None;
+        self.whole.clear();
+        self.ready.retain(|name, _| is_portrait(name));
+        self.asked.retain(|name| is_portrait(name));
+    }
+
     pub(crate) fn came(&mut self, attachment: String, bytes: Vec<u8>) {
         if bytes.is_empty() {
             self.ready.insert(attachment, Err(()));
@@ -30,9 +76,41 @@ impl Pictures {
         let mut cache = self.cache.borrow_mut();
         let cache = cache
             .get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| std::sync::Arc::new(|| {}))));
+        if is_portrait(&attachment) {
+            let image = cache.load_scaled(bytes, 64.0, 2.0);
+            self.ready.insert(attachment, Ok(image));
+            return;
+        }
         // Twice the largest it is drawn at: sharp on every screen, and no more memory than that.
-        let image = cache.load_scaled(bytes, 480.0, 2.0);
+        let bytes: Arc<[u8]> = bytes.into();
+        let image = cache.load_scaled(bytes.clone(), 480.0, 2.0);
+        self.whole.insert(attachment.clone(), bytes);
         self.ready.insert(attachment, Ok(image));
+    }
+
+    /// Decodes it as large as a window shows it; until that is here the small one stands in.
+    pub(super) fn enlarge(&mut self, attachment: &str) {
+        let (Some(bytes), Some(cache)) = (self.whole.get(attachment), &*self.cache.borrow()) else {
+            return;
+        };
+        let image = cache.load_scaled(bytes.clone(), 1600.0, 2.0);
+        self.large = Some((attachment.to_string(), image));
+    }
+
+    pub(super) fn shrink(&mut self) {
+        self.large = None;
+    }
+
+    pub(super) fn has(&self, attachment: &str) -> bool {
+        self.ready.get(attachment).is_some_and(Result::is_ok)
+    }
+
+    pub(super) fn large(&self, attachment: &str) -> Option<&rune::Image> {
+        let large = self.large.as_ref().filter(|(of, i)| of == attachment && i.is_ready());
+        match large {
+            Some((_, image)) => Some(image),
+            None => self.ready.get(attachment)?.as_ref().ok(),
+        }
     }
 
     /// Until every picture here is decoded, for a picture of the window.
@@ -127,7 +205,12 @@ fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
     match pictures.ready.get(&i.attachment) {
         Some(Ok(image)) if image.error().is_none() => el
             .pixels_fit(image.pixels(), fit)
-            .cursor(rune::Cursor::ZoomIn),
+            .cursor(rune::Cursor::ZoomIn)
+            .focusable(true)
+            .on_press({
+                let id = i.attachment.clone();
+                move |s: &mut State, _: &mut Tx| super::viewer::open(s, &id)
+            }),
         Some(_) => el.child(icon(&icons::IMAGE_OFF, 16.0, t.quiet)),
         None => {
             let id = i.attachment.clone();

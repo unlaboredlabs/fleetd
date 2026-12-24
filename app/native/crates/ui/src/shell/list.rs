@@ -41,6 +41,7 @@ impl Hash for Input<'_> {
             &shell.folded,
             &shell.held,
             shell.jump,
+            s.screens.chat.pictures.portraits(),
         )
             .hash(h);
         if let Some(lift) = &shell.lift {
@@ -216,6 +217,10 @@ pub(crate) fn mood(b: &Bot) -> Mood {
 }
 
 fn face(l: &Drawn, b: &Bot, size: f32) -> El {
+    let own = l.s.screens.chat.pictures.portrait(b.picture.as_ref(), size);
+    if let Some(own) = own {
+        return own;
+    }
     let look = Look::new(&b.id.to_string(), &b.color, &b.shape);
     face::worn(l.t, &look, mood(b), size).a11y_hidden()
 }
