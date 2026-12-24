@@ -8,7 +8,7 @@ An experimental fleetd desktop app in Rust on [Rune](https://github.com/anomalyc
   A screen is one folder in `src/screens` and one line in `src/screens/mod.rs`.
   `src/screens/cards` is what a message carries besides words: approvals, asks, secrets.
 - `crates/app`: the program: windows and wiring; `desktop` (menus, shortcuts, notifications, links), `update`, `crash`.
-- `release/`: installers.
+- `release/`: installers, and [how a release is made](release/README.md).
 - `bench/`: how small and fast it is, measured beside the Electron app.
 
 The first frame is drawn from the local store (`link::stored`); the link starts after it (`link::start`).
