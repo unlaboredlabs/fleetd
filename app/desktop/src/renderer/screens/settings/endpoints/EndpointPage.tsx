@@ -192,9 +192,10 @@ function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection;
       <div className={e.models} role="list" aria-label={`${endpoint.name}'s models`}>
         {list.map((m, i) => (
           <Fragment key={m.id}>
-            {headed && m.maker !== undefined && m.maker !== list[i - 1]?.maker ? (
+            {/* Those without a maker come first, under no heading; below an exact ID that has one, they need their own. */}
+            {headed && m.maker !== list[i - 1]?.maker ? (
               <div className={e.maker} role="presentation">
-                {m.maker}
+                {m.maker ?? "Other"}
               </div>
             ) : null}
             <ModelRow model={m} name={modelName(m, all)} canEdit={canEdit} onOpen={() => onModel(m, modelName(m, all))} onFlip={(next) => flip(m, next)} />

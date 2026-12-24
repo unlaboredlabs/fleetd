@@ -610,6 +610,37 @@ it.each([false, true])("can switch on an exact ID in a list of fine tunes (other
   expect(rows()[0]).toBe("llama-3");
 });
 
+it("keeps makerless fine tunes out of the exact result's maker group", async () => {
+  endpoints = [endpoint(ACME, "Acme")];
+  const tunes = Array.from({ length: 12 }, (_, i) => `ft:llama-3:${String(i)}`);
+  lists = { [ACME]: [...tunes.map((id) => model(ACME, id)), model(ACME, "llama-3", { name: "Llama 3", maker: "Meta" }), model(ACME, "tuned/llama-3", { maker: "Tuned" })] };
+  await render();
+  await openRow("Acme");
+  // Each heading with the rows under it; "" for those above the first.
+  const groups = () => {
+    const out: [string, string[]][] = [["", []]];
+    for (const el of one("[role='list'][aria-label=\"Acme's models\"]").children) {
+      const id = (el as HTMLElement).dataset["endpointModel"];
+      if (id !== undefined) out.at(-1)?.[1].push(id);
+      else if (el.getAttribute("role") === "presentation") out.push([el.textContent, []]);
+    }
+    return out.filter(([, ids]) => ids.length > 0);
+  };
+  await type(search(), "llama-3");
+  expect(groups()).toEqual([
+    ["Meta", ["llama-3"]],
+    ["Other", tunes],
+    ["Tuned", ["tuned/llama-3"]],
+  ]);
+  // With no exact ID on top, they stand first and need no heading.
+  await type(search(), "llama");
+  expect(groups()).toEqual([
+    ["", tunes],
+    ["Meta", ["llama-3"]],
+    ["Tuned", ["tuned/llama-3"]],
+  ]);
+});
+
 it.each([
   ["an endpoint's page", []],
   ["a model's page", ["Kimi K3"]],
