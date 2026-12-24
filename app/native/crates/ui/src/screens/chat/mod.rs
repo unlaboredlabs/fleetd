@@ -224,10 +224,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -235,6 +238,7 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
@@ -410,13 +414,6 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// The link's own way to save, which no press takes any more: `files::save_as` does.
-pub(crate) fn saved(s: &mut App, _: &str, result: Result<(), String>) {
-    s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new("Saved the file", ""),
-        Err(why) => crate::kit::Toast::new("Couldn’t save the file", why),
-    });
-}
-
 /// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
 /// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {

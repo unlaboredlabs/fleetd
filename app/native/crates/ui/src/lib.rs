@@ -43,9 +43,8 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     cx.help_look(theme::help(theme::of(cx)));
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
-    rune::col()
-        .w_full()
-        .h_full()
+    let root = rune::col().w_full().h_full();
+    screens::newbot::drops(root)
         .child(page)
         .children(screens::cards::layer(s, cx))
         .children(screens::chat::viewer::layer(s, cx))
