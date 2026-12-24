@@ -30,6 +30,17 @@ pub struct Page {
     ci: [Option<Rc<Ci>>; 2],
 }
 
+/// The orders' titles an answer brings.
+fn titles(data: &Figures) -> BTreeMap<String, String> {
+    let named = data
+        .requests
+        .iter()
+        .flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
+    named
+        .filter_map(|r| Some((r.order.clone(), r.title.clone()?)))
+        .collect()
+}
+
 impl Page {
     pub fn of(want: Want, data: Arc<Figures>) -> Page {
         let weekly = model::weekly(data.days.len());
@@ -56,13 +67,7 @@ impl Page {
             .iter()
             .map(|m| words::day(m.merged_at.0))
             .collect();
-        let named = data
-            .requests
-            .iter()
-            .flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
-        let orders = named
-            .filter_map(|r| Some((r.order.clone(), r.title.clone()?)))
-            .collect();
+        let orders = titles(&data);
         let trend = trend::trend(&data, &columns);
         Page {
             want,
@@ -131,6 +136,8 @@ pub struct Rows {
     pub all: Vec<usize>,
     /// The timed ones, slowest first.
     pub slow: Vec<usize>,
+    /// The orders' titles, those a column's own answer brings with them.
+    pub orders: BTreeMap<String, String>,
 }
 
 impl Rows {
@@ -139,7 +146,11 @@ impl Rows {
         let own = Arc::ptr_eq(&from, &page.data);
         let column = picked.filter(|_| own).and_then(|i| page.columns.get(i));
         let keep = |i: usize| column.is_none_or(|c| page.days.get(i).is_some_and(|d| c.holds(*d)));
-        let title = |id: &str| page.order(id);
+        let mut orders = page.orders.clone();
+        if !own {
+            orders.extend(titles(&from));
+        }
+        let title = |id: &str| orders.get(id).cloned();
         let all = model::sorted(&from.merges, keep, by, &title);
         let slowest = Sort {
             key: model::Key::ToMerged,
@@ -147,6 +158,11 @@ impl Rows {
         };
         let timed = |i: usize| keep(i) && from.merges[i].to_merged.is_some();
         let slow = model::sorted(&from.merges, timed, slowest, &title);
-        Rows { from, all, slow }
+        Rows {
+            from,
+            all,
+            slow,
+            orders,
+        }
     }
 }
