@@ -1,8 +1,10 @@
-//! What the workspace is connected to.
+//! What the workspace is connected to: the apps and servers bots reach, a sheet of its own (`Place::Connections`), and the
+//! hosts of its code, a page of Settings.
 
-use rune::{Cx, El};
+use rune::Cx;
 
 use super::Part;
+use super::settings::parts::{Leaf, to_come};
 use crate::State as App;
 
 #[derive(Default)]
@@ -10,7 +12,12 @@ pub struct State {}
 
 impl Part for State {}
 
-/// For the frame of Settings.
-pub fn page(_: &App, cx: &mut Cx<App>) -> El {
-    super::missing(cx, "Connections")
+/// Apps and servers, until they have their sheet.
+pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
+    to_come(cx)
+}
+
+/// GitHub, GitCafe, Origin.
+pub fn hosts(_: &App, cx: &mut Cx<App>) -> Leaf {
+    to_come(cx)
 }
