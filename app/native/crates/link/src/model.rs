@@ -446,6 +446,9 @@ pub enum Event {
     Conn(Conn),
     /// Where the key just written is kept.
     Keys(KeyStore),
+    /// The desktop asks the person for their keyring's password (true), or is done asking. What waits for it goes on
+    /// by itself: nothing is spent or sent before.
+    KeyringAsks(bool),
     /// The answer to `Command::PairLook`.
     PairStart(PairStart),
     /// How a pairing ended: the workspace's name, or what went wrong.

@@ -1,7 +1,9 @@
 //! The link without an interface, to run and test on its own: commands in, one a line, and what the link says out.
 //!
-//!   fleetd-link <folder> [--json]    the folder its files are in; the commands are in `command` below. With --json
-//!                                    each line out is an object, whole messages in it, for qa/link.ts to read
+//!   fleetd-link <folder> [--json|--quiet]
+//!                                    the folder its files are in; the commands are in `command` below. With --json
+//!                                    each line out is an object, whole messages in it, for qa/link.ts to read; with
+//!                                    --quiet it says only when a page has come, for qa/bench.ts
 //!   fleetd-link keys-check [--leave] a made-up key into this computer's keychain, back, and out of it again
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -19,10 +21,10 @@ fn main() {
             println!("{}", link::keys::check(leave));
         }
         Some(dir) if !dir.starts_with('-') => {
-            let print = if args.next().as_deref() == Some("--json") {
-                json
-            } else {
-                say
+            let print = match args.next().as_deref() {
+                Some("--json") => json,
+                Some("--quiet") => quiet,
+                _ => say,
             };
             talk(dir.into(), print);
         }
@@ -136,6 +138,14 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
         },
         _ => return None,
     })
+}
+
+fn quiet(_: Instant, event: &Event) {
+    if let Event::Page { messages, .. } = event
+        && !messages.is_empty()
+    {
+        println!("ready");
+    }
 }
 
 fn say(from: Instant, event: &Event) {

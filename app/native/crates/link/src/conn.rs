@@ -717,7 +717,7 @@ impl Link {
             ];
             let mut until = deadlines.into_iter().flatten().min();
             // Frames on the heels of others wait for the next few, but one that has begun to come is read to its end.
-            let together = came && !reader.midway() && last_read.elapsed() < TOGETHER && io.up;
+            let together = came && !reader.midway() && last_read.elapsed() < 2 * TOGETHER && io.up;
             let write = !io.out.is_empty() || stream.wants_write();
             let socket = if together {
                 let rest = Instant::now() + TOGETHER;
