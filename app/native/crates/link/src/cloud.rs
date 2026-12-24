@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use crate::http::{escape, query};
 use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{TRY_FOR, tries};
-use crate::model::{Invitation, KeyStore, Trouble};
+use crate::model::{AccountTakes, Invitation, KeyStore, Taken, Trouble};
 use crate::net::{NetError, Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
@@ -28,6 +29,8 @@ use crate::{http, space::random_id};
 /// How long the browser has to come back.
 const WAIT: Duration = Duration::from_secs(600);
 const CALL_WITHIN: Duration = Duration::from_secs(20);
+const ACCOUNT: &str = "/accounts/v1/account";
+const ACCOUNT_DELETE: &str = "/accounts/v1/account/delete";
 const BACK: &str = "/signin/callback";
 /// Browsers open a few connections ahead of need.
 const CONNECTIONS: usize = 16;
@@ -54,7 +57,7 @@ impl Config {
         Self::new(ACCOUNTS?, CLIENT?, false)
     }
 
-    fn new(accounts: &str, client: &str, local: bool) -> Option<Self> {
+    pub(crate) fn new(accounts: &str, client: &str, local: bool) -> Option<Self> {
         let named = |c: u8| c.is_ascii_alphanumeric() || b"-_".contains(&c);
         let good = (1..=100).contains(&client.len()) && client.bytes().all(named);
         Some(Config {
@@ -93,6 +96,96 @@ impl Config {
     }
 }
 
+/// One request to the workspace at `address` with this device's key, for what fleetd cloud keeps beside the hub: its
+/// billing, how people sign in, the invites by email. The answer's body, or the workspace's own words for why not.
+/// Only for a workspace that came with the account: a hub of one's own is never asked. Waits for the network and the
+/// keyring.
+pub fn team(
+    home: &Path,
+    address: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Vec<u8>, Trouble> {
+    let book = Book::read(home);
+    let entry = book.at(address).filter(|e| e.cloud);
+    let to = entry.and_then(|e| Some((e, e.origin()?)));
+    let Some((entry, origin)) = to else {
+        let message = "This workspace isn't on fleetd cloud.";
+        return Err(trouble("unsupported", message, ""));
+    };
+    let key = Keys::new(home, Arc::new(|_| {})).get(&entry.id);
+    let key = key.map_err(|why| trouble("keyring", why, "Unlock your keyring and try again."))?;
+    let Some(key) = key else {
+        let message = format!("This computer has no key for {}.", entry.name);
+        return Err(trouble("unauthorized", message, "Sign in again."));
+    };
+    team_at(&origin, &key, &entry.name, path, body)
+}
+
+fn team_at(
+    origin: &Origin,
+    key: &Secret,
+    name: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Vec<u8>, Trouble> {
+    let got = http::signed(origin, Some(key), path, body, CALL_WITHIN);
+    let (status, body) = got.map_err(|_| {
+        let message = format!("Can't reach {name}.");
+        let fix = "Check your connection, then try again.";
+        trouble("offline", message, fix)
+    })?;
+    if (200..300).contains(&status) {
+        return Ok(body);
+    }
+    let mut why = pair::refusal(&body).unwrap_or_else(|| {
+        let message = format!("{name} answered {status}.");
+        trouble("", message, "Try again in a minute.")
+    });
+    // The page tells some refusals apart, so one with no code of its own goes by its status.
+    if why.code.is_empty() {
+        why.code = status.to_string();
+    }
+    Err(why)
+}
+
+/// Reads what deleting the account would take, asked at `address`, any workspace of it: the key says whose.
+pub fn takes(home: &Path, address: &str) -> Result<AccountTakes, Trouble> {
+    let body = team(home, address, ACCOUNT, None)?;
+    takes_of(&body).ok_or_else(|| {
+        let message = "fleetd answered in a way this app doesn't read.";
+        trouble("", message, "Update the app, then try again.")
+    })
+}
+
+/// Nothing is deleted on half an answer: a list or a workspace that can't be read is none.
+fn takes_of(body: &[u8]) -> Option<AccountTakes> {
+    let json = Json::parse(body)?;
+    let sent = |list: &str| Some(json.get(list)?.items()?.count());
+    let it = Preview::wire(json)?;
+    let whole = sent("deletes")? == it.deletes.len()
+        && sent("leaves")? == it.leaves.len()
+        && sent("blocked")? == it.blocked.len();
+    let one = |w: Going| Taken {
+        name: w.name,
+        plan: w.plan,
+        credits: w.credits.unwrap_or(0).max(0),
+        refundable: w.refundable,
+        paid: w.paid,
+    };
+    whole.then(|| AccountTakes {
+        deletes: it.deletes.into_iter().map(one).collect(),
+        leaves: it.leaves,
+        blocked: it.blocked,
+    })
+}
+
+/// Deletes the account, for good; answered, every key of it has ended already.
+pub fn delete(home: &Path, address: &str, email: &str) -> Result<(), Trouble> {
+    let body = Obj::new().str("email", email.trim()).end();
+    team(home, address, ACCOUNT_DELETE, Some(&body)).map(drop)
+}
+
 // ---- What the service answers ----
 
 crate::wire! {
@@ -117,6 +210,14 @@ crate::wire! {
         picked "picked": Option<String>,
     }
     Accepted = "AccountsAcceptOutput" { team "team": Team }
+    Going = "" {
+        name "name": String,
+        plan "plan": Option<String>,
+        credits "creditsCents": Option<i64>,
+        refundable "refundable": bool,
+        paid "paid": Option<bool>,
+    }
+    Preview = "" { deletes "deletes": Vec<Going>, leaves "leaves": Vec<String>, blocked "blocked": Vec<String> }
 }
 
 fn sized(text: &str, least: usize, most: usize) -> bool {
@@ -600,11 +701,14 @@ pub fn keep(
 ) -> Result<Joined, String> {
     let hub = hub.to_string();
     let was = book.at(&hub);
+    // One of the person's own keeps the name they gave it; the cloud's is called what the cloud says.
+    let theirs = was.filter(|e| !cloud && !e.cloud).map(|e| &*e.name);
     let entry = Entry {
         id: was.map_or_else(random_id, |e| e.id.clone()),
-        name: name.into(),
+        name: theirs.unwrap_or(name).into(),
         hub,
         cloud: cloud || was.is_some_and(|e| e.cloud),
+        color: was.and_then(|e| e.color.clone()),
     };
     let old = match was {
         Some(e) => keys.get(&e.id).ok().flatten(),
@@ -617,4 +721,53 @@ pub fn keep(
         store,
         old,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::tests::served;
+
+    #[test]
+    fn a_request_to_the_team_carries_the_key_and_a_refusal_its_words() {
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec();
+        let refusal = r#"{"code":"forbidden","message":"Owners only.","fix":"Ask one."}"#;
+        let no = format!("HTTP/1.1 403 No\r\nconnection: close\r\n\r\n{refusal}").into_bytes();
+        let odd = b"HTTP/1.1 502 Bad\r\nconnection: close\r\n\r\n".to_vec();
+        let (at, asked) = served(vec![ok, no, odd]);
+        let origin = address::service(&at, true).unwrap();
+        let key = Secret::new("made-up");
+        let ask = |path| team_at(&origin, &key, "Storefront", path, None);
+        assert_eq!(ask("/billing/v1").unwrap(), b"{}");
+        let why = ask("/a").unwrap_err();
+        assert_eq!((&*why.code, &*why.message), ("forbidden", "Owners only."));
+        let why = ask("/b").unwrap_err();
+        assert_eq!(
+            (&*why.code, &*why.message),
+            ("502", "Storefront answered 502.")
+        );
+        let asked = asked.join().unwrap();
+        assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
+        assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
+    }
+
+    #[test]
+    fn half_an_answer_on_what_a_delete_takes_is_none() {
+        let read = |json: &str| takes_of(json.as_bytes());
+        let one = r#"{"name":"Shop","plan":"team","creditsCents":496,"refundable":true}"#;
+        let whole = format!(r#"{{"email":"a","deletes":[{one}],"leaves":["Docs"],"blocked":[]}}"#);
+        let it = read(&whole).unwrap();
+        assert_eq!((it.deletes[0].credits, it.deletes[0].paid), (496, None));
+        assert_eq!(it.leaves, ["Docs"]);
+        assert_eq!(read(r#"{"deletes":[],"leaves":[]}"#), None);
+        assert_eq!(read(r#"{"deletes":[{}],"leaves":[],"blocked":[]}"#), None);
+        assert_eq!(read(r#"{"deletes":[],"leaves":[],"blocked":[1]}"#), None);
+    }
+
+    #[test]
+    fn only_a_workspace_of_the_account_is_asked() {
+        let home = Path::new("/nowhere");
+        let why = team(home, "https://devbox.example", "/billing/v1", None).unwrap_err();
+        assert_eq!(why.code, "unsupported");
+    }
 }

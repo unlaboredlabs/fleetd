@@ -66,15 +66,35 @@ pub fn when(at: i64, now: i64, h24: bool) -> String {
     }
 }
 
-/// Over the messages of a day: the day and the clock, "Today 8:21 AM".
-#[allow(dead_code)] // the chat takes it next
-pub fn day_line(at: i64, now: i64, h24: bool) -> String {
-    let day = match day(now) - day(at) {
+/// Over the lines of a day: "Today", "Yesterday", "Mon 3 Nov".
+pub fn day_word(at: i64, now: i64) -> String {
+    match day(now) - day(at) {
         ..=0 => "Today".into(),
         1 => "Yesterday".into(),
         _ => format!("{} {}", weekday(at), date(at, now)),
-    };
-    format!("{day} {}", clock(at, h24))
+    }
+}
+
+/// Over the messages of a day: the day and the clock, "Today 8:21 AM".
+pub fn day_line(at: i64, now: i64, h24: bool) -> String {
+    format!("{} {}", day_word(at, now), clock(at, h24))
+}
+
+/// Shifts moments by the clock on the wall, so that days and hours of thousands of them, in order, are told apart
+/// without asking the system for each: no clock is ever set in the middle of a quarter of an hour.
+pub fn wall() -> impl Fn(i64) -> i64 {
+    const QUARTER: i64 = 900_000;
+    let last = std::cell::Cell::new((i64::MIN, 0));
+    move |at| {
+        let quarter = at.div_euclid(QUARTER);
+        if last.get().0 != quarter {
+            let start = quarter * QUARTER;
+            let t = LocalTime::at(start);
+            let minutes = i64::from(t.hour) * 60 + i64::from(t.minute);
+            last.set((quarter, day(start) * 86_400_000 + minutes * 60_000 - start));
+        }
+        at + last.get().1
+    }
 }
 
 /// The first moment of the next local day: when "Today" has to be said anew.
@@ -101,5 +121,7 @@ mod tests {
         assert_eq!((weekday(at), date(at, at).as_str()), ("Mon", "19 Oct"));
         assert_eq!(day(midnight(at)), day(at) + 1);
         assert_eq!(day(midnight(at) - 1), day(at));
+        assert_eq!(wall()(at).div_euclid(86_400_000), day(at));
+        assert_eq!(wall()(midnight(at)).rem_euclid(86_400_000), 0);
     }
 }

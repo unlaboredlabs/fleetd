@@ -86,6 +86,14 @@ pub trait Part: Default {
     fn bot(_: &mut State) {}
     /// A tab of the panel came on show; `None` once the panel is closed.
     fn tab(_: &mut State, _: Option<Tab>) {}
+    /// Whether what it has open in this tab of the panel is read at a page's width, not a list's.
+    fn wide(_: &State, _: Tab) -> bool {
+        false
+    }
+    /// Escape in this tab of the panel: closes the innermost it has open there. False when only its list is on show.
+    fn back(_: &mut State, _: Tab, _: &mut Tx) -> bool {
+        false
+    }
     /// Runs before each frame and at each wake it asked for (`wake.rs`, a key each). True draws again. An idle window
     /// must sleep: ask for a wake only while something on show has to move.
     fn tick(_: &mut State, _now: f64, _: &mut Tx) -> bool {

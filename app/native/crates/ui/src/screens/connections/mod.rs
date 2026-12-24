@@ -27,3 +27,8 @@ pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
 pub fn hosts(_: &App, cx: &mut Cx<App>) -> Leaf {
     to_come(cx)
 }
+
+/// GitHub on the person's Account page: a row of its card "Connected", or nothing.
+pub fn account_github(_: &App, _: &mut Cx<App>) -> Option<rune::El> {
+    None
+}

@@ -1,26 +1,412 @@
 //! The browsers, computers and phones agents use: watched, steered, and their recordings.
+//!
+//! A screen opens in one of two places: on a page of its own (`Screen::Sessions`, which without one lists them all),
+//! or beside its bot's chat, in the place of the panel's list ([`pane`]).
 
-use link::calls::screens::Heard;
-use rune::{Cx, El};
+mod body;
+mod feed;
+mod hands;
+mod live;
+mod model;
+mod phone;
+mod rows;
+mod shot;
+mod step;
+#[cfg(test)]
+mod tests;
+mod wall;
 
-use super::Part;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use link::calls::screens::{Act, Agent, Ask, Heard, List, Live, Perf, Session};
+use link::conn::CallError;
+use link::model::BotId;
+use rune::{Cx, El, Tx};
+
+use super::panel::Tab;
+use super::palette::Group;
+use super::{Offer, Part, Place, Screen};
 use crate::State as App;
+use crate::commands::{Command, On};
+use crate::kit::Toast;
+use feed::Feed;
+use live::Here;
+use model::Stands;
+
+pub use rows::{group, row};
+
+/// Which screen is open, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Open {
+    bot: BotId,
+    session: String,
+    /// In the panel beside its bot's chat, not on the page.
+    beside: bool,
+}
+
+/// What the link was last asked to keep coming.
+#[derive(Default)]
+struct Sent {
+    bots: Vec<BotId>,
+    steps: bool,
+    thumbs: bool,
+    watch: Option<String>,
+}
 
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    lists: BTreeMap<BotId, List>,
+    /// Why a bot's couldn't be read, until they can.
+    failed: BTreeMap<BotId, CallError>,
+    agents: Vec<Agent>,
+    open: Option<Open>,
+    /// The panel shows the tab these rows are in.
+    tab: bool,
+    /// How many times more of the ended were asked for on the wall.
+    more: usize,
+    /// Of the watched one, as its last picture said.
+    live: Option<Live>,
+    perf: Option<Perf>,
+    /// The computer the watched one waits for.
+    away: Option<String>,
+    /// Asked of the hub and not answered yet.
+    doing: Vec<Act>,
+    sent: Sent,
+    /// Only the open one's: a person's hands, how close they look, what they type.
+    here: Here,
+    feed: Feed,
+    shots: shot::Shots,
+    /// The second the times on show were drawn at.
+    drawn: i64,
+}
 
-impl Part for State {}
+impl State {
+    /// What a bot has, newest first, as last heard.
+    pub fn of(&self, bot: &BotId) -> &[Session] {
+        self.lists.get(bot).map_or(&[], |l| &l.sessions)
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Session> {
+        self.lists.values().flat_map(|l| &l.sessions)
+    }
+
+    fn find(&self, bot: &BotId, session: &str) -> Option<&Session> {
+        self.of(bot).iter().find(|s| s.id == session)
+    }
+
+    fn shown(&self) -> Option<&Session> {
+        self.open.as_ref().and_then(|o| self.find(&o.bot, &o.session))
+    }
+
+    fn put(&mut self, session: Session) {
+        let Some(list) = self.lists.get_mut(&session.bot) else {
+            return;
+        };
+        match list.sessions.iter_mut().find(|s| s.id == session.id) {
+            Some(known) => *known = session,
+            None => list.sessions.insert(0, session),
+        }
+    }
+}
+
+/// The time shown, held still in pictures.
+fn now(s: &App) -> i64 {
+    s.shell.now.unwrap_or_else(crate::now)
+}
+
+fn has(s: &App, feature: &str) -> bool {
+    s.features.iter().any(|f| f == feature)
+}
+
+fn on_page(s: &App) -> bool {
+    super::shown(s) == Screen::Sessions
+}
+
+/// Opens a screen: live while it runs, then its recording.
+pub fn show(s: &mut App, bot: &BotId, session: &str) {
+    let from = super::shown(s);
+    let me = &mut s.screens.sessions;
+    let same = me.open.as_ref().is_some_and(|o| !o.beside && o.bot == *bot && o.session == session);
+    if !same || from != Screen::Sessions {
+        me.open(bot, session, false);
+        me.here.back = from;
+    }
+    s.turn(Screen::Sessions);
+}
+
+impl State {
+    fn open(&mut self, bot: &BotId, session: &str, beside: bool) {
+        self.open = Some(Open {
+            bot: bot.clone(),
+            session: session.into(),
+            beside,
+        });
+        self.live = None;
+        self.perf = None;
+        self.away = None;
+        self.here = Here::default();
+    }
+}
+
+/// Has the hub do something, once until it answers.
+fn act(s: &mut App, act: Act) {
+    let doing = &mut s.screens.sessions.doing;
+    if !doing.contains(&act) {
+        doing.push(act.clone());
+        s.send(Ask::Do(act).into());
+    }
+}
+
+/// Asks the link for what shows now, and no more for what doesn't.
+fn sync(s: &mut App) {
+    let page = on_page(s);
+    let me = &s.screens.sessions;
+    let open = me.open.as_ref().filter(|o| if o.beside { me.tab } else { page });
+    let one = match open {
+        Some(open) => Some(&open.bot),
+        None => s.open.as_ref().filter(|_| me.tab && !page),
+    };
+    let wall = page && open.is_none();
+    let can = has(s, "browser_sessions");
+    let (same, count) = if wall && can {
+        (me.sent.bots.iter().eq(s.bots.iter().map(|b| &b.id)), s.bots.len())
+    } else {
+        let one = one.filter(|_| can);
+        (me.sent.bots.iter().eq(one), one.iter().count())
+    };
+    let steps = count > 0;
+    if !same || me.sent.steps != steps {
+        let bots: Vec<_> = if wall {
+            s.bots.iter().map(|b| b.id.clone()).collect()
+        } else {
+            one.cloned().into_iter().collect()
+        };
+        let bots = if can { bots } else { Vec::new() };
+        s.send(Ask::Lists { bots: bots.clone(), steps }.into());
+        let sent = &mut s.screens.sessions.sent;
+        (sent.bots, sent.steps) = (bots, steps);
+    }
+
+    let me = &s.screens.sessions;
+    let rows = me.tab && !page && me.open.is_none();
+    let thumbs = (wall || rows) && has(s, "screen_thumbs");
+    if thumbs != me.sent.thumbs {
+        me.feed.wakes(s.screens.chat.pictures.waker.clone());
+        me.feed.wall(thumbs);
+        s.send(Ask::Thumbs(thumbs.then(|| me.feed.sink())).into());
+        s.screens.sessions.sent.thumbs = thumbs;
+    }
+
+    let me = &s.screens.sessions;
+    let open = me.open.as_ref().filter(|o| if o.beside { me.tab } else { page });
+    let watch = open
+        .and_then(|o| me.find(&o.bot, &o.session))
+        .filter(|x| Stands::of(x).is_live())
+        .map(|x| &x.id);
+    if watch != me.sent.watch.as_ref() {
+        let watch = watch.cloned();
+        me.feed.wakes(s.screens.chat.pictures.waker.clone());
+        // One that has just ended keeps its last picture until its recording shows.
+        if watch.is_some() || open.is_none() {
+            me.feed.watch(watch.as_deref());
+        }
+        let ask = watch.clone().map(|id| (id, me.feed.sink()));
+        s.send(Ask::Watch(ask, has(s, "frame_acks")).into());
+        s.screens.sessions.sent.watch = watch;
+    }
+}
+
+impl Part for State {
+    fn wide(s: &App, tab: Tab) -> bool {
+        let open = &s.screens.sessions.open;
+        tab == Tab::Agents && open.as_ref().is_some_and(|o| o.beside)
+    }
+
+    fn back(s: &mut App, tab: Tab, _: &mut Tx) -> bool {
+        let open = Self::wide(s, tab);
+        if open {
+            s.screens.sessions.open = None;
+        }
+        open
+    }
+
+    fn left(s: &mut App) {
+        let me = &mut s.screens.sessions;
+        me.open = me.open.take().filter(|o| o.beside);
+        me.more = 0;
+    }
+
+    fn bot(s: &mut App) {
+        let me = &mut s.screens.sessions;
+        me.open = me.open.take().filter(|o| !o.beside);
+    }
+
+    fn tab(s: &mut App, tab: Option<Tab>) {
+        s.screens.sessions.tab = tab == Some(Tab::Agents);
+    }
+
+    fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+        let chosen = live::tick(s, tx);
+        sync(s);
+        let news = s.screens.sessions.feed.news() | shot::tick(s, tx) | chosen;
+        let soon = hands::tick(s);
+        // Its time runs while a live one shows; a held clock doesn't.
+        let me = &s.screens.sessions;
+        let shows = on_page(s) || me.tab;
+        if !shows || s.shell.now.is_some() || !me.all().any(|x| Stands::of(x).is_live()) {
+            if let Some(soon) = soon {
+                tx.wake_after_key(crate::wake::SCREENS, soon);
+            }
+            return news;
+        }
+        let ms = crate::now();
+        let left = Duration::from_millis((1002 - ms.rem_euclid(1000)) as u64);
+        tx.wake_after_key(crate::wake::SCREENS, soon.map_or(left, |soon| soon.min(left)));
+        let second = ms / 1000;
+        std::mem::replace(&mut s.screens.sessions.drawn, second) != second || news
+    }
+
+    fn on(s: &App, command: Command) -> On {
+        match command {
+            Command::HandBack if live::yours(s).is_some() => On::Yes,
+            Command::HandBack => On::Grey,
+            _ => On::Hidden,
+        }
+    }
+
+    fn run(s: &mut App, command: Command, _: &mut Tx) {
+        if command == Command::HandBack {
+            live::hand_back(s);
+        }
+    }
+
+    fn takes(place: &Place) -> bool {
+        matches!(place, Place::Live(..) | Place::Screens)
+    }
+
+    fn go(s: &mut App, place: Place, _: &mut Tx) {
+        match place {
+            Place::Live(bot, session) => show(s, &bot, &session),
+            _ => {
+                s.screens.sessions.open = None;
+                s.turn(Screen::Sessions);
+            }
+        }
+    }
+
+    fn offers(s: &App) -> Vec<Offer> {
+        let offer = |id: &str, title: &str, detail: &str, also, run: fn(&mut App)| Offer {
+            id: id.into(),
+            title: title.into(),
+            detail: detail.into(),
+            group: Group::Actions,
+            also,
+            run: Rc::new(move |s, _| run(s)),
+        };
+        let back = live::yours(s).map(|_| {
+            let what = "Give the page you took over back to its agent";
+            offer("screen:give", "Hand back the page", what, &["return", "control"], live::hand_back)
+        });
+        let end = live::own(s).map(|_| {
+            let what = "Close the screen you opened; its recording goes to the workspace";
+            offer("screen:end", "End this screen", what, &["close", "stop"], live::end)
+        });
+        back.into_iter().chain(end).collect()
+    }
+}
 
 /// What the link says.
-pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
+pub(crate) fn heard(s: &mut App, heard: Heard) {
+    let me = &mut s.screens.sessions;
+    match heard {
+        Heard::Listed(bot, Ok(list)) => {
+            me.failed.remove(&bot);
+            me.lists.insert(bot, list);
+        }
+        Heard::Listed(bot, Err(why)) => {
+            me.failed.insert(bot, why);
+        }
+        Heard::Agents(all) => me.agents = all,
+        Heard::Session(session) => me.put(*session),
+        Heard::Wait(wait) => {
+            if let Some(list) = me.lists.get_mut(&wait.bot) {
+                list.waits.retain(|w| w.id != wait.id);
+                list.waits.push(*wait);
+            }
+        }
+        Heard::Live(live) => {
+            me.away = None;
+            live::addressed(&mut me.here, live.url.as_deref());
+            me.live = Some(live);
+        }
+        Heard::Perf(_, perf) => me.perf = Some(*perf),
+        Heard::Away { machine, .. } => me.away = Some(machine),
+        Heard::Did(act, how) => {
+            me.doing.retain(|a| *a != *act);
+            if let Some(toast) = said(s, &act, how) {
+                s.toast = Some(toast);
+            }
+        }
+        Heard::Shot { session, bytes, .. } => shot::came(s, &session, bytes),
+        Heard::Hosts(_) | Heard::Piece { .. } | Heard::Unread { .. } => {}
+    }
 }
 
-pub fn view(_: &App, cx: &mut Cx<App>) -> El {
-    super::missing(cx, "Live screens")
+/// What a person hears of something they did: why it didn't work, or what they wouldn't see.
+fn said(s: &App, act: &Act, how: Result<(), CallError>) -> Option<Toast> {
+    let Err(why) = how else {
+        return match act {
+            Act::AskAgain(_) => {
+                Some(Toast::new("Asked its agent again", "Its new browser asks you here when it’s ready."))
+            }
+            _ => None,
+        };
+    };
+    let failed = |id: &str| {
+        let mut waits = s.screens.sessions.lists.values().flat_map(|l| &l.waits);
+        waits.any(|w| w.id == *id && w.stage == Some(link::calls::screens::Stage::Failed))
+    };
+    if let Act::Press { press, .. } = act {
+        return Some(Toast::new(format!("{} didn’t work", phone::word(press)), why.message).bad());
+    }
+    let what = match act {
+        Act::Take(_) => "Couldn’t take over",
+        Act::HandBack(_) => "Couldn’t hand back",
+        Act::AskAgain(_) => "Couldn’t ask again",
+        Act::End(_) => "Couldn’t end the screen",
+        Act::GiveUp(id) if failed(id) => "Couldn’t clear it",
+        Act::GiveUp(_) => "Couldn’t cancel the wait",
+        Act::SendDownload { .. } => "Couldn’t send it",
+        Act::Press { .. } => "That didn’t work",
+        Act::Open(_) => "Couldn’t open the screen",
+    };
+    Some(Toast::new(what, why.message).bad())
 }
 
-/// What a bot has open, for the panel's Agents tab; nothing without any.
-pub fn group(_: &App, _: &mut Cx<App>) -> Option<El> {
-    None
+/// Reads a picture at once, for a picture of the window.
+pub fn still(s: &App, picture: link::calls::screens::Picture) {
+    if picture.watched {
+        s.screens.sessions.feed.watch(Some(&picture.session));
+    }
+    s.screens.sessions.feed.still(picture);
+}
+
+/// Opens the menu or the choice of places a phone has, for a picture of it.
+pub fn place(s: &mut App) {
+    s.screens.sessions.here.placing = true;
+}
+
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    match &s.screens.sessions.open {
+        Some(open) if !open.beside => live::view(s, cx, false),
+        _ => wall::view(s, cx),
+    }
+}
+
+/// The screen opened beside its bot's chat, in the place of the panel's list; none while none is.
+pub fn pane(s: &App, cx: &mut Cx<App>) -> Option<El> {
+    let open = s.screens.sessions.open.as_ref().filter(|o| o.beside);
+    open.is_some().then(|| live::view(s, cx, true))
 }

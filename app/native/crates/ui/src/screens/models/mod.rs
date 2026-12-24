@@ -21,3 +21,8 @@ pub(crate) fn heard(_: &mut App, heard: Heard) {
 pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
     to_come(cx)
 }
+
+/// "AI plans" on the person's Account page: a card of its own, or nothing.
+pub fn account_plans(_: &App, _: &mut Cx<App>) -> Option<rune::El> {
+    None
+}

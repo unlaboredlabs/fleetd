@@ -191,6 +191,13 @@ pub fn main() -> Res<()> {
         w.press(4, 5, 1)?;
         sleep(Duration::from_secs(1));
     }
+    if has("end") {
+        w.point(chat)?;
+        for _ in 0..40 {
+            w.press(4, 5, 5)?;
+            sleep(Duration::from_millis(16));
+        }
+    }
     if has("rest") {
         sleep(Duration::from_secs(10));
         while w.changed(Duration::ZERO)? {}
