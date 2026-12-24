@@ -226,7 +226,13 @@ upload_many() {
 # rolling <tag> <title> <notes> [keep]: points <tag> at this commit and makes its prerelease say so; with `keep`, an
 # existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
 rolling() {
-  git push -f origin "${RELEASE_SHA}:refs/tags/$1"
+  local out
+  if ! out="$(git push -f origin "${RELEASE_SHA}:refs/tags/$1" 2>&1)"; then
+    echo "$out" >&2
+    # The tag only labels the release: readers take the build from its files, and the next build moves it on.
+    "$here/overtaken.sh" "$RELEASE_SHA" "$out" || return 1
+    echo "::warning::GitHub refused to move the $1 tag to $RELEASE_SHA, as main has changed a workflow since: its files go up all the same"
+  fi
   if gh release view "$1" >/dev/null 2>&1; then
     if [ "${4:-}" = keep ]; then
       gh release edit "$1" --prerelease --title "$2"
@@ -270,9 +276,16 @@ if [ "$numbered" = true ]; then
     echo "::error::$own is already ${tagged%%[[:space:]]*}'s build, not $RELEASE_SHA's: a build number never goes to two builds (build-release.yml's plan)"
     exit 1
   fi
-  gh release view "$own" >/dev/null 2>&1 ||
-    gh release create "$own" --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
-      --notes "fleetd $BUILD, built from main at $RELEASE_SHA."
+  if ! gh release view "$own" >/dev/null 2>&1 &&
+    ! out="$(gh release create "$own" --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
+      --notes "fleetd $BUILD, built from main at $RELEASE_SHA." 2>&1)"; then
+    echo "$out" >&2
+    "$here/overtaken.sh" "$RELEASE_SHA" "$out" || exit 1
+    # Nothing is up yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
+    # and carries this change. Its number is still free.
+    echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
+    exit 0
+  fi
   mine=()
   for pin in ${pins[@]+"${pins[@]}"}; do
     [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
@@ -347,7 +360,14 @@ if [ "$CHANNEL" = edge ]; then
   wait "$nightly_pid" || nightly_rc=$?
   [ "$edge_rc" -eq 0 ] && [ "$nightly_rc" -eq 0 ]
 else
-  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$RELEASE_SHA" --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
+  if ! gh release view "$tag" >/dev/null 2>&1 &&
+    ! out="$(gh release create "$tag" --target "$RELEASE_SHA" --title "fleetd $VERSION" --notes "$upgrade" --generate-notes 2>&1)"; then
+    echo "$out" >&2
+    if "$here/overtaken.sh" "$RELEASE_SHA" "$out"; then
+      echo "::error::GitHub refused $tag, as main has changed a workflow since this release started; a re-run is refused too. Nothing went out and $VERSION is still free: start Release again, on main's newest commit"
+    fi
+    exit 1
+  fi
   # The pins first: the release.json that names them goes up after them.
   if [ ${#pins[@]} -gt 0 ]; then upload_many "$tag" "${pins[@]}"; fi
   upload "$tag" . ${feeds[@]+"${feeds[@]}"}

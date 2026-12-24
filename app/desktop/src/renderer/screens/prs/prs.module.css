@@ -214,12 +214,15 @@
 .prTop {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-height: var(--row);
   padding: var(--space-1) var(--space-2) 0;
 }
 .prTools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-1);
   margin-inline-start: auto;

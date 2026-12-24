@@ -12,7 +12,8 @@ import { navigate } from "../shell/navigation";
 import { useHubCall, useRefetch } from "./hub";
 import { chooseKind, keptChoices, pastedVars, type EnvKind, type KindChoices } from "./projectModel";
 import { VAULT_READS, vaultError } from "./vaultParts";
-import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, reachLine, reachSent, secretLine, shareable, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
+import { PAGE_LABEL } from "./sidebar";
+import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, pasteStopped, placeOf, reachLine, reachSent, secretLine, shareable, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
 import { onWeb } from "../../src/web";
@@ -174,7 +175,7 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
             ) : (
               <Switch
                 label="Secret"
-                description={secretLine(draft.secret, onWeb())}
+                description={secretLine(draft.secret, onWeb(), window.fleetd.platform === "darwin")}
                 checked={draft.secret}
                 onCheckedChange={(secret) => setDraft((d) => ({ ...d, secret }))}
               />
@@ -256,24 +257,37 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
   const [kinds, setKinds] = useState<KindChoices>(() => new Map());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // Each variable is saved on its own, so a save that stops partway leaves the earlier ones in the vault: they're
+  // kept here as they were saved, shown as Saved, and Save again sends only the rest.
+  const [saved, setSaved] = useState<ReadonlyMap<string, string>>(() => new Map());
   const vars = pastedVars(text, kinds);
   const good = vars.filter((p) => p.problem === null);
+  const asSaved = (p: { kind: EnvKind; value: string }) => `${p.kind}\n${p.value}`;
+  const isSaved = (p: { name: string; kind: EnvKind; value: string }) => saved.get(p.name) === asSaved(p);
+  const left = good.filter((p) => !isSaved(p));
   const save = async () => {
     setBusy(true);
     setProblem(null);
-    let saved = 0;
-    for (const p of good) {
+    const done = new Map(saved);
+    for (const [at, p] of left.entries()) {
       const out = await window.fleetd.vault.save(hub, { kind: "env", ...placeOf(whose), envName: p.name, label: p.name, secret: p.kind === "secret", fields: { value: p.value } });
       if (!out.ok) {
+        setSaved(done);
         setBusy(false);
         refetch([...VAULT_READS]);
-        setProblem(`${p.name}: ${vaultErrorWords(out.error) ?? out.error.message}${saved > 0 ? ` (${String(saved)} saved before it)` : ""}`);
+        setProblem(
+          pasteStopped(
+            left.map((x) => x.name),
+            at,
+            vaultErrorWords(out.error) ?? out.error.message,
+          ),
+        );
         return;
       }
-      saved++;
+      done.set(p.name, asSaved(p));
     }
     refetch([...VAULT_READS]);
-    toast({ title: `Saved ${String(saved)} ${saved === 1 ? "variable" : "variables"}`, description: "Agents get them from their next start." });
+    toast({ title: `Saved ${String(good.length)} ${good.length === 1 ? "variable" : "variables"}`, description: "Agents get them from their next start." });
     onClose();
   };
   return (
@@ -288,8 +302,8 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy || good.length === 0} onClick={() => void save()}>
-            {busy ? "Saving…" : good.length === 0 ? "Save" : `Save ${String(good.length)}`}
+          <Button variant="primary" disabled={busy || left.length === 0} onClick={() => void save()}>
+            {busy ? "Saving…" : left.length === 0 ? "Save" : `Save ${String(left.length)}`}
           </Button>
         </>
       }
@@ -324,11 +338,15 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
                   value={p.kind}
                   onChange={(k: EnvKind) => setKinds((was) => chooseKind(was, p, k))}
                 />
-                {p.problem === null ? null : (
+                {p.problem !== null ? (
                   <Text size="xs" tone="danger">
                     {p.problem}
                   </Text>
-                )}
+                ) : isSaved(p) ? (
+                  <Text size="xs" tone="quiet">
+                    Saved
+                  </Text>
+                ) : null}
               </div>
             ))}
           </div>
@@ -359,6 +377,8 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<{ items: readonly VaultImportCandidate[]; error?: string } | "searching" | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  // What this dialog imported already: an import where some items failed keeps its results, these marked and unticked.
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const kinds: VaultKind[] = ["login", "card", "address"];
@@ -371,6 +391,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       (out) => {
         setFound({ items: out.items, ...(out.error === undefined ? {} : { error: out.error }) });
         setPicked(new Set(out.items.filter((i) => i.imported === undefined).map((i) => i.ref)));
+        setDone(new Set());
       },
       (e: unknown) => setFound({ items: [], error: vaultError(e) }),
     );
@@ -379,13 +400,17 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const importNow = () => {
     setBusy(true);
     setProblem(null);
-    call("vault_import", { refs: [...picked] }, { timeoutMs: ONEPASSWORD_MS }).then(
+    const asked = [...picked];
+    call("vault_import", { refs: asked }, { timeoutMs: ONEPASSWORD_MS }).then(
       (out) => {
         setBusy(false);
         refetch([...VAULT_READS]);
         if (out.errors.length > 0) {
-          setProblem(out.errors.map((e) => `${(found !== null && found !== "searching" ? found.items.find((i) => i.ref === e.ref)?.title : undefined) ?? e.ref}: ${e.message}`).join("\n"));
-          setFound(null);
+          // The results stay, with only the items that failed still ticked: Import again tries just those.
+          const failed = new Set(out.errors.map((e) => e.ref));
+          setProblem(out.errors.map((e) => `${(found !== null && found !== "searching" ? found.items.find((i) => i.ref === e.ref)?.title : undefined) ?? "An item"}: ${e.message}`).join("\n"));
+          setDone((was) => new Set([...was, ...asked.filter((ref) => !failed.has(ref))]));
+          setPicked(new Set(asked.filter((ref) => failed.has(ref))));
           if (out.items.length === 0) return;
         }
         toast({ title: `Imported ${String(out.items.length)} ${out.items.length === 1 ? "item" : "items"}`, description: "1Password isn't asked again for them.", tone: "success" });
@@ -414,7 +439,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
               Cancel
             </Button>
             <Button variant="primary" onClick={() => (onClose(), navigate({ id: "settings", tab: "accounts" }))}>
-              Open Accounts
+              {`Open ${PAGE_LABEL.accounts}`}
             </Button>
           </>
         ) : (
@@ -430,7 +455,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       }
     >
       {noToken ? (
-        <Text size="sm">Importing reads your 1Password with your service account token, which isn&apos;t saved yet. Add it under Settings › Account › 1Password, then come back.</Text>
+        <Text size="sm">{`Importing reads your 1Password with your service account token, which isn't saved yet. Add it under Settings › ${PAGE_LABEL.accounts} › 1Password, then come back.`}</Text>
       ) : (
         <div className={v.form}>
           <form
@@ -461,7 +486,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
                 <Checkbox
                   key={i.ref}
                   label={i.title}
-                  description={[kindWords(i.kind).one, i.sites?.[0], i.vault, i.imported === undefined ? undefined : "already in the vault"].filter(Boolean).join(" · ")}
+                  description={[kindWords(i.kind).one, i.sites?.[0], i.vault, done.has(i.ref) ? "imported" : i.imported === undefined ? undefined : "already in the vault"].filter(Boolean).join(" · ")}
                   checked={picked.has(i.ref)}
                   onCheckedChange={(c) =>
                     setPicked((was) => {
