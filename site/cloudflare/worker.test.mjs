@@ -577,3 +577,51 @@ test("a count goes on to PostHog in the EU with the visitor's address and nothin
   assert.equal((await post(site, undefined, undefined, () => Promise.reject(new Error("down")))).status, 204);
   await Promise.all(waited);
 });
+
+test("after a yes: an event goes without the visitor's address, a replay with PostHog's answer, and nothing else goes on", async () => {
+  const sent = [];
+  const ask = (pathname, { method = "POST", body = "{}", fetcher, headers = {} } = {}) =>
+    serve(
+      new Request(`https://fleetd.sh${pathname}`, {
+        method,
+        headers: { origin: "https://fleetd.sh", "cf-connecting-ip": "203.0.113.7", cookie: "a=b", referer: "https://fleetd.sh/?token=1", "user-agent": "Mozilla/5.0", "content-type": "text/plain", ...headers },
+        body: method === "POST" ? body : undefined,
+      }),
+      env,
+      { waitUntil() {} },
+      fetcher ?? (async (url, init) => (sent.push([url, init.method, init.headers]), new Response('{"status":1}', { status: 202 }))),
+    );
+
+  assert.equal((await ask("/visit/event")).status, 204);
+  const piece = await ask("/visit/s/?compression=gzip-js&ver=1.467.13");
+  assert.deepEqual([piece.status, await piece.text()], [202, '{"status":1}']);
+  checkHeaders(piece, { ...security, "cache-control": "no-store", "content-type": "application/json", "set-cookie": null });
+  const config = await ask("/visit/array/phc_abc123/config", { method: "GET", fetcher: async (url, init) => (sent.push([url, init.method, init.headers]), new Response('{"sessionRecording":false}')) });
+  assert.deepEqual([config.status, await config.text()], [200, '{"sessionRecording":false}']);
+  assert.deepEqual(sent, [
+    ["https://eu.i.posthog.com/i/v0/e/", "POST", { "content-type": "application/json" }],
+    ["https://eu.i.posthog.com/s/?compression=gzip-js&ver=1.467.13", "POST", { "content-type": "text/plain" }],
+    ["https://eu-assets.i.posthog.com/array/phc_abc123/config", undefined, undefined],
+  ]);
+
+  for (const [status, ...request] of [
+    [404, "/visit/"],
+    [404, "/visit/flags/"],
+    [404, "/visit/e/"],
+    [404, "/visit/array/phc_abc123/config.js"],
+    [404, "/visit/array/phc_abc123/x/config"],
+    [405, "/visit/s/", { method: "GET" }],
+    [405, "/visit/array/phc_abc123/config"],
+    [403, "/visit/s/", { headers: { origin: "https://example.com" } }],
+    [413, "/visit/event", { body: "x".repeat(32 * 1024 + 1) }],
+    [413, "/visit/s/", { body: "x".repeat(8 * 1024 * 1024 + 1) }],
+  ]) {
+    assert.equal((await ask(...request)).status, status, request[0]);
+  }
+  assert.equal(sent.length, 3);
+
+  const down = () => Promise.reject(new Error("down"));
+  assert.equal((await ask("/visit/event", { fetcher: down })).status, 204);
+  assert.equal((await ask("/visit/s/", { fetcher: down })).status, 502);
+  assert.equal((await ask("/visit/array/phc_abc123/config", { method: "GET", fetcher: down })).status, 502);
+});
