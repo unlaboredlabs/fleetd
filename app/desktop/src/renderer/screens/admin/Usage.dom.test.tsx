@@ -2,6 +2,7 @@
 // Usage & billing: tokens and their value lead, each split adds up to the total, Cloud spend stays apart from Token
 // value, a switch of period keeps the old figures until the new ones come, and an older workspace without token figures
 // keeps its page. It revalidates workspace_usage on remount so live usage.now counters never stay stale for 60s.
+import { notifyManager } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,6 +14,11 @@ import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { Usage } from "./Usage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// What a query learns reaches the page in the same turn as its answer. By default the library tells it on a
+// `setTimeout(0)` of its own, set just after the one `settle` waits on: when a millisecond passed between the two, the
+// test looked at the page first.
+notifyManager.setScheduler(queueMicrotask);
 
 const counts = (orders: number) => ({
   orders,
@@ -415,19 +421,18 @@ it("names an added endpoint's models as the pickers do, and says a cost it left 
 });
 
 it("says the token history is being added up, never a part of it, and asks again until it is there", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  // Only the page's own repeat: `settle` waits on a real timer.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let pending = true;
   let asked = 0;
   const pass = (ms: number) => act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
   try {
-    const opened = open((days) => {
+    await open((days) => {
       asked += 1;
       return Promise.resolve(pending ? { ...usageFor(days, 0), tokensPending: true } : withTokens(days));
     });
-    await pass(10);
-    await opened;
     expect(host.textContent).toContain("Adding up your token history");
     expect(host.textContent).toContain("Orders started");
     expect(host.querySelector("table[aria-label='By model']")).toBeNull();
