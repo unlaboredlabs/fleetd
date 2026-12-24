@@ -54,7 +54,7 @@ pub struct State {
     /// The message the "New" line stands over.
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
-    flips: BTreeSet<String>,
+    pub(super) flips: BTreeSet<String>,
     /// The chart under the pointer and which of its values.
     reading: Option<(String, usize)>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
