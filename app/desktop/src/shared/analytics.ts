@@ -1,0 +1,95 @@
+// Also exported as fleetd/apps/analytics. Check the entire JSON event before adding PostHog's
+// transport fields (token, distinct_id, session and timestamp). No arbitrary property bags.
+import type { AppAnalytics } from "./contracts/contracts";
+
+type Rule = (value: unknown) => boolean;
+type Fields = Readonly<Record<string, Rule>>;
+
+const oneOf = (...values: string[]): Rule => (v) => typeof v === "string" && values.includes(v);
+const pattern = (re: RegExp): Rule => (v) => typeof v === "string" && re.test(v);
+const optional = (check: Rule): Rule => (v) => v === undefined || check(v);
+const flag: Rule = (v) => typeof v === "boolean";
+const coordinate: Rule = (v) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= 100_000_000;
+const object = (fields: Fields): Rule => (v) => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  return Object.keys(v).every((key) => Object.prototype.hasOwnProperty.call(fields, key))
+    && Object.entries(fields).every(([key, check]) => check((v as Record<string, unknown>)[key]));
+};
+
+const uuid = pattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+const flags = { test: optional(flag), internal: optional(flag) };
+const grant = object({
+  ...flags, host: oneOf("https://eu.i.posthog.com"), token: pattern(/^phc_[a-zA-Z0-9]{16,100}$/u),
+  distinctId: uuid, workspaceId: uuid,
+});
+
+export const analyticsGrant = (v: unknown): v is AppAnalytics => grant(v);
+export const analyticsKey = (a: AppAnalytics): string => `fleetd.analytics.${a.distinctId}.${a.workspaceId}`;
+
+const tag = optional(pattern(/^[a-z0-9._-]{1,64}$/u));
+const source = { utm_source: tag, utm_medium: tag, utm_campaign: tag, utm_content: tag, utm_term: tag, $referring_domain: tag };
+const plan = oneOf("solo", "team", "scale");
+const serviceArea = oneOf(
+  "frame", "accounts", "analytics", "app", "artifacts", "audit", "automations", "billing", "browser", "chat",
+  "connections", "decisions", "github", "google", "hosted", "hosts", "keys", "leads", "link", "login", "machines",
+  "mcp_servers", "oauth", "ops", "orders", "pair", "people", "projects", "share_links", "status", "tailnet", "tasks",
+  "train", "transfer", "vault", "web",
+);
+
+export const appScreen = oneOf(
+  "home", "project", "screens", "factory", "time", "projects.add", "connections", "onboarding", "setup", "start", "session",
+  "agents", "sessions", "prs", "train", "checklist", "artifacts", "pinned", "phone", "activity", "decisions", "asked", "skills",
+  "general", "accounts", "ai", "vault", "your-memory", "devices", "hubs", "projects", "bot-memory", "automations", "rules",
+  "prompts", "project-vault", "hub.people", "hub.usage", "hub.machines", "hub.providers", "hub.github", "hub.billing",
+  "hub.signin", "hub.browser", "hub.audit", "hub.share", "hub.updates", "hub.agents", "hub.profiles", "hub.tools",
+  "hub.prompts", "hub.accounts", "hub.vault", "hub.setup",
+);
+
+const frame = (filename: Rule) => object({
+  platform: oneOf("custom"), lang: oneOf("javascript"), filename, function: optional(oneOf("?")),
+  lineno: coordinate, colno: coordinate, in_app: (v) => v === true, resolved: (v) => v === true,
+});
+const exception = (filename: Rule): Rule => {
+  const validFrame = frame(filename);
+  const entry = object({
+    type: oneOf("Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "AggregateError"),
+    value: oneOf(""),
+    mechanism: object({ handled: flag, synthetic: (v) => v === false }),
+    stacktrace: object({ type: oneOf("raw"), frames: (v) => Array.isArray(v) && v.length <= 20 && v.every(validFrame) }),
+  });
+  return (v) => Array.isArray(v) && v.length === 1 && entry(v[0]);
+};
+
+const service: Fields = {
+  ...flags, surface: oneOf("service"), release: pattern(/^[A-Za-z0-9._-]{1,40}$/u), workspace_id: optional(uuid),
+};
+const app: Fields = {
+  ...flags, surface: oneOf("web", "desktop", "phone"), workspace_id: uuid,
+  release: pattern(/^(?:dev|web|unknown|[0-9a-f]{7,40}|\d{1,10}|\d+\.\d+\.\d+(?:\+\d{8}\.[0-9a-f]{7,12}|-edge\.[\d.]+)?)$/u),
+};
+export const bundle = pattern(/^(?:index|main|start|Shell|ChatScreen|SettingsScreen|FactoryScreen|TimeScreen|AgentsPane|InlineChatItem|SessionWindow|app|phone)\.js$/u);
+const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });
+const serviceException = object({
+  ...service, area: optional(serviceArea),
+  $exception_list: exception(pattern(/^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.ts$/u)),
+});
+
+const events: Fields = {
+  sign_up_completed: object({ ...service, ...source, method: oneOf("email", "google", "apple", "github", "sso", "other") }),
+  signed_in: object({ ...service, method: oneOf("email", "google", "apple", "github", "sso", "other") }),
+  workspace_created: object({ ...service, ...source, kind: oneOf("first", "additional", "move") }),
+  first_bot_created: object(service),
+  first_message_sent: object(service),
+  first_agent_started: object({ ...service, kind: oneOf("lead", "agent") }),
+  first_merged_change: object(service),
+  first_payment_completed: object({ ...service, payment_kind: oneOf("plan", "topup"), plan: optional(plan) }),
+  plan_ended: object({ ...service, plan, end_reason: oneOf("cancelled", "expired", "deleted") }),
+  app_opened: object(app),
+  screen_opened: object({ ...app, screen: appScreen }),
+  account_connected: object(app),
+  approval_answered: object(app),
+  $exception: (v) => appException(v) || serviceException(v),
+};
+
+export const allowedEvent = (event: string, properties: unknown): boolean =>
+  Object.prototype.hasOwnProperty.call(events, event) && events[event]?.(properties) === true;

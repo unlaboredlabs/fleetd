@@ -13,6 +13,7 @@ import type { HubId } from "../../../shared/hubs";
 import { AppFrame, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
 import { PaletteHost, useCommands, type Command } from "../palette";
 import { ConnectionsHost } from "../connections/ConnectionsHost";
+import { AppAnalytics } from "../../src/analytics";
 import { useMetricsSupport } from "../factory/support";
 import { useDockBadge, useMainProcess, useMenuState, useModHeld, useNotifications } from "./effects";
 import { useHubState } from "./hubFeed";
@@ -138,6 +139,7 @@ export function Shell() {
   // it, on the hub on view unless it picks another: neither its Adds to nor the bot it opens on another hub remounts it.
   return (
     <>
+      <AppAnalytics hub={route.id === "settings" ? sheetHub : hub} route={route} />
       <HubScope key={hub.id} hub={hub}>
         {hubs.map((h) => (
           <HubScope key={h.id} hub={h}>

@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { AppMetrics, liveGrant } from "../shared/appMetrics";
 import { IPC, type InvokeChannel } from "../shared/channels";
 import type { AppLog } from "./applog";
 import { artifactFrames } from "./artifactFrames";
@@ -135,13 +136,15 @@ export const registerIpc = (
     cancelGithubConnect();
   });
   handle(IPC.signInReturn, (_event, id) => signInReturn(call(id)));
-  handle(IPC.githubConnect, (_event, id) =>
-    connectGithub(call(id), async (url) => {
+  handle(IPC.githubConnect, async (_event, id) => {
+    const result = await connectGithub(call(id), async (url) => {
       const checked = externalUrl(url);
       if (!checked.ok) throw new Error(checked.message);
       await shell.openExternal(checked.url);
-    }),
-  );
+    });
+    if (result.ok) metrics.update(id, "account_connected");
+    return result;
+  });
   handle(IPC.connectionSubmit, (_event, id, request) => submitConnection(request, call(id)));
   handle(IPC.claudeAccountSubmit, (_event, id, request) => submitClaudeAccount(request, call(id)));
   handle(IPC.onePasswordSubmit, (_event, id, request) => submitOnePassword(request, call(id)));
@@ -364,6 +367,10 @@ export const registerIpc = (
     nativeTheme.themeSource = mode;
   });
   handle(IPC.appLinkHandler, (_event, claim) => (claim === null ? linkHandlerStatus() : claimLinkHandler(claim)));
+  const metrics = new AppMetrics("desktop", () => frame.renderer?.version() ?? app.getVersion(), (id) =>
+    liveGrant(hubs.list().some((entry) => entry.id === id && entry.cloud === true), hubs.get(id)?.state()),
+  );
+  handle(IPC.appMetrics, (_event, id, action) => metrics.update(id, action));
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
   handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));
@@ -376,6 +383,7 @@ export const registerIpc = (
   if (fixtureRequest(process.env, RELEASE_BUILD).kind !== "fixture") {
     const reports = new ErrorReports((id, errors) => {
       const to = id !== null && hubs.get(id) !== undefined ? id : hubs.list()[0]?.id;
+      if (to !== undefined) for (const error of errors) metrics.error(to, error);
       return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
     });
     const build = { platform: desktopPlatform(process.platform), build: app.getVersion(), os: process.getSystemVersion(), home: app.getPath("home") };

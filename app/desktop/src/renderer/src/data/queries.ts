@@ -130,7 +130,14 @@ export interface DataLayer {
 
 /** `window.fleetd.hub` for one hub: every call names it. */
 export const bindHub = (api: Window["fleetd"]["hub"], id: HubId): HubApi => ({
-  call: (tool, input, options) => api.call(id, tool, input, options),
+  call: (tool, input, options) => {
+    const reply = api.call(id, tool, input, options);
+    if (tool !== "approval_answer" && tool !== "ai_connection_add") return reply;
+    return reply.then((out) => {
+      if (out.ok) window.fleetd.app.metrics?.(id, tool === "approval_answer" ? "approval_answered" : "account_connected");
+      return out;
+    });
+  },
   subscribe: (listener) => api.subscribe(id, listener),
   resync: () => api.resync(id),
   chat: (project) => api.chat(id, project),
