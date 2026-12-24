@@ -42,7 +42,7 @@
   height: 16px;
   color: var(--faint);
 }
-[data-sheet="settings"] [data-company][data-line] button > span {
+[data-sheet="settings"] [data-company][data-line] > div:not(:has(> svg)) button > span {
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
 }

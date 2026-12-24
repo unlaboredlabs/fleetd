@@ -334,7 +334,7 @@ function CompanyRow(props: {
       label={co.name}
       meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}
-      data={{ "data-company": paged ? undefined : props.company, "data-paged": paged ? "" : undefined, "data-models": opens ? "" : undefined, "data-form-open": props.panelOpen ? "" : undefined }}
+      data={{ "data-company": paged ? undefined : props.company, "data-paged": paged ? "" : undefined, "data-models": opens ? "" : undefined, "data-line": opens ? "" : undefined, "data-form-open": props.panelOpen ? "" : undefined }}
       controls={control}
       open={opens ? { onClick: place.open } : undefined}
       notices={props.notices}
