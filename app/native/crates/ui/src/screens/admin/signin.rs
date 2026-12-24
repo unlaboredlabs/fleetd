@@ -18,7 +18,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         return leaf().child(card(cx, "Sign-in").children(rows));
     }
     let rows = mine.signin.view(s, cx, "how people sign in", again, |it| vec![with(s, cx, it)]);
-    let mut page = leaf().child(in_front(card(cx, "Sign-in").children(rows)));
+    let mut page = leaf().child(in_front(s, cx, card(cx, "Sign-in").children(rows)));
     if let Some(it) = &mine.signin.last {
         page = page.child(domains(s, cx, it));
     }

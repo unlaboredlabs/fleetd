@@ -454,3 +454,19 @@ fn account_says_the_persons_own_limit_once_one_is_set_for_them() {
     let mut own = window(Page::Account, "p3", false);
     assert_eq!(line(&mut own, "p3"), None);
 }
+
+#[test]
+fn what_the_browser_changed_is_read_when_the_window_is_back_in_front() {
+    for page in [Page::Billing, Page::SignIn] {
+        let mut w = window(page, "p1", true);
+        w.rt.window_focus(true);
+        w.frames();
+        w.asked();
+        w.rt.window_focus(false);
+        w.frames();
+        assert!(w.asked().is_empty(), "{page:?}: nothing to read behind another window");
+        w.rt.window_focus(true);
+        w.frames();
+        assert!(matches!(w.asked()[..], [Ask::Show(_)]), "{page:?}: once");
+    }
+}

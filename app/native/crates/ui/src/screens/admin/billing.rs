@@ -38,7 +38,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     let now = cx.unix_ms();
     page = page
         .children(top(s, cx, b))
-        .child(in_front(plan(s, cx, b, now)))
+        .child(in_front(s, cx, plan(s, cx, b, now)))
         .child(usage(cx, b, now))
         .child(cap(s, cx, b))
         .children(limits::set(s, cx).map(El::from))
