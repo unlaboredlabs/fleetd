@@ -57,7 +57,7 @@ export type Pods = {
 };
 
 /** Every check, in the order the guide shows them. */
-export function run(probe: Probe): MacHealth {
+export function run(probe: Probe, screen: MacCheck): MacHealth {
   const who = probe.user();
   // xcodebuild runs only once an Xcode is selected: before that it says xcode-select's error, not what to do.
   const selected = probe.run("xcode-select", ["-p"]);
@@ -82,7 +82,7 @@ export function run(probe: Probe): MacHealth {
     tools(probe.tools()),
     cocoapods(probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
-    screenLock(consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
+    screen,
     ...tailscaleChecks(probe.tailscale()),
   ]);
 }
@@ -336,8 +336,39 @@ export function consoleLocked(ran: Ran): boolean | undefined {
   return m ? m[1] === "true" : undefined;
 }
 
-export function screenLock(locked: boolean | undefined): MacCheck {
-  return check("screen_lock", "ok", `${locked ? "Locked. " : ""}Builds, simulators and headless app actions can run with the screen locked. Display input waits for unlock.`);
+// loginwindow's lock reasons. Only these explanations leave the Mac, never the log lines.
+const LOCK_REASONS = new Map([
+  ["ScreenSaverIdleLaunch", "The idle screen saver locked the Mac. Set Start Screen Saver when inactive to Never in System Settings › Lock Screen."],
+  ["ScreenSaverHotCornerActivation", "A hot corner started the screen saver. Remove that corner in System Settings › Desktop & Dock › Hot Corners."],
+  ["ScreenSaverPreview", "A screen saver preview locked the Mac. Avoid previews while agents use the display."],
+  ["ScreenSaverOtherLaunch", "The screen saver was started outside its idle timer. Avoid starting it while agents use the display."],
+  ["DisplayDim", "The display went to sleep. Set the display timeout to Never in System Settings › Lock Screen."],
+  ["Sleep", "The Mac went to sleep. Keep it on power with the lid open and prevent automatic sleep in System Settings › Energy."],
+  ["DirectLock", "macOS received a lock request. Avoid Lock Screen and its keyboard shortcut while agents use the display."],
+]);
+
+/** Read loginwindow only on the transition to locked. Keep the explanation until the next unlock, including
+ * when the log is unavailable. An unlock after the last lock makes that reason stale. */
+export function readScreenLock(exec = ran) {
+  let reason: string | undefined;
+  return async (probe: Pick<Probe, "run" | "awake">): Promise<MacCheck> => {
+    const locked = consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]));
+    if (locked !== true) {
+      reason = undefined;
+      const message = probe.awake() === undefined
+        ? "fleetd keeps the display lit to prevent idle locks. Choose “Stop being the agents’ Mac” to restore normal display sleep."
+        : "The display can sleep and lock while fleetd retries its keep-awake request.";
+      return check("screen_lock", "ok", locked === undefined ? `Couldn't read the screen lock. ${message}` : message);
+    }
+    if (!reason) {
+      const predicate = 'process == "loginwindow" AND (eventMessage CONTAINS "startScreenLock:] | entered" OR eventMessage CONTAINS "startUnlock:] | entered")';
+      const events = await exec("/usr/bin/log", ["show", "--style", "compact", "--last", "1h", "--predicate", predicate], undefined, 5_000);
+      const last = ok(events) ? events.out.trim().split("\n").at(-1) : undefined;
+      const from = /startScreenLock:\] \| entered kLWLockFrom([A-Za-z]+)/u.exec(last ?? "")?.[1];
+      reason = LOCK_REASONS.get(from ?? "") ?? "macOS didn't report a recent cause. Check System Settings › Lock Screen and any managed lock policy.";
+    }
+    return check("screen_lock", "ok", `Locked. ${reason} Unlock for display input. Builds, simulators and headless app actions can continue.`);
+  };
 }
 
 /** System Settings › Energy, where a desktop Mac's "Prevent automatic sleeping" is. */
@@ -350,7 +381,7 @@ export function sleepMinutes(ran: Ran): number | undefined {
 }
 
 /**
- * The node's power assertion (`caffeinate -i -s`, held while the node runs) and the Mac's own sleep setting: an agents'
+ * The node's power assertion (`caffeinate -i -s -d`, held while the node runs) and the Mac's own sleep setting: an agents'
  * Mac that slept dropped off its hub (Nov 22), and the assertion goes with the node at each update or restart, so the
  * setting must be off too.
  */

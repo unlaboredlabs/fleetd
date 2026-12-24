@@ -39,7 +39,7 @@ import {
 import { CAP_SCREEN_CONTROL } from "../../shared/screens_wire.ts";
 import type { Node } from "../api.ts";
 import type { NodeConfig } from "../config.ts";
-import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
+import { grant, readMac, readScreenLock, run as runChecks, screenCapture } from "./checks.ts";
 import { checkedFile, health, type MacHealth, type MacLink, user, withAppChecks, writeHealth, writeLink } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import { hasTailscale } from "../../shared/tailnet_local.ts";
@@ -112,13 +112,18 @@ export const sessionCallAllowed = (call: { op?: unknown }) => call.op === "runne
 /** What a person runs in the node's account to restart it, which grants.ts runs itself for a new grant. */
 export const RESTART_NODE = "launchctl kickstart -k gui/$(id -u)/sh.fleetd.node";
 
-/** The keep-awake hold: `caffeinate -i -s` on macOS (PreventUserIdleSystemSleep and PreventSystemSleep, the latter on
- * power, which a Mac mini always is), a logind idle:sleep block elsewhere, both for as long as this process lives, a
- * child the node owns. Released by `release`; `ended` resolves if it ends by itself; why not, when it can't be had. */
+/** loginwindow checks PreventUserIdleDisplaySleep (-d) before starting the idle screen saver. The system
+ * sleep assertions alone let it lock the Mac even when sysadminctl reports screenLock off. */
+export function caffeinate(until: "exit" | "restart"): string[] {
+  return ["-i", "-s", "-d", ...(until === "exit" ? ["-w", String(process.pid)] : ["-t", String(BRIDGE_SECS)])];
+}
+
+/** Hold the system and display awake on the agents' Mac, or take a logind idle:sleep block elsewhere.
+ * The child ends with the node. If it exits early, the node takes the hold again. */
 export async function keepAwake(why: string): Promise<{ release: () => void; ended: Promise<unknown> } | string> {
   const argv =
     process.platform === "darwin"
-      ? ["caffeinate", "-i", "-s", "-w", String(process.pid)]
+      ? ["caffeinate", ...caffeinate("exit")]
       : ["systemd-inhibit", "--what=idle:sleep", "--who=fleetd", `--why=${why}`, "--mode=block", "sleep", "infinity"];
   let proc: Bun.Subprocess<"ignore", "ignore", "pipe">;
   try {
@@ -143,7 +148,7 @@ export const BRIDGE_SECS = 120;
 
 /** A keep-awake hold outside the node's process group, so its service's stop doesn't end it; it ends by itself. */
 function bridgeRestart(): void {
-  if (process.platform === "darwin") spawnOutside("caffeinate", ["-i", "-s", "-t", String(BRIDGE_SECS)], "awake");
+  if (process.platform === "darwin") spawnOutside("caffeinate", caffeinate("restart"), "awake");
 }
 
 /** The Mac's setup as last checked, for the heartbeat, and what the node holds for it while it runs. */
@@ -242,14 +247,16 @@ export class AgentsMac {
       void grants();
     }
     void this.tools.run(this.home);
+    const screenLock = readScreenLock();
     const check = async () => {
       if (this.stopped) return;
       // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
       // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
       const tailscale = hasTailscale() ? lastTailscale() : undefined;
       const probe = await readMac(this.awakeError, this.tools.state, tailscale);
+      const screen = await screenLock(probe);
       if (this.stopped) return;
-      const report = runChecks(probe);
+      const report = runChecks(probe, screen);
       if (process.platform === "darwin") this.pods.check(report, probe.pods(), roomForPods(this.home));
       this.publish(report);
       // A run of every check, not the grants alone republished: setup counts only these.
