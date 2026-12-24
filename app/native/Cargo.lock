@@ -241,8 +241,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "link",
+ "ring",
  "rune",
  "rune-notify",
+ "rustix",
  "ui",
 ]
 

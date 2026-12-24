@@ -8,6 +8,7 @@ mod desktop;
 mod dirs;
 mod update;
 
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use link::Command;
@@ -24,11 +25,16 @@ pub const VERSION: &str = match option_env!("FLEETD_NATIVE_VERSION") {
 };
 
 fn main() {
+    if update::first(&dirs::data()) {
+        return;
+    }
     crash::start(&dirs::data());
     rune::set_app_id(APP_ID);
+    rune::text::set_pretty_wrap(true);
     if !desktop::only_one() {
         return;
     }
+    rune::fast_exit(last);
     // Made before the first frame, so a screen can already ask; the link takes what waits once it runs.
     let (tell, commands) = channel();
     let mut commands = Some(commands);
@@ -59,10 +65,21 @@ fn main() {
         link::start(dirs::data(), commands, move |event| {
             events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
         });
+        // A picture is read off the thread; the window then draws once more to show it.
+        let drawn = handle.clone();
+        handle.update(move |s: &mut State, _| {
+            s.screens.chat.pictures.waker =
+                Some(Arc::new(move || drawn.update(|_: &mut State, _| {})));
+        });
         update::start(&handle);
         crash::on_purpose(&handle);
     })
     .run();
+}
+
+/// A quit's last word: one line for each part that needs one.
+fn last() {
+    update::quitting();
 }
 
 /// The first frame's state: what the last run left in the store, before any thread or network.

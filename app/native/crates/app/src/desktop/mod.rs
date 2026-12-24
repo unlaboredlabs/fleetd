@@ -366,7 +366,6 @@ fn raise_for(command: commands::Command, tx: &Tx) {
     let alone = matches!(
         command,
         C::About
-            | C::CheckForUpdates
             | C::Close
             | C::Quit
             | C::Website

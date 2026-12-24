@@ -157,4 +157,8 @@ fn trouble_takes_the_window_only_while_there_is_nothing_else_to_show() {
         protocol: PROTOCOL + 1,
     }));
     assert_eq!(gate(&s), Some(Screen::Trouble));
+    s.screen = Screen::Updates;
+    assert_eq!(gate(&s), None, "a newer app is the way out of an old one");
+    s.apply(Event::Conn(out()));
+    assert_eq!(gate(&s), None);
 }

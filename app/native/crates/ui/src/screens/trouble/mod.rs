@@ -96,9 +96,17 @@ pub fn heard(s: &mut App, event: &Event) {
     }
 }
 
-/// The screen that has to show whatever is open: the way in without a workspace, the trouble with one that shows
-/// nothing yet.
+/// The screen that has to show whatever is open. Updates alone goes first: a newer version is what helps when this one
+/// can't sign in or speaks an older protocol than its workspace.
 pub fn gate(s: &App) -> Option<Screen> {
+    if s.screen == Screen::Updates {
+        return None;
+    }
+    missing(s)
+}
+
+/// Without a workspace to show: the way in, or the trouble with one that shows nothing yet.
+pub fn missing(s: &App) -> Option<Screen> {
     let empty = s.bots.is_empty();
     match &s.conn {
         // Until the store is read there is nothing to say; a scene without a link shows its own screen.

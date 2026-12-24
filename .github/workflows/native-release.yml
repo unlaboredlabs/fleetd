@@ -1,0 +1,168 @@
+# The downloads of fleetd native (app/native), the experimental Rust desktop app: built, signed, seen to update itself,
+# and, once that is switched on, put on a release of their own. Started by hand (Actions › Native release › Run
+# workflow) on main; from another branch only the updater's trial runs, which reads no secret. Nothing waits for it: no
+# check, no merge, no release of today's app.
+#
+# Publishing is off until the repository variable FLEETD_NATIVE_PUBLISH is `true`. Until then a run leaves its files on
+# the run and changes nothing else.
+#
+# What it reads:
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY, NOTARY_*   today's app's signing secrets, through
+#                               today's script (.github/release/macos-sign.sh): the same team, another app id
+#   FLEETD_NATIVE_UPDATE_KEYS   variable: the public halves of the keys that sign updates, in hex, a comma between two.
+#                               They are built into the app; without it the app never updates itself
+#   FLEETD_NATIVE_UPDATE_KEY    secret: the private key that signs the feed, an Ed25519 PEM
+#
+# The release is one, tagged `native`, always marked pre-release and never "latest", so nothing that looks for today's
+# app finds it. Its feed (`latest`) is replaced last, once every file it names is there.
+name: Native release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release
+
+env:
+  VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  # Reads the signing secrets, so only as it stands on main.
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu GitHub has: what is built there runs on everything newer.
+        include:
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/native
+    env:
+      # Public, and the same as today's app is built with (build-release.yml): where cloud sign-in goes.
+      FLEETD_NATIVE_ACCOUNTS_URL: https://accounts.fleetd.dev
+      FLEETD_NATIVE_WORKOS_CLIENT_ID: client_01M75KC5MJ3MV0ECKD55KPR1G2
+      FLEETD_NATIVE_UPDATE_KEYS: ${{ vars.FLEETD_NATIVE_UPDATE_KEYS }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: release/licences.py ${{ matrix.target }} > "$RUNNER_TEMP/licences.txt"
+      - run: |
+          release/build.sh "$VERSION" out
+          mv "$RUNNER_TEMP/licences.txt" out/
+      - if: runner.os == 'Linux'
+        run: release/linux.sh "$VERSION" out
+      - name: Signing key
+        if: runner.os == 'macOS'
+        id: mac
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          sign="$(../../.github/release/macos-sign.sh enabled)"
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          [ "$sign" != true ] || ../../.github/release/macos-sign.sh keychain
+      - name: The app and its disk image, signed, notarized and stapled
+        if: runner.os == 'macOS'
+        env:
+          SIGN: ${{ steps.mac.outputs.sign }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+        run: |
+          sign=../../.github/release/macos-sign.sh
+          release/macos.sh app "$VERSION" out
+          if [ "$SIGN" = true ]; then
+            "$sign" verify "out/fleetd native.app"
+            ditto -c -k --keepParent "out/fleetd native.app" "$RUNNER_TEMP/app.zip"
+            "$sign" notarize "$RUNNER_TEMP/app.zip"
+            "$sign" staple "out/fleetd native.app"
+          fi
+          release/macos.sh update "$VERSION" out
+          release/macos.sh image "$VERSION" out
+          if [ "$SIGN" = true ]; then
+            image="$(ls out/*.dmg)"
+            "$sign" notarize "$image"
+            "$sign" staple "$image"
+          fi
+      - if: always() && runner.os == 'macOS'
+        run: ../../.github/release/macos-sign.sh cleanup
+      - run: release/sizes.py "$VERSION" out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: app/native/out/fleetd-native-*
+          if-no-files-found: error
+
+  # The updater on real downloads, with a key made up here: old to new, a cut download, a bad signature, bad builds.
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/native
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: release/try.sh "$RUNNER_TEMP/try"
+
+  publish:
+    needs: [build, try]
+    if: vars.FLEETD_NATIVE_PUBLISH == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: app/native/release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: out
+      - name: The feed
+        env:
+          FLEETD_NATIVE_UPDATE_KEY: ${{ secrets.FLEETD_NATIVE_UPDATE_KEY }}
+          FLEETD_NATIVE_UPDATE_KEYS: ${{ vars.FLEETD_NATIVE_UPDATE_KEYS }}
+        run: |
+          key="$RUNNER_TEMP/update.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "${FLEETD_NATIVE_UPDATE_KEY:?the update key is not set}" > "$key")
+          # A feed signed with a key the apps don't know would leave every one of them where it is.
+          [[ ",$FLEETD_NATIVE_UPDATE_KEYS," == *",$(app/native/release/key.sh "$key"),"* ]] ||
+            { echo "::error::FLEETD_NATIVE_UPDATE_KEYS doesn't have this key's public half"; exit 1; }
+          app/native/release/feed.sh "$VERSION" out "$key"
+      - name: Publish
+        run: |
+          gh release view native > /dev/null 2>&1 ||
+            gh release create native --target "$GITHUB_SHA" --prerelease --latest=false --title "fleetd native" \
+              --notes "An experimental fleetd desktop app. It installs beside the fleetd app and updates itself."
+          gh release upload native out/fleetd-native-* --clobber
+          gh release upload native out/latest --clobber
+          # The five newest versions stay.
+          gh release view native --json assets --jq '.assets[].name' | grep '^fleetd-native-' > names
+          sed -E 's/^fleetd-native-([0-9.]+)-.*/\1/' names | sort -Vur | tail -n +6 | while read -r old; do
+            grep "^fleetd-native-$old-" names | while read -r name; do gh release delete-asset native "$name" --yes; done
+          done
