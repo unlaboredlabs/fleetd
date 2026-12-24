@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod commands;
 pub mod face;
 pub mod glyph;
 pub mod icons;
