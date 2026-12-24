@@ -11,6 +11,7 @@ import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
+import type { MacPersonalPermissionKind, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { KeyStore, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { UpdatesState } from "../shared/updates";
@@ -345,6 +346,15 @@ export interface FleetdApi {
     leave(): Promise<MacLeaveOutcome>;
     /** Closes this window for the app's own: Welcome, on a Mac that is no agents' Mac. */
     exit(): Promise<void>;
+  };
+  /** macOS Accessibility & Screen Recording permissions for "Let bots use this computer" screen/app control. */
+  readonly macPersonal: {
+    /** Reads live TCC permissions without prompting macOS. */
+    permissions(): Promise<MacPersonalPermissionsStatus>;
+    /** Prompts macOS for `kind` and opens its Privacy & Security pane if still off. */
+    request(kind: MacPersonalPermissionKind): Promise<MacPersonalPermissionsStatus>;
+    /** Opens System Settings › Privacy & Security at `kind`. */
+    openPane(kind: MacPersonalPermissionKind): Promise<void>;
   };
   /** The agents' Mac's menu bar popover (src/main/menuBar.ts). */
   readonly menuBar: {

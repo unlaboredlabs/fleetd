@@ -21,7 +21,7 @@ import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { runnableEndpoint } from "../../../shared/connections";
-import { RUNNER_ID } from "../../../shared/providers";
+import { machineLabel } from "../../../shared/providers";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
@@ -297,7 +297,7 @@ export function useStart(
     );
   }, [geminiUntested, call, refetch]);
   /** A computer's name as the page says it: fleetd's computers for the cloud's own. */
-  const nameOf = (machineId: string): string => (machineId === RUNNER_ID || machines[machineId]?.runner === true ? COMPUTERS : (machines[machineId]?.name ?? machineId));
+  const nameOf = (machineId: string): string => machineLabel(machines, machineId);
   const signedOn = google.data?.machines.find((m) => m.signedIn !== undefined)?.machineId;
   const googleStep = companyStepOf({
     signedIn: googlePlan !== undefined ? "Your plan" : signedOn === undefined ? null : `Signed in on ${nameOf(signedOn)}`,

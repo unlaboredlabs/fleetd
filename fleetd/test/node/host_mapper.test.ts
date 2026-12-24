@@ -10,6 +10,7 @@ import type { ExitInfo, RunnerEvent, RunOutcome } from "../../src/node/runner/ho
 import { classify, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
 import { StreamMapper, type Classify, type Now } from "../../src/node/runner/host/mapper.ts";
 import { claudeDriver } from "../../src/node/runner/host/session.ts";
+import { routineGroup } from "../../src/shared/lead_groups.ts";
 import { decode, type Input, type Line } from "../../src/node/runner/host/protocol.ts";
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
@@ -51,6 +52,47 @@ test("plain Claude lead messages cannot join unrelated turns, nor starve a waiti
     expect(finish(id)).toMatchObject(next ? [{ uuid: next }] : []);
   }
   expect(host.hasOpenRun()).toBe(false);
+});
+
+test("a person's message joins a background turn that is theirs or nobody's at once, and never another person's", () => {
+  const lead = () => {
+    const host = claudeDriver(new StreamMapper("lead", classify));
+    const send = (id: string, group?: string, mode: SendMode = "plain") => host.send(id, id, mode, undefined, group).replies;
+    const start = (id: string) => void host.line(JSON.stringify({ type: "command_lifecycle", command_uuid: id, state: "started" }), now());
+    const finish = (id: string) => host.line(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: id }), now())?.replies;
+    return { send, start, finish };
+  };
+  for (const wake of [routineGroup(), routineGroup("ada")]) {
+    const { send, start, finish } = lead();
+    send("wake", wake);
+    start("wake");
+    for (const id of ["1", "2", "3", "4", "5"]) expect(send(id, "ada", "boundary")).toMatchObject([{ uuid: id }]);
+    // The turn is Ada's now: no later wake and no other person joins it, and a turn of its own stays one.
+    expect(send("wake2", routineGroup())).toEqual([]);
+    expect(send("bo", "bo", "boundary")).toEqual([]);
+    expect(finish("5")).toEqual([]);
+  }
+  for (const wake of [routineGroup("bo"), undefined]) {
+    const { send, start } = lead();
+    send("wake", wake);
+    start("wake");
+    expect(send("1", "ada", "boundary")).toEqual([]);
+  }
+  const { send, start } = lead();
+  send("wake", routineGroup());
+  start("wake");
+  expect(send("own", "ada", "plain")).toEqual([]);
+});
+
+test("a waiting person's message goes into a waiting wake's turn as soon as that starts", () => {
+  const host = claudeDriver(new StreamMapper("lead", classify));
+  const line = (message: object) => host.line(JSON.stringify(message), now())!;
+  host.send("bo", "bo", "boundary", undefined, "bo");
+  line({ type: "command_lifecycle", command_uuid: "bo", state: "started" });
+  host.send("wake", "wake", "plain", undefined, routineGroup("ada"));
+  for (const id of ["1", "2", "3", "4"]) expect(host.send(id, id, "boundary", undefined, "ada").replies).toEqual([]);
+  const out = line({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: "bo" });
+  expect(out.replies).toMatchObject([{ uuid: "1" }, { uuid: "2" }, { uuid: "3" }, { uuid: "4" }]);
 });
 
 for (const stopped of [true, false]) test(`Send Now interrupts a cold compaction without joining its held wake (stopped: ${stopped})`, () => {

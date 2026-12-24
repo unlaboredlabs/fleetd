@@ -37,8 +37,8 @@ export function parseMachineRun(call: Record<string, unknown>): Request {
 type Access = { member: boolean; runner: boolean; allowed: boolean; reason?: string; online: boolean; capable: boolean };
 
 export function checkMachineRun(machine: string, access: Access): void {
-  if (!access.member) throw new ToolError("not_found", `${machine} is not a machine in this workspace.`);
-  if (access.runner) throw new ToolError("forbidden", `${machine} is a hosted runner, not a computer of the team's.`);
+  if (!access.member) throw new ToolError("not_found", `${machine} is not a machine in this workspace. For a quick lookup, use your own shell.`);
+  if (access.runner) throw new ToolError("forbidden", `${machine} is fleetd's computers, not a machine of the team's. For a quick lookup, use your own shell.`);
   if (!access.allowed) throw new ToolError("forbidden", `This bot may not use ${machine}: ${access.reason ?? "check machine roles and access for this bot's members"}.`);
   if (!access.online) throw new ToolError("machine_offline", `${machine} is offline. Reconnect it before running a command.`);
   if (!access.capable) throw new ToolError("invalid", `Update fleetd on ${machine} to run lead commands.`);
