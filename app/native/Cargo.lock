@@ -385,6 +385,7 @@ dependencies = [
  "js-sys",
  "libc",
  "rune-alloc",
+ "rune-json",
  "rune-motion",
  "rune-time",
  "rune-win32",
@@ -435,6 +436,7 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-motion",
+ "rune-preview",
  "rune-runtime",
  "rune-runtime-a11y",
  "rune-runtime-paint",
@@ -452,6 +454,7 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "js-sys",
  "rune-core",
+ "rune-json",
  "rune-text-types",
 ]
 
@@ -642,6 +645,15 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "rune-core",
  "rune-motion",
+]
+
+[[package]]
+name = "rune-preview"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
+dependencies = [
+ "libc",
+ "rune-json",
 ]
 
 [[package]]
@@ -906,6 +918,7 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-json",
  "rune-motion",
  "rune-shape",
 ]

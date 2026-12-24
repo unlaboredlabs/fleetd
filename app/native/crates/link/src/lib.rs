@@ -16,6 +16,7 @@ pub mod net;
 pub mod row;
 pub mod shapes;
 pub mod store;
+pub mod terminal;
 pub mod wire;
 pub mod words;
 pub mod ws;
@@ -46,5 +47,9 @@ pub fn start(dir: PathBuf, emit: impl Fn(Event) + Send + 'static) -> Sender<Comm
 
 fn run(_dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event)) {
     emit(Event::Conn(model::Conn::SignedOut { note: None }));
-    for _command in commands {}
+    for command in commands {
+        if matches!(command, Command::Setup) {
+            emit(Event::Setup(terminal::setup()));
+        }
+    }
 }
