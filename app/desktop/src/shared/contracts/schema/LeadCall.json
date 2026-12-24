@@ -1896,6 +1896,14 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/PersonalComputerCall",
+          "properties": {
+            "op": { "const": "personal_computer", "type": "string" }
+          },
+          "required": ["op"],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AskLeadCall",
           "properties": {
             "op": {
@@ -5268,6 +5276,84 @@
         "number",
         "headSha",
         "request",
+        "action"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerCall": {
+      "description": "`personal_computer`: a lead runs commands or uses files on the asking person's own computer.",
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "run",
+            "read_file",
+            "write_file",
+            "fetch_file",
+            "result",
+            "stop"
+          ],
+          "type": "string"
+        },
+        "append": {
+          "type": "boolean"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "command": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "computer": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 1048576,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "handle": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "length": {
+          "maximum": 524288,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "limit": {
+          "maximum": 262144,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "timeoutSec": {
+          "maximum": 1800,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
         "action"
       ],
       "type": "object"
