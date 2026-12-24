@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Spring, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
@@ -203,6 +203,8 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         Tone::Good => t.success,
         Tone::Bad => t.danger,
     };
+    let mut leaves = theme::pop(cx.is_reduced_motion());
+    leaves.springs.exit = Spring::from_response(0.1, 1.0);
     let card = row()
         .key(format!("toast.{}", toast.id))
         .role(if toast.tone == Tone::Bad {
@@ -242,7 +244,7 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .child(row().h(20.0).items_center().child(dot(color, 6.0)))
         .child(words)
         .child(buttons.child(cross))
-        .transition(theme::pop(cx.is_reduced_motion()));
+        .transition(leaves);
     // Over the composer, never on its Send and Stop.
     let chat = s.open.is_some() && screens::shown(s) == Screen::Chat;
     Some(

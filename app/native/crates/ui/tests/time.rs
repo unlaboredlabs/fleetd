@@ -162,6 +162,30 @@ fn steps(steps: Vec<Step>, whole: bool) -> Heard {
 }
 
 const COMMANDS: &str = "time.part/Commands";
+/// Everything a person sees after a press is where it stays, one frame later.
+#[test]
+fn a_press_shows_the_next_page_at_once() {
+    let mut w = Window::new();
+    let show = w.show();
+    w.hear(Heard::Figures(show.want, Ok(Arc::new(figures(30)))));
+    for (press, seen, gone) in [
+        ("factory.tabs/Output", "factory.range", COMMANDS),
+        ("factory.tabs/Agent time", COMMANDS, "factory.range"),
+        ("time.tab/Insights", "time.tab/Insights", COMMANDS),
+    ] {
+        let (x, y) = w.along(press, 0.5);
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.rt.frame(0.01);
+        w.rt.frame(0.01);
+        let first = w.at(seen);
+        assert!(first.is_some(), "{seen} after {press}");
+        assert!(w.at(gone).is_none(), "{gone} goes at once with {press}");
+        w.later();
+        assert_eq!(first, w.at(seen), "{press} moves nothing");
+    }
+}
+
 const LANE: &str = "time.track/0";
 
 #[test]

@@ -219,5 +219,5 @@ fn file(l: Look, bot: &BotId, f: &Sent, busy: bool) -> El {
     if busy {
         return row.busy(true).opacity(0.6);
     }
-    row.child(save.pin(Some(6.0), Some(6.0), None, None))
+    row.child(save.pin(None, Some(6.0), Some(6.0), None))
 }

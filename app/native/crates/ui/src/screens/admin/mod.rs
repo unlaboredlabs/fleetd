@@ -8,7 +8,7 @@ pub(crate) mod billing;
 mod browser;
 mod limits;
 pub(crate) mod money;
-mod people;
+pub(crate) mod people;
 mod share;
 mod signin;
 #[cfg(test)]
@@ -111,6 +111,8 @@ fn shows(s: &App) -> &'static [What] {
         Page::Audit => &[What::Audit, What::Ran, What::People],
         Page::Browser => &[What::Browser],
         Page::Share => &[What::Shares],
+        // On a machine's own page.
+        Page::Machines => &[What::Pauses],
         // A bot's own limit, and the person's.
         Page::Rules | Page::Account if cloud(s) => &[What::Billing],
         _ => &[],
@@ -217,7 +219,7 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
     }
     if let Some(why) = why {
         if let Act::Open(_) = act {
-            s.toast = Some(Toast::new("The preview didn’t open", said(&why)).bad());
+            s.toast = Some(Toast::new("The preview didn't open", said(&why)).bad());
         } else if matches!(act, Act::Buy { .. } | Act::Portal | Act::Domain | Act::Resume(_)) {
             let fix = why.fix.unwrap_or_default();
             s.toast = Some(Toast::new(why.message, fix).bad());
@@ -362,7 +364,7 @@ fn in_front(card: impl Into<El>) -> El {
 }
 
 /// One of several in a setting's own box, as a page's rows have it.
-fn boxed(
+pub(crate) fn boxed(
     cx: &Cx<App>,
     key: impl Into<String>,
     label: impl Into<String>,
@@ -420,7 +422,7 @@ fn opener(cx: &Cx<App>, key: String, label: String, chosen: impl Into<String>, e
 }
 
 /// A field of one line for a row's end or under it, with no label of its own beside it.
-fn line_input(
+pub(crate) fn line_input(
     cx: &Cx<App>,
     key: &'static str,
     label: &str,
@@ -455,7 +457,7 @@ pub fn signin(s: &App, cx: &mut Cx<App>) -> Leaf {
     signin::page(s, cx)
 }
 
-/// Which way the agents’ browsers go out, in the cloud.
+/// Which way the agents' browsers go out, in the cloud.
 pub fn browser(s: &App, cx: &mut Cx<App>) -> Leaf {
     browser::page(s, cx)
 }
@@ -487,7 +489,6 @@ pub(crate) fn sells(s: &App) -> bool {
 }
 
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
-#[allow(dead_code)] // the bot's own pages take it next
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
 }

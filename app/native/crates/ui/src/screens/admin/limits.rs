@@ -139,10 +139,10 @@ pub(super) fn dialog(s: &App, cx: &Cx<App>, id: &str) -> Option<El> {
     if limit.limit.is_some() {
         let none = set(None);
         let press = move |s: &mut App| act(s, none.clone());
-        let remove = kit::button(cx, "admin.unlimit", "Remove limit", Kind::Quiet, press);
+        let remove = kit::button(cx, "admin.unlimit", "Remove limit", Kind::Ghost, press);
         foot.push(remove.disabled(!able).build());
     }
-    foot.push(kit::button(cx, "admin.cancel", "Cancel", Kind::Quiet, shut).build());
+    foot.push(kit::button(cx, "admin.cancel", "Cancel", Kind::Secondary, shut).build());
     let label = if going { "Saving…" } else { "Save" };
     let yes = kit::button(cx, "admin.save", label, Kind::Primary, move |s: &mut App| {
         if let Some(save) = pressed.clone() {

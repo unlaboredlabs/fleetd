@@ -11,7 +11,7 @@ use super::words::{self, Tone};
 use super::{Kept, Look, Name, council, open};
 use crate::State as App;
 use crate::icons;
-use crate::kit::{self, Button, Kind, dot, icon_button};
+use crate::kit::{self, Button, Kind, Selects, dot, icon_button};
 use crate::screens::chat::prose::{self, Ink};
 use crate::screens::panel;
 use crate::theme::{self, Theme, Weight, radius};
@@ -250,7 +250,7 @@ fn head(r: &Row, one: Option<&One>, look: Look) -> El {
                 .wrap()
                 .max_lines(3)
                 .help_when_truncated(title)
-                .selectable(true)
+                .selects(t)
                 .role("heading"),
         )
         .child(
@@ -325,7 +325,7 @@ fn summary(cx: &Cx<App>, r: &Row, one: Option<&One>, live: bool, look: Look) -> 
         .w_full()
         .gap(2.0)
         .child(text(state.sentence.clone()).font(style).color(color).wrap())
-        .children(why.map(|w| kit::said(t, w, theme::sm(), t.quiet).wrap().selectable(true)));
+        .children(why.map(|w| kit::said(t, w, theme::sm(), t.quiet).wrap().selects(t)));
 
     let sm = |words: String, color| {
         text(words)
@@ -594,7 +594,7 @@ fn checks(cx: &Cx<App>, r: &Row, all: &[Check], whole: bool, look: Look) -> Vec<
                     .color(t.text)
                     .truncate()
                     .help_when_truncated(c.name.clone())
-                    .selectable(true)
+                    .selects(t)
                     .grow(1.0)
                     .min_w(0.0),
             )

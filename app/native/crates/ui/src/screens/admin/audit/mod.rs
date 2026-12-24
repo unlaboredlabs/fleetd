@@ -181,12 +181,12 @@ fn pager(s: &App, cx: &Cx<App>, it: &Audit) -> El {
     let t = theme::of(cx);
     let mine = &s.screens.admin.audit;
     let able = live(s) && !mine.behind;
-    let newer = kit::button(cx, "audit.newer", "Newer", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
+    let newer = kit::button(cx, "audit.newer", "Newer", Kind::Ghost, |s: &mut App, tx: &mut Tx| {
         s.screens.admin.audit.pages.pop();
         turned(s, tx);
     });
     let last = it.events.last().map(|e| e.n);
-    let older = kit::button(cx, "audit.older", "Older", Kind::Quiet, move |s: &mut App, tx: &mut Tx| {
+    let older = kit::button(cx, "audit.older", "Older", Kind::Ghost, move |s: &mut App, tx: &mut Tx| {
         s.screens.admin.audit.pages.extend(last);
         turned(s, tx);
     });
@@ -303,13 +303,13 @@ fn export(s: &mut App) {
 pub fn exported(s: &mut App, got: Result<PathBuf, Trouble>) {
     s.screens.admin.audit.exporting = false;
     s.toast = Some(match got {
-        Err(why) => Toast::new("Export didn’t finish", said(&why)).bad(),
+        Err(why) => Toast::new("Export didn't finish", said(&why)).bad(),
         Ok(path) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let toast = Toast::new(format!("Saved {name} to Downloads"), "").good();
             toast.action("Show", move |s: &mut App, tx: &mut Tx| {
                 if let Err(e) = tx.reveal_path(&path) {
-                    s.toast = Some(Toast::new("Couldn’t show the file", e.to_string()).bad());
+                    s.toast = Some(Toast::new("Couldn't show the file", e.to_string()).bad());
                 }
             })
         }

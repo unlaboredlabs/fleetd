@@ -125,7 +125,7 @@ fn log(s: &App, cx: &Cx<App>, bot: &BotId, title: &str, first: &Ran) -> El {
             (None, Some(n)) => format!("Show all {n}"),
             (None, None) => "Show all".into(),
         };
-        let button = kit::button(cx, "audit.ran.all", words, Kind::Quiet, flip);
+        let button = kit::button(cx, "audit.ran.all", words, Kind::Ghost, flip);
         out.control(button.build().expanded(all.is_some()).mr(-10.0))
     } else {
         out
@@ -138,7 +138,7 @@ fn log(s: &App, cx: &Cx<App>, bot: &BotId, title: &str, first: &Ran) -> El {
     };
     let older = all.ran.older.map(|_| {
         let words = if all.busy { "Loading…" } else { "Show older" };
-        let button = kit::button(cx, "audit.ran.older", words, Kind::Quiet, older);
+        let button = kit::button(cx, "audit.ran.older", words, Kind::Ghost, older);
         let button = button.disabled(all.busy || !live(s)).build().ml(-10.0);
         row().py(4.0).child(button)
     });
@@ -208,7 +208,7 @@ fn one(cx: &Cx<App>, bot: &BotId, e: &Allowed, times: usize) -> El {
     let show = e.message.clone().map(|message| {
         let bot = bot.clone();
         let press = move |s: &mut App| in_chat(s, bot.clone(), message.clone());
-        kit::button(cx, format!("{key}.show"), "Show in chat", Kind::Quiet, press).build().mr(-10.0)
+        kit::button(cx, format!("{key}.show"), "Show in chat", Kind::Ghost, press).build().mr(-10.0)
     });
     let out = row().key(key).w_full().role("listitem").label(e.what.clone());
     out.items_center().gap(12.0).min_h(44.0).py(6.0).child(words).children(show)

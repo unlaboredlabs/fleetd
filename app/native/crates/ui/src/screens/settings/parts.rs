@@ -9,13 +9,13 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cursor, Cx, El, FocusGroupMove, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
     text_input,
 };
 
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Kind, Menu};
+use crate::kit::{self, Item, Kind, Menu, Selects};
 use crate::screens::Act;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
@@ -37,7 +37,7 @@ pub enum Tone {
 }
 
 impl Tone {
-    pub(super) fn color(self, t: &Theme) -> Color {
+    pub(crate) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
             Tone::Accent => t.accent,
@@ -552,7 +552,7 @@ pub fn notice<S>(cx: &Cx<S>, tone: Tone, words: impl Into<String>, action: Optio
         Tone::Danger => (&icons::CIRCLE_ALERT, 0.08, "alert"),
         _ => (&icons::TRIANGLE_ALERT, 0.09, "status"),
     };
-    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selectable(true);
+    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selects(t);
     let mark = icon(glyph, 14.0, color);
     let out = row().w_full().gap(8.0).px(10.0).py(6.0).radius(radius::SM);
     let out = out.fill(color.alpha(tint)).role(role);
@@ -761,19 +761,13 @@ pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
                 }
             })
     };
-    let values: Vec<T> = all.iter().map(|(it, _)| *it).collect();
     let out = row().gap(2.0).padding(2.0).radius(radius::MD);
     let out = out.fill(t.settings_fill).role("radiogroup").label(label);
     let out = out.key(key.to_string()).children(all.iter().map(one));
     let seat = all.iter().find(|(it, _)| *it == chosen);
     let seat = seat.map(|(_, words)| format!("{key}.{words}"));
-    out.focus_group()
-        .focus_group_active(seat.unwrap_or_default())
-        .on_focus_group_move(move |s: &mut S, to: FocusGroupMove, _: &mut Tx| {
-            if let Some(it) = values.get(to.index).filter(|it| **it != chosen) {
-                pick(s, *it);
-            }
-        })
+    // An arrow presses the one it goes to, as Rune does for every radio.
+    out.focus_group().focus_group_active(seat.unwrap_or_default())
 }
 
 /// What a page has read from the workspace. It stays when a later read fails or the link goes.

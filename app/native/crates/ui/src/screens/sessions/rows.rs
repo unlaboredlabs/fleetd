@@ -5,7 +5,7 @@ use link::model::BotId;
 use rune::{Align, Cx, El, SurfaceFit, Tx, col, el, row as line, text};
 
 use super::model::{self, Stands};
-use super::wall::{digits, tone};
+use super::wall::{digits, rim, tone};
 use super::{act, now};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
@@ -19,7 +19,7 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let t = theme::of(cx);
     let bot = s.open.as_ref()?;
     let me = &s.screens.sessions;
-    let split = model::split(me.of(bot));
+    let split = model::split(me.of(bot).iter().filter(|x| !x.phone));
     let live: Vec<&Session> = split.asking.into_iter().chain(split.live).collect();
     let waits = me.lists.get(bot).map_or(&[][..], |l| &l.waits);
     let new = super::new::can(s);
@@ -66,7 +66,7 @@ pub fn small(s: &App, cx: &mut Cx<App>, x: &Session, (w, h): (f32, f32)) -> Opti
     let t = theme::of(cx);
     let pixels = s.screens.sessions.feed.small(&x.id)?;
     let edge = if Stands::of(x) == Stands::Asking { t.warning.alpha(0.7) } else { t.hairline };
-    let frame = el().size(w, h).radius(radius::XS).fill(t.inset).border(1.0, edge);
+    let frame = el().size(w, h).radius(radius::XS).fill(t.inset).child(rim(radius::XS, edge));
     Some(if model::is_phone(model::kind(x)) {
         frame.pixels_fit(&pixels, SurfaceFit::Fit)
     } else {

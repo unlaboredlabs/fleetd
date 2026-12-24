@@ -245,6 +245,7 @@ pub static PAGES: [Entry; 25] = [
             find("accounts.plans", "Your AI accounts", &["claude account", "google account", "antigravity account", "openai account", "chatgpt", "grok", "plan", "subscription", "sign in"]).only(models::with_plans),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
+            find("github.account", "Your GitHub", &["github", "connect", "pr", "pull request", "sign in", "token"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
             find("onepassword", "1Password", &["one password", "password", "logins", "sign in", "vault", "fill", "credentials"]),
@@ -260,8 +261,11 @@ pub static PAGES: [Entry; 25] = [
         .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
-        .also(&["every bot", "all bots", "defaults", "workspace-wide", "skills", "prompts"])
-        .unwritten(),
+        .also(&["every bot", "all bots", "defaults", "workspace-wide"])
+        .finds(&[
+            find("hub.tools", "Skills of every bot", &["skill", "SKILL.md", "skills.sh", "workspace-wide", "global"]),
+            find("builtin-prompts", "Built-in prompts of every bot", &["prompt", "templates", "system prompt", "workspace-wide", "global"]),
+        ]),
     page(Page::Models, "AI & models", At::Index(Section::Bots), all, models::page)
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
@@ -291,8 +295,7 @@ pub static PAGES: [Entry; 25] = [
             find("admin.github", "GitHub App", &["app", "manifest", "installation", "webhook", "workspace accounts"]),
             find("admin.gitcafe", "GitCafe", &["git.cafe", "app", "connect", "repos", "disconnect"]).only(own),
             find("admin.origin", "Origin", &["cursor", "app", "connect", "repos", "disconnect"]).only(own),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Machines, "Machines", At::Index(Section::Workspace), admin, machines::page)
         .about("Add a machine, its roles, max agents, updates, share links")
         .also(&["machine", "computer", "box", "repair", "remove", "devices"])
@@ -308,8 +311,7 @@ pub static PAGES: [Entry; 25] = [
             find("hub.recordings", "Screen recordings", &["retention", "keep", "days", "screens"]),
             find("hub.update_speed", "Update speed", &["fast", "steady", "stable", "edge", "channel", "rollout"]),
             find("hub.updates", "Updates", &["upgrade", "update automatically", "auto update", "update now", "fleetd update", "release", "version", "build"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Browser, "Route browser traffic", At::Under(Page::Machines), cloud_admin, admin::browser)
         .about("Machines: your agents' browser traffic through one of your computers or your own proxy")
         .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),
@@ -369,8 +371,7 @@ pub static PAGES: [Entry; 25] = [
         ]),
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
-        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"])
-        .unwritten(),
+        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
     page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, |s, cx| automations::skills(s, cx).into())
         .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"])
         .unwritten(),
@@ -382,14 +383,14 @@ pub static PAGES: [Entry; 25] = [
     page(Page::Rules, "Rules & access", At::Bot, has_bot, bots::rules)
         .also(&["bot rules", "permissions"])
         .finds(&[
-            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]),
-            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]),
+            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]).choice(),
+            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]).choice(),
             find("projects.proof", "Check changes on screens before merge", &["proof", "qa", "test", "user steps", "clip", "try"]),
-            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]),
+            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]).choice(),
             find("projects.mcp", "Bot connections", &["what this bot uses", "this bot's connections"]),
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
-            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(cloud),
+            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(admin::sells),
         ]),
 ];
 
