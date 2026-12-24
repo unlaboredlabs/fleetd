@@ -9,6 +9,13 @@ vi.hoisted(() => {
 });
 
 describe("Settings' search for a member", () => {
+  it("finds the usage switch by 'collect' only where it is available", () => {
+    const found = (available: boolean) => searchSettings("collect", optionsFor(false, true, false, true, false, false, false, available)).map((o) => o.key);
+    expect(found(true)).toContain("general.analytics");
+    expect(found(false)).not.toContain("general.analytics");
+    expect(optionsFor(false).some((o) => o.key === "general.analytics")).toBe(false);
+  });
+
   it("offers no Hub page or option", () => {
     expect(optionsFor(false).some((o) => isHubTab(o.tab))).toBe(false);
     for (const q of ["machine cap", "max agents", "machine roles", "people", "invite", "github app", "workspace accounts", "claude api key", "setup"]) {

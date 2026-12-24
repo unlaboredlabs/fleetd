@@ -1,7 +1,7 @@
 // Assembles site/dist/, the Worker’s static asset directory.
 // Copies only what the site serves (HTML pages, static assets, brand/, fonts/, hero/, .well-known/, and the built
-// docs/), rewrites the pages in dist/ to load every clip and poster R2 already serves from media.unlabored.net without
-// mutating their sources, and leaves R2-served showcase-* files, Worker code (cloudflare/), repo/build scripts, and
+// docs/), rewrites every top-level page to load every clip and poster R2 already serves from media.unlabored.net without
+// mutating site/home.html, and leaves R2-served showcase-* files, Worker code (cloudflare/), repo/build scripts, and
 // OTA updates (updates/) out of the deployment upload.
 //
 //   node build.mjs          writes site/dist/ (after Astro + Pagefind)
@@ -54,28 +54,25 @@ function measure(dir) {
 const release = () => /^[0-9a-f]{12}/u.exec(process.env.GITHUB_SHA ?? "")?.[0] ?? "dev";
 
 /** Assembles `outDir` from `siteDir`, rewriting each page with `urls` (name -> R2 URL), omitting those media files,
- * inlining `/legal.css` into legal pages so cold loads pay zero render-blocking CSS round trips, and writing the commit
+ * inlining shared styles so cold loads pay zero render-blocking CSS round trips, and writing the commit
  * into `visit.js`. */
 export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
   const r2Media = new Set(urls.keys());
-  const legalCssPath = path.join(siteDir, "legal.css");
-  const legalCss = fs.existsSync(legalCssPath) ? fs.readFileSync(legalCssPath, "utf8").trim() : null;
   const entries = fs.readdirSync(siteDir).sort();
   for (const name of entries) {
     if (!includeEntry(name, r2Media)) continue;
     const from = path.join(siteDir, name);
     const to = path.join(outDir, name);
-    if (name === "visit.js") {
+    if (name.endsWith(".html")) {
+      const html = fs.readFileSync(from, "utf8").replace(/<link rel="stylesheet" href="\/(legal|page)\.css">/gu, (_, sheet) => {
+        const css = fs.readFileSync(path.join(siteDir, sheet + ".css"), "utf8").trim();
+        return `<style>\n${css}\n</style>`;
+      });
+      fs.writeFileSync(to, rewrite(html, urls));
+    } else if (name === "visit.js") {
       fs.writeFileSync(to, fs.readFileSync(from, "utf8").replace('const RELEASE = "dev";', `const RELEASE = "${release()}";`));
-    } else if (name.endsWith(".html")) {
-      const source = fs.readFileSync(from, "utf8");
-      const html = urls.size > 0 ? rewrite(source, urls) : source;
-      const inlined = legalCss && html.includes('<link rel="stylesheet" href="/legal.css">')
-        ? html.replace('<link rel="stylesheet" href="/legal.css">', `<style>\n${legalCss}\n</style>`)
-        : html;
-      fs.writeFileSync(to, inlined);
     } else {
       fs.cpSync(from, to, { recursive: true });
     }
@@ -87,7 +84,12 @@ async function build() {
   const urls = await served();
   const totalMedia = mediaFiles().length;
   const fallback = totalMedia - urls.size;
-  const { bytes, count } = assemble({ urls });
+  const { minifyHome, writeSitemaps } = await import("../docs/site/pages.mjs");
+  assemble({ urls });
+  const home = path.join(DIST, "home.html");
+  fs.writeFileSync(home, minifyHome(fs.readFileSync(home, "utf8")));
+  writeSitemaps(DIST);
+  const { bytes, count } = measure(DIST);
   console.log(
     `dist: ${count} files, ${(bytes / (1024 * 1024)).toFixed(2)} MiB (media: ${urls.size} of ${totalMedia} from ${BASE}, ${fallback} fallback)`,
   );
@@ -101,7 +103,7 @@ function check() {
     .filter((name) => includeEntry(name, r2))
     .sort();
   const errors = [];
-  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "sitemap.xml", "visit.js", ".well-known", "brand", "fonts", "hero"]) {
+  for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "llms.txt", "visit.js", ".well-known", "brand", "fonts", "hero"]) {
     if (!included.includes(required)) errors.push(`site/build.mjs would omit required ${required}`);
   }
   for (const forbidden of ["README.md", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {

@@ -152,6 +152,8 @@ pub fn message(
         mine,
         at: m.created.0,
         client_id: m.client().filter(|_| mine).map(Into::into),
+        waits: m.waiting,
+        payer: m.payer,
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
@@ -185,6 +187,10 @@ pub fn message(
         } else {
             out.files.push(file(a));
         }
+    }
+    let quotes = out.author == Author::Human && reply_of(&m.text).is_some();
+    if quotes || m.text.contains("fleetd-block") {
+        out.written = Some(m.text.as_str().into());
     }
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.

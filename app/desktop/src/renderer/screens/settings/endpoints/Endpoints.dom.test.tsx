@@ -42,6 +42,7 @@ let machineLogin: boolean;
 let refused: string | undefined;
 /** What the page handed main to seal and send. */
 let handed: Record<string, unknown>[];
+const metrics = vi.fn();
 
 const now = (id: string): AiConnection => {
   const c = endpoints.find((x) => x.id === id);
@@ -63,7 +64,9 @@ const dom = domRoot({
     machineLogin = false;
     refused = undefined;
     handed = [];
+    metrics.mockClear();
     vi.stubGlobal("fleetd", {
+      app: { metrics },
       platform: "linux",
       fixture: null,
       openExternal: () => undefined,
@@ -287,6 +290,7 @@ it("adds an endpoint by one test, named by its address, and opens it on its mode
   expect(field("name").value).toBe("acme.dev");
   await press("Test and add");
   expect(handed).toEqual([{ name: "acme.dev", address: "https://api.acme.dev/v1", key: "made-up-key", boxes: [] }]);
+  expect(metrics.mock.calls).toEqual([["hub", "account_connected"]]);
   expect(screen()).toBe("settings.ai.endpoint");
   expect(rows()).toEqual(["z-ai/glm-5.3", KIMI]);
   // Nothing is on until a person switches it on.
@@ -304,6 +308,7 @@ it.each<[AiConnectionFailure["at"], string]>([
   await fill({ address: "https://nothing.invalid/v1", key: "test-key", name: "Test" });
   await press("Test and add");
   expect(screen()).toBe("settings.ai.add");
+  expect(metrics).not.toHaveBeenCalled();
   expect(one(`[data-field='${at}']`).textContent).toContain(text);
   expect(document.activeElement).toBe(field(at));
   // What was typed stays, to correct; leaving forgets it.
@@ -364,6 +369,7 @@ it("changes an endpoint by the same test, and keeps its saved key when none is t
   expect(field("key").value).toBe("");
   await fill({ name: "Acme EU" });
   await press("Test and save");
+  expect(metrics).not.toHaveBeenCalled();
   expect(handed).toEqual([{ id: ACME, name: "Acme EU", address: "https://acme.example/v1", boxes: [] }]);
   expect(screen()).toBe("settings.ai.endpoint");
   expect(said()).toContain("Acme EU");

@@ -1,4 +1,4 @@
-// A provider at capacity parks its agents instead of failing them: they retry on a backoff, use none of their
+// A provider that doesn't answer (at capacity, failing, unreachable, silent) parks its agents instead of failing them: they retry on a backoff, use none of their
 // recoveries, and go on by themselves, sooner once another agent's turn gets through that provider.
 import { describe, expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
@@ -32,17 +32,23 @@ const resume = (a: Action) => {
 };
 const dueIn = (r: TaskRecovery, now: number) => (parseMs(r.nextAt as string) as number) - now;
 
-describe("an overloaded provider", () => {
-  test("its capacity errors park the agent; a plain server error keeps the cap", () => {
+describe("a provider that doesn't answer", () => {
+  test("whatever way it doesn't answer, the agent parks on it, with what happened in words", () => {
     for (const error of [OVERLOADED, AT_CAPACITY, { class: "overloaded", message: "API Error: 529 Overloaded" }, { class: "other", message: "Selected model is at capacity" }]) {
       const d = failed(error);
       expect([d.kind, d.signature, d.text]).toEqual(["Overloaded", "Overloaded: OpenAI", "OpenAI was overloaded"]);
     }
-    const internal = failed({ class: "overloaded", message: "API Error: 500 Internal server error" });
-    expect(internal.kind).toBe("Unreachable");
-    let prior = resume(decide(internal, undefined, false, NOW, 0.5, 3)).recovery;
-    prior = resume(decide(internal, prior, false, NOW, 0.5, 3)).recovery;
-    expect(decide(internal, prior, false, NOW, 0.5, 3).kind).toBe("escalate");
+    const silent = { reason: "stalled", inTool: false, model: MODEL, error: { class: "stalled", message: "no progress for 10 min outside a tool, so fleetd interrupted it" } };
+    for (const [d, text] of [
+      [failed({ class: "overloaded", message: "API Error: 500 Internal server error" }), "OpenAI's API failed"],
+      [failed({ class: "network", message: "stream disconnected before completion: Transport error" }), "OpenAI couldn't be reached"],
+      [death("thread.failed", silent, "devbox", undefined), "no answer came from OpenAI"],
+    ] as const) expect([d.kind, d.signature, d.text]).toEqual(["Overloaded", "Overloaded: OpenAI", text]);
+  });
+
+  test("a stall inside a tool, or as its computer started, isn't its provider's", () => {
+    for (const inTool of [true, false])
+      expect(death("thread.failed", { reason: "stalled", inTool, error: { class: "stalled", message: "no progress" } }, "devbox", undefined).kind).toBe("Stalled");
   });
 
   test("it backs off to a ceiling, uses no recoveries, never escalates, and tells its lead once after an hour", () => {
@@ -74,15 +80,47 @@ describe("an overloaded provider", () => {
     expect(told[0]).toBe(ages.findIndex((age) => age >= OVERLOADED_TELL_MS) + 1);
   });
 
-  test("a retry that got work done before it was overloaded again starts a new spell", () => {
+  test("a retry that did a step before it was overloaded again starts a new spell; one that only took long doesn't", () => {
     const d = failed(OVERLOADED);
     const first = resume(decide(d, undefined, false, NOW, 0.5, 3)).recovery;
     const ran: TaskRecovery = { ...first, resumedAt: new Date(NOW + 60_000).toISOString() };
     delete ran.nextAt;
     const later = NOW + 60_000 + 20 * 60_000;
-    const again = resume(decide(d, ran, false, later, 0.5, 3)).recovery;
+    const again = resume(decide(d, ran, false, later, 0.5, 3, new Date(later - 60_000).toISOString())).recovery;
     expect([again.streak, again.parkedSince, dueIn(again, later)]).toEqual([1, new Date(later).toISOString(), 60_000]);
+    // The node's own retries take an hour to give up: the outage goes on, and the lead hears of it.
+    const stuck = resume(decide(d, ran, false, NOW + 61 * 60_000, 0.5, 3, new Date(NOW - 60_000).toISOString()));
+    expect([stuck.recovery.streak, stuck.recovery.parkedSince, stuck.tell]).toEqual([2, new Date(NOW).toISOString(), true]);
+    // Where the caller doesn't look for steps, the time it ran tells: hours of work are no hours of outage.
+    const unseen = resume(decide(d, ran, false, NOW + 61 * 60_000, 0.5, 3));
+    expect([unseen.recovery.streak, unseen.tell]).toEqual([1, undefined]);
+    expect(resume(decide(d, ran, false, NOW + 2 * 60_000, 0.5, 3)).recovery.streak).toBe(2);
   });
+});
+
+test("an agent stopped for its silence waits its backoff out, whatever gets through its provider meanwhile", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    const task = await k.spawn("Dark mode");
+    k.ports.runs.set("s1", "r1");
+    k.thread("thread.failed", "s1", { runId: "r1", reason: "stalled", inTool: false, model: MODEL, error: { class: "stalled", message: "no progress for 10 min outside a tool" } });
+    await until(() => k.t.get(task.taskId)?.state === "queued" && k.t.get(task.taskId)?.recovery?.nextAt !== undefined);
+    const parked = k.t.get(task.taskId) as Task;
+    expect(parked.queuedReason).toMatch(/^parked: no answer came from OpenAI; tries again at \d\d:\d\d:\d\d UTC \(uses no recoveries\)$/);
+    const other = await k.spawn("Light mode");
+    const otherThread = k.t.get(other.taskId)!.threadRef!.threadId;
+    k.ports.runs.set(otherThread, "r2");
+    k.thread("thread.failed", otherThread, { runId: "r2", endCause: "failed", error: OVERLOADED, model: MODEL });
+    await until(() => k.t.get(other.taskId)?.recovery?.nextAt !== undefined);
+    const was = k.t.get(other.taskId)!.recovery!.nextAt;
+    // Another thread's turn gets through: it ends the wait of the one its provider refused, never the silent one's.
+    k.thread("thread.completed", "lead-thread", { runId: "x1", endCause: "completed", model: MODEL });
+    await until(() => k.t.get(other.taskId)?.recovery?.nextAt !== was);
+    expect(k.t.get(task.taskId)?.recovery?.nextAt).toBe(parked.recovery!.nextAt);
+  } finally {
+    k.hub.shutdown.abort();
+  }
 });
 
 /** Fails the task's current run in thread `s1` as overloaded, and waits for it to park. */

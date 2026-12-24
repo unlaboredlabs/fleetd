@@ -1,6 +1,6 @@
 ---
 title: Merge train
-description: How fleetd reviews and merges pull requests, who merges, and how to hold a PR.
+description: See how fleetd queues pull requests from coding agents, runs reviews and CI checks in batches, and lets you hold a change or merge it yourself.
 ---
 
 fleetd's merge train tests and merges approved pull requests one batch at a time. It lines up each agent's pull

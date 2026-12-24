@@ -35,6 +35,9 @@ const FINAL_CODES = new Set(["invalid", "forbidden", "not_found"]);
 /** The link went, not the answer: the next connection asks again. */
 const CUT_OFF = new Set(["disconnected", "offline", "timeout"]);
 
+/** The workspace's own no to a read, or undefined when the link failed or nothing did. */
+export const refusedBy = (error: unknown): HubError | undefined => (error instanceof CallError && !CUT_OFF.has(error.error.code) ? error.error : undefined);
+
 /** How long a file's bytes stay cached once nothing shows them. */
 export const ATTACHMENT_GC_MS = 10_000;
 /**
@@ -139,7 +142,14 @@ export interface DataLayer {
 
 /** `window.fleetd.hub` for one hub: every call names it. */
 export const bindHub = (api: Window["fleetd"]["hub"], id: HubId): HubApi => ({
-  call: (tool, input, options) => api.call(id, tool, input, options),
+  call: (tool, input, options) => {
+    const reply = api.call(id, tool, input, options);
+    if (tool !== "approval_answer") return reply;
+    return reply.then((out) => {
+      if (out.ok) window.fleetd.app.metrics?.(id, "approval_answered");
+      return out;
+    });
+  },
   subscribe: (listener) => api.subscribe(id, listener),
   resync: () => api.resync(id),
   chat: (project) => api.chat(id, project),

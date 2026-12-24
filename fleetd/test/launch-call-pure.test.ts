@@ -44,3 +44,9 @@ test("a launch carries its pick's speed: Fast, and Ultrafast with Fast beside it
   expect(at({ fast: false, ultrafast: true }, { model: ["gpt-6.2-sol", "high"] })).toEqual([undefined, undefined]);
   expect(oldNodeLaunch({ profile: "p", model: "gpt-6.2-sol", effort: "high", fast: false, ultrafast: true })).toEqual({ profile: "high", model: "gpt-6.2-sol", effort: "high", fast: false });
 });
+
+test("only an order's session is launched as one that only reads its repos", () => {
+  expect(launchCall("devbox", input, { orderId: "W1", repoAccess: "read" }, got)).toMatchObject({ orderId: "W1", repoAccess: "read" });
+  expect(launchCall("devbox", input, { orderId: "W1" }, got)).not.toHaveProperty("repoAccess");
+  expect(launchCall("devbox", input, { repoAccess: "read" }, got)).not.toHaveProperty("repoAccess");
+});

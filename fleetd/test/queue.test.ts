@@ -115,3 +115,33 @@ test("over the hub's executor, a write waits in the queue until the executor can
   expect(events()).toEqual([]);
   queue.stop();
 });
+
+test("a message the node's or the workspace's full disk refused stays queued and goes out once there is room", async () => {
+  const { executorWriter } = await import("../src/hub/queue/index.ts");
+  const { executors, ExecutorError } = await import("../src/hub/executor/index.ts");
+  const { hub, events } = kit();
+  const refusals = [
+    ExecutorError.failed("lab-a", "send", "database or disk is full"),
+    Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+    ExecutorError.failed("lab-a", "send", "ENOSPC: no space left on device, open 'run.json'"),
+  ];
+  const runs: string[] = [];
+  const ex = executors(hub) as unknown as Record<string, unknown>;
+  ex.isConnected = ex.isReady = () => true;
+  ex.cachedRunner = () => undefined;
+  ex.sendWith = async (_target: unknown, _message: string, request: string) => {
+    const refused = refusals.shift();
+    if (refused) throw refused;
+    runs.push(request);
+    return { runId: "run-1", queued: false };
+  };
+  const queue = new WriteQueue(hub, executorWriter(hub));
+  const delivered = deliveredTo(hub, "r1");
+  queue.start();
+  // Refused live: the queue keeps it, rather than the sender hearing of a failure.
+  expect((await queue.send(t1, "wait for room", "r1")).queued).toBe(true);
+  await delivered;
+  expect([runs, refusals.length]).toEqual([["r1"], 0]);
+  expect(events().map((e) => e.type)).toEqual(["write.delivered"]);
+  queue.stop();
+});

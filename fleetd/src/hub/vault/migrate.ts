@@ -17,6 +17,7 @@ import { publicKeyOf } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import { READ_NAMES } from "../../shared/repo_access.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { token } from "../onepassword/index.ts";
 import { store as hubStore } from "../store/hub_store.ts";
@@ -26,7 +27,12 @@ import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { openRawToHub, openToHub, saveItem, sinkItem } from "./items.ts";
 
 /** Order variables the hub delivers itself, under their request id: never adopted. */
-export const SYSTEM_ORDER_VARS: Record<string, string> = { GH_TOKEN: "github", FLEETD_GIT_TOKEN: "git-host" };
+export const SYSTEM_ORDER_VARS: Record<string, string> = {
+  GH_TOKEN: "github",
+  FLEETD_GIT_TOKEN: "git-host",
+  [READ_NAMES.GH_TOKEN!]: "github",
+  [READ_NAMES.FLEETD_GIT_TOKEN!]: "git-host",
+};
 
 type MachineProgress = { adopted: number; waiting: number; mismatched: number; skippedSystem: number; waitingFor?: string; updatedMs: number };
 type Progress = { plainDone?: boolean; machines: Record<string, MachineProgress> };

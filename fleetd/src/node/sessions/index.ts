@@ -22,6 +22,7 @@ import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
+import { diskFull } from "../../shared/errors.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
@@ -56,6 +57,7 @@ import { isCompact, MAX_PASSES } from "../runner/host/lead_inputs.ts";
 import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
+import type { RunnerEvent } from "../runner/host_link.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
 import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, hostedBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
@@ -67,7 +69,7 @@ import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
 import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -135,19 +137,27 @@ import {
   type FailureClass,
 } from "./types.ts";
 import { GIT_TOKEN_ENV, isGithubToken, isGitToken } from "../repos/github.ts";
+import { keptName } from "../../shared/repo_access.ts";
 
 /** The order's GH_TOKEN (hub/github_app/sessions.ts) when it is one GitHub takes, not a placeholder: what the node's
  * own fetches and pushes for the order's sessions go with, so a joined machine needs no GitHub login of its own. */
-function orderGithubToken(home: string, projectId: string, orderId: string): string | undefined {
-  const token = orderVar(home, projectId, orderId, "GH_TOKEN");
+function orderGithubToken(home: string, projectId: string, orderId: string, read: boolean): string | undefined {
+  // For a session that only reads or reviews, the order's read token (shared/repo_access.ts), never its writer's.
+  const access = read ? "read" : "write";
+  const token = orderVar(home, projectId, orderId, keptName("GH_TOKEN", access));
   if (isGithubToken(token)) return token;
   // An order on GitCafe or Origin holds that host's token instead (shared/git_login.ts).
-  const other = orderVar(home, projectId, orderId, GIT_TOKEN_ENV);
+  const other = orderVar(home, projectId, orderId, keptName(GIT_TOKEN_ENV, access));
   return isGitToken(other) ? other : undefined;
 }
 
+/** Whether the session reads its order's variables as one that only reads or reviews (`SessionLaunch.repoAccess`). */
+const readsOnly = (row: SessionRow): boolean => row.local.repoAccess === "read";
+
 const SNAPSHOT_WINDOW = 200;
 const DELTA_EVERY_MS = 100;
+/** How soon a write a full disk refused is tried again. */
+const DISK_FULL_RETRY_MS = 250;
 const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 const STOP_GRACE_MS = 5_000;
@@ -328,6 +338,8 @@ const retrySchedule = () => Array.from({ length: MAX_RUN_RETRIES }, (_, i) => re
 const LOGIN_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
 
 const retryable = (cls: FailureClass) => cls === "overloaded" || cls === "network";
+/** A CLI's own words for a full disk. */
+const DISK_FULL = /ENOSPC|no space left on device|out of disk space|database or disk is full/i;
 
 const expandHome = (dir: string) => (dir === "~" ? homeDir() : dir.startsWith("~/") ? join(homeDir(), dir.slice(2)) : dir);
 
@@ -518,6 +530,10 @@ type Live = {
   /** The run the node interrupted because claude said nothing after the machine woke: it ends as a network failure,
    * so the node's retry resumes it. */
   slept?: string;
+  /** Its process died under a turn: that turn's end came, its `Exited` follows. A new message waits for the next start. */
+  died?: boolean;
+  /** A full disk refused one of the node's writes since the last run ended: what its CLI died of too. */
+  diskFull?: boolean;
   /** Its tool calls running now, by tool_use id: while there is one, it is mid-step. */
   tools: Set<string>;
   /** Until when each Monitor it armed may still fire (epoch ms): it isn't reaped before the last of them. */
@@ -893,7 +909,7 @@ export class SessionService {
       live.aliases.set(uuid, runId);
       if (attempt) {
         const owner = this.store.run(id, runId)?.joinedTo ?? runId;
-        this.#retries.set(owner, Math.max(attempt, this.#retries.get(owner) ?? 0));
+        this.#retries.set(owner, attempt);
       }
     }
     // Its Monitors run on with it, and hold it from the reaper as before.
@@ -1082,7 +1098,7 @@ export class SessionService {
 
   #secrets(row: SessionRow, project = this.#projectEnv(row.summary.projectId).secrets): [string, string][] {
     const out = [...project];
-    if (row.local.orderId) out.push(...orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars);
+    if (row.local.orderId) out.push(...orderValues(this.home, row.summary.projectId, row.local.orderId));
     out.push(...mcp.sessionSecrets(this.home, join(this.home, "sessions", row.summary.sessionId)));
     const account = row.local.claudeAccount as ClaudeAccount | undefined;
     if (account) {
@@ -1149,7 +1165,7 @@ export class SessionService {
   #refreshEnv(row: SessionRow, env: { project: [string, string][]; secretNames: ReadonlySet<string> }): void {
     const envFile = join(this.home, "sessions", row.summary.sessionId, "env.sh");
     if (!existsSync(envFile)) return;
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     try {
       // Project updates also refresh stopped sessions. Claiming their homes again would recreate them
       // and reset the owner's worktree retention clock. A new host prepares its home at launch.
@@ -2020,7 +2036,7 @@ export class SessionService {
     // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
     // a private repo's base is fresh on a machine with no GitHub login of its own.
     const offline = !!this.#bench?.offlineSocket;
-    const githubToken = !offline && launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId) : undefined;
+    const githubToken = !offline && launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId, launch.repoAccess === "read") : undefined;
     // A review reads its PR's head when the remote publishes it, else the base; its prompt has it check. The head the
     // hub named needs no remote when this machine has its commit (its writer pushed from here); else the remote is
     // asked while the base fetches.
@@ -2146,6 +2162,7 @@ export class SessionService {
         role: launch.role ?? "plain",
         ...(launch.usageBotId ? { usageBotId: launch.usageBotId } : {}),
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
+        ...(launch.orderId && launch.repoAccess === "read" ? { repoAccess: "read" as const } : {}),
         profile,
         ...(launch.fast ? { fast: true } : {}),
         ...(launch.ultrafast ? { ultrafast: true } : {}),
@@ -2757,7 +2774,7 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing && !this.#bench?.offlineSocket) {
+    if (current && !current.closing && !current.died && !this.#bench?.offlineSocket) {
       if (turn) await turn.check("handoff");
       return [current, undefined];
     }
@@ -3227,10 +3244,10 @@ exec /bin/sh "$@"
     // Bot and order variables go to shell commands only (through `env.sh`), never into the harness's process env,
     // so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can never hijack the harness's model login.
     // Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)).vars : [];
     const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     const envFile = join(dir, "env.sh");
     writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
@@ -3340,7 +3357,7 @@ exec /bin/sh "$@"
     addToPath(this.home, selfArgv(), env);
     bunCopies.addToPath(this.home, env, row.local.hosted ? undefined : row.local.cwd);
     // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them.
-    const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
     try {
       heavySlots.install(this.home, selfArgv());
@@ -3407,14 +3424,16 @@ exec /bin/sh "$@"
       delta = keep ? { messageId, text: kept } : undefined;
       if (out) this.#thread(id, { type: "delta", messageId, ...(runId ? { runId } : {}), append: masker.text(out) });
     };
+    // An event a full disk refused: applied again until there is room, before the ones after it.
+    let refused: RunnerEvent | undefined;
     for (;;) {
-      const raw = await live.link.next();
+      let raw = refused ?? (await live.link.next());
+      refused = undefined;
       if (raw === undefined) {
         if (live.link.detached) break;
         // A hosted session's box that stopped says so, in place of the link's silence.
         const why = boxEnd(id);
-        this.#exited(id, live, { code: null, signal: null, stderr_tail: why ?? "the runner stopped reporting on claude", ...(why ? { why } : {}) });
-        break;
+        raw = { Exited: { code: null, signal: null, stderr_tail: why ?? "the runner stopped reporting on claude", ...(why ? { why } : {}) } };
       }
       const more = this.screens?.filledSince(id, filled.length);
       if (more || live.secrets !== secrets) {
@@ -3557,6 +3576,7 @@ exec /bin/sh "$@"
             const ended = this.#resolve(live, body.run_id);
             // A call cut off with its run never reports its end.
             live.tools.clear();
+            if (body.exited) live.died = true;
             this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? [], body.tool_calls);
             break;
           }
@@ -3621,6 +3641,15 @@ exec /bin/sh "$@"
             break;
         }
       } catch (error) {
+        if (diskFull(error)) {
+          // Not acknowledged either: a node that stops meanwhile gets it again from the host.
+          refused = raw;
+          live.diskFull = true;
+          live.link.applied--;
+          await new Promise((resolve) => setTimeout(resolve, DISK_FULL_RETRY_MS));
+          if (live.link.detached) break;
+          continue;
+        }
         console.warn(`${nowIso()} WARN session event not applied {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
       } finally {
         live.link.applied++;
@@ -3677,6 +3706,8 @@ exec /bin/sh "$@"
         outcome = { Failed: { class: "network", message: "the machine slept, and claude's stream did not come back after it woke", retries: 0 } };
     }
     let retries = 0;
+    const filledUp = live.diskFull;
+    live.diskFull = undefined;
     if (typeof outcome === "object" && "Failed" in outcome) {
       const failure = outcome.Failed;
       const { dispatchId, threadId } = this.offlineBench ? this.#offlinePending.get(id) ?? {} : {};
@@ -3702,12 +3733,14 @@ exec /bin/sh "$@"
       }
       if (this.#fallBack(id, live, runId, failure, unread)) return;
       if (this.#keyFallBack(id, live, runId, failure, unread)) return;
-      if (retryable(failure.class)) {
-        const attempt = (this.#retries.get(runId) ?? 0) + 1;
-        this.#retries.set(runId, attempt);
+      // A CLI that a full disk ended goes on once there is room, as after a provider's fault.
+      if (retryable(failure.class) || (failure.class === "other" && (filledUp || DISK_FULL.test(failure.message)))) {
+        // One that did a step since it went again got through: a long run's faults don't add up to its end.
+        const attempt = (toolCalls ? 0 : this.#retries.get(runId) ?? 0) + 1;
         const delay = this.#retrySchedule[attempt - 1];
         if (delay !== undefined) {
           this.#scheduleRetry(id, runId, attempt, delay, failure, unread);
+          this.#retries.set(runId, attempt);
           return;
         }
         retries = attempt - 1;
@@ -3842,7 +3875,14 @@ exec /bin/sh "$@"
           delete c.row.local.pidStart;
         }
       });
-    } catch {}
+    } catch (error) {
+      // The pump tells of this exit again; until then a new message waits for it.
+      if (diskFull(error)) {
+        live.closing = true;
+        this.#live.set(id, live);
+        throw error;
+      }
+    }
     for (const run of closed) this.#retries.delete(run);
     live.markExited();
     if (preservesQueued(cause)) this.#restartLegacy(id);
@@ -4191,7 +4231,7 @@ exec /bin/sh "$@"
     if (this.#bench?.offlineSocket && !existsSync(cwd)) throw invalid("Offline Bench checkout is missing");
     if (baseRef && clone.onVolume(this.home, cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${cwd}`);
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
-    return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
+    return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId, readsOnly(row)) : undefined);
   }
 
   /** Brings back a session's worktree that is gone, at the same path, so the session still resumes from what is left
@@ -4296,7 +4336,7 @@ exec /bin/sh "$@"
     const masker = new Masker(secrets);
     const timeoutSec = setup.timeoutOf(plan);
     const env: Env = { ...gitCommandEnv() };
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)).vars : [];
     const vars = [...projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n)), ...order];
     for (const [k, v] of vars) if (exportable(k) && !(k in env)) env[k] = v;
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
@@ -4564,8 +4604,10 @@ exec /bin/sh "$@"
     this.update(id, (c) => {
       const atMs = Date.parse(c.at) + delayMs;
       (c.row.local.retryWaits ??= []).push({ runId, atMs, attempt, unread });
+      let n = attempt;
+      while (this.store.item(id, `node-retry-${runId}-${n}`)) n++;
       this.#putItem(c, {
-        id: `node-retry-${runId}-${attempt}`,
+        id: `node-retry-${runId}-${n}`,
         runId,
         status: "completed",
         title: "Node retry",
@@ -4600,6 +4642,7 @@ exec /bin/sh "$@"
         // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
         if (uncounted) this.#retries.delete(runId);
       } catch (error) {
+        if (diskFull(error)) return this.#resend(id, runId, DISK_FULL_RETRY_MS, unread, instead, uncounted);
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
       }
@@ -5346,7 +5389,7 @@ exec /bin/sh "$@"
         await checkpoint(id);
         if (!box || box !== hostedBox(id) || !(await boxReadyToPush(id, branch))) return;
       }
-      const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined;
+      const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
       const stopAutoPush = this.store.session(id)?.local.stopAutoPush;
       const outcome = await pushTaskBranch(cwd, branch, token, row.local.gitTools, { stopAutoPush, box });
       if (opts?.fromTurnEnd || outcome === "pushed") await this.#rememberPush(id, row.local.workspaceRoot, cwd, branch);

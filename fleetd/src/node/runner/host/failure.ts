@@ -64,9 +64,10 @@ const UNRECOGNIZED_MODEL = "[claude-code:unrecognized_model]";
 // The API's model_not_found, as claude shows it: "There's an issue with the selected model (x)."
 const SELECTED_MODEL = /issue with the selected model \(([^)\s]+)\)/i;
 // Antigravity's "Our servers are experiencing high traffic right now" and "There was a network issue connecting to the
-// server" (./acp.ts `gaveUp`) too.
+// server" (./acp.ts `gaveUp`) too, claude's words for a 200 with half an answer, and Grok's for one cut off or gone
+// silent partway each time.
 const OVERLOADED = /\boverloaded\b|\bapi error:? 5\d\d\b|experiencing high traffic/i;
-const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network (?:error|issue)/i;
+const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network (?:error|issue)|empty or malformed response|repeated resume attempts made no progress|internal error: terminated/i;
 const CONTEXT_FULL = /prompt is too long|context (?:window|length)|maximum context|exceeds? the model's context/i;
 
 /** Undefined when the evidence shows no failure: a clean result, or an interrupt (`aborted_*`), which the runner
@@ -177,7 +178,7 @@ export function loudMessage(text: string, stderr: string, exit: ExitInfo | undef
   if (exit) {
     const how =
       exit.signal !== null
-        ? `${runner} was killed by ${signalName(exit.signal)} before the run finished`
+        ? `${runner} was killed by ${signalName(exit.signal)} before the run finished${exit.signal === constants.signals.SIGKILL ? ", as the kernel does when its computer runs out of memory" : ""}`
         : exit.code !== null
           ? `${runner} exited with code ${exit.code} before the run finished`
           : `${runner} exited before the run finished`;

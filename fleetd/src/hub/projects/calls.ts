@@ -186,7 +186,7 @@ async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
       ended = true;
       if (addId !== undefined) cloneDone(hub, addId);
       added(hub, r, repo, true);
-      tell(hub, r, "request", `repo_add: ${repo.name} is cloned and is a repo of the bot now, at ${repo.path ?? "its checkout"} on ${m}. spawn_agent takes it with repo.`);
+      tell(hub, r, "request", `repo_add: ${repo.name} is cloned and is a repo of the bot now, at ${repo.path ?? "its checkout"} on ${m}. spawn_agent takes it with repo. If a fresh computer needs steps before work can start in it, set them with project_setup.`);
     },
     cloneFailed: (problem: ProjectProblem) => {
       ended = true;
