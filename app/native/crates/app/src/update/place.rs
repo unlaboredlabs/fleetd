@@ -324,15 +324,17 @@ mod tests {
             .mode(0o755)
             .open(&app)
             .unwrap();
-        // A program the system knows by its first bytes: a script's own file is never "busy".
-        io::copy(&mut fs::File::open("/bin/echo").unwrap(), &mut held).unwrap();
+        // This test's own program: a script's own file is never "busy", and the machine's programs may go by their name.
+        let own = std::env::current_exe().unwrap();
+        io::copy(&mut fs::File::open(own).unwrap(), &mut held).unwrap();
         let busy = program(&app).spawn().map(drop).unwrap_err();
         assert_eq!(busy.kind(), io::ErrorKind::ExecutableFileBusy);
         let closes = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             drop(held);
         });
-        assert!(runs(&app, &["here"], "here"));
+        let args = ["--list", "a_new_program_still_held_open_for_a_moment_runs"];
+        assert!(runs(&app, &args, "1 test, 0 benchmarks"));
         closes.join().unwrap();
     }
 

@@ -3,7 +3,10 @@
 mod admin;
 
 use link::calls::settings::{About, Code, Device, Heard};
-use link::model::{Cause, Conn, Event, Person, Trouble, Why, Workspace};
+use link::model::{
+    AccountTakes, Cause, Conn, Event, Invitation, Person, SignInStep, Taken, Trouble, Why,
+    Workspace,
+};
 use link::wire::Time;
 use rune::{Env, Runtime};
 use ui::State;
@@ -115,6 +118,53 @@ pub fn offline(s: &mut State) {
     }));
 }
 
+/// In fleetd cloud, or in a build that could be: Sam's workspace came with the account.
+fn fleetd(s: &mut State, signed: bool) {
+    devices(s);
+    s.workspaces[0].name = "Acme".into();
+    s.workspaces[0].cloud = signed;
+    s.apply(Event::Cloud {
+        available: true,
+        email: signed.then(|| "sam@example.com".into()),
+    });
+}
+
+fn signing(s: &mut State, step: SignInStep) {
+    fleetd(s, false);
+    press(s, &["hubs.account.in"]);
+    s.apply(Event::SignIn(step));
+}
+
+fn arrived(invited: bool) -> SignInStep {
+    let one = Invitation {
+        name: "Northwind".into(),
+        invited_by: Some("ada@example.com".into()),
+        role: "member".into(),
+    };
+    SignInStep::Arrived {
+        email: "sam@example.com".into(),
+        invitations: invited.then_some(one).into_iter().collect(),
+        can_make: !invited,
+    }
+}
+
+fn deleting(s: &mut State, blocked: &[&str]) {
+    fleetd(s, true);
+    press(s, &["hubs.account.delete.ask"]);
+    let acme = Taken {
+        name: "Acme".into(),
+        plan: Some("solo".into()),
+        credits: 1_250,
+        refundable: true,
+        paid: Some(true),
+    };
+    s.apply(Event::AccountTakes(Ok(AccountTakes {
+        deletes: vec![acme],
+        leaves: vec!["Northwind".into()],
+        blocked: blocked.iter().map(|n| (*n).into()).collect(),
+    })));
+}
+
 /// A person's own presses, one after the other.
 fn press(s: &mut State, keys: &[&str]) {
     let env = Env::new(false, 1.0);
@@ -142,10 +192,20 @@ pub const ALL: &[crate::Scene] = &[
         on(s, Page::General);
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
+    ("settings-setup", |s| {
+        on(s, Page::General);
+        s.apply(Event::Bots(Vec::new()));
+        s.toast = Some(ui::kit::Toast::new("Archived “Shop”", "").action("Undo", |_, _| ()));
+    }),
     ("settings-bot", |s| on(s, Page::Bot)),
     ("settings-people", |s| admin::on(s, Page::People)),
     ("settings-signin", |s| admin::on(s, Page::SignIn)),
     ("settings-billing", |s| admin::on(s, Page::Billing)),
+    ("settings-browser", |s| admin::on(s, Page::Browser)),
+    ("settings-share", |s| admin::on(s, Page::Share)),
+    ("settings-audit", |s| admin::on(s, Page::Audit)),
+    ("settings-usage", |s| admin::on(s, Page::Usage)),
+    ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {
@@ -200,4 +260,25 @@ pub const ALL: &[crate::Scene] = &[
         devices(s);
         press(s, &["device.fld_sambbb.out"]);
     }),
+    ("settings-fleetd", |s| fleetd(s, true)),
+    ("settings-fleetd-in", |s| fleetd(s, false)),
+    ("settings-fleetd-waiting", |s| {
+        let url = "https://accounts.example.com".into();
+        signing(s, SignInStep::Waiting { url });
+    }),
+    ("settings-fleetd-failed", |s| {
+        let why = trouble(
+            "fleetd cloud didn't answer.",
+            "Check your connection, then sign in again.",
+        );
+        signing(s, SignInStep::Failed(why));
+    }),
+    ("settings-fleetd-invited", |s| signing(s, arrived(true))),
+    ("settings-fleetd-none", |s| signing(s, arrived(false))),
+    ("settings-fleetd-out", |s| {
+        fleetd(s, true);
+        press(s, &["hubs.account.out"]);
+    }),
+    ("settings-fleetd-delete", |s| deleting(s, &[])),
+    ("settings-fleetd-blocked", |s| deleting(s, &["Acme"])),
 ];

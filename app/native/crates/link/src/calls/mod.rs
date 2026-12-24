@@ -310,4 +310,6 @@ areas! {
     factory: Factory,
     time: Time,
     screens: Screens,
+    names: Names,
+    blocks: Blocks,
 }

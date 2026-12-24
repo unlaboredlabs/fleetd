@@ -144,6 +144,8 @@ pub enum Ask {
     Show(Option<Show>),
     /// Reads again what failed.
     Again(BotId),
+    /// What these agents and orders are called: ids that another part's words hold.
+    Name(Vec<String>),
     /// What happened before this event.
     Before(u64),
     /// The messages before this one, by its id.
@@ -255,6 +257,8 @@ pub struct Area {
     reading: [Reading; PARTS.len()],
     /// Counted up when a part is of something else: an earlier read's end isn't this one's.
     turn: [u64; PARTS.len()],
+    /// Whether the history on show was read, and no event since was lost.
+    caught_up: bool,
     news: HashMap<BotId, Vec<u64>>,
     /// The ids whose names were asked for.
     named: HashSet<String>,
@@ -361,6 +365,9 @@ impl Area {
             }
             self.turn[part as usize] += 1;
             self.reading[part as usize] = Reading::default();
+            if part == Part::History {
+                self.caught_up = false;
+            }
             self.last(desk, part, &show);
             // What the bot remembers is read once a line can be taken back.
             if part != Part::Memory {
@@ -371,9 +378,12 @@ impl Area {
 
     /// Asks the names of the ids in `texts` that weren't asked for yet.
     fn names<'a>(&mut self, desk: At, texts: impl IntoIterator<Item = &'a str>) {
-        if !self.show.as_ref().is_some_and(|s| s.names) {
-            return;
+        if self.show.as_ref().is_some_and(|s| s.names) {
+            self.ask_names(desk, texts);
         }
+    }
+
+    fn ask_names<'a>(&mut self, desk: At, texts: impl IntoIterator<Item = &'a str>) {
         let mut new: Vec<String> = Vec::new();
         for id in texts.into_iter().flat_map(refs::asks) {
             if self.named.insert(id.into()) {
@@ -386,13 +396,28 @@ impl Area {
         }
     }
 
+    /// What agents and orders are called: said, and kept for the next start.
+    fn called(&mut self, desk: At, names: Vec<(String, String)>) {
+        if names.is_empty() {
+            return;
+        }
+        self.titles.extend(names.iter().cloned());
+        let one = |(id, title): (&String, &String)| Obj::new().str("id", id).str("title", title).end();
+        let all: Vec<_> = self.titles.iter().map(one).collect();
+        desk.keep(NAMES, &format!(r#"{{"names":[{}]}}"#, all.join(",")));
+        desk.say(Heard::Names(names));
+    }
+
     fn part(&mut self, desk: At, part: Part, show: Show, got: Got<Json<'_>>) {
         let bot = show.bot.clone();
         match part {
             Part::List => {
                 let got = typed::<List>(got).map(|list| self.left(&bot, list));
                 if let Ok(list) = &got {
-                    self.names(desk, list.items.iter().map(|i| &*i.text));
+                    let agent = |i: &Todo| i.link.as_ref().and_then(|l| l.agent.clone());
+                    let agents: Vec<_> = list.items.iter().filter_map(agent).collect();
+                    let said = list.items.iter().map(|i| &*i.text);
+                    self.names(desk, said.chain(agents.iter().map(|id| &**id)));
                 }
                 desk.say(Heard::List(bot, got));
             }
@@ -454,7 +479,14 @@ impl Area {
 
     /// Lines to be shown: what else has to be read for them.
     fn met(&mut self, desk: At, lines: &[feed::Line]) {
-        let said = lines.iter().flat_map(|l| [&*l.text, &*l.detail]);
+        let said = lines.iter().flat_map(|l| {
+            // A line says one of several it went to; the run it is folded into says all.
+            let all = match &l.run {
+                Some(feed::Run::Messages(all)) => &all[..],
+                _ => &[],
+            };
+            [&*l.text, &*l.detail].into_iter().chain(all.iter().map(|id| &**id))
+        });
         self.names(desk, said);
         let rule = |l: &feed::Line| match &l.undo {
             Some(undo) => undo.of != feed::Undoes::Setup,
@@ -468,15 +500,22 @@ impl Area {
     fn letters(&mut self, desk: At, show: Show, before: Option<String>, got: Got<Json<'_>>) {
         let got = typed::<Letters>(got);
         if let Ok(letters) = &got {
-            let mut said = Vec::new();
+            let (mut said, mut new) = (Vec::new(), BTreeMap::new());
             for m in &letters.messages {
                 said.push(&*m.text);
                 let all = m.to.iter().map(|t| (&t.agent, &t.title));
                 for (id, title) in all.chain([(&m.from.agent, &m.from.title)]) {
-                    said.extend(title.is_none().then_some(&**id));
+                    match title {
+                        Some(title) if self.titles.get(id) != Some(title) => {
+                            new.insert(id.clone(), title.clone());
+                        }
+                        Some(_) => {}
+                        None => said.push(id),
+                    }
                 }
                 said.extend(m.to.iter().filter_map(|t| t.detail.as_deref()));
             }
+            self.called(desk, new.into_iter().collect());
             self.names(desk, said);
         }
         desk.say(Heard::Letters {
@@ -589,6 +628,7 @@ impl super::Area for Area {
                 PARTS[..5].iter().for_each(|p| self.read(desk, *p));
             }
             Ask::Again(_) => {}
+            Ask::Name(ids) => self.ask_names(desk, ids.iter().map(|id| &**id)),
             Ask::Before(seq) => {
                 if let Some(show) = self.show.clone().filter(|s| s.history.is_some()) {
                     let input = events(&show, Some(seq));
@@ -644,6 +684,9 @@ impl super::Area for Area {
         match tag {
             Tag::Read(part, turn, show) => {
                 let i = part as usize;
+                if part == Part::History && self.turn[i] == turn {
+                    self.caught_up |= got.is_ok();
+                }
                 if let (Ok(json), Some(name)) = (&got, part.kept(&show)) {
                     desk.keep(&name, json.raw());
                 }
@@ -658,17 +701,9 @@ impl super::Area for Area {
             Tag::Before(seq, show) => self.history(desk, show, Some(seq), got),
             Tag::LettersBefore(id, show) => self.letters(desk, show, Some(id), got),
             Tag::Names(ids) => match typed::<Names>(got) {
-                Ok(all) if all.names.is_empty() => {}
                 Ok(all) => {
                     let names = all.names.into_iter().map(|n| (n.id, n.title));
-                    let names: Vec<_> = names.collect();
-                    self.titles.extend(names.iter().cloned());
-                    let one = |(id, title): (&String, &String)| {
-                        Obj::new().str("id", id).str("title", title).end()
-                    };
-                    let all: Vec<_> = self.titles.iter().map(one).collect();
-                    desk.keep(NAMES, &format!(r#"{{"names":[{}]}}"#, all.join(",")));
-                    desk.say(Heard::Names(names));
+                    self.called(desk, names.collect());
                 }
                 Err(_) => ids.iter().for_each(|id| {
                     self.named.remove(id);
@@ -758,9 +793,10 @@ impl super::Area for Area {
         }
         self.reading = Default::default();
         self.turn.iter_mut().for_each(|t| *t += 1);
+        self.caught_up &= resumed;
         for part in PARTS {
-            // The events that were missed follow by themselves.
-            if part != Part::Memory && !(resumed && part == Part::History) {
+            // The events that were missed follow by themselves, what was before them doesn't.
+            if part != Part::Memory && !(self.caught_up && part == Part::History) {
                 self.read(desk, part);
             }
         }

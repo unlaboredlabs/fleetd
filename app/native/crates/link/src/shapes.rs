@@ -33,6 +33,7 @@ wire! {
         color "avatarColor": Option<String>,
         shape "avatarShape": Option<String>,
         avatar "avatar": Option<String>,
+        simple "simpleMode": bool,
         archived "archivedAt": Option<Time>,
         active "lastActivityAt": Time,
     }
@@ -97,7 +98,15 @@ wire! {
 
     Remembered = "RememberedItem" { hold "hold": Option<String> }
     ImportCard = "VaultImportCard" { state "state": String }
-    Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String }
+    Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String, message "messageId": String }
+    /// A bot has a title, a person a name.
+    MentionIn = "ChatMention" {
+        machine "machineId": Option<String>,
+        project "projectId": Option<String>,
+        title "title": Option<String>,
+        person "personId": Option<String>,
+        name "name": Option<String>,
+    }
     Letter = "LeadText" { to "to": Option<String> }
 
     MessageIn = "ChatMessage" {
@@ -122,12 +131,13 @@ wire! {
         stopped "turnStopped": bool,
         failed "turnFailed": Option<String>,
         from "mentionFrom": Option<Origin>,
+        mentions "mentions": Vec<MentionIn>,
         letter "lead": Option<Letter>,
         waiting "waitingOn": Option<String>,
         payer "payerWait": Option<String>,
     }
 
-    Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, state "state": ChatState }
+    Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, after "moreAfter": bool, state "state": ChatState }
     Sent = "ChatSendOutput" { message "message": Raw }
 
     Me = "HubInfoOutput" { me "me": Option<PersonIn>, version "version": String, protocol "protocol": u32 }
@@ -144,6 +154,7 @@ wire! {
         running "agentsRunning": u32,
         state "state": String,
         reason "blockedReason": Option<String>,
+        warning "warning": Option<String>,
         moved "leadMoved": bool,
     }
     Status = "StatusGetOutput" { rows "rows": Vec<StatusRow>, row "row": Option<StatusRow> }

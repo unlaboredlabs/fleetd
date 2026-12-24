@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use link::calls::plan::feed;
 use link::calls::plan::letters::{NOTE, card as became, receipt, route, state};
 use link::calls::plan::{Ask, Got, Letter, Letters, Outcome, Recipient, Who};
 use link::model::BotId;
@@ -56,6 +57,11 @@ impl parts::Row for Row {
 impl Held {
     fn page(&self) -> Option<&Pages<Letter>> {
         self.pages.get(&self.of)
+    }
+
+    /// One agent's, as far as they were read.
+    pub fn with(&self, agent: &str) -> &[Letter] {
+        self.pages.get(&Some(agent.into())).map_or(&[], |p| &p.all)
     }
 
     pub fn hear(&mut self, of: Who, before: Option<&str>, got: Got<Letters>) {
@@ -137,7 +143,9 @@ fn older(s: &mut App) {
 
 /// Brings the one that was asked for in sight; the pages before are read until it is there.
 pub fn arrive(s: &mut App, bot: &BotId, tx: &mut Tx) -> bool {
-    let Some(this) = s.screens.plan.bots.get(bot).map(|h| &h.letters) else {
+    // With something else on show the link reads no older ones.
+    let on = |h: &&super::Held| h.feed.only == Some(feed::Kind::Messages);
+    let Some(this) = s.screens.plan.bots.get(bot).filter(on).map(|h| &h.letters) else {
         return false;
     };
     let Some((id, page)) = this.goto.as_ref().zip(this.page()).filter(|(_, p)| p.read) else {
@@ -244,7 +252,7 @@ fn head(s: &App, look: &Look) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .pt(4.0)
+        .py(4.0)
         .pl(16.0)
         .pr(16.0)
         .child(
@@ -306,7 +314,8 @@ fn one(s: &App, look: &Look, key: &str, m: &Letter, open: bool) -> El {
     let small = if state.strong { theme::xs().strong() } else { theme::xs() };
     let id = m.id.clone();
     let words = plain(s, m.text.lines().next().unwrap_or_default());
-    let glyph = if state.failed { &icons::BAN } else { &icons::MESSAGE_SQUARE };
+    let unread = |t: &Recipient| matches!(t.outcome, Outcome::NotWoken | Outcome::Refused);
+    let glyph = if m.to.iter().any(unread) { &icons::BAN } else { &icons::MESSAGE_SQUARE };
     let route = parts::route(&who, theme::sm().medium(), t.text).grow(1.0);
     let when = text(look.short(m.at.0))
         .font(parts::figures(theme::xs()))
@@ -436,14 +445,16 @@ pub fn card(s: &App, look: &Look, m: &Letter, me: &str) -> El {
         }
     };
     let arrow = if sent { &icons::ARROW_UP_RIGHT } else { &icons::ARROW_DOWN_LEFT };
+    // Beside the first line of the names when they take more.
+    let first = |el: El| row().h(18.0).items_center().child(el);
     let head = row()
-        .items_center()
+        .items_start()
         .gap(8.0)
         .mb(2.0)
-        .child(icon(arrow, 13.0, t.faint))
-        .child(quiet(if sent { "To" } else { "From" }))
+        .child(first(icon(arrow, 13.0, t.faint)))
+        .child(first(quiet(if sent { "To" } else { "From" })))
         .child(row().flex_wrap().gap(4.0).grow(1.0).min_w(0.0).children(peers))
-        .child(parts::clock(look, m.at.0));
+        .child(first(parts::clock(look, m.at.0)));
     let id = m.id.clone();
     let words = parts::said(s, &bot, &m.text, theme::md(), t.text)
         .wrap_anywhere()

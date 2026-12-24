@@ -106,6 +106,48 @@ const fresh = {
   recordingsKeptDays: 30,
 };
 
+const through = [
+  { machineId: "devbox", name: "devbox", online: true },
+  { machineId: "buildbox", name: "buildbox", online: true },
+];
+const chosen = { changedAt: at(-3), changedBy: "Sam Rivera" };
+/** Which way the browsers go out: one for each, so every way has its picture. */
+const ways = {
+  Sam: { mode: "machine", machineId: "buildbox", machineName: "buildbox", machineOnline: true, address: "203.0.113.24", ...chosen },
+  Alice: { mode: "proxy", proxy: { scheme: "socks5", host: "2001:db8::17", port: 1080 }, address: "2001:db8::17", ...chosen },
+  Bob: { mode: "off" },
+};
+
+/** What a bot did without asking: some of it again and again, from a checker's reason to none at all. */
+const did: [what: string, by: "checker" | "yolo", reason?: string][] = [
+  ["Send on mail to sam@example.com", "checker", "You asked it to send the weekly report to Sam."],
+  ["Open example.org", "yolo"],
+  ["Open example.org", "yolo"],
+  ["Open example.org", "yolo"],
+  ["Run `create_issue` on linear: Checkout fails for guests with a saved card from another country", "checker"],
+  ["Share a file in Google Drive with alice@example.com", "checker", "The plan names Alice as its reader, and the file is the plan's own."],
+  ["Post to #releases on slack", "yolo"],
+  ["Open docs.example.com", "yolo"],
+  ["Send on mail to dana@example.com", "checker", "It answers Dana's question in this chat."],
+];
+const allowed = (from: number, count: number) =>
+  Array.from({ length: count }, (_, i) => {
+    const [what, by, reason] = did[(from + i) % did.length]!;
+    return { at: at(-0.02 - (from + i) * 0.11), by, what, tool: "WebFetch", ...(reason && { reason }), ...(by === "checker" && { messageId: `m_${String(from + i)}` }) };
+  });
+/** A busy bot, one with a few, and one with none. */
+function ran(f: Json): void {
+  const approvals = { mode: "checker", model: "claude-sonnet-5-5", effort: "medium", defaults: true };
+  for (const [i, { machineId, projectId }] of f.frames[0].snapshot.projects.toSorted((a: Json, b: Json) => a.title.localeCompare(b.title)).entries()) {
+    const log = i === 0 ? allowed(0, 25) : i === 1 ? allowed(4, 3) : [];
+    answer(f, "project_approvals", { approvals, log, total: i === 0 ? 75 : log.length, ...(i === 0 && { older: 50 }) }, { machineId, projectId, limit: 25 });
+    if (i === 0) answer(f, "project_approvals", { approvals, log: allowed(25, 50), total: 75 }, { machineId, projectId, limit: 50, before: 50 });
+  }
+  const audit = said(f, "audit_list");
+  const old = (n: number, days: number, summary: string) => ({ ...audit.events[0], n, at: at(days), kind: "bot.settings", summary });
+  answer(f, "audit_list", { ...audit, events: [...audit.events, old(8204, -40, "Set who merges to fleetd"), old(3, -400, "Made the bot \"storefront\"")] });
+}
+
 /** The workspace as `person` sees it, on fleetd cloud or on a computer of its own. */
 function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const f = read(cloud ? "usage-busy" : "usage-self");
@@ -114,7 +156,8 @@ function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const admin = me.role !== "member";
   answer(f, "people_list", { ...people, me: me.personId });
   answer(f, "hub_info", { ...said(f, "hub_info"), admin, me, ...(cloud && { leftOut: LEFT_OUT }) });
-  answer(f, "browser_egress_get", { mode: "off", ...(cloud && { hubBoxKey: f.frames[0].snapshot.machines[0].boxPubKey }) });
+  ran(f);
+  if (cloud) answer(f, "browser_egress_get", { ...ways[person], machines: through, hubBoxKey: f.frames[0].snapshot.machines[0].boxPubKey });
   if (cloud) f.cloud = { email: `${person.toLowerCase()}@example.com`, hub: true, invites, signin, billing: admin ? billing : { ...billing, canBuy: false, limits: { members: [limits.members[2]], bots: [] } } };
   return f;
 }
@@ -125,8 +168,17 @@ function without(f: Json): Json {
   s.slots = [];
   answer(f, "machine_roles", { ...said(f, "machine_roles"), machines: [] });
   answer(f, "usage_status", { machines: [] });
-  answer(f, "share_links_list", { enabled: false, links: [], previewUrl: null });
+  answer(f, "share_links_list", { enabled: false, links: [] });
+  if (f.cloud) answer(f, "browser_egress_get", { mode: "off", machines: [], hubBoxKey: said(f, "browser_egress_get").hubBoxKey });
   if (f.cloud) f.cloud.billing = fresh;
+  return f;
+}
+
+/** Its browsers can't go out: the chosen computer is off. */
+function stuck(f: Json): Json {
+  const problem = "buildbox is offline, so agents can't open a browser until it's back.";
+  const machines = [through[0], { ...through[1], online: false }];
+  answer(f, "browser_egress_get", { ...said(f, "browser_egress_get"), address: undefined, machineOnline: false, machines, problem });
   return f;
 }
 
@@ -135,9 +187,15 @@ const all: Record<string, Json> = {
   admin: seen("Alice", true),
   member: seen("Bob", true),
   none: without(seen("Sam", true)),
+  stuck: stuck(seen("Sam", true)),
   "own-owner": seen("Sam", false),
   "own-admin": seen("Alice", false),
   "own-member": seen("Bob", false),
   "own-none": without(seen("Sam", false)),
+  // Usage where little ran, where one model did, where nothing did, and while the workspace still counts.
+  quiet: read("usage-quiet"),
+  one: read("usage-one-model"),
+  empty: read("usage-empty"),
+  pending: read("usage-pending"),
 };
 for (const [name, f] of Object.entries(all)) writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ ...f, name }));

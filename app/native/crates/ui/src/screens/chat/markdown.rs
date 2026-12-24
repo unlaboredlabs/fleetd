@@ -2,7 +2,11 @@
 
 use std::ops::Range;
 
+use link::calls::plan::refs;
+use link::model::{Mention, Named};
 use rune_markdown::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
+
+use super::names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -10,6 +14,11 @@ pub enum Mark {
     Italic,
     Struck,
     Code,
+    /// Someone the message names, or me.
+    Named,
+    Me,
+    /// What an agent's or an order's id is called; its link opens it.
+    Name,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -18,6 +27,62 @@ pub struct Words {
     pub text: String,
     pub marks: Vec<(Range<usize>, Mark)>,
     pub links: Vec<(Range<usize>, String)>,
+}
+
+impl Words {
+    /// Each id that `name` knows, as its name.
+    fn name(&mut self, name: &impl Fn(&str) -> Option<String>) {
+        let all = &self.text;
+        // An id that is all of a code span is that id; within longer code it is code.
+        let taken = |r: &Range<usize>| {
+            let within = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+            let code = self.marks.iter().any(|(o, m)| *m == Mark::Code && o != r && within(o));
+            code || self.links.iter().any(|(o, _)| within(o))
+        };
+        let found = refs::split(all).into_iter().filter_map(|part| match part {
+            refs::Part::Id(kind, id) if kind.named() => {
+                let at = id.as_ptr() as usize - all.as_ptr() as usize;
+                let range = at..at + id.len();
+                name(id).filter(|_| !taken(&range)).map(|n| (range, n))
+            }
+            _ => None,
+        });
+        let found: Vec<(Range<usize>, String)> = found.collect();
+        if found.is_empty() {
+            return;
+        }
+        self.marks.retain(|(o, m)| *m != Mark::Code || !found.iter().any(|(r, _)| r == o));
+        let mut text = String::with_capacity(all.len() + 32 * found.len());
+        let (mut from, mut put) = (0, Vec::with_capacity(found.len()));
+        for (at, name) in &found {
+            text.push_str(&all[from..at.start]);
+            let start = text.len();
+            text.push_str(name);
+            put.push((start..text.len(), all[at.clone()].to_string()));
+            from = at.end;
+        }
+        text.push_str(&all[from..]);
+        let moved = |i: usize| {
+            let before = found.partition_point(|(r, _)| r.end <= i);
+            match found.get(before).filter(|(r, _)| r.start < i) {
+                Some(_) => put[before].0.start,
+                None if before == 0 => i,
+                None => put[before - 1].0.end + (i - found[before - 1].0.end),
+            }
+        };
+        let ranges = self.marks.iter_mut().map(|(r, _)| r);
+        for r in ranges.chain(self.links.iter_mut().map(|(r, _)| r)) {
+            *r = moved(r.start)..moved(r.end);
+        }
+        self.marks.extend(put.iter().map(|(r, _)| (r.clone(), Mark::Name)));
+        self.links.extend(put);
+        self.text = text;
+    }
+}
+
+/// The agents and orders the words speak of by id, by their names, each a link to its page.
+pub fn name(blocks: &mut [Block], by: &impl Fn(&str) -> Option<String>) {
+    blocks.iter_mut().for_each(|b| b.each(&mut |w| w.name(by)));
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -55,6 +120,22 @@ pub fn read(text: &str) -> Vec<Block> {
         | Options::ENABLE_AUTOLINKS;
     let mut events = Parser::new_ext(text, options).into_offset_iter();
     blocks(&mut events, None).0
+}
+
+/// A message of a chat: as [`read`], and "#9" and "PR #9" lead to that pull request of the bot's, as `#9`.
+pub fn said(text: &str) -> Vec<Block> {
+    let mut out = read(text);
+    if text.contains('#') {
+        out.iter_mut().for_each(|b| b.each(&mut Words::pulls));
+    }
+    out
+}
+
+/// Those the message names, as chips: a bot's leads to its chat.
+pub fn named(blocks: &mut [Block], all: &[Mention], me: &str) {
+    if !all.is_empty() {
+        blocks.iter_mut().for_each(|b| b.each(&mut |w| w.named(all, me)));
+    }
 }
 
 /// The blocks up to `end`, and a task's tick met on the way. Words outside a paragraph (a tight list's) make their own.
@@ -184,7 +265,8 @@ fn table(events: &mut OffsetIter, aligns: &[Alignment]) -> Block {
     Block::Table { head, rows, right }
 }
 
-/// Whether a column holds only numbers, with a sign or a unit: it stands at the right.
+/// Whether a column holds only numbers, with a sign or a unit: it stands at the right. A version or a date with two
+/// dots isn't one, thousands with dots are.
 pub fn numbers<'a>(cells: impl Iterator<Item = &'a str>) -> bool {
     let mut any = false;
     for cell in cells {
@@ -197,7 +279,10 @@ pub fn numbers<'a>(cells: impl Iterator<Item = &'a str>) -> bool {
         let count = unit.trim_start().chars().count();
         let fits = unit.trim() == "%"
             || count <= 3 && unit.trim_start().chars().all(|c| c.is_ascii_alphabetic());
-        if unit.len() == rest.len() || !fits {
+        let digits = &rest[..rest.len() - unit.len()];
+        let mut dotted = digits.split('.').skip(1);
+        let version = digits.matches('.').count() > 1 && !dotted.all(|d| d.len() == 3);
+        if digits.is_empty() || version || !fits {
             return false;
         }
         any = true;
@@ -361,7 +446,66 @@ fn is_machine(t: &str) -> bool {
         && !HYPHENATED.contains(&t)
 }
 
+impl Block {
+    /// Each run of words in it, none of its code.
+    fn each(&mut self, run: &mut dyn FnMut(&mut Words)) {
+        match self {
+            Block::Para(w) | Block::Head(w) => run(w),
+            Block::List { items, .. } => {
+                items.iter_mut().flat_map(|i| &mut i.blocks).for_each(|b| b.each(run));
+            }
+            Block::Quote(inner) => inner.iter_mut().for_each(|b| b.each(run)),
+            Block::Table { head, rows, .. } => {
+                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(run);
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
 impl Words {
+    /// Neither code nor a link.
+    fn bare(&self, range: &Range<usize>) -> bool {
+        let taken = |r: &Range<usize>| r.start < range.end && range.start < r.end;
+        let coded = self.marks.iter().any(|(r, m)| *m == Mark::Code && taken(r));
+        !coded && !self.links.iter().any(|(r, _)| taken(r))
+    }
+
+    fn named(&mut self, all: &[Mention], me: &str) {
+        for (at, i) in names::runs(&self.text, all) {
+            if !self.bare(&at) {
+                continue;
+            }
+            let who = &all[i].who;
+            let mark = if *who == Named::Person(me.into()) { Mark::Me } else { Mark::Named };
+            if let Named::Bot(_) = who {
+                self.links.push((at.clone(), names::id(who)));
+            }
+            self.marks.push((at, mark));
+        }
+    }
+
+    fn pulls(&mut self) {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for (at, _) in self.text.match_indices('#') {
+            let rest = &self.text[at + 1..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let whole = (1..=6).contains(&digits)
+                && !rest.starts_with('0')
+                && !rest[digits..].starts_with(word);
+            let free = |upto: usize| {
+                let before = self.text[..upto].chars().next_back();
+                !before.is_some_and(|c| word(c) || matches!(c, '/' | '&' | '#'))
+            };
+            let named = at.saturating_sub("PR ".len());
+            let from = if self.text[..at].ends_with("PR ") && free(named) { named } else { at };
+            let range = from..at + 1 + digits;
+            if whole && free(from) && self.bare(&range) {
+                self.links.push((range, self.text[at..at + 1 + digits].to_string()));
+            }
+        }
+    }
+
     fn trimmed(mut self) -> Self {
         let end = self.text.trim_end().len();
         self.text.truncate(end);
@@ -380,6 +524,33 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_and_dates_are_no_numbers() {
+        let one = |cell: &str| numbers([cell].into_iter());
+        assert!(["6.19", "1,204", "1.204.000", "−40%", "2,400 ms", "€3"].into_iter().all(one));
+        assert!(!["6.19.8", "12.10.2026", "0.7.2", "v2", "3 of 4", "ms"].into_iter().any(one));
+        assert!(!numbers(["", " "].into_iter()), "an empty column is none either");
+    }
+
+    #[test]
+    fn an_agents_name_stands_where_its_id_was() {
+        let by = |id: &str| (id == "T5").then(|| "Write the share route".to_string());
+        let mut blocks = read("T5 has **all of** it, T9 not, and `T5 x` is code; `T5` [ends](https://x.dev).");
+        name(&mut blocks, &by);
+        let Block::Para(w) = &blocks[0] else { panic!("{blocks:?}") };
+        assert_eq!(
+            w.text,
+            "Write the share route has all of it, T9 not, and T5 x is code; Write the share route ends."
+        );
+        let names = w.marks.iter().filter(|(_, m)| *m == Mark::Name).map(|(r, _)| &w.text[r.clone()]);
+        assert_eq!(names.collect::<Vec<_>>(), ["Write the share route"; 2]);
+        // What stood after a name is still what it was.
+        let of = |mark: Mark| w.marks.iter().find(|(_, m)| *m == mark).map(|(r, _)| &w.text[r.clone()]);
+        assert_eq!((of(Mark::Strong), of(Mark::Code)), (Some("all of"), Some("T5 x")));
+        let links: Vec<_> = w.links.iter().map(|(r, to)| (&w.text[r.clone()], to.as_str())).collect();
+        assert!(links.contains(&("ends", "https://x.dev")) && links.contains(&("Write the share route", "T5")));
+    }
 
     #[test]
     fn a_message_is_read_into_its_blocks() {
@@ -413,6 +584,21 @@ mod tests {
             panic!("{:?}", blocks[4])
         };
         assert_eq!(right, &[false, true]);
+    }
+
+    #[test]
+    fn a_pull_request_said_by_its_number_is_a_link() {
+        let links = |s: &str| {
+            let of = |(r, to): &(Range<usize>, String), w: &Words| (w.text[r.clone()].to_string(), to.clone());
+            let Block::Para(w) = said(s).remove(0) else {
+                panic!()
+            };
+            w.links.iter().map(|l| of(l, &w)).collect::<Vec<_>>()
+        };
+        let two = [("#230".into(), "#230".into()), ("PR #9".into(), "#9".into())];
+        assert_eq!(links("**#230** is up, 界 PR #9."), two);
+        assert_eq!(links("[see #4](https://x.dev)"), [("see #4".into(), "https://x.dev".into())]);
+        assert!(links("a#7 `#8` #0 #12ab #1234567 ##3 x/#5").is_empty());
     }
 
     #[test]
