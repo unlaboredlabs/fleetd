@@ -6,6 +6,7 @@ use rune::Cx;
 use super::parts::Leaf;
 use super::{account, general};
 use crate::State as App;
+use crate::screens::signin::account as fleetd;
 use crate::screens::{admin, automations, bots, connections, machines, models, vault};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +224,8 @@ pub static PAGES: [Entry; 24] = [
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])
         .finds(&[
             find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
+            find("hubs.account.signin", "fleetd account", &["sign in", "sign out", "log in", "login", "logout", "fleetd cloud", "account", "email"]).only(fleetd::offered),
+            find("hubs.account.delete", "Delete account", &["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"]).only(fleetd::deletable),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
