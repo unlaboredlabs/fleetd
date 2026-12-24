@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { allowedEvent } from "./analytics";
 import { AppMetrics } from "./appMetrics";
@@ -45,6 +46,36 @@ describe("the cloud and app event contract", () => {
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+// build:web runs this against every chunk it just built. The unit suite always
+// covers a hash that makes the scrubber treat the whole name as a possible token.
+const longName = "ConnectionsSheet-Cx8yKUkj.js";
+const files = process.env["FLEETD_CHECK_WEB_ASSETS"] === "1"
+  ? readdirSync("out/web/assets").filter((file) => file.endsWith(".js"))
+  : [longName];
+it.each(files)("keeps web bundle positions through scrubbing and event validation for %s", (file) => {
+  vi.useFakeTimers();
+  const requests = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(new Response()));
+  vi.stubGlobal("fetch", requests);
+  const build = "abcd".repeat(10);
+  const metrics = new AppMetrics("web", () => build, () => grant);
+  metrics.update("a", { key, screen: "general" });
+  const stack = `at private (https://private.example/assets/${file}:12:34)`;
+  const report = reportOf({ what: "Uncaught error", error: { message: "private", stack }, window: { width: 1, height: 1 } }, { platform: "web", build }, 0);
+  if (file === longName) {
+    expect(report.stack).toContain("/assets/[redacted].js:12:34");
+    expect(JSON.stringify(report)).not.toContain("ConnectionsSheet");
+  }
+  metrics.error("a", report);
+  vi.advanceTimersByTime(1000);
+  const body = requests.mock.calls[0]?.[1].body;
+  if (typeof body !== "string") throw new Error("Missing analytics batch");
+  expect(body).not.toContain("private");
+  const filename = file.replace(/-[\w-]{8}\.js$/u, ".js");
+  expect(JSON.parse(body)).toMatchObject({ batch: [{}, {}, {
+    event: "$exception", properties: { $exception_list: [{ stacktrace: { frames: [{ filename, lineno: 12, colno: 34 }] } }] },
+  }] });
+});
 
 it.each(["abcdef1234", "abcd".repeat(10)])("keeps the web release %s and only known lazy chunk positions", (build) => {
   vi.useFakeTimers();

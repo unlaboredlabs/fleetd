@@ -1,6 +1,7 @@
 // One active workspace per app window. The desktop renderer has no network access. Main and
 // the web shell recheck the *current connection* on every send, including after a reconnect.
-import { allowedEvent, appScreen, bundle } from "./analytics";
+import { allowedEvent, appScreen } from "./analytics";
+import { reportPositions } from "./errorReport";
 import { analyticsKey, type MetricsAction } from "./metricsGrant";
 import type { AppAnalytics, AppErrorReport } from "./contracts";
 
@@ -8,13 +9,9 @@ import type { AppAnalytics, AppErrorReport } from "./contracts";
 // address, route, filesystem path or source line is part of the second report.
 const exceptionOf = (report: AppErrorReport) => {
   const type = /\b(TypeError|RangeError|SyntaxError|ReferenceError|URIError|AggregateError):/u.exec(report.message)?.[1] ?? "Error";
-  const frames = report.stack.split("\n").flatMap((line) => {
-    const found = /\/(?:assets|out\/main)\/([\w.-]+?)(?:-[\w-]{8})?\.js:(\d{1,8}):(\d{1,8})\)?$/u.exec(line);
-    if (found === null) return [];
-    const filename = `${found[1]}.js`;
-    if (!bundle(filename)) return [];
-    return [{ platform: "custom", lang: "javascript", filename, lineno: Number(found[2]), colno: Number(found[3]), resolved: true, in_app: true }];
-  }).slice(0, 20).reverse();
+  const frames = reportPositions(report).map((position) => ({
+    platform: "custom", lang: "javascript", ...position, resolved: true, in_app: true,
+  }));
   return [{ type, value: "", mechanism: { handled: !report.fatal, synthetic: false }, stacktrace: { type: "raw", frames } }];
 };
 
