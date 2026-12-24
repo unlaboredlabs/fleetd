@@ -996,6 +996,60 @@ test("a provider silent on two PRs since its last report is gone: the PR merges 
   expect(k.gh.calls.flat().filter((a) => a.includes(`reviewed; ${said}`))).toHaveLength(1);
 });
 
+for (const late of ["failure", "failed read"]) test(`a ${late} on the head while the other commits are read for the last time keeps a PR whose provider was gone from merging on its review alone`, async () => {
+  const k = vercel(60);
+  const [start, before, head, other] = [k.clock.ms, k.gh.provider!, k.gh.headOf("fleetd/T6-x")!, k.gh.headOf("fleetd/T5-x")!];
+  // PR 5's silent head is read afresh for the merge, once PR 6's has had its 15 minutes.
+  let read = false;
+  k.gh.provider = (sha) => {
+    read ||= sha === other && k.clock.ms >= start + 15 * MINUTE;
+    if (sha !== head || !read) return before(sha);
+    if (late === "failure") return [["Vercel", "failure", k.clock.ms]];
+    throw new Error("GitHub gave no answer");
+  };
+  expect(await run6(k)).toEqual([]);
+  expect(read).toBe(true);
+  expect(k.gh.calls.flat().filter((a) => a.includes("reviewed;"))).toEqual([]);
+});
+
+for (const back of [true, false]) test(`GitHub refuses a PR whose provider was gone until its check reports: ${back ? "it reports, so the PR merges as one with CI, on the base that moved meanwhile" : "it stays silent, and the PR merges on its review alone, said once"}`, async () => {
+  const k = vercel(60);
+  k.gh.upToDate = false;
+  const [before, head, main] = [k.gh.provider!, k.gh.headOf("fleetd/T6-x")!, k.gh.headOf("main")!];
+  k.gh.mergeReplies = [httpError(405, 'Required status check "Vercel" is expected.')];
+  const refused = () => k.gh.log.includes("refused #6");
+  if (back) {
+    Object.defineProperty(k.gh, "required", { get: () => (refused() ? ["Vercel"] : []) });
+    k.gh.provider = (sha) => {
+      if (!refused() || sha === main) return before(sha);
+      if (k.gh.headOf("main") === main) k.commitMain({ "other.md": "y" });
+      return [["Vercel", "success", k.clock.ms]];
+    };
+  }
+  expect(await run6(k)).toEqual(["merge #6"]);
+  expect(refused()).toBe(true);
+  // Tested again on the base as it stands, not merged on the head Vercel passed before it moved.
+  expect(k.gh.headOf("fleetd/T6-x") === head).toBe(!back);
+  const said = k.gh.calls.flat().filter((a) => a.includes("rebased onto main, "));
+  expect(said.map((a) => a.includes("reviewed; no longer waits for Vercel"))).toEqual(back ? [true, false, false] : [true]);
+  expect(k.host.told.filter((t) => t.includes("merged on its review alone"))).toHaveLength(back ? 0 : 1);
+});
+
+test("a PR whose provider turns out gone while a batch is in CI behind it merges on that look, not after the batch's CI", async () => {
+  const k = vercel(60);
+  k.train.options.pipelineDepth = 2;
+  await k.enqueue(6);
+  const took = await duringCi(k, 6, () => {
+    const seven = pushOf(k, 7, 0);
+    k.gh.runs = (sha) => (sha === seven ? [check()] : []);
+    k.train.records.create({ ...k.change(6), prNumber: 7, prUrl: `https://github.com/${REPO}/pull/7`, headSha: seven, state: "ready" });
+  });
+  expect([...k.gh.pulls.values()].some((p) => p.branch.includes("train/"))).toBe(true);
+  expect(merges(k)).toEqual(["merge #6"]);
+  expect(took).toBeLessThan(20 * MINUTE);
+  expect(k.gh.calls.flat().filter((a) => a.includes("rebased onto main, reviewed; no longer waits for Vercel"))).toHaveLength(1);
+});
+
 for (const silent of [undefined, 60]) test(`a provider that is only late is waited for: silent on ${silent ? "another PR's head" : "no other head"}, and on the PR's for ten minutes`, async () => {
   const k = vercel(silent, 10 * MINUTE);
   const start = k.clock.ms;
