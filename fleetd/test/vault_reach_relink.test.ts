@@ -118,6 +118,59 @@ test("a copy an earlier link made of a variable that reaches a bot goes to the t
   expect(others(order)).toEqual({ file: [], agentStartsWith: [] });
 });
 
+test("a vault under a passphrase clears such a copy when it is unlocked", async () => {
+  applyProjectEnv(home, OTHER.projectId, [{ kind: "secret", name: NAME, sealed: sealToNode(VALUE) }], [], loadOrCreateBoxKey(home));
+  await link();
+  await save({ ...PROJECT, envName: NAME, sealed: k.sealToHub({ value: VALUE }), usedBy: [OTHER] });
+  await sync();
+  expect(own()).toHaveLength(1);
+  // The hub starts again with a passphrase on its vault: locked until an owner unlocks it.
+  const passphrase = crypto.randomUUID();
+  await k.v.keys.store("passphrase", passphrase);
+  await k.v.reload();
+  expect(k.v.keys.locked).toBe(true);
+
+  await k.call(k.ownerDevice, "vault_unlock", { sealed: k.sealToHub({ passphrase }) });
+  expect(own()).toEqual([]);
+});
+
+for (const kind of ["shared", "checkout"] as const) {
+  for (const narrow of ["before its computer links again", "after its computer links again"] as const) {
+    test(`a changed value that didn't arrive, then kept for named orders ${narrow} (${kind})`, async () => {
+      if (kind === "checkout") checkout();
+      const port = k.hub.area<DeliveryPort>("vault.port", () => {
+        throw new Error("vault-kit sets the port");
+      });
+      const id = await save({ ...PROJECT, envName: NAME, sealed: k.sealToHub({ value: VALUE }), ...(kind === "shared" ? { usedBy: [OTHER] } : {}) });
+      await sync();
+      // Its computer still counts as linked and doesn't answer: the file keeps the earlier value.
+      const projectEnv = port.projectEnv;
+      port.projectEnv = async () => {
+        throw new Error("the machine did not answer");
+      };
+      await k.call(k.ownerDevice, "vault_save", { itemId: id, sealed: k.sealToHub({ value: "changed-value-never-shown" }) });
+      await sync();
+      const narrowed = async () => {
+        await k.call(k.ownerDevice, "vault_save", { itemId: id, reach: "orders" });
+        await sync();
+      };
+      if (narrow === "before its computer links again") await narrowed();
+      port.projectEnv = projectEnv;
+      await link();
+      await sync();
+      if (narrow === "after its computer links again") {
+        // Linked again, it got the changed value, from the one variable still.
+        expect(projectVars(home, OTHER.projectId)).toEqual([[NAME, "changed-value-never-shown"]]);
+        await narrowed();
+        await link();
+      }
+      const order = workstream(k.hub, kind === "shared" ? OTHER : PROJECT, "Unrelated").workstreamId;
+      expect(own()).toEqual([]);
+      expect(others(order)).toEqual({ file: [], agentStartsWith: [] });
+    });
+  }
+}
+
 /** `value` sealed to the node's box key, as a hub sends a secret. */
 function sealToNode(value: string): string {
   return Buffer.from(seal(new Uint8Array(Buffer.from(loadOrCreateBoxKey(home).publicKey(), "base64")), Buffer.from(value))).toString("base64");

@@ -16,7 +16,7 @@ import { FIELDS, hostOf, type VaultKind, type VaultScope } from "./fields.ts";
 import { importItems, search } from "./import.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { deleteItem, moveItem, openToHub, restoreItem, saveItem, setReach, setUsedBy, summary } from "./items.ts";
-import { copyTeamVars, migrationStatus } from "./migrate.ts";
+import { copyTeamVars, dropCopies, migrationStatus } from "./migrate.ts";
 import { type Reach, shadowed, sharedLayer, type UsedBy } from "./share.ts";
 
 /** Reveals one person may make in an hour. */
@@ -292,6 +292,11 @@ export function register(tools: Registry): void {
     if (!ok) throw new ToolError("forbidden", "That passphrase doesn't open the vault.", "Type it again.");
     vt.store.recordKeys(hub.clock.now());
     copyTeamVars(hub);
+    try {
+      dropCopies(hub);
+    } catch (e) {
+      console.warn(`vault: copies of other bots' variables not cleared yet: ${(e as Error).message}`);
+    }
     void deliveries(hub).reconcileAll();
     return status(hub) as never;
   });

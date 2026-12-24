@@ -140,11 +140,12 @@ export class Deliveries {
       .map((x) => ({ itemId: x.item_id, target: x.target, version: x.version, fingerprint: x.fingerprint, error: x.error }));
   }
 
+  /** A delivery that failed (no fingerprint) keeps the last one on record: the target still holds that value. */
   private record(itemId: string, m: string, target: string, version: number, fingerprint: string | null, error: string | null): void {
     this.hub.db.conn
       .query(
         `INSERT INTO vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (item_id, machine_id, target) DO UPDATE SET version = excluded.version, fingerprint = excluded.fingerprint,
+         ON CONFLICT (item_id, machine_id, target) DO UPDATE SET version = excluded.version, fingerprint = COALESCE(excluded.fingerprint, fingerprint),
            at_ms = excluded.at_ms, error = excluded.error`,
       )
       .run(itemId, m, target, version, fingerprint, this.hub.clock.now(), error);
