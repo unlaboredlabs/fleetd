@@ -24,6 +24,12 @@ export interface Latest {
   readonly person?: { readonly id: string; readonly name: string } | undefined;
   /** When that message was written; empty with no line. */
   readonly at: string;
+  /**
+   * When you or the lead last wrote there: the chat's place in the list. It only ever grows, so a request that ends,
+   * leaving the line to an older message, moves nothing. With no line it is the first time known for the chat, which
+   * stays, whatever its agents do. Absent in a line kept by a build from before it: `at` then.
+   */
+  readonly moved?: string | undefined;
   /** The newest seq looked at, line or not: a chat whose lastSeq is past it is read again. */
   readonly seq: number;
   /** When the copy of the message it was made from last changed, so an older copy read late never replaces it. */
@@ -97,7 +103,11 @@ export const lineOf = (m: ChatMessage): string | null => {
 };
 
 /** The chat looked at as far, with no line: its message is no longer one to show. */
-const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq });
+const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq, moved: placeOf(l) });
+
+/** When you or the lead last wrote in the chat `l` is of (its `moved`). */
+const placeOf = (l: Latest): string | undefined => l.moved ?? (l.at === "" ? undefined : l.at);
+const later = (a: string | undefined, b: string): string => (a !== undefined && a > b ? a : b);
 
 /** Whether a line may be out of date after a time offline: its request had not ended. One kept by a build from before
  * `pending` has only its words to know it by, which were "New bot: Garden" once answered, made or not. */
@@ -127,12 +137,15 @@ export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Lates
       text,
       at: m.createdAt,
       seq,
+      moved: later(before === undefined ? undefined : placeOf(before), m.createdAt),
       ...(person === undefined ? {} : { person }),
       ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
       ...(isPendingRequest(m) ? { pending: true as const } : {}),
     };
   }
-  return before === undefined ? { text: "", at: "", seq } : { ...before, seq };
+  if (before !== undefined) return { ...before, seq };
+  // Nobody wrote in as many as were looked at, so not since the oldest of them.
+  return { text: "", at: "", seq, moved: newest.at(-1)?.createdAt };
 };
 
 type Lines = Readonly<Record<string, Latest>>;
@@ -184,7 +197,7 @@ const keepSoon = () => {
 
 const put = (hub: HubId, key: string, next: Latest, batch = false) => {
   const was = lines.get(hub)?.[key];
-  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev) return;
+  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev && was.moved === next.moved) return;
   lines = new Map(lines).set(hub, { ...lines.get(hub), [key]: next });
   if (batch) scheduleNotify();
   else {
@@ -306,6 +319,13 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
     const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && waits(l));
     if (waiting.length > 0) void readAll(layer, waiting.map(([key]) => key), true);
   }, [layer, ready]);
+  // A chat nobody has written in yet keeps the place it has now, while its bot sets up or works.
+  useEffect(() => {
+    if (!live) return;
+    for (const r of rows ?? []) {
+      if (r.lastSeq === 0 && known[r.key] === undefined) put(layer.hub, r.key, { text: "", at: "", seq: 0, moved: r.project.lastActivityAt }, true);
+    }
+  }, [layer, live, rows, known]);
   useEffect(() => {
     if (want !== "") void readAll(layer, want.split("\n"));
   }, [layer, want]);

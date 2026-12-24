@@ -250,6 +250,15 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
   return result;
 };
 
+/**
+ * When you or the lead last wrote in a chat, which is where its row stands: fleetd's own lines, its lead at work and
+ * its agents don't move it. The hub's word for it, any message's time, only while none of those is known here.
+ */
+const wroteAt = (s: Partial<Pick<State, "chats" | "latest">> & Pick<State, "chatStates">, key: Key, project: ProjectSummary): string => {
+  const last = [s.chats?.[key]?.messages, s.latest?.[key]].map((known) => known?.findLast(sayable)?.createdAt ?? "").sort()[1];
+  return last || s.chatStates[key]?.lastMessageAt || project.lastActivityAt;
+};
+
 /** Who spoke last first, as Messages orders chats. */
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
@@ -277,7 +286,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,
         empty: (s.chats?.[key]?.messages.length ?? s.latest?.[key]?.length) === 0,
-        at: chat?.lastMessageAt ?? project.lastActivityAt,
+        at: wroteAt(s, key, project),
       };
     })
     .sort(byRecent);

@@ -1,11 +1,12 @@
-// A ```chart block: line, area or bars (stacked, sideways), drawn as SVG at the report's width. Hovering, or the arrow
+// A ```chart block: line, area or bars (stacked, sideways), drawn as SVG at the report's width. Every bar and point
+// has its name: bars whose names don't fit side by side lie on their side, and a line's turn. Hovering, or the arrow
 // keys once the plot has focus, reads every series at one x; dated data offers range chips; the same rows are one
 // press away as a sortable table.
 import { memo, useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { dateAxis, formatFull, formatTick, formatValue, rangeChips, type ReportChart } from "../../../shared/reportBlocks";
+import { dateAxis, formatFull, formatTick, formatValue, rangeChips, risingScale, wrapName, type ReportChart } from "../../../shared/reportBlocks";
 import { Segmented } from "../primitives/Segmented";
 import { barPath, bandPath, END_GAP, linePath, stackOf, stackRun, TICK_SIZE, verticalGeometry, type VerticalGeometry } from "./chartGeometry";
-import { fitText, textWidth, useWidth } from "./hooks";
+import { textWidth, useWidth } from "./hooks";
 import { Heading, Legend, Readout, readoutAt, seriesColor as color, type ReadoutRow } from "./parts";
 import { SortTable, type TableCell } from "./SortTable";
 import r from "./report.module.css";
@@ -64,7 +65,7 @@ export const ChartView = memo(function ChartView({ chart, framed = true }: { cha
       ) : (
         <>
           <Legend names={shown.series.map((s) => s.name)} line={shown.chart === "line"} />
-          {shown.horizontal ? <Sideways chart={shown} /> : <Upright chart={shown} labels={short} readLabels={long} />}
+          <Plot chart={shown} labels={short} readLabels={long} dated={axis !== undefined} />
         </>
       )}
     </>
@@ -102,19 +103,36 @@ function stepKey(e: KeyboardEvent, at: number | undefined, n: number, keys: read
   return null;
 }
 
-function summary(chart: ReportChart): string {
-  const kind = chart.horizontal ? "sideways bar" : chart.stacked ? `stacked ${chart.chart}` : chart.chart;
+function summary(chart: ReportChart, sideways = false): string {
+  const kind = sideways ? "sideways bar" : chart.stacked ? `stacked ${chart.chart}` : chart.chart;
   return `${chart.title ?? "Chart"}: ${kind} chart of ${chart.series.map((s) => s.name).join(", ")}. Arrow keys read the values.`;
 }
 
-function Upright({ chart, labels, readLabels }: { chart: ReportChart; labels: readonly string[]; readLabels: readonly string[] }) {
+interface PlotProps {
+  readonly chart: ReportChart;
+  readonly labels: readonly string[];
+  readonly readLabels: readonly string[];
+}
+
+/** The chart at the width it has, bars on their side when asked or when their names don't fit side by side. */
+function Plot({ chart, labels, readLabels, dated }: PlotProps & { dated: boolean }) {
   const [box, width] = useWidth<HTMLDivElement>();
-  const [at, setAt] = useState<number>();
   const height = width > 0 && width < 420 ? 190 : 230;
-  const g = useMemo(() => (width > 0 ? verticalGeometry(chart, chart.x, labels, width, height) : undefined), [chart, labels, width, height]);
+  const scale = useMemo(() => dated || risingScale(chart.x), [dated, chart.x]);
+  const g = useMemo(() => (width > 0 ? verticalGeometry(chart, labels, width, height, scale) : undefined), [chart, labels, width, height, scale]);
+  const sideways = chart.horizontal || (chart.chart === "bar" && !scale && g?.named === false);
+  return (
+    <div ref={box} className={r.fill} style={g === undefined ? { height } : undefined}>
+      {g === undefined ? null : sideways ? <Sideways chart={chart} width={width} /> : <Upright chart={chart} readLabels={readLabels} g={g} />}
+    </div>
+  );
+}
+
+function Upright({ chart, readLabels, g }: { chart: ReportChart; readLabels: readonly string[]; g: VerticalGeometry }) {
+  const [at, setAt] = useState<number>();
   const n = chart.x.length;
   const pick = (clientX: number, el: Element) => {
-    if (g === undefined || n === 0) return;
+    if (n === 0) return;
     const x = clientX - el.getBoundingClientRect().left;
     const i = chart.chart === "bar" ? Math.floor((x - g.left) / g.band) : Math.round(((x - g.left) / Math.max(1, g.right - g.left)) * (n - 1));
     setAt(Math.min(n - 1, Math.max(0, i)));
@@ -127,9 +145,8 @@ function Upright({ chart, labels, readLabels }: { chart: ReportChart; labels: re
   };
   return (
     <div
-      ref={box}
       className={r.plot}
-      style={{ height }}
+      style={{ height: g.height }}
       tabIndex={0}
       aria-label={summary(chart)}
       onKeyDown={key}
@@ -138,15 +155,15 @@ function Upright({ chart, labels, readLabels }: { chart: ReportChart; labels: re
       onPointerMove={(e: PointerEvent<HTMLDivElement>) => pick(e.clientX, e.currentTarget)}
       onPointerLeave={() => setAt(undefined)}
     >
-      {g === undefined ? null : <UprightMarks chart={chart} g={g} labels={labels} at={at} />}
-      {g !== undefined && at !== undefined ? (
-        <Readout head={readLabels[at] ?? ""} rows={readoutRows(chart, at)} style={readoutAt(g.xs[at] ?? 0, width, g.top)} />
+      <UprightMarks chart={chart} g={g} at={at} />
+      {at !== undefined ? (
+        <Readout head={readLabels[at] ?? ""} rows={readoutRows(chart, at)} style={readoutAt(g.xs[at] ?? 0, g.width, g.top)} />
       ) : null}
     </div>
   );
 }
 
-function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: VerticalGeometry; labels: readonly string[]; at: number | undefined }) {
+function UprightMarks({ chart, g, at }: { chart: ReportChart; g: VerticalGeometry; at: number | undefined }) {
   const n = chart.x.length;
   const k = chart.series.length;
   const bar = chart.chart === "bar";
@@ -171,11 +188,15 @@ function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: Vertica
           </text>
         </g>
       ))}
-      {g.shownX.map(({ i, anchor }) => (
-        <text key={i} className={r.tick} x={g.xs[i]} y={g.bottom + 17} textAnchor={anchor}>
-          {labels[i]}
-        </text>
-      ))}
+      {g.shownX.map(({ i, text, anchor }) => {
+        const x = g.xs[i] ?? 0;
+        const y = g.bottom + (g.slanted ? 14 : 17);
+        return (
+          <text key={i} className={r.tick} x={x} y={y} textAnchor={anchor} transform={g.slanted ? `rotate(-45 ${String(x)} ${String(y)})` : undefined}>
+            {text}
+          </text>
+        );
+      })}
       {bar && at !== undefined ? <rect className={r.band} x={g.left + g.band * at} y={g.top} width={g.band} height={g.bottom - g.top} /> : null}
       {!bar && at !== undefined ? (
         <line className={r.cross} x1={Math.round(g.xs[at] ?? 0) + 0.5} x2={Math.round(g.xs[at] ?? 0) + 0.5} y1={g.top} y2={g.bottom} />
@@ -242,29 +263,32 @@ function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: Vertica
   );
 }
 
-/** Bars running sideways: the categories down the left, each bar's value at its tip, no value axis. */
-function Sideways({ chart }: { chart: ReportChart }) {
-  const [box, width] = useWidth<HTMLDivElement>();
+/** How far apart a name's lines are, in a sideways bar's row. */
+const NAME_LINE = 16;
+
+/** Bars running sideways: the names down the left, a long one on more lines, each bar's value at its tip, no value axis. */
+function Sideways({ chart, width }: { chart: ReportChart; width: number }) {
   const [at, setAt] = useState<number>();
   const n = chart.x.length;
   const k = chart.series.length;
   const stacked = chart.stacked && k > 1;
   const geo = useMemo(() => {
-    if (width === 0) return undefined;
     const stack = stacked ? stackOf(chart.series, n) : undefined;
     const ends = stack !== undefined ? (stack[k - 1] ?? []).map(([, hi]) => hi) : chart.series.flatMap((s) => s.values.slice(0, n));
     const lo = Math.min(0, ...ends);
     const hi = Math.max(0, ...ends);
-    const labelW = Math.min(Math.max(0, ...chart.x.map((x) => textWidth(x, 13))), width * 0.34);
+    const names = chart.x.map((x) => wrapName(x, width * 0.34, (s) => textWidth(s, 13)));
+    const labelW = Math.max(0, ...names.flat().map((s) => textWidth(s, 13)));
     const valueW = Math.max(0, ...ends.map((v) => textWidth(formatValue(v, chart.unit), TICK_SIZE)));
     const barH = stacked || k === 1 ? 18 : Math.max(8, Math.min(14, 40 / k));
     const groupH = stacked || k === 1 ? barH : k * barH + 2 * (k - 1);
-    const pitch = groupH + 14;
+    const tops = [0];
+    for (const lines of names) tops.push((tops[tops.length - 1] ?? 0) + Math.max(groupH, lines.length * NAME_LINE) + 14);
     const x0 = Math.ceil(labelW) + 14;
     const negW = lo < 0 ? valueW + 8 : 0;
     const x1 = Math.max(x0 + 40, width - valueW - 10);
     const sx = (v: number) => x0 + negW + ((v - lo) / (hi - lo || 1)) * (x1 - x0 - negW);
-    return { stack, labelW, barH, groupH, pitch, x0, x1, sx, height: n * pitch };
+    return { stack, names, tops, barH, groupH, x0, sx, height: tops[n] ?? 0 };
   }, [chart, width, n, k, stacked]);
   const key = (e: KeyboardEvent) => {
     const next = stepKey(e, at, n, ["ArrowUp", "ArrowDown"]);
@@ -273,30 +297,27 @@ function Sideways({ chart }: { chart: ReportChart }) {
     setAt(next);
   };
   const pick = (clientY: number, el: Element) => {
-    if (geo === undefined) return;
-    const i = Math.floor((clientY - el.getBoundingClientRect().top) / geo.pitch);
-    setAt(i >= 0 && i < n ? i : undefined);
+    const y = clientY - el.getBoundingClientRect().top;
+    const i = geo.tops.findIndex((top, k) => y >= top && y < (geo.tops[k + 1] ?? top));
+    setAt(i === -1 ? undefined : i);
   };
-  const height = geo?.height ?? n * 32;
   return (
     <div
-      ref={box}
       className={r.plot}
-      style={{ height }}
+      style={{ height: geo.height }}
       tabIndex={0}
-      aria-label={summary(chart)}
+      aria-label={summary(chart, true)}
       onKeyDown={key}
       onFocus={() => setAt((a) => a ?? 0)}
       onBlur={() => setAt(undefined)}
       onPointerMove={(e: PointerEvent<HTMLDivElement>) => pick(e.clientY, e.currentTarget)}
       onPointerLeave={() => setAt(undefined)}
     >
-      {geo === undefined ? null : (
         <svg width={width} height={geo.height} aria-hidden>
-          {at !== undefined ? <rect className={r.band} x={0} y={at * geo.pitch + 1} width={width} height={geo.pitch - 2} /> : null}
+          {at !== undefined ? <rect className={r.band} x={0} y={(geo.tops[at] ?? 0) + 1} width={width} height={(geo.tops[at + 1] ?? 0) - (geo.tops[at] ?? 0) - 2} /> : null}
           <line className={r.axis} x1={Math.round(geo.sx(0)) + 0.5} x2={Math.round(geo.sx(0)) + 0.5} y1={2} y2={geo.height - 2} />
-          {chart.x.map((x, i) => {
-            const mid = i * geo.pitch + geo.pitch / 2;
+          {geo.names.map((lines, i) => {
+            const mid = ((geo.tops[i] ?? 0) + (geo.tops[i + 1] ?? 0)) / 2;
             const top = mid - geo.groupH / 2;
             const zero = geo.sx(0);
             const marks =
@@ -315,9 +336,13 @@ function Sideways({ chart }: { chart: ReportChart }) {
                 ? [{ v: geo.stack[k - 1]?.[i]?.[1] ?? 0, y: mid }]
                 : chart.series.map((s, si) => ({ v: s.values[i] ?? 0, y: top + si * (geo.barH + 2) + geo.barH / 2 }));
             return (
-              <g key={x}>
-                <text className={r.category} x={geo.x0 - 10} y={mid} dy="0.34em" textAnchor="end">
-                  {fitText(x, geo.labelW, 13)}
+              <g key={i}>
+                <text className={r.category} textAnchor="end">
+                  {lines.map((line, li) => (
+                    <tspan key={li} x={geo.x0 - 10} y={mid + (li - (lines.length - 1) / 2) * NAME_LINE} dy="0.34em">
+                      {line}
+                    </tspan>
+                  ))}
                 </text>
                 {marks}
                 {tips.map((t, ti) => (
@@ -336,12 +361,11 @@ function Sideways({ chart }: { chart: ReportChart }) {
             );
           })}
         </svg>
-      )}
-      {geo !== undefined && at !== undefined ? (
+      {at !== undefined ? (
         <Readout
           head={chart.x[at] ?? ""}
           rows={readoutRows(chart, at)}
-          style={at < n / 2 || n < 3 ? { left: geo.x0, top: (at + 1) * geo.pitch } : { left: geo.x0, bottom: height - at * geo.pitch }}
+          style={at < n / 2 || n < 3 ? { left: geo.x0, top: geo.tops[at + 1] } : { left: geo.x0, bottom: geo.height - (geo.tops[at] ?? 0) }}
         />
       ) : null}
     </div>

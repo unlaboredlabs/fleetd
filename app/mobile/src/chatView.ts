@@ -1,5 +1,5 @@
 // A chat as the phone lays it out, iMessage's way: a lead message of several parts is several bubbles, and its blocks
-// are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
+// are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
 import { botLine, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
@@ -24,6 +24,8 @@ export type Bubble =
   | { readonly kind: "pr"; readonly repo: string; readonly number: number; readonly title: string | undefined }
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
+  // `source`: the chart as a report's block spells it, which the reports' own chart reads (ui/report/ReportBlock).
+  | { readonly kind: "chart"; readonly title: string; readonly source: string }
   | { readonly kind: "block"; readonly text: string }
   // `aspect`: its width over its height as the hub read them from the file, so its box is its own size before the picture comes.
   | { readonly kind: "image"; readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined; readonly aspect?: number | undefined }
@@ -31,7 +33,6 @@ export type Bubble =
   | { readonly kind: "preview"; readonly name: string; readonly label: string | undefined; readonly port: number | undefined };
 
 const BLOCK_WORDS: Readonly<Record<string, string>> = {
-  chart: "A chart",
   diff: "A diff",
   agent: "An agent",
   clip: "A clip",
@@ -96,6 +97,8 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
       return [{ kind: "checklist", title: block.title, items: block.items }];
     case "table":
       return [{ kind: "table", title: block.title, columns: block.columns, rows: block.rows }];
+    case "chart":
+      return [{ kind: "chart", title: block.title, source: JSON.stringify({ title: block.title, chart: block.chart, unit: block.unit, x: block.x, series: block.series }) }];
     case "image":
       return [{ kind: "image", attachmentId: block.attachmentId, name: block.caption ?? "Image", caption: block.caption, aspect: aspectOf(block.width, block.height) }];
     case "file":
@@ -338,6 +341,8 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
         case "checklist":
         case "table":
           return b.title ?? (b.kind === "table" ? "A table" : "A checklist");
+        case "chart":
+          return b.title;
         case "block":
           return b.text;
         case "image":

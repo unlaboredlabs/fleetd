@@ -68,6 +68,9 @@
   border-radius: var(--radius-bar);
 }
 
+.fill {
+  min-width: 0;
+}
 /* The plot: an SVG at the card's width; the readout floats over it. */
 .plot {
   position: relative;
