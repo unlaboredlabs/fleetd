@@ -11,6 +11,9 @@
 // - site: the docs build and every site check for a change to the site's own files; for a change to fleetd's paths
 //   (`fleetd help`, the generated docs pages) all but the landing page's layout, which reads only site/'s pages.
 // - desktop: app/desktop, ci.yml, and the hub files the app's tests read (ci.yml's desktop scope).
+// - mobile: app/mobile, every file outside it that app/mobile imports (transitively: app/desktop/src/shared, fleetd,
+//   site/cloudflare), and the repo files its config and tests read (.github/workflows/mobile-release.yml,
+//   .github/release/minor).
 // - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the screens.
 //
 // A pass is "<tree> <base> <check>": the check passed on the tree, whose change is what it holds against the base (the
@@ -19,18 +22,24 @@
 // what the files it hasn't seen reach runs: the change's own new edits since the pass, and its files that main's new
 // commits touched too (since).
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const FLEETD = resolve(import.meta.dir, "..");
 const REPO = resolve(FLEETD, "..");
-export const CHECKS = ["fleetd", "site", "desktop", "qa"] as const;
+export const CHECKS = ["fleetd", "site", "desktop", "mobile", "qa"] as const;
 export type Check = (typeof CHECKS)[number];
 
 /** The site's own files: a change to one builds the docs and runs every site check. */
 const SITE = ["docs/site", "site", ".github/site-check.mjs", ".github/site-layout-check.mjs", ".github/docs-links.mjs", ".github/docs-serve.mjs"];
 /** ci.yml's desktop scope: the app, the workflow, and the hub's feature list and default prompts the app's tests read. */
 const DESKTOP = ["app/desktop", ".github/workflows/ci.yml", "fleetd/src/hub/app_ws/server.ts", "fleetd/src/hub/prompts/defaults"];
+/** Files outside app/mobile that mobile's config or unit tests read without a JS/TS import. */
+const MOBILE_EXTRA = [".github/workflows/mobile-release.yml", ".github/release/minor"];
+/** Folders never walked inside app/mobile when discovering its imports. */
+const MOBILE_SKIP = new Set(["node_modules", ".git", "dist", "ios", "android", "build", ".expo"]);
+/** Relative JS/TS import, export-from, dynamic import, or require specifier. */
+const REL_IMPORT = /(?:from\s+|(?:^|[;\n])\s*import\s+|(?:import|require)\s*\(\s*)["'](\.[^"']+)["']/gm;
 /** What the QA screens show. */
 const QA = ["app/desktop/src/renderer", "app/desktop/fixtures", "app/desktop/qa"];
 /** What every fleetd test reads (the dependencies, Bun's and TypeScript's settings, the preload): a change runs all. */
@@ -197,6 +206,92 @@ export function testsFor(changed: readonly string[], repo = REPO): "all" | strin
   return [...picked].sort();
 }
 
+/** Every repo-relative file outside app/mobile that app/mobile's type check or unit tests read (walked transitively
+ * from app/mobile's JS/TS sources, including unresolved relative targets so deleting a shared file still triggers the
+ * check). */
+export function mobileReads(repo = REPO): Set<string> {
+  const mobileDir = join(repo, "app/mobile");
+  if (!existsSync(mobileDir)) return new Set();
+  const prefix = `${repo}/`;
+  const mobilePrefix = `${mobileDir}/`;
+  const queue: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const at = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!MOBILE_SKIP.has(e.name) && !e.name.startsWith(".")) walk(at);
+      } else if (e.isFile() && CODE.test(e.name)) {
+        queue.push(at);
+      }
+    }
+  };
+  walk(mobileDir);
+
+  const statCache = new Map<string, boolean>();
+  const isFile = (p: string): boolean => {
+    let v = statCache.get(p);
+    if (v === undefined) {
+      try {
+        v = statSync(p).isFile();
+      } catch {
+        v = false;
+      }
+      statCache.set(p, v);
+    }
+    return v;
+  };
+  const candidatesFor = (at: string): string[] => {
+    const list = [at];
+    // ESM TypeScript sources may write "./foo.js" for "./foo.ts".
+    const jsExt = /\.(?:[cm]?js)$/.exec(at);
+    if (jsExt) {
+      const stem = at.slice(0, -jsExt[0].length);
+      list.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.d.ts`);
+    }
+    list.push(
+      `${at}.ts`,
+      `${at}.tsx`,
+      `${at}.d.ts`,
+      `${at}.js`,
+      `${at}.mjs`,
+      `${at}.cjs`,
+      join(at, "index.ts"),
+      join(at, "index.tsx"),
+      join(at, "index.js"),
+    );
+    return list;
+  };
+
+  const reads = new Set<string>(MOBILE_EXTRA);
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, "utf8")
+      .replace(/^\s*\/\*[\s\S]*?\*\//gm, "")
+      .replace(/(^|\s)\/\/.*$/gm, "$1");
+    const dir = dirname(file);
+    for (const [, spec] of text.matchAll(REL_IMPORT)) {
+      if (!spec) continue;
+      const at = resolve(dir, spec);
+      if (!at.startsWith(prefix)) continue;
+      const candidates = candidatesFor(at);
+      const hit = candidates.find(isFile);
+      if (hit) {
+        if (!hit.startsWith(mobilePrefix)) reads.add(hit.slice(prefix.length));
+        if (CODE.test(hit) && !seen.has(hit)) queue.push(hit);
+      } else {
+        // Keep unresolved targets outside app/mobile so deleting or renaming a shared file still runs mobile.
+        for (const c of candidates) {
+          if (c.startsWith(prefix) && !c.startsWith(mobilePrefix)) reads.add(c.slice(prefix.length));
+        }
+      }
+    }
+  }
+  return reads;
+}
+
 /** What each part runs for these changed files; a part they don't reach is left out. */
 export type Parts = {
   /** Generated files, migrations, the type check, and these tests. */
@@ -204,16 +299,25 @@ export type Parts = {
   /** "full": the docs build and every site check; "help": all but the layout check, for `fleetd help`'s commands. */
   site?: "full" | "help";
   desktop?: true;
+  /** Phone app type check and unit tests. */
+  mobile?: true;
   /** The changed files under app/desktop, relative to it, for qa/touched.ts. */
   qa?: string[];
 };
-export function partsFor(changed: readonly string[], repo = REPO): Parts {
+export function partsFor(changed: readonly string[], repo = REPO, getMobile?: () => Set<string>): Parts {
   const parts: Parts = {};
+  if (changed.length === 0) return parts;
   const fleetd = changed.filter(under(scopePaths(repo)));
   if (fleetd.length > 0) parts.fleetd = testsFor(fleetd, repo);
   if (changed.some(under(SITE))) parts.site = "full";
   else if (fleetd.length > 0) parts.site = "help";
   if (changed.some(under(DESKTOP))) parts.desktop = true;
+  if (changed.some(under(["app/mobile"]))) {
+    parts.mobile = true;
+  } else {
+    const reads = getMobile ? getMobile() : mobileReads(repo);
+    if (changed.some((p) => reads.has(p))) parts.mobile = true;
+  }
   if (changed.some(under(QA))) parts.qa = changed.filter(under(["app/desktop"])).map((p) => p.slice("app/desktop/".length));
   return parts;
 }
@@ -283,7 +387,9 @@ export type Plan = {
 const TRIED = 5;
 
 export function plan(repo: string, tree: string, base: string, passes: readonly Pass[]): Plan {
-  const all = partsFor(changedFiles(repo, base, tree), repo);
+  let mobileCache: Set<string> | undefined;
+  const getMobile = () => (mobileCache ??= mobileReads(repo));
+  const all = partsFor(changedFiles(repo, base, tree), repo, getMobile);
   const needed = CHECKS.filter((c) => all[c] !== undefined);
   const out: Plan = { needed, run: {}, covered: {}, narrowed: {} };
   const unseen = new Map<string, string[] | undefined>();
@@ -294,7 +400,7 @@ export function plan(repo: string, tree: string, base: string, passes: readonly 
       if (!unseen.has(at)) unseen.set(at, since(repo, pass, tree, base));
       const files = unseen.get(at);
       if (files === undefined) continue;
-      parts = partsFor(files, repo);
+      parts = partsFor(files, repo, getMobile);
       if (parts[check] === undefined) out.covered[check] = pass;
       else out.narrowed[check] = { pass, files };
       break;
@@ -318,10 +424,11 @@ export function shell(p: Plan): string {
     notes.push(`${check}: passed on ${short(n!.pass)}; runs only for what it hasn't seen: ${some}`);
   }
   const lines = [`needed=${list(p.needed)}`, `covered=${list(Object.keys(p.covered))}`, `notes=${list(notes)}`];
-  const { fleetd, site, desktop, qa } = p.run;
+  const { fleetd, site, desktop, mobile, qa } = p.run;
   if (fleetd !== undefined) lines.push("run_fleetd=1", `fleetd_tests=${list(fleetd === "all" ? ["all"] : fleetd.map((t) => `./${t}`))}`);
   if (site !== undefined) lines.push(`run_site=${site}`);
   if (desktop) lines.push("run_desktop=1");
+  if (mobile) lines.push("run_mobile=1");
   if (qa !== undefined) lines.push("run_qa=1", `qa_files=${list(qa)}`);
   return lines.join("\n");
 }
