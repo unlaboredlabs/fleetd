@@ -107,7 +107,10 @@ fn diagnostics(s: &State) -> String {
 /// A mail, begun for the person: they see all of it before it goes.
 fn report(s: &State) -> String {
     let known = diagnostics(s);
-    let cut = known.char_indices().nth(1500).map_or(known.len(), |(i, _)| i);
+    let cut = known
+        .char_indices()
+        .nth(1500)
+        .map_or(known.len(), |(i, _)| i);
     let body = format!(
         "What happened, and what did you expect?\n\n\n\n-- What the app knows --\n{}",
         &known[..cut]

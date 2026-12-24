@@ -22,9 +22,9 @@ pub fn pair(url: &str) -> Option<Pair> {
             .split('&')
             .filter_map(|pair| pair.split_once('='))
             .find(|(key, _)| *key == name)
-            .and_then(|(_, value)| plain(value))
+            .map(|(_, value)| value)
     };
-    let (hub, code) = (value("hub")?, value("code").unwrap_or_default());
+    let (hub, code) = (plain(value("hub")?)?, plain(value("code").unwrap_or(""))?);
     let host = hub
         .strip_prefix("https://")
         .or_else(|| hub.strip_prefix("http://"))?

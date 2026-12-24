@@ -23,10 +23,17 @@ pub fn view(cx: &mut Cx<State>) -> El {
         Mood::Waking,
     ];
     let faces = |size: f32| {
-        moods.iter().enumerate().fold(row().gap(16.0).items_center(), |r, (i, m)| {
-            let look = Look::new(&format!("{i}"), face::COLORS[(i * 3 + 7) % 11], face::SHAPES[i % 5]);
-            r.child(face::bot(cx, &look, *m, size))
-        })
+        moods
+            .iter()
+            .enumerate()
+            .fold(row().gap(16.0).items_center(), |r, (i, m)| {
+                let look = Look::new(
+                    &format!("{i}"),
+                    face::COLORS[(i * 3 + 7) % 11],
+                    face::SHAPES[i % 5],
+                );
+                r.child(face::bot(cx, &look, *m, size))
+            })
     };
     let marks = [
         Glyph::Working,
@@ -39,14 +46,36 @@ pub fn view(cx: &mut Cx<State>) -> El {
         Glyph::AtWork,
         Glyph::OnYou,
     ];
-    let kinds = [Kind::Primary, Kind::Secondary, Kind::Quiet, Kind::Danger, Kind::Link];
+    let kinds = [
+        Kind::Primary,
+        Kind::Secondary,
+        Kind::Quiet,
+        Kind::Danger,
+        Kind::Link,
+    ];
     let buttons = |key: &str, change: fn(ui::kit::Button) -> ui::kit::Button| {
         kinds.iter().fold(row().gap(12.0).items_center(), |r, k| {
             let name = format!("{k:?}");
-            r.child(change(button(cx, format!("{key}{name}"), name, *k, |_: &mut State| {})).build())
+            r.child(
+                change(button(
+                    cx,
+                    format!("{key}{name}"),
+                    name,
+                    *k,
+                    |_: &mut State| {},
+                ))
+                .build(),
+            )
         })
     };
-    let all = [&icons::SEARCH, &icons::PLUS, &icons::CHECK, &icons::SETTINGS, &icons::PAPERCLIP, &icons::ARCHIVE];
+    let all = [
+        &icons::SEARCH,
+        &icons::PLUS,
+        &icons::CHECK,
+        &icons::SETTINGS,
+        &icons::PAPERCLIP,
+        &icons::ARCHIVE,
+    ];
     let say = |style, words: &'static str| text(words).font(style).color(t.text);
     col()
         .w_full().h_full()

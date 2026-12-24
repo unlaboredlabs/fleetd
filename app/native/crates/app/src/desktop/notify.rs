@@ -108,7 +108,10 @@ impl Notices {
     }
 
     fn quiet_until(&self, now: i64) -> Option<i64> {
-        let on = self.quiet.iter().filter(|(from, to)| (*from..*to).contains(&now));
+        let on = self
+            .quiet
+            .iter()
+            .filter(|(from, to)| (*from..*to).contains(&now));
         on.map(|(_, to)| *to).max()
     }
 
@@ -173,7 +176,9 @@ pub fn notification(s: &State, id: &str, alert: &Alert) -> Notification {
         .body(&alert.text)
         .info("id", id);
     if let Some(bot) = &alert.bot {
-        n = n.info("machine", &bot.machine).info("project", &bot.project);
+        n = n
+            .info("machine", &bot.machine)
+            .info("project", &bot.project);
         if cfg!(target_os = "macos") {
             // Notification Center stacks a bot's. Some Linux servers would show only the newest of a group.
             n = n.group(format!("{}/{}", bot.machine, bot.project));
@@ -282,7 +287,10 @@ mod tests {
 
     #[test]
     fn the_chat_on_show_needs_none() {
-        let (mut n, mut s) = (Notices::default(), state(&[("a", 1, false), ("b", 1, false)]));
+        let (mut n, mut s) = (
+            Notices::default(),
+            state(&[("a", 1, false), ("b", 1, false)]),
+        );
         s.open_chat(id("a"), None);
         let a = || alert("a", Kind::Other, Some("m1"));
         assert_eq!(n.heard(&s, a(), true, NOW), Change::default());
@@ -345,7 +353,12 @@ mod tests {
 
     #[test]
     fn the_badge_counts_bots_and_other_workspaces() {
-        let mut s = state(&[("a", 7, false), ("b", 0, true), ("c", 2, false), ("d", 0, false)]);
+        let mut s = state(&[
+            ("a", 7, false),
+            ("b", 0, true),
+            ("c", 2, false),
+            ("d", 0, false),
+        ]);
         s.sections = vec![Section {
             id: link::model::HIDDEN.into(),
             name: String::new(),

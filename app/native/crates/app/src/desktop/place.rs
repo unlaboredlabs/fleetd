@@ -93,7 +93,8 @@ fn parse(text: &str) -> Option<Place> {
         full_screen: next()? == "1",
     };
     let fits = |side: u32| (1..=30_000).contains(&side);
-    (fits(place.size.0) && fits(place.size.1) && (0.5..=8.0).contains(&place.scale)).then_some(place)
+    (fits(place.size.0) && fits(place.size.1) && (0.5..=8.0).contains(&place.scale))
+        .then_some(place)
 }
 
 #[cfg(test)]
@@ -128,7 +129,13 @@ mod tests {
 
     #[test]
     fn a_broken_file_opens_in_the_middle() {
-        for text in ["", "1 2 3", "0 0 0 0 1 0 0", "0 0 900 600 NaN 0 0", "a b c d e f g"] {
+        for text in [
+            "",
+            "1 2 3",
+            "0 0 0 0 1 0 0",
+            "0 0 900 600 NaN 0 0",
+            "a b c d e f g",
+        ] {
             assert_eq!(parse(text), None, "{text}");
         }
     }

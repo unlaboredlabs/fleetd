@@ -103,7 +103,7 @@ pub fn add(app: App<State>) -> App<State> {
                 app.open();
             }
             if let Some(pair) = links::pair(url) {
-                ui::screens::signin::prefill(s, &pair.hub, &pair.code);
+                prefill(s, &pair.hub, &pair.code);
             }
         })
         .on_power(|s, event, tx| {
@@ -159,9 +159,10 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         .is_some_and(|entry| commands::run(s, entry.command, tx))
 }
 
-pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let moves = ui::poll(s, now, tx);
     settle(s, tx);
-    false
+    moves
 }
 
 /// Each event of the link: into the state, and what the desktop should know of it.
@@ -199,7 +200,11 @@ fn settle(s: &State, _tx: &mut Tx) {
         }
     });
 
-    if let Some(bot) = s.open.as_ref().filter(|b| looking && notify::looks_at(s, Some(b))) {
+    if let Some(bot) = s
+        .open
+        .as_ref()
+        .filter(|b| looking && notify::looks_at(s, Some(b)))
+    {
         let newest = s.messages.iter().map(|m| m.seq).max().unwrap_or(0);
         let new = desk(|d| {
             let seen = d.seen.as_ref().filter(|(b, _)| b == bot);
@@ -228,7 +233,9 @@ fn settle(s: &State, _tx: &mut Tx) {
         d.menu = Some(items);
         d.app.clone().filter(|_| new)
     }) {
-        app.set_menu(menu::items(&items));
+        if let Err(e) = app.set_menu(menu::items(&items)) {
+            crash::log::note(&format!("the menu: {e}"));
+        }
     }
 
     let badge = notify::badge(s);
@@ -237,7 +244,9 @@ fn settle(s: &State, _tx: &mut Tx) {
     }
 
     // The Mac asks the person once whether we may notify: when there is something to be told about.
-    if MAC && matches!(s.conn, Conn::Live { .. }) && !desk(|d| std::mem::replace(&mut d.asked, true))
+    if MAC
+        && matches!(s.conn, Conn::Live { .. })
+        && !desk(|d| std::mem::replace(&mut d.asked, true))
     {
         rune_notify::request_permission(|_| {});
     }
@@ -322,3 +331,6 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
+
+// TODO: `ui::screens::signin::prefill` once its branch is here.
+fn prefill(_: &mut State, _: &str, _: &str) {}

@@ -1,5 +1,6 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+use crate::calls::alerts::Alert;
 use crate::calls::approvals;
 
 /// A bot, as the hub names it: `machineId` and `projectId`.
@@ -420,6 +421,8 @@ pub enum Event {
         phase: String,
         percent: Option<f64>,
     },
+    /// Worth a notification.
+    Alert(Alert),
     /// When notifications are quiet, from and to.
     Quiet(Vec<(i64, i64)>),
     /// Every workspace, the one on show, and who is signed in there.
