@@ -11,7 +11,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
 import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
-import { hubKey, useData, useDataLayer } from "../../src/data/react";
+import { hubKey, useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
 import { projectKey } from "../../src/data/store";
@@ -120,6 +120,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const needsYou = useData(selectNeedsYou(projectKey(project)));
   const view = data.view;
   const asOf = useAsOfWords(view?.asOf);
+  const cloud = useCloudTeam();
   // The first connect's quiet seconds: what the cache held shows plainly, its offline word only after them.
   const starting = useData((d) => d.starting);
   const workedSince = useData((d) => leadLastTurnSince(d, projectKey(project)));
@@ -674,7 +675,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               ) : null}
               {active ? <LeadHeard key={key} items={view?.items} live={live} /> : null}
               <span className={s.say} data-say="">
-                {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf)}</StatusChip> : null}
+                {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf, cloud)}</StatusChip> : null}
                 {active ? (
                   <AttentionLine
                     waiting={simple && panel?.shown && barWaiting?.question ? undefined : barWaiting}

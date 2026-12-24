@@ -9,7 +9,7 @@
 // agents' Mac, a plain value, and on a cloud team the team's own only, as its line says. A row with nothing to choose
 // is a plain value, or None yet with how to add one in its hover. Then how long recordings are kept.
 import { useCallback, useState, type ReactNode } from "react";
-import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Select, Text } from "../../ui";
 import { errorText, useHubCall, useLive } from "./hub";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
@@ -45,6 +45,9 @@ const WHERE_HINT =
   "The Linux machine runs agents, and their browser, Linux desktop and Android run where each agent runs. " +
   "The Mac machine runs Mac screens and iOS simulators.";
 
+/** The same for a team with no machine of its own. */
+const WHERE_HINT_OURS = "Agents run on fleetd's computers, and so do their browser, Linux desktop and Android. Mac screens and iOS simulators need a Mac of your own.";
+
 /** What runs where: Linux machine, Mac machine, then recordings. */
 export function WhatRunsWhere() {
   const live = useLive();
@@ -53,6 +56,8 @@ export function WhatRunsWhere() {
   const team = useData((d) => d.machines);
   // The hub's runner for hosted sandboxes is no machine of the team's.
   const ours = machines === undefined || machinesRun("agents", machines.filter((m) => team[m.machineId]?.runner !== true));
+  // No machine of the team's own: no Linux machine of theirs to name.
+  const none = useNoOwnMachine();
   const providers = sandboxes?.providers ?? [];
   const current = sandboxes?.linux ?? "ours_first";
   // fleetd's computers: the cloud's pick, or (a cloud that doesn't answer it yet) Billing's word that they are on.
@@ -65,13 +70,13 @@ export function WhatRunsWhere() {
     sandboxes !== undefined && choices.length > 1 ? (
       <LinuxRow key="linux" current={current} choices={choices} />
     ) : fleetd ? (
-      <Plain key="linux" kind="linux" label={LINUX} value={provided ? FLEETD : providedValue(ours)} />
+      <Plain key="linux" kind="linux" label={none ? "Agents" : LINUX} value={provided ? FLEETD : providedValue(ours)} />
     ) : (
       <Plain key="linux" kind="linux" label={LINUX} value={choices[0]?.label ?? linuxValue(providers, ours)} hint={choices.length === 0 && !ours ? LINUX_NONE : undefined} />
     );
   const mac = machines === undefined || machinesRun("mac", machines);
   return (
-    <SettingsSection title="What runs where" reveal="hub.where" hint={WHERE_HINT} data={{ "data-where": "" }}>
+    <SettingsSection title="What runs where" reveal="hub.where" hint={none ? WHERE_HINT_OURS : WHERE_HINT} data={{ "data-where": "" }}>
       {linux}
       <Plain kind="mac" label={MAC} value={mac ? YOURS : NONE} hint={mac ? undefined : MAC_NONE} line={fleetd ? MAC_OWN_ONLY : undefined} />
       <Recordings />
