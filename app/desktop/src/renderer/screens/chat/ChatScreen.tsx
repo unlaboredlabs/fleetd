@@ -174,7 +174,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const down = data.machineDown;
   const openMachine = down === undefined || !admin ? undefined : () => navigate({ id: "settings", tab: "hub.machines", machine: down });
   // Blocked for billing on fleetd's computers: an admin's way out, Billing, and a machine of their own, which runs free.
-  const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined && data.fix !== CONNECT_MODEL_FIX, admin);
+  const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined && data.fix !== CONNECT_MODEL_FIX, admin, data.fix);
   const connect = data.fix === CONNECT_MODEL_FIX;
   const names = usePersonNames();
   const openItems = useData((d) => d.chatStates[key]?.openItems);
@@ -685,6 +685,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     onOpenMachine={view?.held === true ? undefined : openMachine}
                     connect={view?.held !== true && connect}
                     onBilling={view?.held === true ? undefined : fixes.onBilling}
+                    onModels={view?.held === true ? undefined : fixes.onModels}
                     onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
                     onShow={showNext}
                     looks={looks}

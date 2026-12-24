@@ -244,6 +244,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // A new bot's intro held until a machine could run Claude (projects/intro.ts).
     await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
   });
+  // The intro of a bot added before a model was switched on.
+  follow(hub, ["ai_connections.changed"], () => resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error)));
   // A machine goes offline: if already removed, move immediately; else wait `moveAfterMs` (2 min), then move any leads still on it.
   follow(hub, ["machine.offline"], (e) => {
     if (e.machineId === undefined) return;

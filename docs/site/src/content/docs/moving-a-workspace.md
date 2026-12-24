@@ -14,12 +14,18 @@ A workspace keeps all it knows in one database, `~/.fleetd/hub/hub.sqlite`. Two 
   no copy is made when the disk is short of room. `fleetd doctor` shows the last check and the newest copy. These
   copies sit on the same disk, so they cover a damaged database, not a lost machine.
 - **An export, made by you.** `fleetd export` writes everything to one file, with secrets encrypted with a passphrase
-  (see [below](#export)). Make one regularly, for example weekly from cron, and keep it on another machine. It also
-  reads a damaged database.
+  (see [below](#export)). Make one regularly, for example weekly from cron, and keep it on another machine.
+
+### Export a damaged database {#damaged}
+
+`fleetd export` also reads a damaged database, as far as it can. It leaves out what it can't read and says what that
+was, table by table. The file's name then ends in `.incomplete.tar` and the command exits with 1, so it isn't taken for a
+whole backup. `fleetd import` loads it into a fresh workspace and repeats what it lacks. When a daily copy exists,
+[restoring that](#restore) is usually better: it is whole.
 
 ### Restore from a daily copy {#restore}
 
-When `fleetd doctor` says the database is damaged:
+When `fleetd doctor` says the database is damaged, its fix line ends in one command that does all of this. By hand:
 
 1. Stop the workspace: `fleetd workspace stop`.
 2. Put the newest copy in place, and remove the old database's journal files:

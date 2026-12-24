@@ -2157,7 +2157,7 @@ export const botLookOf = (projectId: string): { shape: KnownBotShape; color: Kno
 export type BoxPublicKey = string;
 
 /** The one action that fixes why a bot is blocked, for the button beside its reason. */
-export type KnownBlockedFix = "connect_model" | "connect_github" | "open_machine" | "resume" | "billing";
+export type KnownBlockedFix = "connect_model" | "switch_on_model" | "connect_github" | "open_machine" | "resume" | "billing";
 /** KnownBlockedFix, or a value from a newer hub. */
 export type BlockedFix = KnownBlockedFix | (string & {});
 
@@ -5562,6 +5562,8 @@ export type HubExportManifest = {
   format: string;
   /** The header entry. */
   header: HubExportPart;
+  /** Set when the workspace's database was damaged: what couldn't be read and isn't in the file, a line each. */
+  incomplete?: string[];
   /** The machines to join again. */
   machines: HubExportMachine[];
   /** One of a move's two files: `core`, which its `history` follows into the open team. Absent: the whole workspace. */

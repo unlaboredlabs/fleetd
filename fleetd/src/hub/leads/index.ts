@@ -20,14 +20,14 @@ import { forLead as accountForLead, leadMoved, type Whose } from "../claude_acco
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { forLaunch, leadMoved as modelLeadMoved, providerOf } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
-import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
+import { latestRun, missingRuntime, sendRunId, threadModel, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { calledIn, connectedSplit, type LeadMcpSet, mcpServers, newSince, sameSet } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
-import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
+import { leadModels, leadProfileOf, noModelOn, picks } from "../projects/picks.ts";
 import { giveRules } from "../projects/setups.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
@@ -49,7 +49,7 @@ import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
-import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
+import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, NO_MODEL_ON, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
 import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
@@ -338,6 +338,14 @@ export class Leads {
   blocker(): "model" | "offline" | undefined {
     const list = this.machines();
     return list.length === 0 ? undefined : leadBlocker(list);
+  }
+
+  /** Whether `r`'s lead can't run as no model is switched on. One already on an endpoint's model runs on after it is
+   * switched off, as any pick does. */
+  noModel(r: ProjectRef): boolean {
+    const lead = this.records.leadGet(r);
+    if (lead && isConnectionModel(threadModel(this.hub, threadOf(lead)))) return false;
+    return noModelOn(this.hub, r, "leads");
   }
 
   withState(lead: StoredLead, preloaded?: { thread?: import("../../shared/contracts.ts").ThreadSummary | null; exists?: boolean }): Lead {
@@ -1366,6 +1374,7 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const moved = wiring.hooks.moved?.();
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
+    if (this.noModel(r)) return new ToolError("invalid", `${NO_MODEL_ON}.`, `Switch one on in ${AI_SETTINGS}.`);
     if (options.skipUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
     const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model, options.payer);

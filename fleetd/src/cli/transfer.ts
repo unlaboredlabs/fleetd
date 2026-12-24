@@ -2,12 +2,15 @@
 // (hub/transfer). Both read and write the hub's home directly. The passphrase the secrets travel under comes from the
 // terminal without showing, a file or stdin (`--passphrase-file`), or FLEETD_EXPORT_PASSPHRASE: never the command line,
 // and nothing here prints it.
+import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { copies, backupDir, damage, databaseTrouble, restoreCommand, unreadable } from "../hub/backup/trouble.ts";
 import { TransferError } from "../hub/transfer/format.ts";
 import { boxKeyAt, exportHub, type ExportSecrets } from "../hub/transfer/export.ts";
 import { checkExport, exportKey, importHub, type TargetKeys } from "../hub/transfer/import.ts";
+import { salvage } from "../hub/transfer/salvage.ts";
 import { PASSPHRASE_MIN } from "../hub/transfer/seal.ts";
 import { keyDir, VaultKeyError, VaultKeys } from "../hub/vault/keys.ts";
 import { HubDb } from "../hub/store/db.ts";
@@ -93,19 +96,51 @@ export async function exportCommand(argv: string[]): Promise<CliResult> {
   // The file holds everything the hub knows, its secrets under a passphrase the caller picks.
   if (isLiveHubHome(home)) return fail(3, "Inside an agent's session the fleetd CLI doesn't export the live workspace. For a throwaway workspace, set FLEETD_HOME.");
   if (!existsSync(join(home, "hub.sqlite"))) return fail(1, `There is no workspace at ${home}.`);
-  const out = resolve(args.str("out") ?? `fleetd-export-${stamp(Date.now())}.tar`);
+  const broken = damage(join(home, "hub.sqlite"));
+  const asked = resolve(args.str("out") ?? `fleetd-export-${stamp(Date.now())}.tar`);
+  // What a damaged database gives up is no whole backup, and its file's name says so too.
+  const out = broken === undefined ? asked : `${asked.replace(/\.tar$/, "")}.incomplete.tar`;
   if (existsSync(out)) return fail(1, `${out} is already there: name another file with --out.`);
+  if (broken === undefined) return write(args, home, out);
 
+  const scratch = `${out}.sqlite`;
+  if (existsSync(scratch)) return fail(1, `${scratch} is already there, left by an export that was cut off: remove it, then export again.`);
+  let read: { conn: Database; lost: string[] };
+  try {
+    read = salvage(home, scratch);
+  } catch (e) {
+    rmSync(scratch, { force: true });
+    if (e instanceof TransferError && e.reason === "newer") return transferFailure(e);
+    if (e instanceof TransferError || unreadable(e)) return fail(1, `nothing can be read of the workspace's database (${(e as Error).message}), so nothing was exported.${restoreHint(home)}`);
+    throw e;
+  }
+  try {
+    return await write(args, home, out, { ...read, broken });
+  } finally {
+    read.conn.close();
+    rmSync(scratch, { force: true });
+  }
+}
+
+/** How to put the newest daily copy in place, when there is one. */
+function restoreHint(home: string): string {
+  const newest = copies(backupDir(join(home, "hub.sqlite")))[0];
+  return newest === undefined ? " There is no daily copy of it either." : ` Put its newest daily copy in place: ${restoreCommand(home, newest.file)}`;
+}
+
+/** Writes the export to `out`; `salvaged`, what a damaged database gave up, in its place. */
+async function write(args: Parsed, home: string, out: string, salvaged?: { conn: Database; lost: string[]; broken: string }): Promise<CliResult> {
   let secrets: ExportSecrets | undefined;
   try {
     if (!args.flag("no-secrets")) {
       const pass = await passphrase(args, true);
-      const db = HubDb.openReadonly(home);
+      const db = salvaged ? undefined : HubDb.openReadonly(home);
+      const conn = salvaged?.conn ?? db!.conn;
       let items: boolean;
       try {
-        items = db.all("SELECT 1 FROM sqlite_master WHERE name = 'vault_items'").length > 0 && db.all("SELECT 1 FROM vault_items LIMIT 1").length > 0;
+        items = conn.query("SELECT 1 FROM sqlite_master WHERE name = 'vault_items'").get() !== null && conn.query("SELECT 1 FROM vault_items LIMIT 1").get() !== null;
       } finally {
-        db.close();
+        db?.close();
       }
       // A hub with no vault items needs no vault key; one whose key is missing exports without them, and says so.
       let keys: VaultKeys | undefined;
@@ -136,12 +171,20 @@ export async function exportCommand(argv: string[]): Promise<CliResult> {
         for (let at = 0; at < chunk.length; ) at += (await file.write(chunk, at)).bytesWritten;
       },
       ...(secrets ? { secrets } : {}),
+      ...(salvaged ? { snapshot: salvaged.conn, lost: salvaged.lost } : {}),
     });
     await file.sync();
     await file.close();
     renameSync(part, out);
     const lines = [
-      `Exported the workspace at ${home} to ${out} (${size(statSync(out).size)}).`,
+      ...(salvaged
+        ? [
+            `This export is INCOMPLETE. The workspace's database is damaged (${salvaged.broken}); what could be read is in`,
+            `${out} (${size(statSync(out).size)}).`,
+            "  it lacks what couldn't be read:",
+            ...salvaged.lost.map((s) => `    ${s}`),
+          ]
+        : [`Exported the workspace at ${home} to ${out} (${size(statSync(out).size)}).`]),
       `  data      ${plural(done.rows, "row")} in ${plural(done.tables, "table")}`,
       `  files     ${filesLine(done.files)}`,
       `  secrets   ${done.secrets ? "encrypted with the passphrase; the file opens them only with it, so keep it" : "left out (--no-secrets)"}`,
@@ -152,11 +195,13 @@ export async function exportCommand(argv: string[]): Promise<CliResult> {
       `  fleetd import ${out}`,
       "",
     ];
-    return ok(lines.join("\n"));
+    // A script that asked for a backup must not take this one for whole.
+    return { ...ok(lines.join("\n")), code: salvaged ? 1 : 0 };
   } catch (e) {
     await file.close().catch(() => {});
     rmSync(part, { force: true });
     if (e instanceof TransferError) return transferFailure(e);
+    if (unreadable(e)) return fail(1, databaseTrouble(e, join(home, "hub.sqlite")) ?? `the workspace's data can't be read: ${(e as Error).message}`);
     throw e;
   }
 }
@@ -186,6 +231,7 @@ export async function importCommand(argv: string[]): Promise<CliResult> {
     };
     const done = await importHub({ file, home, checked, ...(key ? { secrets: { key, target } } : {}) });
     key?.fill(0);
+    const lacks = checked.manifest.incomplete;
     const others = done.people.filter((p) => p.role !== "owner");
     const lines = [
       `Loaded ${file} (written by fleetd ${checked.header.fleetd}, ${checked.header.createdAt}) into the workspace at ${home}.`,
@@ -193,6 +239,7 @@ export async function importCommand(argv: string[]): Promise<CliResult> {
       `  files     ${filesLine(done.files)}`,
       `  secrets   ${done.secrets ? "loaded, encrypted with this workspace's own keys" : "not loaded"}`,
       ...(done.skipped.length > 0 ? ["  skipped:", ...done.skipped.map((s) => `    ${s}`)] : []),
+      ...(lacks ? ["  This export was INCOMPLETE, from a damaged database. It lacks:", ...lacks.map((s) => `    ${s}`)] : []),
       "",
       "Start the workspace (fleetd workspace restart). Then:",
       ...(done.machines.length > 0

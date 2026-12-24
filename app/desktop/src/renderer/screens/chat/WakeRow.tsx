@@ -2,8 +2,8 @@
 // whole turn since W949): while your message waits on a reply, the bot at the chat's end in its own look thinking or
 // working, in a slot that comes with your message and that the reply takes (never on the lead's own turns, which
 // mostly end quietly: shared/wake.ts chatWake; its timing, shared/wakeHold.ts), and one quiet line beside it: what the lead does now in plain words (shared/steps.ts:
-// "Editing index.html"), a light passing through them while it is at it (Shimmer.tsx). Never anonymous dots, and no
-// clock. A click or Enter on the line opens the
+// "Editing index.html"), a light passing through them while it is at it (Shimmer.tsx). Never anonymous dots, and a
+// clock only once it has done nothing but think for a minute. A click or Enter on the line opens the
 // turn's last few steps above it, in the same words; a second click, a press outside or Escape closes them. Past
 // RETRY_SAID_MS of Claude not serving it, the line says so ("Claude is overloaded, retrying…"). While the lead can't
 // take it, one plain line instead says why; a start that never came, that it didn't start, with Restart lead beside
@@ -86,8 +86,8 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return () => clearTimeout(timer);
   }, []);
   const working = atWork(wake);
-  // Ticks only for the words that go by the clock: a slow start's, Claude's retries, Try again's countdown.
-  const now = useHubNow(wake.phase === "waking" || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined));
+  // Ticks only for the words that go by the clock: a slow start's, a long thought's, Claude's retries, Try again's countdown.
+  const now = useHubNow(wake.phase === "waking" || (wake.phase === "thinking" && wake.since !== undefined) || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined));
   const doing = useLeadStep(key);
   // Since when its steps are this turn's; opened mid-turn, with no start among the events this app has, since your message it answers.
   const since = useData((state) => {
@@ -100,7 +100,7 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return asked === undefined ? undefined : Math.max(asked, idle ?? 0);
   });
   // What holds it up, a slow start or Claude's retries outrank the step: they are what the person needs to know.
-  const said = wakeWords(wake, now) ?? workingLine(wake, doing);
+  const said = wakeWords(wake, now) ?? workingLine(wake, doing, now);
   // A reason, or that the lead didn't start: a line that wraps, not a word that gives way to the next.
   const plain = wake.phase === "held" || wake.phase === "unstarted";
   // The step at work: its words give way to the next.
@@ -112,11 +112,14 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
         <Shimmer>{activityLabel}</Shimmer>
       </Swap>
     ) : said === undefined ? undefined : step ? (
-      <Swap id={lineKey(wake, said.words)}>
-        <Shimmer>
-          <StepText text={said.words} />
-        </Shimmer>
-      </Swap>
+      <span className={s.counted}>
+        <Swap id={lineKey(wake, said.words)}>
+          <Shimmer>
+            <StepText text={said.words} />
+          </Shimmer>
+        </Swap>
+        {said.count === undefined ? null : <span className={s.count} aria-hidden>{said.count}</span>}
+      </span>
     ) : said.count === undefined ? (
       working || wake.phase === "waking" ? <Shimmer>{said.words}</Shimmer> : said.words
     ) : (

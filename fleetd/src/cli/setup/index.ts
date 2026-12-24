@@ -11,6 +11,7 @@ import { ArgError, parse } from "../args.ts";
 import { type Failure, type GitIdentity, ioMessage, isLiveHubHome, isNoreply, liveHubRefusal, mkdirPrivate, parseGitIdentity, readSetup, resolveHome, type SetupState, writeSetup } from "../common.ts";
 import { keyDir, VaultKeys } from "../../hub/vault/keys.ts";
 import { machineLayout, machineLayoutAt, planMachineRemove } from "./machine_plan.ts";
+import { damagedDatabase, logEnd, refusal } from "./why_down.ts";
 import { currentExe, DEFAULT_LISTEN, listeners, localDirs, localPlatform, localUid, parseListen, type Platform, type Probe, probeListen, processesHolding, say, SETUP_USAGE } from "./shared.ts";
 import { type InitOptions, joinedHere, openStep, run } from "./wizard.ts";
 import { foreignUnit, managerDropIn, renderUnit, ServiceManager, type ServiceSpec, systemdName, undoManagerScript, unitPath } from "./units.ts";
@@ -157,6 +158,7 @@ async function startHubInBackground(plan: HubPlan, listen: [string, number]): Pr
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("FLEETD_JOIN")) env[k] = v;
   for (const [k, v] of spec.env) env[k] = v;
   let proc: ReturnType<typeof Bun.spawn>;
+  const before = logEnd(spec.logPath);
   try {
     const fd = openSync(spec.logPath, "a");
     proc = Bun.spawn(spec.program, { cwd: plan.home, env, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
@@ -168,6 +170,8 @@ async function startHubInBackground(plan: HubPlan, listen: [string, number]): Pr
   const deadline = Date.now() + 30_000;
   while ((await probeListen(listen)) !== "hub") {
     if (proc.exitCode !== null || Date.now() > deadline) {
+      const why = refusal(spec.logPath, before);
+      if (why !== undefined) throw { message: `the workspace didn't start: ${why.message}`, fix: why.fix } satisfies Failure;
       throw { message: `the workspace didn't start; its log is ${spec.logPath}`, fix: "run fleetd init again" } satisfies Failure;
     }
     await Bun.sleep(250);
@@ -218,6 +222,9 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
   let action = hubAction(plan.withService, unit, holders, probe, plan.listen, plan.home, probe === "free" ? {} : await taken(listen, plan.url, holders));
   if (typeof action === "object") throw action;
   if (action === "keep" && plan.restart) action = "install";
+  // Nothing starts it on a damaged database, and nothing here repairs one: said before anything is written.
+  const damaged = holders.length === 0 ? damagedDatabase(plan.home) : undefined;
+  if (damaged !== undefined) throw damaged;
   try {
     mkdirPrivate(plan.home);
     let machines: SetupState["machines"] = {};
@@ -252,6 +259,7 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
     throw failure(`cannot write ${unitFile}: ${ioMessage(error)}`);
   }
   log(`${unit === "same" ? "kept" : "wrote"} ${unitFile}`);
+  const before = logEnd(spec.logPath);
   try {
     await sh(new ServiceManager(platform!, localUid(), () => unitFile!).restart("hub", unit === "changed"), log);
   } catch (error) {
@@ -265,6 +273,11 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
   }
   const deadline = Date.now() + 30_000;
   while ((await probeListen(listen)) !== "hub") {
+    // Its service starts it again and again: a port still held gets the whole wait, its data won't mend itself.
+    const why = refusal(spec.logPath, before);
+    if (why !== undefined && (why.message.includes("database") || Date.now() > deadline)) {
+      throw { message: `the workspace doesn't start: ${why.message}`, fix: why.fix } satisfies Failure;
+    }
     if (Date.now() > deadline) {
       throw {
         message: `the workspace service did not answer at ${plan.listen} within 30 s`,

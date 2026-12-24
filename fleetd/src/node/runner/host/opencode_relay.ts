@@ -17,6 +17,7 @@ import type { RequestMasker } from "../../mask_output.ts";
 import { type OpencodeSpec, REFUSED } from "../opencode_spec.ts";
 import { timestamp } from "./failure.ts";
 import { withoutKey } from "./key_echo.ts";
+import { ALIVE_MS } from "./mapper.ts";
 
 /** The longest one call may take: a model may think for long before its first word. */
 const CALL_MS = 35 * 60_000;
@@ -134,8 +135,10 @@ function comeBack(headers: Headers, text: string, now: number): number | undefin
 }
 
 /** Starts the session's relay. `key`: reads the connection's key on this machine; absent on a computer that is given
- * one with the launch (`spec.auth`). */
-export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "hostedRelay">, masker?: RequestMasker, key?: () => ConnectionKey | undefined): OpencodeRelay {
+ * one with the launch (`spec.auth`). `writing`: told now and then (`ALIVE_MS`) while an answer comes in, with the tokens
+ * of the turn so far: OpenCode says nothing of a long thought or of a tool's input until it is whole, and the hub's stall
+ * watchdog would take a slow model at work for a stuck one. */
+export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "hostedRelay">, masker?: RequestMasker, key?: () => ConnectionKey | undefined, writing?: (soFar: RunUsage) => void): OpencodeRelay {
   const { connection } = spec;
   const { name, model } = connection;
   const kind = KINDS.find((k) => k === connection.kind);
@@ -151,6 +154,13 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   let summaries = 0;
   let context: number | undefined;
   let awaited: { text: string; at?: number } | undefined;
+  let toldMs = Date.now();
+
+  const usageOf = (done: Call[]): RunUsage => {
+    const known = done.flatMap((c) => (c.tokens ? [c.tokens] : []));
+    const sum = (of: Exclude<keyof Tokens, "cost">) => known.reduce((all, t) => all + t[of], 0);
+    return { inputTokens: sum("input"), outputTokens: sum("output"), cacheReadInputTokens: sum("cacheRead"), cacheCreationInputTokens: sum("cacheWrite") };
+  };
 
   const fail = (cls: RunFailure["class"], message: string, more: Partial<RunFailure> = {}): void => {
     failure = some<RunFailure>({ class: cls, message, retries: 0, ...more });
@@ -301,6 +311,10 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       let whole = !/event-stream/iu.test(type);
       const read = (line: string): void => {
         whole ||= WHOLE.test(line);
+        if (line.startsWith("data:") && Date.now() - toldMs >= ALIVE_MS) {
+          toldMs = Date.now();
+          writing?.(usageOf(calls));
+        }
         if (!call.answered && /"delta"/u.test(line) && says(json(line.replace(/^data:/u, "")))) call.answered = true;
         if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
         const d = json(line.replace(/^data:/u, ""));
@@ -340,9 +354,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       const done = calls.filter((c) => c.n < until && c.answered);
       calls = calls.filter((c) => c.n >= until);
       if (done.length === 0) return undefined;
-      const known = done.flatMap((c) => (c.tokens ? [c.tokens] : []));
-      const sum = (of: Exclude<keyof Tokens, "cost">) => known.reduce((all, t) => all + t[of], 0);
-      const usage: RunUsage = { inputTokens: sum("input"), outputTokens: sum("output"), cacheReadInputTokens: sum("cacheRead"), cacheCreationInputTokens: sum("cacheWrite") };
+      const usage = usageOf(done);
       // An answer's own cost first, where it is in dollars: an endpoint that routes to several hosts, or asks more for a
       // long prompt, bills another price than its list's. A call with neither, or one that told no tokens, leaves the turn
       // without a cost, not with a part of it.

@@ -25,6 +25,7 @@ export function AttentionLine({
   onOpenMachine,
   connect,
   onBilling,
+  onModels,
   onAddMachine,
   onShow,
   looks,
@@ -46,6 +47,8 @@ export function AttentionLine({
   onBilling?: (() => void) | undefined;
   /** Opens Machines to add one of the workspace's own, which runs free: beside Billing, while it has none. */
   onAddMachine?: (() => void) | undefined;
+  /** Opens AI & models, when no model is switched on: for an admin. */
+  onModels?: (() => void) | undefined;
   onShow: () => void;
   /** The messages to look at, oldest first. */
   looks?: readonly LookAt[] | undefined;
@@ -91,7 +94,8 @@ export function AttentionLine({
             <Text size="xs" strong tone="danger">
               {blocked === "" ? "Blocked" : "Blocked:"}
             </Text>
-            {blocked === "" ? null : ` ${blocked}`}
+            {/* AI & models beside it says where, so its first sentence is enough. */}
+            {blocked === "" ? null : ` ${onModels === undefined ? blocked : blocked.replace(/\. .*$/u, "")}`}
           </Text>
         </span>
         {resume === undefined ? null : <ResumeButton machineId={resume} />}
@@ -104,6 +108,11 @@ export function AttentionLine({
         {onBilling === undefined ? null : (
           <Button variant="link" onClick={onBilling}>
             Billing
+          </Button>
+        )}
+        {onModels === undefined ? null : (
+          <Button variant="link" onClick={onModels}>
+            AI &amp; models
           </Button>
         )}
         {onAddMachine === undefined ? null : (

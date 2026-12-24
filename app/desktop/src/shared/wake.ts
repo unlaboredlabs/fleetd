@@ -1,6 +1,6 @@
 // The bot in the reply's place (W792, W852, W949): from the moment you send, and for as long as its lead works, the bot
 // itself stands at the chat's end with one quiet line beside it: what the lead does now in plain words
-// ("Editing index.html", workingLine), never anonymous dots and no clock. It goes when the lead's turn ends,
+// ("Editing index.html", workingLine), never anonymous dots, and a clock only past a minute of nothing but thinking. It goes when the lead's turn ends,
 // or when the lead is idle after a turn that ended since your message (a quiet turn; the hub's chat state says when,
 // leadIdleAt), and comes back as soon as the lead works again. While
 // the lead can't take your message it says why in one plain line instead (its machine offline, its usage paused, not
@@ -22,8 +22,8 @@ export type Wake =
   /** Its tries failed: why, and when it is tried again by itself; `freeAt`, when fleetd's computers start again after
    * their account's limit refused it. */
   | { readonly phase: "failed"; readonly reason: string; readonly retryAt: number | undefined; readonly freeAt?: number }
-  /** Started, its lead thinks, or works before it writes. */
-  | { readonly phase: "thinking" }
+  /** Started, its lead thinks, or works before it writes; since when it does nothing else, hub epoch ms. */
+  | { readonly phase: "thinking"; readonly since?: number }
   /** At work; `retry`: Claude isn't serving its calls, and its claude has retried since then (hub epoch ms), why in
    * the tracker's words ("overloaded", a status, an error), and when the node tries again (`at`, hub epoch ms) while it
    * waits to. */
@@ -102,6 +102,9 @@ export const MACHINE_OFFLINE_LINE = "No machine is online.";
  */
 export const CONNECT_MODEL_LINE = "Connect a model to start";
 
+/** The hub's words when an endpoint is added but none of its models is on (placement.ts NO_MODEL_ON). */
+const NO_MODEL_ON_LINE = "No model is switched on";
+
 /** Whether a held reason is the hub's no-model one, which Connect answers. */
 export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
 
@@ -114,6 +117,8 @@ export const SLOW_MS = 30_000;
 export const STIR_MS = 900;
 /** Past this of Claude's retries, the bot says in a plain line that Claude isn't answering and the lead retries. */
 export const RETRY_SAID_MS = 20_000;
+/** Past this of nothing but thinking, the line says for how long: a slow model at work doesn't read as a stuck one. */
+export const THINKING_SAID_MS = 60_000;
 /** Past this, a lead idle since before your message never started on it: the bot says so, and what to do. */
 export const START_STALE_MS = 10 * 60_000;
 
@@ -187,7 +192,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
       const at = ms(a.retryAt);
       return { phase: "working", ...(i.activitySince === undefined ? {} : { retry: { reason: a.reason, since: i.activitySince, ...(at === undefined ? {} : { at }) } }) };
     }
-    return a === undefined || a.kind === "thinking" || a.kind === "planning" ? { phase: "thinking" } : { phase: "working" };
+    return a === undefined || a.kind === "thinking" || a.kind === "planning" ? { phase: "thinking", ...(a === undefined || i.activitySince === undefined ? {} : { since: i.activitySince }) } : { phase: "working" };
   }
   if (waiting) {
     if (i.blocked !== undefined) return { phase: "held", reason: i.blocked };
@@ -256,10 +261,14 @@ export const turnClock = (ms: number): string => {
 
 /**
  * The working row's words while the lead is at its turn: its step in plain words (`doing`, shared/steps.ts
- * activityLabel), else "Thinking", "Writing" or "Working". Undefined in any other phase: wakeWords says those.
+ * activityLabel), else "Thinking" (with `count`, the time so far, past THINKING_SAID_MS), "Writing" or "Working".
+ * Undefined in any other phase: wakeWords says those.
  */
-export const workingLine = (w: Wake, doing: string | undefined): { readonly words: string; readonly count?: string } | undefined => {
+export const workingLine = (w: Wake, doing: string | undefined, nowMs: number): { readonly words: string; readonly count?: string } | undefined => {
   if (!atWork(w)) return undefined;
+  if (w.phase === "thinking" && (doing === undefined || doing === "Thinking") && w.since !== undefined && nowMs - w.since >= THINKING_SAID_MS) {
+    return { words: "Thinking", count: waited(nowMs - w.since) };
+  }
   return { words: w.phase === "writing" ? writingWords(w.words) : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working")) };
 };
 
@@ -484,6 +493,9 @@ export const heldWords = (why: {
   readonly companies?: readonly { connected: boolean }[] | undefined;
 }): string | undefined => {
   if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}.`;
+  // Whole, with where to switch one on: the phone has nothing else that says it.
+  const off = why.leadWaiting ?? why.blocked;
+  if (off?.startsWith(NO_MODEL_ON_LINE) === true) return off.match(/^.+?\. .+?[.](?=\s|$)/u)?.[0] ?? off;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);

@@ -46,6 +46,9 @@ A model needs to call tools and to read at least 32,000 tokens at once. If the e
 reads, its page asks before you switch it on. If the endpoint doesn't say which reasoning levels it takes, switch on the
 ones it does.
 
+The first message to a bot is about 20,000 tokens: use a GPU or a hosted model. On a CPU alone, reading it can take
+longer than the 10 minutes of silence after which fleetd stops a turn.
+
 Then pick a model for **Leads** or **Agents** as on [Models and agent limits](/docs/models#picks). The menus list each
 endpoint's models under its name, so the same model on two endpoints is two entries. **Leads** on Auto runs on
 one of them only when no model of Claude, Google Antigravity, OpenAI or Grok Build is on. On the phone you can pick

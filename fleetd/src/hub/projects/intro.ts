@@ -48,7 +48,7 @@ export async function startIntro(hub: Hub, r: ProjectRef, hello: Hello, waitForR
     });
     const out = await leads(hub).autoStart(r, text);
     if (out.kind === "held" && !again) {
-      const detail = leads(hub).blocker() === "model" ? "Connect a model and I’ll start." : "The lead will say hello as soon as it can start.";
+      const detail = leads(hub).noModel(r) ? "Switch on a model and I’ll start." : leads(hub).blocker() === "model" ? "Connect a model and I’ll start." : "The lead will say hello as soon as it can start.";
       chat(hub).activity(r, { kind: "lead", label: "Waiting to start intro", detail });
     }
   } catch (error) {

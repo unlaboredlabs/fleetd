@@ -4230,6 +4230,11 @@
           "type": "string"
         },
         {
+          "const": "switch_on_model",
+          "description": "An endpoint is added but none of its models is on: AI & models switches one on.",
+          "type": "string"
+        },
+        {
           "const": "connect_github",
           "description": "No GitHub access to its repo: Connect GitHub.",
           "type": "string"
