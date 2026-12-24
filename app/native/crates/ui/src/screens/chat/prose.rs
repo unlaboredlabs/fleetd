@@ -238,7 +238,7 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
             }
             Mark::Code => spans.push(span.mono().size(style.size * 0.87).bg(ink.code, 3.0)),
             // Its link draws it.
-            Mark::Name => {}
+            Mark::Name | Mark::Word => {}
         }
     }
     let line = ink.link.alpha(0.4);
@@ -248,6 +248,9 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
         if whose(r, Mark::Name) {
             let span = Span::new(r.start, r.end).weight(500.0);
             spans.push(span.bg(ink.text.alpha(0.07), 2.0));
+            continue;
+        }
+        if whose(r, Mark::Word) {
             continue;
         }
         let span = Span::new(r.start, r.end).color(ink.link).underline(line);
@@ -276,7 +279,7 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
             let link = Link::new(r.clone(), to.clone());
             out = out.link(if whose(r, Mark::Named) {
                 link.hover(LinkPaint::new().bg(ink.text.alpha(0.06)))
-            } else if whose(r, Mark::Name) {
+            } else if whose(r, Mark::Name) || whose(r, Mark::Word) {
                 link.hover(LinkPaint::new().bg(ink.text.alpha(0.13)))
             } else {
                 link.hover(LinkPaint::new().underline(ink.link)).href(to.clone())
@@ -308,6 +311,14 @@ fn follow(s: &mut State, to: &str, tx: &mut Tx) {
     if let Some(Named::Bot(bot)) = names::named(to) {
         tx.instant();
         return s.open_chat(bot, None);
+    }
+    if let Some(bot) = s.open.clone()
+        && screens::plan::owned(s, to).is_some()
+    {
+        return match screens::plan::file(s, to).cloned() {
+            Some(file) => screens::files::open_sent(s, &bot, &file, tx),
+            None => screens::plan::show_decision(s, &bot, to, tx),
+        };
     }
     let pull = match to.strip_prefix('#') {
         Some(number) => number.parse().ok().map(|n| (String::new(), n)),

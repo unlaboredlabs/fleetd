@@ -17,8 +17,10 @@ pub enum Mark {
     /// Someone the message names, or me.
     Named,
     Me,
-    /// What an agent's or an order's id is called; its link opens it.
+    /// What an agent's or an order's id or a file's is called; its link opens it.
     Name,
+    /// A decision's id: a word like the others until the pointer is on it.
+    Word,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -40,7 +42,7 @@ impl Words {
             code || self.links.iter().any(|(o, _)| within(o))
         };
         let found = refs::split(all).into_iter().filter_map(|part| match part {
-            refs::Part::Id(kind, id) if kind.named() => {
+            refs::Part::Id(kind, id) if kind.named() || kind.owned() => {
                 let at = id.as_ptr() as usize - all.as_ptr() as usize;
                 let range = at..at + id.len();
                 name(id).filter(|_| !taken(&range)).map(|n| (range, n))
@@ -74,7 +76,9 @@ impl Words {
         for r in ranges.chain(self.links.iter_mut().map(|(r, _)| r)) {
             *r = moved(r.start)..moved(r.end);
         }
-        self.marks.extend(put.iter().map(|(r, _)| (r.clone(), Mark::Name)));
+        // A decision goes by its id alone, so it stays a word.
+        let mark = |id: &str| if id.starts_with('D') { Mark::Word } else { Mark::Name };
+        self.marks.extend(put.iter().map(|(r, id)| (r.clone(), mark(id))));
         self.links.extend(put);
         self.text = text;
     }
