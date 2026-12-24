@@ -16,14 +16,16 @@ it("gives every recorded kind a part, but the two where nothing ran", () => {
   for (const part of TIME_PART_IDS) expect(partKinds(part), part).not.toEqual([]);
 });
 
-it("keeps review, CI, conflicts and waiting to merge apart", () => {
-  const got = ms([cat("pipeline", 100, ["change.review", 40], ["change.ci", 30], ["change.rebase", 5], ["change.blocked", 5], ["change.queue", 12], ["change.merge", 8])]);
-  expect(got).toEqual({ review: 40, ci: 30, conflicts: 5, merge: 25 });
+it("keeps review, CI, conflicts, held changes and waiting to merge apart", () => {
+  const got = ms([cat("pipeline", 120, ["change.review", 40], ["change.ci", 30], ["change.rebase", 5], ["change.blocked", 5], ["change.queue", 12], ["change.held", 20], ["change.merge", 8])]);
+  expect(got).toEqual({ review: 40, ci: 30, conflicts: 5, held: 20, merge: 25 });
   // Bringing a PR up to date is routine: every PR passes through it, conflict or not.
   expect(ms([cat("pipeline", 36, ["change.rebase", 36])])).toEqual({ merge: 36 });
   expect(partKinds("review")).toEqual(["change.review"]);
   expect(partKinds("reviewing")).toEqual(["change.reviewing"]);
   expect(partKinds("fixing")).toEqual(["change.fixing"]);
+  expect(partKinds("held")).toEqual(["change.held"]);
+  expect(TIME_PARTS.held).toEqual({ heading: "Waiting", label: "Held changes" });
   expect(partKinds("ci")).toEqual(["change.ci", "ci.check", "ci.queue"]);
 });
 

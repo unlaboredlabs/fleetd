@@ -46,6 +46,7 @@ export const KINDS: [kind: SpanKind, code: number, cat: Category][] = [
   ["intake.route", 58, "pipeline"],
   ["change.reviewing", 59, "pipeline"],
   ["change.fixing", 62, "pipeline"],
+  ["change.held", 63, "pipeline"],
   ["idle", 60, "idle"],
   ["gap", 61, "idle"],
 ];

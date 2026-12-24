@@ -171,6 +171,8 @@ export interface TrainHost {
   clipLink?(taskId: string): string | undefined;
   /** A review decision may need a bot's first lead; ordinary train events never start one. */
   wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, notice?: string | ReviewLimitNotice): Promise<void>;
+  /** Newest timestamp strictly after `sinceMs` when the project's lead wrote a chat note naming PR `prNumber`/`prUrl`. */
+  leadNoteAfter?(projectRef: ProjectRef, prNumber: number, prUrl: string, sinceMs: number): number | undefined;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */

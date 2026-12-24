@@ -275,6 +275,8 @@ const cases: Record<keyof Client, Case> = {
   ],
   removeLabel: [(h) => h.removeLabel(repo, 7, "keep"), undefined, d, labels, ["PUT " + P + "/labels", { version: 6, items: [] }]],
   labelledPulls: [(h) => h.labelledPulls(repo, "keep"), [7], [R + "/pulls/?state=open", page({ ...listItem, number: 8, labels: [] }, listItem)]],
+  labelActor: [(h) => h.labelActor?.(repo, 7, "keep"), undefined],
+  pullComments: [(h) => h.pullComments?.(repo, 7, 0), [{ atMs: time, body: "why" }], comments],
   pullEvents: [(h) => h.pullEvents(repo, 7, 0), undefined],
   recentPulls: [(h) => h.recentPulls(repo), { pulls: [], more: false }],
   addedFiles: [(h) => h.addedFiles(repo, 7), ["a.ts"], ...prFiles],

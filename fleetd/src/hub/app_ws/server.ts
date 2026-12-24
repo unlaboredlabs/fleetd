@@ -22,7 +22,7 @@ import { timedCall } from "../timings/index.ts";
 import { newRid } from "../../shared/timing.ts";
 import { register as registerLive } from "./live/index.ts";
 import { events } from "../store/events.ts";
-import { REVIEW_SPLIT, unsplitInput, unsplitOutput } from "../time/review_split.ts";
+import { HELD_TIME, REVIEW_SPLIT, unheldInput, unheldOutput, unsplitInput, unsplitOutput } from "../time/review_split.ts";
 import type { Updates } from "../update/index.ts";
 import { eventFor } from "./visible.ts";
 
@@ -107,6 +107,8 @@ export class AppConn {
   deflate = false;
   /** Whether the app reads a review's time split in two (time/review_split.ts). */
   reviewSplit = false;
+  /** Whether the app reads held changes apart from `change.queue` (time/review_split.ts). */
+  heldTime = false;
   closed = false;
   /** The event stream: where it is, and whether it rides the push or reads its backlog. */
   stream: { cursor: number; live: boolean; generation: number } | undefined;
@@ -377,6 +379,7 @@ export class AppWs {
     conn.key = key;
     conn.caller = caller;
     conn.reviewSplit ||= features.includes(REVIEW_SPLIT);
+    conn.heldTime ||= features.includes(HELD_TIME);
     const deflate = !conn.deflate && features.includes(APP_DEFLATE);
     conn.deflate ||= deflate;
     this.write(conn, JSON.stringify({ t: "ready", protocol: PROTOCOL_VERSION, version: VERSION, features: APP_FEATURES }));
@@ -539,9 +542,14 @@ export class AppWs {
     void (async () => {
       let frame: Record<string, unknown>;
       try {
-        const asked = conn.reviewSplit ? input : unsplitInput(tool, input);
+        let asked = conn.reviewSplit ? input : unsplitInput(tool, input);
+        if (!conn.heldTime) asked = unheldInput(tool, asked);
         const result = await timedCall(this.hub, rid, tool, () => (this.tools as Registry).call(this.hub, caller, tool, asked));
-        if ("output" in result) frame = { t: "result", id, output: conn.reviewSplit ? result.output : unsplitOutput(tool, result.output) };
+        if ("output" in result) {
+          let out = conn.reviewSplit ? result.output : unsplitOutput(tool, result.output);
+          if (!conn.heldTime) out = unheldOutput(tool, out);
+          frame = { t: "result", id, output: out };
+        }
         else if (result.error.kind === "tool") frame = errorFrame(result.error.error, id);
         else if (result.error.kind === "unknown") {
           frame = errorFrame(new ToolError("not_found", `No tool ${tool}.`, "Use a tool name from the workspace's MCP tool list."), id);
