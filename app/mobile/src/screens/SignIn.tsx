@@ -21,6 +21,7 @@ import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
 import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
+import { useTypedCard } from "../ui/typing";
 import { errorWords } from "./manage/parts";
 import { codeOnly, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
 import { totpKeyProblem } from "./vault/totp";
@@ -122,6 +123,7 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   const input = item.secureInput;
   const open = useHubSelect((s) => item.state === "open" && (s.requests === undefined || s.requests.some((r) => r.requestId === item.requestId)));
   const skips = useHubSelect((s) => skipShown(s.hub));
+  const typed = useTypedCard();
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState<"save" | "skip">();
   const [done, setDone] = useState<string>();
@@ -132,10 +134,8 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
     if (over) setValue("");
   }, [over]);
   const sealTo = useHubSelect((s) => sealKey(item, s.machines));
-  const [, sinkKind, machineId, order] = /^(\w+):([^:]+):(.*)$/u.exec(item.sink) ?? [];
+  const machineId = /^\w+:([^:]+):/u.exec(item.sink)?.[1];
   const machine = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
-  // Kept with one order's variables: its agents get it, and it goes when the order closes.
-  const orderTitle = useHubSelect((s) => (sinkKind === "order" ? s.orders.find((o) => o.workstreamId === order)?.title : undefined));
   const send = async () => {
     const sealed = sealTo === undefined ? undefined : sealEach(value, [{ machineId: "workspace", boxPubKey: sealTo }], getRandomBytes)[0]?.sealed;
     if (sealed === undefined || value === "" || busy !== undefined) return;
@@ -168,7 +168,7 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   };
   const path = /^(?:env|file):[^:]+:(\/.*)$/u.exec(item.sink)?.[1];
   return (
-    <View style={ask.ask}>
+    <View ref={typed.card} style={ask.ask}>
       <AskHead who={who} picture={picture} at={at}>
         {input === undefined ? <>needs a secret{machine === undefined ? null : <> on <Name text={machine} /></>}</> : <>needs your <Quote text={input.label} /> for <Quote text={input.site.name} /></>}
       </AskHead>
@@ -177,9 +177,7 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
         bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
         foot={
           <View style={[styles.foot, { backgroundColor: t.fillQuiet }]}>
-            {input !== undefined ? null : sinkKind === "order" ? (
-              <Fact>For the agents of {orderTitle === undefined ? "one order" : <Quote text={orderTitle} />}, until it closes</Fact>
-            ) : (
+            {input !== undefined || item.sink.startsWith("order:") ? null : (
               <Text style={[ask.mono, { color: t.secondary }]}>
                 <Exact text={path ?? item.name} ltr />
               </Text>
@@ -194,6 +192,7 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
                   </Text>
                 )}
                 <TextInput
+                  {...typed.input}
                   style={[type.body, styles.secret, { color: t.label }]}
                   value={over ? "" : value}
                   onChangeText={setValue}

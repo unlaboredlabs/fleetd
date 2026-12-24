@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { invalidateArtifacts, peekArtifact, readArtifact, touchesArtifacts } from "./api";
-import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, FENCE, first, linkOf, loadsOnly } from "./model";
+import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, first, linkOf, loadsOnly, rowLine } from "./model";
 
 
 
@@ -100,5 +100,14 @@ describe("artifacts cache & event filtering", () => {
     expect(calls).toBe(1);
     invalidateArtifacts(hub as never, p);
     expect(peekArtifact(hub as never, p, "rep")).toBeUndefined();
+  });
+});
+
+describe("a report's line", () => {
+  it("says no file type, nor that the lead made it, which the chat is with anyway", () => {
+    const report = { name: "week", title: "Week 52", format: "html", version: 1, by: "Lead", at: "2026-12-24T10:00:00.000Z" } as const;
+    expect(rowLine(report as never, "10:00")).toBe("10:00");
+    expect(rowLine({ ...report, version: 2, by: "Fix the totals" } as never, "10:00")).toBe("10:00, Version 2, Fix the totals");
+    expect(cardLine(report as never)).toBe("Report");
   });
 });

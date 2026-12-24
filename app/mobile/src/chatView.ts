@@ -816,6 +816,18 @@ export const offsetTo = (y: number, length: number, viewPosition: number, visibl
  */
 export const olderOffset = (y: number, length: number, room: number, height: number): number => Math.max(0, Math.min(y + room * 0.85, length - height));
 
+/**
+ * Where to scroll the upside-down thread from `y` so a card typed in shows between its bar and its composer (`room`, on
+ * the screen as the card is): the card's end, its answers, over the composer, but never the field above the bar.
+ * Undefined where it shows already; never past `newest`, the thread's newest end.
+ */
+export const typedOffset = (y: number, newest: number, card: { readonly field: number; readonly end: number }, room: { readonly top: number; readonly end: number }): number | undefined => {
+  const over = card.field - room.top;
+  const up = over < 0 ? over : Math.max(0, Math.min(card.end - room.end, over));
+  const to = Math.max(newest, y - up);
+  return Math.abs(to - y) < 1 ? undefined : to;
+};
+
 /** The newest message among the rows on screen: read once seen, as chat apps mark it. */
 export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   let seq: number | undefined;

@@ -9,7 +9,8 @@
 // are taken out of the source, and the first script refuses to make one. The WebView keeps no storage, cookies or
 // files, and loads nothing past the page itself; the only message the app takes from it is such a link, which opens in
 // the browser as a Markdown link does. On iOS its own data store sends every connection to a proxy that goes nowhere
-// (patches/react-native-webview), as the desktop's does: no CSP covers a preconnect.
+// (patches/react-native-webview), as the desktop's does: no CSP covers a preconnect. Android has no such proxy, so there
+// the page shows still, its scripts off (stillPage).
 import { fileSize } from "../../chatView";
 import { artifactTarget, botNamed, kindOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
 
@@ -27,18 +28,17 @@ export interface ArtifactRead {
   readonly versions: readonly ArtifactVersion[];
 }
 
-/** "Markdown", "HTML"; a format a newer hub adds, as it names it. */
-const formatWord = (f: ArtifactFormat): string => (f === "md" ? "Markdown" : f === "html" ? "HTML" : String(f).toUpperCase());
+/** Who made it, where that says something: an agent by its title. The bot's own ("Lead" to the hub) goes without. */
+const madeBy = (by: string): readonly string[] => (by === "Lead" ? [] : [by]);
 
-/** A row's line: its format, who published it, when, and its version once there is more than one. */
-export const rowLine = (v: ArtifactVersion, when: string): string =>
-  [formatWord(v.format), v.by, when, ...(v.version > 1 ? [`Version ${String(v.version)}`] : [])].join(", ");
+/** A row's line: when it was published, its version once there is more than one, and the agent that made it. */
+export const rowLine = (v: ArtifactVersion, when: string): string => [when, ...(v.version > 1 ? [`Version ${String(v.version)}`] : []), ...madeBy(v.by)].join(", ");
 
 /** A file's line: its kind, size and when it was sent. */
 export const fileLine = (f: ChatFile, when: string): string => [kindOf(f.mime), fileSize(f.bytes), when].join(", ");
 
-/** The chat card's line: its format, the version it published once past the first, and who. */
-export const cardLine = (p: ArtifactPublished): string => [formatWord(p.format), ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), p.by].join(", ");
+/** The chat card's line: the version it published once past the first, and the agent that made it. */
+export const cardLine = (p: ArtifactPublished): string => ["Report", ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), ...madeBy(p.by)].join(", ");
 
 /**
  * A link's artifact, version and the chat it is in, or undefined for any other link: the chat `key`'s own, or another
@@ -97,9 +97,18 @@ export const linkedCard = (l: LinkedReport, reports: ReportsState): { title: str
   return { title: newest.title, format: newest.format, line: linkedLine(newest, l.version) };
 };
 
-/** A linked report's card line: its format, the version the link named (else the newest past its first), and who. */
+/** A linked report's card line: the version the link named (else the newest past its first), and the agent that made it. */
 export const linkedLine = (v: ArtifactVersion, named: number | undefined): string =>
-  [formatWord(v.format), ...(named !== undefined ? [`Version ${String(named)}`] : v.version > 1 ? [`Version ${String(v.version)}`] : []), v.by].join(", ");
+  ["Report", ...(named !== undefined ? [`Version ${String(named)}`] : v.version > 1 ? [`Version ${String(v.version)}`] : []), ...madeBy(v.by)].join(", ");
+
+/** A report as a file to hand on: named by its title, a page as .html (with the characters it is in said), Markdown as .md. */
+export const reportFile = (v: Pick<ArtifactVersion, "title" | "format">, content: string): { readonly name: string; readonly mime: string; readonly text: string } => {
+  const html = v.format === "html";
+  const name = v.title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 100).trim() || "Report";
+  // Opened from a folder, a page is read in the computer's own characters unless it names them.
+  const text = html && !/<meta[^>]+charset/iu.test(content) ? content.replace(/^(\s*<!doctype[^>]*>)?/iu, (d) => `${d}<meta charset="utf-8">`) : content;
+  return { name: `${name}.${html ? "html" : "md"}`, mime: html ? "text/html" : "text/markdown", text };
+};
 
 /** What an artifact's page may do: run its own inline scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
@@ -221,6 +230,45 @@ export const artifactPage = (source: string, key: string): string => {
   const head = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width, initial-scale=1">${first(key)}`;
   const doctype = /^\s*<!doctype[^>]*>/iu.exec(html)?.[0];
   return doctype === undefined ? `<!doctype html>${head}${html}` : `${doctype}${head}${html.slice(doctype.length)}`;
+};
+
+/** What the still page's own host may do: run its one script, by its nonce, and draw what the page holds. No connection. */
+const stillCsp = (nonce: string): string =>
+  ["default-src 'none'", `script-src 'nonce-${nonce}'`, "style-src 'unsafe-inline'", "img-src data:", "font-src data:", "media-src data:", "connect-src 'none'", "frame-src 'none'", "worker-src 'none'", "form-action 'none'", "base-uri 'none'"].join("; ");
+
+/** Tags that reach out without a script: `<link>` (a preconnect, which no CSP covers), `<meta>` (a refresh), `<base>`, frames. */
+const REACHING_TAG = /<(?=(?:link|meta|base|iframe|frameset|frame|object|embed|portal|fencedframe)(?:[\t\n\f\r />]|$))/giu;
+
+/** Whether the page has scripts of its own, which a still page leaves out. */
+export const hasScripts = (source: string): boolean => /<script[\s/>]/iu.test(source);
+
+/**
+ * The page as Android shows it: still, its own scripts off. Android's web view has no proxy to nowhere to send every
+ * connection to, as iOS's has, and a script can always add a preconnect; so the page stands in a frame without scripts,
+ * and can't navigate, submit, or reach the app. Around it is a host of fleetd's own, whose policy the frame inherits and
+ * whose one script takes a person's tap on a link: a #fragment scrolls to its place, a web link goes to the app with the
+ * host's `key`. The tags that reach out by themselves are taken out of the source.
+ */
+export const stillPage = (source: string, key: string): string => {
+  const page = `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off">${source.replace(/^\s*<!doctype[^>]*>/iu, "").replace(REACHING_TAG, "<!")}`;
+  const attribute = page.replace(/&/gu, "&amp;").replace(/"/gu, "&quot;");
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${stillCsp(key)}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;border:0;width:100%;height:100%;background:#fff}</style><iframe sandbox="allow-same-origin" srcdoc="${attribute}"></iframe><script nonce="${key}">(() => {
+  const frame = document.querySelector("iframe");
+  const listen = () => {
+    const page = frame.contentDocument;
+    page.addEventListener("click", (e) => {
+      const a = e.target?.closest?.("a[href]");
+      if (!a) return;
+      e.preventDefault();
+      const href = a.getAttribute("href");
+      if (!href.startsWith("#")) return window.ReactNativeWebView.postMessage(JSON.stringify({ ${ARTIFACT_LINK}: a.href, key: "${key}" }));
+      const id = decodeURIComponent(href.slice(1));
+      (page.getElementById(id) ?? page.getElementsByName(id)[0])?.scrollIntoView({ behavior: "smooth" });
+    }, true);
+  };
+  if (frame.contentDocument?.readyState === "complete" && frame.contentDocument.URL === "about:srcdoc") listen();
+  else frame.addEventListener("load", listen, { once: true });
+})();</script>`;
 };
 
 /** The web link a WebView message names when it carries the page's `key`; undefined for any other message. */

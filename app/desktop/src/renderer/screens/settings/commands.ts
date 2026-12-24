@@ -70,7 +70,7 @@ const pages: Command[] = [
   {
     id: "go:settings.devices",
     title: "Your devices",
-    detail: "Account: the devices signed in as you, and Pair a phone",
+    detail: "Account: the devices signed in as you, and Open on your phone",
     group: "settings",
     keywords: ["phone", "pair", "qr", "mobile", "devices"],
     run: () => go(tabHref("devices")),

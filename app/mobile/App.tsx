@@ -40,7 +40,7 @@ import { cloudDomain } from "../desktop/src/shared/accounts";
 import { WORKSPACE_DELETED } from "../desktop/src/shared/hub";
 import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
-import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
+import { noCloud, pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
@@ -58,6 +58,7 @@ import { Session } from "./src/session";
 import type { Key, State } from "./src/store";
 import { onHome, openChatKey, splitOf } from "./src/split";
 import { devicesStack, tapGoesNowhere, tappedStack } from "./src/tapped";
+import { searchColors } from "./src/ui/searchColors";
 import { navigationTheme, type, useTheme, type Palette } from "./src/theme";
 import { appShown } from "./src/ui/beingLife";
 import { haptics } from "./src/ui/haptics";
@@ -256,7 +257,11 @@ export default function App() {
     // Open on your phone's link, from fleetd.sh's page the phone's Camera opened: the welcome signs in with it, asked
     // first, as anyone can send one. A phone already in a workspace says where to sign out first.
     if (isPhoneLink(link)) {
-      if (cloud === null) return handled();
+      if (cloud === null) {
+        const { title, message } = noCloud(Platform.OS === "ios");
+        Alert.alert(title, message);
+        return handled();
+      }
       if (paired !== null) {
         Alert.alert(`Connected to ${paired.hubName}`, "To sign in with another account, first sign out in Settings.");
         return handled();
@@ -872,7 +877,7 @@ function ChatsHome({ beside = false }: { beside?: boolean }) {
           +, filters button and search field, which only a view around the navigator hears. */}
       <View style={styles.fill} onTouchStart={swiped.touched}>
         <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: t.bg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.bg } }) }}>
-          <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: searchBar, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
+          <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: { ...searchBar, ...searchColors(t) }, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
         </ChatsStack.Navigator>
       </View>
     </SwipeGroup>

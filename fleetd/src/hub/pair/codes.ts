@@ -137,7 +137,7 @@ export class PairCodes {
     return this.insert(name, role, undefined);
   }
 
-  /** The same, for one more device of `person` (the app's Pair a phone): the key it mints is theirs. */
+  /** The same, for one more device of `person` (the app's Open on your phone): the key it mints is theirs. */
   createFor(person: PersonId, role: Role): MintedCode {
     return this.insert(undefined, role, person);
   }

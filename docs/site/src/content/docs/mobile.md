@@ -3,26 +3,30 @@ title: Phone app
 description: Use the fleetd phone app to monitor coding agents, chat with a lead, answer approvals and take over a browser or desktop.
 ---
 
-[Get fleetd on the App Store](https://apps.apple.com/us/app/fleetd/id6828359033) or [build it yourself](#build).
+[Get fleetd on the App Store](https://apps.apple.com/us/app/fleetd/id6828359033). Android isn't in a store yet: you can
+[build it yourself](#build), for a workspace you run yourself.
 
 The phone app shows your bots with what needs you on top, their chats as the lead writes, and approvals you answer
 from their card. Secrets, people and most workspace settings stay in the desktop app.
 
-## Sign in with a QR code {#qr}
+## Open it on your phone {#qr}
 
 On fleetd cloud, sign the phone in from the web or desktop app, with no email and no code:
 
 1. In the web or desktop app, click your picture at the sidebar's foot and choose **Open on your phone**. It shows a QR code.
+   **Settings › Account** has the same button beside **Your devices**.
 2. In the phone app, tap **Scan QR Code** and point the camera at it. Or point the phone's own Camera at it and tap
    **Open in fleetd**.
 
 The code works once, for two minutes; a new one takes its place while the dialog stays open. The phone becomes a device of
 its own: sign it out in **Settings › Account › Your devices** on the web or desktop.
 
-## Pair it {#pair}
+## Pair it with your own workspace {#pair}
 
-1. In the desktop app, open **Settings › Account** and click **Pair a phone**. Or run `fleetd pair` on the workspace.
-   Either shows a QR code.
+On a workspace you run yourself:
+
+1. In the desktop app, click your picture and choose **Open on your phone**. Or run `fleetd pair` on the workspace's
+   machine. Either shows a QR code.
 2. In the phone app, tap **Scan QR Code** and point the camera at it.
 
 No camera? Tap **Enter Code Manually**, enter the workspace's address (such as `http://devbox:4790`) and the code, then tap
@@ -78,7 +82,11 @@ To open a screen of your own, tap **New Screen** on the bot's page. **End Screen
 ## Artifacts {#artifacts}
 
 A report the lead links in a message shows as a card under it; tap it to read. **Artifacts** on the bot's page lists them all, with the
-files sent in the chat. HTML reports open on an iPhone only for now.
+files sent in the chat. On Android an HTML report shows
+without its buttons and moving parts.
+
+To hand a report on, tap **Share** at its top: you can print, save or send it as a file. On Android, **Save a copy** puts the
+file in a folder you pick.
 
 ## Share into a chat {#share}
 

@@ -23,7 +23,7 @@ const CHOICES: ReadonlyArray<Omit<FilterChoice, "subtitle">> = [
   { id: "archived", title: "Archived", symbol: "archivebox" },
 ];
 
-/** The filters menu, in its order: Unread counts its chats, Needs You the chats with an approval waiting. */
+/** The filters menu, in its order: Unread counts its chats, Needs You the chats that wait on you. */
 export const filterChoices = (counts: { readonly unread: number; readonly needsYou: number }): readonly FilterChoice[] =>
   CHOICES.map((c) => {
     const n = c.id === "unread" ? counts.unread : c.id === "needsYou" ? counts.needsYou : 0;

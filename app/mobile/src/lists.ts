@@ -75,6 +75,17 @@ export const mine = (r: HumanRequest, me: string | undefined): boolean => r.for 
 export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undefined): boolean =>
   chat?.needsYou === true && (chat.needsYouFor === undefined || me === undefined || chat.needsYouFor.includes(me));
 
+/**
+ * Whether a chat waits on you, the one answer for all that says so: its row's place, line and dot, the Needs You filter
+ * and its count, the chat's header, the bot and its page. A request open for you counts from the moment it is known,
+ * before the chat's own state says so.
+ */
+export const needsMe = (s: Pick<State, "chatStates"> & Partial<Pick<State, "requests" | "me">>, key: Key): boolean =>
+  waitsOnMe(s.chatStates[key], s.me) || (s.requests?.some((r) => r.state === "open" && keyOf(r.projectRef) === key && mine(r, s.me)) ?? false);
+
+/** The same for a row, whose `want` was made by that rule. */
+export const rowNeedsMe = (r: Pick<Row, "want">): boolean => r.want !== undefined;
+
 interface OpenBucket {
   readonly approvals: HumanRequest[];
   readonly signIns: HumanRequest[];
@@ -266,8 +277,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
   const waits = (r: Row): boolean => r.approvals > 0 || cardOpen(s.chatStates[r.key], s.me);
   const shown = rows.filter((r) => !r.archived || waits(r));
   return {
-    needsYou: shown.filter((r) => r.want !== undefined),
-    chats: shown.filter((r) => r.want === undefined),
+    needsYou: shown.filter(rowNeedsMe),
+    chats: shown.filter((r) => !rowNeedsMe(r)),
     archived: rows.filter((r) => r.archived && !waits(r)),
   };
 };
@@ -287,8 +298,8 @@ export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "stat
   });
 
 /**
- * The chats list's filters, as chat apps' folders: everything, what you haven't read, the chats with an approval
- * waiting for you, the pinned ones, and the archived ones, which are in none of the others.
+ * The chats list's filters, as chat apps' folders: everything, what you haven't read, the chats that wait on you
+ * (a question, an approval, a secret), the pinned ones, and the archived ones, which are in none of the others.
  */
 export type Filter = "all" | "unread" | "needsYou" | "pinned" | "archived";
 
@@ -328,7 +339,7 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
     a.lastSeq === b.lastSeq);
 
 /** A chat that waits on you floats above the rest, pinned ones too: answering it is what the phone is for. */
-const waitingFirst = (a: Row, b: Row): number => Number(b.want !== undefined) - Number(a.want !== undefined);
+const waitingFirst = (a: Row, b: Row): number => Number(rowNeedsMe(b)) - Number(rowNeedsMe(a));
 
 /**
  * The chats list, as chat apps keep it: one list, the chats that wait on you on top, then the pinned ones in the
@@ -360,9 +371,9 @@ export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: F
     case "all":
       return rows;
     case "unread":
-      return rows.filter((r) => r.unread > 0 || r.markedUnread || r.want !== undefined);
+      return rows.filter((r) => r.unread > 0 || r.markedUnread || rowNeedsMe(r));
     case "needsYou":
-      return rows.filter((r) => r.approvals > 0);
+      return rows.filter(rowNeedsMe);
     case "pinned":
       return rows.filter((r) => r.pinned);
     case "archived":

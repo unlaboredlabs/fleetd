@@ -11,6 +11,7 @@ import { ActionSheetIOS, ActivityIndicator, Alert, Platform, Pressable, RefreshC
 import { shallowEqual, useHubSelect, useSession } from "../../hubContext";
 import { refOf } from "../../store";
 import { shape, space, type, useTheme } from "../../theme";
+import { searchColors } from "../../ui/searchColors";
 import { haptics } from "../../ui/haptics";
 import { HoldMenu } from "../../ui/HoldMenu";
 import type { MenuItem } from "../../ui/Menu";
@@ -75,7 +76,7 @@ export function Vault() {
         onChangeText: (e) => setQuery(e.nativeEvent.text),
         onCancelButtonPress: () => setQuery(""),
         onFocus: swipes.close,
-        tintColor: t.accent,
+        ...searchColors(t),
       },
       ...(Platform.OS === "ios"
         ? {
