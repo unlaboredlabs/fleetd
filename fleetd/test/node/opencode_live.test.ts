@@ -1,7 +1,7 @@
 // The pinned OpenCode as fleetd runs it (runner/host/{opencode,opencode_relay,session}.ts) on a stand-in endpoint, for
 // each kind of endpoint. Run with OPENCODE_TEST_BIN=/absolute/path/to/the/pinned/opencode: no key, no real endpoint, no
 // setting of this machine's.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { marker } from "../../src/node/runner/host.ts";
@@ -29,9 +29,9 @@ const KINDS: EndpointKind[] = ["chat", "responses", "messages"];
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
 async function until(check: () => boolean, what: string, ms = 20_000): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
     await Bun.sleep(5);
   }
 }
@@ -165,6 +165,20 @@ for (const kind of KINDS) {
       expect((await run.turn("r4", "/init AGAIN")).outcome).toEqual({ Completed: { text: "Again." } });
     }), 60_000);
 }
+
+for (const kind of KINDS) live(`${kind}: a long thought and a slowly written answer tell now and then that the model is at work`, () => {
+  let at = Date.now();
+  const each = async () => {
+    setSystemTime((at += 61_000));
+    await Bun.sleep(20);
+  };
+  return on(kind, () => ({ text: "Done.", thought: "Hm", each }), {}, async (run) => {
+    expect((await run.turn("r1", "Begin.")).outcome).toEqual({ Completed: { text: "Done." } });
+    const told = run.of("Usage");
+    expect(told.length).toBeGreaterThan(0);
+    expect(new Set(told.map((u) => u.run_id))).toEqual(new Set(["r1"]));
+  }).finally(() => setSystemTime());
+}, 60_000);
 
 for (const kind of KINDS) live(`${kind}: a key the endpoint repeats is in no file or event of the session, however it is cut`, async () => {
   for (const key of ["MxVqZcAb", "marigold", "test-key", "1234", KEY]) {

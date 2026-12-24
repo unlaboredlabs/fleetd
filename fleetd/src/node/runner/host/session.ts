@@ -26,7 +26,7 @@ import { nowIso } from "../../util.ts";
 import { dedupe, signal, statOf, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
-import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
+import type { PermissionDecision, RunUsage, SendMode } from "../../../shared/sessions.ts";
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
@@ -316,14 +316,14 @@ export async function startSession(program: string, given: string[], sessionId: 
     } catch {}
     return undefined;
   } : undefined;
-  const opencode = spec?.opencode ? opencodeRelay(spec.opencode, masker, maskHome ? () => connectionKey(maskHome, spec.opencode!.connection.id) : undefined) : undefined;
+  let live: Live | undefined;
+  const opencode = spec?.opencode ? opencodeRelay(spec.opencode, masker, maskHome ? () => connectionKey(maskHome, spec.opencode!.connection.id) : undefined, (soFar) => live?.writing(soFar)) : undefined;
   if (opencode) writeSettings(spec as OpencodeSession, opencode);
   const relay = opencode ?? (codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
     : spec?.agent === "grok" && spec.authMethod === "cached_token" ? undefined
     : spec?.agent === "grok" ? grokRelay(spec, env, masker, tags, maskHome ? () => keyFileOf(maskHome, "xai") : undefined)
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
       : claudeRelay(env, liveMask ?? masker, args, tags, record));
-  let live: Live | undefined;
   const monitors = new HostMonitors({
     env,
     marker,
@@ -393,6 +393,7 @@ class Live {
   #claudeWatches = new Map<string, number>();
   #askedLeadInRun = false;
   #ranShell = false;
+  #runId: string | undefined;
   #lastUnpushedHead: string | undefined;
   #unpushedTotal = 0;
 
@@ -459,6 +460,13 @@ class Live {
       this.#armQuiet();
       this.#deliver();
     }, Math.max(0, at - Date.now()));
+  }
+
+  /** The model is still writing its answer: the open run's tokens so far go out, which the hub counts as progress. */
+  writing(usage: RunUsage): void {
+    if (this.#runId === undefined || !this.mapper.hasOpenRun()) return;
+    this.#push([{ Usage: { run_id: this.#runId, usage } }]);
+    this.#deliver();
   }
 
   /** Writes a driver's lines and queues its events. */
@@ -634,6 +642,7 @@ class Live {
   #observeEvent(event: RunnerEvent): void {
     if (typeof event !== "object" || event === null) return;
     if ("RunStarted" in event) {
+      this.#runId = event.RunStarted.run_id;
       this.#askedLeadInRun = false;
       this.#ranShell = false;
       return;

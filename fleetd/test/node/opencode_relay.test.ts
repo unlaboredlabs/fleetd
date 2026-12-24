@@ -1,16 +1,18 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import dns from "node:dns/promises";
 import { modelGone } from "../../src/hub/connections/rules.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
 import { REFUSED } from "../../src/node/runner/opencode_spec.ts";
 import { KIND_PATH, KINDS, saysDollars, type SessionConnection } from "../../src/shared/connections.ts";
+import type { RunUsage } from "../../src/shared/sessions.ts";
 import { type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
 
 const KEY = "sk-marked-key-0123456789";
 const done: (() => void)[] = [];
 afterEach(() => {
   for (const f of done.splice(0)) f();
+  setSystemTime();
 });
 
 const at = (address: string, kind: EndpointKind, over: Partial<SessionConnection> = {}): SessionConnection => ({
@@ -19,10 +21,10 @@ const at = (address: string, kind: EndpointKind, over: Partial<SessionConnection
   ...over,
 });
 
-function setup(kind: EndpointKind, reply: (n: number) => Reply, o: { connection?: Partial<SessionConnection>; key?: () => { value: string; endpoint: string } | undefined; spec?: object; masker?: Masker } = {}) {
+function setup(kind: EndpointKind, reply: (n: number) => Reply, o: { connection?: Partial<SessionConnection>; key?: () => { value: string; endpoint: string } | undefined; spec?: object; masker?: Masker; writing?: (soFar: RunUsage) => void } = {}) {
   const ep = fakeEndpoint(kind, (_, n) => reply(n));
   const connection = at(ep.url, kind, o.connection);
-  const relay = opencodeRelay({ connection, ...o.spec }, o.masker, o.key ?? (() => ({ value: KEY, endpoint: ep.url })));
+  const relay = opencodeRelay({ connection, ...o.spec }, o.masker, o.key ?? (() => ({ value: KEY, endpoint: ep.url })), o.writing);
   done.push(ep.stop, relay.stop);
   const body = (tools = true, text = "hello") => ({ model: "maker/model:free", stream: true, ...(tools ? { tools: [{ type: "function" }] } : {}), messages: [{ role: "user", content: text }] });
   const post = async (path: string = KIND_PATH[kind], b: unknown = body(), headers: Record<string, string> = { authorization: `Bearer ${relay.token}` }) => {
@@ -56,6 +58,30 @@ test("an endpoint without a price gets tokens and no cost", async () => {
   const { relay, post } = setup("chat", () => ({ text: "hi" }), { connection: { model: UNPRICED } });
   await post();
   expect(relay.take()).toEqual({ inputTokens: 800, outputTokens: 20, cacheReadInputTokens: 200, cacheCreationInputTokens: 0 });
+});
+
+/** Each frame comes `ms` after the one before, by the clock. */
+function slowly(ms: number): () => Promise<void> {
+  let at = Date.now();
+  return async () => {
+    setSystemTime((at += ms));
+    await Bun.sleep(10);
+  };
+}
+
+for (const kind of KINDS) test(`${kind}: a model that writes slowly says it is at work, once a minute at most, with the tokens so far`, async () => {
+  const told: RunUsage[] = [];
+  const pieces = ["a", "b", "c", "d", "e", "f"];
+  const { relay, post } = setup(kind, (n) => ({ text: "abcdef", pieces, thought: "Hm", each: slowly(n === 1 ? 1_000 : 40_000) }), { writing: (u) => told.push(u) });
+  await post();
+  expect(told).toEqual([]);
+  await post();
+  // Some eight frames, 40 s apart: every other one is a minute after the last told.
+  expect(told.length).toBeGreaterThanOrEqual(3);
+  expect(told.length).toBeLessThanOrEqual(6);
+  // The first call's, still to be counted at the turn's end.
+  expect(told[0]!.outputTokens).toBeGreaterThanOrEqual(20);
+  expect(relay.take()!.outputTokens).toBe(40);
 });
 
 const UNPRICED = { id: "maker/model:free", name: "M", context: 64_000, images: false, levels: [] };
