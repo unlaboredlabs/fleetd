@@ -42,12 +42,16 @@ fn main() {
     }
     .with_init(move || first(tell))
     // Buttons too, whatever macOS's keyboard navigation setting says, as in today's app.
-    .tab_visits_controls(true);
+    .tab_visits_controls(true)
+    .on_modifiers(ui::shell::modifiers);
+    // A Mac's window draws under its title bar, the lights where today's app has them (its shared/frame.ts).
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(20.0, 16.0));
     let app = desktop::add(app);
     let handle = app.handle();
     app.on_ready(move |window| {
         desktop::ready(window);
-        // The link and the updates start with the first window only.
+        // Once for the program: a Mac's window can close and come back.
         let Some(commands) = commands.take() else {
             return;
         };
