@@ -159,6 +159,11 @@ impl State {
         *self.seen.entry(rows::key(message).to_string()).or_default() += 1;
     }
 
+    /// It wasn't asked to stop after all: it can be again.
+    pub(crate) fn unstopped(&mut self) {
+        self.stopping = false;
+    }
+
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);

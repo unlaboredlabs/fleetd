@@ -526,6 +526,8 @@ pub enum Event {
     Card(approvals::Heard),
     /// What an area of the hub's calls has to say to its screen.
     Heard(calls::Heard),
+    /// The bot's turn goes on: it couldn't be asked to stop, in words to show.
+    NotStopped(BotId, String),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }

@@ -22,6 +22,7 @@ use crate::wire::Shape;
 
 pub mod alerts;
 pub mod approvals;
+pub mod shown;
 #[cfg(test)]
 pub mod trial;
 
@@ -297,6 +298,12 @@ areas! {
     automations: Automations,
     skills: Skills,
     settings: Settings,
+    bots: Bots,
+    models: Models,
+    connections: Connections,
+    vault: Vault,
+    machines: Machines,
+    admin: Admin,
     factory: Factory,
     time: Time,
     screens: Screens,
