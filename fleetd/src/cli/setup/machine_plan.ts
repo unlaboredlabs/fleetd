@@ -323,9 +323,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   const [os, arch] = input.binaryTarget;
   if (facts.platform !== os || facts.arch !== arch) {
     throw new Error(
-      facts.platform === "linux" && facts.arch === "arm64"
-        ? "the machine is linux-arm64, and fleetd has no Linux ARM build yet"
-        : `the machine is ${facts.platform}-${facts.arch} and this fleetd is a ${os}-${arch} build: fleetd has builds for Linux on x64 and macOS on x64 and arm64 only`,
+      `the machine is ${facts.platform}-${facts.arch} and this fleetd is a ${os}-${arch} build: fleetd has builds for Linux and macOS, each on x64 and arm64`,
     );
   }
   if (/\s/.test(facts.home)) throw new Error(`the machine's home (${facts.home}) must not contain spaces`);

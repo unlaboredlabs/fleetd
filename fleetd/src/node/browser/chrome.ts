@@ -13,12 +13,12 @@ import { join } from "node:path";
 import { discard, storageAt } from "../storage.ts";
 import type { Subprocess } from "bun";
 import { Cdp, type Transport } from "./cdp.ts";
+import { npmEnv } from "./npm.ts";
 import { args, type KeptLease, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "./launch_args.ts";
 import { buildUserAgent, hasUserAgentFlag, type HostPlatform, hostPlatformFrom, parseChromeVersion } from "./user_agent.ts";
 import { agentScoreLine } from "../oom.ts";
 import { keptDir } from "../actions/signins.ts";
 import { tmpdir } from "node:os";
-import { toolEnv } from "./nodejs.ts";
 import { missingLibrary, retryMs } from "./health.ts";
 import { chromeTmp } from "./short_tmp.ts";
 
@@ -91,7 +91,7 @@ export async function install(home: string): Promise<void> {
   try {
     let child: Subprocess<"ignore", "ignore", "pipe">;
     try {
-      child = Bun.spawn(cmd, { env: { ...toolEnv(), ...env }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+      child = Bun.spawn(cmd, { env: { ...npmEnv(home), ...env }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
     } catch (e) {
       throw new Error(`cannot run npx (Node.js) to install the browser: ${(e as Error).message}`);
     }

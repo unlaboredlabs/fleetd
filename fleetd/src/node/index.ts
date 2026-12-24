@@ -59,6 +59,7 @@ import { configDir } from "./runner/claude.ts";
 import { homeDir, selfArgv } from "./util.ts";
 import type { CmdCheck, GatedResume, GatedRun, HubFrame, NodeAction, SecretDeliver } from "./wire.ts";
 import { fleetdDir } from "../shared/home.ts";
+import { noteUpdatesOff } from "../shared/installed.ts";
 import { VERSION } from "../shared/version.ts";
 import { protect } from "./oom.ts";
 import { moveKeptProfiles } from "./own_homes.ts";
@@ -523,7 +524,10 @@ export async function startNode(
   // claude on this machine too.
   const settings = join(configDir(runnerEnv(sessions.config)), "settings.json");
   try {
-    if (turnAutoupdaterOff(settings)) console.log(`${new Date().toISOString()} INFO turned Claude Code's own update off {"settings":"${settings}"}`);
+    if (turnAutoupdaterOff(settings)) {
+      noteUpdatesOff(settings);
+      console.log(`${new Date().toISOString()} INFO turned Claude Code's own update off {"settings":"${settings}"}`);
+    }
   } catch (error) {
     console.warn(`${new Date().toISOString()} WARN couldn't turn Claude Code's own update off: ${(error as Error).message}`);
   }

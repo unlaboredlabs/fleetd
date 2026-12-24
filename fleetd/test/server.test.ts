@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { build } from "../src/hub/serve/index.ts";
+import { VERSION } from "../src/shared/version.ts";
 import { hubHome, insertKey } from "./helpers.ts";
 
 const home = hubHome();
@@ -34,4 +35,17 @@ test("/mcp checks the key on every request", async () => {
   const revoked = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${key}` } });
   expect(revoked.status).toBe(401);
   expect(((await revoked.json()) as { message: string }).message).toBe(`agent key ${key.slice(0, 10)} was revoked`);
+});
+
+test("a browser at the workspace's address gets one plain page: it runs, and where the app is, nothing else", async () => {
+  const res = await fetch(`${base}/`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toContain("text/html");
+  const html = await res.text();
+  expect(html).toContain("This fleetd workspace is running");
+  expect(html).toContain('href="https://fleetd.sh/docs/install"');
+  // Anyone who can reach the port reads it: no version, name or path of this workspace.
+  expect(html).not.toContain(VERSION);
+  expect(html).not.toContain(home.dir);
+  expect((await fetch(`${base}/nothing-here`)).status).toBe(404);
 });

@@ -7,6 +7,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NotImplemented } from "../../shared/errors.ts";
 import { fleetdDir } from "../../shared/home.ts";
+import { notingClaude } from "../../shared/installed.ts";
+import { COMPANY, type Company } from "../../../../app/desktop/src/shared/companies.ts";
 import { type GitIdentity, isMachineId, parseGitIdentity, type SetupState } from "../common.ts";
 import { localHostName, machineIdFromHost } from "../project.ts";
 import * as tty from "../tty.ts";
@@ -18,7 +20,7 @@ import * as antigravity from "../../node/runner/antigravity.ts";
 import { ensureCodex } from "../../node/runner/codex_install.ts";
 import { ensure as ensureGrok } from "../../node/runner/grok_install.ts";
 import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
-import { type AsAdmin, asOwner, claudeKey, signIn } from "./connect_steps.ts";
+import { type AsAdmin, asOwner, companyKey, companySignIn, ownEndpoint, signIn } from "./connect_steps.ts";
 import { type Added, candidates, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
 import { keepAnswer } from "./answers.ts";
 import { setupRows } from "../../node/agents_mac/rows.ts";
@@ -483,8 +485,10 @@ export function findClaude(home = process.env.HOME ?? ""): string | undefined {
 
 /** Claude's own installer, at the version fleetd is tested with: true once it ended well. Its output is shown only on a failure. */
 async function runClaudeInstall(): Promise<{ readonly ok: boolean; readonly said: string }> {
+  const installed = notingClaude();
   const run = Bun.spawn(["sh", "-c", `${CLAUDE_INSTALL} -s ${CLAUDE_TESTED}`], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code === 0) installed();
   return { ok: code === 0, said: `${out}\n${err}`.trim().split("\n").slice(-3).join(" ") };
 }
 
@@ -682,19 +686,36 @@ async function inviteStep(opts: InitOptions, ui: Ui, list: Checklist) {
 export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: import("../mcp_client.ts").McpClient, step: any, admin: AsAdmin = (use) => asOwner(opts.home, use)): Promise<string> {
   const steps = await import("./steps.ts");
   if (ui.interactive && step.id === "claude") {
-    const picked = await ui.select(list, "Connect a model", [
-      ["login", "Sign in", "with Claude"],
-      ["key", "Use a Claude API key", "Anthropic bills your account for workspace use"],
-      ["later", "Later", ""],
-    ], "login");
-    if (picked === "later") {
-      keepAnswer(opts.home, { claudeLogin: "skipped" });
-      return step.status === "done" ? "done" : "later";
+    for (;;) {
+      const picked = await ui.select<Company | "endpoint" | "later">(list, "Connect a model", [
+        ["claude", COMPANY.claude.name, ""],
+        ["openai", COMPANY.openai.name, ""],
+        ["google", COMPANY.google.name, ""],
+        ["xai", COMPANY.xai.name, ""],
+        ["endpoint", "Your own endpoint", "a gateway, or models on your own server"],
+        ["later", "Later", ""],
+      ], "claude");
+      if (picked === "later") {
+        keepAnswer(opts.home, { claudeLogin: "skipped" });
+        return step.status === "done" ? "done" : "later";
+      }
+      const how = picked === "endpoint" ? "endpoint" : await ui.select(list, `Connect ${COMPANY[picked].name}`, [
+        ["login", COMPANY[picked].signIn, "your subscription"],
+        ["key", "Use an API key", "billed to your account there"],
+      ], "login");
+      const tries = list.items.length;
+      const connected = picked === "endpoint"
+        ? await ownEndpoint(ui, list, client, admin)
+        : how === "key"
+          ? await companyKey(ui, list, client, admin, picked)
+          : picked === "claude"
+            ? await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin)
+            : await companySignIn(ui, list, admin, picked);
+      if (connected) break;
+      // A mistyped address or key asks again here; one left empty goes on, for later.
+      if (!list.items.slice(tries).some((item) => item.state === "failed")) return "todo";
+      list.settle((_, at) => at >= tries);
     }
-    const connected = picked === "key"
-      ? await claudeKey(ui, list, client, admin)
-      : await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin);
-    if (!connected) return "todo";
   } else if (ui.interactive && step.id === "github") {
     const { githubOneTrip } = await import("../github_app.ts");
     list.note("Connect the workspace's GitHub App for pull requests. Private clones use gh on this machine.");

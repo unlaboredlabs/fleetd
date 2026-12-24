@@ -33,7 +33,7 @@ const transferFailure = (e: TransferError) => fail(e.reason === "refused" || e.r
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
-function size(bytes: number): string {
+export function size(bytes: number): string {
   const units = ["B", "kB", "MB", "GB", "TB"];
   let n = bytes;
   let unit = 0;

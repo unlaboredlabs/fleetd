@@ -38,7 +38,7 @@ export function recordingLine(screen: Pick<BrowserSession, "state" | "files">): 
   if (screen.state === "lost") return "Recording unavailable";
   if (screen.state === "uploading") return "Saving recording…";
   return screen.files?.some((entry) => entry.file === "video_mp4" || entry.file === "video")
-    ? "Watch on desktop or web"
+    ? "Watch on a computer"
     : "No video recording";
 }
 

@@ -34,6 +34,7 @@ import { CLAUDE_INSTALL, CLAUDE_TESTED, claudeVerdict, gitIdentityEnv, machineLa
 import { readAnswers } from "./answers.ts";
 import { browserStep } from "./browser_step.ts";
 import { relocated } from "../../shared/home.ts";
+import { notingClaude } from "../../shared/installed.ts";
 import { handStartedNodes, installHub, serviceHere } from "./index.ts";
 import { capture, localDirs, probeListen, release } from "./shared.ts";
 import { runLocal } from "./ssh.ts";
@@ -219,11 +220,13 @@ const lastLines = (text: string) =>
  * to a person at the terminal. The claude installed, or undefined. */
 async function installClaude(ui: Ui, list: Checklist): Promise<string | undefined> {
   const title = "Claude Code";
+  const installed = notingClaude();
   for (;;) {
     list.start("Installing Claude Code, which runs your agents", true);
     const tried = await quietly(`${CLAUDE_INSTALL} -s ${CLAUDE_TESTED}`);
     const binary = claudeBinary();
     if (binary !== undefined) {
+      installed();
       list.done(title, `${CLAUDE_TESTED} installed`);
       return binary;
     }

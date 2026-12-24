@@ -145,7 +145,8 @@ export async function input(
   opts: { placeholder?: string; initial?: string; validate?: (text: string) => string | undefined } = {},
 ): Promise<string> {
   for (;;) {
-    const hint = opts.initial ?? opts.placeholder;
+    // In brackets stands what Enter gives; an example says it is one.
+    const hint = opts.initial ?? (opts.placeholder && `like ${opts.placeholder}`);
     out(`${bar}\n${color(36, "◆")}  ${question}${hint ? color(90, ` (${hint})`) : ""}: `);
     const answer = await readLine();
     if (answer === undefined) throw new Cancelled();

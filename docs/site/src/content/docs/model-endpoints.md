@@ -11,8 +11,9 @@ or Anthropic's Messages. You don't choose one: the test finds it.
 
 ## Add an endpoint {#add}
 
-An owner or admin does this once for the workspace, in the desktop or web app. This example adds OpenRouter; any other
-endpoint works the same way, with its own address and key.
+An owner or admin does this once for the workspace, in the desktop app, or in the web app on fleetd cloud. This example
+adds OpenRouter; any other endpoint works the same way, with its own address and key. On a server of your own with no
+screen, `fleetd init --step claude` asks for the same things in the terminal: choose **Your own endpoint**.
 
 1. Make an API key on OpenRouter's site, under **Keys**.
 2. In fleetd, open **Settings › AI & models** and press the plus beside **Providers**.
@@ -52,7 +53,7 @@ longer than the 10 minutes of silence after which fleetd stops a turn.
 Then pick a model for **Leads** or **Agents** as on [Models and agent limits](/docs/models#picks). The menus list each
 endpoint's models under its name, so the same model on two endpoints is two entries. **Leads** on Auto runs on
 one of them only when no model of Claude, Google Antigravity, OpenAI or Grok Build is on. On the phone you can pick
-these models for a message or a review; adding an endpoint stays on desktop and web.
+these models for a message or a review; adding an endpoint needs a computer.
 
 The menus have these models only while one of your machines is online, as that is where they run.
 

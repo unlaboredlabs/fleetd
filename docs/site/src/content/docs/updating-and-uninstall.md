@@ -96,13 +96,18 @@ It runs `fleetd uninstall` first, which stops and removes everything fleetd runs
 - fleetd's service on the machine, and the agents it left running, their Claude sessions included;
 - the workspace's service, on the workspace's machine;
 - the system setting fleetd's setup added as root so its services keep running after you log out. Without sudo it
-  prints the one command to run as root.
+  prints the one command to run as root;
+- what fleetd downloaded: Chrome, Node.js and the agents' programs. Claude Code, `gh` and Antigravity go only where
+  fleetd installed them. One you had yourself stays, and so do Claude's sign-in and chats in `~/.claude`;
+- the line in `~/.claude/settings.json` that turned Claude Code's own updates off.
 
-Then it checks that no fleetd service or process is left, and only then removes the CLI and the app. A workspace or
+Then it checks that no fleetd service or process is left, and only then closes the app and removes it and the CLI. A workspace or
 fleetd you started yourself (on a machine without systemd) is stopped too. If something still runs, it names it with its
 process id and keeps the CLI, so you can stop it and run the uninstall again.
 
-Your data in `~/.fleetd` stays; delete it yourself if you want it gone.
+Your data stays: the workspace (chats, settings and keys) and your agents' work in `~/.fleetd`, and the app's own in
+`~/.config/fleetd` (on a Mac, `~/Library/Application Support/fleetd`). The last line names what is there; delete it
+yourself if you want it gone.
 
 If the installer made the user `fleetd` (a root install), that user stays, with its home: repo clones, Claude Code
 and its `gh` login. The uninstall's last line says how to remove it. As root:
@@ -116,7 +121,8 @@ joined by itself stays listed on its workspace until an admin removes it in Sett
 
 ## Uninstall from a terminal {#uninstall}
 
-`fleetd uninstall` alone does the first half: it removes fleetd's services on this machine and keeps the CLI.
+`fleetd uninstall` alone does the first half: it removes fleetd's services on this machine
+and what fleetd downloaded, and keeps the CLI and the app.
 
 ```console capture=uninstall
 $ fleetd uninstall

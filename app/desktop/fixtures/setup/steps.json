@@ -210,7 +210,7 @@
           "label": "an added endpoint"
         }
       ],
-      "why": "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough."
+      "why": "Agents think with the model you connect: Claude, Google, OpenAI, Grok Build or your own endpoint. One is enough."
     },
     {
       "fields": [],

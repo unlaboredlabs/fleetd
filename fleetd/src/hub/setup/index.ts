@@ -169,7 +169,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
     }),
     // Any one model is enough (D200): Claude by the hub's API key, the owner's subscription or every machine's own
     // login; or Google's or OpenAI's, by the workspace's key or the owner's sign-in.
-    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough.", { kind: "required" }, {
+    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google, OpenAI, Grok Build or your own endpoint. One is enough.", { kind: "required" }, {
       parts: [
         part(
           "Sign in with your subscription",
