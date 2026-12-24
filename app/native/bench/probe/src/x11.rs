@@ -132,10 +132,16 @@ pub fn main() -> Res<()> {
     let (mut painted, mut first) = (None, None);
     let mut last = Instant::now();
     let chat = w.chat();
+    // Pictures of a window that never stands still would go on past the seconds to watch.
+    let until = parts
+        .iter()
+        .find_map(|p| p.strip_prefix("watch:")?.split(':').next()?.parse().ok())
+        .map(|from: f64| Duration::from_secs_f64((from - 2.0).max(0.0)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
         let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);
-        let still = last.elapsed() >= Duration::from_secs(2);
+        let still = last.elapsed() >= Duration::from_secs(2)
+            || until.is_some_and(|until| t0.elapsed() >= until);
         if changed && (blank || !still) && seen.len() < 400 {
             let at = ms(t0.elapsed());
             let picture = w.picture(chat)?;
@@ -213,7 +219,11 @@ pub fn main() -> Res<()> {
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part.split_once(':').ok_or("watch:<from s>:<for s>")?;
-        sleep(Duration::from_secs_f64(from.parse()?).saturating_sub(t0.elapsed()));
+        let from = Duration::from_secs_f64(from.parse()?);
+        if t0.elapsed() > from + Duration::from_millis(500) {
+            return Err("the seconds to watch had begun already".into());
+        }
+        sleep(from.saturating_sub(t0.elapsed()));
         while w.changed(Duration::ZERO)? {}
         let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
         let drawn = w.pictures(took, |_, _| Ok(()))?;
