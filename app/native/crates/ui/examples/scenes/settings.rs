@@ -1,5 +1,7 @@
 //! Settings, its pages one by one. A scene's name begins with its part's: "settings-…".
 
+mod admin;
+
 use link::calls::settings::{About, Heard};
 use ui::State;
 use ui::screens::settings::{self, Page};
@@ -21,4 +23,7 @@ fn on(s: &mut State, page: Page) {
 pub const ALL: &[crate::Scene] = &[
     ("settings-general", |s| on(s, Page::General)),
     ("settings-bot", |s| on(s, Page::Bot)),
+    ("settings-people", |s| admin::on(s, Page::People)),
+    ("settings-signin", |s| admin::on(s, Page::SignIn)),
+    ("settings-billing", |s| admin::on(s, Page::Billing)),
 ];
