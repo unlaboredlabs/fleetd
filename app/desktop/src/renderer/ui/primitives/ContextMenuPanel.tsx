@@ -6,9 +6,17 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type
 import { createPortal } from "react-dom";
 import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
+import { onPhone } from "../lib/touch";
 import type { OpenSession } from "./ContextMenu";
 import { toast } from "./Toast";
 import s from "./Overlay.module.css";
+
+/**
+ * Where across the window a menu opens. It goes to one side of the press, and held in the middle of a phone neither
+ * side has the room: from the near quarter one has.
+ */
+export const sideX = (x: number, width = window.innerWidth, phone = onPhone()): number =>
+  !phone ? x : x < width / 2 ? Math.min(x, width / 4) : Math.max(x, (width * 3) / 4);
 
 /** The items, built only while the menu is open. */
 function Items({ menu }: { menu: () => ReactNode }) {
@@ -84,7 +92,7 @@ export function PortalMenu({
     dispatched.current = session.id;
     const el = ghost.current;
     if (el !== null) {
-      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: session.x, clientY: session.y }));
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: sideX(session.x), clientY: session.y }));
     }
   }, [session.id, session.x, session.y]);
 

@@ -79,6 +79,26 @@ export const hashFor = (screen: Screen): string => {
   return toHash(onHub(screen, hubs.length > 1 ? (screen.at ?? currentRoute().at) : undefined));
 };
 
+/**
+ * Back to `to`: to the entry of the browser's history that shows it, when there is one behind this with only screens
+ * `past` skips between, so the browser's own Back never returns to what was just left; else in this entry's place (a
+ * link straight here, a browser without the Navigation API).
+ */
+export const goBack = (to: Screen, past: (screen: Screen) => boolean = () => true): void => {
+  const current = "navigation" in window ? window.navigation.currentEntry : null;
+  if (current) {
+    const entries = window.navigation.entries();
+    for (let index = current.index - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (!entry?.sameDocument || !entry.url) break;
+      const screen = parseHash(new URL(entry.url).hash);
+      if (hashFor(screen) === hashFor(to)) return window.history.go(index - current.index);
+      if (!past(screen)) break;
+    }
+  }
+  navigate(to, { replace: true });
+};
+
 /** `replace` for moves Back shouldn't return to (resolving home to a project, a redirect). */
 export const navigate = (screen: Screen, options?: { replace?: boolean }): void => {
   const hash = hashFor(screen);
