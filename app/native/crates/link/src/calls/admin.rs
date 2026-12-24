@@ -5,8 +5,10 @@
 //! address (`cloud::team`), on a thread of their own.
 
 mod net;
+mod proxy;
 
 pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
+pub use proxy::proxy_problem;
 use net::Opening;
 
 use super::{Desk, Reading};
@@ -14,6 +16,7 @@ use crate::cloud;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
 use crate::model::Trouble;
+use crate::seal::Secret;
 use crate::wire::{Raw, Shape, Time, Wire};
 use crate::{names, wire};
 
@@ -85,6 +88,9 @@ pub enum Ask {
     /// Just this, once.
     Read(What),
     Do(Act),
+    /// Browsers go out through this proxy. Its URL goes straight from its field into the seal, for the workspace alone
+    /// (`key`: [`Browser::key`]); how it went is of [`Act::Proxy`].
+    Proxy { key: String, url: Secret },
 }
 
 /// A change. The page knows its row by it, while it is on its way and when it failed.
@@ -113,6 +119,8 @@ pub enum Act {
     Domain,
     /// Through this machine, or none: fleetd's computers' own address.
     Route(Option<String>),
+    /// Through the proxy of [`Ask::Proxy`], which alone asks for it: nothing here says which.
+    Proxy,
     /// Whether links open at all.
     Sharing(bool),
     /// The address links live under.
@@ -144,7 +152,8 @@ enum Way {
 }
 
 impl Act {
-    fn way(&self) -> Way {
+    /// None for [`Act::Proxy`]: its value isn't in it.
+    fn way(&self) -> Option<Way> {
         let o = Obj::new();
         let cents = |o: Obj, key, n: Option<u64>| match n {
             Some(n) => o.num(key, n),
@@ -153,7 +162,7 @@ impl Act {
         let hub = |tool, o: Obj| Way::Hub(tool, o.end());
         let cloud = |path: &str, o: Obj| Way::Cloud(path.into(), o.end());
         let at = |under: &str| format!("{BILLING}/{under}");
-        match self {
+        Some(match self {
             Act::Role { person, role } => {
                 hub("person_set", o.str("personId", person).str("role", role.as_str()))
             }
@@ -195,6 +204,7 @@ impl Act {
             Act::Route(Some(machine)) => {
                 hub("browser_egress_set", o.str("mode", "machine").str("machineId", machine))
             }
+            Act::Proxy => return None,
             Act::Sharing(on) => hub("share_links_settings_set", o.bool("enabled", *on)),
             Act::ShareAt(url) => hub("share_links_settings_set", o.str("previewUrl", url)),
             Act::Renew(name) => hub("share_link_renew", o.str("name", name).num("minutes", SHARED)),
@@ -203,7 +213,7 @@ impl Act {
             Act::SharePort { machine, port } => {
                 hub("share_port", o.str("machineId", machine).num("port", u64::from(*port)))
             }
-        }
+        })
     }
 
     /// What reads anew once it is done; what isn't on show isn't.
@@ -216,7 +226,7 @@ impl Act {
             Act::Email { .. } | Act::RevokeEmail(_) => &[What::Invites],
             Act::Cap(_) | Act::Limit { .. } | Act::Warnings(_) => &[What::Billing],
             Act::Require(_) | Act::DomainJoin(_) => &[What::SignIn],
-            Act::Route(_) => &[What::Browser],
+            Act::Route(_) | Act::Proxy => &[What::Browser],
             Act::Sharing(_)
             | Act::ShareAt(_)
             | Act::Renew(_)
@@ -474,12 +484,26 @@ impl super::Area for Area {
                     Self::fetch(desk, what);
                 }
             }
+            Ask::Proxy { key, url } => match proxy::sealed(&key, &url) {
+                Ok(input) => {
+                    desk.call("browser_egress_set", &input, CALL_TIMEOUT, Tag::Did(Act::Proxy));
+                }
+                Err(why) => {
+                    let why = Trouble {
+                        message: why.message.into(),
+                        fix: Some(why.fix.into()).filter(|f: &String| !f.is_empty()),
+                        ..Trouble::default()
+                    };
+                    self.did(desk, Act::Proxy, Some(why));
+                }
+            },
             Ask::Do(act) => match act.way() {
-                Way::Hub(tool, input) => desk.call(tool, &input, CALL_TIMEOUT, Tag::Did(act)),
-                Way::Cloud(path, body) => {
+                Some(Way::Hub(tool, input)) => desk.call(tool, &input, CALL_TIMEOUT, Tag::Did(act)),
+                Some(Way::Cloud(path, body)) => {
                     let run = ask_team(desk, path, Some(body));
                     desk.aside("cloud", Box::new(move || Tag::CloudDid(act, run())));
                 }
+                None => {}
             },
         }
     }

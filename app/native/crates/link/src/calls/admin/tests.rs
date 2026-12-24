@@ -104,7 +104,7 @@ fn a_change_says_how_it_went_and_reads_again() {
 /// What fleetd cloud is asked, by its path and its body.
 #[test]
 fn what_fleetd_cloud_is_asked() {
-    let way = |act: Act| match act.way() {
+    let way = |act: Act| match act.way().unwrap() {
         Way::Cloud(path, body) => (path, body),
         Way::Hub(tool, _) => panic!("{tool}"),
     };
@@ -227,4 +227,64 @@ fn a_shared_link_opens_or_says_that_it_stopped() {
         let said = open(&format!(r#"{{"url":"{bad}"}}"#));
         assert_eq!(said, [done(Some(odd()))], "{bad}");
     }
+}
+
+#[test]
+fn a_proxy_is_checked_in_the_pages_words() {
+    let odd = "That isn't a URL";
+    for (typed, said) in [
+        ("  ", "Paste"),
+        ("proxy.example.com", odd),
+        ("proxy.example.com:8080", "The proxy's URL starts with"),
+        ("10.0.0.1:8080", odd),
+        ("ftp://a:b@h:2121", "The proxy's URL starts with"),
+        ("http:// h:8080", odd),
+        ("http://a:b@h:99999", odd),
+        ("http://a:b@h:x", odd),
+        ("socks5://a:b@h", "The proxy's URL names no port"),
+        ("http://a:b@h", "fleetd's computers reach"),
+        ("http://a:b@h:80", "fleetd's computers reach"),
+        ("http://a:b@h:8080/x", "The proxy's URL is only its address"),
+        ("http://a:b@h:8080?x", "The proxy's URL is only its address"),
+        ("http://:b@h:8080", "The proxy's URL has a password"),
+        ("socks5://:1080", "The proxy's URL has no host"),
+        ("http://[2001:db8::zz]:8080", odd),
+    ] {
+        let got = proxy_problem(typed).unwrap_or("none");
+        assert!(got.starts_with(said), "{typed}: {got}");
+    }
+    assert_eq!(proxy_problem(&format!("http://{}", "a".repeat(2048))), Some("That URL is too long."));
+    for good in [
+        " HTTP://a:p%40ss@h:8080/ ",
+        "https://h",
+        "socks5://a:b:c@h:1080",
+        "http://a:b@[2001:db8::1]:8080",
+        "https://a@[::1]",
+    ] {
+        assert_eq!(proxy_problem(good), None, "{good}");
+    }
+}
+
+#[test]
+fn a_proxy_goes_out_sealed_and_is_in_nothing_that_is_kept() {
+    let keys = include_str!("../../../../../../desktop/src/main/secret.rust-seal.json");
+    let key = keys.split_once("\"publicKey\": \"").unwrap().1.split_once('"').unwrap().0;
+    let ask = |url: &str| Ask::Proxy { key: key.into(), url: Secret::new(url) };
+    let mut t = Trial::<Area>::default();
+    assert!(!format!("{:?}", ask("http://a:hush@h:8080")).contains("hush"));
+    t.ask(ask(" http://a:hush@h:8080 "));
+    let (tool, input, _) = &t.table.calls[0];
+    let json = Json::parse_str(input).unwrap();
+    let word = |k| json.get(k).and_then(Json::str).unwrap_or_default().into_owned();
+    assert_eq!((&**tool, &*word("mode")), ("browser_egress_set", "proxy"));
+    let plain = crate::seal::tests::opened(&word("proxySealed"));
+    assert_eq!(plain, br#"{"url":"http://a:hush@h:8080"}"#);
+    t.answer("browser_egress_set", "{}");
+    assert_eq!(t.table.said, [Heard::Done(Act::Proxy, None)]);
+
+    t.table.said.clear();
+    t.ask(ask("http://a:hush@h:80"));
+    assert!(t.table.calls.is_empty(), "nothing is sent");
+    let said = format!("{:?}", t.table.said);
+    assert!(said.contains("only on port") && !said.contains("hush"));
 }
