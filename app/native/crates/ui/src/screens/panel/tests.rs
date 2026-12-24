@@ -58,6 +58,10 @@ fn list(of: Option<BotId>, rows: Vec<Agent>) -> Heard {
 }
 
 fn window(size: (f32, f32)) -> (Runtime<App>, Receiver<Told>) {
+    in_env(size, Env::new(true, 1.0))
+}
+
+fn in_env(size: (f32, f32), env: Env) -> (Runtime<App>, Receiver<Told>) {
     let (link, sent) = channel();
     let s = App {
         link: Some(link),
@@ -74,7 +78,7 @@ fn window(size: (f32, f32)) -> (Runtime<App>, Receiver<Told>) {
         open: Some(bot()),
         ..App::default()
     };
-    let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, crate::view, size, env);
     rt.window_focus(true);
     pass(&mut rt, 0.0, 0.5);
     (rt, sent)
@@ -433,6 +437,52 @@ fn an_agent_is_stopped_and_its_page_reads_how_it_ended() {
     assert!(reads.len() == 1 && reads[0].contains(r#"task: Some("T1")"#), "{reads:?}");
     assert!(rt.presented("page.stop").is_none());
     assert!(rt.presented(steer::DOCK).is_none());
+}
+
+#[test]
+fn a_page_stands_at_once_where_the_list_was() {
+    let (mut rt, _sent) = in_env((1400.0, 900.0), Env::new(false, 1.0));
+    hear(&mut rt, list(None, vec![agent("shop", "T1", "Receipts", "working", 1), agent("shop", "T2", "Other", "working", 2)]));
+    pass(&mut rt, 1.0, 1.5);
+    // Neither fades out through the other's words.
+    let fading = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.exiting && e.key.as_deref() == Some(key));
+    let click = |rt: &mut Runtime<App>, key: &str| {
+        let [x, y, w, h] = rt.presented(key).unwrap().0;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.02);
+    };
+    click(&mut rt, "a.T1");
+    assert!(rt.presented("page.back").is_some() && !fading(&rt, "a.T2"));
+    click(&mut rt, "page.back");
+    assert!(rt.presented("a.T2").is_some() && !fading(&rt, "page.back"));
+}
+
+#[test]
+fn an_old_order_makes_only_the_rows_in_sight() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    rt.update(|s, tx| go(s, Place::Order(bot(), "W1".into()), tx));
+    pass(&mut rt, 1.0, 1.5);
+    let lane = |id: &str, role: &str, status: &str| {
+        format!(r#"{{"laneId":"{id}","taskId":"{id}","title":"{id}","role":"{role}","status":"{status}"}}"#)
+    };
+    let done: Vec<String> = (0..1200).map(|i| lane(&format!("E{i}"), "implementer", "done")).collect();
+    let order = format!(
+        r#"{{"order":{{"workstreamId":"W1","title":"Receipts","state":"open","phase":"working","settled":1200,"total":1201,"needsYou":0,"prs":[],
+        "projectRef":{{"machineId":"devbox","projectId":"shop"}},"lanes":[{},{},{}]}},"doneLanes":[{}],"steers":[]}}"#,
+        lane("L", "lead", "working"),
+        lane("T1", "implementer", "working"),
+        lane("E0", "implementer", "done"),
+        done.join(","),
+    );
+    let order = agents::OrderPage::wire(Json::parse_str(&order).unwrap()).unwrap();
+    hear(&mut rt, Heard::Order("W1".into(), Ok(Box::new(order))));
+    pass(&mut rt, 2.0, 2.5);
+    let made = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("order.E"))).count();
+    assert!((20..100).contains(&made), "{made} rows are made");
+    assert!(rt.presented("order.T1").is_some() && rt.presented("order.L").is_none(), "its lead isn't one of them");
+    let top = |key: &str| rt.presented(key).unwrap().0[1];
+    assert!(top("order.T1") < top("order.E0") && top("order.E0") < top("order.E1"), "each once, and those at work first");
 }
 
 #[test]

@@ -189,6 +189,17 @@ impl Line {
         self.set_view(None);
     }
 
+    /// Forgets the mark under the pointer and the drag, as the pointer is elsewhere now.
+    pub fn let_go(&mut self) {
+        (self.hover, self.drag) = (None, None);
+    }
+
+    /// Lit by nothing and shown start to finish, as it opens.
+    pub fn rest(&mut self) {
+        self.clear();
+        self.unzoom();
+    }
+
     fn set_view(&mut self, view: Option<View>) {
         (self.view, self.hover, self.drag) = (view, None, None);
     }
@@ -881,10 +892,9 @@ fn list(s: &mut App) {
     let (Some(m), Some(lit)) = (&page.line.model, &page.line.lit) else {
         return;
     };
-    let ids: HashSet<u64> = matched(m, &lit.of).into_iter().collect();
-    let steps = m.steps.iter().filter(|s| ids.contains(&s.id));
+    let steps = m.steps.iter().filter(|s| lit.bars.contains(&s.id));
     let of = Steps {
-        ids: ids.iter().copied().collect(),
+        ids: lit.bars.iter().copied().collect(),
         ..lit.of.clone()
     };
     let (steps, read) = (steps.cloned().collect(), page.line.read);

@@ -1,12 +1,16 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, channel};
+
 use link::calls::Heard as Any;
-use link::calls::agents::{self, AgentsIn, Frame, Heard, Prompt, Told, WorkIn};
+use link::calls::agents::{self, AgentsIn, Ask, Frame, Heard, Page, Prompt, Told, WorkIn};
 use link::calls::automations;
 use link::calls::files;
 use link::calls::plan;
 use link::calls::pulls;
 use link::calls::screens;
 use link::json::Json;
-use link::model::{BotId, Conn, Event};
+use link::model::{BotId, Command, Conn, Event};
 use link::wire::Wire;
 use rune::Tx;
 use ui::State;
@@ -266,6 +270,84 @@ fn simple(s: &mut State) {
     );
 }
 
+/// The hub's answers by what is asked for, as it sends them.
+struct Hub {
+    asked: Receiver<Command>,
+    says: HashMap<String, String>,
+}
+
+thread_local! {
+    static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
+}
+
+/// The panel with a hub behind it: a click opens an agent or an order, and scrolling reads its older steps.
+/// `bench/agents.ts` makes months of them.
+fn live(s: &mut State) {
+    load(s, "dms-relays");
+    let bytes = fixture::read(&std::env::var("FLEETD_FIXTURE").unwrap_or("dms-relays".into()));
+    let json = Json::parse(&bytes).expect("JSON");
+    let mut says = HashMap::new();
+    for call in json.get("calls").and_then(Json::items).expect("calls") {
+        let of = |key: &str| call.get("input")?.get(key)?.str().map(|v| v.into_owned());
+        let key = match call.get("tool").and_then(Json::str).as_deref() {
+            Some("order_get") => of("workstreamId"),
+            Some("agent_work") => of("threadId").map(|t| t + &of("before").unwrap_or_default()),
+            _ => None,
+        };
+        let got = call.get("outcome").and_then(|o| o.get("output"));
+        if let Some((key, got)) = key.zip(got) {
+            says.entry(key).or_insert(got.raw().to_owned());
+        }
+    }
+    let (tx, asked) = channel();
+    s.link = Some(tx);
+    HUB.set(Some(Hub { asked, says }));
+}
+
+/// Answers what the panel asked for.
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut heard = Vec::new();
+    HUB.with_borrow(|hub| {
+        let Some(Hub { asked, says }) = hub else {
+            return;
+        };
+        let work = |thread: String, before: Option<String>| {
+            let said = says.get(&(thread.clone() + before.as_deref().unwrap_or_default()))?;
+            let work = Ok(agents::Work::wire(Json::parse(said.as_bytes())?)?);
+            Some(Heard::Work {
+                thread,
+                before,
+                work,
+            })
+        };
+        let order = |id: String| {
+            let page = agents::OrderPage::wire(Json::parse(says.get(&id)?.as_bytes())?)?;
+            Some(Heard::Order(id, Ok(Box::new(page))))
+        };
+        for command in asked.try_iter() {
+            let Command::Ask(link::calls::Ask::Agents(ask)) = command else {
+                continue;
+            };
+            match ask {
+                Ask::Open(Some(Page::Order(id))) => heard.extend(order(id)),
+                Ask::Open(Some(Page::Agent {
+                    order: of, thread, ..
+                })) => {
+                    heard.extend(of.and_then(order));
+                    heard.extend(thread.and_then(|t| work(t.id, None)));
+                }
+                Ask::Older { thread, before } => heard.extend(work(thread.id, Some(before))),
+                _ => {}
+            }
+        }
+    });
+    let any = !heard.is_empty();
+    for heard in heard {
+        s.hear(Event::Heard(Any::Agents(heard)), tx);
+    }
+    any
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -292,6 +374,7 @@ pub const ALL: &[crate::Scene] = &[
             ahead: 0,
         })));
     }),
+    ("panel-live", live),
     ("panel-agent", |s| page(s, Place::Agent, "T1")),
     ("panel-order", |s| page(s, Place::Order, "W1")),
     ("panel-over", |s| page(s, Place::Agent, "T13")),
