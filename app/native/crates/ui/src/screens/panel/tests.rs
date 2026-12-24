@@ -170,6 +170,29 @@ fn who_waits_on_the_person_is_first() {
 }
 
 #[test]
+fn a_busy_bots_list_makes_only_what_is_in_sight() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    let one = |i: u32| agent("shop", &format!("n{i}"), "One of many", "working", i % 60);
+    hear(&mut rt, list(None, (0..240).map(one).collect()));
+    pass(&mut rt, 1.0, 1.4);
+    let ids: Vec<String> =
+        list::mine(&rt.state, &bot()).iter().map(|a| format!("a.{}", a.lane.id)).collect();
+    let made = |rt: &Runtime<App>| ids.iter().filter(|id| rt.presented(id).is_some()).count();
+    assert!((15..80).contains(&made(&rt)), "{} rows", made(&rt));
+    // The arrows go on past the last that is made, one by one.
+    rt.update(|_, tx| tx.focus(ids[0].clone(), true));
+    pass(&mut rt, 2.0, 2.2);
+    for i in 1..100 {
+        rt.key(KeyEvent { key: Key::Down, mods: rune::Mods::default() });
+        rt.frame(2.2 + f64::from(i) * 0.1);
+    }
+    pass(&mut rt, 13.0, 14.0);
+    assert_eq!(rt.presented_focus_key(), Some(&*ids[99]));
+    let [_, y, _, h] = rt.presented(&ids[99]).expect("the one it is on").0;
+    assert!(y > 0.0 && y + h <= 900.0, "at {y}");
+}
+
+#[test]
 fn a_line_doesnt_flicker() {
     let (mut rt, _sent) = window((1400.0, 900.0));
     let says = |rt: &Runtime<App>| {
@@ -581,8 +604,16 @@ fn a_red_main_is_said_with_no_agents_too() {
     let (mut rt, _sent) = window((1400.0, 900.0));
     rt.update(|s, _| s.turns.entry(bot()).or_default().warning = Some("`e2e` is red on main".into()));
     pass(&mut rt, 1.0, 1.5);
+    let wide = |rt: &Runtime<App>| rt.presented(lanes::PILL).expect("the pill").0[2];
+    // Alone in it, a dot would say nothing.
+    let words = wide(&rt);
+    assert!(words > 120.0, "{words} wide");
     press(&mut rt, lanes::PILL, 2.0);
     assert!(rt.presented("lanes.card").is_some());
+    press(&mut rt, lanes::PILL, 3.0);
+    hear(&mut rt, list(None, vec![agent("shop", "A", "Works", "working", 1)]));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(wide(&rt) < words, "{} wide", wide(&rt));
 }
 
 fn pin(id: &str, words: &str) -> agents::Pin {

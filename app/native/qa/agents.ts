@@ -140,7 +140,7 @@ const mine = [
   answer("session_prompt_get", { machineId: "devbox", threadId: thread1 }, session(thread1)),
   answer("session_prompt_get", ref(first), session(ref(first).threadId)),
   answer("browser_sessions", { projectRef }, {
-    retention: { days: 14 }, waits: [],
+    retention: { maxGbPerProject: 5, retentionDays: 14 }, waits: [],
     sessions: [{ sessionId: "Bda813e7bb3877f4fca5494357cb97cbf", projectRef, threadId: ref(first).threadId, taskId: first.taskId, purpose: "Open a receipt of the live shop", state: "recorded", control: "agent", startedAt: iso(25 * MIN), endedAt: iso(20 * MIN), machineId: "devbox", files: [{ file: "actions", bytes: 2506 }, { file: "video", bytes: 129334 }] }],
   }),
 ];
