@@ -458,3 +458,24 @@ fn a_card_in_a_chat_reads_through_the_same_door() {
     <super::State as screens::Part>::bot(s);
     assert_eq!(asked(&sent).last(), Some(&Ask::Cards(Vec::new())));
 }
+
+#[test]
+fn cards_that_are_read_push_out_neither_each_other_nor_the_changes_on_show() {
+    let (mut rt, _sent) = window(&[]);
+    let s = &mut rt.state;
+    let repo = pull().repo;
+    s.screens.pulls.opened.0 = Some((bot(), pull()));
+    let files = r#"{"files":[{"path":"a.rs","status":"modified","additions":1,"deletions":0}],"total":1}"#;
+    hear(s, Heard::Files(pull(), 0, Ok(of::<Files>(files))));
+    let cards = super::CARDS as u32;
+    (0..cards).for_each(|n| super::want(s, &repo, n));
+    for number in (0..cards).chain(1000..1040) {
+        let repo = repo.clone();
+        hear(s, Heard::One(Pull { repo, number }, Err("no".into())));
+    }
+    assert!((0..cards).all(|n| super::known(s, &repo, n).is_some()));
+    let kept = &s.screens.pulls.kept;
+    assert_eq!(kept.len(), super::KEEP);
+    let open = kept.iter().find(|k| k.0 == pull()).expect("the open one");
+    assert_eq!(open.1.changes.files.len(), 1);
+}
