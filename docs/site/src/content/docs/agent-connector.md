@@ -74,7 +74,8 @@ many messages with nobody in between are held, as between bots.
 ## Change or disconnect {#rows}
 
 Each row shows its name, **Read only** when it is, the bots it reaches when that isn't every bot, and when it was last
-used. If its webhook fails, the row says why, with **Fix**. Press a row to open its page:
+used. If its webhook fails or was stopped, the row shows a quiet note with **Details** — the connection can still
+message your bots and read replies by asking. Press a row (or **Details**) to open its page:
 
 - **Bots**: tick the bots it may reach. **Every bot** takes new ones too.
 - **Access**: **Can send work** or **Read only**.
@@ -99,6 +100,8 @@ The signing secret shows once, when an address is set. Events are signed with
 [Standard Webhooks](https://www.standardwebhooks.com): check the `webhook-id`, `webhook-timestamp` and
 `webhook-signature` headers with its library and the secret.
 
-A failed send is tried again after 5 seconds, 5 minutes, 30 minutes, 2 hours, 5 hours and 10 hours. A receiver that
-answers `410 Gone` stops the webhook; the row says so. Set the same address again to start it, with the same secret.
-**Test** sends a sample event and shows the answer.
+A failed send is tried again after 5 seconds, 5 minutes, 30 minutes, 2 hours, 5 hours and 10 hours. While deliveries
+fail, the connection still works in the other direction — fleetd tells the app what its receiver answered on its next
+tool call so it can repair its webhook itself, and the app's page shows the receiver's answer beside what to do. A
+receiver that answers `410 Gone` stops the webhook; the row and page say so, and setting the same address again starts
+it. **Test** sends a sample event and shows the answer.
