@@ -27,6 +27,11 @@ defaults:
   run:
     working-directory: app/native
 
+# As in the other apps' release builds; without them a build offers no cloud sign-in. Both are public.
+env:
+  FLEETD_NATIVE_ACCOUNTS_URL: https://accounts.fleetd.dev
+  FLEETD_NATIVE_WORKOS_CLIENT_ID: client_01M75KC5MJ3MV0ECKD55KPR1G2
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
