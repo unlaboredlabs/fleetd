@@ -1,5 +1,6 @@
 //! What a bot is told and may do: pages of Settings. `settings::bot` says which bot is open there.
 
+use link::calls::bots::Heard;
 use rune::Cx;
 
 use super::Part;
@@ -10,6 +11,11 @@ use crate::State as App;
 pub struct State {}
 
 impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
 
 /// Every bot, and an open one when `settings::open_bot` was asked.
 pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
