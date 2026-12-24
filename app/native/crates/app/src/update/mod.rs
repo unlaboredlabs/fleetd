@@ -11,7 +11,6 @@
 
 mod entry;
 mod feed;
-mod fetch_trial;
 mod helper;
 mod kept;
 mod lock;
@@ -306,7 +305,7 @@ impl Updater {
         feed: &str,
         ready: Option<Version>,
     ) -> Result<Option<Version>, Failed> {
-        let fetch = |url: &str, limit: u64, to: &mut dyn Write| match fetch_trial::fetch(
+        let fetch = |url: &str, limit: u64, to: &mut dyn Write| match link::http::fetch(
             url,
             0,
             limit,

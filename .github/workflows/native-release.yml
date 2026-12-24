@@ -46,6 +46,9 @@ jobs:
         shell: bash
         working-directory: app/native
     env:
+      # Public, and the same as today's app is built with (build-release.yml): where cloud sign-in goes.
+      FLEETD_NATIVE_ACCOUNTS_URL: https://accounts.fleetd.dev
+      FLEETD_NATIVE_WORKOS_CLIENT_ID: client_01M75KC5MJ3MV0ECKD55KPR1G2
       FLEETD_NATIVE_UPDATE_KEYS: ${{ vars.FLEETD_NATIVE_UPDATE_KEYS }}
     steps:
       - uses: actions/checkout@v7
