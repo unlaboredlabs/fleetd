@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use link::calls::time::{Ask, Figures, Heard, Scope, Show, Step};
+use link::calls::time::{Ask, Figures, Heard, Scope, Show, Step, Steps};
 use link::calls::{self};
 use link::conn::CallError;
 use link::json::Json;
@@ -108,15 +108,61 @@ impl Window {
     }
 
     fn press(&mut self, key: &str) {
-        let [x, y, w, h] = self.at(key).unwrap_or_else(|| panic!("{key} is there"));
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let (x, y) = self.along(key, 0.5);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.later();
     }
+
+    /// The point this far along something.
+    fn along(&self, key: &str, share: f32) -> (f32, f32) {
+        let [x, y, w, h] = self.at(key).unwrap_or_else(|| panic!("{key} is there"));
+        (x + w * share, y + h / 2.0)
+    }
+
+    fn key(&mut self, key: Key) {
+        let mods = Mods::default();
+        self.rt.key(KeyEvent { key, mods });
+        self.later();
+    }
+
+    /// On one piece of work, whose three commands ran in the first, the middle and the last of its 90 minutes.
+    fn on_work() -> Window {
+        let mut w = Window::new();
+        w.rt.update(|s, _| page::of_order(s, Some("order".into())));
+        w.later();
+        let want = w.show().want;
+        w.hear(Heard::Figures(want, Ok(Arc::new(figures(30)))));
+        assert!(w.at(COMMANDS).is_none(), "work opens on its timeline");
+        w.hear(steps(vec![long(1, 0), long(2, 40), long(3, 80)], true));
+        w.asked();
+        w
+    }
+}
+
+/// Ten minutes from `minute` on.
+fn long(id: u64, minute: i64) -> Step {
+    let mut step = step(id, minute - 60);
+    (step.lane, step.end) = ("task:1".into(), Some(step.start + 10 * MINUTE));
+    step
+}
+
+fn steps(steps: Vec<Step>, whole: bool) -> Heard {
+    let coverage = read(r#"{"complete":true,"gaps":[]}"#);
+    let read = NOW;
+    Heard::Steps(
+        "order".into(),
+        Ok(Steps {
+            steps,
+            whole,
+            coverage,
+            read,
+        }),
+    )
 }
 
 const COMMANDS: &str = "time.part/Commands";
+const LANE: &str = "time.track/0";
 
 #[test]
 fn a_part_leads_to_its_steps_in_the_order_they_happened() {
@@ -140,12 +186,7 @@ fn a_part_leads_to_its_steps_in_the_order_they_happened() {
     w.hear(Heard::List(want, pick, Ok(Arc::new(steps))));
     let y = |id: u64| w.at(&format!("time.step/{id}")).expect("a step")[1];
     assert!(y(2) < y(1) && y(1) < y(3));
-    let mods = Mods::default();
-    w.rt.key(KeyEvent {
-        key: Key::Escape,
-        mods,
-    });
-    w.later();
+    w.key(Key::Escape);
     assert!(w.at("time.step/1").is_none(), "Esc closes the list");
 }
 
@@ -195,4 +236,90 @@ fn the_page_opens_by_its_own_command_and_no_other() {
         run(s, Named::AgentTime, tx);
     });
     assert!(w.rt.state.screen == Screen::Time);
+}
+
+#[test]
+fn a_bar_says_what_it_is_and_leads_to_its_transcript() {
+    let mut w = Window::on_work();
+    let (x, y) = w.along(LANE, 0.5);
+    w.rt.pointer_move(x, y);
+    w.later();
+    assert!(w.at("time.card").is_some());
+    let (off, _) = w.along(LANE, 0.3);
+    w.rt.pointer_move(off, y);
+    w.later();
+    assert!(w.at("time.card").is_none(), "nothing ran there");
+    w.press(LANE);
+    match w.asked().pop() {
+        Some(Ask::Around(at)) => assert_eq!(at.item, "i2"),
+        other => panic!("the transcript is asked for: {other:?}"),
+    }
+}
+
+#[test]
+fn a_drag_looks_closer_and_esc_goes_back_out() {
+    let mut w = Window::on_work();
+    let ((a, y), (b, _)) = (w.along(LANE, 0.3), w.along(LANE, 0.7));
+    w.rt.pointer_down(a, y);
+    w.rt.pointer_move(b, y);
+    w.rt.pointer_up(b, y);
+    w.later();
+    assert!(w.at("time.whole").is_some(), "a closer look");
+    assert!(w.asked().is_empty(), "a drag isn't a press");
+    // The first step's place is empty now: the one in the middle has more than the row to itself.
+    let (x, y) = w.along(LANE, 0.05);
+    w.rt.pointer_move(x, y);
+    w.later();
+    assert!(w.at("time.card").is_none());
+    w.key(Key::Escape);
+    assert!(w.at("time.whole").is_none());
+}
+
+#[test]
+fn a_part_of_one_piece_of_work_is_lit_where_it_ran() {
+    let mut w = Window::on_work();
+    w.press("time.tab/Breakdown");
+    w.press(COMMANDS);
+    assert!(w.at(LANE).is_some() && w.at("time.lit.clear").is_some());
+    w.press("time.lit.list");
+    assert!(w.at("time.step/1").is_some());
+    assert!(w.asked().is_empty(), "they are all here already");
+    w.key(Key::Escape);
+    assert!(
+        w.at("time.lit.clear").is_some(),
+        "Esc closes the list alone"
+    );
+    w.key(Key::Escape);
+    assert!(w.at("time.lit.clear").is_none() && w.at(LANE).is_some());
+}
+
+#[test]
+fn the_timeline_stays_when_its_next_steps_fail_and_goes_with_its_work() {
+    let mut w = Window::on_work();
+    let failed = Heard::Steps("order".into(), Err(CallError::offline()));
+    w.hear(failed);
+    assert!(w.at(LANE).is_some());
+    let other = Heard::Steps("another".into(), Err(CallError::offline()));
+    w.hear(other);
+    assert!(w.at(LANE).is_some());
+    // A step that went on takes its own place; it isn't a second one.
+    w.hear(steps(vec![long(3, 95)], true));
+    assert!(w.at(LANE).is_some() && w.at("time.track/1").is_none());
+    w.rt.update(|s, _| page::of_order(s, None));
+    w.later();
+    assert!(w.at(LANE).is_none());
+}
+
+#[test]
+fn a_lane_is_looked_at_by_its_name_in_the_smallest_window_too() {
+    let mut w = Window::on_work();
+    w.rt.set_viewport((900.0, 560.0), 1.0);
+    w.later();
+    let [x, _, width, _] = w.at(LANE).expect("the lane");
+    assert!(width > 200.0 && x + width <= 900.0);
+    w.rt.update(|_, tx| {
+        tx.focus("time.lane/task:1", true);
+    });
+    w.later();
+    assert!(w.at("time.card").is_some(), "the focus reads it as well");
 }

@@ -5,7 +5,7 @@ use rune::{Cx, El, col, el, row, text};
 
 use super::format::{dur, plural};
 use super::words::capital;
-use super::{Steps, note, sheets};
+use super::{Steps, note};
 use crate::State as App;
 use crate::kit::{self, Kind, button};
 use crate::screens::factory::{OFFLINE, away, why};
@@ -83,7 +83,7 @@ fn one(cx: &Cx<App>, i: usize, f: &Finding, wide: f32) -> El {
         label,
         Kind::Quiet,
         move |s: &mut App| {
-            sheets::open(s, steps.clone());
+            super::light(s, steps.clone());
         },
     )
     .disabled(n == 0 && f.fired == Some(Fired::Before))
