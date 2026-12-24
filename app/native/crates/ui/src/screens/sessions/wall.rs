@@ -122,6 +122,11 @@ fn top(s: &App, cx: &mut Cx<App>, detail: Option<String>) -> El {
                 .role("heading"),
         )
         .children(detail.map(|d| text(d).font(digits(theme::xs())).color(t.quiet)))
+        .child(el().grow(1.0))
+        .children(super::new::can(s).then(|| {
+            let new = |s: &mut App, _: &mut Tx| super::new::open(s);
+            button(cx, "screens.new", "New screen", kit::Kind::Secondary, new).icon(&icons::PLUS).build()
+        }))
 }
 
 fn heading(t: &'static Theme, title: &str, count: usize, color: Color, first: bool) -> El {

@@ -9,6 +9,7 @@ mod files;
 mod find;
 mod fixture;
 mod getting_in;
+mod models;
 mod newbot;
 mod panel;
 mod parts;
@@ -18,6 +19,7 @@ mod screens;
 mod settings;
 mod start;
 mod time;
+mod vault;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
@@ -46,7 +48,7 @@ fn updates(s: &mut State, step: Step) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
-    fixture::poll(s, now, tx) | ui::poll(s, now, tx)
+    fixture::poll(s, now, tx) | models::poll(s, now, tx) | ui::poll(s, now, tx) | vault::poll(s, tx)
 }
 
 /// A picture's name, and what makes the state it shows.
@@ -85,8 +87,10 @@ fn main() {
             automations::ALL,
             settings::ALL,
             start::ALL,
+            models::ALL,
             factory::ALL,
             time::ALL,
+            vault::ALL,
             screens::ALL,
         ]
         .concat()

@@ -29,6 +29,8 @@ pub(super) fn tight(mut style: TextStyle, em: f32) -> TextStyle {
 pub enum Tone {
     #[default]
     Quiet,
+    /// Under way.
+    Accent,
     Success,
     Warning,
     Danger,
@@ -38,6 +40,7 @@ impl Tone {
     pub(super) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
+            Tone::Accent => t.accent,
             Tone::Success => t.success,
             Tone::Warning => t.warning,
             Tone::Danger => t.danger,
@@ -283,7 +286,7 @@ impl Row {
         let line = kit::said(self.t, words.as_ref(), theme::sm(), tone.color(self.t));
         let line = line.wrap();
         self.line = Some(match tone {
-            Tone::Quiet => line,
+            Tone::Quiet | Tone::Accent => line,
             Tone::Success | Tone::Warning => line.role("status"),
             Tone::Danger => line.role("alert"),
         });

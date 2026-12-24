@@ -4,6 +4,7 @@ use rune::{Color, El, LineCap, Shape, col, el, row, text};
 
 use super::pen::{self, Pen};
 use super::spec::{Check, Head, Status};
+use crate::kit::Selects;
 use crate::theme::{self, Theme, Weight};
 
 fn word(s: Status) -> &'static str {
@@ -42,7 +43,7 @@ pub fn draw(p: Pen, head: &Head, items: &[Check]) -> El {
         }))
     });
     let one = |c: &Check| {
-        let words = |s: &String, style, ink| text(s.clone()).font(style).color(ink).wrap().selectable(true).copy_breaks(1, 1);
+        let words = |s: &String, style, ink| text(s.clone()).font(style).color(ink).wrap().selects(t).copy_breaks(1, 1);
         let note = (!c.note.is_empty()).then(|| words(&c.note, theme::sm(), t.quiet));
         let said = col().grow(1.0).min_w(0.0).child(words(&c.label, theme::md(), t.text)).children(note);
         let mark = icon(t, c.status, 16.0).mt(2.0).role("img").label(word(c.status));

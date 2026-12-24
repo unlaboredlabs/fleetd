@@ -30,6 +30,7 @@ wire! {
         color "color": Option<String>,
         shape "shape": Option<String>,
         avatar "avatar": Option<String>,
+        simple "simple": bool,
         active "active": i64,
         last_seq "lastSeq": u64,
         last_at "lastAt": i64,
@@ -55,6 +56,7 @@ impl Row {
             color: p.color,
             shape: p.shape,
             avatar: p.avatar,
+            simple: p.simple,
             active: p.active.0,
             last_seq: 0,
             last_at: 0,
@@ -94,6 +96,7 @@ impl Row {
             .maybe(self.color.as_deref(), |o, v| o.str("color", v))
             .maybe(self.shape.as_deref(), |o, v| o.str("shape", v))
             .maybe(self.avatar.as_deref(), |o, v| o.str("avatar", v))
+            .bool("simple", self.simple)
             .raw("active", &int(self.active))
             .num("lastSeq", self.last_seq)
             .raw("lastAt", &int(self.last_at))
@@ -171,6 +174,7 @@ impl Row {
             color: self.color.clone().unwrap_or_default(),
             shape: self.shape.clone().unwrap_or_default(),
             picture: self.picture(),
+            simple: self.simple,
             pin,
             working: self.working,
             agents: self.running,
@@ -421,9 +425,11 @@ mod tests {
         assert_eq!(latest_of(&[late], Some(&newer)), newer);
         let kept = Row {
             latest: Some(newer),
+            simple: true,
             ..row()
         };
         let back = Row::wire(Json::parse_str(&kept.json()).unwrap()).unwrap();
+        assert!(back.simple && back.show(&Nobody, None, None).simple);
         assert_eq!((back.latest, back.last_seq), (kept.latest, 7));
     }
 }

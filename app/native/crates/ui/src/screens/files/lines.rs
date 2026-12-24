@@ -224,7 +224,7 @@ mod tests {
         let t = theme::named(false);
         let of = |i: usize| l.spans(t, l.rows[i].from as usize..l.rows[i].to as usize);
         let has = |i: usize| -> Vec<_> { of(i).iter().map(|s| (s.start, s.end)).collect() };
-        assert_eq!(has(0), [(0, 3), (8, 9)]);
+        assert_eq!(has(0), [(0, 3), (6, 7), (8, 9)]);
         assert_eq!(has(1), [(0, 6)]);
         assert_eq!(has(2), [(0, 6), (7, 10)]);
     }

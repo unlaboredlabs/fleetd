@@ -193,9 +193,11 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
     s.shell.jump = mods.cmd && !mods.shift && !mods.alt;
 }
 
-/// The window: without a workspace to show the screen has it whole, else it shares it with the sidebar.
+/// The window: signing in and getting started have it whole, any other screen shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if screens::trouble::missing(s).is_some() || screens::shown(s) == Screen::SignIn {
+    if screens::trouble::missing(s).is_some()
+        || matches!(screens::shown(s), Screen::SignIn | Screen::Start)
+    {
         let page = col().w_full().h_full().children(top());
         return page.child(screens::view(s, cx));
     }

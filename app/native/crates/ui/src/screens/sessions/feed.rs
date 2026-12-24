@@ -6,10 +6,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
-use link::calls::screens::{Picture, Sink};
+use link::calls::screens::{Count, Picture, Sink};
 use rune::Waker;
 use rune::image::{ImageLimits, Pixels, raster_rgba_contain};
+
+use super::perf::{Meter, Now};
 
 /// The widest a small picture is drawn, on a screen of two pixels a point.
 const SMALL: u32 = 800;
@@ -36,6 +39,8 @@ struct Inner {
     /// A screen got its first picture, or another shape.
     news: bool,
     waker: Option<Waker>,
+    /// Counts the watched one's pictures, while someone looks at the counts.
+    meter: Option<(Instant, Meter)>,
     over: bool,
 }
 
@@ -53,6 +58,11 @@ impl Shared {
     fn take(&self, picture: Picture) {
         let mut inner = self.lock();
         inner.count += 1;
+        if picture.watched
+            && let Some((since, meter)) = &mut inner.meter
+        {
+            meter.came(&picture.count, picture.jpeg.len(), ms(*since));
+        }
         inner.queue(picture);
         drop(inner);
         self.more.notify_one();
@@ -71,8 +81,13 @@ impl Shared {
             }
             let picture = inner.line.remove(0);
             drop(inner);
+            let began = Instant::now();
             let read = read(&picture);
+            let took = ms(began);
             inner = self.lock();
+            if let (true, Some((w, h, _)), Some((_, meter))) = (picture.watched, &read, &mut inner.meter) {
+                meter.drew(picture.count.seq, (*w, *h), took);
+            }
             let wake = read.and_then(|read| inner.show(picture, read));
             // The window may ask for something as it wakes.
             if let Some(waker) = wake {
@@ -82,6 +97,10 @@ impl Shared {
             }
         }
     }
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1_000.0
 }
 
 fn read(picture: &Picture) -> Option<(u32, u32, Vec<u8>)> {
@@ -139,6 +158,7 @@ impl Inner {
                 session: session.into(),
                 watched,
                 jpeg: seen.jpeg.to_vec(),
+                count: Count::default(),
             });
         }
     }
@@ -194,6 +214,17 @@ impl Feed {
             self.start();
             self.shared.more.notify_one();
         }
+    }
+
+    /// Whether the watched one's pictures are counted: each time from the start.
+    pub fn measure(&self, on: bool) {
+        self.shared.lock().meter = on.then(|| (Instant::now(), Meter::default()));
+    }
+
+    /// The counts of the second that ends now.
+    pub fn second(&self) -> Option<Now> {
+        let mut inner = self.shared.lock();
+        inner.meter.as_mut().map(|(since, meter)| meter.second(ms(*since)))
     }
 
     /// Whether small pictures show: their pixels go when they don't, and are made again when they do.

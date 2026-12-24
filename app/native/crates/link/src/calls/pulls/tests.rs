@@ -100,6 +100,25 @@ fn the_train_is_told_once_all_of_it_is_read() {
 }
 
 #[test]
+fn a_train_is_its_own_bots_when_the_person_went_on_meanwhile() {
+    let mut t = Trial::<Area>::default();
+    let mut other = bot();
+    other.project = "p2".into();
+    t.ask(Ask::Read(Read::Train(bot())));
+    t.ask(Ask::Read(Read::Train(other.clone())));
+    t.refuse("changes_list", CallError::offline());
+    let nothing = r#"{"changes":[]}"#;
+    (0..2).for_each(|_| drop(t.answer("changes_list", nothing)));
+    let one = r#"{"changes":[{"changeId":"X1","repo":"acme/shop","prNumber":7,"branch":"b","state":"ci","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}]}"#;
+    t.answer("changes_list", one);
+    (0..2).for_each(|_| drop(t.answer("changes_list", nothing)));
+    let [Heard::Train(first, Err(_)), Heard::Train(second, Ok(all))] = &t.table.said[..] else {
+        panic!("{:?}", t.table.said)
+    };
+    assert_eq!((first, second, all.len()), (&bot(), &other, 1));
+}
+
+#[test]
 fn what_a_person_does_goes_out_as_today() {
     let mut t = Trial::<Area>::default();
     let mut act = |tool, act| {
@@ -166,22 +185,40 @@ fn only_what_is_on_show_and_moved_is_read_again() {
     // Rested on, then opened: it is on its way already.
     t.ask(Ask::Read(Read::One(pull())));
     t.ask(Ask::Open(Some((bot(), pull())), false));
-    assert_eq!(tools(&t), ["pr_get", "agents_list"]);
+    assert_eq!(tools(&t), ["pr_get"]);
     settle(&mut t);
     assert!(tools(&t).is_empty());
     t.ask(Ask::Open(Some((bot(), pull())), true));
     assert_eq!(tools(&t), ["pr_files"]);
     settle(&mut t);
     t.event(&event("change.state", "p1"));
-    assert_eq!(tools(&t), ["pr_get", "agents_list", "pr_files"]);
+    assert_eq!(tools(&t), ["pr_get", "pr_files"]);
 
     // Asked for while the link was down: read once it is up, though the events go on where they were.
     settle(&mut t);
     t.ask(Ask::Read(Read::One(pull())));
     t.refuse("pr_get", CallError::offline());
     t.connected(true);
-    assert_eq!(tools(&t), ["pr_get", "agents_list", "pr_files"]);
+    assert_eq!(tools(&t), ["pr_get", "pr_files"]);
     settle(&mut t);
     t.connected(true);
     assert!(tools(&t).is_empty());
+}
+
+#[test]
+fn a_card_elsewhere_is_read_once_and_again_when_a_pull_request_moved() {
+    let mut t = Trial::<Area>::default();
+    let event = |kind: &str| format!(r#"{{"type":"{kind}","machineId":"m1","projectId":"p1","data":{}}}"#, "{}");
+    t.ask(Ask::Cards(vec![pull()]));
+    t.ask(Ask::Cards(vec![pull(), Pull { number: 8, ..pull() }]));
+    assert_eq!(tools(&t), ["pr_get", "pr_get"]);
+    settle(&mut t);
+    t.event(&event("task.updated"));
+    assert!(tools(&t).is_empty(), "an agent said something");
+    t.event(&event("change.state"));
+    assert_eq!(tools(&t), ["pr_get", "pr_get"]);
+    settle(&mut t);
+    t.ask(Ask::Act(pull(), Act::Urgent(true)));
+    t.answer("pr_priority", "{}");
+    assert_eq!(tools(&t), ["pr_get"], "only the one it was done to");
 }

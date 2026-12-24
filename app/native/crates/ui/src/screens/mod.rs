@@ -148,8 +148,9 @@ screens! {
         files,
         blocks,
         newbot,
-        automations,
         settings,
+        // Its dialogs open over Settings.
+        automations,
         connections,
         machines,
         bots,
@@ -184,6 +185,8 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
         Heard::Factory(heard) => factory::heard(s, heard),
         Heard::Time(heard) => time::heard(s, heard),
         Heard::Screens(heard) => sessions::heard(s, heard),
+        Heard::Names(heard) => chat::named(s, heard),
+        Heard::Blocks(heard) => blocks::heard(s, heard),
     }
 }
 

@@ -152,15 +152,14 @@ fn index(
     let typed = &s.screens.settings.typed.text;
     if !typed.trim().is_empty() {
         let found = pages::search(s, typed);
-        let first = found.first().map(Hit::key);
-        out = out.child(search(s, cx, t, first.clone()));
-        if found.is_empty() {
+        let lines: Vec<Line> = found.into_iter().map(|hit| result(t, hit)).collect();
+        out = out.child(search(s, cx, t, lines.first().map(|l| l.key.clone())));
+        if lines.is_empty() {
             let none = text("No setting is called that.");
             let none = none.font(theme::md()).color(t.quiet).wrap();
             let none = none.px(8.0).py(4.0).role("status");
             return out.child(none);
         }
-        let lines = found.into_iter().map(|hit| result(t, hit)).collect();
         let group = col().w_full().gap(1.0).role("group").label("Results");
         return out.child(group.children(walked(t, lines, true)));
     }
