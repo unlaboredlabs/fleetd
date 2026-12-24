@@ -91,10 +91,17 @@ Workspaces see the change at their next check, within 2 minutes.
 ## Signed files {#signed}
 
 Every release holds `release.signed` beside `release.json`, and the edge release holds `rollout.signed` beside
-`rollout.json`: the same JSON, signed with fleetd's updates key. A signed file has a first line that names its kind
-(`fleetd release v1` or `fleetd rollout v1`), the signature in base64 on the second line, then the JSON byte for byte.
-The key's certificate is in the repo, in `fleetd/src/update/release-certs.pem`. To check a file yourself and get its
-JSON, with `openssl` installed:
+`rollout.json`: the same JSON, signed with fleetd's updates key. A signed file has a first line that names its kind,
+the signature in base64 on the second line, then the JSON byte for byte:
+
+```text
+fleetd release v1
+<signature>
+{ "channel": "edge", "build": "0.9.4", … }
+```
+
+`rollout.signed` starts with `rollout` in place of `release`. The key's certificate is in the repo, in
+`fleetd/src/update/release-certs.pem`. To check a file yourself and get its JSON, with `openssl` installed:
 
 ```sh
 .github/release/sign.sh verify release release.signed release.json
