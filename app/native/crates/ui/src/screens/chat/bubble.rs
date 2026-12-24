@@ -150,7 +150,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let (words, quote) = about(m, p.part);
     let key = super::keys::name(p.key, p.part);
     let menu_quote = quote.clone();
-    let body = body
+    let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
         .focusable(true)
         .tab_index(-1)

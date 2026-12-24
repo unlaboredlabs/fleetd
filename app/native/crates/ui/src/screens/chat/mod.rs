@@ -232,13 +232,27 @@ fn reply(s: &mut App, quote: Quote, tx: &mut Tx) {
 
 /// Brings a message into view and rings it for a moment.
 fn show(s: &mut App, id: &str, tx: &mut Tx) {
-    let Some(m) = s.messages.iter().find(|m| m.id == id) else {
+    let Some(at) = s.messages.iter().position(|m| m.id == id) else {
         return;
     };
-    let key = rows::key(m).to_string();
-    tx.scroll_center(format!("row.{key}"));
+    let key = rows::key(&s.messages[at]).to_string();
+    // What waits is the card, a row of its own even under words.
+    let card = s.screens.chat.rows.contains(&Row::Card(at));
+    let row = if card { "card" } else { "row" };
+    tx.scroll_center(format!("{row}.{key}"));
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
+}
+
+/// What Show brought here wears a ring for a moment.
+fn ringed(s: &App, t: &Theme, key: &str, body: El) -> El {
+    if s.screens.chat.marked.as_deref() != Some(key) {
+        return body;
+    }
+    body.shadow_outside().box_shadow(rune::Shadow {
+        spread: 4.0,
+        ..theme::ring(t.accent.alpha(0.45))
+    })
 }
 
 /// The same message once more, under the name it went out with: the outbox then has one of it, and its files.
@@ -433,7 +447,9 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 })
             }
             Row::Card(at) => {
-                let card = cards.borrow_mut().remove(rows::key(&s.messages[at]));
+                let key = rows::key(&s.messages[at]);
+                let card = cards.borrow_mut().remove(key);
+                let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
                 col().w_full().items_start().pt(16.0).children(card)
             }
             Row::Event(at) => bubble::event(&s.messages[at], &look),

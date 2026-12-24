@@ -2,7 +2,10 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use link::calls::approvals::Item;
+use link::json::Json;
 use link::model::{Bot, BotId, Command, Event, File, Message};
+use link::wire::Wire;
 use rune::{Env, Runtime};
 use ui::State;
 
@@ -14,6 +17,10 @@ fn bot() -> BotId {
 }
 
 fn window(message: Message) -> (Runtime<State>, Receiver<Command>) {
+    chat(vec![message])
+}
+
+fn chat(messages: Vec<Message>) -> (Runtime<State>, Receiver<Command>) {
     let (link, sent) = channel();
     let mut s = State {
         link: Some(link),
@@ -27,7 +34,7 @@ fn window(message: Message) -> (Runtime<State>, Receiver<Command>) {
     s.apply(Event::Opened(bot()));
     s.apply(Event::Page {
         bot: bot(),
-        messages: vec![message],
+        messages,
         more: false,
     });
     let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
@@ -111,6 +118,35 @@ fn a_file_is_saved_where_the_person_says() {
         _ => None,
     });
     assert_eq!(asked, Some(("a1".into(), to)));
+}
+
+#[test]
+fn show_goes_to_the_card_that_waits() {
+    let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
+    let mut messages = vec![Message {
+        id: "ask".into(),
+        seq: 1,
+        card: Json::parse(card.as_bytes())
+            .and_then(Item::wire)
+            .map(Box::new),
+        ..Message::default()
+    }];
+    messages.extend((2..60).map(|seq| Message {
+        id: format!("m{seq}"),
+        seq,
+        text: "On it.".into(),
+        ..Message::default()
+    }));
+    let (mut rt, _sent) = chat(messages);
+    let in_sight = |rt: &Runtime<State>| {
+        let at = rt.presented("card.ask");
+        at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
+    };
+    assert!(!in_sight(&rt));
+    press(&mut rt, "waiting.show");
+    rt.frame(1.2);
+    rt.frame(3.0);
+    assert!(in_sight(&rt), "{:?}", rt.presented("card.ask"));
 }
 
 #[test]
