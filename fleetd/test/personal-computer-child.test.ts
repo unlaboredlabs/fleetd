@@ -15,6 +15,7 @@ import { LeadRecords } from "../src/hub/leads/records.ts";
 import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
 import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { killClientRuns, runPersonalCommand } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
@@ -404,5 +405,55 @@ describe("personal computer child process lifecycle", () => {
     child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
     await child.stdin.flush();
     expect(await child.exited).toBe(0);
+  }, 15_000);
+});
+
+describe("a process that left the command's group and carries no mark in its environment", () => {
+  // macOS hides the environment of Apple's own programs, so every escaped `sleep` there looks like this one.
+  function escape(redirect = "") {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-escape-"));
+    const pidFile = join(root, "pid");
+    const script = `use POSIX; fork and exit; setsid; open F, q(>${pidFile}); print F $$; close F; exec q(/bin/sleep), 60`;
+    const clientId = crypto.randomUUID();
+    const run = runPersonalCommand({
+      runId: crypto.randomUUID(),
+      clientId,
+      command: `env -i /usr/bin/perl -e '${script}' ${redirect}; sleep 60`,
+      timeoutSec: 60,
+      homeDir: root,
+    });
+    const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+    cleanups.push(async () => {
+      if (isAlive(pid())) process.kill(pid(), "SIGKILL");
+      await run.stop();
+      rmSync(root, { recursive: true, force: true });
+    });
+    return { run, clientId, pid };
+  }
+
+  // A process that has ended but isn't reaped yet still answers a signal, so ask ps for its state.
+  const runs = (pid: number) => pid > 1 && /^[^Z]/.test(Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim());
+
+  test("Stop ends it", async () => {
+    const { run, pid } = escape();
+    await waitFor(() => runs(pid()), 6000, "the escaped process");
+    await run.stop();
+    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
+    expect(await run.promise).toMatchObject({ stoppedByPerson: true });
+  }, 15_000);
+
+  test("the sweep after a crashed helper ends it", async () => {
+    const { clientId, pid } = escape();
+    await waitFor(() => runs(pid()), 6000, "the escaped process");
+    expect(await killClientRuns(clientId)).toBe(true);
+    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
+  }, 15_000);
+
+  test("the command is over after a Stop even when one that can't be found holds its output open", async () => {
+    const { run, pid } = escape("3>&-");
+    await waitFor(() => runs(pid()), 6000, "the escaped process");
+    await run.stop();
+    const result = await Promise.race([run.promise, Bun.sleep(3000).then(() => "still running")]);
+    expect(result).toMatchObject({ stoppedByPerson: true });
   }, 15_000);
 });
