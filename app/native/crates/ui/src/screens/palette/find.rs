@@ -96,7 +96,9 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
         s.send(Ask::People.into());
     }
     tx.focus_when_shown(FIELD, false);
-    tx.select_all_text(FIELD);
+    // Open already, its words are ready to be typed over.
+    let typed = &mut s.palette.find.typed;
+    (typed.anchor, typed.focus) = (0, typed.text.len());
 }
 
 /// Opens on these words.
@@ -469,7 +471,7 @@ fn capsule(s: &State, cx: &mut Cx<State>, t: &'static Theme, open: bool, offered
             .border(1.0, t.glass_edge_open)
             .hit(),
     )
-    .child(icon(&icons::SEARCH, 14.0, t.faint))
+    .child(icon(&icons::SEARCH, 14.0, t.faint).key("find.sign"))
     .children(chips)
     .child(input)
     .children(count)

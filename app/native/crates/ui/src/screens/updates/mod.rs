@@ -5,9 +5,9 @@ use std::sync::Arc;
 use rune::{Color, Cx, El, col, hairline, row, text};
 
 use crate::icons;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::Screen;
-use crate::theme::{self, Weight, radius};
+use crate::theme::{self, Theme, Weight, radius};
 
 /// What a person asks of the updater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
                         .color(t.text),
                 )
                 .child(
-                    line(words, if failed { t.danger } else { t.quiet })
+                    line(t, words, if failed { t.danger } else { t.quiet })
                         .key("updates.step")
                         .role(if failed { "alert" } else { "status" }),
                 ),
@@ -111,7 +111,7 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
         col()
             .w_full()
             .child(hairline(t.hairline))
-            .child(line(back_words(bad, &u.version), t.warning).py(12.0))
+            .child(line(t, back_words(bad, &u.version), t.warning).py(12.0))
     });
     col()
         .key("updates")
@@ -159,12 +159,12 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
         )
 }
 
-fn line(words: String, color: Color) -> El {
+fn line(t: &Theme, words: String, color: Color) -> El {
     text(words)
         .font(theme::sm().features("'tnum' 1"))
         .color(color)
         .wrap()
-        .selectable(true)
+        .selects(t)
 }
 
 fn back_words(bad: &str, version: &str) -> String {

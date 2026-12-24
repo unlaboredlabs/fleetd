@@ -9,6 +9,32 @@ use link::model::{Bot, BotId, Command, Event, Message, Trouble};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
 
+fn bot() -> BotId {
+    BotId {
+        machine: "devbox".into(),
+        project: "shop".into(),
+    }
+}
+
+fn messages(first: u64, last: u64, more: bool) -> Event {
+    let one = |seq: u64| Message {
+        id: format!("m{seq}"),
+        seq,
+        at: seq as i64 * 60_000,
+        text: if seq.is_multiple_of(10) {
+            format!("Deploy {seq} is out")
+        } else {
+            format!("Message {seq}")
+        },
+        ..Message::default()
+    };
+    Event::Page {
+        bot: bot(),
+        messages: (first..=last).map(one).collect(),
+        more,
+    }
+}
+
 struct Window {
     rt: Runtime<State>,
     sent: Receiver<Command>,
@@ -18,10 +44,12 @@ struct Window {
 impl Window {
     /// A chat of 80 messages, every tenth a deploy; its search open.
     fn new() -> Window {
-        let bot = BotId {
-            machine: "devbox".into(),
-            project: "shop".into(),
-        };
+        Window::holding(1, false)
+    }
+
+    /// The 80 messages from this one on.
+    fn holding(first: u64, more: bool) -> Window {
+        let bot = bot();
         let (link, sent) = channel();
         let mut s = State {
             link: Some(link),
@@ -33,22 +61,7 @@ impl Window {
             ..Bot::default()
         }]));
         s.apply(Event::Opened(bot.clone()));
-        let messages = (1..=80).map(|seq| Message {
-            id: format!("m{seq}"),
-            seq,
-            at: seq as i64 * 60_000,
-            text: if seq % 10 == 0 {
-                format!("Deploy {seq} is out")
-            } else {
-                format!("Message {seq}")
-            },
-            ..Message::default()
-        });
-        s.apply(Event::Page {
-            bot,
-            messages: messages.collect(),
-            more: false,
-        });
+        s.apply(messages(first, first + 79, more));
         let rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
         let mut w = Window { rt, sent, at: 0.0 };
         w.later(1.0);
@@ -108,6 +121,23 @@ impl Window {
         self.rt
             .update(|s, _| s.apply(Event::Heard(calls::Heard::Find(Heard::Hits { run, page }))));
         self.later(0.5);
+    }
+
+    fn apply(&mut self, events: impl IntoIterator<Item = Event>) {
+        self.rt
+            .update(|s, _| events.into_iter().for_each(|e| s.apply(e)));
+        self.later(0.5);
+    }
+
+    /// The pages of the chat asked for since the last look.
+    fn read(&self) -> Vec<String> {
+        let said = |c| match c {
+            Command::Around { message, .. } => Some(format!("around {message}")),
+            Command::Newer { after, .. } => Some(format!("after {after}")),
+            Command::Older { before, .. } => Some(format!("before {before}")),
+            _ => None,
+        };
+        self.sent.try_iter().filter_map(said).collect()
     }
 
     fn rows(&self) -> usize {
@@ -174,6 +204,102 @@ fn a_hit_stands_with_the_key_press_and_the_chat_goes_to_it_and_back() {
     w.later(1.0);
     assert!(w.rt.presented("find.bar").is_none());
     assert!(w.sees(80), "closed, the chat is where it was");
+}
+
+#[test]
+fn find_opened_again_has_its_words_typed_over() {
+    let mut w = Window::new();
+    w.typed("deploy");
+    w.rt.update(|s, tx| {
+        ui::commands::run(s, ui::commands::Command::Find, tx);
+    });
+    w.later(0.2);
+    w.typed("m");
+    let (_, query, _) = w.asked().expect("asked");
+    assert_eq!(query.words, "m");
+}
+
+#[test]
+fn a_hit_far_back_opens_at_once_and_the_chat_reads_on_from_it() {
+    let mut w = Window::holding(901, true);
+    w.typed("deploy");
+    let (run, ..) = w.asked().expect("asked");
+    w.hear(run, Ok(page(&[300, 5], false)));
+    w.read();
+    w.key(Key::Enter, false);
+    w.later(1.0);
+    assert_eq!(w.read(), ["around m300"], "asked once, not page by page");
+    let gaps = |after: &[u64]| Event::Gaps {
+        bot: bot(),
+        after: after.to_vec(),
+    };
+    w.apply([gaps(&[325]), messages(276, 325, true)]);
+    w.later(1.0);
+    assert!(w.sees(300) && !w.sees(980));
+
+    // On to where messages are missing: they are read before one gets there, from the side one comes from.
+    assert_eq!(w.read(), [""; 0]);
+    w.rt.update(|_, tx| tx.scroll_center("row.m322"));
+    w.later(1.0);
+    assert!(w.sees(322));
+    assert_eq!(w.read(), ["after 325"]);
+    w.apply([gaps(&[375]), messages(326, 375, true)]);
+    assert!(w.sees(322) && w.sees(326), "nothing in sight moved");
+    w.read();
+    // The gap in sight, with the end of a message above it: what comes in there pushes it on, and it asks no more.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m901"));
+    w.later(1.0);
+    assert!(w.sees(901));
+    assert_eq!(w.read(), ["after 375"]);
+    w.apply([gaps(&[425]), messages(376, 425, true)]);
+    w.later(1.0);
+    assert!(w.sees(376) && !w.sees(901));
+    assert_eq!(w.read(), [""; 0]);
+    // From below it is above all that is in sight, and one page is asked for, not one after the other.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m912"));
+    w.later(1.0);
+    assert!(!w.sees(425));
+    assert_eq!(w.read(), ["before 901"]);
+    w.apply([messages(851, 900, true)]);
+    w.later(1.0);
+    assert!(w.sees(912), "nothing in sight moved");
+    assert_eq!(w.read(), [""; 0]);
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m903"));
+    w.later(1.0);
+
+    // One that is gone says so, and the chat stays.
+    w.key(Key::Enter, false);
+    w.later(1.0);
+    assert_eq!(w.read(), ["around m5"]);
+    w.apply([Event::NotFound {
+        bot: bot(),
+        message: "m5".into(),
+        why: Trouble::default(),
+    }]);
+    assert!(w.rt.state.toast.is_some() && w.sees(903));
+
+    w.key(Key::Escape, false);
+    w.later(1.0);
+    assert!(w.sees(980), "closed, the chat is where it was");
+}
+
+#[test]
+fn the_top_reached_past_missing_messages_is_read_on_from_too() {
+    let mut w = Window::holding(901, true);
+    let gaps = |after: u64| Event::Gaps {
+        bot: bot(),
+        after: vec![after],
+    };
+    w.apply([gaps(325), messages(276, 325, true)]);
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m322"));
+    w.later(1.0);
+    assert_eq!(w.read(), ["after 325"]);
+    // At the top before that is here: its own page waits, and isn't lost.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m276"));
+    w.later(1.0);
+    assert_eq!(w.read(), [""; 0]);
+    w.apply([gaps(375), messages(326, 375, true)]);
+    assert_eq!(w.read(), ["before 276"]);
 }
 
 #[test]

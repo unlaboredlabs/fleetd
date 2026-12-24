@@ -96,6 +96,18 @@ fn list() -> Heard {
     Heard::List(bot(), Ok(list))
 }
 
+/// Geist has no thin space: one beside a name showed as a box until the system's fonts were read.
+#[test]
+fn a_name_keeps_its_distance_with_a_space_the_apps_type_has() {
+    let list = read(r#"{"items":[{"id":1,"text":"Ask T7 and T8 to ship","state":"doing"}]}"#);
+    let names = [("T7", "Shop"), ("T8", "Till")].map(|(id, name)| (id.into(), name.into()));
+    let heard = vec![Heard::List(bot(), Ok(list)), Heard::Names(names.into())];
+    let (rt, _sent) = window(Tab::Plan, heard);
+    let words = "Ask \u{a0}Shop\u{a0} and \u{a0}Till\u{a0} to ship";
+    let all: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(all.iter().any(|t| t == words), "{all:?}");
+}
+
 #[test]
 fn what_is_read_follows_what_is_on_show() {
     let (mut rt, sent) = window(Tab::Plan, Vec::new());
@@ -478,16 +490,42 @@ fn an_undo_never_reaches_another_workspace() {
 }
 
 #[test]
-fn the_palette_opens_what_happened_and_the_decisions_each_for_itself_and_no_page_to_come() {
+fn a_message_looked_for_waits_while_other_things_are_on_show() {
+    let dm = r#"{"id":"M90","from":{"taskId":"T1"},"text":"hi","sentAt":"2026-12-20T08:00:00Z","to":[{"taskId":"T2","outcome":"queued"}]}"#;
+    let newest = Heard::Letters {
+        bot: bot(),
+        of: None,
+        before: None,
+        got: Ok(read(&format!(r#"{{"messages":[{dm}],"more":true,"total":99}}"#))),
+    };
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 1..3, false)]);
+    let look_for = |s: &mut App, id: &str| {
+        s.screens.plan.letters(&bot(), |h| h.goto(Some(id.into())));
+        feed::pick(s, Some(Kind::Messages));
+    };
+    rt.update(|s, _| look_for(s, "M12"));
+    pass(&mut rt, 2.0, 2.5);
+    // Back at everything before the page came: the link has no messages on show to read more of.
+    rt.update(|s, _| feed::pick(s, None));
+    pass(&mut rt, 3.0, 3.5);
+    told(&sent);
+    rt.update(|s, _| super::heard(s, newest));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(told(&sent).iter().all(|a| !a.starts_with("LettersBefore")));
+    rt.update(|s, _| feed::pick(s, Some(Kind::Messages)));
+    pass(&mut rt, 5.0, 6.0);
+    assert!(told(&sent).contains(&r#"LettersBefore("M90")"#.to_string()));
+}
+
+#[test]
+fn the_palette_opens_what_happened_and_the_decisions_each_for_itself() {
     let mut rt = whole(Tab::Plan, &[bot()], vec![list(), decided()]);
-    rt.update(|s, _| s.features.push("chat_find_pins".into()));
     let mut now = 2.0;
     let mut pick = |words: &str| {
         rt.update(|s, tx| {
             crate::commands::run(s, crate::commands::Command::Palette, tx);
         });
         ticks(&mut rt, now);
-        assert!(rt.presented("palette:go:pinned").is_none());
         for key in words.chars().map(|c| rune::Key::Text(c.to_string())).chain([rune::Key::Enter]) {
             rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
             now += 0.1;

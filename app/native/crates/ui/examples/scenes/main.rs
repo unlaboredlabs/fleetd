@@ -22,6 +22,7 @@ mod time;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
+use ui::commands;
 use ui::screens::updates::Step;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -74,6 +75,11 @@ fn main() {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
+        // As the app does it.
+        on_key: Some(|s, event, tx| {
+            commands::pressed(event, tx.physical_key())
+                .is_some_and(|entry| commands::run(s, entry.command, tx))
+        }),
         scenes: [
             PARTS,
             getting_in::ALL,
@@ -91,8 +97,8 @@ fn main() {
             models::ALL,
             factory::ALL,
             time::ALL,
-            screens::ALL,
             pages::ALL,
+            screens::ALL,
         ]
         .concat()
         .leak(),
