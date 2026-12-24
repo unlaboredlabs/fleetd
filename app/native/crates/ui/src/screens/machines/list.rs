@@ -3,7 +3,7 @@
 use link::calls::machines::{Act, Computer, Role, SetupDone, Slots, Status};
 use rune::{Cx, El, Tx, el, text};
 
-use super::{State, act, adding, busy, failed, look, open, places, updates};
+use super::{State, act, adding, busy, failed, look, moving, open, places, updates};
 use crate::State as App;
 use crate::icons;
 use crate::kit::{self, Kind};
@@ -42,7 +42,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         page = page.aside(add(s, cx));
     }
     page = page.children(providers).children(runs).children(updates::card(s, cx));
-    page.child(elsewhere(s, cx))
+    page.child(elsewhere(s, cx)).children(moving::line(s, cx))
 }
 
 /// The names a search lands on this by, besides its own.
