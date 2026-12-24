@@ -23,6 +23,7 @@ import { bounds } from "./trend";
 import { MergeList } from "./MergeList";
 import { DEFAULT_SORT, WEEKLY_OVER, columnsOf, fmtAbout, inDays, routeTotal, sortMerges, type Column, type Sort } from "./model";
 import { Repos } from "./Repos";
+import { Requests } from "./Requests";
 import { lacksMetrics } from "./support";
 import { Tiles } from "./Tiles";
 import s from "./Factory.module.css";
@@ -133,7 +134,8 @@ export function FactoryScreen(props: FactoryScreenProps) {
       body = <FiguresLoading />;
     }
   } else {
-    state = data.tiles.merged.n === 0 ? "factory.empty" : "factory";
+    const hasRequests = (data.requests?.done ?? 0) > 0 || (data.requests?.open ?? 0) > 0;
+    state = data.tiles.merged.n === 0 && !hasRequests ? "factory.empty" : "factory";
     body = (
       <Figures
         data={data}
@@ -249,6 +251,15 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
       {Date.parse(data.since) > Date.parse(input.since) ? <Text size="xs" tone="warning">Showing only the range available from {data.days[0]?.day}.</Text> : null}
       {coverage.some((r) => r.partlyRead || (r.knownSince !== undefined && Date.parse(r.knownSince) > Date.parse(data.since))) ? (
         <Text size="xs" tone="warning">Some repos have only part of this history. Earlier figures may be incomplete.</Text>
+      ) : null}
+      {data.requests !== undefined ? (
+        <Requests
+          requests={data.requests}
+          all={p.all}
+          orderTitle={p.orderTitle}
+          projectTitle={p.projectTitle}
+          chatHref={chatHref}
+        />
       ) : null}
       {empty ? (
         <div className={cx(s.empty)}>

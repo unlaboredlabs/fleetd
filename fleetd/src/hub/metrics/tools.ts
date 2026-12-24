@@ -154,7 +154,7 @@ const projectCache = new WeakMap<Hub, { sig: string; projects: compute.Projects 
 const chartCache = new WeakMap<Hub, ChartEntry>();
 const historyVersion = tableVersion("metrics", [
   "metric_merges", "metric_touches", "metric_pipeline", "metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes",
-  "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings",
+  "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings", "workstreams",
 ]);
 
 function callerScopeKey(caller: Caller): string {
@@ -318,6 +318,79 @@ function getScopedTouches(
   return scoped;
 }
 
+type WorkstreamSqlRow = {
+  n: number;
+  machine_id: string;
+  project_id: string;
+  client_request_id: string | null;
+  automation_revision: string | null;
+  state: string;
+  requested_ms: number | null;
+  requested_basis: string | null;
+  title: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  channel: string | null;
+  source_by: string | null;
+  source_at: string | null;
+};
+
+async function readRequestOrders(
+  hub: Hub,
+  p: ProjectRef | undefined,
+  caller: Caller,
+  everywhere: boolean,
+): Promise<compute.RequestOrderRow[]> {
+  const sql = p
+    ? `SELECT n, machine_id, project_id, client_request_id, automation_revision, state, requested_ms, requested_basis,
+         json_extract(data, '$.title') AS title,
+         json_extract(data, '$.createdAt') AS created_at,
+         json_extract(data, '$.updatedAt') AS updated_at,
+         json_extract(data, '$.source.channel') AS channel,
+         json_extract(data, '$.source.by') AS source_by,
+         json_extract(data, '$.source.at') AS source_at
+       FROM workstreams
+       WHERE machine_id = ?1 AND project_id = ?2 AND state IN ('open', 'done', 'stopped')`
+    : `SELECT n, machine_id, project_id, client_request_id, automation_revision, state, requested_ms, requested_basis,
+         json_extract(data, '$.title') AS title,
+         json_extract(data, '$.createdAt') AS created_at,
+         json_extract(data, '$.updatedAt') AS updated_at,
+         json_extract(data, '$.source.channel') AS channel,
+         json_extract(data, '$.source.by') AS source_by,
+         json_extract(data, '$.source.at') AS source_at
+       FROM workstreams
+       WHERE state IN ('open', 'done', 'stopped')`;
+  const params = p ? [p.machineId, p.projectId] : [];
+  const raw = await hub.db.read<WorkstreamSqlRow>(sql, params);
+  const out: compute.RequestOrderRow[] = [];
+  for (const row of raw) {
+    if (!p && !everywhere && !allows(caller, "read", row.machine_id)) continue;
+    if (row.state !== "open" && row.state !== "done" && row.state !== "stopped") continue;
+    const req = compute.requestedOf({
+      requestedMs: row.requested_ms,
+      requestedBasis: row.requested_basis,
+      channel: row.channel,
+      createdAt: row.created_at,
+      sourceAt: row.source_at,
+    });
+    const closedMs = row.state === "open" ? undefined : (row.updated_at ? parseMs(row.updated_at) : undefined);
+    out.push({
+      workstreamId: `W${row.n}`,
+      ...(row.title ? { title: row.title } : {}),
+      projectRef: { machineId: row.machine_id, projectId: row.project_id },
+      state: row.state,
+      channel: row.channel ?? "app",
+      ...(row.source_by ? { by: row.source_by } : {}),
+      ...(row.client_request_id ? { clientRequestId: row.client_request_id } : {}),
+      ...(row.automation_revision ? { automationRevision: row.automation_revision } : {}),
+      requestedMs: req.requestedMs,
+      requestedBasis: req.requestedBasis,
+      ...(closedMs === undefined ? {} : { closedMs }),
+    });
+  }
+  return out;
+}
+
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
   const p = input.projectRef;
   if (p) requireRole(caller, "read", p.machineId);
@@ -359,9 +432,13 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   // A read asks the sweep for these repos' latest; it answers with what is stored now.
   sweepArea(hub).want(repos);
   const ids = new Identities([...store.identities(c), ...(email === undefined ? [] : [email])]);
-  // The big reads, off the event loop: landed changes of both periods, pipeline rows, and touches up to a review's
-  // credit past `until` (one recorded then may have started before it).
-  const chart = await chartRows(hub, sig, repos, p, prevSince, until);
+  // The big reads, off the event loop: landed changes of both periods, pipeline rows, touches up to a review's
+  // credit past `until` (one recorded then may have started before it), and workstreams for per-order request time.
+  const [chart, orderRows] = await Promise.all([
+    chartRows(hub, sig, repos, p, prevSince, until),
+    readRequestOrders(hub, p, caller, everywhere),
+  ]);
+  const requests = compute.requestTime(orderRows, { since, until, prevSince, now: until });
   const touchScopeKey = `${scopeStr}|${email ?? ""}`;
   const scoped = getScopedTouches(chart, touchScopeKey, projects, p, caller, everywhere, ids);
 
@@ -531,6 +608,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     merges: mergesOut,
     mergesTotal,
     ...(p ? {} : { repos: compute.repoRows(curPeriod, projects, repoHumanMs).slice(0, MAX_REPOS) }),
+    requests,
     ...(reviews ? { reviews } : {}),
     coverage: coverage(hub, repos, stored, knownSince, retainedFrom, now, tz),
     ...(input.compare

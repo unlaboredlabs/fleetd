@@ -19,6 +19,7 @@ import type { PersonFinding } from "../reviews/people_rules.ts";
 import type { Check, Deployment, Head, Status } from "../watchers/rules.ts";
 import type { MergedPull } from "../work/landing_rules.ts";
 import type { CheckRun, CommitStatus } from "./checks.ts";
+import type { HeldComment } from "./held_rules.ts";
 import type { MergeFile } from "./merge_rules.ts";
 
 /** The host has no way to do it, now or later: nothing was asked and nothing changed. */
@@ -223,6 +224,10 @@ export type HostPulls = {
   labelledPulls(repo: string, name: string): Promise<number[]>;
   /** What happened to PR `n` since `sinceMs` (`labeled`, `reopened`…), each with its time; undefined when the host may not list it all. */
   pullEvents(repo: string, n: number, sinceMs: number): Promise<[string, number][] | undefined>;
+  /** Who last added label `name` to PR `n`, when the host reports it; undefined otherwise. */
+  labelActor?(repo: string, n: number, name: string): Promise<string | undefined>;
+  /** Issue/PR comments posted on PR `n` at or after `sinceMs`; undefined when the host cannot list them. */
+  pullComments?(repo: string, n: number, sinceMs: number): Promise<HeldComment[] | undefined>;
   /** The paths a PR adds. */
   addedFiles(repo: string, n: number): Promise<string[]>;
   /** A PR's files, each with its diff's hunks where the host gives them; undefined when it may not list them all. */

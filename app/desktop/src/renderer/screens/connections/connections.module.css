@@ -182,6 +182,10 @@
 .row:has(.more[data-state="open"]) {
   background: var(--row-hover);
 }
+/* With a trouble line under the name, keep the row's mark on its name's line rather than centred on the block. */
+.row:has(.trouble) > .lead {
+  align-self: flex-start;
+}
 .main {
   display: flex;
   flex: 1;
@@ -280,7 +284,7 @@ button.open:focus-visible::after {
 }
 .more {
   max-width: none;
-  margin: 0 -8px 0 -4px;
+  margin: 0 0 0 -4px;
 }
 .faces {
   display: inline-flex;

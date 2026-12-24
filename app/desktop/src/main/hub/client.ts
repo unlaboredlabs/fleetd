@@ -76,11 +76,11 @@ export const STABLE_MS = 30_000;
 /** A reconnect that missed more events than this reads everything again: replaying them would cost more. */
 export const RESUME_MAX_EVENTS = 200;
 /**
- * What this client reads that an older one didn't: `deflate`, frames as permessage-deflate Binary (transport.ts), and
- * `review_split`, a review's time as being reviewed and fixing what it found (screens/time). The web app's first
- * script asks for the same (web/first.ts).
+ * What this client reads that an older one didn't: `deflate`, frames as permessage-deflate Binary (transport.ts),
+ * `review_split`, a review's time as being reviewed and fixing what it found (screens/time), and `held_time`, held
+ * changes apart from `change.queue`. The web app's first script asks for the same (web/first.ts).
  */
-export const CLIENT_FEATURES = ["deflate", "review_split"] as const;
+export const CLIENT_FEATURES = ["deflate", "review_split", "held_time"] as const;
 /**
  * The auth on the upgrade request too: a hub that reads it sends `ready` and the snapshot right after the 101, a round
  * trip sooner, and takes the `auth` and `snapshot` frames that follow as answered; an older hub ignores the headers.

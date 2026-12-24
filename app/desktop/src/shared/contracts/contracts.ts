@@ -7554,12 +7554,62 @@ export type MetricsGetOutput = {
   next?: string;
   /** Without projectRef: one row per repo. */
   repos?: MetricsRepoRow[];
+  /** Per-order request time (asking to done), open orders, and kept-apart counts; absent from older hubs. */
+  requests?: MetricsRequests;
   /** Escaped bugs and each reviewer's findings; absent from a hub before it measured them. */
   reviews?: MetricsReviews;
   since: Timestamp;
   tiles: MetricsTiles;
   truncated?: boolean;
   until: Timestamp;
+};
+
+/** One human request (order) behind the request-time figure, done or still open. */
+export type MetricsRequestOrder = {
+  /** When the lead marked the order done; absent while still open. */
+  doneAt?: Timestamp;
+  /** Elapsed time from asking to done when closed, or age when still open. */
+  durationMs: number;
+  /** Which bot owns the order, for linking to its chat. */
+  projectRef?: ProjectRef;
+  /** When the order was asked for (matches `getRequested`). */
+  requestedAt: Timestamp;
+  /** How `requestedAt` was determined: submitted (`source`), chat message (`chat`), or order opening (`opened`). */
+  requestedBasis?: RequestedBasis;
+  /** Plain order title. */
+  title?: string;
+  /** Internal key only. */
+  workstreamId: WorkstreamId;
+};
+
+/** Per-order request time: asking to done, once per human request, with unfinished requests and excluded orders counted. */
+export type MetricsRequests = {
+  /** Automation and scheduled-check orders kept apart in the period. */
+  automated: number;
+  /** Human orders closed as done in the period. */
+  done: number;
+  /** Done human orders in the period, newest-done first. */
+  doneOrders: MetricsRequestOrder[];
+  /** Of `done`, orders timed from when the lead opened the order rather than an explicit ask. */
+  fromOpened: number;
+  /** Median asking-to-done time across all `done` orders in the period. */
+  medianMs?: number;
+  /** Age of the oldest still-open human order. */
+  oldestOpenMs?: number;
+  /** Still-open human orders. */
+  open: number;
+  /** Still-open human orders, longest-open first. */
+  openOrders: MetricsRequestOrder[];
+  /** Nearest-rank 90th percentile across all `done` orders in the period. */
+  p90Ms?: number;
+  /** Previous period's count of done human orders. */
+  previousDone?: number;
+  /** Previous period's median asking-to-done time. */
+  previousMedianMs?: number;
+  /** Previous period's nearest-rank 90th percentile. */
+  previousP90Ms?: number;
+  /** Human orders cancelled or dropped (`stopped`) in the period, excluded from timing. */
+  stopped: number;
 };
 
 /** One landed change, for the list and the hovers. */
@@ -11869,6 +11919,7 @@ export type SpanKind =
   | "wait.request"
   | "change.reviewing"
   | "change.fixing"
+  | "change.held"
   | "change.queue"
   | "ci.check"
   | "ci.queue"

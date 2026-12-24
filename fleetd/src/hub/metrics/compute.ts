@@ -7,6 +7,8 @@ import type {
   MetricsDay,
   MetricsMerge,
   MetricsRepoRow,
+  MetricsRequestOrder,
+  MetricsRequests,
   MetricsTiles,
   OrderToMergedBucket,
   ProjectRef,
@@ -15,7 +17,7 @@ import type {
   SkipWhy,
   SparkPoint,
 } from "../../shared/contracts.ts";
-import { isoMs } from "../store/time.ts";
+import { isoMs, parseMs } from "../store/time.ts";
 import * as human from "./human.ts";
 import { type ChartTouch, type MergeRow, SKIPPED } from "./rows.ts";
 import { addDays, dateText, dayStart, type LocalDate, localDate } from "./zone.ts";
@@ -775,4 +777,181 @@ export function repoRows(p: Period, projects: Projects, repoHumanMs?: ReadonlyMa
     });
   }
   return out;
+}
+
+/** Max orders returned in `doneOrders` and `openOrders`; totals and percentiles always cover every order. */
+export const MAX_REQUEST_ORDERS = 200;
+
+/** One order row for per-request timing, plain so hub (SQLite) and cloud (Postgres) share the same calculation. */
+export type RequestOrderRow = {
+  /** Internal order id ("W12"); used only as a stable key, never shown in user-facing text. */
+  workstreamId: string;
+  title?: string;
+  projectRef?: ProjectRef;
+  state: "open" | "done" | "stopped";
+  channel: string;
+  by?: string;
+  clientRequestId?: string;
+  automationRevision?: string;
+  requestedMs: number;
+  requestedBasis?: RequestedBasis;
+  /** When the order closed as done or stopped, in epoch ms (`updatedAt` for closed orders). */
+  closedMs?: number;
+};
+
+export type RequestTimeRange = {
+  /** Start of the chosen period (inclusive, epoch ms). */
+  since: number;
+  /** End of the chosen period (exclusive, epoch ms). */
+  until: number;
+  /** Start of the previous period (inclusive, epoch ms); previous period is `[prevSince, since)`. */
+  prevSince?: number;
+  /** Clock for open-order age; defaults to `until`. */
+  now?: number;
+  /** Cap for `doneOrders` and `openOrders`; defaults to `MAX_REQUEST_ORDERS`. */
+  maxListed?: number;
+};
+
+/**
+ * Whether an order came from an automation or scheduled/main check (nobody waits for it) rather than a person's request:
+ * - any `automation` channel, `automation:` actor, or `automationRevision` (cron & webhook automations), or
+ * - any `train` order except `train-label:*` (where a person explicitly labelled a PR to land it).
+ */
+export function isAutomatedOrder(
+  row: Pick<RequestOrderRow, "channel" | "by" | "clientRequestId" | "automationRevision">,
+): boolean {
+  if (row.channel === "automation" || (row.automationRevision !== undefined && row.automationRevision !== "")) return true;
+  if (row.by?.startsWith("automation:")) return true;
+  if (row.channel === "train" && !row.clientRequestId?.startsWith("train-label:")) return true;
+  return false;
+}
+
+/**
+ * Pure equivalent of `getRequested` in `hub/leads/requested.ts`, shared by SQLite and Postgres reads:
+ * uses the stamped `(requestedMs, requestedBasis)` when valid, else `createdAt` for `lead` orders and `sourceAt` for others.
+ */
+export function requestedOf(row: {
+  requestedMs?: number | null;
+  requestedBasis?: string | null;
+  channel?: string | null;
+  createdAt?: string | null;
+  sourceAt?: string | null;
+}): { requestedMs: number; requestedBasis: RequestedBasis } {
+  const basis = basisOf(row.requestedBasis ?? undefined);
+  if (typeof row.requestedMs === "number" && Number.isFinite(row.requestedMs) && basis !== undefined) {
+    return { requestedMs: row.requestedMs, requestedBasis: basis };
+  }
+  const [at, fallback]: [string | null | undefined, RequestedBasis] =
+    row.channel === "lead" ? [row.createdAt, "opened"] : [row.sourceAt, "source"];
+  return { requestedMs: (typeof at === "string" ? parseMs(at) : undefined) ?? 0, requestedBasis: fallback };
+}
+
+const VALID_WORKSTREAM_ID = /^W[1-9][0-9]*$/;
+
+function toRequestOrder(row: RequestOrderRow, durationMs: number, doneMs?: number): MetricsRequestOrder | undefined {
+  if (!VALID_WORKSTREAM_ID.test(row.workstreamId)) return undefined;
+  const ref = row.projectRef ? projectRef(row.projectRef.machineId, row.projectRef.projectId) : undefined;
+  const title = row.title === undefined ? undefined : line(headUtf16(row.title, 200), 200);
+  const basis = basisOf(row.requestedBasis);
+  return {
+    workstreamId: row.workstreamId,
+    ...(title === undefined ? {} : { title }),
+    ...(ref === undefined ? {} : { projectRef: ref }),
+    requestedAt: ts(row.requestedMs),
+    ...(basis === undefined ? {} : { requestedBasis: basis }),
+    ...(doneMs === undefined ? {} : { doneAt: ts(doneMs) }),
+    durationMs: count(durationMs),
+  };
+}
+
+/**
+ * Per-order request time: asking to done, once per human request (even orders with no PRs),
+ * with median, nearest-rank P90, comparison against `[prevSince, since)`, still-open orders longest-first,
+ * and cancelled/automated orders counted apart.
+ */
+export function requestTime(rows: Iterable<RequestOrderRow>, range: RequestTimeRange): MetricsRequests {
+  const clockNow = range.now ?? range.until;
+  const limit = Math.max(0, Math.min(range.maxListed ?? MAX_REQUEST_ORDERS, MAX_REQUEST_ORDERS));
+  const curDurations: number[] = [];
+  const prevDurations: number[] = [];
+  const doneEntries: { row: RequestOrderRow; durationMs: number; doneMs: number }[] = [];
+  const openEntries: { row: RequestOrderRow; durationMs: number }[] = [];
+  let fromOpened = 0;
+  let stopped = 0;
+  let automated = 0;
+
+  for (const row of rows) {
+    if (!Number.isFinite(row.requestedMs)) continue;
+    if (isAutomatedOrder(row)) {
+      if (row.state === "open") {
+        if (row.requestedMs <= clockNow) automated++;
+      } else if (row.closedMs !== undefined && Number.isFinite(row.closedMs) && row.closedMs >= range.since && row.closedMs < range.until) {
+        automated++;
+      }
+      continue;
+    }
+    if (row.state === "open") {
+      if (row.requestedMs <= clockNow) {
+        openEntries.push({ row, durationMs: count(Math.trunc(clockNow - row.requestedMs)) });
+      }
+      continue;
+    }
+    if (row.closedMs === undefined || !Number.isFinite(row.closedMs)) continue;
+    if (row.state === "stopped") {
+      if (row.closedMs >= range.since && row.closedMs < range.until) stopped++;
+      continue;
+    }
+    if (row.state === "done") {
+      const dur = count(Math.trunc(row.closedMs - row.requestedMs));
+      if (row.closedMs >= range.since && row.closedMs < range.until) {
+        curDurations.push(dur);
+        if (row.requestedBasis === "opened") fromOpened++;
+        doneEntries.push({ row, durationMs: dur, doneMs: row.closedMs });
+      } else if (range.prevSince !== undefined && row.closedMs >= range.prevSince && row.closedMs < range.since) {
+        prevDurations.push(dur);
+      }
+    }
+  }
+
+  curDurations.sort(byNumber);
+  prevDurations.sort(byNumber);
+  openEntries.sort(
+    (a, b) =>
+      b.durationMs - a.durationMs ||
+      a.row.requestedMs - b.row.requestedMs ||
+      a.row.workstreamId.localeCompare(b.row.workstreamId),
+  );
+  doneEntries.sort(
+    (a, b) =>
+      b.doneMs - a.doneMs ||
+      b.durationMs - a.durationMs ||
+      a.row.workstreamId.localeCompare(b.row.workstreamId),
+  );
+
+  const openOrders: MetricsRequestOrder[] = [];
+  for (let i = 0; i < openEntries.length && openOrders.length < limit; i++) {
+    const item = toRequestOrder(openEntries[i]!.row, openEntries[i]!.durationMs);
+    if (item !== undefined) openOrders.push(item);
+  }
+  const doneOrders: MetricsRequestOrder[] = [];
+  for (let i = 0; i < doneEntries.length && doneOrders.length < limit; i++) {
+    const item = toRequestOrder(doneEntries[i]!.row, doneEntries[i]!.durationMs, doneEntries[i]!.doneMs);
+    if (item !== undefined) doneOrders.push(item);
+  }
+
+  return {
+    done: count(curDurations.length),
+    fromOpened: count(fromOpened),
+    ...opt("medianMs", median(curDurations)),
+    ...opt("p90Ms", percentile(curDurations, 0.9)),
+    ...opt("previousDone", range.prevSince === undefined ? undefined : count(prevDurations.length)),
+    ...opt("previousMedianMs", range.prevSince === undefined ? undefined : median(prevDurations)),
+    ...opt("previousP90Ms", range.prevSince === undefined ? undefined : percentile(prevDurations, 0.9)),
+    open: count(openEntries.length),
+    ...opt("oldestOpenMs", openEntries.length > 0 ? openEntries[0]!.durationMs : undefined),
+    stopped: count(stopped),
+    automated: count(automated),
+    doneOrders,
+    openOrders,
+  };
 }

@@ -331,6 +331,7 @@
     "./hub/train/checks": "./fleetd/src/hub/train/checks.ts",
     "./hub/train/digest_lines": "./fleetd/src/hub/train/digest_lines.ts",
     "./hub/train/events": "./fleetd/src/hub/train/events.ts",
+    "./hub/train/held_rules": "./fleetd/src/hub/train/held_rules.ts",
     "./hub/train/host_rules": "./fleetd/src/hub/train/host_rules.ts",
     "./hub/train/host_types": "./fleetd/src/hub/train/host_types.ts",
     "./hub/train/merge_rules": "./fleetd/src/hub/train/merge_rules.ts",

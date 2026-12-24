@@ -1182,6 +1182,47 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
+  /** Who last added label `name` to PR `n`; undefined when unknown or past 3,000 events. */
+  async labelActor(repo: string, n: number, name: string): Promise<string | undefined> {
+    const want = name.toLowerCase();
+    let actor: string | undefined;
+    for (let page = 1; page <= 30; page++) {
+      const list = await this.json<{ event?: unknown; label?: { name?: unknown } | null; actor?: { login?: unknown } | null }[]>(
+        "GET",
+        `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`,
+        [],
+        (v) => (Array.isArray(v) ? v : undefined),
+      );
+      for (const e of list) {
+        if (e.event === "labeled" && typeof e.label?.name === "string" && e.label.name.toLowerCase() === want && typeof e.actor?.login === "string" && e.actor.login !== "") {
+          actor = e.actor.login;
+        }
+      }
+      if (list.length < 100) return actor;
+    }
+    return undefined;
+  }
+
+  /** Issue/PR comments posted on PR `n` at or after `sinceMs`; undefined past 3,000 comments. */
+  async pullComments(repo: string, n: number, sinceMs: number): Promise<{ atMs: number; body: string }[] | undefined> {
+    const since = encodeURIComponent(new Date(sinceMs).toISOString());
+    const out: { atMs: number; body: string }[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const list = await this.json<{ created_at?: unknown; body?: unknown }[]>(
+        "GET",
+        `repos/${repo}/issues/${n}/comments?since=${since}&per_page=100&page=${page}`,
+        [],
+        (v) => (Array.isArray(v) ? v : undefined),
+      );
+      for (const c of list) {
+        const atMs = Date.parse(String(c.created_at ?? ""));
+        if (Number.isFinite(atMs) && atMs >= sinceMs) out.push({ atMs, body: String(c.body ?? "") });
+      }
+      if (list.length < 100) return out;
+    }
+    return undefined;
+  }
+
   /** The repo's open PRs that carry the label `name` (one page). */
   async labelledPulls(repo: string, name: string): Promise<number[]> {
     const issues = await this.json<{ number: number; pull_request?: unknown }[]>(
