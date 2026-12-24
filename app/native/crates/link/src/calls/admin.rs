@@ -4,6 +4,11 @@
 //! changed. Billing, sign-in and the invites by email are fleetd cloud's, not the hub's: requests to the workspace's own
 //! address (`cloud::team`), on a thread of their own.
 
+mod net;
+
+pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
+use net::Opening;
+
 use super::{Desk, Reading};
 use crate::cloud;
 use crate::conn::{CALL_TIMEOUT, CallError};
@@ -17,6 +22,8 @@ const SIGN_IN: &str = "/accounts/v1/signin";
 const DOMAIN: &str = "/accounts/v1/signin/domain";
 const DELETE: &str = "/accounts/v1/team/delete";
 const BILLING: &str = "/billing/v1";
+/// Minutes a link opens for, made or renewed.
+const SHARED: u64 = 120;
 
 /// What is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +38,12 @@ pub enum What {
     Invites,
     Billing,
     SignIn,
+    /// Which way the agents' browsers go out.
+    Browser,
+    /// Dev servers shared as links.
+    Shares,
 }
-const WHATS: usize = What::SignIn as usize + 1;
+const WHATS: usize = What::Shares as usize + 1;
 
 impl What {
     /// The hub's call, or the path at fleetd cloud.
@@ -45,6 +56,8 @@ impl What {
             What::Invites => INVITES,
             What::Billing => BILLING,
             What::SignIn => SIGN_IN,
+            What::Browser => "browser_egress_get",
+            What::Shares => "share_links_list",
         }
     }
 
@@ -52,11 +65,11 @@ impl What {
     fn changed(self, kind: &str) -> bool {
         match self {
             What::People => matches!(kind, "people.changed" | "key.paired"),
-            
             What::Claude => kind == "people.changed" || limited(kind),
             What::Github | What::Invites => kind == "people.changed",
             What::Pauses => limited(kind),
-            What::Billing | What::SignIn => false,
+            // No event names these: a change made here reads them anew.
+            What::Billing | What::SignIn | What::Browser | What::Shares => false,
         }
     }
 }
@@ -98,6 +111,17 @@ pub enum Act {
     DomainJoin(bool),
     /// The page that adds and verifies an email domain.
     Domain,
+    /// Through this machine, or none: fleetd's computers' own address.
+    Route(Option<String>),
+    /// Whether links open at all.
+    Sharing(bool),
+    /// The address links live under.
+    ShareAt(String),
+    /// These by the link's name.
+    Renew(String),
+    Stop(String),
+    Open(String),
+    SharePort { machine: String, port: u32 },
     /// The whole workspace, for good: its name typed again.
     Delete(String),
 }
@@ -167,6 +191,18 @@ impl Act {
             Act::DomainJoin(on) => cloud(SIGN_IN, o.bool("domainJoin", *on)),
             Act::Domain => cloud(DOMAIN, o),
             Act::Delete(name) => cloud(DELETE, o.str("name", name)),
+            Act::Route(None) => hub("browser_egress_set", o.str("mode", "off")),
+            Act::Route(Some(machine)) => {
+                hub("browser_egress_set", o.str("mode", "machine").str("machineId", machine))
+            }
+            Act::Sharing(on) => hub("share_links_settings_set", o.bool("enabled", *on)),
+            Act::ShareAt(url) => hub("share_links_settings_set", o.str("previewUrl", url)),
+            Act::Renew(name) => hub("share_link_renew", o.str("name", name).num("minutes", SHARED)),
+            Act::Stop(name) => hub("share_link_revoke", o.str("name", name)),
+            Act::Open(name) => hub("share_link_open", o.str("name", name)),
+            Act::SharePort { machine, port } => {
+                hub("share_port", o.str("machineId", machine).num("port", u64::from(*port)))
+            }
         }
     }
 
@@ -180,7 +216,13 @@ impl Act {
             Act::Email { .. } | Act::RevokeEmail(_) => &[What::Invites],
             Act::Cap(_) | Act::Limit { .. } | Act::Warnings(_) => &[What::Billing],
             Act::Require(_) | Act::DomainJoin(_) => &[What::SignIn],
-            Act::Buy { .. } | Act::Portal | Act::Domain | Act::Delete(_) => &[],
+            Act::Route(_) => &[What::Browser],
+            Act::Sharing(_)
+            | Act::ShareAt(_)
+            | Act::Renew(_)
+            | Act::Stop(_)
+            | Act::SharePort { .. } => &[What::Shares],
+            Act::Buy { .. } | Act::Portal | Act::Domain | Act::Delete(_) | Act::Open(_) => &[],
         }
     }
 }
@@ -197,8 +239,12 @@ pub enum Heard {
     SignIn(Result<SignIn, Trouble>),
     /// A link for someone new, to show this once.
     Invited(Link),
-    /// To open in the browser.
-    Page(String),
+    Browser(Box<Result<Browser, Trouble>>),
+    Shares(Result<Shares, Trouble>),
+    /// To open in the browser: a preview's is good once.
+    Page(Once),
+    /// Nothing answers on the shared link's port; whether its card in the chat can start it again.
+    Stopped { again: bool },
     /// It is done, or why it isn't.
     Done(Act, Option<Trouble>),
 }
@@ -292,7 +338,7 @@ wire! {
     Limits = "" { people "members": Vec<PersonLimit>, bots "bots": Vec<BotLimit> }
     PersonLimit = "" { id "personId": String, name "name": String, limit "limitCents": Option<u64>, spent "spentCents": u64, stopped "stopped": bool }
     BotLimit = "" { id "projectId": String, name "name": String, limit "limitCents": Option<u64>, spent "spentCents": u64, stopped "stopped": bool }
-    PageIn = "" { url "url": String }
+    PageIn = "" { url "url": Once }
 }
 /// Words that let someone in, for the one time they are shown: never in a log.
 #[derive(Clone, PartialEq)]
@@ -448,6 +494,13 @@ impl super::Area for Area {
             }
             Tag::Did(act) => {
                 let why = match (&act, got) {
+                    (Act::Open(_), got) => match read(got.map_err(trouble), opening) {
+                        Ok(it) => {
+                            desk.say(it);
+                            None
+                        }
+                        Err(why) => Some(why),
+                    },
                     (Act::Invite { .. }, got) => match read(got.map_err(trouble), Link::wire) {
                         Ok(link) => {
                             desk.say(Heard::Invited(link));
@@ -529,14 +582,22 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Invites => Heard::Invites(read(got, InvitesIn::wire).map(|all| all.invites)),
         What::Billing => Heard::Billing(Box::new(read(got, Billing::wire))),
         What::SignIn => Heard::SignIn(read(got, SignIn::wire)),
+        What::Browser => Heard::Browser(Box::new(read(got, Browser::wire))),
+        What::Shares => Heard::Shares(read(got, Shares::wire)),
     })
 }
 
-/// Only an https address is opened.
-fn page(j: Json<'_>) -> Option<String> {
-    let url = PageIn::wire(j)?.url;
-    let plain = url.starts_with("https://") && !url.contains(char::is_whitespace);
-    (plain && url.len() <= 2000).then_some(url)
+/// Only an address the browser may get.
+fn page(j: Json<'_>) -> Option<Once> {
+    Some(PageIn::wire(j)?.url).filter(|url| net::openable(&url.0))
+}
+
+fn opening(j: Json<'_>) -> Option<Heard> {
+    let it = Opening::wire(j)?;
+    match it.url {
+        Some(url) => net::openable(&url.0).then_some(Heard::Page(url)),
+        None => Some(Heard::Stopped { again: it.again }),
+    }
 }
 
 /// `ClaudeRunsOn`: which login, by its kind.
@@ -625,18 +686,28 @@ pub const CALLS: &[&str] = &[
     "github_app_get",
     "usage_status",
     "usage_resume",
+    "browser_egress_get",
+    "browser_egress_set",
+    "share_links_list",
+    "share_links_settings_set",
+    "share_link_renew",
+    "share_link_revoke",
+    "share_link_open",
+    "share_port",
 ];
 
 /// Every `wire!` type here that the hub sends.
 pub fn shapes() -> Vec<Shape> {
-    vec![
+    let mut out = vec![
         People::shape(),
         Link::shape(),
         ClaudeIn::shape(),
         GithubIn::shape(),
         Usage::shape(),
         EmailInvite::shape(),
-    ]
+    ];
+    out.extend(net::shapes());
+    out
 }
 
 #[cfg(test)]

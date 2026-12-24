@@ -150,7 +150,7 @@ fn a_payment_opens_at_an_https_address_alone() {
     };
     t.table.later.push((Default::default(), came("https://pay.example/x")));
     t.back();
-    assert_eq!(t.table.said, [Heard::Page("https://pay.example/x".into()), Heard::Done(act, None)]);
+    assert_eq!(t.table.said, [Heard::Page(Once("https://pay.example/x".into())), Heard::Done(act, None)]);
     t.table.said.clear();
     t.table.later.push((Default::default(), came("file:///etc/passwd")));
     t.back();
@@ -171,4 +171,60 @@ fn billing_reads_what_an_older_cloud_leaves_out_as_its_quiet_default() {
     t.table.later.push((Default::default(), team(What::Billing, "[]")));
     t.back();
     assert!(matches!(t.table.said.pop(), Some(Heard::Billing(got)) if got.is_err()));
+}
+
+#[test]
+fn where_browsers_go_out_and_what_is_shared() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(&[What::Browser, What::Shares]));
+    t.answer(
+        "browser_egress_get",
+        r#"{"mode":"tunnel","hubBoxKey":"k","machines":[{"machineId":"m","name":"Mac","online":true}]}"#,
+    );
+    let Some(Heard::Browser(got)) = t.table.said.pop() else {
+        panic!()
+    };
+    let got = got.unwrap();
+    assert_eq!((got.mode.as_str(), got.machines[0].online), ("tunnel", true));
+    t.answer("share_links_list", r#"{"enabled":true,"links":[]}"#);
+    assert!(matches!(t.table.said.pop(), Some(Heard::Shares(Ok(s))) if s.on));
+
+    let one = |t: &mut Trial<Area>, act: Act, tool: &str, input: &str| {
+        t.table.calls.clear();
+        t.ask(Ask::Do(act));
+        assert_eq!((&*t.table.calls[0].0, &*t.table.calls[0].1), (tool, input));
+        t.answer(tool, "{}");
+    };
+    let set = "browser_egress_set";
+    one(&mut t, Act::Route(Some("m".into())), set, r#"{"mode":"machine","machineId":"m"}"#);
+    assert_eq!(t.table.calls.last().unwrap().0, "browser_egress_get", "it reads anew");
+    t.answer("browser_egress_get", r#"{"mode":"off","hubBoxKey":"k","machines":[]}"#);
+    one(&mut t, Act::Route(None), set, r#"{"mode":"off"}"#);
+    let act = Act::SharePort { machine: "m".into(), port: 5173 };
+    one(&mut t, act, "share_port", r#"{"machineId":"m","port":5173}"#);
+    let renew = Act::Renew("k7".into());
+    one(&mut t, renew, "share_link_renew", r#"{"name":"k7","minutes":120}"#);
+}
+
+#[test]
+fn a_shared_link_opens_or_says_that_it_stopped() {
+    let open = |answer: &str| {
+        let mut t = Trial::<Area>::default();
+        t.ask(Ask::Do(Act::Open("k7".into())));
+        t.answer("share_link_open", answer);
+        t.table.said
+    };
+    let done = |why| Heard::Done(Act::Open("k7".into()), why);
+    let url = "https://k7.preview.example.com/?code=hush";
+    let said = open(&format!(r#"{{"url":"{url}"}}"#));
+    assert_eq!(said, [Heard::Page(Once(url.into())), done(None)]);
+    assert!(!format!("{said:?}").contains("hush"), "its code is never in a log");
+    let said = open(r#"{"stopped":true,"restartable":true}"#);
+    assert_eq!(said, [Heard::Stopped { again: true }, done(None)]);
+    let local = r#"{"url":"http://k7.localhost:4000/"}"#;
+    assert!(matches!(open(local)[0], Heard::Page(_)));
+    for bad in ["file:///etc/passwd", "http://evil.example/", "http://localhost@evil.example/"] {
+        let said = open(&format!(r#"{{"url":"{bad}"}}"#));
+        assert_eq!(said, [done(Some(odd()))], "{bad}");
+    }
 }
