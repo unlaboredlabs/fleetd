@@ -152,6 +152,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let menu_quote = quote.clone();
     let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
+        .label(quote.as_ref().map_or("On its way".into(), |q| q.text.clone()))
         .focusable(true)
         .tab_index(-1)
         .focus_ring(2.0, 2.0, t.focus)
