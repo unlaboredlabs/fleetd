@@ -64,7 +64,8 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .items_stretch()
         .fill(t.settings_canvas)
-        .clip_rounded(radius::SHEET)
+        // Not a clip: drawing the whole sheet through one on each turn of the wheel cost a third of a scroll's work.
+        .radius(radius::SHEET)
         .child(held)
         .child(index)
         .child(page(cx, t, room, entry, leaf));

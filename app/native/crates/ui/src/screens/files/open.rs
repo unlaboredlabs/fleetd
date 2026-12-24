@@ -317,6 +317,9 @@ fn picture(cx: &Cx<App>, file: &Sent, image: &Image) -> El {
     if !image.is_ready() {
         return list::loading(t, "Loading the picture");
     }
-    let shown = el().pixels_fit(image.pixels(), SurfaceFit::Fit).role("img").label(file.name.clone());
-    row().w_full().grow(1.0).min_h(0.0).padding(16.0).child(shown.w_full().h_full())
+    let [w, h] = image.size().unwrap_or([1, 1]).map(|n| n as f32);
+    // As large as it is, or as fits.
+    let shown = el().key("files.picture").aspect_fit(w / h).max_w(w).max_h(h).radius(radius::MD);
+    let shown = shown.pixels_fit(image.pixels(), SurfaceFit::Fill).role("img").label(file.name.clone());
+    row().w_full().grow(1.0).min_h(0.0).padding(16.0).center().child(shown)
 }

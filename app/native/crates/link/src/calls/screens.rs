@@ -47,6 +47,7 @@ names! {
     Role = "MachineRole" { Agents "agents", Sessions "sessions" }
     Stage = "ScreenStage" { Waiting "waiting", Starting "starting", Installing "installing", Failed "failed" }
     Off = "HostOff" { Off "off", Unsupported "unsupported", Missing "missing", Installing "installing", Failed "failed" }
+    Lend = "PhoneAct" { Use "use", HandBack "hand_back", End "end" }
     Cap = "ScreenCap" { Link "link", Busy "busy", Asked "asked" }
 }
 
@@ -176,11 +177,38 @@ wire! {
         sims "sims": Option<Sims>,
     }
     MacTool = "MacTool" { on "on": bool, ready "ready": bool, note "note": Option<String> }
+    /// The real iPhone plugged into a Mac, which agents borrow one at a time.
     Phone = "MachinePhone" {
         on "on": bool,
+        /// None while none is plugged in.
         name "name": Option<String>,
+        model "model": Option<String>,
+        os "os": Option<String>,
+        /// "usb", "wifi" or "none".
+        connection "connection": Option<String>,
+        locked "locked": Option<bool>,
+        /// Why it can't be lent now.
         problem "problem": Option<String>,
+        checks "checks": Vec<PhoneCheck>,
+        holder "holder": Option<Borrower>,
+        /// Who waits, the next one first.
+        line "line": Vec<Borrower>,
     }
+    PhoneCheck = "PhoneCheck" { id "id": String, label "label": String, ok "ok": bool, fix "fix": Option<String> }
+    Borrower = "PhoneHolder" {
+        title "title": String,
+        you "you": Option<bool>,
+        /// A person's own use, not an agent's.
+        person "person": Option<bool>,
+        /// A person has control of the agent's lend.
+        paused "paused": Option<bool>,
+        since "since": Option<Time>,
+        /// The app the agent tests.
+        app "app": Option<String>,
+        /// Its screen, when this person may watch it.
+        session "sessionId": Option<String>,
+    }
+    Lent = "PhoneSetOutput" { next "next": String, phone "phone": Option<Phone> }
     Sims = "SimModels" { live "live": u32, most "max": u32, models "models": Vec<SimModel> }
     SimModel = "SimModel" { id "id": String, name "name": String, family "family": String, runtimes "runtimes": Vec<SimRuntime> }
     SimRuntime = "SimRuntime" { id "id": String, name "name": String }
@@ -288,6 +316,8 @@ pub enum Ask {
     Do(Act),
     /// What computers can host.
     Hosts,
+    /// What a person does with the iPhone of that Mac.
+    Phone(String, Lend),
     Builds(BotId),
     Admins,
     /// A file of a recording, from byte `from`: to its end, or only its next piece.
@@ -317,6 +347,8 @@ pub enum Heard {
     Did(Box<Act>, Result<(), CallError>),
     Shot { session: String, mime: String, bytes: Vec<u8> },
     Hosts(Result<Vec<Host>, CallError>),
+    /// What came of it, in the hub's words, and the phone as it is now.
+    Phone(String, Result<Lent, CallError>),
     /// A bot's pull requests, the open ones first.
     Builds(BotId, Result<pulls::List, CallError>),
     /// Who runs the workspace, by name.
@@ -361,6 +393,7 @@ pub enum Tag {
     Steps(u32),
     Act(Act),
     Hosts,
+    Phone(String),
     Builds(BotId),
     Admins,
     Piece(recording::Piece),
@@ -622,6 +655,10 @@ impl super::Area for Area {
             }
             Ask::Do(act) => Self::act(desk, act),
             Ask::Hosts => desk.call("machine_roles", "{}", CALL_TIMEOUT, Tag::Hosts),
+            Ask::Phone(mac, act) => {
+                let input = Obj::new().str("machineId", &mac).str("act", act.as_str()).end();
+                desk.call("phone_set", &input, CALL_TIMEOUT, Tag::Phone(mac));
+            }
             Ask::Builds(bot) => {
                 let input = Obj::new().raw("projectRef", &project(&bot)).end();
                 desk.call("pr_list", &input, CALL_TIMEOUT, Tag::Builds(bot));
@@ -682,6 +719,10 @@ impl super::Area for Area {
             Tag::Hosts => {
                 let hosts = answer.and_then(|j| Hosts::wire(j).ok_or_else(unreadable));
                 desk.say(Heard::Hosts(hosts.map(|h| h.machines)));
+            }
+            Tag::Phone(mac) => {
+                let lent = answer.and_then(|j| Lent::wire(j).ok_or_else(unreadable));
+                desk.say(Heard::Phone(mac, lent));
             }
             Tag::Builds(bot) => {
                 let list = answer.and_then(|j| pulls::List::wire(j).ok_or_else(unreadable));
@@ -822,6 +863,7 @@ pub const CALLS: &[&str] = &[
     "browser_sessions",
     "machine_roles",
     "people_list",
+    "phone_set",
     "pr_list",
     "screen_control",
     "screen_end",
@@ -858,6 +900,7 @@ pub fn shapes() -> Vec<Shape> {
         Pressed::shape(),
         Opened::shape(),
         Hosts::shape(),
+        Lent::shape(),
         recording::Got::shape(),
     ]
 }

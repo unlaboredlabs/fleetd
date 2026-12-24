@@ -223,11 +223,21 @@ fn pins(s: &mut State) {
     ui::screens::go(s, Place::Tab(bot, Tab::Pinned), &mut Tx::default());
 }
 
+/// The iPhones that Macs lend. `qa/phone.ts` makes the bot.
+fn phone(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-phone".into());
+    *s = super::screens::load(&name);
+    s.screen = ui::screens::Screen::Chat;
+    let bot = s.open.clone().expect("a bot");
+    ui::screens::go(s, Place::Tab(bot, Tab::Phone), &mut Tx::default());
+}
+
 /// A bot whose panel is one page. `qa/simple.ts` makes it.
 fn simple(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-simple".into());
     *s = fixture::load(&name, "Home");
-    s.features.push("chat_find_pins".into());
+    s.features
+        .extend(["chat_find_pins", "browser_sessions"].map(String::from));
     let bot = s.open.clone().expect("a bot");
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
@@ -312,6 +322,15 @@ pub const ALL: &[crate::Scene] = &[
                 Box::new(x.clone()),
             ))));
         }
+    }),
+    ("panel-phone", phone),
+    ("panel-phone-none", |s| {
+        phone(s);
+        s.screens.sessions.hosts = Some(Ok(Vec::new()));
+    }),
+    ("panel-phone-offline", |s| {
+        phone(s);
+        offline(s);
     }),
     ("panel-offline", |s| {
         load(s, "typical");

@@ -303,13 +303,13 @@ fn export(s: &mut App) {
 pub fn exported(s: &mut App, got: Result<PathBuf, Trouble>) {
     s.screens.admin.audit.exporting = false;
     s.toast = Some(match got {
-        Err(why) => Toast::new("Export didn’t finish", said(&why)).bad(),
+        Err(why) => Toast::new("Export didn't finish", said(&why)).bad(),
         Ok(path) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let toast = Toast::new(format!("Saved {name} to Downloads"), "").good();
             toast.action("Show", move |s: &mut App, tx: &mut Tx| {
                 if let Err(e) = tx.reveal_path(&path) {
-                    s.toast = Some(Toast::new("Couldn’t show the file", e.to_string()).bad());
+                    s.toast = Some(Toast::new("Couldn't show the file", e.to_string()).bad());
                 }
             })
         }
