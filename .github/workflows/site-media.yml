@@ -17,6 +17,10 @@ concurrency:
 
 jobs:
   upload:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

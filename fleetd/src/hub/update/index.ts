@@ -304,13 +304,14 @@ function readSettings(dir: string): Settings {
 }
 
 /** Who picks the build by the settings in `dir` (`<hub home>/update`): its ring, the bucket of its rollout id (made
- * there once), and its speed, `speed` when given. `fleetd update` on the hub's machine picks as the hub does. */
+ * there once), its speed, `speed` when given, and the serial of the newest rollout read from there. `fleetd update` on the hub's machine picks as the hub does. */
 export function pickerIn(dir: string, speed?: Speed): Picker {
   const s = readSettings(dir);
   return {
     ring: s.ring === "first" ? "first" : "everyone",
     bucket: bucketOf(rolloutId(join(dir, "rollout-id"))),
     speed: speed ?? parseSpeed(s.speed) ?? parseSpeed(s.channel) ?? "fast",
+    serialAt: join(dir, "rollout-serial"),
   };
 }
 
@@ -564,7 +565,7 @@ export class Updates {
     if (kept?.version === to) return kept;
     let r: Rollout | undefined;
     try {
-      r = await readRollout(ports.feed("edge"));
+      r = await readRollout(ports.feed("edge"), this.who().serialAt);
     } catch (e) {
       console.warn(`update: couldn't read the rollout for the nodes: ${(e as Error).message}`);
       return undefined;

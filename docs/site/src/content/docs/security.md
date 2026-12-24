@@ -8,7 +8,7 @@ small team that trusts each other.
 
 ## The short version
 
-- Agents run as your OS user, with no sandbox. On their machine, they can reach what you can.
+- On your own machines, agents run as your OS user with no sandbox: they can reach what you can.
 - So run agents on machines with nothing on them you'd mind them reading.
 - Give a workspace only to people you trust with every bot on it, and each other's vault logins.
 - fleetd keeps secrets out of agents' tools, transcripts and logs, and limits what its own keys can open.
@@ -164,13 +164,21 @@ files on that computer as your OS user, without a card per command.
 
 ## Software {#software}
 
-- **Installs are checksummed.** The installer, `fleetd update` and `fleetd machine add` refuse any file that doesn't
-  match the release's `SHA256SUMS`.
+- **Updates take only a release fleetd has signed.** `fleetd update`, a workspace, its machines and
+  `fleetd machine add` read a release's build and its checksums out of files signed with fleetd's updates key
+  ([Signed files](/docs/releases#signed)), and refuse any download that doesn't match them. A release without those
+  files, or with ones another key signed, installs nothing.
+- **Installs are checksummed.** The installer refuses any file that doesn't match the release's `SHA256SUMS`.
 - **Models only through `claude`.** fleetd never calls a model API itself.
 
 ## On fleetd cloud {#cloud}
 
-On fleetd cloud, fleetd runs the workspace for you. What that means for who can see what:
+On fleetd cloud, fleetd runs the workspace for you.
+
+Agents on [fleetd's computers](/docs/cloud-machines) can't reach your own files or logins, only what their bot was given:
+its repos, secrets and connections. The machine advice above is for agents on your own machines.
+
+Who can see what:
 
 - **What fleetd staff see day to day.** fleetd's staff tools show counts only: people, machines, storage used
   and last activity, never chats, files or secrets.

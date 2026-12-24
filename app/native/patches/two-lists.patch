@@ -1,0 +1,16 @@
+Two long lists in one window: a debug build stopped with "clean span own mismatch" (keep_scan.rs) once one of them had
+opened in a place an earlier part had left.
+
+diff --git a/crates/rune-runtime-paint/src/runtime/paint/keep_scan.rs b/crates/rune-runtime-paint/src/runtime/paint/keep_scan.rs
+index cd6581b64..c654d503c 100644
+--- a/crates/rune-runtime-paint/src/runtime/paint/keep_scan.rs
++++ b/crates/rune-runtime-paint/src/runtime/paint/keep_scan.rs
+@@ -639,6 +639,8 @@ use super::topo::FIT_MASK;
+         k.virtual_list_nodes.clear();
+         k.prev_any_screen_box = false;
+         for i in crate::runtime::paint::helpers::iter_all_slots(tree) { update_node(k, i); }
++        // They came in the tree's order; the stops are looked up by slot.
++        k.virtual_list_nodes.sort_unstable();
+     }
+     k.subtree_unfit.clear();
+     let mut rev = crate::runtime::paint::helpers::RevAllSlots::new(tree);

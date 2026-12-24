@@ -117,7 +117,8 @@ describe("engine query-plan guards", () => {
       const newBytes = Buffer.from("new-binary-bytes-0987654321");
       const newSha = new Bun.CryptoHasher("sha256").update(newBytes).digest("hex");
       const update: NodeUpdate = { version: "0.9.2", channel: "edge", build: "0.9.2", sha256: { [asset]: newSha } };
-      const feed: any = { release: async () => { throw new Error("unexpected"); }, download: async () => newBytes };
+      // No signers: the sent checksums are taken as they are, and this test is about the bytes kept and put in place.
+      const feed: any = { signers: [], release: async () => { throw new Error("unexpected"); }, download: async () => newBytes };
 
       // Case 1: running matches p.exe (hard-link fast path + atomic rename of next).
       const home1 = join(root, "h1");

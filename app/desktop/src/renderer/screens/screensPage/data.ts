@@ -3,6 +3,7 @@
 // screen_thumb feed, which runs only while the page shows: useThumbFeed), sorted as the page shows them.
 import { useMemo } from "react";
 import type { ProjectRef } from "../../../shared/contracts";
+import { machineLabel } from "../../../shared/providers";
 import { useData, useToolQueries, useToolQuery } from "../../src/data/react";
 import { useScreenFeed } from "../sessions/feed";
 import { selectLiveAgents, selectProjects } from "../../src/data/selectors";
@@ -18,7 +19,7 @@ export interface PageScreen {
   readonly x: BrowserSession;
   readonly kind: Kind;
   readonly project: { readonly title: string };
-  /** The machine it runs on; its project's from a hub too old to say. */
+  /** The machine it runs on, by name; its project's from a hub too old to say. */
   readonly machine: string;
   /** Its newest picture, as a data URL, while it is live and the hub has taken one. */
   readonly thumb?: string;
@@ -51,6 +52,7 @@ export function useScreens(): readonly PageScreen[] {
   const answers = useToolQueries("browser_sessions", on ? refs.map((projectRef) => ({ projectRef })) : []);
   useToolQuery("agents_list", ALL, { enabled: on });
   const agents = useData(selectLiveAgents);
+  const machines = useData((st) => st.machines);
   const thumbs = useData((st) => st.screenThumbs ?? NO_THUMBS);
   const lists = answers.map((a) => a.data?.sessions);
   // A few dozen rows at most, made again each render: cheaper than keeping each answer's identity.
@@ -66,7 +68,7 @@ export function useScreens(): readonly PageScreen[] {
         x,
         kind: x.kind ?? "browser",
         project: { title: p.title },
-        machine: row.machineId ?? p.machineId,
+        machine: machineLabel(machines, row.machineId ?? p.machineId),
         ...(thumb === undefined ? {} : { thumb: `data:image/jpeg;base64,${thumb.jpegB64}` }),
         ...(x.now === undefined ? {} : { doing: x.now }),
       });
