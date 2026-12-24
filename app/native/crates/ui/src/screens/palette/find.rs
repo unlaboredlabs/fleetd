@@ -364,7 +364,7 @@ pub fn field(s: &State, cx: &mut Cx<State>) -> Option<El> {
     }
     let t = theme::of(cx);
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
-    let pane = cx.window_size().0 - side - panel::width(s);
+    let pane = cx.window_size().0 - side - panel::width(s, cx);
     let wide = (pane - 24.0 - 220.0).clamp(260.0, 420.0).min(pane - 24.0);
     let offered = find.offers(&s.me.id);
     let list = find.list.then(|| list(s, cx, t, &offered)).flatten();

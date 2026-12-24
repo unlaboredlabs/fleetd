@@ -43,7 +43,7 @@ pub enum Row {
     Ask(usize, String, bool),
 }
 
-impl Row {
+impl parts::Row for Row {
     fn key(&self) -> String {
         match self {
             Row::Meter(_) => "plan.meter".into(),
@@ -165,7 +165,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         parts::empty(&look, "No plan yet", line)
     } else {
         parts::list(
-            "plan.list","Checklist",look,s, rows, Row::key, draw,
+            "plan.list","Checklist",look,s, rows, draw,
         )
         .on_key(delete_key)
     };
