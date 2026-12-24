@@ -179,9 +179,9 @@ test("session_start waits until the phone reaches the internet, and says in one 
     read: async () => { throw new Error("unexpected box read"); },
     dial: async () => new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() }),
   });
-  const start = async (box: AndroidBox) => {
+  const start = async (box: AndroidBox, agentBox?: AndroidBox) => {
     const sessions = new AndroidSessions({
-      inBox: () => box, call: async () => ({}), send() {}, secrets: () => [],
+      inBox: () => box, agentBox: () => agentBox, call: async () => ({}), send() {}, secrets: () => [],
       recordings: { open: () => ({ append() {}, filled() {}, end: async () => ({ files: [] }) }) },
     });
     cleanups.push(() => sessions.letGo());
@@ -193,6 +193,11 @@ test("session_start waits until the phone reaches the internet, and says in one 
   expect(online).toContain("10.0.2.2:<port>");
   expect(online).toContain("adb reverse");
   expect(online).not.toContain("no internet");
+  // An emulator in a box of its own has that box at 10.0.2.2 and behind `adb reverse`, not the agent's.
+  const apart = await start(phone({}), phone({}));
+  expect(apart).toContain("Plain `adb` is this emulator's too.");
+  expect(apart).not.toContain("10.0.2.2");
+  expect(apart).not.toContain("adb reverse");
 
   expect(await networkIn(phone({ JOINS: "9999" }), 1_000)).toBe("its Wi-Fi hasn't connected");
   expect(await networkIn(phone({ NC_SAYS: "nc: www.google.com:443: No address associated with hostname" }), 1_000)).toBe("nc: www.google.com:443: No address associated with hostname");

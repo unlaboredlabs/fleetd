@@ -264,8 +264,10 @@ export class AndroidSessions {
       const left = (this.host.bootWaitMs ?? BOOT_WAIT_MS) - (performance.now() - started);
       const offline = await networkIn(box, Math.min(NETWORK_WAIT_MS, Math.max(left, NETWORK_LEAST_MS)));
       const session = await this.openOn(thread, cwd, purpose, box);
-      // `host`: where an app in the phone finds a server on the agent's computer.
-      return { ...session, startMs: Math.round(performance.now() - started), host: "10.0.2.2", ...(offline === undefined ? {} : { offline }) };
+      // `host`: where an app in the phone finds a server on the agent's computer. An emulator in a box of its own has
+      // that box there, so nothing is promised.
+      const host = this.agentOf(thread, box) === box ? { host: "10.0.2.2" } : {};
+      return { ...session, startMs: Math.round(performance.now() - started), ...host, ...(offline === undefined ? {} : { offline }) };
     } finally {
       this.starting.delete(thread);
     }
