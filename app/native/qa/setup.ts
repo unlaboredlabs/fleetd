@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { open } from "./drive.ts";
 import { replay } from "./replay.ts";
-import { write } from "./setup-data.mts";
+import { answered, asked, write } from "./setup-data.mts";
 
 const [dir, theme = "light", width = "wide", ...only] = process.argv.slice(2);
 if (!dir) throw new Error("setup.ts <out> [light|dark] [wide|narrow] [step…]");
@@ -67,6 +67,25 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
       await app.tap("bot.go");
       await app.see("storefront deleted");
       await snap("bot-deleted");
+    },
+  ],
+  // From an empty workspace to the first answer: nothing here is a shortcut a person doesn't have.
+  first: [
+    "first-start",
+    async ({ app, snap }) => {
+      await app.at("start.repo.1");
+      await snap("first-repo");
+      await app.tap("start.repo.1");
+      await app.at("start.go");
+      await snap("first-start");
+      await app.tap("start.go");
+      await app.at("composer");
+      await snap("first-chat");
+      await app.tap("composer");
+      await app.type(asked);
+      await app.key("Enter");
+      await app.see(answered);
+      await snap("first-answer");
     },
   ],
   making: [
