@@ -50,6 +50,7 @@ const NOT_FIRST: ReadonlyArray<readonly [RegExp, string]> = [
   [/^MarkdownBody-[\w-]+\.js$/u, "the markdown parser, loaded once the chat has shown its plain words"],
   [/^GeistMono-/u, "the mono font, loaded when code or an id shows"],
   [/^(ToastList|DialogPanel|ContextMenuPanel|SignInForm|Choice)-[\w-]+\.js$/u, "a toast, dialog, right-click menu or checkbox, loaded on use or once the chat has shown"],
+  [/^(Replays|recorder|appReplay)-[\w-]+\.js$/u, "masked replays, whose question comes once the chat has shown and whose recorder after a yes"],
 ];
 /** Each case: its <template>, what it draws first (named, or it comes a wave later), and what it never loads first. */
 const CASES = [

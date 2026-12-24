@@ -347,6 +347,7 @@ const api: FleetdApi = {
     setTheme: (mode) => ipcRenderer.invoke(IPC.appTheme, mode) as Promise<void>,
     linkHandler: (claim) => ipcRenderer.invoke(IPC.appLinkHandler, claim) as Promise<LinkHandlerStatus>,
     metrics: (hub, action) => { void ipcRenderer.invoke(IPC.appMetrics, hub, action).catch(() => undefined); },
+    replay: (hub, action) => (ipcRenderer.invoke(IPC.appReplay, hub, action) as Promise<boolean>).catch(() => false),
     presence: (on) => ipcRenderer.invoke(IPC.appPresence, on) as Promise<boolean>,
     setMenuState: (enabled) => ipcRenderer.invoke(IPC.appMenuState, enabled) as Promise<void>,
     logError: (report) => (ipcRenderer.invoke(IPC.appLog, report) as Promise<void>).catch(() => undefined),

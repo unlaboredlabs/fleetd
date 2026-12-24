@@ -96,8 +96,16 @@
 }
 
 .bannerAction {
+  display: flex;
   flex: none;
+  gap: var(--space-2);
   margin-inline-start: auto;
+}
+
+/* Words beside their answers, wrapped there; under them only where the column is a phone's. */
+.bannerWords {
+  flex: 1 1 18rem;
+  min-width: 0;
 }
 
 .banner[data-tone="warning"] {

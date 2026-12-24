@@ -3,6 +3,7 @@ packages:
 # esbuild works from its platform package; its postinstall only re-checks that binary. electron-winstaller is
 # electron-builder's Windows piece, unused. tsc-rs's postinstall only swaps its Node launcher for a sh one (saves ~20 ms).
 allowBuilds:
+  core-js: false
   esbuild: false
   electron-winstaller: false
   tsc-rs: false

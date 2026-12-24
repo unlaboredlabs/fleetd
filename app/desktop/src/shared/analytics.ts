@@ -55,7 +55,8 @@ const service: Fields = {
   ...flags, surface: oneOf("service"), release: pattern(/^[A-Za-z0-9._-]{1,40}$/u), workspace_id: optional(uuid),
 };
 const app: Fields = {
-  ...flags, surface: oneOf("web", "desktop", "phone"), workspace_id: uuid,
+  // The replay it happened in, while one runs.
+  ...flags, surface: oneOf("web", "desktop", "phone"), workspace_id: uuid, $session_id: optional(uuid),
   release: pattern(/^(?:dev|web|unknown|[0-9a-f]{7,40}|\d{1,10}|\d+\.\d+\.\d+(?:\+\d{8}\.[0-9a-f]{7,12}|-edge\.[\d.]+)?)$/u),
 };
 // Reviewed chunk stems from out/{web,renderer}/assets (strip the eight-character
@@ -73,7 +74,7 @@ Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock Restart
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
 Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage Vault VaultForms VaultImportCard
-WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics
+WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics appReplay
 arrow-left artifactLink artifactPage attachments auditModel automations base64 billing blocks.module
 browserAddress bubbles catalog check checks chevron-left chevron-right circle circle-check circle-dashed circle-x
 claudeEndpoint claudeModel claudeParts claudeToken clipboard clock cloud commands connections connector core
@@ -82,7 +83,7 @@ feed files finished first focusProject folds format github globe go hand held hi
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
 libsodium-wrappers live lock machineText mail main map-pin markdown message-square-text model modelChips
 navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
-profiles projectModel projects projects.module prose provided providers python queries reach react recorder removal reopen reveal
+profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen reveal
 role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
