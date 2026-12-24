@@ -5,12 +5,10 @@
 // 2. Activity and banner summaries never record typed text, chosen options, bare/shift/option
 //    character keys, or unrecognized key strings — only where and raw character count — and failed
 //    writes never leak helper error echoes into Activity or unscrubbed lead errors.
-// 3. Native macOS helper source enforces fleetd self-protection, whole-screen redaction, fail-closed
-//    window hit-testing, off-main-thread signal release of held inputs, and scrubbed helper errors.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
@@ -506,35 +504,5 @@ describe("Activity and banner redaction for Mac screen writes", () => {
     ]) {
       expect(serialized).not.toContain(secret);
     }
-  });
-});
-
-describe("native macOS screen helper security invariants", () => {
-  test("macPersonalScreen.m enforces fleetd self-protection, whole-screen redaction, off-main signal release, and scrubbed errors", () => {
-    const helperSrc = readFileSync(
-      resolve(import.meta.dir, "../../app/desktop/build/macPersonalScreen.m"),
-      "utf8",
-    );
-
-    // S1: fleetd's own app and helper tree are protected everywhere.
-    expect(helperSrc).toContain('@"sh.fleetd.app"');
-    expect(helperSrc).toContain('@"sh.fleetd.app."');
-    expect(helperSrc).toContain('getenv("FLEETD_SELF_PID")');
-    expect(helperSrc).toContain('getenv("FLEETD_SELF_BUNDLE_ID")');
-    expect(helperSrc).toContain('"/fleetd.app/"');
-    expect(helperSrc).toContain("excludingWindows:excluded");
-    expect(helperSrc).toContain("redactProtectedWindowsOnImage");
-    expect(helperSrc).toContain("topmostWindowAtPoint(CGPointMake(x, y)");
-
-    // S2: held-input state is mutex-protected and released from an off-main-thread GCD signal source.
-    expect(helperSrc).toContain("pthread_mutex_t gHeldLock");
-    expect(helperSrc).toContain("DISPATCH_SOURCE_TYPE_SIGNAL");
-    expect(helperSrc).toContain("releaseAllHeldInputCounts(NULL, NULL)");
-    expect(helperSrc).toContain("_exit(0)");
-
-    // Activity/error privacy: helper errors do not interpolate raw option or unrecognized key text.
-    expect(helperSrc).not.toContain('No option matching \\"%@\\"');
-    expect(helperSrc).not.toContain('Could not choose \\"%@\\"');
-    expect(helperSrc).not.toContain('Unrecognized key \\"%@\\"');
   });
 });

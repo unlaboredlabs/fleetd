@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 static atomic_bool gStopRequested = false;
+static dispatch_queue_t gSignalQueue = NULL;
 static dispatch_source_t gSigTermSource = NULL;
 static dispatch_source_t gSigIntSource = NULL;
 static pid_t gSelfAppPid = 0;
@@ -54,14 +55,12 @@ static void initSelfProtection(void) {
   });
 }
 
-static BOOL isProtectedBundleId(NSString *bundleId) {
-  initSelfProtection();
+static BOOL isSystemProtectedBundleId(NSString *bundleId) {
   if (bundleId.length == 0) return NO;
-  static NSSet<NSString *> *protectedIds = nil;
+  static NSSet<NSString *> *systemProtectedIds = nil;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
-    protectedIds = [NSSet setWithArray:@[
-      @"sh.fleetd.app",
+    systemProtectedIds = [NSSet setWithArray:@[
       @"com.apple.loginwindow",
       @"com.apple.ScreenSaver.Engine",
       @"com.apple.SecurityAgent",
@@ -71,14 +70,25 @@ static BOOL isProtectedBundleId(NSString *bundleId) {
       @"com.apple.keychainaccess",
     ]];
   });
-  if ([protectedIds containsObject:bundleId]) return YES;
-  if ([bundleId hasPrefix:@"sh.fleetd.app."]) return YES;
+  if ([systemProtectedIds containsObject:bundleId]) return YES;
   if ([bundleId hasPrefix:@"com.apple.ScreenSaver"]) return YES;
+  return NO;
+}
+
+static BOOL isSelfBundleId(NSString *bundleId) {
+  initSelfProtection();
+  if (bundleId.length == 0) return NO;
+  if ([bundleId isEqualToString:@"sh.fleetd.app"]) return YES;
+  if ([bundleId hasPrefix:@"sh.fleetd.app."]) return YES;
   if (gSelfBundleId.length > 0) {
     if ([bundleId isEqualToString:gSelfBundleId]) return YES;
     if ([bundleId hasPrefix:[gSelfBundleId stringByAppendingString:@"."]]) return YES;
   }
   return NO;
+}
+
+static BOOL isProtectedBundleId(NSString *bundleId) {
+  return isSystemProtectedBundleId(bundleId) || isSelfBundleId(bundleId);
 }
 
 static BOOL pidBelongsToSelfTree(pid_t pid) {
@@ -214,6 +224,12 @@ static NSRunningApplication *liveFrontmostApp(void) {
   return NSWorkspace.sharedWorkspace.frontmostApplication;
 }
 
+static BOOL frontmostAppIsSystemProtected(void) {
+  NSRunningApplication *front = liveFrontmostApp();
+  if (!front) return NO;
+  return isSystemProtectedBundleId(front.bundleIdentifier);
+}
+
 static BOOL frontmostAppIsProtected(void) {
   NSRunningApplication *front = liveFrontmostApp();
   if (!front) return NO;
@@ -236,12 +252,58 @@ static BOOL focusedElementIsSecure(void) {
   return secure;
 }
 
+static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt) {
+  CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(
+    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+    kCGNullWindowID
+  );
+  if (!winInfosRef) return YES;
+  NSArray *winInfos = CFBridgingRelease(winInfosRef);
+  BOOL frontProtected = frontmostAppIsProtected();
+  BOOL checkedTop = NO;
+  for (NSDictionary *info in winInfos) {
+    NSNumber *layerNum = info[(id)kCGWindowLayer];
+    int layer = layerNum ? layerNum.intValue : 0;
+    if (layer < 0) continue;
+    NSNumber *alphaNum = info[(id)kCGWindowAlpha];
+    if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
+    NSDictionary *boundsDict = info[(id)kCGWindowBounds];
+    if (![boundsDict isKindOfClass:[NSDictionary class]]) continue;
+    CGRect rect = CGRectZero;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) continue;
+    if (!CGRectContainsPoint(rect, pt)) continue;
+    NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
+    pid_t pid = pidNum ? (pid_t)pidNum.intValue : 0;
+    if (!checkedTop) {
+      checkedTop = YES;
+      if (pid > 0 && isProtectedPid(pid)) return YES;
+      // When fleetd is frontmost, the top menu bar belongs to fleetd; refuse clicks there too.
+      if (frontProtected && layer >= kCGMainMenuWindowLevel) return YES;
+    }
+    // Always protect fleetd's status/tray icon and popup menus at or above menu-bar layer, even if a
+    // system overlay sits above them at the same coordinates.
+    if (layer >= kCGMainMenuWindowLevel && pid > 0 && isProtectedPid(pid)) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static BOOL axElementIsMenuBarOrMenu(AXUIElementRef el) {
+  if (!el) return NO;
+  NSString *role = axCopyString(el, kAXRoleAttribute);
+  if (!role) return NO;
+  return [role isEqualToString:@"AXMenuBar"] ||
+         [role isEqualToString:@"AXMenuBarItem"] ||
+         [role isEqualToString:@"AXMenu"] ||
+         [role isEqualToString:@"AXMenuItem"];
+}
+
 static BOOL elementAtPointIsProtectedOrSecure(double x, double y, BOOL *outIsSecure) {
   if (outIsSecure) *outIsSecure = NO;
-  // Always check topmost on-screen window first so AX hit-test failures or click-throughs
-  // over fleetd or system auth prompts fail closed.
-  pid_t topPid = 0;
-  if (topmostWindowAtPoint(CGPointMake(x, y), 0, &topPid, NULL) && isProtectedPid(topPid)) {
+  // Always check on-screen windows and menu/status bar first so AX hit-test failures or click-throughs
+  // over fleetd, fleetd's menu bar / tray icon, or system auth prompts fail closed.
+  if (pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y))) {
     return YES;
   }
   AXUIElementRef sys = AXUIElementCreateSystemWide();
@@ -251,7 +313,8 @@ static BOOL elementAtPointIsProtectedOrSecure(double x, double y, BOOL *outIsSec
   CFRelease(sys);
   if (err != kAXErrorSuccess || !hit) return NO;
   BOOL secure = axIsSecureOrInsideSecure(hit);
-  BOOL protectedApp = axElementBelongsToProtectedApp(hit);
+  BOOL protectedApp = axElementBelongsToProtectedApp(hit) ||
+                      (frontmostAppIsProtected() && axElementIsMenuBarOrMenu(hit));
   CFRelease(hit);
   if (secure && outIsSecure) *outIsSecure = YES;
   return secure || protectedApp;
@@ -328,14 +391,19 @@ static BOOL hasAnyHeldInput(void) {
   return any;
 }
 
-static void applyHeldEventFlags(CGEventRef ev, CGEventFlags extra) {
+static void applyHeldEventFlagsLocked(CGEventRef ev, CGEventFlags extra) {
   if (!ev) return;
-  pthread_mutex_lock(&gHeldLock);
   CGEventFlags flags = gHeldModifiers | heldModifierFlagsLocked() | extra;
-  pthread_mutex_unlock(&gHeldLock);
   if (flags != 0) {
     CGEventSetFlags(ev, flags);
   }
+}
+
+static void applyHeldEventFlags(CGEventRef ev, CGEventFlags extra) {
+  if (!ev) return;
+  pthread_mutex_lock(&gHeldLock);
+  applyHeldEventFlagsLocked(ev, extra);
+  pthread_mutex_unlock(&gHeldLock);
 }
 
 static CGEventType mouseDownTypeForButton(int btn) {
@@ -371,43 +439,28 @@ static int parseMouseButton(NSString *name) {
 
 // Pure C / CoreGraphics release safe to call from an off-main-thread GCD signal source even while the
 // main thread is blocked inside ScreenCaptureKit or an Accessibility call.
-static void releaseAllHeldInputCounts(int *outButtons, int *outKeys) {
-  HeldButton btns[3];
-  CGKeyCode keys[64];
-  int keyCount = 0;
-  CGEventFlags mods = 0;
-
-  pthread_mutex_lock(&gHeldLock);
-  for (int b = 0; b < 3; b++) {
-    btns[b] = gHeldButtons[b];
-    gHeldButtons[b].held = NO;
-  }
-  keyCount = gHeldKeyCount;
-  for (int i = 0; i < keyCount; i++) {
-    keys[i] = gHeldKeyCodes[i];
-  }
-  gHeldKeyCount = 0;
-  mods = gHeldModifiers;
-  gHeldModifiers = 0;
-  pthread_mutex_unlock(&gHeldLock);
-
+// Holds gHeldLock across every CGEventPost and state clear so neither thread can exit with
+// outstanding mouse-up or key-up events.
+static void releaseAllHeldInputAndExit(BOOL shouldExit, int *outButtons, int *outKeys) {
   int releasedButtons = 0;
   int releasedKeys = 0;
 
+  pthread_mutex_lock(&gHeldLock);
   for (int b = 0; b < 3; b++) {
-    if (btns[b].held) {
-      CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(b), btns[b].pos, cgMouseButton(b));
+    if (gHeldButtons[b].held) {
+      CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(b), gHeldButtons[b].pos, cgMouseButton(b));
       if (up) {
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
+      gHeldButtons[b].held = NO;
       releasedButtons++;
     }
   }
 
   CGEventFlags releasedModMask = 0;
-  for (int i = 0; i < keyCount; i++) {
-    CGKeyCode kc = keys[i];
+  for (int i = 0; i < gHeldKeyCount; i++) {
+    CGKeyCode kc = gHeldKeyCodes[i];
     releasedModMask |= modifierMaskForKeyCode(kc);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
     if (up) {
@@ -417,8 +470,9 @@ static void releaseAllHeldInputCounts(int *outButtons, int *outKeys) {
     }
     releasedKeys++;
   }
+  gHeldKeyCount = 0;
 
-  if (mods != 0) {
+  if (gHeldModifiers != 0) {
     // Post keyUp for any held modifier flags not already released above (Command=55, Shift=56, Option=58, Control=59).
     const struct { CGEventFlags flag; CGKeyCode code; } modList[] = {
       { kCGEventFlagMaskCommand, 55 },
@@ -426,7 +480,7 @@ static void releaseAllHeldInputCounts(int *outButtons, int *outKeys) {
       { kCGEventFlagMaskAlternate, 58 },
       { kCGEventFlagMaskControl, 59 },
     };
-    CGEventFlags remainingMods = mods & ~releasedModMask;
+    CGEventFlags remainingMods = gHeldModifiers & ~releasedModMask;
     for (size_t i = 0; i < sizeof(modList) / sizeof(modList[0]); i++) {
       if (remainingMods & modList[i].flag) {
         CGEventRef up = CGEventCreateKeyboardEvent(NULL, modList[i].code, false);
@@ -438,16 +492,23 @@ static void releaseAllHeldInputCounts(int *outButtons, int *outKeys) {
         releasedKeys++;
       }
     }
+    gHeldModifiers = 0;
   }
 
   if (outButtons) *outButtons = releasedButtons;
   if (outKeys) *outKeys = releasedKeys;
+
+  if (shouldExit) {
+    // Exit while still holding gHeldLock so the main thread cannot race past its own cleanup exit.
+    _exit(0);
+  }
+  pthread_mutex_unlock(&gHeldLock);
 }
 
 static NSDictionary *releaseAllHeldInput(void) {
   int releasedButtons = 0;
   int releasedKeys = 0;
-  releaseAllHeldInputCounts(&releasedButtons, &releasedKeys);
+  releaseAllHeldInputAndExit(NO, &releasedButtons, &releasedKeys);
   return @{
     @"ok": @YES,
     @"releasedButtons": @(releasedButtons),
@@ -1153,54 +1214,38 @@ static NSData *encodeJpegScaled(CGImageRef srcImage, int maxWidth, int *outImgW,
   return ok ? jpegData : nil;
 }
 
-static CGImageRef redactProtectedWindowsOnImage(CGImageRef srcImage, CGRect displayBounds) {
-  if (!srcImage || displayBounds.size.width <= 0 || displayBounds.size.height <= 0) return srcImage;
-  CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(
-    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-    kCGNullWindowID
-  );
-  if (!winInfosRef) return srcImage;
+static CGImageRef captureDisplayExcludingProtectedLegacy(CGRect displayBounds) {
+  // Capture only explicitly eligible (non-protected) on-screen windows via CGWindowListCreateImageFromArray.
+  // Fails closed (returns NULL -> capture_failed) if window enumeration or capture fails; never falls back to
+  // an unredacted full-display capture that could expose fleetd or system auth prompts.
+  typedef CGImageRef (*CGWindowListCreateImageFromArrayFn)(CGRect, CFArrayRef, CGWindowImageOption);
+  CGWindowListCreateImageFromArrayFn fromArrayFn =
+    (CGWindowListCreateImageFromArrayFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImageFromArray");
+  if (!fromArrayFn) return NULL;
+
+  CFArrayRef winInfosRef = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+  if (!winInfosRef) return NULL;
   NSArray *winInfos = CFBridgingRelease(winInfosRef);
-  NSMutableArray<NSValue *> *redactRects = [NSMutableArray array];
+
+  CFMutableArrayRef allowedIds = CFArrayCreateMutable(NULL, (CFIndex)winInfos.count, NULL);
+  if (!allowedIds) return NULL;
+
   for (NSDictionary *info in winInfos) {
-    NSNumber *alphaNum = info[(id)kCGWindowAlpha];
-    if (alphaNum && alphaNum.doubleValue <= 0.0) continue;
     NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
-    if (!pidNum || !isProtectedPid((pid_t)pidNum.intValue)) continue;
-    CGRect wb = CGRectZero;
-    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &wb)) continue;
-    CGRect inter = CGRectIntersection(wb, displayBounds);
-    if (!CGRectIsEmpty(inter)) {
-      [redactRects addObject:[NSValue valueWithRect:NSRectFromCGRect(inter)]];
-    }
+    if (!pidNum || isProtectedPid((pid_t)pidNum.intValue)) continue;
+    NSNumber *widNum = info[(id)kCGWindowNumber];
+    if (!widNum) continue;
+    CGWindowID wid = widNum.unsignedIntValue;
+    if (wid == kCGNullWindowID) continue;
+    CFArrayAppendValue(allowedIds, (const void *)(uintptr_t)wid);
   }
-  if (redactRects.count == 0) return srcImage;
 
-  size_t w = CGImageGetWidth(srcImage);
-  size_t h = CGImageGetHeight(srcImage);
-  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-  CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-  CGColorSpaceRelease(cs);
-  if (!ctx) return srcImage;
-
-  CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), srcImage);
-  CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 1.0);
-  double sx = (double)w / displayBounds.size.width;
-  double sy = (double)h / displayBounds.size.height;
-  for (NSValue *val in redactRects) {
-    CGRect r = NSRectToCGRect(val.rectValue);
-    // CGWindow bounds have top-left origin; CGBitmapContext has bottom-left origin.
-    double rx = (r.origin.x - displayBounds.origin.x) * sx;
-    double ry = (displayBounds.size.height - ((r.origin.y - displayBounds.origin.y) + r.size.height)) * sy;
-    double rw = r.size.width * sx;
-    double rh = r.size.height * sy;
-    CGContextFillRect(ctx, CGRectMake(rx, ry, rw, rh));
+  CGImageRef img = NULL;
+  if (CFArrayGetCount(allowedIds) > 0) {
+    img = fromArrayFn(displayBounds, allowedIds, kCGWindowImageBestResolution);
   }
-  CGImageRef redacted = CGBitmapContextCreateImage(ctx);
-  CGContextRelease(ctx);
-  if (!redacted) return srcImage;
-  CGImageRelease(srcImage);
-  return redacted;
+  CFRelease(allowedIds);
+  return img;
 }
 
 static CGImageRef captureWindowOrDisplayLegacy(CGWindowID windowId, CGRect *outLogicalBounds) {
@@ -1211,19 +1256,14 @@ static CGImageRef captureWindowOrDisplayLegacy(CGWindowID windowId, CGRect *outL
     if (fn) {
       return fn(CGRectNull, kCGWindowListOptionIncludingWindow, windowId, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
     }
+    return NULL;
   }
-  typedef CGImageRef (*CGDisplayCreateImageFn)(CGDirectDisplayID);
-  CGDisplayCreateImageFn dispFn = (CGDisplayCreateImageFn)dlsym(RTLD_DEFAULT, "CGDisplayCreateImage");
-  if (dispFn) {
-    CGDirectDisplayID mainDisp = CGMainDisplayID();
-    CGRect dispBounds = CGDisplayBounds(mainDisp);
-    if (outLogicalBounds && CGRectIsEmpty(*outLogicalBounds)) {
-      *outLogicalBounds = dispBounds;
-    }
-    CGImageRef raw = dispFn(mainDisp);
-    return redactProtectedWindowsOnImage(raw, dispBounds);
+  CGDirectDisplayID mainDisp = CGMainDisplayID();
+  CGRect dispBounds = CGDisplayBounds(mainDisp);
+  if (outLogicalBounds && CGRectIsEmpty(*outLogicalBounds)) {
+    *outLogicalBounds = dispBounds;
   }
-  return NULL;
+  return captureDisplayExcludingProtectedLegacy(dispBounds);
 }
 
 static NSDictionary *cmdScreenshot(NSDictionary *req) {
@@ -1409,7 +1449,7 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
           } else {
             NSNumber *layerNum = info[(id)kCGWindowLayer];
             if (layerNum && layerNum.intValue != 0) continue;
-            if (pidNum && isProtectedPid((pid_t)pidNum.intValue)) continue;
+            if (!pidNum || isProtectedPid((pid_t)pidNum.intValue)) continue;
           }
           CGRect b = CGRectZero;
           CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &b);
@@ -1937,6 +1977,7 @@ static BOOL parseKeyCombo(NSString *spec, CGKeyCode *outCode, CGEventFlags *outF
 static NSDictionary *cmdInput(NSDictionary *req) {
   initHeldState();
   if (isScreenLocked()) {
+    if (hasAnyHeldInput()) releaseAllHeldInput();
     return @{ @"ok": @NO, @"code": @"screen_locked", @"error": @"The Mac's screen is locked." };
   }
   if (!AXIsProcessTrusted()) {
@@ -1947,7 +1988,13 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       @"error": @"Accessibility permission isn't turned on for fleetd.",
     };
   }
-  if (frontmostAppIsProtected()) {
+  // System login, lock, screen saver, and authentication prompts block all pointer and keyboard input
+  // while safely releasing any previously held input first.
+  // fleetd's own app is allowed to stay frontmost for pointer actions aimed at other visible apps
+  // (point-checked below by elementAtPointIsProtectedOrSecure) and for releasing already-held inputs;
+  // keyboard actions aimed at fleetd are refused below.
+  if (frontmostAppIsSystemProtected()) {
+    if (hasAnyHeldInput()) releaseAllHeldInput();
     return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
   }
 
@@ -2043,23 +2090,29 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(useBtn), pt, cgMouseButton(useBtn));
       if (down) {
         CGEventSetIntegerValueField(down, kCGMouseEventClickState, c);
-        applyHeldEventFlags(down, 0);
         pthread_mutex_lock(&gHeldLock);
+        if (atomic_load(&gStopRequested)) {
+          pthread_mutex_unlock(&gHeldLock);
+          CFRelease(down);
+          releaseAllHeldInput();
+          return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+        }
+        applyHeldEventFlagsLocked(down, 0);
         gHeldButtons[useBtn].held = YES;
         gHeldButtons[useBtn].pos = pt;
-        pthread_mutex_unlock(&gHeldLock);
         CGEventPost(kCGHIDEventTap, down);
+        pthread_mutex_unlock(&gHeldLock);
         CFRelease(down);
       }
       usleep(25 * 1000);
       CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(useBtn), pt, cgMouseButton(useBtn));
+      pthread_mutex_lock(&gHeldLock);
       if (up) {
         CGEventSetIntegerValueField(up, kCGMouseEventClickState, c);
-        applyHeldEventFlags(up, 0);
+        applyHeldEventFlagsLocked(up, 0);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
-      pthread_mutex_lock(&gHeldLock);
       gHeldButtons[useBtn].held = NO;
       pthread_mutex_unlock(&gHeldLock);
       if (c < clicks) usleep(40 * 1000);
@@ -2070,28 +2123,44 @@ static NSDictionary *cmdInput(NSDictionary *req) {
   if ([kind isEqualToString:@"mouse_down"]) {
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
-      applyHeldEventFlags(down, 0);
       pthread_mutex_lock(&gHeldLock);
+      if (atomic_load(&gStopRequested)) {
+        pthread_mutex_unlock(&gHeldLock);
+        CFRelease(down);
+        releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+      }
+      applyHeldEventFlagsLocked(down, 0);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
-      pthread_mutex_unlock(&gHeldLock);
       CGEventPost(kCGHIDEventTap, down);
+      pthread_mutex_unlock(&gHeldLock);
       CFRelease(down);
     }
     return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"mouse_up"]) {
-    CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(btn), pt, cgMouseButton(btn));
+    BOOL targetProtected = elementAtPointIsProtectedOrSecure(pt.x, pt.y, NULL);
+    BOOL frontProtected = frontmostAppIsProtected();
+    pthread_mutex_lock(&gHeldLock);
+    BOOL wasHeld = gHeldButtons[btn].held;
+    if ((targetProtected || frontProtected) && !wasHeld) {
+      pthread_mutex_unlock(&gHeldLock);
+      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
+    }
+    // If the release point sits over fleetd or another protected window, post the mouse-up at the
+    // saved non-protected press position so the held button releases safely without dropping onto fleetd.
+    CGPoint upPt = (targetProtected && wasHeld) ? gHeldButtons[btn].pos : pt;
+    CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(btn), upPt, cgMouseButton(btn));
     if (up) {
-      applyHeldEventFlags(up, 0);
+      applyHeldEventFlagsLocked(up, 0);
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
-    pthread_mutex_lock(&gHeldLock);
     gHeldButtons[btn].held = NO;
     pthread_mutex_unlock(&gHeldLock);
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(upPt.x), @"y": @(upPt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"drag"]) {
@@ -2114,12 +2183,18 @@ static NSDictionary *cmdInput(NSDictionary *req) {
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
-      applyHeldEventFlags(down, 0);
       pthread_mutex_lock(&gHeldLock);
+      if (atomic_load(&gStopRequested)) {
+        pthread_mutex_unlock(&gHeldLock);
+        CFRelease(down);
+        releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+      }
+      applyHeldEventFlagsLocked(down, 0);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
-      pthread_mutex_unlock(&gHeldLock);
       CGEventPost(kCGHIDEventTap, down);
+      pthread_mutex_unlock(&gHeldLock);
       CFRelease(down);
     }
     const int steps = 12;
@@ -2132,22 +2207,22 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGPoint cur = CGPointMake(pt.x + (endPt.x - pt.x) * t, pt.y + (endPt.y - pt.y) * t);
       pthread_mutex_lock(&gHeldLock);
       gHeldButtons[btn].pos = cur;
-      pthread_mutex_unlock(&gHeldLock);
       CGEventRef dragEv = CGEventCreateMouseEvent(NULL, mouseDragTypeForButton(btn), cur, cgMouseButton(btn));
       if (dragEv) {
-        applyHeldEventFlags(dragEv, 0);
+        applyHeldEventFlagsLocked(dragEv, 0);
         CGEventPost(kCGHIDEventTap, dragEv);
         CFRelease(dragEv);
       }
+      pthread_mutex_unlock(&gHeldLock);
       usleep(12 * 1000);
     }
     CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(btn), endPt, cgMouseButton(btn));
+    pthread_mutex_lock(&gHeldLock);
     if (up) {
-      applyHeldEventFlags(up, 0);
+      applyHeldEventFlagsLocked(up, 0);
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
-    pthread_mutex_lock(&gHeldLock);
     gHeldButtons[btn].held = NO;
     pthread_mutex_unlock(&gHeldLock);
     return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"toX": @(endPt.x), @"toY": @(endPt.y), @"held": @(hasAnyHeldInput()) };
@@ -2191,10 +2266,19 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     return @{ @"ok": @YES, @"inputKind": kind, @"deltaX": @(dx), @"deltaY": @(dy), @"held": @(hasAnyHeldInput()) };
   }
 
-  // Keyboard actions: refuse if focused element is a secure text field or protected auth process.
+  // Keyboard actions: refuse new keyboard input if fleetd or a secure text field is focused,
+  // releasing any already-held keys/buttons on that focus transition. key_up is allowed to release
+  // an already-held key even if focus moved to fleetd in the meantime.
   if ([kind isEqualToString:@"key"] || [kind isEqualToString:@"key_down"] || [kind isEqualToString:@"key_up"] || [kind isEqualToString:@"type"]) {
-    if (![kind isEqualToString:@"key_up"] && focusedElementIsSecure()) {
-      return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
+    if (![kind isEqualToString:@"key_up"]) {
+      if (frontmostAppIsProtected()) {
+        if (hasAnyHeldInput()) releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
+      }
+      if (focusedElementIsSecure()) {
+        if (hasAnyHeldInput()) releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
+      }
     }
   }
 
@@ -2210,54 +2294,79 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
       if (down) {
         pthread_mutex_lock(&gHeldLock);
+        if (atomic_load(&gStopRequested)) {
+          pthread_mutex_unlock(&gHeldLock);
+          CFRelease(down);
+          releaseAllHeldInput();
+          return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+        }
         heldKeyAddLocked(kc);
         gHeldModifiers = gHeldModifiers | heldModifierFlagsLocked() | flags;
-        CGEventFlags postFlags = gHeldModifiers;
-        pthread_mutex_unlock(&gHeldLock);
-        CGEventSetFlags(down, postFlags);
+        CGEventSetFlags(down, gHeldModifiers);
         CGEventPost(kCGHIDEventTap, down);
+        pthread_mutex_unlock(&gHeldLock);
         CFRelease(down);
       }
       return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
     }
     if ([kind isEqualToString:@"key_up"]) {
+      BOOL frontProtected = frontmostAppIsProtected();
+      pthread_mutex_lock(&gHeldLock);
+      BOOL wasHeld = heldKeyContainsLocked(kc) || (flags != 0 && (gHeldModifiers & flags) != 0);
+      if (frontProtected && !wasHeld) {
+        pthread_mutex_unlock(&gHeldLock);
+        if (hasAnyHeldInput()) releaseAllHeldInput();
+        return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"fleetd and system login/security prompts are left alone." };
+      }
+      CGEventFlags nextMods = gHeldModifiers & ~flags;
+      for (int i = 0; i < gHeldKeyCount; i++) {
+        if (gHeldKeyCodes[i] != kc) {
+          nextMods |= modifierMaskForKeyCode(gHeldKeyCodes[i]);
+        }
+      }
       CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
       if (up) {
-        pthread_mutex_lock(&gHeldLock);
-        heldKeyRemoveLocked(kc);
-        gHeldModifiers = (gHeldModifiers & ~flags) | heldModifierFlagsLocked();
-        CGEventFlags postFlags = gHeldModifiers;
-        pthread_mutex_unlock(&gHeldLock);
-        CGEventSetFlags(up, postFlags);
+        CGEventSetFlags(up, nextMods);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
+      heldKeyRemoveLocked(kc);
+      gHeldModifiers = nextMods;
+      pthread_mutex_unlock(&gHeldLock);
       return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
     }
 
     // key press (down + up): attach any currently held modifiers and restore them afterward.
+    BOOL wasAlreadyHeld = NO;
+    CGEventFlags baseHeld = 0;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
     pthread_mutex_lock(&gHeldLock);
-    BOOL wasAlreadyHeld = heldKeyContainsLocked(kc);
-    CGEventFlags baseHeld = gHeldModifiers | heldModifierFlagsLocked();
+    if (atomic_load(&gStopRequested)) {
+      pthread_mutex_unlock(&gHeldLock);
+      if (down) CFRelease(down);
+      releaseAllHeldInput();
+      return @{ @"ok": @NO, @"code": @"stopped", @"error": @"Stopped by the person at the computer." };
+    }
+    wasAlreadyHeld = heldKeyContainsLocked(kc);
+    baseHeld = gHeldModifiers | heldModifierFlagsLocked();
     CGEventFlags combined = baseHeld | flags;
     heldKeyAddLocked(kc);
     gHeldModifiers = combined;
-    pthread_mutex_unlock(&gHeldLock);
-
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
     if (down) {
       CGEventSetFlags(down, combined);
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
+    pthread_mutex_unlock(&gHeldLock);
+
     usleep(20 * 1000);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
+    pthread_mutex_lock(&gHeldLock);
     if (up) {
       CGEventSetFlags(up, baseHeld);
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
-    pthread_mutex_lock(&gHeldLock);
     if (!wasAlreadyHeld) {
       heldKeyRemoveLocked(kc);
     }
@@ -2340,13 +2449,12 @@ static dispatch_source_t installSignalReleaseSource(int sig) {
     DISPATCH_SOURCE_TYPE_SIGNAL,
     (uintptr_t)sig,
     0,
-    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)
+    gSignalQueue
   );
   if (src) {
     dispatch_source_set_event_handler(src, ^{
       atomic_store(&gStopRequested, true);
-      releaseAllHeldInputCounts(NULL, NULL);
-      _exit(0);
+      releaseAllHeldInputAndExit(YES, NULL, NULL);
     });
     dispatch_resume(src);
   }
@@ -2357,8 +2465,9 @@ int main(int argc, const char *argv[]) {
   (void)argc;
   (void)argv;
   initSelfProtection();
-  // Off-main-thread GCD signal sources release every held mouse button and key immediately on
+  // Serial off-main-thread GCD signal sources release every held mouse button and key immediately on
   // SIGTERM/SIGINT even while the main thread is blocked in ScreenCaptureKit or Accessibility.
+  gSignalQueue = dispatch_queue_create("sh.fleetd.mac-screen.signal", DISPATCH_QUEUE_SERIAL);
   gSigTermSource = installSignalReleaseSource(SIGTERM);
   gSigIntSource = installSignalReleaseSource(SIGINT);
   signal(SIGPIPE, SIG_IGN);
