@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClaudeRunsOn } from "./contracts";
-import { brokenWay, everyoneIn, invitePays, keyRemoved, yourWork, type Paid, type PaidBy, type YourWork } from "./team";
+import { brokenWay, invitePays, keyRemoved, yourWork, type Paid, type PaidBy, type YourWork } from "./team";
+import { everyoneIn } from "./pairing";
 
 const ME: ClaudeRunsOn = { kind: "account", account: { kind: "person", personId: "p_max" } };
 const KEY: ClaudeRunsOn = { kind: "account", account: { kind: "hub" } };

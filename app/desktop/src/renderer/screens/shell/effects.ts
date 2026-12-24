@@ -19,7 +19,7 @@ import { attentionEvent, FALLBACK_POLICY, forOthers, Notifier, policyFrom, polic
 import { linesOf, noticeWords } from "./latest";
 import { notificationPrefs } from "./notificationPrefs";
 import { projectId } from "./model";
-import { openPreview, toastStopped } from "../chat/blocks/PreviewCard";
+import { openPreview, toastStopped } from "../chat/blocks/previewLink";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 
 const platform = window.fleetd.platform;

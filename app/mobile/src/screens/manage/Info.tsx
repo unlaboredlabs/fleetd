@@ -18,7 +18,7 @@ import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
-import { everyoneIn } from "../../../../desktop/src/shared/team";
+import { everyoneIn } from "../../../../desktop/src/shared/pairing";
 import { heldForMe, heldValue } from "../../botMemory";
 import { approvals, mine } from "../../lists";
 import { keyOf } from "../../projectKey";

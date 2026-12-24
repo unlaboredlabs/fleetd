@@ -261,3 +261,7 @@ export const olderNodes = (machines: ReadonlyArray<Linked>, hubVersion: string, 
     .filter((m) => m.status !== "offline" && m.linkedSince !== undefined && nowMs - Date.parse(m.linkedSince) >= NODE_CATCH_UP_MS)
     .filter((m) => older(m.nodeVersion, hubVersion))
     .map((m) => m.name);
+
+/** "Everyone in Lantern Workshop", for a workspace of more than one person. */
+export const everyoneIn = (label: string, people: number | undefined): string | undefined =>
+  people === undefined || people < 2 ? undefined : `Everyone in ${inviteWorkspace(label) ?? "this workspace"}`;

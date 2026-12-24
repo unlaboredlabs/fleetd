@@ -5,7 +5,6 @@
 // machine's own. An added endpoint's models run on its own key for everyone. fleetd's computers are paid apart, by the
 // workspace's plan and credits, which never pay for a model.
 import type { ClaudeRunsOn, HubRole } from "./contracts";
-import { inviteWorkspace } from "./pairing";
 
 export type Paid = "claude" | "google" | "openai" | "xai";
 
@@ -85,7 +84,3 @@ export function invitePays(role: HubRole, at: { readonly key: boolean; readonly 
   if (at.endpoint || (at.key && (role !== "member" || at.membersMay))) return "This workspace pays for their work, unless they sign in with their own plan.";
   return at.cloud ? "This workspace pays for fleetd's computers; they sign in to a model with their own plan." : "They sign in to a model with their own plan.";
 }
-
-/** "Everyone in Lantern Workshop", for a workspace of more than one person. */
-export const everyoneIn = (label: string, people: number | undefined): string | undefined =>
-  people === undefined || people < 2 ? undefined : `Everyone in ${inviteWorkspace(label) ?? "this workspace"}`;

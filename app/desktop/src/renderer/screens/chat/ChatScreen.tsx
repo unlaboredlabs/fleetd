@@ -39,7 +39,6 @@ import { useAsOfWords } from "../shell/offline";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { staysCard } from "../inline/local";
 import { useJustDone } from "../projects/botState";
-import { archiveProject } from "../projects/actions";
 import { archivedWords, deletedWords, isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
 import { projectPanel, usePanelHandle } from "../shell/panel";
@@ -710,7 +709,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               <span ref={setLatestSlot} className={s.latestSlot} />
             </div>
             {summary !== undefined && isArchived(summary) ? (
-              <PutAway words={archivedWords(summary, me)} action="Bring back" onAction={() => void archiveProject(layerOf, { ...project, title }, false)} />
+              <PutAway words={archivedWords(summary, me)} action="Bring back" onAction={() => void import("../projects/actions").then((m) => m.archiveProject(layerOf, { ...project, title }, false))} />
             ) : (
               <ChatComposer
                 project={project}

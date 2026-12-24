@@ -6,7 +6,7 @@ import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { resetLeftOut, useData, useHub, useLeftOut, useToolQuery } from "../../src/data/react";
 import { administers, serves } from "../../../shared/hub";
-import { everyoneIn } from "../../../shared/team";
+import { everyoneIn } from "../../../shared/pairing";
 
 const noInput = {};
 

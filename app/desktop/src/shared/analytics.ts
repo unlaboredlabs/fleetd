@@ -72,7 +72,7 @@ GitHosts Github GoogleSignIn Guide HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
 Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
-PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PrDetail ProjectList ProjectPanel Projects
+PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
@@ -91,7 +91,7 @@ reportPage reveal role rolldown-runtime route routes rust scene screens search s
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
 tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
-wake web when whoMergesModel windows words workspaces yaml yourWork
+wake web when whoMergesModel windows words workspaces yaml yourWork YouRows
 `.trim().split(/\s+/u).map((name) => `${name}.js`));
 export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
 const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });
