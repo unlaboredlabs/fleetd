@@ -8,7 +8,7 @@ import { createDataLayer } from "../../../src/data/queries";
 import { DataProvider } from "../../../src/data/react";
 import { UiProvider } from "../../../ui";
 import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../../dom.test-util";
-import { AiPage } from "../Ai";
+import { AiPage, CompanyList } from "../Ai";
 import { DetailHost } from "../ListDetail";
 import { openItem } from "../reveal";
 import { openOption, OPTIONS } from "../search";
@@ -173,14 +173,14 @@ const answer = (tool: string, input: unknown) => {
 const rest = async () => {
   for (let i = 0; i < 4; i++) await settle();
 };
-const render = async (calls: Call[] = []) => {
+const render = async (calls: Call[] = [], shown = <AiPage />) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(fake.hub)}>
           <DetailHost>
-            <AiPage />
+            {shown}
           </DetailHost>
         </DataProvider>
       </UiProvider>,
@@ -273,6 +273,37 @@ it("gives each provider one line, and a connected one a page of its own with its
   expect(screen()).toBe("settings.ai.provider");
   expect(said()).toContain("Account 1");
   expect(one("[data-model='claude-haiku-5-5'] [role='switch']").getAttribute("aria-checked")).toBe("false");
+});
+
+it("offers your own endpoint under the providers wherever a model is connected, and opens its form", async () => {
+  const left = vi.fn();
+  await render([], <CompanyList onLeave={left} />);
+  // Every provider's button reads the same: a longer one squeezed Grok Build's name.
+  for (const name of ["OpenAI", "Grok Build"]) expect([...one(`[role='listitem'][aria-label='${name}']`).querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Use an API key", "Sign in"]);
+  await press("Use your own endpoint");
+  expect(left).toHaveBeenCalledOnce();
+  expect(window.location.hash).toBe("#/settings/ai");
+  await render();
+  expect(screen()).toBe("settings.ai.add");
+  // Once: back on the list, it stays there.
+  await act(async () => {
+    openItem.close?.();
+    await Promise.resolve();
+  });
+  await rest();
+  expect(screen()).toBe("settings.ai");
+});
+
+it("offers no endpoint under the providers to a member, before a plan is bought, or where the workspace takes none", async () => {
+  role = "member";
+  await render([], <CompanyList />);
+  expect(said()).not.toContain("Use your own endpoint");
+  role = "owner";
+  await render([], <CompanyList planLater={() => undefined} />);
+  expect(said()).not.toContain("Use your own endpoint");
+  serves = false;
+  await render([], <CompanyList />);
+  expect(said()).not.toContain("Use your own endpoint");
 });
 
 it("adds an endpoint by one test, named by its address, and opens it on its models", async () => {

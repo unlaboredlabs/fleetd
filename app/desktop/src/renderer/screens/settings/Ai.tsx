@@ -25,8 +25,10 @@ import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
+import { ADD_ENDPOINT, revealNext } from "./reveal";
+import { navigate } from "../shell/navigation";
 import { AiModels } from "./AiModels";
-import { useServesEndpoints } from "./endpoints/data";
+import { useEndpoints, useServesEndpoints } from "./endpoints/data";
 import { ProviderPlace } from "./endpoints/place";
 import { Providers } from "./endpoints/Providers";
 import { Setups } from "./Setups";
@@ -158,17 +160,37 @@ export function AiPage() {
  * The providers, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
  * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's Sign in, its hover
  * saying it comes after you subscribe, calls this instead (Get started goes on to Start's checkout).
+ * Who may add an endpoint of their own has the way to its form under the rows, on Settings' page: that page then
+ * switches its models on. `onLeave`: that link was taken, for a dialog over the page to close.
  */
-export function CompanyList({ planLater }: { planLater?: ((company: Company) => void) | undefined } = {}) {
+export function CompanyList({ planLater, onLeave }: { planLater?: ((company: Company) => void) | undefined; onLeave?: (() => void) | undefined } = {}) {
   const shown = useShown();
+  const hub = useHub();
+  const { canEdit } = useEndpoints(useServesEndpoints());
   if (!shown) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   return (
-    <SettingsList label="Companies">
-      <ClaudeRow planLater={planLater} />
-      <GoogleRow planLater={planLater} />
-      <OpenaiRow planLater={planLater} />
-      <GrokRow planLater={planLater} />
-    </SettingsList>
+    <>
+      <SettingsList label="Companies">
+        <ClaudeRow planLater={planLater} />
+        <GoogleRow planLater={planLater} />
+        <OpenaiRow planLater={planLater} />
+        <GrokRow planLater={planLater} />
+      </SettingsList>
+      {canEdit && planLater === undefined ? (
+        <Button
+          size="sm"
+          variant="link"
+          className={a.ownEndpoint}
+          onClick={() => {
+            revealNext(ADD_ENDPOINT);
+            navigate({ id: "settings", tab: "ai", at: hub.id });
+            onLeave?.();
+          }}
+        >
+          Use your own endpoint
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -293,7 +315,7 @@ function CompanyRow(props: {
       {props.signIn === undefined ? null : (
         <Tooltip content={props.later === true ? "You sign in after you subscribe" : null}>
           <Button size="sm" onClick={props.signIn}>
-            {props.company === "xai" ? co.signIn : "Sign in"}
+            Sign in
           </Button>
         </Tooltip>
       )}
