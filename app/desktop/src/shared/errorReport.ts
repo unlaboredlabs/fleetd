@@ -5,6 +5,7 @@
 // release; the screen as its route's shape. Never a message body, a path's query, or what the person typed.
 // Shared by main (main/ipc.ts) and the web's shell (web/shell.ts).
 import type { AppErrorPlatform, AppErrorReport } from "./contracts";
+import { bundle } from "./analytics";
 import { errorText, routeShape } from "./scrub";
 
 /** A workspace's limit is 60 an hour a key (hub/app_errors); one window's repeating error shouldn't spend it. */
@@ -47,11 +48,25 @@ export interface Caught {
   readonly fatal?: boolean | undefined;
 }
 
+// Long chunk names plus a build hash can look like tokens. Read just the approved
+// positions first, keeping them out of the report serialized for the workspace.
+const positions = (stack: string) => stack.split("\n").flatMap((line) => {
+  const frame = line.trim();
+  if (!frame.startsWith("at ")) return [];
+  const found = /\/(?:assets|out\/main)\/([\w.-]+?)(?:-[\w-]{8})?\.js:(\d{1,8}):(\d{1,8})\)?$/u.exec(frame);
+  if (found === null) return [];
+  const filename = `${found[1]}.js`;
+  return bundle(filename) ? [{ filename, lineno: Number(found[2]), colno: Number(found[3]) }] : [];
+}).slice(0, 20).reverse();
+const locations = new WeakMap<AppErrorReport, ReturnType<typeof positions>>();
+export const reportPositions = (report: AppErrorReport) => locations.get(report) ?? positions(report.stack);
+
 /** `caught` as the report the workspace takes, at `nowMs`. */
 export const reportOf = (caught: Caught, build: ReportBuild, nowMs: number): AppErrorReport => {
+  const safe = positions(caught.error?.stack ?? "");
   const [head = "", ...frames] = caught.error === undefined ? [] : errorText(caught.error, build.home).split("\n");
   const message = unquoted([caught.what, head].filter((p) => p !== "").join(": ").replace(/\s+/gu, " ").trim());
-  return {
+  const report: AppErrorReport = {
     at: new Date(nowMs).toISOString(),
     build: cut(build.build, 32) || "unknown",
     fatal: caught.fatal === true,
@@ -63,6 +78,8 @@ export const reportOf = (caught: Caught, build: ReportBuild, nowMs: number): App
     ...(caught.route === undefined ? {} : { screen: cut(routeShape(caught.route), 80) }),
     ...(build.os === undefined || build.os === "" ? {} : { os: cut(build.os, 32) }),
   };
+  locations.set(report, safe);
+  return report;
 };
 
 /** The platform a desktop app runs on, by Node's name for it. */

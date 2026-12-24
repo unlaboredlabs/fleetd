@@ -27,6 +27,8 @@ export const SHORT_WAIT_MS = 60_000;
 const SHRINKS_MAX = 3;
 /** What OpenCode is told of a call that ends its turn: words it takes for nothing worth another try. */
 const GIVE_UP = "fleetd ended this turn.";
+/** Where an answer says it is whole, in each API's words: a stream that closes without it was cut off. */
+const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
 export type OpencodeRelay = {
   url: string;
@@ -306,11 +308,13 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       calls.push(call);
       if (shrinking) summaries++;
       let broke = false;
+      let whole = !/event-stream/iu.test(type);
       const read = (line: string): void => {
         if (line.startsWith("data:") && Date.now() - toldMs >= ALIVE_MS) {
           toldMs = Date.now();
           writing?.(usageOf(calls));
         }
+        whole ||= WHOLE.test(line);
         if (!call.answered && /"delta"/u.test(line) && says(json(line.replace(/^data:/u, "")))) call.answered = true;
         if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
         const d = json(line.replace(/^data:/u, ""));
@@ -325,6 +329,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         }
       };
       return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
+        // OpenCode takes a half answer for a step done and asks again at once, for ever: it hears of a drop instead.
+        if (!error && !whole && !broke) throw new Error("cut off");
         if (error) fail("network", `${name} dropped its answer halfway`);
         else if (!broke) {
           failure = undefined;

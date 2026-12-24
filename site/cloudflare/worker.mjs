@@ -263,6 +263,7 @@ export async function serve(request, env, context, fetcher = fetch) {
   if (pathname === "/visit/count") return count(request, context, fetcher);
   const clean = pathname.replace(/\/$/u, "");
   if (clean === "/api/download-mac.mjs") return redirect(request, "/api/download-mac" + redirectQuery(search), 308, SECURITY);
+  if (clean === "/home" || clean === "/home.html") return redirect(request, "/" + search);
   if (clean.endsWith(".html") || clean.endsWith("/index")) {
     const destination = clean.replace(/\.html$/u, "").replace(/\/index$/u, "").replace(/^\/+/u, "/");
     return redirect(request, (destination || "/") + redirectQuery(search));
@@ -288,6 +289,10 @@ export async function serve(request, env, context, fetcher = fetch) {
     response = await fetcher(MEDIA + proxy + search, { method: request.method, headers, redirect: "manual" });
   } else {
     response = await asset(request, env.ASSETS, installer ? "/install.sh" : pathname === "/" ? "/home" : pathname);
+    // Consolidate page aliases only after confirming the file exists. A miss still answers 404 at its own URL.
+    if (response.status === 200 && /^\/(?:[a-z0-9-]+\/)+$/u.test(pathname) && response.headers.get("content-type")?.startsWith("text/html")) {
+      return redirect(request, clean + search);
+    }
   }
 
   const headers = new Headers(response.headers);

@@ -32,7 +32,7 @@ impl MessageIn {
         )
     }
 
-    /// Whether it belongs in the chat: messages, what waits on the person now, and new bots' cards.
+    /// Whether it belongs in the chat: messages, what waits on the person now, new bots' cards, and who stopped the bot.
     pub fn visible(&self) -> bool {
         if let Some(item) = &self.item {
             let item = item.json();
@@ -42,6 +42,7 @@ impl MessageIn {
             return import.state == "open";
         }
         self.author != Who::System
+            || self.stop
             || self
                 .remembered
                 .as_ref()
@@ -152,6 +153,8 @@ pub fn message(
         mine,
         at: m.created.0,
         client_id: m.client().filter(|_| mine).map(Into::into),
+        waits: m.waiting,
+        payer: m.payer,
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
@@ -185,6 +188,10 @@ pub fn message(
         } else {
             out.files.push(file(a));
         }
+    }
+    let quotes = out.author == Author::Human && reply_of(&m.text).is_some();
+    if quotes || m.text.contains("fleetd-block") {
+        out.written = Some(m.text.as_str().into());
     }
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.
@@ -694,6 +701,7 @@ pub mod tests {
         assert!(secret("open").visible() && !secret("fulfilled").visible());
         assert!(!read(r#""author":"system","text":"merged""#).visible());
         assert!(read(r#""author":"system","text":"?","remembered":{"hold":"waiting"}"#).visible());
+        assert!(read(r#""author":"system","text":"Max stopped it","stop":true"#).visible());
     }
 
     #[test]

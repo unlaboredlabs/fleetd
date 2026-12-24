@@ -1,48 +1,175 @@
 //! One line at the window's lower right that says what just happened, and goes by itself.
+//!
+//! ```ignore
+//! s.toast = Some(
+//!     Toast::new("Deleted “Ship the beta”", "")
+//!         .action("Undo", move |s, tx| undo(s, &id, tx))
+//!         .gone(move |s, _| s.send(remove(&other))),
+//! );
+//! ```
 
-use rune::{Cx, El, IntoPressHandler, Tx, col, row, text};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use rune::{Cx, El, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
+use crate::screens::{self, Screen};
 use crate::theme::{self, Weight, radius};
 
+type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Plain,
+    Good,
+    Bad,
+}
+
 pub struct Toast {
+    id: u64,
     title: String,
     more: String,
-    /// When it goes, on the window's clock; set by the first poll that sees it.
-    until: Option<f64>,
+    tone: Tone,
+    action: Option<(String, Run)>,
+    gone: Option<Run>,
+    /// How long it still stays, and since when that runs, on the window's clock; `None` while it is held.
+    left: f64,
+    since: Option<f64>,
+    pointed: bool,
+    focused: bool,
+    /// The window is in the background. The view knows, and the view can't change the state.
+    away: Cell<bool>,
 }
 
 const STAYS: f64 = 6.0;
+const STAYS_WITH_ACTION: f64 = 8.0;
+/// The composer's room at the chat's end, with one line in it.
+const COMPOSER: f32 = 76.0;
 
-impl Toast {
-    pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {
-        Toast {
-            title: title.into(),
-            more: more.into(),
-            until: None,
+thread_local! {
+    /// What the toasts that went unused still have to run. A newer one is put in the place of an older by a plain
+    /// `s.toast = Some(…)`, so the older one says so itself as it is dropped.
+    static UNUSED: RefCell<Vec<Run>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Toast {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone.take() {
+            UNUSED.with_borrow_mut(|all| all.push(gone));
         }
     }
 }
 
-pub(crate) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let Some(toast) = &mut s.toast else {
-        return false;
+impl Toast {
+    pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Toast {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            title: title.into(),
+            more: more.into(),
+            tone: Tone::Plain,
+            action: None,
+            gone: None,
+            left: STAYS,
+            since: None,
+            pointed: false,
+            focused: false,
+            away: Cell::new(false),
+        }
+    }
+
+    /// It worked: a green dot.
+    pub fn good(mut self) -> Self {
+        self.tone = Tone::Good;
+        self
+    }
+
+    /// It didn't: a red one.
+    pub fn bad(mut self) -> Self {
+        self.tone = Tone::Bad;
+        self
+    }
+
+    /// One thing to do about it, by its verb. The toast then stays 8 seconds rather than 6, and goes once it is pressed.
+    pub fn action(
+        mut self,
+        verb: impl Into<String>,
+        run: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> Self {
+        self.action = Some((verb.into(), Rc::new(run)));
+        self.left = STAYS_WITH_ACTION;
+        self
+    }
+
+    /// In seconds; they stand still while the pointer or the focus is on it and while the window is in the background.
+    pub fn stays(mut self, seconds: f64) -> Self {
+        self.left = seconds;
+        self
+    }
+
+    /// Runs once when it goes without its action: its time is over, it was closed, or a newer one took its place.
+    pub fn gone(mut self, run: impl Fn(&mut State, &mut Tx) + 'static) -> Self {
+        self.gone = Some(Rc::new(run));
+        self
+    }
+}
+
+fn unused(s: &mut State, tx: &mut Tx) -> bool {
+    let all = UNUSED.take();
+    for run in &all {
+        run(s, tx);
+    }
+    !all.is_empty()
+}
+
+fn close(s: &mut State, tx: &mut Tx) {
+    s.toast = None;
+    unused(s, tx);
+}
+
+fn act(s: &mut State, tx: &mut Tx) {
+    let Some(mut toast) = s.toast.take() else {
+        return;
     };
-    let until = *toast.until.get_or_insert(now + STAYS);
-    if now >= until {
-        s.toast = None;
+    toast.gone = None;
+    if let Some((_, run)) = toast.action.take() {
+        run(s, tx);
+    }
+}
+
+fn soon(tx: &mut Tx) {
+    tx.wake_after_key(crate::wake::TOAST, Duration::ZERO);
+}
+
+pub(crate) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let ran = unused(s, tx);
+    let Some(toast) = &mut s.toast else {
+        return ran;
+    };
+    if toast.pointed || toast.focused || toast.away.get() {
+        if let Some(since) = toast.since.take() {
+            toast.left -= now - since;
+        }
+        tx.cancel_wake(crate::wake::TOAST);
+        return ran;
+    }
+    let since = *toast.since.get_or_insert(now);
+    let left = since + toast.left - now;
+    if left <= 0.0 {
+        close(s, tx);
         return true;
     }
-    tx.wake_after_key(
-        crate::wake::TOAST,
-        std::time::Duration::from_secs_f64(until - now),
-    );
-    false
+    tx.wake_after_key(crate::wake::TOAST, Duration::from_secs_f64(left));
+    ran
 }
 
 pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let toast = s.toast.as_ref()?;
+    toast.away.set(!cx.window_focused());
     let t = theme::of(cx);
     let (w, h) = cx.window_size();
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(
@@ -59,10 +186,26 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
                 .color(t.quiet),
         );
     }
-    let close = (|s: &mut State, _: &mut Tx| s.toast = None).into_tx_handler();
+    // A button is taller than the title's line of 20, and stands in its middle.
+    let mut buttons = row().gap(4.0).mt(-4.0).mb(-4.0);
+    if let Some((verb, _)) = &toast.action {
+        let verb = verb.clone();
+        buttons = buttons
+            .child(super::button(cx, "toast.act", verb, super::Kind::Secondary, act).build());
+    }
+    let cross = super::icon_button(cx, "toast.close", &crate::icons::X, "Dismiss", 28.0, close);
+    let color = match toast.tone {
+        Tone::Plain => t.quiet,
+        Tone::Good => t.success,
+        Tone::Bad => t.danger,
+    };
     let card = row()
-        .key(format!("toast.{}", toast.title))
-        .role("status")
+        .key(format!("toast.{}", toast.id))
+        .role(if toast.tone == Tone::Bad {
+            "alert"
+        } else {
+            "status"
+        })
         .label(format!("{}. {}", toast.title, toast.more))
         .w(380.0_f32.min(w - 32.0))
         .items_start()
@@ -71,11 +214,31 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .radius(radius::ROW)
         .fill(t.raised)
         .hit()
-        .on_press(close)
-        .on_mount_any(|tx| tx.wake_after_key(crate::wake::TOAST, std::time::Duration::ZERO))
-        .child(row().h(20.0).items_center().child(dot(t.quiet, 6.0)))
+        .on_hover_change(|s: &mut State, on, tx: &mut Tx| {
+            if let Some(toast) = &mut s.toast {
+                toast.pointed = on;
+            }
+            soon(tx);
+        })
+        .on_focus_within_change(|s: &mut State, on, tx: &mut Tx| {
+            if let Some(toast) = &mut s.toast {
+                toast.focused = on;
+            }
+            soon(tx);
+        })
+        .on_window_focus(|s: &mut State, on, tx: &mut Tx| {
+            if let Some(toast) = &s.toast {
+                toast.away.set(!on);
+            }
+            soon(tx);
+        })
+        .on_mount_any(soon)
+        .child(row().h(20.0).items_center().child(dot(color, 6.0)))
         .child(words)
+        .child(buttons.child(cross))
         .transition(theme::pop(cx.is_reduced_motion()));
+    // Over the composer, never on its Send and Stop.
+    let chat = s.open.is_some() && screens::shown(s) == Screen::Chat;
     Some(
         col()
             .key("toasts")
@@ -83,6 +246,7 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .w(w)
             .h(h)
             .padding(16.0)
+            .pb(if chat { COMPOSER } else { 16.0 })
             .items_end()
             .justify_end()
             .child(t.menu_lift(card)),

@@ -8,6 +8,7 @@ import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { HostLink, PROTOCOL, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
 import { MAX_RUN_RETRIES, RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { crashable } from "../property/crash-db.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
 const sessionId = "devbox-lead";
@@ -52,6 +53,7 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   const { ok } = hubCalls(() => service);
   const row = () => service.store.session(sessionId)!;
   const runs = () => service.store.runs(sessionId);
+  const items = () => Array.from({ length: 9 }, (_, n) => service.store.item(sessionId, `node-retry-first-${n + 1}`)).filter((item) => item !== undefined);
   const send = (runId: string, mode = "plain", leadGroup?: string) => ok("send", { sessionId, runId, text: runId, mode, leadGroup });
   const stop = (runId?: string) => ok("interrupt", { sessionId, runId, reason: "stopped by the person" });
   const deliver = async (frame: Uint8Array) => host.data(undefined, frame);
@@ -61,9 +63,9 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
     return deliver(frame);
   };
   const begin = (runId: string) => emit({ RunStarted: { run_id: runId } });
-  const fail = async (runId = "first") => {
+  const fail = async (runId = "first", tool_calls = 0) => {
     const failure = { class: "overloaded", apiStatus: 502, message: "Bad Gateway", retries: 0 };
-    await emit({ RunEnded: { run_id: runId, outcome: { Failed: failure }, usage: null } });
+    await emit({ RunEnded: { run_id: runId, outcome: { Failed: failure }, usage: null, tool_calls } });
     expect(row().local.retryWaits?.map((wait) => wait.runId)).toEqual(["first"]);
   };
   const restart = async () => {
@@ -90,7 +92,17 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   await ok("launch", { sessionId, projectId: "shop", role: "lead", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "first", runId: "first", leadGroup });
   await begin("first");
   commands.length = 0;
-  return { commands, row, runs, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
+  /** A full disk under the node's store until the returned call. */
+  const fillDisk = () => {
+    const { conn, crash } = crashable(service.store.db);
+    Object.assign(service.store, { db: conn });
+    crash.full = true;
+    return () => void (crash.full = false);
+  };
+  const settle = async () => {
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+  };
+  return { fillDisk, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
@@ -186,6 +198,29 @@ test.each(["retry joins a newer turn", "background wake completes", "adopt on fi
   }
 });
 
+// A run hours long met an outage now and then, and each took from the same tries: the last one ended it within minutes.
+test("a retry that did a step got through, so the next fault starts the tries over, across a restart too", async () => {
+  const session = await lead(false, [delay, delay]);
+  const attempts = () => session.items().map((item) => (item.kind as { attempt: number }).attempt);
+  try {
+    await session.fail("first", 3);
+    for (const [step, expected] of [[0, [1, 2]], [1, [1, 2, 1]], [0, [1, 2, 1, 2]]] as const) {
+      const retryId = await session.fireRetry();
+      if (step) await session.restart();
+      await session.begin(retryId);
+      await session.fail(retryId, step);
+      expect(attempts()).toEqual([...expected]);
+    }
+    expect(session.runs()).toMatchObject([{ id: "first", status: "running" }]);
+    const last = await session.fireRetry();
+    await session.begin(last);
+    await session.emit({ RunEnded: { run_id: last, outcome: { Failed: { class: "overloaded", apiStatus: 529, message: "Overloaded", retries: 0 } }, usage: null, tool_calls: 0 } });
+    expect(session.runs()).toMatchObject([{ id: "first", status: "failed", failure: { retries: 2 } }]);
+  } finally {
+    await session.close();
+  }
+});
+
 test("Stop on second backoff, abrupt node exit before host ACK, adopt and send", async () => {
   const session = await lead();
   try {
@@ -240,13 +275,57 @@ test("Stop retires a joined retry and interrupts a separate running steer across
     await session.send("next", "boundary");
     await session.fail();
     await session.begin("next");
-    await session.stop();
+    // Answered once the steer has stopped too.
+    const stopping = session.stop();
+    await Promise.resolve();
     expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "interrupted" }, { status: "running" }]);
     expect(session.commands).toMatchObject([{ Send: { run_id: "next" } }, "Interrupt"]);
     await session.emit({ RunEnded: { run_id: "next", outcome: "Interrupted", usage: null } });
+    jest.advanceTimersByTime(25);
+    await stopping;
     await session.restart();
     jest.advanceTimersByTime(5_000);
     expect(session.runs().map(run => run.status)).toEqual(["interrupted", "interrupted", "interrupted"]);
+  } finally {
+    await session.close();
+  }
+});
+
+test.each([
+  ["answered", { Completed: { text: "Done" } }, "completed"],
+  ["died of it", { Failed: { class: "other", message: "exited with code 2 before the run finished", retries: 0 } }, "running"],
+])("a run whose CLI %s while the disk was full is told of once there is room", async (_, outcome, status) => {
+  const session = await lead();
+  try {
+    const free = session.fillDisk();
+    await session.emit({ RunEnded: { run_id: "first", outcome, usage: null } });
+    await session.emit({ Exited: { code: 2, signal: null, stderr_tail: "" } });
+    await session.settle();
+    jest.advanceTimersByTime(delay);
+    await session.settle();
+    expect(session.runs()).toMatchObject([{ status: "running" }]);
+    free();
+    jest.advanceTimersByTime(delay);
+    await session.settle();
+    expect(session.runs()).toMatchObject([{ status }]);
+    // The one that died goes on in a new process, where it was.
+    expect(session.row().local.retryWaits?.map((wait) => wait.runId) ?? []).toEqual(status === "running" ? ["first"] : []);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a CLI that exits mid-run while the disk is full ends the run once there is room", async () => {
+  const session = await lead();
+  try {
+    const free = session.fillDisk();
+    await session.emit({ Exited: { code: 1, signal: null, stderr_tail: "" } });
+    await session.settle();
+    expect(session.runs()).toMatchObject([{ status: "running" }]);
+    free();
+    jest.advanceTimersByTime(delay);
+    await session.settle();
+    expect(session.runs()).toMatchObject([{ status: "failed" }]);
   } finally {
     await session.close();
   }

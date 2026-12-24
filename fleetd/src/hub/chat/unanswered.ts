@@ -21,13 +21,14 @@ import { parseMs } from "../store/time.ts";
 import { answerQuote } from "./answers.ts";
 import { type Fact, factsKept, factsOf, isAsk, reconcileAsks, setFact } from "./asks.ts";
 import { chat } from "./index.ts";
+import { writeQueue } from "../queue/index.ts";
 
 /** The chat's line when the lead, asked once, still didn't answer. */
 export const NO_REPLY_LINE = "The lead ended its turn without replying to your message. Write again if you still need an answer.";
 
 /** The wake's line: which message has no answer, by its id, and that `(quiet)` isn't one. */
 export const askLine = (m: Pick<ChatMessage, "messageId" | "text">) =>
-  `- The person's message [${m.messageId}] "${oneLine(m.text, 200) || "(files only)"}" has no reply: your turn ended without words for it (it ended with \`(quiet)\`, which posts nothing, no text, a reply that named only their other messages, or one that named none while several of theirs waited). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found, opening the answer with [${m.messageId}]. If a reply above already answered it, open a line with [${m.messageId}] and say so in a few words instead of repeating it.`;
+  `- The person's message [${m.messageId}] "${oneLine(m.text, 200) || "(files only)"}" has no reply: your turn ended without words for it (someone else's Stop cut it short, it ended with \`(quiet)\`, which posts nothing, no text, a reply that named only their other messages, or one that named none while several of theirs waited). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found, opening the answer with [${m.messageId}]. If a reply above already answered it, open a line with [${m.messageId}] and say so in a few words instead of repeating it. If a Stop cut your work on it short, do that work now, and leave what the person who pressed Stop had asked for.`;
 
 /** Whether the project's lead thread is currently mid-turn, as the store last saw it. */
 function threadWorking(hub: Hub, r: ProjectRef): boolean {
@@ -160,6 +161,28 @@ export function unansweredLater(hub: Hub, r: ProjectRef, thread: ThreadRef, seq:
   const { open, facts } = read(hub, r, thread, seq);
   const fresh = open.filter((m) => !facts.has(m.messageId));
   if (fresh.length > 0) setFact(hub, r, fresh.map((m) => m.messageId), "deferred");
+}
+
+/**
+ * One person's Stop ended the lead's turn, and with it what waited behind it. What the others asked goes on by itself:
+ * each of their messages the turn held (`cut`) or that no end has settled is asked for again, one person's at a time
+ * (`dueAskOf`). What the presser asked (`own`) isn't, nor by the end of a turn that answers the others. `seq`: where the
+ * events stood at the Stop.
+ */
+export function othersGoOn(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number, cut: ReadonlySet<string>, own: (m: ChatMessage) => boolean): void {
+  if (openFor(hub, r).every(own)) return;
+  leadWiring(hub).hooks.unansweredAsk ??= (p) => dueAskOf(hub, p);
+  const { open, facts } = read(hub, r, thread, seq);
+  const left = open.filter((m) => {
+    const fact = facts.get(m.messageId);
+    // One the queue here still holds goes by itself.
+    return (cut.has(m.messageId) || fact === undefined || fact === "deferred" || fact === "queued") && !writeQueue(hub).holdsChat(thread, m.messageId);
+  });
+  const others = left.filter((m) => !own(m));
+  if (others.length === 0) return;
+  setFact(hub, r, left.filter(own).map((m) => m.messageId), "checked");
+  setFact(hub, r, others.map((m) => m.messageId), "queued");
+  leads(hub).wakes.trigger(r, { kind: "line", line: "unanswered", text: others.map(askLine).join("\n") });
 }
 
 /** The project's chat newest first, none held for the lead. */

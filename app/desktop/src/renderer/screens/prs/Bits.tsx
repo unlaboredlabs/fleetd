@@ -1,7 +1,8 @@
-// Small pieces the PR list and the PR share: a checks mark (an icon with a short word) and a quiet hint. Kept here until
+// Small pieces the PR list and the PR share: a checks mark (an icon with a short word), a quiet hint and the hub's words. Kept here until
 // another screen needs them. (The segmented filter moved to ui/primitives/Segmented once Settings → Machines needed it.)
 import { CircleCheck, CircleDashed, CircleX } from "lucide-react";
-import { Text, cx } from "../../ui";
+import { InlineCode, Text, cx } from "../../ui";
+import { codeRuns, machineCode } from "../chat/format";
 import type { Hint } from "./listModel";
 import type { Tone } from "./words";
 import s from "./prs.module.css";
@@ -36,5 +37,14 @@ export function HintText({ hint }: { hint: Hint }) {
     <Text size="xs" tone={hint.tone === "failed" ? "danger" : hint.tone === "needs-you" ? "warning" : "quiet"}>
       {hint.text}
     </Text>
+  );
+}
+
+/** The hub's words, with ids, keys and `code` set as code. */
+export function WithCode({ text }: { text: string }) {
+  return (
+    <>
+      {codeRuns(machineCode(text)).map((run, i) => (run.code ? <InlineCode key={i}>{run.text}</InlineCode> : run.text))}
+    </>
   );
 }

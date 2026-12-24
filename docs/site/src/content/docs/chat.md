@@ -117,7 +117,9 @@ Right-click a message (press and hold on the phone) and pick **Pin**. Everyone i
 
 ## Stop everything {#stop}
 
-Click **Stop** beside Send. The lead's turn and all its agents stop, and the chat says what stopped. Merged work stays; write again to start new work.
+Click **Stop** beside Send. The lead's turn and all its agents stop, and the chat keeps a line saying who pressed it. What you had asked in that turn is over; what others in the chat asked goes on by itself. Merged work stays; write again to start new work.
+
+If the bot's computer doesn't confirm it, fleetd says "Couldn't stop it, it's still working". Press **Stop** again.
 
 To redirect the lead without stopping it, see [Steer and stop](/docs/steering).
 

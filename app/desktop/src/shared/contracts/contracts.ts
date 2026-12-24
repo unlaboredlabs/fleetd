@@ -1459,7 +1459,18 @@ export type AppPresenceData = {
   toMs: number;
 };
 
+/** Only on an eligible fleetd cloud connection. Both IDs are random, issued solely for analytics. */
+export type AppAnalytics = {
+  host: "https://eu.i.posthog.com";
+  token: string;
+  distinctId: string;
+  workspaceId: string;
+  internal?: boolean;
+  test?: boolean;
+};
+
 export type AppServerMessage = {
+  analytics?: AppAnalytics;
   /** The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none. */
   features?: string[];
   protocol: number;
@@ -1813,6 +1824,7 @@ export type KnownAuditKind =
   | "device.revoked"
   | "bot.settings"
   | "bot.erased"
+  | "bot.stopped"
   | "bot.read"
   | "vault.created"
   | "vault.changed"
@@ -3261,6 +3273,8 @@ export type ChatMessage = {
   /** A human message: the skills it named with `$name`, which the lead's copy lists. */
   skills?: SkillName[];
   state: ChatMessageState;
+  /** A system line saying why the bot's turn was stopped and, for a person's Stop, who pressed it ("Max stopped it"), or that a Stop didn't take: it stays in the chat. */
+  stop?: true;
   /** Markdown. Empty while a streamed message has no text yet, and for an inline `item`. */
   text: string;
   /**

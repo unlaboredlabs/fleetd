@@ -315,7 +315,7 @@ live("after a kill in the middle of a tool call the session goes on where it was
   one.send("r1", "FIRST-WORDS");
   await until(() => one.of("Item").length > 0, "the command runs");
   process.kill(one.session.pid, "SIGKILL");
-  expect((await one.ended("r1")).outcome).toMatchObject({ Failed: { message: "OpenCode was killed by SIGKILL before the run finished" } });
+  expect((await one.ended("r1")).outcome).toMatchObject({ Failed: { message: "OpenCode was killed by SIGKILL before the run finished, as the kernel does when its computer runs out of memory" } });
   const two = await Run.at(one.dir).start("messages", end.url);
   expect((await two.turn("r2", "GO-ON")).outcome).toEqual({ Completed: { text: "I remember." } });
   await two.end();

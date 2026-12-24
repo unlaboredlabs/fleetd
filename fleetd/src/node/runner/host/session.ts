@@ -827,7 +827,8 @@ class Live {
       signal: sig === null ? null : (constants.signals[sig] ?? null),
       stderr_tail: this.mapper.stderrTail(),
     };
-    this.#push(this.mapper.exited(exit, systemNow()));
+    // `Exited` is told on its own: a turn that ends here says the agent is gone, so no new message goes to it in between.
+    this.#push(this.mapper.exited(exit, systemNow()).map((e) => (typeof e === "object" && "RunEnded" in e ? { RunEnded: { ...e.RunEnded, exited: true } } : e)));
     this.#phase = "killed";
     // On its own, so the exit is not held up by it. A later spawn of the session has another marker.
     void resweep(this.marker, this.#allowed);

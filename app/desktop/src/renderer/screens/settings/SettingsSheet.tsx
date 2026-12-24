@@ -2,6 +2,7 @@ import { ArrowLeft, Menu, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Arriving, Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
+import { useAnalytics } from "../../src/analytics";
 import { HubScope, useHub, useToolQuery } from "../../src/data/react";
 import { ALL_BOTS, HUB_PAGES } from "../../../shared/settingsPages";
 import { botPageLabel } from "./sidebar";
@@ -242,7 +243,9 @@ function Index() {
 
 function IndexOf({ startLeft }: { startLeft: number | null }) {
   const { sections, administers, vault, billing } = useSections();
-  const { id, cloud } = useHub();
+  const hub = useHub();
+  const { id, cloud } = hub;
+  const { available: analytics } = useAnalytics(hub);
   const { tab } = useSettingsRoute();
   const active = sectionTab(tab, billing);
   const guide = useGuideEntry(administers, startLeft);
@@ -251,7 +254,7 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
   const endpoints = useServesEndpoints();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints, analytics));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

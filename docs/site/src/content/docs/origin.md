@@ -1,5 +1,7 @@
 ---
 title: Origin
+# Keep this guide out of on-site and web search until the host is live.
+pagefind: false
 description: Connect a workspace you run yourself to Origin with its own app, so bots work on repos there.
 ---
 

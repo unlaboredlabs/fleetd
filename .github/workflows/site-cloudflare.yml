@@ -25,6 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Sitemap dates use each source file's last commit. Fetch trees, but only the site's blobs.
+          fetch-depth: 0
+          sparse-checkout: |
+            site
+            docs/site
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -83,6 +88,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node preview.mjs "$PR_NUMBER"
+      - name: Find changed public pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: node site/cloudflare/indexnow.mjs before "$RUNNER_TEMP/changed-pages.json"
       - id: production
         if: github.event_name != 'pull_request'
         working-directory: site/cloudflare
@@ -92,3 +101,7 @@ jobs:
         run: |
           wrangler deploy --no-bundle
           echo 'url=https://fleetd.sh' >> "$GITHUB_OUTPUT"
+      - name: Notify Bing of changed pages now live
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: node site/cloudflare/indexnow.mjs submit "$RUNNER_TEMP/changed-pages.json"

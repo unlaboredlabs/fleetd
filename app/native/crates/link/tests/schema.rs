@@ -60,7 +60,10 @@ impl<'a> Schemas<'a> {
             Shape::Opt(inner) => return self.check(at, inner, schema),
             Shape::Any => true,
             Shape::Str => is(&["string"]),
-            Shape::Bool => is(&["boolean"]),
+            Shape::Bool => {
+                let only = |c: &Json| c.get("const").is_some_and(|v| v.raw() == "true");
+                is(&["boolean"]) || cases.iter().all(only)
+            }
             Shape::Int => is(&["integer"]),
             Shape::Num => is(&["integer", "number"]),
             Shape::Time => cases
@@ -162,6 +165,7 @@ fn everything_read_is_in_the_hubs_schemas() {
         s::ProjectIn,
         s::MachineIn,
         s::ChatState,
+        s::Said,
         s::MessageIn,
         s::Hist,
         s::Sent,
