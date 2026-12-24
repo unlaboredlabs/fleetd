@@ -8,6 +8,7 @@ import { clearWebCache, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
+import { followTouch } from "./touch";
 import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
 
 // Apply saved/system theme immediately so the first paint is already themed without importing React's ThemeProvider.
@@ -24,6 +25,7 @@ const applyInitialTheme = (): void => {
 
 document.documentElement.dataset["shell"] = "web";
 applyInitialTheme();
+followTouch();
 
 followFreshBuild(window);
 followNewBuild(window, {
