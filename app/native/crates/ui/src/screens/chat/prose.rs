@@ -1,0 +1,288 @@
+//! Markdown as the chat sets it: each block an element of its own, kept as long as its words are the same.
+
+use rune::{El, GridTrack, Link, LinkPaint, Span, TextStyle, Tx, col, el, memo, rich, row, text};
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use super::code;
+use super::markdown::{Block, Item, Mark, Words};
+use crate::State;
+use crate::icons::{self, icon};
+use crate::theme::{self, Theme, Weight, radius};
+
+/// What the words stand on: a bubble of mine has its own colours.
+#[derive(Clone, Copy)]
+pub struct Ink<'a> {
+    pub t: &'static Theme,
+    /// On my own bubble.
+    pub mine: bool,
+    /// What presses in messages flipped.
+    pub flips: &'a BTreeSet<String>,
+    pub text: rune::Color,
+    pub quiet: rune::Color,
+    pub link: rune::Color,
+    pub code: rune::Color,
+    pub hair: rune::Color,
+    pub select: rune::Color,
+}
+
+impl<'a> Ink<'a> {
+    pub fn page(t: &'static Theme, flips: &'a BTreeSet<String>) -> Ink<'a> {
+        Ink {
+            t,
+            mine: false,
+            flips,
+            text: t.text,
+            quiet: t.quiet,
+            link: t.link,
+            code: t.selected,
+            hair: t.hairline,
+            select: t.focus.alpha(0.24),
+        }
+    }
+
+    pub fn mine(t: &'static Theme, flips: &'a BTreeSet<String>) -> Ink<'a> {
+        let on = t.on_accent_deep;
+        Ink {
+            t,
+            mine: true,
+            flips,
+            text: on,
+            quiet: on.alpha(0.72),
+            link: on,
+            code: rune::Color::BLACK.alpha(0.16),
+            hair: on.alpha(0.24),
+            select: on.alpha(0.3),
+        }
+    }
+}
+
+/// Blocks one under the other. `id` names them for the memo within their message.
+pub fn blocks(ink: Ink, id: &str, blocks: &[Block], style: TextStyle) -> El {
+    let mut out = col().w_full().min_w(0.0).gap(10.0);
+    for (i, block) in blocks.iter().enumerate() {
+        let id = format!("{id}{i}");
+        let drawn = memo(id.clone(), (block, ink.t.dark, super::flipped(ink.flips, &id)), || one(ink, &id, block, style));
+        // A heading stands off what is before it.
+        let lead = i > 0 && matches!(block, Block::Head(_));
+        out = out.child(if lead { drawn.mt(6.0) } else { drawn });
+    }
+    out
+}
+
+/// The buttons in what [`blocks`] draws under the same `id`, in order.
+pub fn actions(id: &str, blocks: &[Block], out: &mut Vec<String>) {
+    for (i, block) in blocks.iter().enumerate() {
+        let id = format!("{id}{i}");
+        match block {
+            Block::Code { .. } => out.extend(["nowrap", "copied"].map(|b| format!("{id}/{b}"))),
+            Block::List { items, .. } => {
+                for (i, item) in items.iter().enumerate() {
+                    actions(&format!("{id}.{i}."), &item.blocks, out);
+                }
+            }
+            Block::Quote(inner) => actions(&format!("{id}q"), inner, out),
+            _ => {}
+        }
+    }
+}
+
+fn one(ink: Ink, id: &str, block: &Block, style: TextStyle) -> El {
+    match block {
+        Block::Para(w) => words(ink, w, style),
+        Block::Head(w) => words(ink, w, style.strong()).role("heading"),
+        Block::Code { lang, code } => code::block(ink, id, lang, code),
+        Block::List { from, items } => {
+            let mut list = col().w_full().gap(4.0).role("list");
+            for (i, item) in items.iter().enumerate() {
+                let number = from.map(|n| n + i as u64);
+                list = list.child(entry(ink, &format!("{id}.{i}."), item, number, style));
+            }
+            list
+        }
+        Block::Quote(inner) => {
+            let ink = Ink {
+                text: ink.quiet,
+                ..ink
+            };
+            row()
+                .w_full()
+                .border_sides([0.0, 0.0, 0.0, 2.0], ink.hair)
+                .pl(12.0)
+                .child(blocks(ink, &format!("{id}q"), inner, style))
+        }
+        Block::Table { head, rows, right } => table(ink, id, head, rows, right),
+        Block::Rule => el().w_full().h(1.0).fill(ink.hair),
+    }
+}
+
+fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle) -> El {
+    let line = style.line_height;
+    let (mark, copy) = match (item.check, number) {
+        (Some(done), _) => {
+            let (glyph, color) = if done {
+                (&icons::CHECK, ink.t.success)
+            } else {
+                (&icons::CIRCLE, ink.quiet)
+            };
+            let mark = row()
+                .h(line)
+                .items_center()
+                .child(icon(glyph, 14.0, color))
+                .label(if done { "Done" } else { "To do" });
+            (mark, if done { "[x] " } else { "[ ] " }.to_string())
+        }
+        (None, Some(n)) => {
+            let mark = row().w(17.0).justify_end().child(
+                text(format!("{n}."))
+                    .font(style.features("'tnum' 1"))
+                    .color(ink.quiet)
+                    .nowrap(),
+            );
+            (mark, format!("{n}. "))
+        }
+        (None, None) => {
+            let dot = el().size(5.0, 5.0).radius(radius::PILL).fill(ink.quiet);
+            let mark = row().h(line).w(14.0).items_center().justify_end().child(dot);
+            (mark, "• ".into())
+        }
+    };
+    let mut body = col().grow(1.0).min_w(0.0).gap(4.0);
+    for (i, block) in item.blocks.iter().enumerate() {
+        let drawn = match block {
+            Block::Para(w) if i == 0 => words(ink, w, style).copy_prefix(copy.clone()),
+            block => one(ink, &format!("{id}{i}"), block, style),
+        };
+        body = body.child(drawn);
+    }
+    row()
+        .w_full()
+        .items_start()
+        .role("listitem")
+        .child(row().w(22.0).child(mark.a11y_hidden()))
+        .child(body)
+}
+
+/// Words with a hair of space at both ends of each run of code, where its ground goes, and where those spaces are.
+fn aired(w: &Words) -> (Cow<'_, Words>, Vec<usize>) {
+    let mut cuts = Vec::new();
+    for (r, _) in w.marks.iter().filter(|(_, m)| *m == Mark::Code) {
+        let line = |c: Option<char>| c.is_none_or(|c| c == '\n');
+        if !line(w.text[..r.start].chars().next_back()) {
+            cuts.push(r.start);
+        }
+        if !line(w.text[r.end..].chars().next()) {
+            cuts.push(r.end);
+        }
+    }
+    if cuts.is_empty() {
+        return (Cow::Borrowed(w), cuts);
+    }
+    const AIR: &str = "\u{2009}";
+    let mut text = String::with_capacity(w.text.len() + cuts.len() * AIR.len());
+    let mut from = 0;
+    let mut spaces = Vec::with_capacity(cuts.len());
+    for at in &cuts {
+        text.push_str(&w.text[from..*at]);
+        spaces.push(text.len());
+        text.push_str(AIR);
+        from = *at;
+    }
+    text.push_str(&w.text[from..]);
+    // A start moves past the space put before it, an end stays before the one put after it.
+    let start = |i: usize| i + AIR.len() * cuts.partition_point(|c| *c <= i);
+    let end = |i: usize| i + AIR.len() * cuts.partition_point(|c| *c < i);
+    let moved = |r: &Range<usize>| start(r.start)..end(r.end);
+    let out = Words {
+        text,
+        marks: w.marks.iter().map(|(r, m)| (moved(r), *m)).collect(),
+        links: w.links.iter().map(|(r, to)| (moved(r), to.clone())).collect(),
+    };
+    (Cow::Owned(out), spaces)
+}
+
+/// Words with their marks and links, selectable together with those around them.
+pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
+    let (w, spaces) = aired(w);
+    let mut spans = Vec::with_capacity(w.marks.len() + w.links.len());
+    let mut struck = Vec::new();
+    for (r, mark) in &w.marks {
+        let span = Span::new(r.start, r.end);
+        match mark {
+            Mark::Strong => spans.push(span.weight(600.0)),
+            Mark::Italic => spans.push(span.italic()),
+            Mark::Struck => struck.push((r.start, r.end, None)),
+            Mark::Code => spans.push(span.mono().size(style.size * 0.87).bg(ink.code, 3.0)),
+        }
+    }
+    let line = ink.link.alpha(0.4);
+    for (r, _) in &w.links {
+        spans.push(Span::new(r.start, r.end).color(ink.link).underline(line));
+    }
+    let mut out = rich(w.text.clone(), spans)
+        .font(style)
+        .color(ink.text)
+        .wrap()
+        .dir_by_paragraph()
+        .span_radius(radius::XS)
+        .strikes(struck)
+        .selectable(true)
+        .selection_color(ink.select)
+        .copy_breaks(1, 1)
+        .min_w(0.0)
+        .max_w_full();
+    for at in spaces {
+        out = out.uncopied(at..at + 3);
+    }
+    if !w.links.is_empty() {
+        for (r, to) in &w.links {
+            let link = Link::new(r.clone(), to.clone())
+                .hover(LinkPaint::new().underline(ink.link))
+                .href(to.clone());
+            out = out.link(link);
+        }
+        out = out.on_link(|_: &mut State, to: &str, tx: &mut Tx| open(to, tx));
+    }
+    out
+}
+
+/// Only what a browser or a mail program opens: a message can name any address.
+pub fn open(to: &str, tx: &mut Tx) {
+    let low = to.trim().to_ascii_lowercase();
+    if ["https://", "http://", "mailto:"].iter().any(|p| low.starts_with(p)) {
+        let _ = tx.open_url(to.trim());
+    }
+}
+
+/// Every column as wide as its words, a long one wrapped; wider than the chat it scrolls by itself.
+pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[bool]) -> El {
+    let n = head.len();
+    let tracks = vec![GridTrack::fit_content(280.0); n];
+    let mut grid = row().grid_columns(&tracks).role("table");
+    let empty = Words::default();
+    let lines = std::iter::once((head, theme::xs().strong(), ink.quiet))
+        .chain(rows.iter().map(|r| (&r[..], theme::sm(), ink.text)));
+    for (r, (line, style, color)) in lines.enumerate() {
+        for c in 0..n {
+            let number = right.get(c) == Some(&true);
+            let style = if number { style.features("'tnum' 1") } else { style };
+            let said = words(Ink { text: color, ..ink }, line.get(c).unwrap_or(&empty), style);
+            let cell = row()
+                .py(4.0)
+                .pr(if c + 1 == n { 0.0 } else { 16.0 })
+                .border_sides([0.0, 0.0, if r == rows.len() { 0.0 } else { 1.0 }, 0.0], ink.hair);
+            grid = grid.child(if number {
+                cell.justify_end().child(said.nowrap())
+            } else {
+                cell.child(said)
+            });
+        }
+    }
+    row()
+        .key(id.to_string())
+        .w_full()
+        .scroll_x()
+        .child(grid)
+}

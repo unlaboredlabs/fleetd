@@ -2,6 +2,8 @@
 
 use rune::{Cx, El, col, text};
 
+use crate::theme;
+
 pub mod cards;
 
 macro_rules! screens {
@@ -22,7 +24,7 @@ macro_rules! screens {
         }
 
         pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
-            match s.screen {
+            match shown(s) {
                 $(Screen::$name => $folder::view(s, cx),)*
             }
         }
@@ -53,9 +55,15 @@ screens! {
     machines: Machines,
 }
 
+/// The screen on show. Without a workspace to show, or one this app can't talk to, that comes first.
+pub fn shown(s: &crate::State) -> Screen {
+    trouble::gate(s).unwrap_or(s.screen)
+}
+
 /// A screen that isn't built yet says so.
-fn missing(name: &str) -> El {
-    col().w_full().h_full().center().child(text(format!(
-        "{name} isn't in this app yet. Open it in fleetd."
-    )))
+fn missing(cx: &Cx<crate::State>, name: &str) -> El {
+    let t = theme::of(cx);
+    let says = format!("{name} isn't in this app yet. Open it in fleetd.");
+    let says = text(says).font(theme::md()).color(t.quiet);
+    col().w_full().h_full().center().child(says)
 }
