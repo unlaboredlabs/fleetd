@@ -15,7 +15,7 @@ use rune::{
 
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Kind, Menu};
+use crate::kit::{self, Item, Kind, Menu, Selects};
 use crate::screens::Act;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
@@ -37,7 +37,7 @@ pub enum Tone {
 }
 
 impl Tone {
-    pub(super) fn color(self, t: &Theme) -> Color {
+    pub(crate) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
             Tone::Accent => t.accent,
@@ -569,7 +569,7 @@ pub fn notice<S>(cx: &Cx<S>, tone: Tone, words: impl Into<String>, action: Optio
         Tone::Danger => (&icons::CIRCLE_ALERT, 0.08, "alert"),
         _ => (&icons::TRIANGLE_ALERT, 0.09, "status"),
     };
-    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selectable(true);
+    let words = text(words.into()).font(theme::sm()).color(t.text).wrap().selects(t);
     let mark = icon(glyph, 14.0, color);
     let out = row().w_full().gap(8.0).px(10.0).py(6.0).radius(radius::SM);
     let out = out.fill(color.alpha(tint)).role(role);

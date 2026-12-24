@@ -25,7 +25,7 @@ pub fn back(cx: &Cx<App>, order: Option<(&str, &BotId)>, s: &App) -> Vec<El> {
         cx,
         "time.chat",
         "‹ Chat",
-        Kind::Quiet,
+        Kind::Ghost,
         move |s: &mut App| {
             s.open_chat(to.clone(), None);
         },
@@ -163,7 +163,7 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
     let all = |label: Option<String>, all: &str| label.unwrap_or_else(|| all.into());
     let (kind, label) = match f.compare && !own {
         true => (Kind::Secondary, "Comparing with the period before"),
-        false => (Kind::Quiet, "Compare with the period before"),
+        false => (Kind::Ghost, "Compare with the period before"),
     };
     let compared = button(cx, "time.compare", label, kind, |s: &mut App| compare(s));
     let compared = compared.disabled(own).build().checked(f.compare && !own);
@@ -303,7 +303,7 @@ pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
                 cx,
                 "time.reread",
                 "Try again",
-                Kind::Quiet,
+                Kind::Ghost,
                 |s: &mut App| look(s),
             );
             Some(vec![

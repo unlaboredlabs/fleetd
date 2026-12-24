@@ -9,7 +9,7 @@ use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 use super::{Body, Open, What, again, grid, lines, list, open_report, save_as, say, take, tree};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Item, Kind, Menu, button, icon_button, item};
+use crate::kit::{Item, Kind, Menu, Selects, button, icon_button, item};
 use crate::screens::blocks::document;
 use crate::theme::{self, Weight, radius};
 
@@ -51,8 +51,9 @@ fn head(cx: &Cx<App>) -> El {
 }
 
 fn title(cx: &Cx<App>, says: &str) -> El {
-    let words = text(says.to_string()).font(theme::lg().medium()).color(theme::of(cx).text);
-    words.wrap_anywhere().role("heading").selectable(true)
+    let t = theme::of(cx);
+    let words = text(says.to_string()).font(theme::lg().medium()).color(t.text);
+    words.wrap_anywhere().role("heading").selects(t)
 }
 
 fn quiet(cx: &Cx<App>, says: impl Into<String>) -> El {

@@ -47,6 +47,18 @@ pub fn dialog<S: 'static, M>(
     if let Some(words) = d.words {
         titles = titles.child(text(words).font(theme::md()).color(t.quiet).wrap());
     }
+    // A long one fades towards the buttons.
+    let body = (!d.body.is_empty()).then(|| {
+        col()
+            .shrink()
+            .min_h(0.0)
+            .px(16.0)
+            .py(8.0)
+            .gap(12.0)
+            .scroll(rune::ScrollSpec::default())
+            .scroll_edge_fade(24.0)
+            .children(d.body)
+    });
     let mut card = col()
         .key(key.to_string())
         .role("dialog")
@@ -66,19 +78,8 @@ pub fn dialog<S: 'static, M>(
                 .child(titles)
                 .child(cross),
         )
+        .children(body)
         .modal_handler(true, close.clone());
-    if !d.body.is_empty() {
-        card = card.child(
-            col()
-                .shrink()
-                .min_h(0.0)
-                .px(16.0)
-                .py(8.0)
-                .gap(12.0)
-                .scroll(rune::ScrollSpec::default())
-                .children(d.body),
-        );
-    }
     if !d.foot.is_empty() {
         card = card.child(
             row()
@@ -91,14 +92,16 @@ pub fn dialog<S: 'static, M>(
         );
     }
     let card = t.sheet_lift(card).transition(theme::pop(still));
-    el().key(format!("{key}-over"))
+    let over = el()
+        .key(format!("{key}-over"))
         .absolute(0.0, 0.0)
         .w(w)
         .h(h)
         .fill(rune::Color::BLACK.alpha(0.32))
         .on_press(close)
         .transition(theme::fade())
-        .child(col().w_full().pt(h * 0.12).items_center().child(card))
+        .child(col().w_full().pt(h * 0.12).items_center().child(card));
+    super::covers(over)
 }
 
 /// A small surface beside the element `anchor`, for a choice or an explanation that isn't a menu. It takes no focus from

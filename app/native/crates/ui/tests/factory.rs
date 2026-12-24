@@ -73,7 +73,7 @@ impl Window {
         s.shell.now = Some(NOW);
         s.turn(Screen::Factory);
         let shown = sent.try_iter().find_map(|c| match c {
-            Command::Ask(calls::Ask::Factory(Ask::Show(Some(want)))) => Some(want),
+            Command::Ask(calls::Ask::Factory(Ask::Show(Some(show)))) => Some(show.want),
             _ => None,
         });
         // Tall, so that the list stands in the window without scrolling to it.

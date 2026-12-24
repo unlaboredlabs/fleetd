@@ -9,7 +9,7 @@ use super::{Kept, act, again, begin, busy, failed, line_input, boxed};
 use crate::State as App;
 use crate::icons;
 use crate::kit::menu::item;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::settings::parts::{Leaf, Tone, card, leaf, live, note, notice, setting};
 use crate::screens::settings::{self, Page};
 use crate::theme;
@@ -243,7 +243,7 @@ fn now(it: &Browser) -> String {
 fn seen(cx: &Cx<App>, it: &Browser) -> El {
     let t = theme::of(cx);
     let value = it.address.clone().unwrap_or_else(|| "—".into());
-    let value = text(value).font(theme::xs().mono()).color(t.text).selectable(true);
+    let value = text(value).font(theme::xs().mono()).color(t.text).selects(t);
     let out = setting(cx, "Address sites see").control(value);
     if let Some(why) = &it.problem {
         return out.below(notice(cx, Tone::Danger, &**why, None)).into();

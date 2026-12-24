@@ -39,6 +39,11 @@ pub fn messages(s: &mut App) {
     feed::pick(s, Some(Kind::Messages));
 }
 
+/// Shows what happened in the open bot, in the History tab.
+pub fn activity(s: &mut App) {
+    s.screens.plan.settled = false;
+}
+
 #[derive(Default)]
 pub struct State {
     bots: HashMap<BotId, Held>,

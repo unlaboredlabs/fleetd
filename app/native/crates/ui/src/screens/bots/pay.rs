@@ -5,7 +5,7 @@ use link::model::BotId;
 use rune::{Cx, El, row, text};
 
 use super::super::settings::parts::{Tone, entry, list, live, note, setting};
-use super::super::settings::{self, Page};
+use super::super::vault;
 use super::words::{money, when};
 use super::{ADMINS, act, doing, failed, kept};
 use crate::State as App;
@@ -26,12 +26,12 @@ fn mine(s: &mut App) -> &mut State {
     &mut s.screens.bots.rules.pay
 }
 
-fn vault(s: &App) -> bool {
+fn has_vault(s: &App) -> bool {
     s.features.iter().any(|f| f == "vault")
 }
 
 fn choices(s: &App, bot: &BotId) -> Read {
-    if vault(s) { Read::Cards(bot.clone()) } else { Read::Imports(bot.clone()) }
+    if has_vault(s) { Read::Cards(bot.clone()) } else { Read::Imports(bot.clone()) }
 }
 
 pub(super) fn reads(s: &App, bot: &BotId, out: &mut Vec<Read>) {
@@ -110,7 +110,7 @@ fn of_import(cards: &Imports) -> Vec<Choice> {
 fn picker(s: &App, cx: &Cx<App>, bot: &BotId, now: Option<&Card>) -> Vec<El> {
     let read = choices(s, bot);
     let it = kept(s, &read);
-    let what = if vault(s) { "the vault's cards" } else { "your 1Password" };
+    let what = if has_vault(s) { "the vault's cards" } else { "your 1Password" };
     let mut out = it.view(s, cx, what, super::again, |_| Vec::new());
     let (mut all, none) = match &it.last {
         Some(Got::Cards(cards)) => (of_vault(cards), "No card in the vault yet. Add one there, or import it from your 1Password."),
@@ -126,7 +126,7 @@ fn picker(s: &App, cx: &Cx<App>, bot: &BotId, now: Option<&Card>) -> Vec<El> {
             None => (of_import(cards), "Your 1Password token reads no Credit Card item. Add the card to a vault it reads, then try again."),
         },
         _ => {
-            if live(s) && it.trouble.is_none() && !vault(s) {
+            if live(s) && it.trouble.is_none() && !has_vault(s) {
                 out.push(note(cx, "Reading your 1Password. The first time takes a few minutes."));
             }
             return out;
@@ -162,9 +162,9 @@ fn picker(s: &App, cx: &Cx<App>, bot: &BotId, now: Option<&Card>) -> Vec<El> {
     };
     let rows: Vec<El> = all.into_iter().map(one).collect();
     out.push(list("Cards", rows));
-    if vault(s) {
-        let go = |s: &mut App| settings::show(s, Page::Vault);
-        out.push(row().child(kit::button(cx, "pay.vault", "Add a card in the vault", Kind::Secondary, go).build()));
+    if has_vault(s) {
+        let add = kit::button(cx, "pay.add", "Add a card", Kind::Secondary, vault::add_card);
+        out.push(row().child(add.disabled(!live(s)).build()));
     }
     out
 }
@@ -181,7 +181,7 @@ fn bought(cx: &Cx<App>, it: &Purchase) -> El {
 }
 
 pub(super) fn row_of(s: &App, cx: &Cx<App>, bot: &BotId, may: bool) -> El {
-    let from = if vault(s) { "from the vault" } else { "from your 1Password" };
+    let from = if has_vault(s) { "from the vault" } else { "from your 1Password" };
     let out = setting(cx, "Payments").reveal("projects.payments");
     let mut out = out.hint(format!("The card it pays with at a checkout, {from}. {ABOUT}"));
     let read = kept(s, &Read::Purchases(bot.clone()));

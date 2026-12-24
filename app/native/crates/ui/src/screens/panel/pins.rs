@@ -31,6 +31,11 @@ pub fn has(s: &App) -> bool {
     s.features.iter().any(|f| f == "chat_find_pins")
 }
 
+/// Whether anything is.
+pub(super) fn any(s: &App, bot: &BotId) -> bool {
+    of(s, bot).is_some_and(|pins| !pins.is_empty())
+}
+
 fn of<'a>(s: &'a App, bot: &BotId) -> Option<&'a Rc<[Pin]>> {
     let (of, pins) = s.screens.panel.pins.of.as_ref()?;
     (of == bot && has(s)).then_some(pins)

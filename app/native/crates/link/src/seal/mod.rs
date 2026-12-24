@@ -74,7 +74,7 @@ pub struct Refused {
     pub fix: &'static str,
 }
 
-const EMPTY: Refused = Refused {
+pub(crate) const EMPTY: Refused = Refused {
     message: "The secret is empty.",
     fix: "Type or paste the value, then send it.",
 };

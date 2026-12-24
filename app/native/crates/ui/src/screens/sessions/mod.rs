@@ -3,6 +3,7 @@
 //! A screen opens in one of two places: on a page of its own (`Screen::Sessions`, which without one lists them all),
 //! or beside its bot's chat, in the place of the panel's list ([`pane`]).
 
+mod asks;
 mod body;
 mod dom;
 mod feed;
@@ -43,6 +44,7 @@ use feed::Feed;
 use live::Here;
 use model::Stands;
 
+pub use asks::{Asked, ask, asks, live};
 pub use rows::{group, row, small};
 
 /// Which screen is open, and where.
@@ -93,6 +95,7 @@ pub struct State {
     admins: Vec<String>,
     /// The bot's ended ones are unfolded in the panel.
     ended: bool,
+    held: asks::Held,
     /// Only the open one's: a person's hands, how close they look, what they type.
     here: Here,
     feed: Feed,
@@ -145,6 +148,11 @@ fn on_page(s: &App) -> bool {
     super::shown(s) == Screen::Sessions
 }
 
+/// Whether a bot's couldn't be read.
+pub fn lost(s: &App, bot: &BotId) -> bool {
+    s.screens.sessions.failed.contains_key(bot)
+}
+
 /// Opens a screen: live while it runs, then its recording.
 pub fn show(s: &mut App, bot: &BotId, session: &str) {
     let from = super::shown(s);
@@ -187,7 +195,7 @@ fn sync(s: &mut App) {
     let open = me.open.as_ref().filter(|o| if o.beside { me.tab } else { page });
     let one = match open {
         Some(open) => Some(&open.bot),
-        None => s.open.as_ref().filter(|_| me.tab && !page),
+        None => s.open.as_ref().filter(|_| me.tab && !page || super::shown(s) == Screen::Chat),
     };
     let wall = page && open.is_none();
     let can = has(s, "browser_sessions");
@@ -201,7 +209,8 @@ fn sync(s: &mut App) {
     } else {
         (me.sent.bots.iter().eq(few()), few().count())
     };
-    let steps = count > 0;
+    // The chat's cards and its pill say nothing of what an agent does.
+    let steps = count > 0 && (page || me.tab || other.is_some());
     if !same || me.sent.steps != steps {
         let bots: Vec<_> = if wall {
             s.bots.iter().map(|b| b.id.clone()).collect()
@@ -216,7 +225,7 @@ fn sync(s: &mut App) {
 
     let me = &s.screens.sessions;
     let rows = me.tab && !page && me.open.is_none();
-    let thumbs = (wall || rows) && has(s, "screen_thumbs");
+    let thumbs = (wall || rows || asks::pictures(s)) && has(s, "screen_thumbs");
     if thumbs != me.sent.thumbs {
         me.feed.wakes(s.screens.chat.pictures.waker.clone());
         me.feed.wall(thumbs);
@@ -287,6 +296,7 @@ impl Part for State {
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let (opens, later) = new::tick(s, now, tx);
         let chosen = live::tick(s, tx);
+        asks::tick(s);
         sync(s);
         let (moved, next) = replay::tick(s, tx);
         let news = s.screens.sessions.feed.news() | shot::tick(s, tx) | chosen | moved | opens;
@@ -498,6 +508,13 @@ pub fn recorded(s: &mut App, file: impl Fn(&str) -> Option<Vec<u8>>, step: Optio
 pub fn choosing(s: &mut App, kind: link::calls::screens::Kind) {
     new::open(s);
     new::at(s, kind);
+}
+
+/// What the open chat shows of its screens, their strip open or not, for a picture of it.
+pub fn met(s: &mut App, strip: bool) {
+    asks::tick(s);
+    s.screens.sessions.held.strip = strip;
+    crate::screens::chat::refresh(s);
 }
 
 /// Opens the performance panel after a minute of seconds that each made and showed so many frames, for a picture of it.

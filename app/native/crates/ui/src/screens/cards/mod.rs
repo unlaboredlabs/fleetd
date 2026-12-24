@@ -4,10 +4,10 @@
 
 mod approval;
 mod bot;
-mod frame;
+pub(super) mod frame;
 mod google;
 mod own;
-mod say;
+pub(super) mod say;
 mod secret;
 mod shot;
 mod signin;

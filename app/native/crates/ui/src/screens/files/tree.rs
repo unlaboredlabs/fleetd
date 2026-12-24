@@ -9,6 +9,7 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Span, Tx, col, rich, row, text};
 use super::say;
 use crate::State as App;
 use crate::icons::{self, icon};
+use crate::kit::Selects;
 use crate::screens::chat::code;
 use crate::theme::{self, Theme, radius};
 
@@ -307,7 +308,7 @@ fn one(t: &'static Theme, tree: &Tree, i: usize) -> El {
     let label = words.clone();
     let words = rich(words, spans).font(font).color(t.text);
     if !branch {
-        return line.child(words.wrap_anywhere().grow(1.0).min_w(0.0).selectable(true).selection_color(t.focus.alpha(0.24)));
+        return line.child(words.wrap_anywhere().grow(1.0).min_w(0.0).selects(t));
     }
     let open = matches!(r.kind, Kind::Open(_));
     let peek = if open { String::new() } else { tree.peek(r.at) };

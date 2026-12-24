@@ -12,7 +12,7 @@ use super::row::{boxed, input, tick};
 use super::{At, act, ask, back, marks, now, open, sub, words};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Item, Kind, Toast, field::field, item};
+use crate::kit::{self, Item, Kind, Selects, Toast, field::field, item};
 use crate::screens::settings::parts::{
     self, Card, Leaf, Tone, leaf, live, more_button, notice, plain_card, said, setting,
 };
@@ -248,7 +248,7 @@ fn endpoint(s: &App, cx: &mut Cx<App>, e: &Endpoint) -> Leaf {
     let address = text(e.address.clone())
         .font(theme::sm().mono())
         .color(t.quiet);
-    let address = address.truncate().shrink().min_w(0.0).selectable(true);
+    let address = address.truncate().shrink().min_w(0.0).selects(t);
     let mut at = setting(cx, "Address").control(address);
     match &e.problem {
         None => {
@@ -665,7 +665,7 @@ fn model(s: &App, cx: &mut Cx<App>, at: &str, id: &str) -> Leaf {
     }
     let quiet = |words: String| text(words).font(theme::md()).color(t.quiet);
     let own = text(m.id.clone()).font(theme::sm().mono()).color(t.quiet);
-    let mut own = setting(cx, "ID").control(own.truncate().min_w(0.0).shrink().selectable(true));
+    let mut own = setting(cx, "ID").control(own.truncate().min_w(0.0).shrink().selects(t));
     if m.gone {
         own = own.below(notice(
             cx,
