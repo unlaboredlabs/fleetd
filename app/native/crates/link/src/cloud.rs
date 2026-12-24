@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -91,6 +92,54 @@ impl Config {
                 .is_ok_and(|(status, _)| status < 500)
         });
     }
+}
+
+/// One request to the workspace at `address` with this device's key, for what fleetd cloud keeps beside the hub: its
+/// billing, how people sign in, the invites by email. The answer's body, or the workspace's own words for why not.
+/// Only for a workspace that came with the account: a hub of one's own is never asked. Waits for the network and the
+/// keyring.
+pub fn team(
+    home: &Path,
+    address: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Vec<u8>, Trouble> {
+    let book = Book::read(home);
+    let entry = book.at(address).filter(|e| e.cloud);
+    let to = entry.and_then(|e| Some((e, e.origin()?)));
+    let Some((entry, origin)) = to else {
+        let message = "This workspace isn't on fleetd cloud.";
+        return Err(trouble("unsupported", message, ""));
+    };
+    let key = Keys::new(home, Arc::new(|_| {})).get(&entry.id);
+    let key = key.map_err(|why| trouble("keyring", why, "Unlock your keyring and try again."))?;
+    let Some(key) = key else {
+        let message = format!("This computer has no key for {}.", entry.name);
+        return Err(trouble("unauthorized", message, "Sign in again."));
+    };
+    team_at(&origin, &key, &entry.name, path, body)
+}
+
+fn team_at(
+    origin: &Origin,
+    key: &Secret,
+    name: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Vec<u8>, Trouble> {
+    let got = http::signed(origin, Some(key), path, body, CALL_WITHIN);
+    let (status, body) = got.map_err(|_| {
+        let message = format!("Can't reach {name}.");
+        let fix = "Check your connection, then try again.";
+        trouble("offline", message, fix)
+    })?;
+    if (200..300).contains(&status) {
+        return Ok(body);
+    }
+    Err(pair::refusal(&body).unwrap_or_else(|| {
+        let message = format!("{name} answered {status}.");
+        trouble("", message, "Try again in a minute.")
+    }))
 }
 
 // ---- What the service answers ----
@@ -617,4 +666,37 @@ pub fn keep(
         store,
         old,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::tests::served;
+
+    #[test]
+    fn a_request_to_the_team_carries_the_key_and_a_refusal_its_words() {
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec();
+        let refusal = r#"{"code":"forbidden","message":"Owners only.","fix":"Ask one."}"#;
+        let no = format!("HTTP/1.1 403 No\r\nconnection: close\r\n\r\n{refusal}").into_bytes();
+        let odd = b"HTTP/1.1 502 Bad\r\nconnection: close\r\n\r\n".to_vec();
+        let (at, asked) = served(vec![ok, no, odd]);
+        let origin = address::service(&at, true).unwrap();
+        let key = Secret::new("made-up");
+        let ask = |path| team_at(&origin, &key, "Storefront", path, None);
+        assert_eq!(ask("/billing/v1").unwrap(), b"{}");
+        let why = ask("/a").unwrap_err();
+        assert_eq!((&*why.code, &*why.message), ("forbidden", "Owners only."));
+        let why = ask("/b").unwrap_err();
+        assert_eq!(why.message, "Storefront answered 502.");
+        let asked = asked.join().unwrap();
+        assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
+        assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
+    }
+
+    #[test]
+    fn only_a_workspace_of_the_account_is_asked() {
+        let home = Path::new("/nowhere");
+        let why = team(home, "https://devbox.example", "/billing/v1", None).unwrap_err();
+        assert_eq!(why.code, "unsupported");
+    }
 }

@@ -9,6 +9,7 @@ pub use crate::net::NetError as Error;
 
 use crate::address::{self, Origin};
 use crate::net::{self, NetError, Stop, Stream, Wait};
+use crate::seal::Secret;
 
 /// An answer over this isn't one of ours.
 const BODY_MOST: usize = 1024 * 1024;
@@ -103,6 +104,17 @@ pub fn json(
     body: Option<&str>,
     within: Duration,
 ) -> Result<(u16, Vec<u8>), NetError> {
+    signed(origin, None, path, body, within)
+}
+
+/// The same with a workspace's key; only `cloud::team` asks so.
+pub(crate) fn signed(
+    origin: &Origin,
+    key: Option<&Secret>,
+    path: &str,
+    body: Option<&str>,
+    within: Duration,
+) -> Result<(u16, Vec<u8>), NetError> {
     let wait = Wait::new()?;
     let until = Instant::now() + within;
     let never: Stop<'_> = &mut || false;
@@ -114,6 +126,9 @@ pub fn json(
         if body.is_some() { "POST" } else { "GET" },
         origin.authority()
     );
+    if let Some(key) = key {
+        let _ = write!(request, "authorization: Bearer {}\r\n", key.words());
+    }
     if let Some(body) = body {
         let _ = write!(
             request,
@@ -487,7 +502,7 @@ pub fn query(query: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -518,7 +533,7 @@ mod tests {
     }
 
     /// Answers each of `answers` once, in turn, and gives what it was asked.
-    fn served(answers: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    pub(crate) fn served(answers: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::Read;
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", door.local_addr().unwrap());
