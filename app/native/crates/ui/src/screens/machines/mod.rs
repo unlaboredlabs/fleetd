@@ -7,6 +7,7 @@ mod adding;
 mod capacity;
 mod connect;
 mod guide;
+mod here;
 mod joins;
 mod list;
 mod look;
@@ -22,7 +23,7 @@ mod tests;
 mod updates;
 
 use link::calls::agents;
-use link::calls::machines::{Act, Ask, Boxes, Check, Computer, Found, Heard, Roles, Setup, Slots, Status, What, Works};
+use link::calls::machines::{Act, Ask, Boxes, Check, Computer, Found, HERE, Heard, Roles, Setup, Slots, Status, What, Works};
 use link::model::Trouble;
 use rune::{Cx, El, TextEdit, Tx};
 
@@ -109,6 +110,9 @@ fn shows(s: &App) -> Vec<What> {
     if mine.adds.view == Some(adding::View::Mac) {
         out.push(What::Code);
     }
+    if mine.adds.view == Some(adding::View::Choose) {
+        out.push(What::Here);
+    }
     // Where the workspace listens, and its guide for a Mac.
     let guides = matches!(mine.adds.view, Some(adding::View::Line { mac: true, .. }));
     if has("setup_list") && !cloud(s) && (mine.open.is_none() || guides) {
@@ -139,6 +143,9 @@ impl Part for State {
                 s.send(agents::Ask::Feed(!shown.is_empty()).into());
             }
             s.screens.machines.shows.clone_from(&shown);
+            if !shown.is_empty() && s.screens.machines.open.is_none() {
+                s.screens.machines.adds.follow();
+            }
             s.send(Ask::Show(shown).into());
         }
         let slid = capacity::tick(s, now, tx);
@@ -236,6 +243,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Update(got) => mine.updates.heard(*got),
         Heard::SignIn(it) => signs::heard(s, it),
         Heard::Runs(all) => adding::runs(s, all),
+        Heard::Here(it) => mine.adds.here = Some(it),
+        Heard::Run(it) if it.id == HERE => here::goes(s, it),
         Heard::Run(it) => adding::run(&mut mine.adds, it),
         Heard::Plan(it) => adding::plan(&mut mine.adds, it),
         it @ (Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_)) => joins::heard(mine, it),
