@@ -592,3 +592,20 @@ it("opens Connections in one click from the sidebar's foot, lit while it is up, 
   await settle();
   expect(button?.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("has one line to add a workspace while none is a cloud one, and it opens the page with both ways in", async () => {
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  await settle();
+  await act(async () => {
+    host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+  const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].filter((i) => /workspace/iu.test(i.textContent));
+  expect(items.map((i) => i.textContent)).toEqual(["Add a workspace…"]);
+  act(() => items[0]?.click());
+  expect(window.location.hash).toBe("#/onboarding?add");
+});
