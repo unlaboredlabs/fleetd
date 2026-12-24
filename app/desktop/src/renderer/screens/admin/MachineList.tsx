@@ -10,7 +10,8 @@ import { Plus } from "lucide-react";
 import type { RefCallback } from "react";
 import type { Machine } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
-import { selectMachines } from "../../src/data/selectors";
+import { selectMachines, selectNotLive } from "../../src/data/selectors";
+import { known } from "../../src/data/store";
 import { Button, Text, Truncate } from "../../ui";
 import { useNow } from "../live";
 import { machineOrder } from "../projects/machineText";
@@ -51,7 +52,8 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
   // fleetd cloud runs no doctor: no checks to read there.
   const checks = useToolQuery("doctor_list", allChecks, { enabled: useServes("doctor_list") }).data?.checks;
   const roles = useToolQuery("machine_roles", noInput).data?.machines;
-  const slots = useData((st) => (st.fresh ? (st.live.slots ?? st.slots) : undefined));
+  const notLive = useData(selectNotLive);
+  const slots = useData((st) => (known(st) ? (st.live.slots ?? st.slots) : undefined));
   const nowMs = useNow(true, 60_000);
   const machines = useTeamMachines();
   // With none yet, a search for "add machine" lands on the empty list's own button.
@@ -68,6 +70,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
     <>
       <div ref={marked} tabIndex={-1} className={a.revealed}>
         <SettingsSection>
+          {notLive && machines !== undefined ? <GroupNote>Not live: reconnecting</GroupNote> : null}
           {machines === undefined ? (
             <GroupNote>Loading…</GroupNote>
           ) : machines.length === 0 ? (

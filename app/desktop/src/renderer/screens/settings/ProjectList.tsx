@@ -1,6 +1,6 @@
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
-import { Suspense, useLayoutEffect, useRef, useState } from "react";
-import { Avatar, Button, preloadable } from "../../ui";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Arriving, Avatar, Button, preloadable } from "../../ui";
 import { useDataLayer } from "../../src/data/react";
 import { BOT_DEFAULTS } from "../../../shared/settingsPages";
 import { useSettledAdministers } from "../admin/role";
@@ -9,7 +9,7 @@ import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
 import type { ProjectSummary } from "./contracts";
-import { useLive } from "./hub";
+import { useShown } from "./hub";
 import {
   EmptyState,
   GroupNote,
@@ -38,13 +38,13 @@ export function ProjectList({ defaults, state, remember }: {
   state: DirectoryState;
   remember: (state: DirectoryState) => void;
 }) {
-  const live = useLive();
+  const shown = useShown();
   const projects = useProjects();
   const admin = useSettledAdministers();
   const { query } = state;
   const setQuery = (text: string) => remember({ query: text, top: 0 });
   const scroll = useRef<HTMLDivElement>(null);
-  const ready = live && projects !== undefined && !defaults;
+  const ready = shown && projects !== undefined && !defaults;
   useLayoutEffect(() => {
     const list = scroll.current;
     if (!ready || !list) return;
@@ -54,7 +54,7 @@ export function ProjectList({ defaults, state, remember }: {
       row?.querySelector("button")?.focus({ preventScroll: true });
     }
   }, [ready, state]);
-  if (!live) {
+  if (!shown) {
     // The list waits on a live hub: without one it would say Loading… for good.
     return (
       <div className={s.scroll} data-screen="settings.projects.list">
@@ -74,14 +74,14 @@ export function ProjectList({ defaults, state, remember }: {
       <div className={s.scroll} data-screen="settings.projects.list">
         <div className={s.column}>
           <PageHead title={BOT_DEFAULTS} back={{ to: "Bots", onClick: () => navigate({ id: "settings", tab: "projects" }) }} />
-          <Suspense fallback={<GroupNote>Loading…</GroupNote>}>
+          <Arriving fallback={<GroupNote>Loading…</GroupNote>}>
             <Part reveal="hub.agents" screen="settings.hub.agents">
               <Part reveal="hub.tools" screen="settings.hub.tools">
                 <HubSkills />
               </Part>
               <BuiltInPrompts project={null} />
             </Part>
-          </Suspense>
+          </Arriving>
         </div>
       </div>
     );

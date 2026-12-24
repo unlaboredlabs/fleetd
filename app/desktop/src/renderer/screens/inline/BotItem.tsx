@@ -6,12 +6,13 @@ import { botStage, clonePercent, type Proposal } from "../../../shared/proposal"
 import { useData, useDataLayer } from "../../src/data/react";
 import { navigate } from "../shell/navigation";
 import { BotCard, type BotNote } from "./BotCard";
-import { fromControl, useKey, useLive, useMachines, useSent } from "./InlineChatItem";
+import { fromControl, useAnswerable, useKey, useLive, useMachines, useSent } from "./InlineChatItem";
 import { failureLine } from "./request";
 
 /** A lead's proposal for a new bot: its card stays as it is answered, and becomes the bot. */
 export function BotItem({ item, made, read }: { item: CommandApprovalItem; made: Proposal; read: number | undefined }) {
   const live = useLive();
+  const answerable = useAnswerable();
   const computer = useMachines()[made.machineId]?.name ?? made.machineId;
   const { call } = useDataLayer();
   const section = useRef<HTMLElement>(null);
@@ -45,7 +46,7 @@ export function BotItem({ item, made, read }: { item: CommandApprovalItem; made:
           : stage === "waiting" && item.note !== undefined && item.note.trim() !== ""
             ? { text: item.note, tone: "warning" }
             : undefined;
-  const canAnswer = live && !busy && shown.state === "open" && !forbidden;
+  const canAnswer = answerable && !busy && shown.state === "open" && !forbidden;
   const answer = (decision: "approve" | "deny"): void => {
     // The buttons go as it is answered, so the card keeps the focus they had.
     if (section.current?.contains(document.activeElement) === true) section.current.focus({ preventScroll: true });

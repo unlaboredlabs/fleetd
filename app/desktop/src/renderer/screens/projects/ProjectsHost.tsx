@@ -5,12 +5,13 @@
 // an Add project.
 
 import { hostOf, pathOf } from "../../../shared/gitHost";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Text } from "../../ui";
+import { useEffect, useMemo, useState } from "react";
+import { Arriving, Text } from "../../ui";
 import { useCommands, useSource, type Command, type Source } from "../palette";
 import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHubs } from "../../src/data/react";
 import { hubNow, selectMachines } from "../../src/data/selectors";
+import { AddProjectScreen } from "./addScreen";
 import { machineParts } from "./machineText";
 import { githubRepo, linkUrl, otherHost, tilde } from "./source";
 import { screenHash } from "../shell/navigation";
@@ -114,9 +115,6 @@ export const mayBeProject = (types: ReadonlyArray<string>, files: ReadonlyArray<
 const accepts = (data: DataTransfer | null): boolean =>
   data !== null && mayBeProject([...data.types], [...data.items].map((i) => ({ kind: i.kind, type: i.type })));
 
-// Its own chunk, loaded the first time it opens.
-const AddProjectScreen = lazy(() => import("./AddProjectScreen").then((m) => ({ default: m.AddProjectScreen })));
-
 /**
  * `#/projects/add` (the sidebar's +, links, the QA harness) opens the modal and puts the address back to the screen
  * behind it, so Back never reopens it. One naming a hub adds to that hub, over the screen it opened from.
@@ -150,9 +148,9 @@ export function NewBot({ on }: { on: HubId }) {
     <HubScope hub={hub}>
       <Flow />
       {open ? (
-        <Suspense fallback={null}>
+        <Arriving fallback={null}>
           <AddProjectScreen />
-        </Suspense>
+        </Arriving>
       ) : null}
     </HubScope>
   );

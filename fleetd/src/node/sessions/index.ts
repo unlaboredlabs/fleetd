@@ -100,7 +100,7 @@ import { images, takesImage } from "../place/image.ts";
 import * as hooks from "../worktree/hooks.ts";
 import type { LaunchArea, ScreenHooks } from "../api.ts";
 import * as warm from "../worktree/warm.ts";
-import { beforeSetup, recordOutputs } from "../worktree/outputs.ts";
+import { beforeSetup, recordSetup } from "../worktree/outputs.ts";
 import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
@@ -2033,6 +2033,8 @@ export class SessionService {
               return undefined;
             })
         : undefined;
+    // Whether the writer's branch was pushed already is asked beside the base's fetch, never after it.
+    const pushed = !offline && !taken && ws.type === "worktree" ? worktree.pushedElsewhere(root, ws.branch, githubToken) : undefined;
     let base: worktree.Base | undefined;
     if (ws.type !== "root" && !taken) {
       if (offline) {
@@ -2075,7 +2077,7 @@ export class SessionService {
         base.sha = (await worktree.refSha(root, ws.baseRef))!;
       }
       if (offline) await worktree.ensure(root, path, ws.branch, base.sha);
-      else await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
+      else await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken, pushed);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const fetched = prHead ?? (ws.head && (await worktree.knownCommit(root, ws.head)));
@@ -4358,7 +4360,7 @@ exec /bin/sh "$@"
       console.log(`${nowIso()} INFO worktree setup stopped: the agent does not start {"sessionId":"${id}"}`);
       return false;
     }
-    if (before && outcome.kind === "done") await recordOutputs(row.local.cwd, before).catch(console.warn);
+    if (before && outcome.kind === "done") await recordSetup(row.local.cwd, before).catch(console.warn);
     this.update(id, (c) => void delete c.row.local.setupPending);
     const said = setup.note(outcome, timeoutSec, !first);
     let message = text;

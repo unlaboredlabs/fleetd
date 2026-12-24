@@ -10,7 +10,7 @@ import { BOT_DEFAULTS } from "../../../shared/settingsPages";
 import { Button, Dialog, Field, IdChip, Input, Text, Textarea } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { HUB, projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useRefetch, useShown } from "./hub";
 import { ListDetail } from "./ListDetail";
 import { AddMenu, DangerButton, GroupNote, Notice, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useAdministers, useHubRole } from "../admin/role";
@@ -75,11 +75,11 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
  * skills.sh, updated and removed by an owner or admin (skill_install and the rest at scope global need one).
  */
 export function HubSkills() {
-  const live = useLive();
+  const shown = useShown();
   const [dialog, setDialog] = useState<Dialogs>(null);
   return (
-    <SettingsSection title="Skills" part="hub.skills" aside={live ? <SkillActions onOpen={setDialog} /> : undefined}>
-      {live ? <SkillList scope={HUB} where="every bot" dialog={dialog} onDialog={setDialog} /> : <GroupNote>Not connected. Connect to a workspace to see its skills.</GroupNote>}
+    <SettingsSection title="Skills" part="hub.skills" aside={shown ? <SkillActions onOpen={setDialog} /> : undefined}>
+      {shown ? <SkillList scope={HUB} where="every bot" dialog={dialog} onDialog={setDialog} /> : <GroupNote>Not connected. Connect to a workspace to see its skills.</GroupNote>}
     </SettingsSection>
   );
 }

@@ -5,10 +5,9 @@
 // one row in the menu under your name (AppItem). The most pressing thing off also marks the switcher (linkMark,
 // useWorkMark).
 import { ArrowUp } from "lucide-react";
-import { Suspense } from "react";
 import { useDataLayer, useHub } from "../../src/data/react";
 import { useWork } from "./workMark";
-import { Dot, MenuItem } from "../../ui";
+import { Arriving, Dot, MenuItem } from "../../ui";
 import { useHubState } from "./hubFeed";
 import { revealNext } from "../settings/reveal";
 import { tabHref } from "../settings/route";
@@ -147,9 +146,9 @@ export const useHubUpdate = (): string | null => updateLine(useQuiet(useHubState
 export function HubLines() {
   const lines = (startLeft: number | null) => <Lines startLeft={startLeft ?? 0} />;
   return (
-    <Suspense fallback={lines(0)}>
+    <Arriving fallback={lines(0)}>
       <StartLeft>{lines}</StartLeft>
-    </Suspense>
+    </Arriving>
   );
 }
 

@@ -209,7 +209,12 @@ export interface ChatWindow {
   readonly hasNewer: boolean;
   readonly loadingOlder: boolean;
   readonly loadingNewer: boolean;
+  /** Read before the last reconnect, and not again since: shown as last known, nothing pages. */
+  readonly held?: true;
 }
+
+/** A window kept past its connection, until it is read again (chat-layer.ts). */
+export const heldWindow = (w: ChatWindow): ChatWindow => ({ ...w, loadingOlder: false, loadingNewer: false, held: true });
 
 export function mergeChatUpdate(chat: Chat, window: ChatWindow | undefined, message: ChatMessage) {
   const read = chat.missing.includes(message.seq) ? { ...chat, missing: chat.missing.filter((seq) => seq !== message.seq) } : chat;

@@ -307,9 +307,15 @@ async function prFiles(hub: Hub, caller: Caller, input: Record<string, unknown>)
   const number = positive(input, "number");
   const offset = intOr(input, "offset", 0, 3000, 0);
   owner(hub, caller, repo);
-  const { head, files: total } = await headOf(hub, repo, number);
   const page = Math.floor(offset / PR_FILES_PAGE);
-  const read = await readPages(hub, repo, (p) => p.files?.(repo, number, head, page));
+  const filesAt = (head: string) => readPages(hub, repo, (p) => p.files?.(repo, number, head, page));
+  // Both reads take the host most of a second, so the files at the head fleetd last saw are asked with the detail that
+  // says the head: still the head, and they are the answer (the same cached read); moved on, and the new head's are read.
+  const seen = prChanges(hub, repo, number)[0]?.headSha;
+  const ahead = seen ? filesAt(seen) : undefined;
+  ahead?.catch(() => undefined);
+  const { head, files: total } = await headOf(hub, repo, number);
+  const read = await filesAt(head);
   if (!read.value) throw readFailed(repo, read.error);
   const next = (page + 1) * PR_FILES_PAGE;
   return {

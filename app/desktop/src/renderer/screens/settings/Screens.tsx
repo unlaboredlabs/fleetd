@@ -11,7 +11,7 @@ import type { MachineRolesEntry, ToolInput } from "../../../shared/contracts";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { useServes } from "../admin/role";
 import { Select, Text } from "../../ui";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { RunOn } from "../setup/Guide";
 import { GroupNote, SettingsRow } from "./parts";
 import { capChoices, hostsNote, sessionsWhy } from "./machinesModel";
@@ -124,7 +124,7 @@ export function MachineScreens({ machine: m }: { machine: MachineRolesEntry }) {
 
 /** How long the hub keeps every bot's recordings. */
 export function Recordings() {
-  const live = useLive();
+  const shown = useShown();
   const read = useToolQuery("machine_roles", noInput);
   const call = useHubCall();
   const refetch = useRefetch();
@@ -135,7 +135,7 @@ export function Recordings() {
   const cloud = useHub().cloud === true;
   const updatable = servesUpdate && !cloud;
   const retention = read.data?.retention;
-  if (!live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
+  if (!shown) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   if (read.error) return <GroupNote tone="danger">{`Couldn't read it: ${errorText(read.error)}`}</GroupNote>;
   if (read.data === undefined) return <GroupNote>Loading…</GroupNote>;
   // A hub from before retention was in machine_roles.
