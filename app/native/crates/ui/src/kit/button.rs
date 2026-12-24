@@ -37,21 +37,40 @@ pub fn button<S, M>(
     kind: Kind,
     press: impl IntoPressHandler<M>,
 ) -> Button {
-    Button {
-        t: theme::of(cx),
-        key: key.into(),
-        label: label.into(),
+    Button::new(
+        theme::of(cx),
+        cx.is_reduced_motion(),
+        key,
+        label,
         kind,
-        icon: None,
-        press: press.into_tx_handler(),
-        busy: false,
-        disabled: false,
-        tall: false,
-        still: cx.is_reduced_motion(),
-    }
+        press,
+    )
 }
 
 impl Button {
+    /// For a row, which is drawn without a `Cx`.
+    pub fn new<M>(
+        t: &'static Theme,
+        still: bool,
+        key: impl Into<String>,
+        label: impl Into<String>,
+        kind: Kind,
+        press: impl IntoPressHandler<M>,
+    ) -> Button {
+        Button {
+            t,
+            key: key.into(),
+            label: label.into(),
+            kind,
+            icon: None,
+            press: press.into_tx_handler(),
+            busy: false,
+            disabled: false,
+            tall: false,
+            still,
+        }
+    }
+
     /// Its work runs: it keeps its size and its label, dims, and takes no press.
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;

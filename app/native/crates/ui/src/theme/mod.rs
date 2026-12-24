@@ -1,11 +1,12 @@
 //! The look, taken from today's app: its colours (`colors.rs`, written from tokens.css), type, radii and motion.
 //! `theme::of(cx)` is the theme on show, for a view and for the closures it hands out (it is `'static`).
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use rune::{
-    Color, Curve, Cx, Easing, Effect, El, HelpLook, Shadow, Spring, SpringPair, TextStyle,
-    Transition,
+    Color, ColorScheme, Curve, Cx, Easing, Effect, El, HelpLook, Shadow, Spring, SpringPair,
+    TextStyle, Transition,
 };
 
 macro_rules! colors {
@@ -28,8 +29,23 @@ fn hex(rgba: u32) -> Color {
     Color::srgba(rgba)
 }
 
+thread_local! {
+    /// What the person chose; none follows the system.
+    static CHOSEN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Set by the view before anything is drawn: on Linux the window's own scheme never changes what the system says, so
+/// the choice has to be kept here. A memo that draws colours names `dark` in its version.
+pub fn choose(look: ColorScheme) {
+    CHOSEN.set(match look {
+        ColorScheme::Light => Some(false),
+        ColorScheme::Dark => Some(true),
+        _ => None,
+    });
+}
+
 pub fn of<S>(cx: &Cx<S>) -> &'static Theme {
-    named(cx.system_dark())
+    named(CHOSEN.get().unwrap_or(cx.system_dark()))
 }
 
 pub fn named(dark: bool) -> &'static Theme {

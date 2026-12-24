@@ -205,7 +205,7 @@ fn grab(
         })
 }
 
-fn mood(b: &Bot) -> Mood {
+pub(crate) fn mood(b: &Bot) -> Mood {
     match b {
         _ if b.needs_you => Mood::Needs,
         _ if b.blocked => Mood::Error,
@@ -503,6 +503,12 @@ fn acts(el: El, b: &Bot, at: [f32; 2]) -> El {
         let (id, name) = (id.clone(), title.clone());
         s.menu = Some(Menu::at(p, title.clone(), move |s| bot_menu(s, &id, &name)));
     })
+}
+
+/// The same menu under the name over its chat.
+pub(crate) fn bot_menu_under(key: &str, id: &link::model::BotId, title: &str) -> Menu {
+    let (id, name) = (id.clone(), title.to_string());
+    Menu::under(key, title, move |s| bot_menu(s, &id, &name))
 }
 
 fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {

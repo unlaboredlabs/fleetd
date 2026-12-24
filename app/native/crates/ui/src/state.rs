@@ -53,10 +53,15 @@ impl State {
         if self.open.as_ref() == Some(&bot) {
             return;
         }
+        self.show(bot.clone());
+        self.send(Command::Open(bot));
+    }
+
+    fn show(&mut self, bot: BotId) {
         self.messages.clear();
         self.more = false;
-        self.open = Some(bot.clone());
-        self.send(Command::Open(bot));
+        self.screens.chat.opened(&bot, self.drafts.get(&bot));
+        self.open = Some(bot);
     }
 
     pub fn apply(&mut self, event: Event) {
@@ -73,8 +78,9 @@ impl State {
             Event::Bots(bots) => {
                 self.bots = bots;
                 self.known = true;
+                crate::screens::chat::refresh(self);
             }
-            Event::Opened(bot) => self.open = Some(bot),
+            Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
             Event::Page {
                 bot,
                 messages,
@@ -88,17 +94,27 @@ impl State {
                 {
                     self.more = more;
                 }
+                let bot = self.bots.iter().find(|b| b.id == bot);
+                let unread = bot.map_or(0, |b| b.unread);
+                self.screens.chat.page(&messages, unread);
                 messages.into_iter().for_each(|m| self.put(m));
+                crate::screens::chat::refresh(self);
             }
             Event::Message { bot, message } if self.open.as_ref() == Some(&bot) => {
-                self.put(*message)
+                self.put(*message);
+                crate::screens::chat::refresh(self);
             }
             Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
                 if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
                     m.text.push_str(&append);
+                    self.screens.chat.touched(m, true);
                 }
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
+            Event::Image { attachment, bytes } => {
+                self.cards.image(&attachment, &bytes);
+                self.screens.chat.pictures.came(attachment, bytes);
+            }
             Event::Card(heard) => self.cards.apply(heard),
             Event::Machines(all) => self.cards.machines(all),
             Event::Features(all) => self.cards.features(all),
@@ -107,16 +123,28 @@ impl State {
                 phase,
                 percent,
             } => self.cards.clone(add_id, &phase, percent),
-            Event::Image { attachment, bytes } => self.cards.image(&attachment, &bytes),
             _ => {}
         }
     }
 
-    fn put(&mut self, message: Message) {
+    /// The hub's messages by their number, then what is on its way in the order it was sent. The hub's answer to one of
+    /// those takes its place among the others.
+    pub(crate) fn put(&mut self, message: Message) {
         if let Some(item) = &message.card {
             self.cards.posted(item);
         }
-        match self.messages.binary_search_by_key(&message.seq, |m| m.seq) {
+        self.screens.chat.touched(&message, false);
+        let sent = self.messages.partition_point(|m| m.seq != 0);
+        let same = |m: &Message| m.client_id.is_some() && m.client_id == message.client_id;
+        if let Some(i) = self.messages[sent..].iter().position(same) {
+            self.messages.remove(sent + i);
+        }
+        if message.seq == 0 {
+            self.messages.push(message);
+            return;
+        }
+        let sent = self.messages.partition_point(|m| m.seq != 0);
+        match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
             Err(i) => self.messages.insert(i, message),
         }
