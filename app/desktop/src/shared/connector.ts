@@ -198,9 +198,41 @@ export const mayUntick = (c: Pick<Connection, "bots">, b: ConnectorBot, all: rea
   return next === null || next.length > 0;
 };
 
-/** What the row says of its webhook when something is wrong: stopped, or its last delivery failed. Else null. */
-export const webhookTrouble = (c: Pick<Connection, "webhook">): { readonly text: string; readonly tone: "warning" | "danger" } | null =>
-  c.webhook?.stopped !== undefined ? { text: c.webhook.stopped, tone: "warning" } : c.webhook?.lastError !== undefined ? { text: `Webhook: ${c.webhook.lastError}`, tone: "danger" } : null;
+const sentence = (text: string): string => (/[.!?]$/u.test(text) ? text : `${text}.`);
+
+export interface WebhookTrouble {
+  /** One calm line for the row and the page: what still works and what doesn't. */
+  readonly text: string;
+  /** The receiver's answer and what to do, shown on the app's page and webhook dialog. */
+  readonly detail: string;
+  /** Whether fleetd stopped sending events (the receiver answered 410 Gone). */
+  readonly stopped: boolean;
+  readonly tone: "warning";
+}
+
+/** What a connection says of its webhook when deliveries fail or stopped, in calm words that stay true to its state. */
+export const webhookTrouble = (c: Pick<Connection, "webhook" | "lastUsedAt" | "access">): WebhookTrouble | null => {
+  const w = c.webhook;
+  if (w === null || (w.stopped === undefined && w.lastError === undefined)) return null;
+  const used = c.lastUsedAt !== null && !Number.isNaN(Date.parse(c.lastUsedAt));
+  const can = c.access === "read" ? "It can check on your bots" : "It can message your bots";
+  if (w.stopped !== undefined) {
+    const raw = w.stopped.replace(/\s*Set the address again to start\.?$/iu, "").trim();
+    const why = sentence(raw === "" ? w.stopped : raw);
+    return {
+      text: used ? `${can}, but its webhook was stopped.` : "Not used yet, and its webhook was stopped.",
+      detail: `${why} Ask the app to set its webhook again, or start it again here.`,
+      stopped: true,
+      tone: "warning",
+    };
+  }
+  return {
+    text: used ? `${can}, but isn't told when they answer.` : "Not used yet, and isn't told when your bots answer.",
+    detail: `${sentence(w.lastError ?? "")} Ask the app to set its webhook again.`,
+    stopped: false,
+    tone: "warning",
+  };
+};
 
 /** Claude Code's command for the address, with a key (made here) or without (it signs in through /mcp). */
 export const claudeCodeCommand = (address: string, key?: string): string =>
