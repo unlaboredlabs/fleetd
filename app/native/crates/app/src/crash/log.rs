@@ -45,7 +45,7 @@ pub fn write(at: u64, text: &str) {
     let entry = format!(
         "{} v{}: {}\n",
         stamp(at),
-        env!("CARGO_PKG_VERSION"),
+        crate::VERSION,
         text.trim_end().replace('\n', "\n  ")
     );
     let _ = append(file, &entry);

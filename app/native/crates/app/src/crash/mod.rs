@@ -16,6 +16,9 @@ use std::panic::PanicHookInfo;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+use rune::AppHandle;
+use ui::State;
+
 pub use save::save;
 pub use scrub::scrub;
 
@@ -143,17 +146,37 @@ fn words(record: &str) -> Option<(u64, String)> {
     Some((value("time")?.parse().ok()?, text))
 }
 
-/// `FLEETD_NATIVE_CRASH=panic` or `library` breaks the program on purpose a moment after its window shows
-/// (`tests/crash.rs`, and by hand in a release).
-pub fn provoke(kind: &str) {
-    match kind {
-        "panic" => {
-            let words = "the person's own words";
-            panic!("provoked {words:?}, token=not-a-real-one");
+/// `FLEETD_NATIVE_CRASH=panic` or `library` breaks the program on purpose, on its window's thread, a second after the
+/// window shows (`tests/crash.rs`, and by hand in a release).
+pub fn on_purpose(app: &AppHandle<State>) {
+    let Ok(kind) = std::env::var("FLEETD_NATIVE_CRASH") else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        // Typed just before it breaks. Not in a release, where these are a person's real drafts.
+        #[cfg(debug_assertions)]
+        {
+            let bot = link::model::BotId {
+                machine: "devbox".into(),
+                project: "typed".into(),
+            };
+            app.update(move |s, _| {
+                s.drafts
+                    .insert(bot, "half a sentence, token=still-mine".into());
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        "library" => signal::break_library(),
-        _ => {}
-    }
+        app.update(move |_, _| match kind.as_str() {
+            "panic" => {
+                let words = "the person's own words";
+                panic!("provoked {words:?}, token=not-a-real-one");
+            }
+            "library" => signal::break_library(),
+            _ => {}
+        });
+    });
 }
 
 #[cfg(test)]
