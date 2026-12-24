@@ -120,12 +120,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(head)
         .child(col().w_full().mt(room.steps).gap(4.0).role("list").children(steps))
         .child(row().w_full().justify_center().mt(24.0).child(foot));
-    // Only the window's root is told of it, so it is seen here and followed up at the next tick.
-    let front = cx.window_focused();
-    if s.screens.start.front.replace(front) != front && front {
-        s.screens.start.returned.set(true);
-        cx.wake_at_unix(cx.unix_ms());
-    }
     let page = col().w_full().items_center().px(room.side).py(room.edge).child(column);
     col()
         .key("start")

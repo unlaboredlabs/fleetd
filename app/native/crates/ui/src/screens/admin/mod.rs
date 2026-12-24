@@ -159,6 +159,14 @@ impl Part for State {
         turned || other
     }
 
+    /// Reads it again when the window is back in front: what these two show is also changed in the browser.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        let settings = &s.screens.settings;
+        if on && settings.open && matches!(settings.page, Page::SignIn | Page::Billing) {
+            again(s);
+        }
+    }
+
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         if !s.screens.settings.open {
             return None;
@@ -352,15 +360,6 @@ fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &st
     };
     let label = if copied { "Copied" } else { label };
     kit::button(cx, key, label, Kind::Secondary, press).build()
-}
-
-/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
-fn in_front(card: impl Into<El>) -> El {
-    card.into().on_window_focus(|s: &mut App, on: bool, _: &mut Tx| {
-        if on {
-            again(s);
-        }
-    })
 }
 
 /// One of several in a setting's own box, as a page's rows have it.

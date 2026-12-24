@@ -24,7 +24,8 @@ const paired = async (fixture: string) => {
   await app.key("Tab");
   await app.type(hub.code);
   await app.key("Enter");
-  await app.at("new-bot");
+  // Not the list of bots, which a narrow window puts away.
+  await app.at("send");
   await app.chord(",", "Comma");
   return { hub, app, snap: (step: string) => app.snap(join(out, `${step}-${theme}-${width}.png`)) };
 };

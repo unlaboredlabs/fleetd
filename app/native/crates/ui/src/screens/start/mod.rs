@@ -5,7 +5,6 @@
 mod model;
 mod view;
 
-use std::cell::Cell;
 
 use link::calls::connections::{Account, Act, Ask as Connect, What};
 use link::calls::projects;
@@ -63,9 +62,6 @@ pub struct State {
     trip: Trip,
     /// Why the last trip to GitHub came to nothing.
     trip_wrong: Option<String>,
-    /// The window as it was last drawn: in front or not, and back in front since the last tick.
-    front: Cell<bool>,
-    returned: Cell<bool>,
     /// fleetd's GitHub app is on an account of the workspace.
     installed: bool,
     /// Which of the companies' keys and sign-ins this page's own facts were read after.
@@ -273,6 +269,13 @@ impl Part for State {
         }
     }
 
+    /// What was done in the browser meanwhile shows.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && s.screen == Screen::Start {
+            looked_again(s);
+        }
+    }
+
     fn offers(s: &App) -> Vec<Offer> {
         if !settings::admin(s) || s.screen == Screen::Start {
             return Vec::new();
@@ -339,9 +342,6 @@ fn lead(s: &mut App) -> bool {
 
 /// What the page does by itself while it is on show.
 fn go_on(s: &mut App) -> bool {
-    if s.screens.start.returned.take() {
-        looked_again(s);
-    }
     // A key saved or a sign-in ended in Settings: the workspace sends no word of either.
     let open = s.screens.settings.open;
     if std::mem::replace(&mut s.screens.start.settings, open) && !open {

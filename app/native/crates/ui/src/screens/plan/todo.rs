@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use link::calls::plan::{Ask, Asks, Got, List, Todo, TodoState, asked::folded, feed};
+use link::calls::plan::{Ask, Asks, Got, List, Todo, TodoState, asked::folded, feed, refs};
 use link::model::BotId;
 use rune::{Cx, El, Key, KeyEvent, PointerPress, Tx, col, el, row, text};
 
@@ -25,6 +25,8 @@ pub struct Held {
     /// The asks that are open, by their handle.
     pub opened: HashSet<String>,
     rows: Vec<Row>,
+    /// Whether an item or an ask names a decision.
+    pub decides: bool,
 }
 
 pub enum Row {
@@ -89,6 +91,12 @@ impl Held {
     }
 
     pub fn lay(&mut self) {
+        let asks = self.asks.got.iter().flat_map(|a| &a.asks);
+        let mut words = self.todos().map(|t| &t.text).chain(asks.map(|a| &a.text));
+        let names = |p: &refs::Part| matches!(p, refs::Part::Id(refs::Kind::Decision, _));
+        let decides = words.any(|w| refs::split(w).iter().any(names));
+        drop(words);
+        self.decides = decides;
         let mut rows = Vec::new();
         let count = |state: TodoState| self.todos().filter(|t| t.state == state).count();
         let [doing, todo, done] = GROUPS.map(|(state, _)| count(state));
@@ -429,6 +437,9 @@ fn off(s: &mut App, ids: Vec<u64>, words: String, tx: &mut Tx) {
     s.screens.plan.change(&bot, |h| h.todo.off.extend(&ids));
     super::ask(s, Ask::Hide(bot.clone(), ids.clone()));
     let (back, kept) = (bot.clone(), ids.clone());
+    // The link asks the workspace on show. Gone from this one, its link takes them off when it is next opened.
+    let home = s.workspace.clone();
+    let here = move |s: &App| s.workspace == home;
     let toast = Toast::new(words, "")
         .action("Undo", move |s, _| {
             s.screens.plan.change(&back, |h| {
@@ -438,7 +449,11 @@ fn off(s: &mut App, ids: Vec<u64>, words: String, tx: &mut Tx) {
             });
             super::ask(s, Ask::Keep(back.clone(), kept.clone()));
         })
-        .gone(move |s, _| super::ask(s, Ask::Remove(bot.clone(), ids.clone())));
+        .gone(move |s, _| {
+            if here(s) {
+                super::ask(s, Ask::Remove(bot.clone(), ids.clone()));
+            }
+        });
     s.toast = Some(toast);
     tx.animated();
 }
