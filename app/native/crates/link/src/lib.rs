@@ -6,6 +6,7 @@
 
 pub mod calls;
 pub mod model;
+pub mod seal;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
