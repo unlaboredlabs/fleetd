@@ -9,8 +9,8 @@
 // Run accounting, as the mapper's: every `send` opens a run, and every open run ends with exactly one RunEnded: from
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
-// turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
-// tool call. A mode-`now` send cancels the turn, which ends superseded by it too.
+// turn on as the new one, so the running run ends superseded by it. A mode-`now` send cancels the turn, which ends
+// superseded by it too.
 import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
