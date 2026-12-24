@@ -186,9 +186,15 @@ fn wanted(s: &App) -> Option<Show> {
 }
 
 impl Part for State {
+    fn bot(s: &mut App) {
+        // Its rows have the keys of the last one's.
+        s.screens.plan.version += 1;
+    }
+
     fn tab(s: &mut App, tab: Option<Tab>) {
         let plan = &mut s.screens.plan;
-        if plan.tab != tab {
+        // Not as History comes: what opened it may have asked for the decisions.
+        if tab != Some(Tab::History) {
             plan.settled = false;
         }
         plan.tab = tab;

@@ -137,7 +137,12 @@ pub fn main() -> Res<()> {
     let until = parts
         .iter()
         .find_map(|p| p.strip_prefix("watch:")?.split(':').next()?.parse().ok())
-        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)));
+        .map(|from: f64| Duration::from_secs_f64((from - 0.5 - 1.5 * clicks as f64).max(0.0)))
+        // Nor does one whose agents are at work.
+        .or(parts
+            .iter()
+            .any(|p| p.starts_with("scroll:"))
+            .then_some(Duration::from_secs(6)));
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
         let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);
@@ -237,6 +242,15 @@ pub fn main() -> Res<()> {
         let took = Duration::from_secs(4);
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 4))?;
         out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("scroll:")) {
+        let (at, long) = part.split_once(':').unwrap_or((part, "4"));
+        let (x, y) = at.split_once(',').ok_or("scroll:<x>,<y>:<for s>")?;
+        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames("list", &drawn, took, cpu_ms(pid)? - before));
+        out.push(format!("\"listPssMb\":{:.1}", memory(pid).0));
     }
     if has("down") {
         let before = cpu_ms(pid)?;

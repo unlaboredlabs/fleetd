@@ -219,3 +219,71 @@ fn a_rule_is_undone_and_its_change_read_again() {
     t.answer("memory_get", &read(true));
     assert!(undone(&t));
 }
+
+#[test]
+fn a_to_dos_agent_is_asked_for_by_name() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(Some(show("p"))));
+    let linked = r#"{"items":[{"id":1,"text":"Dates","state":"doing","link":{"taskId":"T9"}}]}"#;
+    t.answer("checklist_get", linked);
+    let asked = t.answer("names_get", r#"{"names":[{"id":"T9","title":"Fix the dates"}]}"#);
+    assert_eq!(asked, r#"{"ids":["T9"]}"#);
+}
+
+#[test]
+fn a_title_that_comes_with_a_message_is_a_name() {
+    let mut t = Trial::<Area>::default();
+    let on = Show { letters: Some(None), ..show("p") };
+    t.ask(Ask::Show(Some(on.clone())));
+    let page = r#"{"messages":[{"id":"M1","from":{"taskId":"T1","title":"Fix it"},"text":"hi","sentAt":"2026-12-24T08:00:00Z",
+        "to":[{"taskId":"T2","title":"Test it","outcome":"queued"},{"taskId":"T3","outcome":"queued"}]}],"more":false,"total":1}"#;
+    t.answer("agent_messages", page);
+    let names = |t: &Trial<Area>| -> Vec<(String, String)> {
+        let said = t.table.said.iter().filter_map(|h| match h {
+            Heard::Names(names) => Some(names.clone()),
+            _ => None,
+        });
+        said.flatten().collect()
+    };
+    let known = [("T1", "Fix it"), ("T2", "Test it")].map(|(id, title)| (id.to_owned(), title.to_owned()));
+    let mut said = names(&t);
+    said.sort();
+    assert_eq!(said, known);
+    // Only the one without a title is asked for, and the next start knows the others.
+    assert_eq!(t.answer("names_get", r#"{"names":[]}"#), r#"{"ids":["T3"]}"#);
+    let mut next = Trial::<Area>::default();
+    next.table.kept = std::mem::take(&mut t.table.kept);
+    next.ask(Ask::Show(Some(on)));
+    assert_eq!(names(&next), known);
+    // Read again, they are nothing new.
+    t.event(&event(2, "agent.messaged", ""));
+    t.answer("agent_messages", page);
+    assert_eq!(names(&t).len(), 2);
+}
+
+#[test]
+fn history_that_was_never_read_is_read_when_the_link_is_back() {
+    let on = |only| Show {
+        history: Some(History { only, types: vec!["pr.merged"] }),
+        ..show("p")
+    };
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(Some(on(None))));
+    t.refuse("events_list", CallError::offline());
+    t.connected(true);
+    t.answer("events_list", r#"{"events":[],"more":false}"#);
+    // It was read now, and goes on by itself.
+    t.connected(true);
+    assert!(!waiting(&t).contains(&"events_list"));
+    // Another kind, picked while the link was down, wasn't.
+    t.ask(Ask::Show(Some(on(Some(feed::Kind::Merges)))));
+    t.refuse("events_list", CallError::offline());
+    t.connected(true);
+    assert!(waiting(&t).contains(&"events_list"));
+    t.answer("events_list", r#"{"events":[],"more":false}"#);
+    // What a drop lost has to be read, also when the link went again meanwhile.
+    t.connected(false);
+    t.refuse("events_list", CallError::offline());
+    t.connected(true);
+    assert!(waiting(&t).contains(&"events_list"));
+}
