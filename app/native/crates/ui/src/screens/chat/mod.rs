@@ -12,7 +12,7 @@ pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
 pub mod turn;
-pub(crate) mod viewer;
+pub mod viewer;
 mod waiting;
 
 use std::cell::RefCell;
@@ -85,7 +85,7 @@ pub struct State {
     sight: std::ops::Range<usize>,
     inside: bool,
     /// The picture seen large.
-    viewing: Option<String>,
+    viewing: Option<viewer::Viewing>,
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
@@ -224,10 +224,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -235,6 +238,7 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
@@ -410,13 +414,6 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// The link's own way to save, which no press takes any more: `files::save_as` does.
-pub(crate) fn saved(s: &mut App, _: &str, result: Result<(), String>) {
-    s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new("Saved the file", ""),
-        Err(why) => crate::kit::Toast::new("Couldn’t save the file", why),
-    });
-}
-
 /// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
 /// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
@@ -485,6 +482,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
+        // A folder or a link to a website is for a new bot.
+        .accepts_files(|p| !link::calls::dropped::may_be(p))
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], tx: &mut Tx| {
             s.screens.chat.over = false;
             composer::read(s, paths);
@@ -583,6 +582,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_margin(TOP + PAD)
+        .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
         .on_key(keys::key)
