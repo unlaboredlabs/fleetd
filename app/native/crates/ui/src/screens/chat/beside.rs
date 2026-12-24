@@ -112,6 +112,17 @@ fn facts(s: &App) -> Facts<'_> {
     }
 }
 
+/// What the live feed says of the open bot, after it said something and when a chat opens.
+pub(crate) fn fed(s: &mut App) {
+    let lead = s.open.as_ref().and_then(|bot| s.screens.panel.lead(bot));
+    let now = lead.and_then(|lane| lane.live.as_ref()?.now.as_ref());
+    let step = now.map(|now| Step::of(now, s.screens.panel.ahead));
+    if s.screens.chat.beside.step != step {
+        s.screens.chat.beside.step = step;
+        super::refresh(s);
+    }
+}
+
 /// Reads it all anew at the clock last heard. Says whether my message waits.
 pub(super) fn look(s: &mut App) -> bool {
     let f = facts(s);
