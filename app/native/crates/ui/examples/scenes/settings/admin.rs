@@ -3,6 +3,7 @@
 
 use link::calls::Heard as Any;
 use link::calls::admin::{Heard, What, told};
+use link::calls::machines;
 use link::calls::settings as about;
 use link::json::Json;
 use link::model::{Conn, Event, Machine, Person, Trouble, Workspace};
@@ -25,6 +26,16 @@ const HUB: &[(What, &str)] = &[
     (What::Slow, "timings_get"),
     (What::Audit, "audit_list"),
     (What::Ran, "project_approvals"),
+];
+/// What the Machines pages read.
+const MACHINES: &[(machines::What, &str)] = &[
+    (machines::What::Status, "fleetd_status"),
+    (machines::What::Roles, "machine_roles"),
+    (machines::What::Checks, "doctor_list"),
+    (machines::What::Setup, "setup_list"),
+    (machines::What::Boxes, "sandbox_get"),
+    (machines::What::Update, "hub_update_status"),
+    (machines::What::Hosts, "machine_hosts"),
 ];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
 
@@ -129,6 +140,12 @@ pub fn over(s: &mut State, page: Page, days: u64) {
     }
     for heard in all {
         s.apply(Event::Heard(Any::Admin(heard)));
+    }
+    for (what, tool) in MACHINES {
+        let got = answer(tool).and_then(|got| machines::told(*what, Ok(got)));
+        if let Some(heard) = got {
+            s.apply(Event::Heard(Any::Machines(heard)));
+        }
     }
     s.shell.keep("usage.days", days.to_string());
     settings::show(s, page);
