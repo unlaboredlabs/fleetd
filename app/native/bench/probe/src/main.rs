@@ -1,0 +1,32 @@
+//! Watches an app's window from outside, as a person sees it, so today's app and this one are measured the same way:
+//! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
+//! real keys and turns a real wheel. Nothing in the program helps it.
+//!
+//! `probe [start] [click:<x>,<y>] [rest] [keys] [scroll] [watch:<from s>:<for s>] -- <program> <args…>`, one JSON line out:
+//! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
+//!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
+//! - click:<x>,<y>: opens a chat in the list before the parts below;
+//! - rest: 10 s after that, for 10 s with nothing touched: memory (PSS, RSS), processor time, times a thread woke,
+//!   pictures drawn;
+//! - keys: 100 letters 60 ms apart into the box at the bottom, each from the press to the picture with the letter;
+//! - scroll: 4 s of wheel turns, 16 ms apart, back through the chat: pictures a second, the longest wait, processor time;
+//! - watch: the same without touching anything, for a streaming answer.
+//!
+//! Linux with an X server only (Xvfb in CI). `BENCH_SHOT=<file>` keeps the last picture as a PPM; `BENCH_BOX` is
+//! how far above the window's bottom the box to write in is clicked.
+
+#[cfg(target_os = "linux")]
+mod x11;
+
+#[cfg(target_os = "linux")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    x11::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!(
+        "the probe watches an X server; on a Mac the bench window's own marks are read (bench/README.md)"
+    );
+    std::process::exit(2);
+}

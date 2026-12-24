@@ -1,0 +1,502 @@
+use std::{
+    collections::HashSet,
+    error::Error,
+    fs,
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        Event,
+        damage::{ConnectionExt as _, ReportLevel},
+        xproto::{
+            ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, InputFocus,
+            Window,
+        },
+        xtest::ConnectionExt as _,
+    },
+    rust_connection::RustConnection,
+};
+
+type Res<T> = Result<T, Box<dyn Error>>;
+
+/// Part of the window: x, y, width, height.
+#[derive(Clone, Copy)]
+struct Area(i16, i16, u16, u16);
+
+struct Win {
+    x: RustConnection,
+    root: Window,
+    id: Window,
+    at: (i16, i16),
+    size: (u16, u16),
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        // The whole group: Electron's helpers outlive a killed parent.
+        Command::new("kill")
+            .args(["-9", "--", &format!("-{}", self.0.id())])
+            .status()
+            .ok();
+        self.0.wait().ok();
+    }
+}
+
+/// What shows through a window that hasn't drawn yet.
+const UNPAINTED: u32 = 0x00ff_00ff;
+
+pub fn main() -> Res<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cut = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or("no program: probe <parts> -- <program>")?;
+    let (parts, program) = (&args[..cut], &args[cut + 1..]);
+    let has = |part: &str| parts.iter().any(|p| p == part);
+
+    let (x, screen) = x11rb::connect(None)?;
+    let root = x.setup().roots[screen].root;
+    x.damage_query_version(1, 1)?.reply()?;
+    x.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+    )?
+    .check()?;
+
+    // Under a new window the server shows what was there before: one colour, so that isn't taken for a first picture.
+    x.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().background_pixel(UNPAINTED),
+    )?
+    .check()?;
+    x.clear_area(false, root, 0, 0, 0, 0)?.check()?;
+
+    let t0 = Instant::now();
+    let mut command = Command::new(program.first().ok_or("no program after --")?);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = Kill(
+        command
+            .args(&program[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    let pid = child.0.id();
+
+    let id = loop {
+        match x.poll_for_event()? {
+            Some(Event::MapNotify(e))
+                if x.get_geometry(e.window)?
+                    .reply()
+                    .is_ok_and(|g| g.width > 400 && g.height > 300) =>
+            {
+                break e.window;
+            }
+            Some(_) => {}
+            None if t0.elapsed() > Duration::from_secs(60) => {
+                return Err("no window in 60 s".into());
+            }
+            None => {
+                if let Some(end) = child.0.try_wait()? {
+                    return Err(format!("the program ended before its window: {end}").into());
+                }
+                sleep(Duration::from_micros(200));
+            }
+        }
+    };
+    let damage = x.generate_id()?;
+    x.damage_create(damage, id, ReportLevel::RAW_RECTANGLES)?;
+    x.flush()?;
+    let window_ms = ms(t0.elapsed());
+    let g = x.get_geometry(id)?.reply()?;
+    let mut w = Win {
+        x,
+        root,
+        id,
+        at: (g.x, g.y),
+        size: (g.width, g.height),
+    };
+
+    // Every picture until it has stood still for 2 s; the chat is the window right of the list, above the box.
+    let mut seen: Vec<(f64, Vec<u8>)> = Vec::new();
+    // An empty window's one colour is its first picture too; a window that shows more counts from there.
+    let (mut painted, mut first) = (None, None);
+    let mut last = Instant::now();
+    let chat = w.chat();
+    loop {
+        let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
+        if changed && last.elapsed() < Duration::from_secs(2) && seen.len() < 400 {
+            let at = ms(t0.elapsed());
+            let picture = w.picture(chat)?;
+            if first.is_none() {
+                let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
+                if !one_colour(&whole) {
+                    first = Some(at);
+                } else if whole[..3] != UNPAINTED.to_le_bytes()[..3] {
+                    painted = painted.or(Some(at));
+                }
+            }
+            if seen
+                .last()
+                .is_none_or(|(_, before)| differ(before, &picture) > 0)
+            {
+                seen.push((at, picture));
+                last = Instant::now();
+            }
+        } else if last.elapsed() >= Duration::from_secs(2) {
+            break;
+        }
+    }
+    let settled = seen.last().map(|(_, p)| p.clone()).unwrap_or_default();
+    // A caret or a dot may differ; a line of text may not.
+    let shown = seen
+        .iter()
+        .find(|(_, p)| differ(p, &settled) < 100)
+        .map(|(at, _)| *at);
+    let mut out = vec![format!(
+        "\"width\":{},\"height\":{},\"windowMs\":{window_ms:.1}",
+        w.size.0, w.size.1
+    )];
+    if has("start") {
+        out.push(format!(
+            "\"firstMs\":{:.1},\"chatMs\":{:.1}",
+            first.or(painted).ok_or("the window was never painted")?,
+            shown.ok_or("no chat")?
+        ));
+    }
+    if let Some(at) = parts.iter().find_map(|p| p.strip_prefix("click:")) {
+        let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
+        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        w.press(4, 5, 1)?;
+        sleep(Duration::from_secs(1));
+    }
+    if has("rest") {
+        sleep(Duration::from_secs(10));
+        while w.changed(Duration::ZERO)? {}
+        let (before, wakes) = (cpu_ms(pid)?, wakes(pid));
+        let drawn = w.pictures(Duration::from_secs(10), |_, _| Ok(()))?;
+        let (pss, rss) = memory(pid);
+        out.push(format!(
+            "\"pssMb\":{pss:.1},\"rssMb\":{rss:.1},\"restCpuMs\":{:.0},\"restWakes\":{},\"restFrames\":{},\"processes\":{},\"threads\":{}",
+            cpu_ms(pid)? - before, self::wakes(pid) - wakes, drawn.len(), tree(pid).len(), threads(pid).len(),
+        ));
+    }
+    if has("keys") {
+        let waits = w.keys()?;
+        out.push(format!(
+            "\"keyP50Ms\":{:.1},\"keyP95Ms\":{:.1},\"keyMaxMs\":{:.1}",
+            at(&waits, 0.5),
+            at(&waits, 0.95),
+            at(&waits, 1.0)
+        ));
+    }
+    if has("scroll") {
+        w.point(chat)?;
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 4))?;
+        out.push(frames("scroll", &drawn, took, cpu_ms(pid)? - before));
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
+        let (from, long) = part.split_once(':').ok_or("watch:<from s>:<for s>")?;
+        sleep(Duration::from_secs_f64(from.parse()?).saturating_sub(t0.elapsed()));
+        while w.changed(Duration::ZERO)? {}
+        let (before, took) = (cpu_ms(pid)?, Duration::from_secs_f64(long.parse()?));
+        let drawn = w.pictures(took, |_, _| Ok(()))?;
+        out.push(frames("stream", &drawn, took, cpu_ms(pid)? - before));
+    }
+    if let Some(file) = std::env::var_os("BENCH_SHOT") {
+        let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
+        let mut ppm = format!("P6 {} {} 255\n", w.size.0, w.size.1).into_bytes();
+        ppm.extend(pixels(&whole).flat_map(|p| [p[2], p[1], p[0]]));
+        fs::write(file, ppm)?;
+    }
+    println!("{{{}}}", out.join(","));
+    Ok(())
+}
+
+impl Win {
+    /// Right of the list and above the box to write in, in both apps.
+    fn chat(&self) -> Area {
+        let (w, h) = self.size;
+        Area((w * 3 / 10) as i16, (h / 8) as i16, w * 6 / 10, h * 5 / 8)
+    }
+
+    /// Whether the server drew into the window, waiting up to `wait` for it.
+    fn changed(&self, wait: Duration) -> Res<bool> {
+        let from = Instant::now();
+        loop {
+            match self.x.poll_for_event()? {
+                Some(Event::DamageNotify(_)) => return Ok(true),
+                Some(_) => {}
+                None if from.elapsed() >= wait => return Ok(false),
+                None => sleep(Duration::from_micros(50)),
+            }
+        }
+    }
+
+    fn picture(&self, Area(x, y, w, h): Area) -> Res<Vec<u8>> {
+        Ok(self
+            .x
+            .get_image(ImageFormat::Z_PIXMAP, self.id, x, y, w, h, !0)?
+            .reply()?
+            .data)
+    }
+
+    /// When each picture was drawn over `took`; `act` runs every 16 ms. Draws under 2 ms apart are parts of one picture.
+    fn pictures(
+        &self,
+        took: Duration,
+        mut act: impl FnMut(&Self, usize) -> Res<()>,
+    ) -> Res<Vec<f64>> {
+        let from = Instant::now();
+        let (mut drawn, mut acts, mut latest) = (Vec::<f64>::new(), 0, f64::MIN);
+        while from.elapsed() < took {
+            if from.elapsed() >= Duration::from_millis(16) * acts as u32 {
+                act(self, acts)?;
+                acts += 1;
+            }
+            if self.changed(Duration::from_micros(200))? {
+                let now = ms(from.elapsed());
+                if now - latest > 2.0 {
+                    drawn.push(now);
+                }
+                latest = now;
+            }
+        }
+        Ok(drawn)
+    }
+
+    /// Presses and lets go: a key (2, 3) or a pointer button (4, 5) by the X protocol's event numbers.
+    fn press(&self, down: u8, up: u8, code: u8) -> Res<()> {
+        self.x.xtest_fake_input(down, code, 0, self.root, 0, 0, 0)?;
+        self.x.xtest_fake_input(up, code, 0, self.root, 0, 0, 0)?;
+        Ok(self.x.flush()?)
+    }
+
+    fn point(&self, Area(x, y, w, h): Area) -> Res<()> {
+        let (x, y) = (
+            self.at.0 + x + (w / 2) as i16,
+            self.at.1 + y + (h / 2) as i16,
+        );
+        self.x.xtest_fake_input(6, 0, 0, self.root, x, y, 0)?;
+        self.x.flush()?;
+        sleep(Duration::from_millis(200));
+        Ok(())
+    }
+
+    fn keys(&mut self) -> Res<Vec<f64>> {
+        let (w, h) = self.size;
+        // No window manager runs, so nobody else gives the window the keyboard.
+        self.x
+            .set_input_focus(InputFocus::PARENT, self.id, x11rb::CURRENT_TIME)?;
+        let strip = Area((w / 5) as i16, (h - 130) as i16, w * 7 / 10, 130);
+        let up = std::env::var("BENCH_BOX").map_or(Ok(34), |v| v.parse::<u16>())?;
+        self.point(Area(strip.0, (h - up) as i16, strip.2, 0))?;
+        self.press(4, 5, 1)?;
+        sleep(Duration::from_millis(500));
+        let map = self.x.get_keyboard_mapping(8, 248)?.reply()?;
+        let key = |c: u8| {
+            map.keysyms
+                .chunks(map.keysyms_per_keycode as usize)
+                .position(|k| k[0] == u32::from(c))
+                .map(|i| i as u8 + 8)
+        };
+        let (mut waits, mut missed) = (Vec::new(), 0);
+        for (n, letter) in b"a cow moved some deep snow and a hen saw some ax become a dune "
+            .iter()
+            .cycle()
+            .take(110)
+            .enumerate()
+        {
+            let code = key(*letter).ok_or("no such key")?;
+            while self.changed(Duration::ZERO)? {}
+            let before = self.picture(strip)?;
+            let from = Instant::now();
+            self.press(2, 3, code)?;
+            // A space moves only the caret, which also blinks: its wait isn't counted. Ten letters warm it up.
+            let counts = *letter != b' ' && n >= 10;
+            let mut wait = None;
+            while from.elapsed() < Duration::from_millis(60) {
+                if self.changed(Duration::from_millis(1))? && wait.is_none() {
+                    let now = ms(from.elapsed());
+                    if columns(&before, &self.picture(strip)?, strip.2 as usize) >= 5 {
+                        wait = Some(now);
+                    }
+                }
+            }
+            if counts {
+                missed += usize::from(wait.is_none());
+                waits.push(wait.unwrap_or(60.0));
+            }
+        }
+        if missed * 10 > waits.len() {
+            eprintln!("{missed} of {} letters never showed in 60 ms", waits.len());
+        }
+        waits.sort_by(f64::total_cmp);
+        Ok(waits)
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn at(sorted: &[f64], q: f64) -> f64 {
+    sorted[((sorted.len() - 1) as f64 * q).round() as usize]
+}
+
+fn frames(name: &str, drawn: &[f64], took: Duration, cpu: f64) -> String {
+    let worst = drawn.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    format!(
+        "\"{name}Fps\":{:.1},\"{name}WorstMs\":{worst:.1},\"{name}CpuPercent\":{:.1}",
+        drawn.len() as f64 / took.as_secs_f64(),
+        cpu / ms(took) * 100.0
+    )
+}
+
+fn pixels(p: &[u8]) -> std::slice::Iter<'_, [u8; 4]> {
+    p.as_chunks().0.iter()
+}
+
+/// Pixels that differ.
+fn differ(a: &[u8], b: &[u8]) -> usize {
+    pixels(a)
+        .zip(pixels(b))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count()
+}
+
+fn one_colour(p: &[u8]) -> bool {
+    pixels(p).all(|q| q[..3] == p[..3])
+}
+
+/// Columns of pixels that differ: a letter changes several, a caret two.
+fn columns(a: &[u8], b: &[u8], width: usize) -> usize {
+    let mut hit = HashSet::new();
+    hit.extend(
+        pixels(a)
+            .zip(pixels(b))
+            .enumerate()
+            .filter(|(_, (a, b))| a[..3] != b[..3])
+            .map(|(i, _)| i % width),
+    );
+    hit.len()
+}
+
+/// The program and every process it started.
+fn tree(root: u32) -> Vec<u32> {
+    let parents: Vec<(u32, u32)> = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter_map(|pid: u32| {
+            Some((
+                pid,
+                stat(&format!("/proc/{pid}/stat"))?.get(1)?.parse().ok()?,
+            ))
+        })
+        .collect();
+    let mut all = vec![root];
+    let mut i = 0;
+    while let Some(&p) = all.get(i) {
+        all.extend(
+            parents
+                .iter()
+                .filter(|(_, parent)| *parent == p)
+                .map(|(pid, _)| *pid),
+        );
+        i += 1;
+    }
+    all
+}
+
+/// A stat file's fields after the name, which may hold spaces: state, parent, …
+fn stat(file: &str) -> Option<Vec<String>> {
+    Some(
+        fs::read_to_string(file)
+            .ok()?
+            .rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// Processor time so far of all its processes: from schedstat, in ns, since stat counts in 10 ms steps.
+fn cpu_ms(root: u32) -> Res<f64> {
+    let ns: u64 = threads(root)
+        .iter()
+        .filter_map(|t| {
+            fs::read_to_string(format!("{t}/schedstat"))
+                .ok()?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .sum();
+    if ns == 0 {
+        Err("the program ended, or no schedstat".into())
+    } else {
+        Ok(ns as f64 / 1e6)
+    }
+}
+
+fn threads(root: u32) -> Vec<String> {
+    tree(root)
+        .iter()
+        .filter_map(|p| fs::read_dir(format!("/proc/{p}/task")).ok())
+        .flatten()
+        .flatten()
+        .map(|t| t.path().display().to_string())
+        .collect()
+}
+
+/// Times a thread slept and was woken again.
+fn wakes(root: u32) -> i64 {
+    threads(root)
+        .iter()
+        .filter_map(|t| {
+            fs::read_to_string(format!("{t}/status"))
+                .ok()?
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("voluntary_ctxt_switches:")?
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                })
+        })
+        .sum()
+}
+
+/// MB: PSS, which counts a page shared by n processes as 1/n in each, and RSS.
+fn memory(root: u32) -> (f64, f64) {
+    let mut sum = (0.0, 0.0);
+    for p in tree(root) {
+        let rollup = fs::read_to_string(format!("/proc/{p}/smaps_rollup")).unwrap_or_default();
+        let kb = |name: &str| {
+            rollup
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix(name)?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<f64>()
+                        .ok()
+                })
+                .unwrap_or(0.0)
+        };
+        sum = (sum.0 + kb("Pss:") / 1024.0, sum.1 + kb("Rss:") / 1024.0);
+    }
+    sum
+}

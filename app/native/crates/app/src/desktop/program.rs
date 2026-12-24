@@ -1,6 +1,7 @@
 //! What the commands do that need the system rather than a screen, and what Copy Diagnostics says.
 
 use std::fmt::Write;
+use std::path::PathBuf;
 
 use link::model::Conn;
 use rune::Tx;
@@ -48,11 +49,24 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) {
             tx.copy(diagnostics(s));
             Ok(())
         }
+        Command::Licences => tx.open_path(licences()).map_err(|e| e.to_string()),
         _ => Ok(()),
     };
     if let Err(e) = done {
         log::note(&format!("{command:?}: {e}"));
     }
+}
+
+/// Where the installers put the notices of what the app is built from.
+fn licences() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        let program = std::env::current_exe().unwrap_or_default();
+        let contents = program.ancestors().nth(2).unwrap_or(&program);
+        return contents.join("Resources/licences.txt");
+    }
+    // Inside an AppImage the system's folders are under its own.
+    PathBuf::from(std::env::var_os("APPDIR").unwrap_or_else(|| "/".into()))
+        .join("usr/share/doc/fleetd-native/copyright")
 }
 
 fn about() {

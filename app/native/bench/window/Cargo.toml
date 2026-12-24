@@ -1,0 +1,36 @@
+[package]
+name = "bench-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Its own line to Rune, not the workspace's, so each feature can be left out alone (bench/size.ts).
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["full-runtime"] }
+
+[features]
+# What the app uses: the workspace's list. bench/size.ts builds with it less one at a time.
+default = [
+  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "jpeg", "metal-backend", "png", "retained-paint",
+  "partial-damage", "text-edit", "text-full", "text-selection", "uber-shaders", "virtual-list", "x11",
+]
+accessibility = ["rune/accessibility"]
+cpu-boot = ["rune/cpu-boot"]
+css-grid = ["rune/css-grid"]
+dbus = ["rune/dbus"]
+desktop-shell = ["rune/desktop-shell"]
+jpeg = ["rune/jpeg"]
+metal-backend = ["rune/metal-backend"]
+png = ["rune/png"]
+retained-paint = ["rune/retained-paint"]
+partial-damage = ["rune/partial-damage"]
+text-edit = ["rune/text-edit"]
+text-full = ["rune/text-full"]
+text-selection = ["rune/text-selection"]
+uber-shaders = ["rune/uber-shaders"]
+virtual-list = ["rune/virtual-list"]
+x11 = ["rune/x11"]
+# What Rune has on by default and the app leaves out, to see what each would add.
+rune-default = ["rune/default"]
+embedded-fonts = ["rune/embedded-fonts"]
