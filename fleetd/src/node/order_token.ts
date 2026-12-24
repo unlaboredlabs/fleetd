@@ -20,6 +20,7 @@ import { hubCall, onLocal } from "./browser/node.ts";
 import { mirrorNow } from "./place/hosted.ts";
 import { writeWrapper } from "./build_slots.ts";
 import type { Env } from "./util.ts";
+import { AUTOPUSH_TIMEOUT_MS } from "./worktree/autopush.ts";
 
 /** The wrappers' folder: their own, so putting it on a PATH brings no other wrapper. */
 export const binDir = (home: string) => join(home, "order-token");
@@ -98,14 +99,15 @@ const openingPr = `may_open_pr() {
 if may_open_pr "$@"; then
   dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
   touch "$dir/fleetd-pr" || exit 1
-  # Allow 10s for the sandbox, 10s for the lookup and 20s for the push.
-  tries=45
+  # Sandbox command 10s, reply 15s, lookup 10s, push 20s, plus 10s of margin.
+  tries=${Math.ceil(AUTOPUSH_TIMEOUT_MS / 1000) + 10}
   while [ "$tries" -gt 0 ]; do
     busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print) || busy=unknown
     [ -n "$busy" ] || break
     sleep 1
     tries=$((tries - 1))
   done
+  touch "$dir/fleetd-pr"
   "$real" "$@"
   status=$?
   touch "$dir/fleetd-pr"

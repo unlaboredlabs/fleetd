@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { SessionService } from "../src/node/sessions/index.ts";
 import { hubCalls, sessionConfig, until } from "./node/session-kit.ts";
 import { addToPath } from "../src/node/order_token.ts";
-import { pushTaskBranch } from "../src/node/worktree/autopush.ts";
+import { AUTOPUSH_TIMEOUT_MS, pushTaskBranch } from "../src/node/worktree/autopush.ts";
 import { ensureFromRemoteOrBase, freshBase, git } from "../src/node/worktree/index.ts";
 import { canPushFromBox, type BoxFs } from "../src/node/sandbox/remote/files.ts";
 
@@ -97,6 +97,20 @@ ${reply}
       expect(await git(bare, ["rev-parse", branch])).toBe(reviewed);
     });
   }
+
+  test("gh waits longer than the sandbox command, reply, lookup and push, then refreshes its mark", async () => {
+    const { work } = await initRepoWithBareRemote();
+    const dir = tempDir("gh-wait-");
+    const env = { PATH: `${dir}:/usr/bin:/bin`, FLEETD_WRITER: "1" };
+    addToPath(dir, env, join(dir, "unused"), []);
+    writeFileSync(join(work, ".git/fleetd-pushing-test"), "");
+    writeFileSync(join(dir, "sleep"), '#!/bin/sh\necho "$1"\ntouch -t 200001010000 .git/fleetd-pr\n', { mode: 0o755 });
+    writeFileSync(join(dir, "gh"), '#!/bin/sh\n[ -n "$(find .git/fleetd-pr -mmin -2 -print)" ]\n', { mode: 0o755 });
+    const result = Bun.spawnSync(["gh", "pr", "create"], { cwd: work, env });
+    const seconds = result.stdout.toString().trim().split("\n").reduce((sum, n) => sum + Number(n), 0);
+    expect(seconds * 1000).toBeGreaterThan(AUTOPUSH_TIMEOUT_MS);
+    expect(result.exitCode).toBe(0);
+  });
 
   test.each([false, true])("gh cannot open on the old tip while an automatic push is in flight, sandbox = %p", async hosted => {
     const { bare, work } = await initRepoWithBareRemote();

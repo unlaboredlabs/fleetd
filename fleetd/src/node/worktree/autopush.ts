@@ -4,6 +4,7 @@ import type { GitTools } from "../../shared/git_agent.ts";
 import { isGithubToken } from "../repos/github.ts";
 import { ghAt } from "../runner/gh_first.ts";
 import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { ANSWER_MS } from "../sandbox/box.ts";
 import { type BoxFs, noRecentGh, q, sh } from "../sandbox/remote/box_files.ts";
 import { isAbsolute, join } from "node:path";
 import { git, gitRemote, refSha, remote } from "./index.ts";
@@ -11,7 +12,10 @@ import { git, gitRemote, refSha, remote } from "./index.ts";
 /** How often the node checks active writer worktrees for unpushed commits. */
 export const AUTOPUSH_EVERY_MS = 30_000;
 
+const MARK_TIMEOUT_SEC = 10;
+const LOOKUP_TIMEOUT_MS = 10_000;
 const PUSH_TIMEOUT_MS = 20_000;
+export const AUTOPUSH_TIMEOUT_MS = MARK_TIMEOUT_SEC * 1000 + ANSWER_MS + LOOKUP_TIMEOUT_MS + PUSH_TIMEOUT_MS;
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
 
 export type PushOutcome = "pushed" | "up_to_date" | "skipped" | "failed";
@@ -35,7 +39,7 @@ async function beforePr(cwd: string, remote: string, branch: string, token?: str
   const head = encodeURIComponent(repo.split("/")[0] + ":" + branch);
   const proc = Bun.spawn([gh, "api", "--hostname", "github.com", `repos/${repo}/pulls?head=${head}&state=all&per_page=1`], {
     cwd, env: { ...process.env, ...(isGithubToken(token) && { GH_TOKEN: token }) },
-    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000,
+    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: LOOKUP_TIMEOUT_MS,
   });
   const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   return code === 0 && /^\[\s*\]$/.test(out.trim());
@@ -88,13 +92,13 @@ export async function pushTaskBranch(cwd: string, taskBranch: string, token?: st
     const mark = join(gitDir, name);
     const inBox = `g=$(git -C ${q(cwd)} rev-parse --absolute-git-dir) || exit 1\n`;
     try {
-      if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && ${noRecentGh}`, {}, 10);
+      if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && ${noRecentGh}`, {}, MARK_TIMEOUT_SEC);
       else writeFileSync(mark, "");
       if (inProgressOp(gitDir) || !await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
       await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
       return "pushed";
     } finally {
-      if (box) await sh(box, "clearing a push", inBox + `rm -f "$g/${name}"`, {}, 10);
+      if (box) await sh(box, "clearing a push", inBox + `rm -f "$g/${name}"`, {}, MARK_TIMEOUT_SEC);
       else rmSync(mark, { force: true });
     }
   } catch {
