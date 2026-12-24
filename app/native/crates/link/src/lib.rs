@@ -25,7 +25,7 @@ pub mod words;
 pub mod ws;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Receiver;
 
 pub use model::{Command, Event};
 
@@ -38,14 +38,12 @@ pub fn stored(_dir: &Path) -> Vec<Event> {
     Vec::new()
 }
 
-/// Starts the link on threads of its own, keeping its files in `dir`. `emit` is called from those threads.
-/// Called once, after the first frame.
-pub fn start(dir: PathBuf, emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
-    let (tx, rx) = channel();
+/// Starts the link on threads of its own, keeping its files in `dir`. It answers `commands`, those already waiting
+/// included, and calls `emit` from its threads. Called once, after the first frame.
+pub fn start(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name("link".into())
-        .spawn(move || run(dir, rx, emit));
-    tx
+        .spawn(move || run(dir, commands, emit));
 }
 
 fn run(_dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event)) {
