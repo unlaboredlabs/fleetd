@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { callOf } from "../src/cli/agent_mcp/index.ts";
+import { callOf, handle, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
 import { decodeInput, decodeLeadCall } from "../src/hub/api/decode.ts";
 import { readVerdict } from "../src/hub/reviews/verdict_input.ts";
 import { connectionModelName } from "../src/shared/connections.ts";
@@ -24,6 +24,31 @@ describe("agent-mcp", () => {
       expect(refusal(() => callOf(role, "fill_variable", { ...args, value: "canary" }))).toContain("unknown field");
       expect(refusal(() => callOf(role, "fill_variable", { ...args, submit: true }))).toContain("unknown field");
     }
+  });
+
+  test("session_start asks for a clean browser, and a signed-in one from an older machine is ended, never handed over", async () => {
+    const args = { purpose: "a second person", clean: true };
+    for (const role of ["lead", "worker"] as const) {
+      const frame = { id: "start", cwd: "/work", call: callOf(role, "session_start", args) };
+      expect(frame.call).toEqual({ op: "session_start", ...args });
+      expect(decodeLeadCall({ op: "session_route", frame })).toMatchObject({ frame });
+      expect(refusal(() => callOf(role, "session_start", { ...args, clean: "yes" }))).toContain("boolean");
+    }
+    const start = async (input: Record<string, unknown>, result: Record<string, unknown>) => {
+      const ops: unknown[] = [];
+      const deps = {
+        pwd: "/work", sock: "/nowhere.sock", thread: "t", cwd: "/work", tmp: "/tmp",
+        send: async (_socket: string, frame: Record<string, unknown>) => {
+          ops.push((frame.call as { op: string }).op);
+          return { result: { op: "session_start", sessionId: "B1", startMs: 5, ...result } };
+        },
+      } as unknown as LeadDeps;
+      const out = (await handle("worker", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "session_start", arguments: input } }, deps)) as { result: { isError: boolean } };
+      return { ops, failed: out.result.isError };
+    };
+    expect(await start(args, { clean: true })).toEqual({ ops: ["session_start"], failed: false });
+    expect(await start(args, {})).toEqual({ ops: ["session_start", "session_end"], failed: true });
+    expect(await start({ purpose: "a visit" }, {})).toEqual({ ops: ["session_start"], failed: false });
   });
 
   test("an endpoint's longest model ID survives both reviewer selection paths", () => {

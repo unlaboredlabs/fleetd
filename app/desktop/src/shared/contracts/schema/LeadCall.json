@@ -4362,6 +4362,10 @@
     "SessionStartCall": {
       "description": "`session_start`: a fresh Chrome with an empty profile (or with `kind` android, a fresh Android emulator), for this\nagent only, recorded until `session_end`. `ios` answers the way to `mac sim start` on a Mac machine, or how the team\nadds one while it has none.",
       "properties": {
+        "clean": {
+          "description": "A browser without the bot's saved sign-ins, which saves none of its own: for another account on a site the bot is\nsigned in to. The answer says `clean` too.",
+          "type": "boolean"
+        },
         "kind": {
           "$ref": "defs.json#/$defs/SessionKind",
           "description": "`android` for an Android emulator, driven with agent-device; `linux_desktop` for a Linux desktop, driven with the\n`desktop` tool; `mac` for the agents' Mac's screen, shared (one agent per app; pointer and keys one at a time), driven with the\n`desktop` tool and agent-desktop; absent for a browser. `ios` answers the way to `mac sim start` on a Mac machine, or how the team adds one."

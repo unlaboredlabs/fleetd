@@ -164,7 +164,8 @@ There's no switch per kind. A Linux machine hosts every kind it can run; a kind 
 
 ## Isolation {#isolation}
 
-- Each browser is a fresh Chrome, thrown away at the end. It starts with only its bot's saved sign-ins.
+- Each browser is a fresh Chrome, thrown away at the end. It starts with only its bot's saved sign-ins, or
+  with none when its agent asks for a clean one.
 - Each Android emulator and Linux desktop is a fresh copy, thrown away at the end.
 - Only the screen's own agent can drive it.
 
