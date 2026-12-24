@@ -29,27 +29,9 @@ export const unknownPerson = (id: string) =>
   new ToolError("not_found", `No person ${id} on this workspace.`, "Call people_list to see the workspace's people.");
 
 /**
- * Whether owner `id` is the only owner the workspace would keep. An owner who never paired a device and whose open
- * invites all come from `id` isn't one yet: those invites end when `id` goes.
- */
-export function onlyOwner(hub: Hub, id: string): boolean {
-  const all = people(hub);
-  const open = pairCodes(hub).invites(false);
-  const joined = new Set(hub.auth.keys.list().flatMap((key) => key.person?.personId ?? []));
-  const waiting = new Set(open.filter((invite) => invite.createdBy?.personId === id).map((invite) => invite.person.personId));
-  let notYet = 0;
-  for (const invited of waiting) {
-    const person = all.get(invited);
-    if (invited === id || !person || person.removedAt !== undefined || person.role !== "owner" || joined.has(invited)) continue;
-    if (!open.some((invite) => invite.person.personId === invited && invite.createdBy?.personId !== id)) notYet += 1;
-  }
-  return all.owners() - notYet <= 1;
-}
-
-/**
  * Removes `id` from the workspace, `by` the owner or admin who asked (absent: from the workspace's machine, by
- * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one. The person, and how many
- * devices were signed out.
+ * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one who can get in. The person,
+ * and how many devices were signed out.
  */
 export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Promise<{ person: Person; revoked: number }> {
   const all = people(hub);
@@ -57,7 +39,7 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
   if (!found || found.removedAt !== undefined) throw unknownPerson(id);
   if (found.role === "owner") {
     if (by !== undefined && by.role !== "owner") throw new ToolError("forbidden", "Only an owner removes an owner.", "Ask an owner.");
-    if (onlyOwner(hub, id)) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone else an owner first.");
+    if (all.otherOwners(id) === 0) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone who has joined an owner first.");
   }
   const removed = all.remove(id);
   if (!removed) throw unknownPerson(id);

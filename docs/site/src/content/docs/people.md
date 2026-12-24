@@ -56,8 +56,8 @@ In **Settings › Workspace › People**, each person's row has their role, devi
 
 Removing someone signs out every device of theirs at once, and ends the open invites they made: someone they invited
 who hasn't joined yet needs a new invite. Changing a role ends no invite. What they did keeps their name, and their
-bots stay. A workspace keeps an owner: the only owner can't leave or be removed, and an owner they invited counts once
-they have joined.
+bots stay. A workspace keeps an owner who can get in: the only one can't leave, be removed or give up the role, and
+another owner counts once they have joined, while a device of theirs is signed in.
 
 From a terminal on the workspace machine, or on any computer after `fleetd login`:
 
