@@ -53,6 +53,7 @@ pub fn check<S, M>(
         .gap(8.0)
         .key(key.into())
         .role("checkbox")
+        .focusable(true)
         .label(label)
         .checked(on)
         .hover_motion(QUICK, QUICK)

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{Align, Cx, El, Icon, PointerPress, Side, Tx, col, el, row, text};
+use rune::{Align, Cx, El, Icon, Key, PointerPress, Side, Tx, col, el, row, text};
 
 use crate::State;
 use crate::icons::{self, icon};
@@ -91,7 +91,7 @@ pub struct Entry {
 }
 
 pub enum Item {
-    Entry(Entry),
+    Entry(Box<Entry>),
     /// A group's quiet word over its rows.
     Label(String),
     Line,
@@ -164,17 +164,21 @@ impl Entry {
 
 impl From<Entry> for Item {
     fn from(e: Entry) -> Item {
-        Item::Entry(e)
+        Item::Entry(Box::new(e))
     }
 }
 
 /// The open menu, or nothing: the last child of the window's root.
-pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
-    let menu = s.menu.as_ref()?;
+/// The open menu, then the one beside it. That one stands outside: the first scrolls, and would cut it off.
+pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Vec<El> {
+    let Some(menu) = s.menu.as_ref() else {
+        return Vec::new();
+    };
     let t = theme::of(cx);
     let still = cx.is_reduced_motion();
     let items = (menu.build)(s);
-    let surface = surface(t, items, "menu", menu.sub, menu.min)
+    let mut beside = None;
+    let surface = surface(t, items, "menu", menu.sub, menu.min, &mut beside)
         .key("menu")
         .label(menu.label.clone())
         .modal(true, |s: &mut State| s.menu = None);
@@ -192,10 +196,18 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             surface.anchored_rect_fit([*x, *y, 0.0, 0.0], Side::Bottom, Align::Start, 2.0)
         }
     };
-    Some(surface.transition(theme::pop(still)).instant_changes())
+    let menu = surface.transition(theme::pop(still)).instant_changes();
+    std::iter::once(menu).chain(beside).collect()
 }
 
-fn surface(t: &'static Theme, items: Vec<Item>, path: &str, open: Option<usize>, min: f32) -> El {
+fn surface(
+    t: &'static Theme,
+    items: Vec<Item>,
+    path: &str,
+    open: Option<usize>,
+    min: f32,
+    beside: &mut Option<El>,
+) -> El {
     let rows = items
         .into_iter()
         .enumerate()
@@ -214,16 +226,18 @@ fn surface(t: &'static Theme, items: Vec<Item>, path: &str, open: Option<usize>,
             Item::Note(el) => el,
             Item::Entry(e) => entry(
                 t,
-                e,
+                *e,
                 format!("{path}-{i}"),
                 i,
                 path == "menu",
                 open == Some(i),
+                beside,
             ),
         })
         .collect::<Vec<_>>();
     let el = col()
         .role("menu")
+        .focus_group()
         .min_w(min)
         .max_w(452.0)
         .padding(4.0)
@@ -237,7 +251,15 @@ fn surface(t: &'static Theme, items: Vec<Item>, path: &str, open: Option<usize>,
     t.menu_lift(el)
 }
 
-fn entry(t: &'static Theme, e: Entry, key: String, at: usize, top: bool, open: bool) -> El {
+fn entry(
+    t: &'static Theme,
+    e: Entry,
+    key: String,
+    at: usize,
+    top: bool,
+    open: bool,
+    beside: &mut Option<El>,
+) -> El {
     let ink = match (e.disabled, e.danger) {
         (true, _) => t.faint,
         (_, true) => t.danger,
@@ -292,7 +314,7 @@ fn entry(t: &'static Theme, e: Entry, key: String, at: usize, top: bool, open: b
     if e.disabled {
         return el.disabled(true);
     }
-    el = el.focus_highlight(if e.danger {
+    el = el.focusable(true).focus_highlight(if e.danger {
         t.danger.alpha(0.1)
     } else {
         t.selected
@@ -328,13 +350,36 @@ fn entry(t: &'static Theme, e: Entry, key: String, at: usize, top: bool, open: b
             if over {
                 show(s, true);
             }
+        })
+        .on_key({
+            let first = format!("{key}-0");
+            move |s: &mut State, e: &rune::KeyEvent, tx: &mut Tx| {
+                let opens = e.key == Key::Right || !open && e.key == Key::Enter;
+                if opens {
+                    show(s, true);
+                    tx.focus_when_shown(first.clone(), true);
+                }
+                opens
+            }
         });
     if open {
-        let beside = surface(t, e.sub, &key, None, 192.0)
+        let sub = surface(t, e.sub, &key, None, 192.0, &mut None)
             .key(format!("{key}-sub"))
             .anchored_fit(key.clone(), Side::Right, Align::Start, 2.0)
+            .on_key({
+                let parent = key.clone();
+                move |s: &mut State, e: &rune::KeyEvent, tx: &mut Tx| {
+                    let back = matches!(e.key, Key::Left | Key::Escape);
+                    if back {
+                        show(s, false);
+                        tx.focus(parent.clone(), true);
+                    }
+                    back
+                }
+            })
             .transition(rune::Transition::none());
-        el = el.fill(t.selected).child(beside);
+        el = el.fill(t.selected);
+        *beside = Some(sub);
     }
     el
 }
