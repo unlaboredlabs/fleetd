@@ -221,7 +221,11 @@ pub fn head(s: &App, cx: &Cx<App>, look: &Look) -> El {
         .radius(radius::MD)
         .hover(t.hover)
         .focus_ring(2.0, -2.0, t.focus)
-        .on_press(|s: &mut App, _: &mut Tx| super::decisions(s))
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            if let Some(bot) = s.open.clone() {
+                super::decided::open(s, &bot, None, tx);
+            }
+        })
         .child(text("Decisions").font(theme::sm()).color(t.text))
         .children((count > 0).then(|| {
             text(count.to_string())
@@ -687,7 +691,7 @@ fn follow(s: &mut App, bot: &BotId, open: &Open, tx: &mut Tx) {
         Open::Agent(id) => go(s, Place::Agent(bot.clone(), id), tx),
         Open::Order(id) => go(s, Place::Order(bot.clone(), id), tx),
         Open::Pull(repo, number) => super::pull(s, bot, &feed::pull_url(&repo, number), tx),
-        Open::Decisions(id) => super::decided::open(s, bot, id.as_deref()),
+        Open::Decisions(id) => super::decided::open(s, bot, id.as_deref(), tx),
         Open::Messages(id) => {
             pick(s, Some(Kind::Messages));
             s.screens.plan.letters(bot, |h| h.goto(id));

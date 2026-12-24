@@ -69,6 +69,11 @@ impl Toast {
         &self.title
     }
 
+    /// Whether something is to happen once it is gone: an Undo, of the workspace it was made in.
+    pub(crate) fn waits(&self) -> bool {
+        self.gone.is_some()
+    }
+
     pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Toast {
