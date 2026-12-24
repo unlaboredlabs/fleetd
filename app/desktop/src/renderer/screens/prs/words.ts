@@ -190,10 +190,10 @@ export const sortChecks = (checks: readonly PrCheck[]): PrCheck[] =>
     .map(({ c }) => c);
 
 /** How long a check took, when it finished. */
-export const checkTook = (c: PrCheck): string => {
+export const checkTook = (c: PrCheck): string | undefined => {
   const start = c.startedAt === undefined ? Number.NaN : Date.parse(c.startedAt);
   const end = c.completedAt === undefined ? Number.NaN : Date.parse(c.completedAt);
-  return Number.isNaN(start) || Number.isNaN(end) || end < start ? "–" : duration(end - start);
+  return Number.isNaN(start) || Number.isNaN(end) || end < start ? undefined : duration(end - start);
 };
 
 type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "repo" | "state" | "queue" | "council">>;
