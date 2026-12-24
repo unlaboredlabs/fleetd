@@ -89,7 +89,7 @@ fn blocks(events: &mut OffsetIter, end: Option<TagEnd>) -> (Vec<Block>, Option<b
                 match tag {
                     Tag::Paragraph => {
                         let mut words = Words::default();
-                        inline(events, &close, &mut words);
+                        inline_until(events, &close, &mut words, &mut check);
                         let words = words.trimmed();
                         if !words.text.is_empty() {
                             out.push(Block::Para(words));
@@ -207,9 +207,15 @@ pub fn numbers<'a>(cells: impl Iterator<Item = &'a str>) -> bool {
 }
 
 fn inline(events: &mut OffsetIter, end: &TagEnd, out: &mut Words) {
+    inline_until(events, end, out, &mut None);
+}
+
+/// As [`inline`], with a loose list's tick, which stands inside its paragraph.
+fn inline_until(events: &mut OffsetIter, end: &TagEnd, out: &mut Words, check: &mut Option<bool>) {
     while let Some((event, _)) = events.next() {
         match event {
             Event::End(e) if e == *end => return,
+            Event::TaskListMarker(done) => *check = Some(done),
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let to = dest_url.to_string();
                 picture(events, to, out);
@@ -398,6 +404,10 @@ mod tests {
                 code: "fn main() {}".into()
             }
         );
+        let Block::List { items, .. } = &read("- one\n\n- [x] apart")[0] else {
+            panic!()
+        };
+        assert_eq!(items[1].check, Some(true));
         let Block::Table { right, .. } = &blocks[4] else {
             panic!("{:?}", blocks[4])
         };

@@ -40,6 +40,11 @@ fn number(v: f64) -> String {
     let places = if v.abs() >= 100.0 || v.fract().abs() < 0.005 { 0 } else { 1 };
     let said = format!("{v:.places$}");
     let said = if places == 0 { said } else { said.trim_end_matches(".0").into() };
+    // 1240 → 1,240: only a number under 10,000 has four digits here.
+    let said = match said.len() - usize::from(v < 0.0) {
+        4 if places == 0 => format!("{},{}", &said[..said.len() - 3], &said[said.len() - 3..]),
+        _ => said,
+    };
     match said.strip_prefix('-') {
         Some(rest) => format!("−{rest}{end}"),
         None => format!("{said}{end}"),
@@ -288,5 +293,6 @@ mod tests {
         assert_eq!(ticks(0.0, 0.0), [0.0, 0.5, 1.0]);
         assert_eq!(number(12_400.0), "12.4k");
         assert_eq!(number(-3.0), "−3");
+        assert_eq!(number(-1_240.0), "−1,240");
     }
 }

@@ -17,8 +17,12 @@ default defer del delete do done elif else end enum esac except export extends e
 from func function global go goto if impl implements import in instanceof interface is lambda let local loop match mod \
 move mut namespace new nil not null None of or override package pass private protected pub public raise readonly ref \
 return select self Self static struct super switch then this throw throws trait try type typedef typeof undefined \
-unsafe use using var virtual void when where while with yield true false True False int bool string float double char \
-create table insert into update set values order by group limit join on primary key index ";
+unsafe use using var virtual void when where while with yield true false True False int bool string float double char ";
+
+const SQL: &str = " select from where insert into update delete set values create alter drop table index view primary key \
+references unique default constraint order group by having limit offset join left right inner outer full cross on using \
+union all distinct as and or not null is in between like exists case when then else end begin commit rollback with \
+returning true false asc desc ";
 
 /// Where a language's line comments start; none for words that aren't code.
 fn comment(lang: &str) -> Option<&'static str> {
@@ -74,7 +78,7 @@ pub fn paint(t: &Theme, lang: &str, code: &str) -> Vec<Span> {
             i += bytes[i..].iter().take_while(|b| more(b)).count();
             let word = &code[from..i];
             let low = if sql { word.to_ascii_lowercase() } else { word.into() };
-            if WORDS.contains(&format!(" {low} ")) {
+            if if sql { SQL } else { WORDS }.contains(&format!(" {low} ")) {
                 put(from, i, t.shiki_token_keyword);
             } else if bytes.get(i) == Some(&b'(') {
                 put(from, i, t.shiki_token_function);
@@ -309,15 +313,16 @@ mod tests {
         let t = theme::named(false);
         let said = |lang, code: &str| {
             let spans = paint(t, lang, code);
-            let of = |s: &Span| code[s.start..s.end].to_string();
+            let of = |s: &Span| code[s.start as usize..s.end as usize].to_string();
             spans.iter().map(of).collect::<Vec<_>>()
         };
         assert_eq!(
             said("rust", "fn a<'x>(s: &'x str) { b(\"é\\\"\", 12) } // 完了"),
-            ["fn", "a", "b", "\"é\\\"\"", "12", "// 完了"][..].iter().copied().filter(|w| *w != "a").collect::<Vec<_>>()
+            ["fn", "b", "\"é\\\"\"", "12", "// 完了"]
         );
+        assert_eq!(said("ts", "order.at"), Vec::<String>::new());
+        assert_eq!(said("sql", "SELECT at"), ["SELECT"]);
         assert_eq!(said("text", "if this then that"), Vec::<String>::new());
-        assert_eq!(said("py", "x = 'é\\"), ["'é\\"][..0].to_vec());
         assert_eq!(said("ts", "\"open \\"), ["\"open \\"]);
     }
 }

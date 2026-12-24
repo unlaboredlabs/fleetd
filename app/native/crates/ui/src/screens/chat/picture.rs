@@ -22,6 +22,10 @@ pub struct Pictures {
 
 impl Pictures {
     pub(crate) fn came(&mut self, attachment: String, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            self.ready.insert(attachment, Err(()));
+            return;
+        }
         let waker = self.waker.clone();
         let mut cache = self.cache.borrow_mut();
         let cache = cache
@@ -29,6 +33,13 @@ impl Pictures {
         // Twice the largest it is drawn at: sharp on every screen, and no more memory than that.
         let image = cache.load_scaled(bytes, 480.0, 2.0);
         self.ready.insert(attachment, Ok(image));
+    }
+
+    /// Until every picture here is decoded, for a picture of the window.
+    pub fn wait(&self) {
+        for image in self.ready.values().flatten() {
+            let _ = image.wait();
+        }
     }
 
     /// What of a message's pictures is here, for its row's memo.
@@ -66,11 +77,9 @@ pub(super) fn strip(s: &State, images: &[Image], l: &Look) -> El {
             .size(each, 128.0)
             .corners([left, right, right, left]);
         if i + 1 == shown && more > 0 {
-            tile.child(
+            tile.border(0.0, l.t.border).child(
                 row()
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .center()
                     .fill(rune::Color::BLACK.alpha(0.5))
                     .child(

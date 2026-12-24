@@ -6,7 +6,7 @@ mod chart;
 mod code;
 mod composer;
 mod markdown;
-mod picture;
+pub mod picture;
 mod prose;
 pub(crate) mod rows;
 
@@ -63,7 +63,7 @@ pub struct State {
     /// A file is held over the window.
     over: bool,
     sent: u32,
-    pub(crate) pictures: picture::Pictures,
+    pub pictures: picture::Pictures,
 }
 
 /// What goes with the words of a draft.

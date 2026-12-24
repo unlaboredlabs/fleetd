@@ -1,6 +1,7 @@
 //! Every state of the interface with made-up data, for pictures and scripts without a window:
 //! `cargo run -p ui --example scenes -- --scene parts --size 1000x700 --scale 2 --snap parts.png [--theme dark]`
 
+mod blocks;
 mod fixture;
 mod getting_in;
 mod parts;
@@ -34,7 +35,9 @@ fn main() {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
-        scenes: [PARTS, getting_in::ALL, fixture::ALL].concat().leak(),
+        scenes: [PARTS, getting_in::ALL, fixture::ALL, blocks::ALL]
+            .concat()
+            .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
     .run();
