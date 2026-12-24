@@ -198,3 +198,20 @@ fn trouble_takes_the_window_only_while_there_is_nothing_else_to_show() {
     s.apply(Event::Conn(out()));
     assert_eq!(gate(&s), None);
 }
+
+/// Only the window's root hears it from Rune, so this goes through the whole view.
+#[test]
+fn a_window_back_in_front_looks_for_the_code_again() {
+    let (s, sent) = app(out());
+    let mut rt = rune::Runtime::new(s, crate::view, (900.0, 700.0), rune::Env::new(false, 1.0));
+    rt.window_focus(true);
+    rt.frame(0.0);
+    let looks = || sent.try_iter().filter(|c| matches!(c, Command::PairLook)).count();
+    looks();
+    rt.window_focus(false);
+    rt.frame(0.1);
+    assert_eq!(looks(), 0);
+    rt.window_focus(true);
+    rt.frame(0.2);
+    assert_eq!(looks(), 1);
+}
