@@ -22,6 +22,7 @@ pub struct Line {
     controls: Vec<El>,
     opens: Option<TxHandler>,
     below: Vec<El>,
+    heads: bool,
 }
 
 pub fn line(cx: &Cx<App>, key: impl Into<String>, name: impl Into<String>) -> Line {
@@ -37,6 +38,7 @@ pub fn line(cx: &Cx<App>, key: impl Into<String>, name: impl Into<String>) -> Li
         controls: Vec::new(),
         opens: None,
         below: Vec::new(),
+        heads: false,
     }
 }
 
@@ -76,6 +78,11 @@ impl Line {
         self.opens = Some(TxHandler::new(move |s: &mut App, _: &mut rune::Tx| {
             press(s)
         }));
+        self
+    }
+    /// It names what stands under it, and is close to it.
+    pub fn heads(mut self) -> Self {
+        self.heads = true;
         self
     }
     pub fn below(mut self, child: impl Into<El>) -> Self {
@@ -136,7 +143,11 @@ impl From<Line> for El {
             (_, true) => 48.0,
             (_, false) => 50.0,
         };
-        let mut head = row().items_center().gap(12.0).min_h(least).py(6.0);
+        let head = row().items_center().gap(12.0);
+        let mut head = match it.heads {
+            true => head.min_h(30.0),
+            false => head.min_h(least).py(6.0),
+        };
         head = head
             .children(it.mark.map(|m| m.key("mark")))
             .child(words.key("words"));

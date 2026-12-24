@@ -380,6 +380,9 @@ fn company(s: &App, cx: &mut Cx<App>, c: Company, on: On) -> El {
     }
     if !one_line {
         out = out.belows(accounts(s, cx, &facts));
+        if matches!(on, On::Account | On::Whole(_)) && facts.plan().is_some() {
+            out = out.heads();
+        }
     }
     out.belows(connect::form(s, cx, c)).into()
 }
