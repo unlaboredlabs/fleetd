@@ -266,7 +266,7 @@ impl Paper<'_> {
             say.own("“");
             draw(&mut say, &all);
             say.own("”");
-            return vec![say.build().role("heading")];
+            return vec![say.even().build().role("heading")];
         };
         let mut head = self.say(title());
         head.own("“");
@@ -274,12 +274,14 @@ impl Paper<'_> {
         let mut rest = self.say(theme::body());
         draw(&mut rest, all[end..].trim());
         rest.own("”");
-        vec![head.build().role("heading"), rest.build()]
+        vec![head.even().build().role("heading"), rest.build()]
     }
 
     /// What the card is about, by name: a site, a file, a sum.
     pub fn title(&self, style: rune::TextStyle, words: impl FnOnce(&mut Say)) -> El {
-        self.line(style, words).role("heading")
+        let mut say = self.say(style);
+        words(&mut say);
+        say.even().build().role("heading")
     }
 
     /// Words on the sheet that are no title.
@@ -297,7 +299,7 @@ impl Paper<'_> {
     pub fn note(&self, tone: Option<Tone>, words: impl FnOnce(&mut Say)) -> El {
         let mut say = Say::new(self.t, theme::md(), self.tone(tone), self.done);
         words(&mut say);
-        say.build()
+        say.even().build()
     }
 
     pub fn tone(&self, tone: Option<Tone>) -> Color {
@@ -438,7 +440,7 @@ impl Paper<'_> {
         }
         if !self.open {
             // Two lines at most, the rest where the pointer rests.
-            word = word.max_lines(2).help(words);
+            word = word.max_lines(2).help_when_truncated(words);
         }
         if under {
             return col()
