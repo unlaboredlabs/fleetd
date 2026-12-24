@@ -152,6 +152,9 @@ How runs are counted:
 - A model without a published price shows its tokens and **No price**. Its tokens are not in the Token value.
 - A run on a [model endpoint](/docs/model-endpoints) you added counts at what the endpoint billed, or at the price it
   publishes. Where neither is known it shows **Cost unknown**.
+- On fleetd cloud, some older runs didn't record all their tokens. Under the chart, the page says how many there are in the
+  period; the figures leave out what is missing. If such a run may have been charged a long-context price, its tokens are
+  not in the Token value.
 - An agent's or review's run counts for the person who started its order. A lead's turn counts for the people whose orders
   it worked on, or for whoever wrote to it last. Work no person started is in the **No one** row.
 - A run counts on the day it started, in your time zone.

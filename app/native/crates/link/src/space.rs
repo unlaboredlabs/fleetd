@@ -15,7 +15,9 @@ use crate::calls::approvals::Done;
 use crate::chat::{self, Answer, People as _, Stamp};
 use crate::conn::{CALL_TIMEOUT, CallError, Io};
 use crate::json::{Json, Obj};
-use crate::model::{self, Bot, BotId, Command, Event, Machine, Message, Section};
+use crate::model::{
+    self, Bot, BotId, Command, Event, Machine, Message, Notice, Section, Tone, Turn,
+};
 use crate::outbox::{Outbox, Step};
 use crate::row::{Row, id_json, latest_of, lineless};
 use crate::shapes::*;
@@ -57,6 +59,8 @@ pub enum Tag {
     Image(String),
     Save(BotId, String, PathBuf, u64),
     Stop(BotId),
+    StartNow(BotId),
+    Restart(BotId),
     Work(BotId),
     Agents(BotId, Vec<model::Order>),
     /// A call made through a `Handle`; the requests' list is read by the rows too.
@@ -147,6 +151,8 @@ pub struct Space {
     pub features: Vec<String>,
     machines: Vec<Machine>,
     rows: Vec<Row>,
+    turns: BTreeMap<BotId, Turn>,
+    turned: bool,
     pins: Vec<BotId>,
     sections: Vec<Section>,
     requests: Option<Vec<Request>>,
@@ -211,6 +217,8 @@ impl Space {
             features: Vec::new(),
             machines: Vec::new(),
             rows: Vec::new(),
+            turns: BTreeMap::new(),
+            turned: false,
             pins: Vec::new(),
             sections: Vec::new(),
             requests: None,
@@ -350,6 +358,18 @@ impl Space {
                     .str("clientRequestId", &random_id())
                     .end();
                 io.call("chat_stop", &input, CALL_TIMEOUT, Tag::Stop(bot));
+            }
+            Command::StartNow(bot) => {
+                let input = format!(r#"{{"projectRef":{}}}"#, id_json(&bot));
+                io.call("chat_start_now", &input, CALL_TIMEOUT, Tag::StartNow(bot));
+            }
+            Command::Restart(bot) => {
+                let input = Obj::new()
+                    .str("machineId", &bot.machine)
+                    .str("projectId", &bot.project)
+                    .raw("leadRestart", "true")
+                    .end();
+                io.call("project_set", &input, CALL_TIMEOUT, Tag::Restart(bot));
             }
             Command::Send {
                 bot,
@@ -498,6 +518,7 @@ impl Space {
             self.rows.push(row);
         }
         for state in list("chats").filter_map(ChatState::wire) {
+            self.turn(&state, None);
             if let Some(row) = self.row(&state.bot) {
                 row.chat(state);
             }
@@ -594,6 +615,26 @@ impl Space {
                     io.resync();
                 }
                 return self.state(state, at.0);
+            }
+            "chat.activity" => {
+                let Some(said) = Said::wire(data) else { return };
+                let at = word("at").and_then(|t| Time::parse(&t));
+                let at = at.unwrap_or(Time::now()).0;
+                let turn = self.turns.entry(said.bot).or_default();
+                if said.ends {
+                    turn.over = turn.over.max(Some(at));
+                }
+                turn.notice = Some(Notice {
+                    label: said.label,
+                    detail: said.detail.unwrap_or_default(),
+                    tone: tone(said.tone.as_deref()),
+                    ends: said.ends,
+                    at,
+                    live: true,
+                });
+                self.turned = true;
+                self.changed = true;
+                return;
             }
             "chat.pins" | "chat.sections" | "chat.reads" => {
                 let theirs = data.get("personId").and_then(Json::str);
@@ -738,9 +779,41 @@ impl Space {
         }
     }
 
+    /// What a chat's state says of its turn. `at`: it is news of that time, in which a turn seen to stop has ended.
+    fn turn(&mut self, state: &ChatState, at: Option<i64>) {
+        let ran = self.rows.iter().any(|r| r.bot == state.bot && r.working);
+        let stopped = at.filter(|_| ran && !state.working);
+        let turn = self.turns.entry(state.bot.clone()).or_default();
+        turn.asleep = state.asleep;
+        turn.said = state.idle.is_some();
+        turn.ended = state
+            .idle
+            .as_ref()
+            .map(|t| t.0)
+            .max(stopped)
+            .max(turn.ended);
+        turn.over = state.over.as_ref().map(|t| t.0).max(turn.over);
+        turn.order.clone_from(&state.order);
+        if let Some(n) = &state.notice
+            && turn.notice.as_ref().is_none_or(|was| was.at < n.at.0)
+        {
+            turn.notice = Some(Notice {
+                label: n.label.clone(),
+                detail: String::new(),
+                tone: tone(Some(&n.tone)),
+                ends: true,
+                at: n.at.0,
+                live: false,
+            });
+        }
+        self.turned = true;
+        self.changed = true;
+    }
+
     fn state(&mut self, state: ChatState, at: i64) {
         let bot = state.bot.clone();
         let working = state.working;
+        self.turn(&state, Some(at));
         if let Some(row) = self.row(&bot) {
             row.chat(state);
             if row.stale() {
@@ -882,9 +955,14 @@ impl Space {
                     return;
                 };
                 for s in status.rows.into_iter().chain(status.row) {
+                    let blocked = (s.state == "blocked").then(|| s.reason.unwrap_or_default());
+                    let turn = self.turns.entry(s.bot.clone()).or_default();
+                    turn.moved = s.moved;
+                    turn.blocked.clone_from(&blocked);
+                    self.turned = true;
                     if let Some(row) = self.row(&s.bot) {
                         row.running = s.running;
-                        row.blocked = (s.state == "blocked").then(|| s.reason.unwrap_or_default());
+                        row.blocked = blocked;
                     }
                 }
                 self.touch();
@@ -921,6 +999,11 @@ impl Space {
                     if let (Some(raw), Some(bot)) = (json.get("message"), bot)
                         && let Some(m) = MessageIn::wire(raw)
                     {
+                        let held = json.get("leadWaiting").and_then(Json::str);
+                        let turn = self.turns.entry(bot.clone()).or_default();
+                        turn.held = held.map(|why| (m.id.clone(), why.into_owned()));
+                        self.turned = true;
+                        self.changed = true;
                         self.message(bot, raw, m);
                     }
                 }
@@ -939,6 +1022,20 @@ impl Space {
                 if let Err(e) = answer {
                     self.say(Event::NotStopped(bot, e.message));
                 }
+            }
+            Tag::StartNow(bot) => {
+                let result = answer.map_err(|e| e.message).map(|json| {
+                    let started = json.get("started").is_some_and(|v| v.raw() == "true");
+                    let next = json.get("next").and_then(Json::str);
+                    let next = next.map(|n| n.trim().to_string());
+                    let next = next.filter(|n| !n.is_empty());
+                    (!started).then(|| next.unwrap_or_else(|| "Nothing to retry".into()))
+                });
+                self.say(Event::Asked(bot, result));
+            }
+            Tag::Restart(bot) => {
+                let result = answer.map(|_| None).map_err(|e| e.message);
+                self.say(Event::Asked(bot, result));
             }
             Tag::Work(bot) => {
                 let Some(board) = answer.ok().and_then(Board::wire) else {
@@ -1329,6 +1426,10 @@ impl Space {
 
     /// Everything that had come is in: the window hears what is different.
     pub fn settled(&mut self) {
+        if std::mem::take(&mut self.turned) {
+            let turns = self.turns.iter().map(|(b, t)| (b.clone(), t.clone()));
+            self.say(Event::Turns(turns.collect()));
+        }
         if std::mem::take(&mut self.changed) {
             let bots = self.bots();
             if bots != self.shown {
@@ -1594,6 +1695,14 @@ fn history(bot: &BotId, with: &[(&str, u64)]) -> String {
             o.num(k, *v)
         })
         .end()
+}
+
+fn tone(word: Option<&str>) -> Tone {
+    match word {
+        Some("warning") => Tone::Warning,
+        Some("danger") => Tone::Danger,
+        _ => Tone::Quiet,
+    }
 }
 
 /// Events after which a bot's row in `status_get` can read differently.
