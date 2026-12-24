@@ -347,12 +347,11 @@ Two old tests had the wrong total written down. I changed those too.";
 /// A morning's work, all of it made up: the picture to show people.
 fn story() -> State {
     let mut s = chat(|s| {
-        let mut merged = says(
+        let merged = says(
             s,
             2,
             "Merged, and the live checkout takes gift cards again.",
         );
-        merged.took = 252_000;
         vec![
             mine(
                 s,
@@ -367,7 +366,7 @@ fn story() -> State {
                     repo: "acme/storefront".into(),
                     number: 42,
                     title: "Take the gift card off after tax".into(),
-                    state: "open".into(),
+                    state: "merged".into(),
                 }],
             ),
             mine(s, 8, "Nice. Ship it once the tests pass"),
