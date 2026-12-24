@@ -190,7 +190,7 @@ pub fn dialog(s: &State, cx: &mut Cx<State>) -> Option<El> {
             words: Some(words),
             body: vec![field],
             foot: vec![
-                button(cx, "section.cancel", "Cancel", Kind::Quiet, close).into(),
+                button(cx, "section.cancel", "Cancel", Kind::Secondary, close).into(),
                 button(cx, "section.save", done, Kind::Primary, save)
                     .disabled(!ready(s, n))
                     .into(),

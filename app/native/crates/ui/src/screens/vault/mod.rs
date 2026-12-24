@@ -488,7 +488,6 @@ pub fn of_bot(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// Opens the form for a new card over whatever page of Settings is on show: for a bot that may pay.
-#[allow(dead_code, reason = "the pages of a bot of its own open it from the card a bot may pay with")]
 pub(crate) fn add_card(s: &mut App, _: &mut Tx) {
     form::add(s, Sort::Card, None);
 }

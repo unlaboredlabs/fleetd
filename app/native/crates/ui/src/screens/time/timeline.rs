@@ -941,14 +941,14 @@ pub fn view(s: &App, cx: &Cx<App>, page: f32) -> El {
     let lit = line.lit.as_ref().map(|lit| {
         let n = plural(lit.bars.len() as u32, "step");
         let said = words(format!("{n} lit: {}", lit.of.title)).truncate();
-        let quiet = |key: &'static str, name: &str, run: fn(&mut App)| {
-            button(cx, key, name, kit::Kind::Quiet, run).build()
+        let press = |key: &'static str, name: &str, run: fn(&mut App)| {
+            button(cx, key, name, kit::Kind::Ghost, run).build()
         };
         let clear = |s: &mut App| self::line(s).clear();
         let end = vec![
             el().grow(1.0),
-            quiet("time.lit.list", "List them", list),
-            quiet("time.lit.clear", "Clear", clear),
+            press("time.lit.list", "List them", list),
+            press("time.lit.clear", "Clear", clear),
         ];
         let mark = el().size(10.0, 2.0).radius(1.0).fill(t.accent);
         banner(t, mark, said, end)

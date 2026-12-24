@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use rune::{Color, El, LiveShape, Shape, Tx, canvas, canvas_live};
 
+use crate::kit::cover;
 use crate::theme::Theme;
 use crate::wake::GLYPHS;
 
@@ -140,7 +141,7 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
             .a11y_hidden();
     }
     let hue = [color.r, color.g, color.b, color.a].map(f32::to_bits);
-    let key = (glyph, phase, cell.to_bits(), hue);
+    let key = (glyph, phase, cell.to_bits(), hue, cover::is_front());
     let shape = STAGE.with_borrow_mut(|s| {
         let beat = (!s.calm).then_some(s.beat);
         s.marks
@@ -177,7 +178,7 @@ struct Mark {
 
 #[derive(Default)]
 struct Stage {
-    marks: BTreeMap<(Glyph, usize, u32, [u32; 4]), Mark>,
+    marks: BTreeMap<(Glyph, usize, u32, [u32; 4], bool), Mark>,
     beat: u64,
     calm: bool,
 }
@@ -197,7 +198,8 @@ pub fn settle(calm: bool) {
 
 pub fn tick(now: f64, tx: &mut Tx) {
     STAGE.with_borrow_mut(|s| {
-        if s.calm || s.marks.values().all(|m| m.seen == 0) {
+        let under = cover::page();
+        if s.calm || s.marks.iter().all(|(k, m)| m.seen == 0 || (under && !k.4)) {
             return;
         }
         let beat = (now / BEAT + 0.01) as u64;
@@ -212,7 +214,7 @@ pub fn tick(now: f64, tx: &mut Tx) {
 impl Stage {
     fn draw(&mut self) {
         let beat = (!self.calm).then_some(self.beat);
-        for ((glyph, phase, cell, _), m) in &self.marks {
+        for ((glyph, phase, cell, ..), m) in &self.marks {
             let what = (*glyph, *phase, f32::from_bits(*cell));
             m.shape.update(|shape| drawn(shape, what, m.color, beat));
         }

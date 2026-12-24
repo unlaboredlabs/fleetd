@@ -211,8 +211,8 @@ fn missing(cx: &mut Cx<App>) -> El {
 fn head(s: &App, cx: &mut Cx<App>, at: Where, words: Vec<El>) -> El {
     let t = theme::of(cx);
     let beside = at == Where::Beside;
-    let shut = (s.shell.closed && at == Where::Page).then(|| {
-        let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
+    let shut = (s.shell.closed() && at == Where::Page).then(|| {
+        let open = |s: &mut App, _: &mut Tx| s.shell.close(false);
         icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open).help("Show the sidebar")
     });
     let chat = !beside && s.screens.sessions.here.back == Screen::Chat;
@@ -229,7 +229,7 @@ fn head(s: &App, cx: &mut Cx<App>, at: Where, words: Vec<El>) -> El {
         }
     };
     let left = match at {
-        Where::Page if s.shell.closed => cx.chrome_insets().leading.max(8.0),
+        Where::Page if s.shell.closed() => cx.chrome_insets().leading.max(8.0),
         Where::Window => PAD,
         _ => 8.0,
     };

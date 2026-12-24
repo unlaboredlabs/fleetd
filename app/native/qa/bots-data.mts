@@ -1,6 +1,7 @@
 // The made-up workspace bots.ts and bots-today.mts both show: today's own fixture, and what its bots lack for these pages.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PromptHub } from "../../desktop/fixtures/settings/promptHub.ts";
 
 const fixtures = resolve(import.meta.dirname, "../../desktop/fixtures");
 type Json = Record<string, unknown>;
@@ -108,6 +109,29 @@ const rich = (f: Fixture) => {
   say(f, "sandbox_get", undefined, { providers: [] });
   say(f, "hub_info", undefined, about("owner"));
   f.state.features = [...new Set([...f.state.features, "vault"])];
+  prompts(f);
+};
+
+/** fleetd's own prompts with their real texts, as today's fixtures keep them: some edited for all bots, some for one. */
+const prompts = (f: Fixture) => {
+  const registry = resolve(import.meta.dirname, "../../desktop/src/renderer/screens/settings/fixture/registry.json");
+  const hub = new PromptHub((JSON.parse(readFileSync(registry, "utf8")) as { prompts: [] }).prompts);
+  const brief = hub.get("task.brief.write");
+  const edit = brief.projects.get("devbox/storefront");
+  if (edit) brief.projects.set(`${storefront.machineId}/${storefront.projectId}`, edit);
+  for (const it of hub.orphans) if (it.projectRef) it.projectRef = storefront;
+  const calls: Answer[] = [];
+  const ask = (tool: string, input: Json, asked = input) => {
+    const said = hub.answer(tool, asked);
+    if (said.ok) calls.push({ tool, input, outcome: { ok: true, output: JSON.parse(JSON.stringify(said.output)) } });
+  };
+  // The first answer that fits is given: a prompt before the list, a bot's before every bot's.
+  for (const whose of [{ projectRef: storefront }, {}]) for (const { id } of hub.prompts) ask("prompt_get", { ...whose, id });
+  for (const whose of [{ projectRef: storefront }, {}]) ask("prompt_get", whose);
+  // What a check says of a text that lost its rules, whatever the text.
+  ask("prompt_set", { id: "task.brief.write", dryRun: true }, { id: "task.brief.write", dryRun: true, text: "Be quick. {{who}}" });
+  ask("prompt_set", { dryRun: true }, { id: "lead.start", dryRun: true, text: hub.get("lead.start").text });
+  f.calls = [...calls, ...f.calls.filter((c) => !c.tool.startsWith("prompt_"))];
 };
 
 /** First of its kind, so before what the fixture says. */

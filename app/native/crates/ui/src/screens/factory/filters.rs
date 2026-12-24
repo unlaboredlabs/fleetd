@@ -1,6 +1,6 @@
 //! What the page asks for: a range of days up to now, a bot, and whether the period before stands beside it.
 
-use link::calls::factory::Want;
+use link::calls::factory::{Show, Want};
 use link::json::{Json, Obj};
 use link::model::BotId;
 
@@ -59,6 +59,17 @@ impl Filters {
             until,
             compare: self.compare,
             bot,
+        }
+    }
+
+    pub fn show(&self, bot: Option<BotId>, now: i64) -> Show {
+        let range = match self.range {
+            Range::Custom => format!("{:?}", self.period(now)),
+            range => range.name().into(),
+        };
+        Show {
+            name: format!("{bot:?} {range} {}", self.compare),
+            want: self.want(bot, now),
         }
     }
 

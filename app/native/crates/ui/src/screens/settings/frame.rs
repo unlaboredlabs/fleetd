@@ -95,7 +95,7 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
             theme::fade()
         });
     let at = col().w_full().h_full().pt(top).pb(foot).center();
-    over.child(at.child(lift(t, sheet).transition(rise(still))))
+    crate::kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
 }
 
 fn lift(t: &Theme, el: El) -> El {
@@ -496,12 +496,15 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .pin(None, Some(if room.low { 22.0 } else { 30.0 }), Some(26.0), None)
         .child(cross.help("Close (Esc)"));
 
+    // Another page, or an item of this one, begins at its top, and stands there in one picture: nothing fades or slides,
+    // neither its cards nor the line of its title.
+    let name = format!("{:?}.{title}", entry.page);
+    let at_once = |el: El, part: &str| {
+        el.key(format!("settings.{part}.{name}")).instant_changes().transition(rune::Transition::none())
+    };
+    let head = at_once(col().w_full().pt(above).pb(below).child(column(head)), "title");
     let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);
-    // Another page, or an item of this one, begins at its top, and stands there in one picture: neither list fades.
-    let list = col()
-        .key(format!("settings.page.{:?}.{title}", entry.page))
-        .instant_changes()
-        .transition(rune::Transition::none())
+    let list = at_once(col(), "page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -513,7 +516,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .h_full()
         .role("region")
         .label(title)
-        .child(col().w_full().pt(above).pb(below).child(column(head)))
+        .child(head)
         .child(list)
         .child(cross)
 }

@@ -8,7 +8,7 @@ use super::form::{self, Form, Watcher};
 use super::{Address, CHECK_IN, Deleting, Doing, Open, What, act, mine, pause, run, show_runs, words};
 use crate::State as App;
 use crate::kit::menu::{Item, item};
-use crate::kit::{self, Dialog, Kind as Look, dialog};
+use crate::kit::{self, Dialog, Kind as Look, Selects, dialog};
 use crate::screens::settings::parts::{
     Entry, Leaf, Tone, add_button, card, entry, leaf, list, live, more_button, note, notice, setting, words_button,
 };
@@ -70,7 +70,7 @@ fn address(cx: &mut Cx<App>, it: &Address) -> El {
     let done = move |s: &mut App| mine(s).addresses.retain(|a| a.id != id);
     let t = theme::of(cx);
     let url = text(it.url.clone()).font(theme::sm().mono()).color(t.text);
-    let url = url.selectable(true).wrap_anywhere();
+    let url = url.selects(t).wrap_anywhere();
     let key = key(&it.id);
     let label = if copied { "Copied" } else { "Copy" };
     let row = setting(cx, format!("Webhook URL for {}", it.name))
