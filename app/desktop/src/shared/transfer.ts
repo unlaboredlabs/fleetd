@@ -8,8 +8,9 @@
 // drop costs less. Up, a file within ONE_CALL_BYTES is one put; a larger one's rest goes with the put as soon as it
 // fits a piece's time, so a photo on a good link is two or three calls (a small piece or two that measure the link, then
 // the put), not seven: each call costs the cloud a store write and a transaction, and its put reads every piece back.
-// A put that carried more than a piece and was cut off goes on in pieces from where it began, so a link that turned slow
-// or flaky never sends the same megabytes over and over. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
+// A put that carried more than a piece and was cut off may still arrive, and a put says no offset: nothing else may join
+// its upload. The same put goes again while the link is as good; on one that turned slow or flaky the file goes as a new
+// upload, in pieces, so the same megabytes never go over and over. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
 import { ATTACHMENT_PART_BYTES } from "./contracts";
 import type { AttachmentGetOutput, AttachmentMime } from "./contracts";
 
@@ -72,11 +73,6 @@ const pace = (max: number, target: number, now: () => number) => {
       perMs = bytes / ms;
       size = Math.min(max, Math.max(FIRST_PIECE_BYTES, Math.floor((perMs * target) / 3) * 3));
     },
-    /** The link went slow or away: small again, until a piece says how fast it is now. */
-    slow: (): void => {
-      size = FIRST_PIECE_BYTES;
-      perMs = 0;
-    },
   };
 };
 
@@ -127,8 +123,8 @@ export type Sent = { readonly ok: true; readonly attachmentId: string; readonly 
 /**
  * Sends a file of `size` bytes as `name`: `piece(start, end)` gives its bytes in that range as base64, and `progress`
  * hears the share sent so far, 0 to 1. Its pieces are sized to the link (pace), and the put carries the rest once the
- * link moves it within UP_PIECE_TARGET_MS, at most `lastMost` bytes. Cut off with more than a piece in it, the put isn't
- * sent whole again: its rest goes on in pieces.
+ * link moves it within UP_PIECE_TARGET_MS, at most `lastMost` bytes. Cut off with more than a piece in it, the put goes
+ * again as it was, once and only while its bytes still fit that time; then the file goes in pieces, as a new upload.
  */
 export const sendFile = async (
   call: TransferCall,
@@ -143,12 +139,20 @@ export const sendFile = async (
 ): Promise<Sent> => {
   const failed = (o: TransferOutcome): Sent => ({ ok: false, message: o.ok ? "The workspace didn't store the file." : o.error.message });
   const paced = pace(ATTACHMENT_PART_BYTES, UP_PIECE_TARGET_MS, now);
+  let most = lastMost;
   for (let fresh = 0; ; fresh++) {
     progress(0);
     let uploadId: string | undefined;
     let at = 0;
     let restart = false;
-    let most = lastMost;
+    /** Sends the piece from `from` to `to`, again while the link is down. */
+    const part = async (from: number, to: number) => {
+      const read = piece(from, to);
+      const dataB64 = typeof read === "string" ? read : await read;
+      return answered(call, "attachment_part", { ...(uploadId === undefined ? {} : { uploadId, offset: from }), dataB64 }, wait, now);
+    };
+    /** Where the last piece taken began. */
+    let before = 0;
     /** A put of more than a piece was cut off: whether the workspace stored it isn't known. */
     let cut = false;
     const put = async (send: typeof answered) => {
@@ -165,24 +169,34 @@ export const sendFile = async (
         stored = await put(once);
         if (stored.outcome.ok || !LINK_DOWN.has(stored.outcome.error.code)) break;
         stored = undefined;
+        // The last piece again changes nothing: it waits for the link, says how fast it is now, and is refused once the
+        // put is stored (or by a hub older than resuming), when the same put names the file.
+        const probe = await part(before, at);
+        if (!probe.outcome.ok) {
+          if (LINK_DOWN.has(probe.outcome.error.code)) return failed(probe.outcome);
+          cut = true;
+          break;
+        }
+        paced.took(at - before, probe.asked);
+        if (!cut && paced.fits(size - at, most)) {
+          cut = true;
+          step = 0;
+          continue;
+        }
+        // The put may yet arrive, and would add its bytes after any piece sent now: the file goes under a new id.
         most = ATTACHMENT_PART_BYTES;
-        paced.slow();
-        cut = true;
-        step = paced.size();
+        restart = true;
+        break;
       }
-      const read = piece(at, at + step);
-      const dataB64 = typeof read === "string" ? read : await read;
-      const { outcome, again, asked } = await answered(call, "attachment_part", { ...(uploadId === undefined ? {} : { uploadId, offset: at }), dataB64 }, wait, now);
+      const { outcome, again, asked } = await part(at, at + step);
       if (!outcome.ok) {
-        // The put cut off had stored the file: the same put again names it.
-        if (cut && !LINK_DOWN.has(outcome.error.code)) break;
         // A hub older than resuming refuses the piece it already had: the file goes again, from its start.
         restart = again && fresh === 0 && !LINK_DOWN.has(outcome.error.code);
         if (restart) break;
         return failed(outcome);
       }
       uploadId = (outcome.output as { uploadId: string }).uploadId;
-      cut = false;
+      before = at;
       paced.took(step, asked);
       progress((at + step) / size);
     }

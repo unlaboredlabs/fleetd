@@ -195,18 +195,66 @@ describe("the rest of a file in one call", () => {
     expect(Math.max(...link.gaps)).toBeLessThan(UP_PIECE_TARGET_MS * 1.5);
   });
 
-  it.each(["before", "after"] as const)("goes on from where a put cut off %s it reached the workspace began, never from the file's start", async (when) => {
-    const hub = fakeHub(true, (n, tool) => (tool === "attachment_put" && n === 3 ? when : undefined));
+  const began = (hub: ReturnType<typeof fakeHub>) => hub.calls.filter((c) => c.tool === "attachment_part" && c.input["uploadId"] === undefined).length;
+
+  it.each(["before", "after"] as const)("sends a put cut off %s it reached the workspace again as it was, never the file from its start", async (when) => {
+    const hub = fakeHub(true, (n) => (n === 3 ? when : undefined));
     expect(await sendOn(slowLink(hub, 12_000_000, 700))).toMatchObject({ ok: true, attachmentId: "F1", bytes: photo.length });
     expect(hub.files.size).toBe(1);
     expect(same(hub)).toBe(true);
-    // One upload, whose first piece went once.
-    expect(hub.calls.filter((c) => c.tool === "attachment_part" && c.input["uploadId"] === undefined)).toHaveLength(1);
-    const after = hub.calls.slice(3);
-    expect(after[0]).toMatchObject({ tool: "attachment_part", input: { offset: hub.calls.slice(0, 2).reduce((sum, c) => sum + unb64(String(c.input["dataB64"])).length, 0) } });
-    // Not there: the rest in pieces. Stored: the same put again names it.
-    if (when === "before") for (const c of after) expect(unb64(String(c.input["dataB64"])).length).toBeLessThanOrEqual(ATTACHMENT_PART_BYTES);
-    else expect(after.map((c) => c.tool)).toEqual(["attachment_part", "attachment_put"]);
+    // The last piece again, which says whether the put is there, then the same put.
+    expect(tools(hub)).toEqual(["attachment_part", "attachment_part", "attachment_put", "attachment_part", "attachment_put"]);
+    expect(hub.calls[3]).toEqual(hub.calls[1]);
+    expect(hub.calls[4]).toEqual(hub.calls[2]);
+  });
+
+  it("goes in pieces, as a new upload, once a second put is cut off", async () => {
+    const hub = fakeHub(true, (n) => (n === 3 || n === 5 ? "before" : undefined));
+    expect((await sendOn(slowLink(hub, 12_000_000, 700))).ok).toBe(true);
+    expect(same(hub)).toBe(true);
+    expect(began(hub)).toBe(2);
+    for (const c of hub.calls.slice(6)) expect(unb64(String(c.input["dataB64"])).length).toBeLessThanOrEqual(ATTACHMENT_PART_BYTES);
+  });
+
+  it("goes in pieces, as a new upload, when the link came back slow after a put was cut off", async () => {
+    const hub = fakeHub(true, (n) => (n === 3 ? "before" : undefined));
+    const good = slowLink(hub, 12_000_000, 700);
+    let late = 0;
+    const call: TransferCall = async (tool, input, ms) => {
+      const out = await good.call(tool, input, ms);
+      if (hub.calls.length > 3) late += String(input["dataB64"]).length / 32;
+      return out;
+    };
+    expect((await sendOn({ call, now: () => good.now() + late })).ok).toBe(true);
+    expect(same(hub)).toBe(true);
+    expect(tools(hub).slice(0, 5)).toEqual(["attachment_part", "attachment_part", "attachment_put", "attachment_part", "attachment_part"]);
+    expect(began(hub)).toBe(2);
+  });
+
+  // A socket the app gave up may still deliver what it had queued, after calls made on the new one.
+  it.each([
+    ["one put", [3]],
+    ["two puts", [3, 5]],
+  ] as const)("stores the file once and whole however late %s cut off still arrives", async (_, cuts) => {
+    for (let after = 0; after < 12; after++) {
+      const hub = fakeHub(true);
+      const due: { at: number; input: Readonly<Record<string, unknown>> }[] = [];
+      let n = 0;
+      const call: TransferCall = async (tool, input, ms) => {
+        n++;
+        if ((cuts as readonly number[]).includes(n)) {
+          due.push({ at: n + after, input });
+          return refuse("disconnected", "The network changed.");
+        }
+        const out = await hub.call(tool, input, ms);
+        for (const d of due) if (d.at === n) await hub.call("attachment_put", d.input, ms);
+        return out;
+      };
+      const sent = await sendOn(slowLink({ ...hub, call }, 12_000_000, 700));
+      expect(sent).toMatchObject({ ok: true, bytes: photo.length });
+      const id = sent.ok ? sent.attachmentId : "";
+      expect(Buffer.from(hub.files.get(id) ?? []).equals(Buffer.from(photo))).toBe(true);
+    }
   });
 
   it("sends the file again to an older hub that stored it and forgot its upload", async () => {
