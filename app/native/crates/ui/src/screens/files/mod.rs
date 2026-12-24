@@ -16,12 +16,18 @@ use super::{Part, chat::markdown};
 use crate::State as App;
 use crate::kit::{Item, Toast, item};
 
+mod card;
 mod grid;
 mod lines;
+mod links;
 mod list;
 mod open;
 mod say;
 mod tree;
+
+pub(crate) use card::{card, moves, own_caption};
+pub(crate) use links::{cards, follow, marked, seen, wanted};
+pub(crate) use say::size;
 
 /// What was read last, and why it couldn't be read again: a list stays on show when the link goes.
 struct Got<T> {
@@ -102,6 +108,8 @@ pub(crate) struct Way {
 pub struct State {
     /// The tab is on show.
     on: bool,
+    /// The panel is, on whichever tab.
+    beside: bool,
     lists: Vec<(BotId, Got<Arc<Listing>>)>,
     open: Option<Open>,
     /// Grows with every change of what is on show, for the memos.
@@ -130,20 +138,21 @@ impl State {
 impl Part for State {
     fn tab(s: &mut App, tab: Option<Tab>) {
         let on = tab == Some(Tab::Artifacts);
-        if on == s.screens.files.on {
-            return;
-        }
-        s.screens.files.on = on;
-        if on {
-            read_list(s);
-        } else {
+        if s.screens.files.on && !on {
             close(s);
         }
+        s.screens.files.on = on;
+        // Whichever tab is on show: this one joins the row once there is something in the list.
+        let beside = tab.is_some();
+        if beside && !s.screens.files.beside {
+            read_list(s);
+        }
+        s.screens.files.beside = beside;
     }
 
     fn bot(s: &mut App) {
         close(s);
-        if s.screens.files.on {
+        if s.screens.files.beside {
             read_list(s);
         }
     }
@@ -294,7 +303,7 @@ fn took(s: &mut App, file: &str, to: &To, result: Result<PathBuf, String>) {
 }
 
 /// Brings a file to this computer; nothing while it is on its way already.
-pub(crate) fn take(s: &mut App, bot: &BotId, file: &Sent, to: To) {
+pub fn take(s: &mut App, bot: &BotId, file: &Sent, to: To) {
     let mine = &mut s.screens.files;
     if mine.ways.contains_key(&file.id) {
         return;
@@ -485,7 +494,7 @@ fn file_menu(bot: &BotId, file: &Sent) -> Vec<Item> {
     };
     let mut out = Vec::new();
     if shows(file) {
-        out.push(item("Open", with(|s, b, f, _| open_file(s, b, f))).into());
+        out.push(item("Open", with(card::open)).into());
     }
     out.extend([
         item("Open in app", with(|s, b, f, _| take(s, b, f, To::Open))).icon(&icons::EXTERNAL_LINK).into(),
@@ -518,4 +527,37 @@ pub fn count(s: &App) -> Option<usize> {
 /// Closes what is open, for the list; false when the list is on show already.
 pub fn back(s: &mut App, _: &mut Tx) -> bool {
     close(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use link::calls;
+    use link::model::Command;
+
+    use super::*;
+
+    #[test]
+    fn the_list_is_read_with_the_panel_on_any_tab() {
+        let (link, asked) = channel();
+        let mut s = App {
+            link: Some(link),
+            open: Some(BotId::default()),
+            ..App::default()
+        };
+        let lists = || {
+            let list = |c: &Command| matches!(c, Command::Ask(calls::Ask::Files(Ask::List(_))));
+            asked.try_iter().filter(list).count()
+        };
+        State::tab(&mut s, Some(Tab::Artifacts));
+        assert_eq!(lists(), 1);
+        State::tab(&mut s, None);
+        State::bot(&mut s);
+        assert_eq!(lists(), 0);
+        State::tab(&mut s, Some(Tab::Agents));
+        assert_eq!(lists(), 1);
+        State::bot(&mut s);
+        assert_eq!(lists(), 1);
+    }
 }

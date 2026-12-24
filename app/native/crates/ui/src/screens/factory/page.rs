@@ -2,10 +2,12 @@
 //! draws it again.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use link::calls::factory::{Figures, Want};
+use link::calls::factory::{Figures, Merge, Want};
 
+use super::ci::Ci;
 use super::model::{self, Column, Sort};
 use super::trend::{self, Times};
 use crate::words;
@@ -24,6 +26,8 @@ pub struct Page {
     /// Each merge's day, in the person's zone.
     days: Vec<i64>,
     pub orders: BTreeMap<String, String>,
+    /// CI by wall time, and by runner time; none when no change here had any.
+    ci: [Option<Rc<Ci>>; 2],
 }
 
 impl Page {
@@ -70,8 +74,20 @@ impl Page {
             cut,
             days,
             orders,
+            ci: [false, true].map(|runner| Ci::of(&data, runner).map(Rc::new)),
             data,
         }
+    }
+
+    /// The merges of a column that came with the answer.
+    pub fn merged(&self, i: usize) -> impl Iterator<Item = &Merge> {
+        let c = &self.columns[i];
+        let all = self.data.merges.iter().zip(&self.days);
+        all.filter(|(_, d)| c.holds(**d)).map(|(m, _)| m)
+    }
+
+    pub fn ci(&self, runner: bool) -> Option<&Rc<Ci>> {
+        self.ci[usize::from(runner)].as_ref()
     }
 
     pub fn order(&self, id: &str) -> Option<String> {
