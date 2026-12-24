@@ -1765,6 +1765,7 @@ export class Train {
       this.ciHistory.delete(repo);
       this.repoChecks.delete(`${repo}\u0000${base}`);
       gone = await this.ciGone(change, base, heads);
+      if (!gone) return undefined;
       const api = hostApi(this, repo);
       const last = [...(await this.prOwn(repo, heads[0]!, await api.allCheckRuns(repo, heads[0]!, base), new Map())).map((r) => r.name), ...(await api.statuses(repo, heads[0]!)).map((s) => s.context)];
       return last.every((name) => name === TRAIN_CONTEXT) ? gone : undefined;
@@ -2227,7 +2228,9 @@ export class Train {
         return;
       }
     }
-    if (chain.length > 1) return batch.landChain(this, repo, base, chain, started);
+    // With none to wait for it never waits for a batch's CI: what this look found would be old by then.
+    if (gone) batch.dropBehind(this, chain, "merges alone, as no CI runs on it", base);
+    else if (chain.length > 1) return batch.landChain(this, repo, base, chain, started);
     await this.mergeAlone(this.records.get(inCi.changeId) ?? inCi, rebased, base, gone);
   }
 
@@ -2262,8 +2265,12 @@ export class Train {
       if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
       return;
     }
-    const said = gone?.length ? goneText(gone) : undefined;
-    if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${gone ? `reviewed; ${said ?? "no CI runs on it"}` : "CI green"}`);
+    const said = () => (gone?.length ? goneText(gone) : undefined);
+    const passed = () => (gone ? `reviewed; ${said() ?? "no CI runs on it"}` : "CI green");
+    const post = async () => {
+      if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${passed()}`);
+    };
+    await post();
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
     // carries the PR's title and the trailer; a rebase lands the PR's own commits as they are.
@@ -2320,7 +2327,7 @@ export class Train {
         watchMerge(this, repo, base, out.sha, merging.prUrl, untested);
         await this.finishMerged(merging, out.sha);
         landing.answered(this, merging);
-        if (gone) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo, said));
+        if (gone) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo, said()));
         return;
       }
       status = out.status;
@@ -2369,6 +2376,10 @@ export class Train {
       if (o.kind === "moved") return this.leftCi(backInCi, o);
       if (o.kind === "held") return this.stepAside(backInCi);
       if (!this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: "merging" }))) return;
+      // This look is the one it merges by now, whatever the one before the refusal found.
+      const before = passed();
+      gone = o.kind === "none" ? o.gone : undefined;
+      if (passed() !== before) await post();
     }
     // The rules may have changed since they were read: the next try reads them again.
     this.ciConfigs.delete(`${repo}\u0000${base}`);
