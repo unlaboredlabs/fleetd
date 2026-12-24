@@ -142,7 +142,7 @@ fn team_at(
     });
     // The page tells some refusals apart, so one with no code of its own goes by its status.
     if why.code.is_empty() {
-        why.code = status.to_string().into();
+        why.code = status.to_string();
     }
     Err(why)
 }
