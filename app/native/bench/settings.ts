@@ -3,6 +3,8 @@
  * seen from outside: `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/settings.ts [--rounds N] [--only ours|today]
  * [--json FILE] [--shots PREFIX]`, from app/native, after `cargo build --release -p probe -p ui --example scenes --bin
  * probe`, and `pnpm build:test` in app/desktop. Each press counts until the page is as it stays.
+ * Usage's page is short: more turns of the wheel would only reach its end. `quarter` also counts the pressed button's
+ * shade fading out, in both apps: the figures and charts are there with the second or third picture.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +71,7 @@ for (const [name, app] of Object.entries(apps)) {
   const parts = [
     "open:ctrl+,:settings",
     ...(["people", "billing", "machines", "audit"] as const).map((page) => `open:${app[page]}:${page}`), "turn:auditTurn",
-    `open:${app.usage}:usage`, `open:${app.quarter}:quarter`, `over:${app.chart}:chart`, "turn:usageTurn", "rest",
+    `open:${app.usage}:usage`, `open:${app.quarter}:quarter`, `over:${app.chart}:chart`, "turn:usageTurn:8", "rest",
   ];
   const all: Numbers[] = [];
   for (let i = 0; i < Number(values.rounds); i++) all.push(await probe(app, name, parts));
