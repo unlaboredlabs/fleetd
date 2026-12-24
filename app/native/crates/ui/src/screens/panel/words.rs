@@ -909,16 +909,11 @@ pub fn branch(name: &str) -> &str {
 /// The computer of fleetd's that an agent runs on, from "4/8".
 pub fn computer(size: &str) -> String {
     let (cpu, memory) = size.split_once('/').unwrap_or((size, "?"));
-    format!("fleetd’s computers · {cpu} CPU · {memory} GB")
+    format!("{OURS} · {cpu} CPU · {memory} GB")
 }
 
-/// A provider as a person reads it.
-pub fn provider(name: &str) -> &str {
-    if name == "hosted" || name.split('.').next() == Some(SUPPLIER) { "fleetd’s computers" } else { name }
-}
-
-/// How the hub names who runs fleetd's computers; no person reads it.
-const SUPPLIER: &str = "boat";
+/// Where an agent runs that isn't on a machine of the person's.
+pub const OURS: &str = "fleetd’s computers";
 
 #[cfg(test)]
 mod tests {
@@ -1049,6 +1044,5 @@ mod tests {
         assert_eq!(line.at(STUCK + 60_000).tone, Tone::Warning);
         assert_eq!(branch("fleetd/T12-receipt-dates"), "receipt-dates");
         assert_eq!(branch("topic/x"), "topic/x");
-        assert_eq!(provider("hosted"), "fleetd’s computers");
     }
 }
