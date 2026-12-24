@@ -17,6 +17,12 @@ const KEYS: Record<Other, string> = { gitcafe: "git.cafe", origin: "origin.curso
 const CANT = ["updateBranch", "createBranch", "mergeInto", "revertPull", "turnOffStrict", "scheduledRuns", "workflowRun", "runJobs", "rerunJob", "rerunFailedJobs", "rerunRun", "createRepo"];
 const NO_DIFF = ["diff", "patchId", "patchIdFrom", "commitPatchId"];
 
+/** These hosts read the checks of a commit by its whole id: neither takes a branch's name, as GitHub does. */
+function oid(sha: string): string {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw GhError.failed("invalid commit ID");
+  return sha;
+}
+
 export class HostKit extends Kit {
   readonly repo: string;
   /** The checkout the bot's machine has of it. */
@@ -86,8 +92,8 @@ export class HostKit extends Kit {
   /** The host's client. */
   private client(): HostApi {
     const own: Record<string, unknown> = {
-      checkRuns: async (_r: string, sha: string) => this.checks(sha),
-      allCheckRuns: async (_r: string, sha: string) => this.checks(sha),
+      checkRuns: async (_r: string, sha: string) => this.checks(oid(sha)),
+      allCheckRuns: async (_r: string, sha: string) => this.checks(oid(sha)),
       checkAttempts: async () => {
         throw GhError.failed("the host lists no attempts");
       },
