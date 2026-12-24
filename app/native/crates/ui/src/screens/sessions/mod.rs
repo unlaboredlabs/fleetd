@@ -11,7 +11,6 @@ mod gauge;
 mod hands;
 mod live;
 mod model;
-mod mute;
 mod new;
 mod perf;
 mod phone;

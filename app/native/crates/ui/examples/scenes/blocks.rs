@@ -726,6 +726,40 @@ fn viewer(s: &mut State, at: &str) {
     ui::screens::files::picture::wait(s);
 }
 
+fn simple(s: &mut State) {
+    let mut bots = s.bots.clone();
+    bots.iter_mut().for_each(|b| b.simple = true);
+    s.apply(Event::Bots(bots));
+}
+
+/// The bot's newest message is pinned, and one more.
+fn pinned(s: &mut State) {
+    use link::calls::agents::{Heard, Pin};
+    use link::{json::Json, wire::Wire};
+    s.features.push("chat_find_pins".into());
+    let bot = s.open.clone().expect("a bot");
+    let newest = s
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.seq > 0 && !m.mine)
+        .take(2);
+    let pins = newest.map(|m| {
+        let words = m.parts.first().map_or(&m.text, |p| &p.text);
+        let raw = format!(
+            r#"{{"messageId":{:?},"author":"lead","text":{words:?},"createdAt":"2026-10-19T08:00:00Z",
+            "pinnedAt":"2026-10-19T09:00:00Z","pinnedBy":{{"personId":"sam","name":"Sam Reed"}}}}"#,
+            m.id,
+        );
+        Pin::wire(Json::parse(raw.as_bytes()).expect("JSON")).expect("a pin")
+    });
+    let pins = pins.collect();
+    s.apply(Event::Heard(link::calls::Heard::Agents(Heard::Pins(
+        bot,
+        Ok(pins),
+    ))));
+}
+
 /// One of every block, as today's app draws them in the same report.
 const REPORT: &str = include_str!("report.md");
 
@@ -750,6 +784,18 @@ pub const ALL: &[crate::Scene] = &[
     ("cards", |s| {
         *s = chat(cards);
         answered(s);
+    }),
+    ("pinned", |s| {
+        *s = fixture::load("typical", "storefront");
+        pinned(s);
+    }),
+    ("simple", |s| {
+        *s = chat(blocks);
+        simple(s);
+    }),
+    ("simple-empty", |s| {
+        *s = chat(|_| Vec::new());
+        simple(s);
     }),
     ("blocks", |s| *s = chat(blocks)),
     ("elsewhere", |s| {

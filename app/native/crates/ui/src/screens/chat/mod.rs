@@ -35,6 +35,7 @@ use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
+use super::panel::pins;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -137,6 +138,8 @@ pub(crate) struct Look {
     pub still: bool,
     /// The message at hand is the last one you sent: it says that it went.
     pub sent: bool,
+    /// The bot is a simple one: its work stays out of the chat.
+    pub simple: bool,
 }
 
 const MEASURE: f32 = 720.0;
@@ -292,6 +295,7 @@ pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 pub(crate) fn refresh(s: &mut App) {
     let working = open_bot(s).is_some_and(|b| b.working);
     let waits = beside::look(s);
+    let simple = is_simple(s);
     let chat = &mut s.screens.chat;
     let wake = chat.beside.row();
     // On its own turns (an agent's news) there is nothing of mine to stop.
@@ -299,7 +303,7 @@ pub(crate) fn refresh(s: &mut App) {
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
-    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake);
+    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake, simple);
     if rows != chat.rows {
         let sign = chat.rows.len().wrapping_sub(1);
         let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
@@ -345,6 +349,11 @@ pub(crate) fn stoppable(s: &App) -> Option<&Bot> {
 pub(super) fn open_bot(s: &App) -> Option<&Bot> {
     let open = s.open.as_ref()?;
     s.bots.iter().find(|b| b.id == *open)
+}
+
+/// Its chat is for requests and answers: how its agents work stays out of it.
+fn is_simple(s: &App) -> bool {
+    open_bot(s).is_some_and(|b| b.simple)
 }
 
 fn reply(s: &mut App, quote: Quote, tx: &mut Tx) {
@@ -582,13 +591,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         wide: (pane - 2.0 * PAD).min(MEASURE).floor(),
         still: cx.is_reduced_motion(),
         sent: false,
+        simple: bot.simple,
     };
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
     let empty = blank(s);
+    // Under the bot's name, where the messages leave it room.
+    let pins = pins::capsule(s, cx, pane - 24.0).map(|el| el.absolute(12.0, TOP));
+    let head = if pins.is_some() { TOP + 28.0 } else { TOP };
     let body = if empty {
         nothing_yet(s, bot, &look, cx)
     } else {
-        conversation(s, cx, look, dock)
+        conversation(s, cx, look, head, dock)
     };
     let over = s.screens.chat.over.then(|| dropping(t));
     col()
@@ -600,6 +613,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
+        .children(pins)
         .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
@@ -618,12 +632,12 @@ fn blank(s: &App) -> bool {
     s.screens.chat.heard && s.messages.is_empty() && !s.more
 }
 
-fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
+fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
     super::blocks::minutes(s, cx);
     let day = words::day(look.now);
-    let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits());
+    let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits(), look.simple);
     let build = move |s: &App, i: usize| {
         let chat = &s.screens.chat;
         let Some(&at) = chat.rows.get(i) else {
@@ -711,7 +725,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
-        .scroll_margin(TOP + PAD)
+        .scroll_margin(head + PAD)
         .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
@@ -734,7 +748,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 .w_full()
                 .min_h_frac(1.0)
                 .items_center()
-                .pt(TOP)
+                .pt(head)
                 .pb(dock + PAD)
                 .child(list),
         )
@@ -858,9 +872,18 @@ const STARTERS: [&str; 3] = [
     "Explain how this bot's code is put together.",
 ];
 
+/// What a simple bot is asked.
+const PERSONAL: [&str; 3] =
+    ["Plan a weekend away", "Find a table for two this Friday", "Remind me to call home at six"];
+
 fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
     let t = l.t;
-    let starters = STARTERS.iter().map(|words| {
+    let (starters, says) = if bot.simple {
+        (PERSONAL, format!("How can {} help?", bot.title))
+    } else {
+        (STARTERS, "What would you like to do?".into())
+    };
+    let starters = starters.into_iter().map(|words| {
         row()
             .key(format!("starter.{words}"))
             .w_full()
@@ -875,8 +898,8 @@ fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
             .role("button")
             .label(words.to_string())
             .focusable(true)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.screens.chat.edit = TextEdit::new(*words);
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.screens.chat.edit = TextEdit::new(words);
                 composer::typed(s);
                 tx.focus(composer::FIELD, false);
             })
@@ -889,7 +912,7 @@ fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
             .items_center()
             .child(bubble::face_of(s, l, Some(bot), Mood::Idle, 64.0))
             .child(
-                text("What would you like to do?")
+                text(says)
                     .font(theme::xl().strong())
                     .color(t.text)
                     .mt(20.0)
