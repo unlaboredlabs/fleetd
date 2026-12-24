@@ -1,7 +1,7 @@
 //! The connect form's state: what it shows and when it pairs by itself. No drawing here, so the decisions are tested.
 
-use link::{PROTOCOL, address};
 use link::model::{PairStart, Trouble};
+use link::{PROTOCOL, address};
 use rune::TextEdit;
 
 /// Where `fleetd init` puts a workspace unless told otherwise.
@@ -54,16 +54,21 @@ pub struct Form {
     /// The person typed the address: nothing found later replaces it.
     typed: bool,
     /// The address came from a pairing link, which any web page can open.
-    from_link: bool,
+    by_link: bool,
     /// app-pair.json was already tried: a used code is never sent again when the window comes back to the front.
     tried: bool,
 }
 
 /// How a form opens.
 pub enum Open {
-    FirstRun { note: Option<String> },
+    FirstRun {
+        note: Option<String>,
+    },
     /// The workspace refused the key it had, in its words.
-    Refused { address: String, message: String },
+    Refused {
+        address: String,
+        message: String,
+    },
 }
 
 impl Form {
@@ -99,7 +104,7 @@ impl Form {
             code: TextEdit::new(format_code(code)),
             status: Some("Check this is your workspace, then connect.".into()),
             first_run: self.first_run,
-            from_link: true,
+            by_link: true,
             tried: self.tried,
             ..Self::blank()
         };
@@ -108,7 +113,7 @@ impl Form {
     /// What was found on this computer. True: pair now with the code `fleetd init` left, with no typing.
     pub fn found(&mut self, start: PairStart) -> bool {
         // A link or something typed already says what to do.
-        if !self.code.text.is_empty() || self.busy || self.use_key || self.from_link {
+        if !self.code.text.is_empty() || self.busy || self.use_key || self.by_link {
             return false;
         }
         let left = start.app_pair;
@@ -171,7 +176,7 @@ impl Form {
         match field {
             Field::Address => {
                 self.typed = true;
-                self.from_link = false;
+                self.by_link = false;
             }
             Field::Code => {
                 let (code, caret) = format_code_at(&self.code.text, self.code.focus);
@@ -185,17 +190,17 @@ impl Form {
         }
     }
 
-    pub fn from_link(&self) -> bool {
-        self.from_link
+    pub fn by_link(&self) -> bool {
+        self.by_link
     }
 
     pub fn toggle_key(&mut self) {
         self.use_key = !self.use_key;
         self.error = None;
         // A key is a long-lived secret: never sent to an address a link chose; the person types it.
-        if self.use_key && self.from_link {
+        if self.use_key && self.by_link {
             self.address = TextEdit::new("");
-            self.from_link = false;
+            self.by_link = false;
             self.status = None;
         }
     }
@@ -205,11 +210,18 @@ impl Form {
         let empty = |edit: &TextEdit| edit.text.trim().is_empty();
         if empty(&self.address) {
             let fix = format!("For a workspace on this computer, that's {LOCAL}.");
-            return Some((Field::Address, trouble("Enter your workspace's address.", fix)));
+            return Some((
+                Field::Address,
+                trouble("Enter your workspace's address.", fix),
+            ));
         }
         if let Err(why) = address::typed(&self.address.text) {
             // The refusal that already says how to write one needs no second line.
-            let fix = if why == address::TYPE_ONE { "" } else { address::TYPE_ONE };
+            let fix = if why == address::TYPE_ONE {
+                ""
+            } else {
+                address::TYPE_ONE
+            };
             return Some((Field::Address, trouble(why, fix)));
         }
         if self.use_key && empty(&self.key) {
@@ -269,12 +281,16 @@ fn format_code_at(input: &str, caret: usize) -> (String, usize) {
 pub fn mismatch(protocol: u32, address: &str) -> Trouble {
     if protocol < PROTOCOL {
         trouble(
-            format!("The workspace at {address} runs an older fleetd than this app, so they can't work together."),
+            format!(
+                "The workspace at {address} runs an older fleetd than this app, so they can't work together."
+            ),
             "Update the workspace: run `fleetd update` on it, then connect again.",
         )
     } else {
         trouble(
-            format!("This app is older than the workspace at {address}, so they can't work together."),
+            format!(
+                "This app is older than the workspace at {address}, so they can't work together."
+            ),
             "Update this app, then open it again.",
         )
     }
@@ -290,8 +306,15 @@ mod tests {
 
     fn fresh() -> PairStart {
         PairStart {
-            app_pair: Some(AppPair { hub: HERE.into(), expired: false }),
-            answers: Some(Answers { hub: HERE.into(), protocol: PROTOCOL, ..Answers::default() }),
+            app_pair: Some(AppPair {
+                hub: HERE.into(),
+                expired: false,
+            }),
+            answers: Some(Answers {
+                hub: HERE.into(),
+                protocol: PROTOCOL,
+                ..Answers::default()
+            }),
             ..PairStart::default()
         }
     }
@@ -328,7 +351,10 @@ mod tests {
 
         let mut expired = first_run();
         let old = PairStart {
-            app_pair: Some(AppPair { hub: HERE.into(), expired: true }),
+            app_pair: Some(AppPair {
+                hub: HERE.into(),
+                expired: true,
+            }),
             ..fresh()
         };
         assert!(!expired.found(old));

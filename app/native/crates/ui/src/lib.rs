@@ -24,10 +24,22 @@ pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
 
 /// The whole window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    over(s, cx, screens::view)
+}
+
+/// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
+pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
-    screens::view(s, cx)
+    cx.help_look(theme::help(theme::of(cx)));
+    let page = page(s, cx);
+    // Every element may name its own; one root holds the screen and the open menu over it.
+    rune::col()
+        .w_full()
+        .h_full()
+        .child(page)
+        .children(kit::menu::layer(s, cx))
 }
 
 /// What moves by itself. It asks for its own next wake and never makes the view run again.

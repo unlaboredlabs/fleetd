@@ -2,6 +2,8 @@
 //! or a key. The link does it; here is what a person sees and chooses.
 
 mod form;
+#[cfg(test)]
+mod tests;
 pub mod parts;
 
 use link::address;
@@ -373,7 +375,7 @@ fn staged(
 
 fn lede(cx: &Cx<App>, words: &str) -> El {
     let t = theme::of(cx);
-    parts::centered(&t, words, t.quiet).mt(4.0)
+    parts::centered(t, words, t.quiet).mt(4.0)
 }
 
 fn choices(children: Vec<El>) -> El {
@@ -394,8 +396,8 @@ fn ways(mine: &State, cx: &Cx<App>) -> El {
             .gap(4.0)
             .mb(8.0)
             .role(if quiet { "status" } else { "alert" })
-            .child(parts::centered(&t, &why.message, color))
-            .children(why.fix.as_deref().map(|fix| parts::centered(&t, fix, t.quiet)))
+            .child(parts::centered(t, &why.message, color))
+            .children(why.fix.as_deref().map(|fix| parts::centered(t, fix, t.quiet)))
     });
     let again = if ended.is_some() { "Sign in again" } else { "Sign in" };
     let main = col()
@@ -416,7 +418,7 @@ fn ways(mine: &State, cx: &Cx<App>) -> El {
             .w(232.0),
         )
         .child(
-            text("fleetd hosts your workspace. Agents run on fleetd's computers or your own.")
+            text("fleetd hosts your workspace.\nAgents run on fleetd's computers or your own.")
                 .font(theme::xs())
                 .color(t.quiet)
                 .wrap()
@@ -547,7 +549,7 @@ fn welcome(s: &App, cx: &Cx<App>, cloud: bool) -> El {
             .gap(8.0)
             .child(parts::mark(cx).mb(4.0))
             .child(parts::title(cx, "Welcome to fleetd").align(Align::Center))
-            .child(parts::centered(&t, TAGLINE, t.quiet)),
+            .child(parts::centered(t, TAGLINE, t.quiet)),
     );
     let here = mine.form.setup_here;
     if here {
@@ -584,7 +586,7 @@ fn set_up(s: &App, cx: &Cx<App>) -> El {
         Setup::Not | Setup::Opening => None,
         Setup::Open(terminal) => Some(
             parts::prose(
-                &t,
+                t,
                 &format!("Opened {terminal} with `fleetd init`. Finish setup there; this window connects when it's done."),
                 t.quiet,
             )
@@ -595,7 +597,7 @@ fn set_up(s: &App, cx: &Cx<App>) -> El {
                 .w_full()
                 .gap(8.0)
                 .role("status")
-                .child(parts::prose(&t, &why.message, t.quiet))
+                .child(parts::prose(t, &why.message, t.quiet))
                 .children(
                     why.fix
                         .as_deref()
@@ -605,7 +607,7 @@ fn set_up(s: &App, cx: &Cx<App>) -> El {
     };
     let mut children = vec![
         parts::prose(
-            &t,
+            t,
             "New to fleetd? Setup runs in a terminal and asks a few questions, then this window connects by itself.",
             t.quiet,
         ),
@@ -628,7 +630,7 @@ fn another(s: &App, cx: &Cx<App>) -> El {
     let mut children = vec![
         parts::title(cx, "Add a workspace"),
         parts::prose(
-            &t,
+            t,
             "Pair this app with one more workspace. The one you have stays in the app.",
             t.quiet,
         ),
@@ -654,15 +656,15 @@ fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
     let form = &mine.form;
     let mut out = Vec::new();
     // Its address reads as fleetd's own, so the form says whose it may be.
-    if form.from_link() && address::typed(&form.address.text).is_ok_and(|o| o.host.ends_with(".fleetd.dev")) {
+    if form.by_link() && address::typed(&form.address.text).is_ok_and(|o| o.host.ends_with(".fleetd.dev")) {
         out.push(parts::prose(
-            &t,
+            t,
             "This is a fleetd cloud workspace. Anyone can make one, so join only if you know who sent you this link.",
             t.text,
         ));
     }
-    out.extend(form.notice.as_deref().map(|line| parts::prose(&t, line, t.text)));
-    out.extend(form.status.as_deref().map(|line| parts::prose(&t, line, t.quiet).role("status")));
+    out.extend(form.notice.as_deref().map(|line| parts::prose(t, line, t.text)));
+    out.extend(form.status.as_deref().map(|line| parts::prose(t, line, t.quiet).role("status")));
 
     let hint = if form.setup_here { "http://your-workspace:4790" } else { form::LOCAL };
     let mut fields = col().w_full().gap(12.0).child(
@@ -713,7 +715,7 @@ fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
         col()
             .w_full()
             .gap(8.0)
-            .child(parts::prose(&t, line, t.quiet))
+            .child(parts::prose(t, line, t.quiet))
             .child(parts::command(s, cx, key, command)),
     );
     let other = if form.use_key { "Use a pairing code instead" } else { "Use a key instead" };

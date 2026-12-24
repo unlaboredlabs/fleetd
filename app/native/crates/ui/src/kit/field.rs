@@ -53,7 +53,7 @@ pub fn field(
 impl Field {
     /// For addresses, codes and keys.
     pub fn mono(mut self) -> Self {
-        self.input = self.input.font(theme::xs().mono());
+        self.input = self.input.font(theme::xs().mono().lh(20.0));
         self
     }
 
@@ -109,6 +109,8 @@ impl Field {
             .w_full()
             .h(36.0)
             .px(12.0)
+            // A line of 20 in the middle of the 36.
+            .py(8.0)
             .radius(10.0)
             .fill(t.field_bg)
             .border(1.0, border)

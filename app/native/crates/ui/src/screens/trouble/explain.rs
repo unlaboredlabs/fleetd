@@ -49,7 +49,10 @@ fn on_tailnet(host: &str) -> bool {
 /// `cloud`: a fleetd cloud workspace has no machine, address or port of the person's own to check.
 pub fn explain(hub: &str, cloud: bool, cause: &Cause) -> Words {
     let words = own(host(hub), cause);
-    let said = ["The workspace is restarting", "The workspace closed the connection"];
+    let said = [
+        "The workspace is restarting",
+        "The workspace closed the connection",
+    ];
     if !cloud || said.iter().any(|s| words.reason.starts_with(s)) {
         return words;
     }
@@ -77,7 +80,11 @@ fn own(host: &str, cause: &Cause) -> Words {
             format!("Nothing is listening at {host}"),
             format!(
                 "Start the workspace on that machine (`fleetd doctor` there says why it's down){}",
-                if known { "." } else { ", or check the address and port." }
+                if known {
+                    "."
+                } else {
+                    ", or check the address and port."
+                }
             ),
         ),
         Why::NotFound => say(
@@ -94,7 +101,9 @@ fn own(host: &str, cause: &Cause) -> Words {
         Why::NoRoute => unreachable(host, "no route to it"),
         Why::Reset => say(
             format!("{host} cut the connection"),
-            format!("The workspace may have restarted, or a proxy or firewall is dropping it. {RECONNECTS}"),
+            format!(
+                "The workspace may have restarted, or a proxy or firewall is dropping it. {RECONNECTS}"
+            ),
         ),
         Why::Tls(why) => say(
             format!("The secure connection to {host} failed ({why})"),
@@ -116,7 +125,10 @@ fn own(host: &str, cause: &Cause) -> Words {
             format!("{host} answered, but not as a fleetd workspace (HTTP {status})"),
             "Check the address and port. If it is your workspace, update it with `fleetd update` on that machine.",
         ),
-        Why::Closed { code: 1001 | 1012, reason } => say(
+        Why::Closed {
+            code: 1001 | 1012,
+            reason,
+        } => say(
             if reason.starts_with("updating to ") {
                 "The workspace is restarting into a new build"
             } else {
@@ -141,7 +153,11 @@ fn own(host: &str, cause: &Cause) -> Words {
             format!("Can't connect to {host}: {}", bare(why)),
             format!(
                 "Check the workspace is running (`fleetd doctor` on the workspace){}",
-                if known { "." } else { " and the address is right." }
+                if known {
+                    "."
+                } else {
+                    " and the address is right."
+                }
             ),
         ),
         Why::Silent => say(
@@ -187,7 +203,14 @@ mod tests {
     use super::*;
 
     fn first(hub: &str, why: Why) -> Words {
-        explain(hub, false, &Cause { why, ..Cause::default() })
+        explain(
+            hub,
+            false,
+            &Cause {
+                why,
+                ..Cause::default()
+            },
+        )
     }
 
     #[test]
@@ -196,7 +219,11 @@ mod tests {
         let new = first(hub, Why::Refused);
         assert_eq!(new.reason, "Nothing is listening at devbox:4790");
         assert!(new.fix.contains("check the address"));
-        let known = Cause { why: Why::Refused, known: true, was_open: false };
+        let known = Cause {
+            why: Why::Refused,
+            known: true,
+            was_open: false,
+        };
         assert!(!explain(hub, false, &known).fix.contains("address"));
         for (hub, tailscale) in [
             ("http://100.64.0.1:4790", true),
@@ -204,18 +231,37 @@ mod tests {
             ("https://hub.example.ts.net", true),
             ("http://[::1]:4790", false),
         ] {
-            assert_eq!(first(hub, Why::TimedOut).fix.contains("Tailscale"), tailscale, "{hub}");
+            assert_eq!(
+                first(hub, Why::TimedOut).fix.contains("Tailscale"),
+                tailscale,
+                "{hub}"
+            );
         }
     }
 
     #[test]
     fn the_cloud_never_sends_a_person_to_a_machine_they_dont_have() {
-        let cloud = |why| explain("https://acme.example.com", true, &Cause { why, ..Cause::default() });
+        let cloud = |why| {
+            explain(
+                "https://acme.example.com",
+                true,
+                &Cause {
+                    why,
+                    ..Cause::default()
+                },
+            )
+        };
         for why in [Why::Refused, Why::TimedOut, Why::Http(502), Why::Silent] {
             let words = cloud(why);
             assert!(!words.fix.contains("doctor") && words.fix.contains("status.fleetd.dev"));
         }
-        let restart = cloud(Why::Closed { code: 1012, reason: "updating to 1.2.3".into() });
-        assert_eq!(restart.reason, "The workspace is restarting into a new build");
+        let restart = cloud(Why::Closed {
+            code: 1012,
+            reason: "updating to 1.2.3".into(),
+        });
+        assert_eq!(
+            restart.reason,
+            "The workspace is restarting into a new build"
+        );
     }
 }

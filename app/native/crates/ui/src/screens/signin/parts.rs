@@ -1,7 +1,7 @@
 //! What the sign-in and the trouble screens are built from.
 
 use link::model::Trouble;
-use rune::{Align, Color, Cx, El, ScrollSpec, Shape, Span, Tx, canvas, col, hairline, rich, row, text};
+use rune::{Align, Color, Cx, El, ScrollSpec, Shape, Tx, canvas, col, hairline, row, text};
 
 use crate::State;
 use crate::icons::{self, icon};
@@ -39,13 +39,7 @@ pub fn page(cx: &Cx<State>, key: &str, children: Vec<El>) -> El {
 /// A centred column hung from the top, so the face and the title stay where they are from one step to the next.
 pub fn stage(cx: &Cx<State>, key: &str, children: Vec<El>) -> El {
     let top = (cx.window_height() * 0.17).clamp(32.0, 200.0);
-    sheet(
-        cx,
-        key,
-        420.0,
-        top,
-        col().items_center().children(children),
-    )
+    sheet(cx, key, 420.0, top, col().items_center().children(children))
 }
 
 pub fn title(cx: &Cx<State>, words: impl Into<String>) -> El {
@@ -59,22 +53,7 @@ pub fn title(cx: &Cx<State>, words: impl Into<String>) -> El {
 
 /// A sentence with its `commands` set as code rather than in backticks.
 pub fn prose(t: &Theme, words: &str, color: Color) -> El {
-    let mut plain = String::with_capacity(words.len());
-    let mut spans = Vec::new();
-    let parts: Vec<&str> = words.split('`').collect();
-    for (i, part) in parts.iter().enumerate() {
-        let start = plain.len();
-        plain.push_str(part);
-        if i % 2 == 1 && i + 1 < parts.len() {
-            let mut code = Span::new(start, plain.len()).mono().size(13.0);
-            code.bg = Some(t.selected);
-            code.bg_pad = 3.0;
-            spans.push(code);
-        }
-    }
-    rich(plain, spans)
-        .font(theme::md())
-        .color(color)
+    kit::said(t, words, theme::md(), color)
         .wrap()
         .wrap_anywhere()
         .selectable(true)
@@ -88,8 +67,11 @@ pub fn centered(t: &Theme, words: &str, color: Color) -> El {
 pub fn failure(cx: &Cx<State>, trouble: &Trouble) -> El {
     let t = theme::of(cx);
     row()
+        .key("failure")
         .w_full()
         .role("alert")
+        // It comes under what was pressed, which at the smallest window is below the edge.
+        .on_mount(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("failure"))
         .child(col().w(2.0).radius(1.0).fill(t.border))
         .child(
             col()
@@ -97,8 +79,8 @@ pub fn failure(cx: &Cx<State>, trouble: &Trouble) -> El {
                 .min_w(0.0)
                 .pl(12.0)
                 .gap(4.0)
-                .child(prose(&t, &trouble.message, t.danger))
-                .children(trouble.fix.as_deref().map(|fix| prose(&t, fix, t.text))),
+                .child(prose(t, &trouble.message, t.danger))
+                .children(trouble.fix.as_deref().map(|fix| prose(t, fix, t.text))),
         )
 }
 
@@ -171,7 +153,10 @@ pub fn mark(cx: &Cx<State>) -> El {
         .a11y_hidden()
         .child(
             canvas(shape)
-                .absolute((5.05 - 100.0) * SIZE / 824.0, (111.91 - 100.0) * SIZE / 824.0)
+                .absolute(
+                    (5.05 - 100.0) * SIZE / 824.0,
+                    (111.91 - 100.0) * SIZE / 824.0,
+                )
                 .w(100.0 * UNIT)
                 .h(100.0 * UNIT),
         )

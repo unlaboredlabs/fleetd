@@ -8,18 +8,25 @@ use rune::{App, AppSpec, Cx, El};
 use ui::State;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if parts::ON.with(std::cell::Cell::get) {
-        return parts::view(cx);
+    match parts::ON.get() {
+        "" => ui::view(s, cx),
+        part => ui::over(s, cx, |s, cx| parts::view(part, s, cx)),
     }
-    ui::view(s, cx)
 }
+
+const PARTS: &[(&str, fn(&mut State))] = &[
+    ("parts", |_| parts::ON.set("parts")),
+    ("menu", parts::menu),
+    ("page", |_| parts::ON.set("menu")),
+    ("dialog", |_| parts::ON.set("dialog")),
+];
 
 fn main() {
     App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(ui::poll),
-        scenes: [&[("parts", (|_| parts::ON.set(true)) as fn(&mut State))], getting_in::ALL].concat().leak(),
+        scenes: [PARTS, getting_in::ALL].concat().leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
     .run();

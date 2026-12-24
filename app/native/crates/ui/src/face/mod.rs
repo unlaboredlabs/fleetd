@@ -75,7 +75,11 @@ pub fn color_named(name: &str) -> &'static str {
         "sage" => "green",
         other => other,
     };
-    COLORS.iter().find(|c| **c == name).copied().unwrap_or("grey")
+    COLORS
+        .iter()
+        .find(|c| **c == name)
+        .copied()
+        .unwrap_or("grey")
 }
 
 /// A body's and its eyes' colours, and how strongly the eyes can glow.
@@ -301,7 +305,11 @@ impl Stage {
             last: (0, 0),
         });
         if now >= turn.at {
-            let others: Vec<Key> = waiting.iter().filter(|k| **k != turn.last).copied().collect();
+            let others: Vec<Key> = waiting
+                .iter()
+                .filter(|k| **k != turn.last)
+                .copied()
+                .collect();
             let from = if others.is_empty() { &waiting } else { &others };
             let key = from[(turn.random.next() * from.len() as f64) as usize % from.len()];
             turn.last = key;
@@ -327,7 +335,9 @@ impl Member {
         let mut eye = Vec::new();
         for side in [-1.0, 1.0] {
             rig.eye(side, &mut eye);
-            eye.iter().step_by(2).for_each(|p| out.extend(place(m, *p, k)));
+            eye.iter()
+                .step_by(2)
+                .for_each(|p| out.extend(place(m, *p, k)));
         }
         for p in [[50.0, 22.0], [14.5, 60.0], [85.5, 60.0], [50.0, 85.0]] {
             out.extend(place(m, p, k));
@@ -343,7 +353,11 @@ impl Member {
             return f64::INFINITY;
         }
         // In points: about what today's app waits for at two pixels a point.
-        let (far, fade) = if rig.solo { (0.125, 0.01) } else { (0.42, 0.04) };
+        let (far, fade) = if rig.solo {
+            (0.125, 0.01)
+        } else {
+            (0.42, 0.04)
+        };
         let light = now.len() - 2;
         now.iter()
             .zip(&self.drawn)
@@ -390,7 +404,11 @@ impl Member {
                 if light > 0.001 {
                     for step in 1..=4 {
                         let ring: Vec<_> = points.iter().chain(&points[..1]).copied().collect();
-                        shape = shape.stroke(ring, step as f32 * 2.2 * k as f32, eyes.alpha(light * 0.22));
+                        shape = shape.stroke(
+                            ring,
+                            step as f32 * 2.2 * k as f32,
+                            eyes.alpha(light * 0.22),
+                        );
                     }
                 }
                 shape = shape.fill(points, eye_color);
@@ -419,7 +437,10 @@ fn outline(name: &str, steps: usize) -> Vec<[f64; 2]> {
             let t = s as f64 / steps as f64;
             let u = 1.0 - t;
             let at = |i: usize| {
-                u * u * u * a[i] + 3.0 * u * u * t * b[i] + 3.0 * u * t * t * c[i] + t * t * t * d[i]
+                u * u * u * a[i]
+                    + 3.0 * u * u * t * b[i]
+                    + 3.0 * u * t * t * c[i]
+                    + t * t * t * d[i]
             };
             out.push([at(0), at(1)]);
         }

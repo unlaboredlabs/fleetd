@@ -302,7 +302,7 @@ pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
                         .build(),
                 ),
         )
-        .child(parts::prose(&t, &words.fix, t.quiet).font(theme::xs())),
+        .child(parts::prose(t, &words.fix, t.quiet).font(theme::xs())),
     )
 }
 
