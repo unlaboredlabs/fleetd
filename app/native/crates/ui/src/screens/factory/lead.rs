@@ -2,16 +2,17 @@
 //! week, across both plots.
 
 use link::calls::factory::Figures;
-use rune::{Cursor, El, Key, KeyEvent, PointerEvent, Shape, Tx, col, el, row, text};
+use rune::{El, Shape, Tx, col, el, row, text};
 
-use super::parts::{Figure, Line, Paper, Tick, dot, head, linkish, quiet, say, summary, tick, xs};
+use super::Dialog;
+use super::parts::{
+    Figure, Line, Paper, Reads, Tick, dot, head, linkish, quiet, reads, say, summary, tick, xs,
+};
 use super::plot::{self, Axis, Plot, Slots};
 use super::requests::took;
 use super::trend::{self, Times};
-use super::{Dialog, Over};
 use crate::State as App;
 use crate::screens::time::format::{day_label, ms, stamp_year, year};
-use crate::theme::radius;
 
 pub const KEY: &str = "factory.lead";
 const LEFT: f32 = 58.0;
@@ -355,12 +356,6 @@ pub fn view(p: &Paper) -> El {
             foot + 15.5,
         ));
     }
-    let point = move |i: usize| Over {
-        chart: KEY,
-        at: i,
-        x: slots.at(i),
-        y: TOP - 16.0,
-    };
     let hovering = move |x: f32, y: f32| {
         (x >= LEFT && x < LEFT + slots.long && y < foot)
             .then(|| slots.under(x))
@@ -374,71 +369,17 @@ pub fn view(p: &Paper) -> El {
             .join(". ")
     });
     let each = if page.weekly { "week" } else { "day" };
-    let body = body
-        .key(KEY)
-        .role("group")
-        .label(spoken.unwrap_or_else(|| {
+    let how = Reads {
+        key: KEY,
+        n,
+        label: spoken.unwrap_or_else(|| {
             format!("Order to merge by {each}. Arrow keys go through them, Enter lists one.")
-        }))
-        .focusable(true)
-        .focus_ring(2.0, 2.0, t.focus)
-        .radius(radius::XS)
-        .cursor(if over.is_some() {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .on_pointer_move_local(move |s: &mut App, e: PointerEvent, _: &mut Tx| {
-            s.screens.factory.point(KEY, hovering(e.x, e.y).map(point));
-        })
-        .on_hover_change(|s: &mut App, on: bool, _: &mut Tx| {
-            if !on {
-                s.screens.factory.point(KEY, None);
-            }
-        })
-        .on_focus_change(|s: &mut App, on: bool, _: &mut Tx| {
-            if !on {
-                s.screens.factory.point(KEY, None);
-            }
-        })
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            let over = s
-                .screens
-                .factory
-                .over
-                .as_ref()
-                .filter(|o| o.chart == KEY)
-                .map(|o| o.at);
-            if let Some(i) = over {
-                super::pick(s, i, tx);
-            }
-        })
-        .on_key(move |s: &mut App, e: &KeyEvent, tx: &mut Tx| {
-            let at = s
-                .screens
-                .factory
-                .over
-                .as_ref()
-                .filter(|o| o.chart == KEY)
-                .map(|o| o.at);
-            let from = at.or(s.screens.factory.picked);
-            let to = match e.key {
-                Key::Escape if at.is_some() || s.screens.factory.picked.is_some() => {
-                    s.screens.factory.point(KEY, None);
-                    if let Some(i) = s.screens.factory.picked {
-                        super::pick(s, i, tx);
-                    }
-                    return true;
-                }
-                Key::Left => from.map_or(n.saturating_sub(1), |i| i.saturating_sub(1)),
-                Key::Right => from.map_or(0, |i| (i + 1).min(n.saturating_sub(1))),
-                Key::Home => 0,
-                Key::End => n.saturating_sub(1),
-                _ => return false,
-            };
-            s.screens.factory.point(KEY, Some(point(to)));
-            true
-        });
+        }),
+        picks: true,
+    };
+    let body = reads(body, t, over, how, hovering, move |i| {
+        [slots.at(i), TOP - 16.0]
+    });
 
     let mut out = col().w_full().gap(12.0).children(top(p));
     if !g.timed {
@@ -489,7 +430,7 @@ fn note(p: &Paper, root: bool, each: &str) -> El {
     if page.trend.iter().flatten().any(|b| (1..10).contains(&b.n)) {
         words.push_str(" · Under 10 changes, p90 marks the slowest.");
     }
-    line.child(quiet(t, words))
+    line.child(quiet(t, words).max_w(p.wide))
 }
 
 /// How the times are counted, for the dialog.
