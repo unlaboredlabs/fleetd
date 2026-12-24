@@ -580,6 +580,7 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
         .icon(if hidden { &icons::EYE } else { &icons::EYE_OFF })
         .into(),
     );
+    out.extend(crate::screens::newbot::manage::items(s, id));
     if chat::stoppable(s).is_some_and(|b| b.id == *id) {
         out.push(Item::Line);
         out.push(

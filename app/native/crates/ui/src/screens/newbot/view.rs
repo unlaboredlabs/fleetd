@@ -232,7 +232,7 @@ fn merges(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
         .on_press(toggle)
         .role("none")
         .child(text(label).font(theme::md()).color(t.text))
-        .child(text(what).font(theme::md()).color(t.quiet).wrap());
+        .child(text(what).font(theme::sm()).color(t.quiet).wrap());
     let switch = kit::switch(cx, "newbot.merges", label, form.merges, false, toggle);
     row().w_full().gap(8.0).pb(8.0).items_start().child(switch.mt(1.0)).child(words)
 }
@@ -442,7 +442,7 @@ fn found(t: &'static Theme, pick: &Pick, at: usize, on: bool) -> El {
 
 fn failed(cx: &Cx<App>, t: &'static Theme, message: &str, fix: Option<&str>) -> Vec<El> {
     let said = |words: &str, color| kit::said(t, words, theme::md(), color).wrap().px(8.0).pb(8.0);
-    let body = body(cx).role("alert").child(said(message, t.text));
+    let body = body(cx).key("newbot.failed").role("alert").child(said(message, t.text));
     let body = body.children(fix.map(|f| said(f, t.quiet)));
     let back = |s: &mut App, _: &mut Tx| super::back(s);
     let back = kit::button(cx, "newbot.back", "Back", Kind::Primary, back).build();

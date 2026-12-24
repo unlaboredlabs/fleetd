@@ -7,7 +7,6 @@ pub mod manage;
 mod view;
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use link::calls::dropped::{self, Dropped};
 use link::calls::projects::{Act, Ask, Found, Heard, Host, Known, Step, Use};
@@ -17,9 +16,8 @@ use rune::{Cx, El, TextEdit, Tx};
 
 use self::discovery::{Block, Finds, Repo, Search};
 use self::flow::{First, Flow, Phase, Row};
-use super::palette::Group;
 use super::settings::{self, Page};
-use super::{Offer, Part, Place};
+use super::{Part, Place};
 use crate::State as App;
 use crate::commands::{Command, On};
 use crate::kit::Toast;
@@ -90,7 +88,8 @@ struct Prefill {
 }
 
 impl Part for State {
-    fn tick(s: &mut App, _: f64, _: &mut Tx) -> bool {
+    fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+        manage::copies(s, tx);
         let mine = &mut s.screens.newbot;
         // A machine that came back changes what can be picked.
         let mut again = false;
@@ -138,20 +137,6 @@ impl Part for State {
 
     fn go(s: &mut App, _: Place, _: &mut Tx) {
         open(s, None);
-    }
-
-    fn offers(s: &App) -> Vec<Offer> {
-        let new = Offer {
-            id: "go:projects.add".into(),
-            title: "New bot…".into(),
-            detail: "Start a chat with its own lead: in a new folder, a git repo copied onto a machine, or a folder \
-                     already on one"
-                .into(),
-            group: Group::Actions,
-            also: &["add bot", "new", "clone", "repo", "github", "folder"],
-            run: Rc::new(|s, _| open(s, None)),
-        };
-        if can(s) { vec![new] } else { Vec::new() }
     }
 }
 
@@ -228,10 +213,7 @@ impl State {
 
     /// The machine its first folder is on.
     fn picked(&self) -> Option<&str> {
-        match flow::own(&self.form.repos)? {
-            Repo::Folder { machine, .. } => machine.as_deref(),
-            Repo::Clone(_) => None,
-        }
+        flow::own(&self.form.repos)?.machine()
     }
 
     fn search(&mut self) {
@@ -495,6 +477,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         }
         Heard::Made(out) => made(s, out),
         Heard::Step { bot, key, step: at } => step(s, &bot, &key, at),
+        Heard::Path(out) => manage::path(s, out),
         Heard::Holds { bot, holds } => manage::holds(s, &bot, holds),
         Heard::Did { bot, act, out } => match (act, out) {
             (Act::Merges, Ok(())) => {}

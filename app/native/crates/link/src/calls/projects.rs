@@ -202,6 +202,8 @@ pub enum Ask {
     Rename(BotId, String),
     /// Into the archive, or out of it.
     Archive(BotId, bool),
+    /// Where its folder is, to be copied.
+    Path(BotId),
     /// What its end would take with it.
     Holds(BotId),
     /// Its end; `folder`: its folder too.
@@ -228,6 +230,7 @@ pub enum Heard {
         key: String,
         step: Step,
     },
+    Path(Result<String, Trouble>),
     Holds {
         bot: BotId,
         holds: Result<Holds, Trouble>,
@@ -297,6 +300,7 @@ pub enum Tag {
     Info,
     Found,
     Bots,
+    Path,
     Apps { cloud: bool },
     Host,
     Made,
@@ -502,6 +506,11 @@ impl super::Area for Area {
                 let act = if archived { Act::Archived } else { Act::Back };
                 at(desk, "project_archive", &input, Tag::Did(bot, act));
             }
+            Ask::Path(bot) => {
+                // The workspace knows it; the machine needn't be asked, or be on.
+                let input = of(&bot).bool("machine", false).end();
+                at(desk, "project_settings_get", &input, Tag::Path);
+            }
             Ask::Holds(bot) => {
                 let input = id_json(&bot);
                 at(desk, "project_settings_get", &input, Tag::Settings(bot));
@@ -533,6 +542,9 @@ impl super::Area for Area {
                 if let Ok(got) = read::<Listed>(answer) {
                     desk.say(Heard::Bots(got.bots));
                 }
+            }
+            Tag::Path => {
+                desk.say(Heard::Path(read::<SettingsOut>(answer).map(|out| out.settings.root)));
             }
             Tag::Apps { cloud } => {
                 let mut apps = read::<Apps>(answer).map(|a| a.apps).unwrap_or_default();
@@ -763,6 +775,20 @@ mod tests {
 
     fn event(t: &mut Trial<Area>, kind: &str, data: &str) {
         t.event(&format!(r#"{{"type":"project.{kind}","data":{data}}}"#));
+    }
+
+    #[test]
+    fn a_bots_path_is_read_without_waking_its_machine() {
+        let mut t = Trial::<Area>::default();
+        t.ask(Ask::Path(bot()));
+        let asked = t.answer("project_settings_get", r#"{"settings":{"workspaceRoot":"/src/shop"}}"#);
+        assert_eq!(asked, r#"{"machineId":"devbox","projectId":"shop","machine":false}"#);
+        t.ask(Ask::Path(bot()));
+        t.refuse("project_settings_get", CallError::offline());
+        assert!(matches!(
+            &t.table.said[..],
+            [Heard::Path(Ok(path)), Heard::Path(Err(_))] if path == "/src/shop"
+        ));
     }
 
     #[test]

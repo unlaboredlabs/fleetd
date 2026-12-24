@@ -1,0 +1,105 @@
+// Today's app at the same steps, sizes and data as setup.ts, for pictures side by side.
+//
+//   (in app/desktop) pnpm fixtures && pnpm qa:build
+//   QA_SCALE=2 node app/native/qa/setup-today.mts <out> [light|dark] [wide|narrow] [step…]
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { write } from "./setup-data.mts";
+
+const [dir, theme = "light", width = "wide", ...only] = process.argv.slice(2);
+if (!dir) throw new Error("setup-today.mts <out> [light|dark] [wide|narrow] [step…]");
+const out = resolve(dir);
+mkdirSync(out, { recursive: true });
+const desktop = resolve(import.meta.dirname, "../../desktop");
+process.env.FLEETD_CHECK_FIXTURES = join(out, "data");
+const { launch } = (await import(pathToFileURL(join(desktop, "qa/harness.ts")).href)) as typeof import("../../desktop/qa/harness.ts");
+type Page = Awaited<ReturnType<typeof launch>>["page"];
+const size = width === "narrow" ? { width: 900, height: 600 } : { width: 1280, height: 800 };
+const scale = Number(process.env.QA_SCALE ?? "1");
+
+type Step = (page: Page, snap: (name: string) => Promise<void>) => Promise<void>;
+const go = (page: Page, route: string) => page.evaluate((to) => void (location.hash = to), route);
+
+const steps: Record<string, [fixture: string, Step]> = {
+  newbot: [
+    "typical",
+    async (page, snap) => {
+      await go(page, "#/projects/add");
+      await page.getByRole("textbox", { name: "Name" }).waitFor();
+      await snap("newbot-open");
+      await page.getByRole("button", { name: "Add a repo" }).click();
+      await page.getByRole("option").first().waitFor();
+      await snap("newbot-found");
+      await page.keyboard.type("ledger");
+      await snap("newbot-typed");
+      await page.keyboard.press("Enter");
+      await page.getByRole("textbox", { name: "Name" }).fill("Checkout");
+      await snap("newbot-repos");
+    },
+  ],
+  manage: [
+    "bot-unsaved",
+    async (page, snap) => {
+      // Its sidebar hides itself in a narrow window.
+      if (width === "narrow") await page.keyboard.press("Control+b");
+      const row = page.locator("nav, aside, body").getByText("storefront", { exact: true }).first();
+      await row.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Rename…" }).waitFor();
+      await snap("bot-menu");
+      await page.getByRole("menuitem", { name: "Rename…" }).click();
+      await page.getByRole("dialog").getByRole("textbox").waitFor();
+      await snap("bot-rename");
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await row.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Delete…" }).click();
+      await page.getByRole("dialog").getByRole("checkbox").waitFor();
+      await snap("bot-delete");
+      await page.getByRole("dialog").getByRole("checkbox").click();
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.getByText("storefront deleted").waitFor();
+      await snap("bot-deleted");
+    },
+  ],
+  making: [
+    "projects-cloning",
+    async (page, snap) => {
+      await go(page, "#/projects/add");
+      await page.getByRole("textbox", { name: "Name" }).fill("Checkout");
+      for (const repo of ["acme/checkout-v2", "acme/ledger-ui"]) {
+        await page.getByRole("button", { name: "Add a repo" }).click();
+        await page.getByRole("combobox", { name: "Repo to add" }).fill(repo);
+        await page.keyboard.press("Enter");
+        await page.getByRole("combobox", { name: "Repo to add" }).waitFor({ state: "detached" });
+      }
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await page.locator('[role="progressbar"][aria-valuenow="42"]').waitFor();
+      await snap("newbot-making");
+    },
+  ],
+};
+
+const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));
+write(join(out, "data"), wanted.map(([, [fixture]]) => fixture));
+// One at a time: a fixture's timed frames run from the launch.
+for (const [name, [fixture, step]] of wanted) {
+  const app = await launch(fixture as never);
+  app.page.setDefaultTimeout(12_000);
+  try {
+    await app.app.evaluate(({ nativeTheme }, to) => void (nativeTheme.themeSource = to), theme as "light" | "dark");
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: scale, mobile: false });
+    await app.page.emulateMedia({ colorScheme: theme as "light" | "dark", reducedMotion: "reduce" });
+    await step(app.page, async (shot) => {
+      await app.page.waitForTimeout(400);
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(out, `${shot}-${theme}-${width}-today.png`), Buffer.from(data, "base64"));
+    });
+  } catch (error) {
+    console.log(`${name}: ${String(error).split("\n").slice(0, 6).join("\n")}`);
+    process.exitCode = 1;
+  } finally {
+    await app.close();
+  }
+}

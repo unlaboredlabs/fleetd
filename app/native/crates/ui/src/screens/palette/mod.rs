@@ -201,7 +201,9 @@ fn items(s: &State) -> Vec<Item> {
     );
     command(C::AgentTime, GoTo, about, &["timeline", "slow"], false);
     command(C::Settings, GoTo, "", &["preferences"], false);
-    command(C::NewBot, Actions, "", &["add", "project"], false);
+    let new = "In a new folder, a git repo copied onto a machine, or a folder already on one";
+    let also = ["add bot", "project", "clone", "repo", "github", "folder"];
+    command(C::NewBot, Actions, new, &also, false);
     command(C::FocusComposer, Actions, "", &["write", "message"], true);
     command(C::Attach, Actions, "", &["upload", "image"], false);
     command(C::Find, Actions, "", &["search"], false);

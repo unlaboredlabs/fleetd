@@ -51,6 +51,14 @@ impl Repo {
         }
     }
 
+    /// Which machine a folder is on, once that is known.
+    pub fn machine(&self) -> Option<&str> {
+        match self {
+            Repo::Clone(_) => None,
+            Repo::Folder { machine, .. } => machine.as_deref(),
+        }
+    }
+
     pub fn shown(&self) -> String {
         match self {
             Repo::Clone(repo) => repo::text(repo),
@@ -154,6 +162,8 @@ impl Finds {
             }
         };
         let places: Vec<_> = answer.machines.iter().filter(|m| home(&m.machine)).collect();
+        // One path can be there on two machines, so with more than one each folder says where it is.
+        let several = places.iter().filter(|p| p.repos.iter().any(|f| f.project.is_none())).count() > 1;
         for place in &places {
             let online = one(&place.machine).map_or(place.online, on);
             // What was said of a machine that was offline then is old once it is back.
@@ -174,7 +184,11 @@ impl Finds {
                 out.found.push(Find {
                     name: folder.name.clone(),
                     about,
-                    detail: tilde(&folder.path),
+                    detail: if several {
+                        format!("{} on {}", tilde(&folder.path), name(&place.machine))
+                    } else {
+                        tilde(&folder.path)
+                    },
                     repo: Repo::Folder {
                         path: folder.path.clone(),
                         machine: Some(place.machine.clone()),
@@ -381,8 +395,8 @@ pub fn search(text: &str, finds: Option<&Finds>, taken: &[Repo]) -> Search {
             if list.len() > MOST + taken.len() {
                 break;
             }
-            let key = f.repo.key();
-            if list.iter().any(|p| p.repo.key() == key) {
+            let same = |r: &Repo| r.key() == f.repo.key() && r.machine() == f.repo.machine();
+            if list.iter().any(|p| same(&p.repo)) {
                 continue;
             }
             let name = match &f.repo {
@@ -651,6 +665,19 @@ mod tests {
         assert_eq!(rows("aldgr", &[]), [row("acme/ledger", "checked out on devbox")]);
         let taken = [Repo::Clone("Acme/Checkout".into())];
         assert!(!rows("", &taken).contains(&row("acme/checkout", "The till")));
+    }
+
+    #[test]
+    fn a_folder_on_two_machines_is_there_twice_and_says_where() {
+        let mut two = found().unwrap();
+        two.machines[2] = place("spare", true, vec![folder("notes", None, None)]);
+        let machines = [machine("devbox", "online"), machine("spare", "online")];
+        let list = search("notes", Some(&Finds::new(&Ok(two), &[], &machines)), &[]).list;
+        let says: Vec<_> = list.iter().map(|p| (&*p.detail, p.repo.machine())).collect();
+        assert_eq!(
+            says,
+            [("~/src/notes on devbox", Some("devbox")), ("~/src/notes on spare", Some("spare"))]
+        );
     }
 
     #[test]

@@ -9,8 +9,11 @@ use rune::{Cx, El, TextEdit, Tx, col, text};
 use super::discovery::problem;
 use super::{Prefill, ask, name_problem};
 use crate::State as App;
+use crate::icons;
 use crate::kit::field::field;
+use crate::kit::menu::{Item, item};
 use crate::kit::{self, Dialog, Kind, Toast};
+use crate::screens::settings::{self, Page};
 use crate::theme;
 
 #[derive(Default)]
@@ -18,6 +21,8 @@ pub struct State {
     asks: Option<Dialogs>,
     /// The name being typed; it needs a place that is always there.
     name: TextEdit,
+    /// A folder's path on its way to the clipboard, which only a turn of the window reaches.
+    copies: Option<String>,
 }
 
 struct Dialogs {
@@ -82,6 +87,43 @@ pub fn remove(s: &mut App, bot: &BotId) {
 pub fn archive(s: &mut App, bot: &BotId, away: bool) {
     s.menu = None;
     ask(s, Ask::Archive(bot.clone(), away));
+}
+
+/// The rows of a bot's menu, after its place in the list.
+pub fn items(s: &App, bot: &BotId) -> Vec<Item> {
+    let does = |words: &str, icon, run: fn(&mut App, &BotId)| {
+        let bot = bot.clone();
+        item(words, move |s, _| run(s, &bot)).icon(icon)
+    };
+    let to_settings = |s: &mut App, bot: &BotId| settings::open_bot(s, bot.clone(), Page::Bot);
+    let mut out: Vec<Item> = vec![
+        does("Rename…", &icons::PENCIL, rename).into(),
+        does("Open settings", &icons::SETTINGS, to_settings).into(),
+        does("Copy path", &icons::COPY, |s, bot| ask(s, Ask::Path(bot.clone()))).into(),
+        Item::Line,
+        does("Archive", &icons::ARCHIVE, |s, bot| archive(s, bot, true)).into(),
+    ];
+    // Only an admin deletes a bot.
+    if settings::admin(s) {
+        out.push(Item::Line);
+        out.push(does("Delete…", &icons::TRASH_2, remove).danger().into());
+    }
+    out
+}
+
+pub fn path(s: &mut App, out: Result<String, Trouble>) {
+    match out {
+        Ok(path) => s.screens.newbot.manage.copies = Some(path),
+        Err(why) => s.toast = Some(Toast::new("Couldn’t copy its path", problem(&why.message, why.fix.as_deref())).bad()),
+    }
+}
+
+/// Copies what `path` left.
+pub fn copies(s: &mut App, tx: &mut Tx) {
+    if let Some(path) = s.screens.newbot.manage.copies.take() {
+        s.toast = Some(Toast::new("Path copied", tilde(&path).to_string()));
+        tx.copy(path);
+    }
 }
 
 fn close(s: &mut App) {
@@ -219,7 +261,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         words: Some(words),
         body,
         foot,
-        width: 440.0,
+        width: 520.0,
     };
     Some(kit::dialog(cx, "bot.asks", dialog, |s: &mut App, _: &mut Tx| close(s)))
 }
