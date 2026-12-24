@@ -1,7 +1,7 @@
 // Assembles site/dist/, the Worker’s static asset directory.
 // Copies only what the site serves (HTML pages, static assets, brand/, fonts/, hero/, .well-known/, and the built
-// docs/), rewrites dist/home.html to load every clip and poster R2 already serves from media.unlabored.net without
-// mutating site/home.html, and leaves R2-served showcase-* files, Worker code (cloudflare/), repo/build scripts, and
+// docs/), rewrites the pages in dist/ to load every clip and poster R2 already serves from media.unlabored.net without
+// mutating their sources, and leaves R2-served showcase-* files, Worker code (cloudflare/), repo/build scripts, and
 // OTA updates (updates/) out of the deployment upload.
 //
 //   node build.mjs          writes site/dist/ (after Astro + Pagefind)
@@ -53,7 +53,7 @@ function measure(dir) {
 /** The commit being built, short, for visit.js to name the release an event or error comes from. */
 const release = () => /^[0-9a-f]{12}/u.exec(process.env.GITHUB_SHA ?? "")?.[0] ?? "dev";
 
-/** Assembles `outDir` from `siteDir`, rewriting `home.html` with `urls` (name -> R2 URL), omitting those media files,
+/** Assembles `outDir` from `siteDir`, rewriting each page with `urls` (name -> R2 URL), omitting those media files,
  * inlining `/legal.css` into legal pages so cold loads pay zero render-blocking CSS round trips, and writing the commit
  * into `visit.js`. */
 export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
@@ -67,14 +67,12 @@ export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
     if (!includeEntry(name, r2Media)) continue;
     const from = path.join(siteDir, name);
     const to = path.join(outDir, name);
-    if (name === "home.html") {
-      const html = fs.readFileSync(from, "utf8");
-      fs.writeFileSync(to, urls.size > 0 ? rewrite(html, urls) : html);
-    } else if (name === "visit.js") {
+    if (name === "visit.js") {
       fs.writeFileSync(to, fs.readFileSync(from, "utf8").replace('const RELEASE = "dev";', `const RELEASE = "${release()}";`));
-    } else if (legalCss && name.endsWith(".html")) {
-      const html = fs.readFileSync(from, "utf8");
-      const inlined = html.includes('<link rel="stylesheet" href="/legal.css">')
+    } else if (name.endsWith(".html")) {
+      const source = fs.readFileSync(from, "utf8");
+      const html = urls.size > 0 ? rewrite(source, urls) : source;
+      const inlined = legalCss && html.includes('<link rel="stylesheet" href="/legal.css">')
         ? html.replace('<link rel="stylesheet" href="/legal.css">', `<style>\n${legalCss}\n</style>`)
         : html;
       fs.writeFileSync(to, inlined);

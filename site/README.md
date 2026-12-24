@@ -144,8 +144,8 @@ A comparison, a use case or a guide that answers one search is a page of its own
    Add no styles for one page alone.
 3. Read every fact on its own source that day, link it under Sources and put the date under the answer. Say what fleetd
    doesn't do, and who another product suits better.
-4. Link to it from `home.html` or another page where a reader would want it, and look at it at 390 and 1440 px, dark and
-   light.
+4. Link to it from `home.html` or another page where a reader would want it, add it to `sitemap.xml`, and look at it at
+   390 and 1440 px, dark and light.
 
 When a fact changes, change the page's text, its visible date and `dateModified` together.
 
