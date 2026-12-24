@@ -197,6 +197,18 @@ test("a removed person's open invites end with them, and someone only such an in
   expect(await redeem(hub, gus.code)).toBe(401);
   expect(names()).not.toContain("Gus");
   expect(eventsOf(hub, "people.changed").at(-1)?.summary).toBe("The invite for Gus ended: Fay left the workspace");
+
+  // An owner the only owner invited isn't one to leave the workspace to until they join: the invite would end too.
+  const hal = await invite(owner, { name: "Hal", role: "owner" });
+  const me = String(owner.person?.personId);
+  expect((await refusal(call(owner, "person_leave", {}))).message).toBe("You're the workspace's only owner.");
+  expect((await refusal(call(owner, "person_remove", { personId: me }))).message).toBe(`${owner.person?.name} is the workspace's only owner.`);
+  expect(open()).toContain(hal.invite.inviteId);
+  const halJoined = await redeem(hub, hal.code);
+  expect(typeof halJoined === "number" ? halJoined : halJoined.caller.person?.name).toBe("Hal");
+  await call(owner, "person_leave", {});
+  expect(names()).toContain("Hal");
+  expect(names()).not.toContain(String(owner.person?.name));
 });
 
 test("an older workspace's human keys all bind to one owner made from the machine's user", () => {

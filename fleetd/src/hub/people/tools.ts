@@ -12,7 +12,7 @@ import { pairCodes } from "../pair/codes.ts";
 import { deepLink } from "../pair/urls.ts";
 import * as avatar from "./avatar.ts";
 import { announce, change } from "./events.ts";
-import { removeFromWorkspace, unknownPerson } from "./leave.ts";
+import { onlyOwner, removeFromWorkspace, unknownPerson } from "./leave.ts";
 import * as name from "./name.ts";
 import { administers, cleanName } from "./roles.ts";
 import { people, refOf } from "./store.ts";
@@ -171,7 +171,7 @@ export function register(tools: Registry): void {
     const all = people(hub);
     const me = all.get(caller.person.personId);
     if (!me || me.removedAt !== undefined) throw unknownPerson(caller.person.personId);
-    if (me.role === "owner" && all.owners() <= 1) {
+    if (me.role === "owner" && onlyOwner(hub, me.personId)) {
       throw new ToolError("invalid", "You're the workspace's only owner.", "Make someone else an owner first, or delete the workspace.");
     }
     return removeFromWorkspace(hub, me.personId, me);
