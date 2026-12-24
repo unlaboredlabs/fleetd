@@ -18,8 +18,6 @@
 name: Native release
 on:
   workflow_dispatch:
-  push:
-    branches: [fleetd/T20178-native-app-installers-and-updates-that]
 
 permissions:
   contents: read
