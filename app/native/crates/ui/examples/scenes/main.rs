@@ -4,6 +4,7 @@
 mod automations;
 mod blocks;
 mod cards;
+mod connections;
 mod factory;
 mod files;
 mod find;
@@ -100,6 +101,7 @@ fn main() {
             skills::ALL,
             settings::ALL,
             models::ALL,
+            connections::ALL,
             factory::ALL,
             time::ALL,
             vault::ALL,
