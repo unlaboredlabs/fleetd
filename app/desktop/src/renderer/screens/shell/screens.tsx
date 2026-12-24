@@ -1,10 +1,10 @@
 // The screen host: which component each route shows, so the router stays the one place routes meet screens.
-import { lazy, memo, Suspense, useState, type ReactNode } from "react";
-import { cx, preloadable, preloadWhenIdle } from "../../ui";
+import { memo, useState, type ReactNode } from "react";
+import { Arriving, cx, preloadable, preloadWhenIdle } from "../../ui";
 import { Boundary } from "../../src/Boundary";
 import { onWeb } from "../../src/web";
 import { toHash, type Screen } from "./routes";
-import { preloadProjectPanel } from "./panel";
+import { projectPanel } from "./panel";
 import { ChatScreen } from "../chat";
 import type { ProjectRef } from "../chat/slots";
 import s from "./shell.module.css";
@@ -14,7 +14,7 @@ import { FactoryLoading } from "../factory/FactoryLoading";
 
 // Each screen is its own chunk, loaded when its route first opens: the app starts by parsing the shell and the one
 // screen it shows, not all of them (startup time and idle memory, perf/budgets.ts).
-const OnboardingScreen = lazy(() => import("../onboarding/OnboardingScreen").then((m) => ({ default: m.OnboardingScreen })));
+const OnboardingScreen = preloadable(() => import("../onboarding/OnboardingScreen").then((m) => m.OnboardingScreen));
 // Settings is loaded once the app has painted (preloadScreens), so its first open shows at once.
 const settings = () => import("../settings/SettingsScreen");
 const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen));
@@ -22,18 +22,20 @@ const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen
 export const SettingsSheet = preloadable(() => import("../settings/SettingsSheet").then((m) => m.SettingsSheet));
 const ScreensPage = preloadable(() => import("../screensPage/ScreensPage").then((m) => m.ScreensPage));
 const FactoryScreen = preloadable(() => import("../factory/FactoryScreen").then((m) => m.FactoryScreen));
-const TimeScreen = lazy(() => import("../time/TimeScreen").then((m) => ({ default: m.TimeScreen })));
-const StartScreen = lazy(() => import("../start/StartScreen").then((m) => ({ default: m.StartScreen })));
-const SetupScreen = lazy(() => import("../setup/SetupScreen").then((m) => ({ default: m.SetupScreen })));
+const TimeScreen = preloadable(() => import("../time/TimeScreen").then((m) => m.TimeScreen));
+const StartScreen = preloadable(() => import("../start/StartScreen").then((m) => m.StartScreen));
+const SetupScreen = preloadable(() => import("../setup/SetupScreen").then((m) => m.SetupScreen));
 
 const commonSettings = { preload: () => settings().then((m) => m.preloadCommonSettings()) };
-const projectPanel = { preload: preloadProjectPanel };
 
 /** Loads, once the app has painted, the screens opened often enough that a wait on their first open would show. */
 export const preloadScreens = (): void => {
   preloadWhenIdle(SettingsScreen, SettingsSheet, commonSettings);
   if (!onWeb()) preloadWhenIdle(projectPanel, ScreensPage, FactoryScreen);
 };
+
+/** The code of the screens under your name, loaded as a row is reached (preloadOnReach), before it is clicked. */
+export const reachable = { screens: ScreensPage, factory: FactoryScreen, time: TimeScreen, settings: SettingsSheet } as const;
 
 /** A screen in words, for its error card and the log, and its identity: a new key opens it afresh. */
 export const screenPart = (screen: Screen): { key: string; words: string } => {
@@ -158,7 +160,7 @@ export const ChatPool = memo(
 export const ScreenHost = memo(
   function ScreenHost({ screen }: { screen: Screen }) {
     const loading = screen.id === "factory" ? <FactoryLoading /> : <div aria-busy="true" />;
-    return <Suspense fallback={loading}>{screenFor(screen)}</Suspense>;
+    return <Arriving fallback={loading}>{screenFor(screen)}</Arriving>;
   },
   (a, b) => a.screen === b.screen || toHash(withoutPanel(a.screen)) === toHash(withoutPanel(b.screen)),
 );

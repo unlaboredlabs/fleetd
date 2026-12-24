@@ -20,7 +20,7 @@ import { useAdministers } from "../admin/role";
 import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, roomWords, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { useGoogle, useMachineName } from "./GoogleSignIn";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
@@ -118,6 +118,7 @@ const builtInRow = (company: Company): ReactNode => {
 
 export function AiPage() {
   const live = useLive();
+  const shown = useShown();
   const endpoints = useServesEndpoints();
   const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data;
   const chips = useData((state) => state.features.includes("ai_chips"));
@@ -140,7 +141,7 @@ export function AiPage() {
     <div className={s.scroll} data-screen="settings.ai" ref={page}>
       <div className={s.column}>
         <PageHead title="AI & models" />
-        {live && setups ? <Setups /> : null}
+        {shown && setups ? <Setups /> : null}
         {endpoints ? (
           <CustomEndpoints value>
             <Providers row={builtInRow} models={models} />
@@ -152,9 +153,9 @@ export function AiPage() {
             </CustomEndpoints>
           </SettingsSection>
         )}
-        {live && chips ? <Presets /> : null}
-        {live ? <WorkspaceModels /> : null}
-        {live && !endpoints ? <AiModels /> : null}
+        {shown && chips ? <Presets /> : null}
+        {shown ? <WorkspaceModels /> : null}
+        {shown && !endpoints ? <AiModels /> : null}
       </div>
     </div>
   );
@@ -166,8 +167,8 @@ export function AiPage() {
  * saying it comes after you subscribe, calls this instead (Get started goes on to Start's checkout).
  */
 export function CompanyList({ planLater }: { planLater?: ((company: Company) => void) | undefined } = {}) {
-  const live = useLive();
-  if (!live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
+  const shown = useShown();
+  if (!shown) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   return (
     <SettingsList label="Companies">
       <ClaudeRow planLater={planLater} />
@@ -615,11 +616,12 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
 
 export function PersonalPlans() {
   const live = useLive();
+  const shown = useShown();
   const claude = useToolQuery("claude_accounts_get", noInput, { enabled: live });
   const google = usePlan("google");
   const openai = usePlan("openai");
   const grok = usePlan("xai");
-  if (!live || !(claude.data?.me ?? google.me ?? openai.me ?? grok.me)) return null;
+  if (!shown || !(claude.data?.me ?? google.me ?? openai.me ?? grok.me)) return null;
   return (
     <SettingsSection title="Your AI accounts" reveal="accounts.plans">
       <SettingsList label="Your AI accounts">

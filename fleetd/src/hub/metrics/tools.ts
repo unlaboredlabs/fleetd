@@ -155,6 +155,7 @@ const chartCache = new WeakMap<Hub, ChartEntry>();
 const historyVersion = tableVersion("metrics", [
   "metric_merges", "metric_touches", "metric_pipeline", "metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes",
   "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings", "workstreams",
+  "project_ask_orders", "project_asks", "project_settings",
 ]);
 
 function callerScopeKey(caller: Caller): string {
@@ -333,6 +334,10 @@ type WorkstreamSqlRow = {
   channel: string | null;
   source_by: string | null;
   source_at: string | null;
+  has_bot_ask: number;
+  has_starter: number;
+  bot_archived: number;
+  message_n: number | null;
 };
 
 async function readRequestOrders(
@@ -341,25 +346,32 @@ async function readRequestOrders(
   caller: Caller,
   everywhere: boolean,
 ): Promise<compute.RequestOrderRow[]> {
-  const sql = p
-    ? `SELECT n, machine_id, project_id, client_request_id, automation_revision, state, requested_ms, requested_basis,
+  // Use the stamped chat time only when it identifies a single human message. Imported
+  // order history has its own exact source key. Both lookups are indexed by project.
+  const sql = `SELECT n, machine_id, project_id, client_request_id, automation_revision, state, requested_ms, requested_basis,
          json_extract(data, '$.title') AS title,
          json_extract(data, '$.createdAt') AS created_at,
          json_extract(data, '$.updatedAt') AS updated_at,
          json_extract(data, '$.source.channel') AS channel,
          json_extract(data, '$.source.by') AS source_by,
-         json_extract(data, '$.source.at') AS source_at
-       FROM workstreams
-       WHERE machine_id = ?1 AND project_id = ?2 AND state IN ('open', 'done', 'stopped')`
-    : `SELECT n, machine_id, project_id, client_request_id, automation_revision, state, requested_ms, requested_basis,
-         json_extract(data, '$.title') AS title,
-         json_extract(data, '$.createdAt') AS created_at,
-         json_extract(data, '$.updatedAt') AS updated_at,
-         json_extract(data, '$.source.channel') AS channel,
-         json_extract(data, '$.source.by') AS source_by,
-         json_extract(data, '$.source.at') AS source_at
-       FROM workstreams
-       WHERE state IN ('open', 'done', 'stopped')`;
+         json_extract(data, '$.source.at') AS source_at,
+         json_extract(data, '$.startedBy') IS NOT NULL AS has_starter,
+         EXISTS (SELECT 1 FROM project_ask_orders o JOIN project_asks a ON a.n = o.n
+                 WHERE o.workstream_id = 'W' || w.n AND a.from_machine_id <> '') AS has_bot_ask,
+         EXISTS (SELECT 1 FROM project_settings s WHERE s.machine_id = w.machine_id
+                 AND s.project_id = w.project_id AND s.archived_ms IS NOT NULL) AS bot_archived,
+         COALESCE(
+           CASE WHEN requested_basis = 'chat' THEN (
+             SELECT min(m.n) FROM chat_messages m
+             WHERE m.machine_id = w.machine_id AND m.project_id = w.project_id AND m.created_ms = w.requested_ms
+               AND json_extract(m.data, '$.author') = 'human' AND json_extract(m.data, '$.history') IS NULL
+             HAVING count(*) = 1
+           ) END,
+           (SELECT m.n FROM chat_messages m WHERE m.machine_id = w.machine_id AND m.project_id = w.project_id
+              AND m.source = 'order:W' || w.n)
+         ) AS message_n
+       FROM workstreams w
+       WHERE state IN ('open', 'done', 'stopped')${p ? " AND machine_id = ?1 AND project_id = ?2" : ""}`;
   const params = p ? [p.machineId, p.projectId] : [];
   const raw = await hub.db.read<WorkstreamSqlRow>(sql, params);
   const out: compute.RequestOrderRow[] = [];
@@ -383,6 +395,10 @@ async function readRequestOrders(
       ...(row.source_by ? { by: row.source_by } : {}),
       ...(row.client_request_id ? { clientRequestId: row.client_request_id } : {}),
       ...(row.automation_revision ? { automationRevision: row.automation_revision } : {}),
+      hasBotAsk: !!row.has_bot_ask,
+      hasStarter: !!row.has_starter,
+      botArchived: !!row.bot_archived,
+      ...(row.message_n === null ? {} : { messageId: `m${row.message_n}` }),
       requestedMs: req.requestedMs,
       requestedBasis: req.requestedBasis,
       ...(closedMs === undefined ? {} : { closedMs }),

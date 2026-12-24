@@ -178,3 +178,20 @@ test("landing site and docs static asset size budgets prevent unoptimized asset 
     assert.ok(size <= maxBytes, `${rel} is ${size} bytes (budget ${maxBytes})`);
   }
 });
+
+test("site/build.mjs writes the commit it builds into visit.js", () => {
+  const siteDir = tempDir("site-visit-");
+  const outDir = path.join(siteDir, "dist");
+  fs.copyFileSync(path.join(HERE, "visit.js"), path.join(siteDir, "visit.js"));
+  const before = process.env.GITHUB_SHA;
+  try {
+    for (const [sha, release] of [["0123456789abcdef0123456789abcdef01234567", "0123456789ab"], ["", "dev"]]) {
+      process.env.GITHUB_SHA = sha;
+      assemble({ siteDir, outDir, urls: new Map() });
+      assert.ok(fs.readFileSync(path.join(outDir, "visit.js"), "utf8").includes(`const RELEASE = "${release}";`));
+    }
+  } finally {
+    if (before === undefined) delete process.env.GITHUB_SHA;
+    else process.env.GITHUB_SHA = before;
+  }
+});

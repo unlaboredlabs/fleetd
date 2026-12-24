@@ -21,7 +21,7 @@ import {
   type ChatSend,
   type ChatWindow,
 } from "./chat";
-import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
+import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatMessage, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
 import { chatOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
@@ -92,6 +92,8 @@ export interface ChatActions {
 
 /** The messages a window reads around its message. */
 export const WINDOW_PAGE = 50;
+/** The pages a window is read again in after a reconnect; one paged past that goes back to the chat's latest. */
+const WINDOW_REREADS = 4;
 
 const TRANSIENT = new Set(["timeout", "offline", "disconnected"]);
 
@@ -167,7 +169,9 @@ export const createChatActions = (
   const readIfStale = (key: ProjectKey) => {
     opened.add(key);
     const s = store.getState();
-    if (s.fresh && s.hub.phase === "live" && !chatOf(s, key).loaded) void readLatest(key);
+    if (!s.fresh || s.hub.phase !== "live") return;
+    if (!chatOf(s, key).loaded) void readLatest(key);
+    if (s.chatWindows?.[key]?.held === true) void rereadWindow(key);
   };
 
   /** Releases deeply paged history from a chat the person switched away from, keeping its latest page instant on return. */
@@ -326,6 +330,7 @@ export const createChatActions = (
       if (!next.fresh) return;
       // A resumed reconnect kept the chats loaded: the replayed events bring what they missed.
       if (focused !== null && next.chats[focused]?.loaded !== true) void readLatest(focused);
+      if (focused !== null && next.chatWindows?.[focused]?.held === true) void rereadWindow(focused);
       const resend = lost ? toResend : queued;
       lost = false;
       for (const [key, rows] of Object.entries(next.chatSends)) for (const row of resend(rows)) void sendRow(key, row);
@@ -397,6 +402,36 @@ export const createChatActions = (
       if (windowJoins(w, chat)) return { chatWindows: rest, chats: { ...st.chats, [key]: joinWindow(chat, w) } };
       return { chatWindows: { ...rest, [key]: w } };
     });
+
+  /** Reads a window kept through a reconnect again, first message to last, in place; one that can't be goes. */
+  const rereading = new Map<ProjectKey, number>();
+  const rereadWindow = async (key: ProjectKey): Promise<void> => {
+    const { generation } = store.getState();
+    const w = windows(store.getState())[key];
+    const first = w?.messages[0]?.seq;
+    const last = w?.messages.at(-1)?.seq;
+    if (first === undefined || last === undefined || rereading.get(key) === generation) return;
+    rereading.set(key, generation);
+    const got: ChatMessage[] = [];
+    let after = first - 1;
+    let moreAfter = true;
+    for (let page = 0; page < WINDOW_REREADS && moreAfter && after < last; page++) {
+      const r = await call("chat_history", { projectRef: refOf(key), after, limit: CHAT_PAGE });
+      if (store.getState().generation !== generation) return;
+      // Cut off again: it stays as last known, and the next connection reads it.
+      if (!r.ok && (r.error.code === "disconnected" || r.error.code === "offline")) return;
+      if (!r.ok || r.output.messages.length === 0) break;
+      got.push(...r.output.messages);
+      after = Math.max(...r.output.messages.map((m) => m.seq));
+      moreAfter = r.output.moreAfter;
+    }
+    const now = windows(store.getState())[key];
+    // Left meanwhile, or opened at another message, which read it on this connection.
+    if (now?.held !== true) return;
+    if (after < last && moreAfter) return putWindow(key, undefined);
+    const { held: _, ...kept } = now;
+    putWindow(key, pageWindow(kept, { messages: got, moreBefore: false, moreAfter }, false));
+  };
 
   const jump: ChatActions["jump"] = async (key, messageId) => {
     const s = store.getState();

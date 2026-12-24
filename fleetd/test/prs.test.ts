@@ -277,3 +277,28 @@ test("the queue owner sees a writer bot's landing after a train move, without it
     }
   }
 });
+
+test("pr_files asks for the files with the detail when fleetd knows the head, and never keeps an older head's for the new one", async () => {
+  const l = toolLab();
+  // The detail answers only once the files have been asked for: one after the other, this would never finish.
+  const run = l.gh.run.bind(l.gh);
+  let filesAsked!: () => void;
+  const asked = new Promise<void>((resolve) => (filesAsked = resolve));
+  l.gh.run = async (args) => {
+    if (args[0] === "api" && args[1]?.includes("/files")) filesAsked();
+    if (args[0] === "pr") await asked;
+    return run(args);
+  };
+  const filesRead = () => l.gh.runs.filter((a) => a[1]?.includes("/files")).length;
+  const out = await call(l, "pr_files", { repo: "acme/web", number: 7 });
+  expect(out.files.map((f: any) => f.path)).toEqual(["src/pricing.ts", "logo.png"]);
+  expect(out.headSha).toBe(SHA);
+  expect(filesRead()).toBe(1);
+
+  // Pushed since: the head the detail says is read for itself.
+  const moved = toolLab();
+  moved.hub.db.conn.query("UPDATE changes SET data = json_set(data, '$.headSha', ?)").run("a".repeat(40));
+  const after = await call(moved, "pr_files", { repo: "acme/web", number: 7 });
+  expect(after.headSha).toBe(SHA);
+  expect(moved.gh.runs.filter((a) => a[1]?.includes("/files")).length).toBe(2);
+});

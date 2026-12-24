@@ -9,7 +9,7 @@ import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureI
 import type { HubError } from "../../../shared/hub";
 import type { PickedSignIn } from "../../../shared/signInPicker";
 import { Button, Code, cx, InlineCode, preloadable, preloadWhenIdle } from "../../ui";
-import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
+import { useActable, useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
 import { OpenedFromLabel, patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
@@ -73,7 +73,16 @@ export const useMachines = (): Readonly<Record<string, Machine>> => {
   );
 };
 
+/** Every request the hub holds, newest first; one read shared by all the items, refetched on request.* events. */
+const REQUESTS = { limit: 100 } as const;
+
 export const useLive = (): boolean => useData((d) => d.fresh && d.hub.phase === "live");
+
+/**
+ * Whether an item can be answered now: connected, and after a reconnect only once the requests are read again, since
+ * another device may have answered it meanwhile. Its buttons wait for that; only a lost link says offline.
+ */
+export const useAnswerable = (): boolean => useActable("requests_list", REQUESTS);
 
 /**
  * Main gives up on a hub call after 30 s (DEFAULT_CALL_TIMEOUT_MS); this only ends a wait whose answer never comes
@@ -118,6 +127,9 @@ export const useSent = <T extends { readonly state: string }>(key: string, item:
     patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, acting: action, failed: null, sent: null });
     void settled(work).then((out) => {
       const after = readsStarted();
+      // Gone on elsewhere while it was on its way (the composer, another card): focus stays there.
+      const at = document.activeElement;
+      if (at !== null && at !== document.body && section.current?.contains(at) !== true) patchLocal(key, { refocus: false });
       patchLocal(key, out.ok ? { busy: false, acting: null, after, sent: out.sent } : { busy: false, acting: null, after, failed: { action, code: out.error.code, failure: failureLine(action, out.error, machine) } });
     });
   };
@@ -142,9 +154,6 @@ export const useSent = <T extends { readonly state: string }>(key: string, item:
     stay: local.stay,
   };
 };
-
-/** Every request the hub holds, newest first; one read shared by all the items, refetched on request.* events. */
-const REQUESTS = { limit: 100 } as const;
 
 /** `asker`: the project's name, for an integration's card ("Ada wants to send an email"); `face`: its picture beside that line. */
 export function InlineChatItem({ item: posted, asker, face }: { item: ChatItem; asker?: string | undefined; face?: ReactNode }) {
@@ -322,6 +331,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
   const layer = useDataLayer();
   const machines = useMachines();
   const live = useLive();
+  const answerable = useAnswerable();
   const target = secretTarget(machines, item, live);
   const section = useRef<HTMLElement>(null);
   const key = useKey(item.requestId);
@@ -338,7 +348,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
   // keeps it, so Retry sends it again without pasting. Sealed to the workspace's key when the request names it, so the
   // vault keeps it and delivers it wherever its agents run (an order's in each repo checkout); else to the machine's.
   const save = (): void => {
-    if (!target.ok || !live || busy || draft === "") return;
+    if (!target.ok || !answerable || busy || draft === "") return;
     run("save", async () => {
       const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: item.sealTo ?? target.boxPubKey, value: draft });
       if (!out.ok) return out;
@@ -350,14 +360,14 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
   // A workspace from before it takes none but a sign-in's: no Skip then.
   const skips = useData((d) => d.features.includes("secret_skip"));
   const skip = (): void => {
-    if (live && !busy) run("skip", () => end(layer, item.requestId));
+    if (answerable && !busy) run("skip", () => end(layer, item.requestId));
   };
 
   const [, , , path] = /^(env|file):([^:]+):(\/.*)$/u.exec(item.sink) ?? [];
   // Kept with one order's variables: its agents get it, and it goes when the order closes.
   const order = /^order:[^:]+:(W\d+)$/u.exec(item.sink)?.[1];
   const orderTitle = useData((d) => (order === undefined ? undefined : d.orders?.[order]?.title));
-  const can = target.ok && live && !busy;
+  const can = target.ok && answerable && !busy;
   const retry = failed?.failure.retry === true && failed.action !== "skip" && draft !== "";
   const cannot = useWhileOpen(target.ok || "offline" in target ? undefined : `${target.message} ${target.fix}`, outcome);
   return (
@@ -394,7 +404,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
               type="password"
               aria-label={input === undefined ? "Secret value" : input.label}
               placeholder={outcome !== undefined ? (shown.state === "stored" ? GIVEN : "") : input === undefined ? "Paste it here" : "Type it here"}
-              disabled={!can || outcome !== undefined}
+              disabled={!target.ok || !live || busy || outcome !== undefined}
               value={outcome === undefined ? draft : ""}
               onChange={(e) => patchLocal(key, { draft: e.target.value })}
               onKeyDown={(e) => {
@@ -422,9 +432,9 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
                 </Button>
               )}
               {!skips ? null : failed?.action === "skip" ? (
-                <Retry no focus={refocus} onFocused={focused} disabled={busy} onClick={skip} />
+                <Retry no focus={refocus} onFocused={focused} disabled={busy || !answerable} onClick={skip} />
               ) : (
-                <Button variant="quiet" disabled={busy} onClick={skip}>
+                <Button variant="quiet" disabled={busy || !answerable} onClick={skip}>
                   Skip
                 </Button>
               )}
@@ -471,6 +481,7 @@ const FIELD_WORDS: Record<SignInField, string> = { username: "Email or username"
 function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRequestItem; input: SecureInput; signIn: SignInForm; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
   const layer = useDataLayer();
   const live = useLive();
+  const answerable = useAnswerable();
   const section = useRef<HTMLElement>(null);
   const key = useKey(item.requestId);
   const { local, shown, busy, failed, run, refocus, focused, stay } = useSent(key, item, read, "the agent's machine", section);
@@ -490,7 +501,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
   const sealTo = item.sealTo;
 
   const submit = (values: SignInDraft | PickedSignIn, save: boolean, form = false): void => {
-    if (sealTo === undefined || !live || busy) return;
+    if (sealTo === undefined || !answerable || busy) return;
     setFromForm(form);
     run("fill", async () => {
       const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: sealTo, value: JSON.stringify(values), save });
@@ -508,7 +519,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
   };
   // Ends it for good, nothing filled: the agent that asked hears it was dismissed.
   const dismiss = (): void => {
-    if (!live || busy) return;
+    if (!answerable || busy) return;
     run("dismiss", async () => {
       const out = await end(layer, item.requestId);
       if (out.ok) {
@@ -519,7 +530,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
     });
   };
 
-  const can = live && !busy && sealTo !== undefined;
+  const can = answerable && !busy && sealTo !== undefined;
   return (
     <Shell ref={section} stay={stay} label={input.label} requestId={item.requestId} outcome={outcome} about={secretTitle(item)} site={input.site.domain} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })}>
       <Ask
@@ -543,7 +554,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
                   placeholder={outcome === undefined ? FIELD_WORDS[f] : shown.state === "stored" ? GIVEN : ""}
                   inputMode={f === "otp" ? "numeric" : undefined}
                   autoComplete={f === "otp" ? "one-time-code" : "off"}
-                  disabled={!can || outcome !== undefined}
+                  disabled={sealTo === undefined || !live || busy || outcome !== undefined}
                   value={done ? "" : values[f] ?? ""}
                   onChange={(e) => setValues((was) => ({ ...was, [f]: e.target.value }))}
                   onKeyDown={(e) => {
@@ -749,6 +760,7 @@ const field = (input: unknown, name: string): string | undefined => {
 
 function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
   const live = useLive();
+  const answerable = useAnswerable();
   const machines = useMachines();
   const { call } = useDataLayer();
   const target = item.taskGated;
@@ -779,7 +791,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
         : ask ?? (preview === undefined ? { yes: item.note === undefined ? "Approve" : "Approve again", no: "Deny" } : answerWords(preview.action));
   const confirm = useRef<HTMLDivElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
-  const canAnswer = live && !busy && shown.state === "open";
+  const canAnswer = answerable && !busy && shown.state === "open";
 
   const answer = (decision: "approve" | "deny"): void => {
     setConfirming(false);

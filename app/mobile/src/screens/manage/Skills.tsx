@@ -13,8 +13,8 @@ import { Icon } from "../../ui/Icon";
 import { groupRowStyle, listStyles } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { errorWords, Problem, Symbol, useRead } from "./parts";
-import { invalidateSkills, listSkills, peekSkills, touchesSkills } from "./skillsApi";
+import { errorWords, Note, Problem, Symbol, useRead } from "./parts";
+import { invalidateSkills, listSkills, peekSkills, skillsUnavailable, touchesSkills } from "./skillsApi";
 import { isOff, kindOf, rowLine, skillGroups, skillKey, type Kind, type Skill } from "./skillsModel";
 
 interface SkillSection {
@@ -39,6 +39,7 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
   );
   useSkillsChanged(session, p, list.reload);
   const r = list.value;
+  const unavailable = p === undefined || r?.ok !== true ? undefined : skillsUnavailable(session, p);
 
   const refresh = useCallback(() => {
     if (p !== undefined) invalidateSkills(session, p);
@@ -105,6 +106,10 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
           <ActivityIndicator style={styles.loading} color={t.secondary} />
         ) : !r.ok ? (
           <Problem text={`Couldn't read its skills: ${errorWords(r.error)}`} />
+        ) : unavailable !== undefined ? (
+          <View style={styles.unavailable}>
+            <Note>{unavailable}</Note>
+          </View>
         ) : sections.length === 0 ? (
           <EmptyState icon="sparkles" title="No Skills Yet" body={`When ${p.title} works out a task it will do again, it saves the steps as a skill. They show here, for you to read and change.`} />
         ) : undefined
@@ -192,6 +197,7 @@ const SkillRow = memo(function SkillRow({ skill: s, line, onOpen }: { skill: Ski
 });
 
 const styles = StyleSheet.create({
+  unavailable: { paddingBottom: space.sm },
   loading: { marginTop: 64 },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 10 },
   tile: { alignItems: "center", justifyContent: "center" },

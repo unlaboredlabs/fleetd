@@ -489,9 +489,23 @@ export function fetchError(message: string): { kind: BaseErrorKind; message: str
 
 const rfc3339 = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(".000Z", "Z");
 
+/** Fetches `<remote>/<branch>`, again when it lost a lock race to another git in the checkout. */
+async function fetchBranch(root: string, r: string, branch: string, token?: string, sleep = (ms: number): Promise<unknown> => new Promise((done) => setTimeout(done, ms))): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${branch}:refs/remotes/${r}/${branch}`], FETCH_TIMEOUT_MS, token);
+      return;
+    } catch (error) {
+      const wait = LOCK_RETRY_MS[attempt];
+      if (wait === undefined || !LOCK_RACE.test((error as Error).message.toLowerCase())) throw error;
+      await sleep(wait);
+    }
+  }
+}
+
 /** Where a new writer's branch starts: the remote's `name`, freshly fetched; offline or refused, the last fetched
  * copy, else the local branch, each with an error saying so. With no remote, the local `name` or the current branch. */
-export async function freshBase(root: string, name: string, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), token?: string): Promise<Base> {
+export async function freshBase(root: string, name: string, sleep?: (ms: number) => Promise<unknown>, token?: string): Promise<Base> {
   const r = await remote(root);
   if (!r) {
     const local = (await refSha(root, `refs/heads/${name}`)) ? name : await currentBranch(root);
@@ -502,18 +516,10 @@ export async function freshBase(root: string, name: string, sleep = (ms: number)
   }
   const tracking = `${r}/${name}`;
   let why: { kind: BaseErrorKind; message: string } | undefined;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${name}:refs/remotes/${r}/${name}`], FETCH_TIMEOUT_MS, token);
-      why = undefined;
-      break;
-    } catch (error) {
-      const text = (error as Error).message;
-      why = fetchError(text);
-      const wait = LOCK_RETRY_MS[attempt];
-      if (wait === undefined || !LOCK_RACE.test(text.toLowerCase())) break;
-      await sleep(wait);
-    }
+  try {
+    await fetchBranch(root, r, name, token, sleep);
+  } catch (error) {
+    why = fetchError((error as Error).message);
   }
   const sha = await refSha(root, `refs/remotes/${tracking}`);
   if (!why && sha) {
@@ -662,7 +668,7 @@ async function pushed(root: string, branch: string, token?: string): Promise<str
   remotes.sort((a, b) => Number(a !== "origin") - Number(b !== "origin"));
   for (const r of remotes) {
     try {
-      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${branch}:refs/remotes/${r}/${branch}`], FETCH_TIMEOUT_MS, token);
+      await fetchBranch(root, r, branch, token);
     } catch {}
     if (await refSha(root, `refs/remotes/${r}/${branch}`)) return r;
   }
@@ -689,11 +695,17 @@ export async function restore(root: string, path: string, branch: string, from: 
   await ensure(root, path, branch, start);
 }
 
+/** The remote that holds a writer's `branch` as pushed, when this repo has no such branch itself; `pushed`'s fetches. */
+export const pushedElsewhere = async (root: string, branch: string, token?: string): Promise<string | undefined> =>
+  (await branchExists(root, branch)) ? undefined : pushed(root, branch, token);
+
 /**
  * Creates a writer's worktree on `branch`, starting from `<remote>/<branch>` if that branch was already pushed
  * (e.g. when a task moved from another machine after auto-push), else from `baseSha`. Fetched with `token`, the order's.
+ * `asked`: the remotes' answer where it was asked for beside the base's fetch: for a new branch, all of them are asked
+ * for nothing, and that took as long again as the fetch.
  */
-export async function ensureFromRemoteOrBase(root: string, path: string, branch: string, baseSha: string, token?: string): Promise<void> {
-  const r = (await branchExists(root, branch)) ? undefined : await pushed(root, branch, token);
+export async function ensureFromRemoteOrBase(root: string, path: string, branch: string, baseSha: string, token?: string, asked = pushedElsewhere(root, branch, token)): Promise<void> {
+  const r = await asked;
   await ensure(root, path, branch, r ? `refs/remotes/${r}/${branch}` : baseSha);
 }

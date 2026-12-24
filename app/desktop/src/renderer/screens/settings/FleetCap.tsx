@@ -5,26 +5,27 @@
 import { useState } from "react";
 import type { SlotState } from "../../../shared/contracts";
 import { useData } from "../../src/data/react";
+import { known } from "../../src/data/store";
 import { Button, Input } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { appliedLine, FLEET_CAP_MAX, fleetCapInput, fleetCapLine, fleetCapValue } from "./agentsModel";
-import { errorText, useHubCall, useLive } from "./hub";
+import { errorText, useHubCall, useShown } from "./hub";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 
-/** The hub's slot state for this connection; undefined until it is fresh. */
-const useSlots = (): SlotState | undefined => useData((st) => (st.fresh ? (st.live.slots ?? st.slots) : undefined));
+/** The hub's slot state, as last known; undefined until its first snapshot. */
+const useSlots = (): SlotState | undefined => useData((st) => (known(st) ? (st.live.slots ?? st.slots) : undefined));
 
 const HINT = `The most agents all bots together can run at once; no bot's Max agents can go higher. 1 to ${FLEET_CAP_MAX}.`;
 
 /** The fleet cap's section, for an owner or admin; nothing for anyone else. */
 export function FleetCap() {
   const administers = useAdministers();
-  const live = useLive();
+  const shown = useShown();
   const slots = useSlots();
   if (!administers) return null;
   return (
     <SettingsSection reveal="hub.fleet-cap" data={{ "data-fleet-cap": "" }}>
-      {live && slots !== undefined ? <FleetCapRow slots={slots} /> : <GroupNote>{live ? "Loading…" : "Connect to a workspace to see and change this."}</GroupNote>}
+      {shown && slots !== undefined ? <FleetCapRow slots={slots} /> : <GroupNote>{shown ? "Loading…" : "Connect to a workspace to see and change this."}</GroupNote>}
     </SettingsSection>
   );
 }

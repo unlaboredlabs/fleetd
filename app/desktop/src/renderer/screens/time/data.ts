@@ -12,7 +12,7 @@ import type { HubError, HubEvent } from "../../../shared/hub";
 import { spansInput, type TimeQuery } from "./filters";
 import type { Call, OrderCard, ProfileName, TimeSpansInput, TimeSpansOutput, ToolInput, ToolOutput } from "../../../shared/contracts";
 import { NO_NAMES, numberCollisions, type Lane, type Names } from "./format";
-import type { DataState } from "../../src/data/store";
+import { known, type DataState } from "../../src/data/store";
 import type {
   AgentRole,
   Coverage,
@@ -375,7 +375,7 @@ export const useTimeData = (query: TimeQuery, activeTab: "timeline" | "breakdown
   const base = spansInput(query, undefined);
   const order = query.scope.kind === "order" ? query.scope.workstreamId : undefined;
   // An order's spans come 500 a time by `afterId`. Kept out of the data layer's "call" keys on purpose: an event
-  // there refetches a query whole, which for ~30 pages would mean ~30 calls per event. A snapshot still resets it.
+  // there refetches a query whole, which for ~30 pages would mean ~30 calls per event. A reconnect that couldn't resume still reads it whole, behind what is shown.
   const pages = useInfiniteQuery({
     queryKey: ["time_spans", base],
     queryFn: ({ pageParam, signal }) => readSpanBatch(layer.call, base, pageParam, signal),
@@ -396,27 +396,28 @@ export const useTimeData = (query: TimeQuery, activeTab: "timeline" | "breakdown
   const done = data !== undefined && !hasNextPage;
 
   // Then, as the order's events arrive, only what changed: from just before the oldest open span (GPUI's rule).
-  // Kept with the key it belongs to, so a new query or a new snapshot starts from the pages again.
-  // Keyed on the connection too: when the link drops the pages reset, and spans topped up over the dead link must
-  // not be drawn on their own; a snapshot (a new generation) starts over as well.
-  const key = `${JSON.stringify(base)}#${generation}#${String(fresh)}`;
+  // Kept with the pages it was read onto, so a new query, or the pages read again (a reconnect), starts from them.
+  const baseKey = JSON.stringify(base);
+  const key = `${baseKey}#${pages.dataUpdatedAt}`;
   const [newer, setNewer] = useState<Newer>({ key, spans: noSpans });
   const extra = newer.key === key ? newer.spans : noSpans;
   const toppedUp = newer.key === key ? newer.readMs : undefined;
   const spans = useMemo(() => (extra.length === 0 ? loaded : mergeSpans(loaded, extra)), [loaded, extra]);
   const events = useData(order === undefined ? noOrderEvents : selectOrderEvents(order));
-  const seen = useRef<{ key: string; event: HubEvent | undefined }>({ key, event: events.at(-1) });
+  const seen = useRef<{ key: string; baseKey: string; done: boolean; event: HubEvent | undefined }>({ key, baseKey, done, event: events.at(-1) });
   const latest = useRef(spans);
   useEffect(() => {
     latest.current = spans;
   });
   const busy = useRef({ running: false, again: false });
   useEffect(() => {
-    if (seen.current.key !== key) seen.current = { key, event: events.at(-1) };
+    // Whole pages took the place of whole pages: what the events meanwhile changed on the first of them is read once.
+    const replaced = seen.current.key !== key && seen.current.baseKey === baseKey && seen.current.done;
+    if (seen.current.key !== key) seen.current = { key, baseKey, done, event: events.at(-1) };
     const from = seen.current.event === undefined ? 0 : events.lastIndexOf(seen.current.event) + 1;
     const fresh = events.slice(from);
-    seen.current = { key, event: events.at(-1) };
-    if (!done || !query.spans || !fresh.some(changesSpans)) return;
+    seen.current = { key, baseKey, done, event: events.at(-1) };
+    if (!done || !query.spans || !(replaced || fresh.some(changesSpans))) return;
     const flags = busy.current;
     if (flags.running) {
       flags.again = true;
@@ -556,14 +557,16 @@ export const useWindow = (span: Span | undefined): Answer<ThreadWindowOutput> | 
   return span === undefined ? undefined : answerOf(q);
 };
 
-export type NamesInput = Pick<DataState, "fresh" | "orders" | "details" | "projects" | "machines"> & {
+export type NamesInput = Pick<DataState, "orders" | "details" | "projects" | "machines"> & {
   /** The orders Time read itself, finished ones included, which the board leaves out. */
   readonly done?: readonly OrderCard[] | undefined;
+  /** The hub's first snapshot is in (store.ts `known`). */
+  readonly known: boolean;
 };
 
 /** What ids are called on screen, from the store: lanes by role, task and title, PRs by number, orders by title. */
 export const namesOf = (s: NamesInput): Names => {
-  if (!s.fresh) return NO_NAMES;
+  if (!s.known) return NO_NAMES;
   const seen = new Map<string, Lane & { startedAt?: string }>();
   const leads = new Set<string>();
   const changes = new Map<string, number>();
@@ -614,10 +617,10 @@ export const useNames = (order: string | undefined): Names => {
   const [doneSince] = useState(() => new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS - DAY_MS).toISOString());
   const lastDay = useToolQuery("orders_board", { includeDoneSince: doneSince }).data?.orders;
   const done = useMemo(() => (opened === undefined ? lastDay : [...(lastDay ?? []), opened]), [lastDay, opened]);
-  const fresh = useData((s) => s.fresh);
+  const isKnown = useData(known);
   const orders = useData((s) => s.orders);
   const details = useData((s) => s.details);
   const projects = useData((s) => s.projects);
   const machines = useData((s) => s.machines);
-  return useMemo(() => namesOf({ fresh, orders, details, projects, machines, done }), [fresh, orders, details, projects, machines, done]);
+  return useMemo(() => namesOf({ known: isKnown, orders, details, projects, machines, done }), [isKnown, orders, details, projects, machines, done]);
 };

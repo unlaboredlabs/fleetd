@@ -3,6 +3,9 @@
 // no merges, stays open, is cancelled, or comes from an automation or scheduled check.
 import { describe, expect, test } from "bun:test";
 import { render as renderCliMetrics } from "../src/cli/metrics.ts";
+import { runClosed } from "../src/hub/chat/closed.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { setArchived } from "../src/hub/project_lead/store.ts";
 import { setRequested } from "../src/hub/leads/requested.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import {
@@ -52,6 +55,26 @@ describe("shared requestTime compute", () => {
     expect(
       requestedOf({ requestedMs: null, requestedBasis: null, channel: "app", createdAt: isoMs(tCreate), sourceAt: isoMs(tSource) }),
     ).toEqual({ requestedMs: tSource, requestedBasis: "source" });
+  });
+
+  test("keeps bot asks out of both periods and the open list, including when a bot has been archived", () => {
+    const row = { channel: "lead", requestedMs: 1, hasBotAsk: true, state: "done", closedMs: 120 } as const;
+    const out = requestTime([
+      { ...row, workstreamId: "W1" },
+      { ...row, workstreamId: "W2", closedMs: 80 },
+      { ...row, workstreamId: "W3", state: "open" },
+      { ...row, workstreamId: "W4", state: "open", botArchived: true },
+      { ...row, workstreamId: "W5", state: "open", requestedMs: 201 },
+      // A person started these orders before another bot's ask was folded in.
+      { ...row, workstreamId: "W6", requestedBasis: "chat", closedMs: 151 },
+      { ...row, workstreamId: "W7", hasStarter: true, requestedBasis: "opened", closedMs: 181 },
+      { ...row, workstreamId: "W8", channel: "app", closedMs: 71 },
+    ], { prevSince: 0, since: 100, until: 200 });
+    expect(out).toMatchObject({
+      done: 2, medianMs: 165, p90Ms: 180, fromOpened: 1,
+      previousDone: 1, previousMedianMs: 70, previousP90Ms: 70,
+      open: 0, openOrders: [], stopped: 1, betweenBots: 2,
+    });
   });
 
   test("computes median, nearest-rank p90, previous comparison, open longest-first, and excludes stopped/automated", () => {
@@ -179,6 +202,69 @@ describe("shared requestTime compute", () => {
 });
 
 describe("metrics_get hub integration & CLI", () => {
+  test("separates bot asks, keeps connector requests and stops counting archived bots as open", async () => {
+    const now = Date.parse("2026-11-15T12:00:00Z");
+    const { hub, done } = testHub(now);
+    try {
+      const records = new LeadRecords(hub.db);
+      const db = hub.db.conn;
+      const create = (title: string) => records.workstreamCreate({
+        projectRef: PROJECT, title, text: title, channel: "lead", by: "lead", at: isoMs(now - HOUR),
+      }).workstream;
+      const link = (id: string, from: string) => {
+        const ask = db.query(`INSERT INTO project_asks (from_machine_id, from_project_id, to_machine_id, to_project_id, text, at_ms)
+            VALUES (?, 'audit', ?, ?, 'Check invoices', ?)`).run(from, PROJECT.machineId, PROJECT.projectId, now - HOUR);
+        db.query("INSERT INTO project_ask_orders (workstream_id, n) VALUES (?, ?)").run(id, ask.lastInsertRowid);
+      };
+      const audit = create("Check invoices");
+      records.workstreamPut({ ...audit, state: "done", updatedAt: isoMs(now - MIN) });
+      const invoice = create("Prepare the invoice");
+      link(invoice.workstreamId, "");
+      const read = () => metricsGet(hub, caller("admin", true), { since: isoMs(now - DAY), tz: "UTC" });
+      expect((await read()).requests?.done).toBe(1);
+      link(audit.workstreamId, "devbox");
+      const out = await read();
+      const cli = renderCliMetrics("Shop", 1, out, "UTC");
+      expect(cli).toContain("1 between bots");
+      expect(cli).toContain("opened ");
+      const active = out.requests;
+      setArchived(db, PROJECT, now);
+      const archived = (await read()).requests;
+      expect({ active, archived }).toMatchObject({
+        active: { done: 0, betweenBots: 1, open: 1 },
+        archived: { done: 0, betweenBots: 1, open: 0, openOrders: [], stopped: 1 },
+      });
+      expect(active?.openOrders[0]).toMatchObject({ title: invoice.title, requestedBasis: "opened", durationMs: HOUR });
+    } finally {
+      done();
+    }
+  });
+
+  test("links to the person's message and starts the chat pill at the same time as Factory", async () => {
+    const now = Date.parse("2026-11-15T12:00:00Z");
+    const { hub, done } = testHub(now);
+    try {
+      const records = new LeadRecords(hub.db);
+      const text = "Review the checkout";
+      const asked = chat(hub).add(PROJECT, { author: "human", text, createdMs: now - HOUR, delivery: "queued" }).message;
+      const { workstream } = records.workstreamCreate({
+        projectRef: PROJECT, title: text, text, channel: "lead", by: "lead", at: isoMs(now - 5 * MIN),
+      });
+      setRequested(hub.db, workstream, { basis: "chat", atMs: now - HOUR });
+      records.workstreamPut({ ...workstream, state: "done", updatedAt: isoMs(now - MIN) });
+      const event = hub.db.conn.query("INSERT INTO events (created_ms, type, machine_id, data) VALUES (?, ?, ?, ?)");
+      event.run(now - MIN, "workstream.done", PROJECT.machineId, JSON.stringify({
+        projectId: PROJECT.projectId, data: { workstreamId: workstream.workstreamId },
+      }));
+      event.run(now, "thread.completed", PROJECT.machineId, JSON.stringify({ threadId: "lead" }));
+      expect(runClosed(hub, PROJECT, "lead", now)?.ms).toBe(59 * MIN);
+      const out = await metricsGet(hub, caller("admin", true), { projectRef: PROJECT, since: isoMs(now - DAY), tz: "UTC" });
+      expect(out.requests?.doneOrders[0]).toMatchObject({ messageId: asked.messageId, durationMs: 59 * MIN });
+    } finally {
+      done();
+    }
+  });
+
   test("per-order request time differs from per-change order-to-merged time and updates live", async () => {
     const now = Date.parse("2026-11-15T12:00:00Z");
     const since = now - 7 * DAY;
@@ -270,6 +356,10 @@ describe("metrics_get hub integration & CLI", () => {
         closedAtMs: since + 4 * DAY + 1 * HOUR,
       });
 
+      const imported = chat(hub).add(PROJECT, {
+        author: "human", text: wResearch.title, history: "order", source: `order:${wResearch.workstreamId}`,
+      }).message;
+
       // 3) One human order STILL OPEN (asked 3 days before now -> age 3d, never left out silently).
       const wOpen = insertOrder({
         title: "Investigate webhook retries",
@@ -341,6 +431,7 @@ describe("metrics_get hub integration & CLI", () => {
       expect(req.openOrders.map((o) => [o.workstreamId, o.title, o.durationMs])).toEqual([
         [wOpen.workstreamId, "Investigate webhook retries", 3 * DAY],
       ]);
+      expect(req.doneOrders[0]?.messageId).toBe(imported.messageId);
       expect(req.doneOrders.map((o) => [o.workstreamId, o.title, o.durationMs])).toEqual([
         [wResearch.workstreamId, "Compare payment providers", 1 * HOUR],
         [wThree.workstreamId, "Ship checkout redesign", 3 * HOUR],
