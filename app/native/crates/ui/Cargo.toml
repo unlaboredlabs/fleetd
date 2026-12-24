@@ -1,0 +1,14 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+link.workspace = true
+rune.workspace = true
+rune-markdown.workspace = true
+
+[dev-dependencies]
+rune = { workspace = true, features = ["headless", "json", "tooling"] }

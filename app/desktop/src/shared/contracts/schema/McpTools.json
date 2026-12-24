@@ -1276,7 +1276,7 @@
           "minimum": 1
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "What a pick names: `@<connection id>/<id>`."
         },
         "name": {
@@ -1746,7 +1746,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.5\", \"GPT-6.2 Sol\".",
@@ -1786,7 +1786,7 @@
         "connection": {
           "$ref": "#/$defs/AiModelConnection"
         },
-        "model": { "$ref": "#/$defs/ModelName" },
+        "model": { "$ref": "defs.json#/$defs/ModelName" },
         "name": { "type": "string" },
         "efforts": { "type": "array", "items": { "$ref": "#/$defs/Effort" } },
         "speeds": { "type": "array", "items": { "type": "string", "enum": ["fast", "ultrafast"] } }
@@ -1803,7 +1803,7 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "model": { "$ref": "#/$defs/ModelName" },
+        "model": { "$ref": "defs.json#/$defs/ModelName" },
         "effort": { "$ref": "#/$defs/Effort" },
         "speed": { "type": "string", "enum": ["fast", "ultrafast"] }
       },
@@ -1839,7 +1839,7 @@
           "$ref": "#/$defs/AiCompany"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`."
         }
       },
@@ -1860,7 +1860,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "ultrafast": {
           "const": true,
@@ -1876,7 +1876,7 @@
       "description": "Remove a model ID a person added; fleetd's own and a live list's stay and are switched off instead.",
       "properties": {
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -1899,7 +1899,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -1979,7 +1979,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.5\", \"Gemini 2.5 Pro\".",
@@ -2080,7 +2080,7 @@
               "description": "Its model's Fast speed."
             },
             "model": {
-              "$ref": "#/$defs/ModelName"
+              "$ref": "defs.json#/$defs/ModelName"
             },
             "reasoning": {
               "$ref": "#/$defs/Effort"
@@ -2351,7 +2351,7 @@
           "$ref": "#/$defs/AiCompany"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.6\".",
@@ -13779,6 +13779,12 @@
         "mcp_oauth_start.output": {
           "$ref": "#/$defs/McpOauthStartOutput"
         },
+        "names_get.input": {
+          "$ref": "#/$defs/NamesGetInput"
+        },
+        "names_get.output": {
+          "$ref": "#/$defs/NamesGetOutput"
+        },
         "oauth_finish.input": {
           "$ref": "#/$defs/OauthFinishInput"
         },
@@ -14012,6 +14018,30 @@
         },
         "person_set.output": {
           "$ref": "#/$defs/PersonSetOutput"
+        },
+        "personal_computer_disable.input": {
+          "$ref": "#/$defs/PersonalComputerDisableInput"
+        },
+        "personal_computer_disable.output": {
+          "$ref": "#/$defs/PersonalComputerDisableOutput"
+        },
+        "personal_computer_enable.input": {
+          "$ref": "#/$defs/PersonalComputerEnableInput"
+        },
+        "personal_computer_enable.output": {
+          "$ref": "#/$defs/PersonalComputerEnableOutput"
+        },
+        "personal_computer_list.input": {
+          "$ref": "#/$defs/PersonalComputerListInput"
+        },
+        "personal_computer_list.output": {
+          "$ref": "#/$defs/PersonalComputerListOutput"
+        },
+        "personal_computer_stop.input": {
+          "$ref": "#/$defs/PersonalComputerStopInput"
+        },
+        "personal_computer_stop.output": {
+          "$ref": "#/$defs/PersonalComputerStopOutput"
         },
         "phone_set.input": {
           "$ref": "#/$defs/PhoneSetInput"
@@ -15037,6 +15067,8 @@
         "machine_roles_set.output",
         "mcp_oauth_start.input",
         "mcp_oauth_start.output",
+        "names_get.input",
+        "names_get.output",
         "oauth_finish.input",
         "oauth_finish.output",
         "mcp_server_remove.input",
@@ -15115,6 +15147,14 @@
         "person_remove.output",
         "person_set.input",
         "person_set.output",
+        "personal_computer_disable.input",
+        "personal_computer_disable.output",
+        "personal_computer_enable.input",
+        "personal_computer_enable.output",
+        "personal_computer_list.input",
+        "personal_computer_list.output",
+        "personal_computer_stop.input",
+        "personal_computer_stop.output",
         "phone_set.input",
         "phone_set.output",
         "pr_diff.input",
@@ -17114,10 +17154,6 @@
       "pattern": "^[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200}$",
       "type": "string"
     },
-    "ModelName": {
-      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
-      "type": "string"
-    },
     "ModelAccountsGetInput": {
       "properties": {
         "provider": {
@@ -17619,6 +17655,66 @@
         "prs",
         "createdAt",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "NameOf": {
+      "description": "An agent's or an order's name, and its bot.",
+      "properties": {
+        "id": {
+          "description": "T<n> or W<n>, as asked.",
+          "type": "string"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "title": {
+          "description": "An agent's title as task_get gives it, an order's as its card shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectRef",
+        "title"
+      ],
+      "type": "object"
+    },
+    "NamesGetInput": {
+      "properties": {
+        "ids": {
+          "description": "Agents (T<n>) and orders (W<n>), at most 500.",
+          "items": {
+            "pattern": "^[TW][1-9][0-9]*$",
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "NamesGetOutput": {
+      "properties": {
+        "names": {
+          "description": "The ones the caller may read, in the order asked; one it doesn't know or may not read is left out.",
+          "items": {
+            "$ref": "#/$defs/NameOf"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "names"
       ],
       "type": "object"
     },
@@ -19590,7 +19686,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
@@ -19641,7 +19737,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
@@ -19728,7 +19824,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -19792,7 +19888,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "Setting the model again clears a refusal."
         },
         "name": {
@@ -20052,7 +20148,7 @@
           "$ref": "#/$defs/ApprovalMode"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The checker's model: always [`CHECKER_MODEL`] since W467, which dropped the per-project pick. Kept, with\n`effort`, for older phones, which showed them."
         }
       },
@@ -20141,7 +20237,7 @@
           "$ref": "#/$defs/ApprovalMode"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "Ignored: the checker always runs on the hub's default model. Taken so an older app's call still works."
         },
         "projectId": {
@@ -22788,7 +22884,7 @@
           "type": "string"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": ["model", "effort"],
@@ -23516,7 +23612,7 @@
           "type": "string"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The model it runs on; absent: no model can give one, so the panel runs without it, and from older hubs."
         },
         "modelName": {
@@ -23555,7 +23651,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "reasoning": {
           "$ref": "#/$defs/Effort"
@@ -30602,6 +30698,114 @@
         "web"
       ],
       "type": "string"
+    },
+    "PersonalComputerListInput": {
+      "properties": {},
+      "type": "object"
+    },
+    "PersonalComputerListOutput": {
+      "properties": {
+        "computers": {
+          "items": {
+            "$ref": "defs.json#/$defs/PersonalComputer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "computers"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerEnableInput": {
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "defs.json#/$defs/PersonalComputerPlatform"
+        },
+        "pubKey": {
+          "description": "Raw 32-byte Ed25519 public key, base64.",
+          "maxLength": 64,
+          "minLength": 32,
+          "pattern": "^[A-Za-z0-9+/=]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "platform",
+        "pubKey"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerEnableOutput": {
+      "properties": {
+        "computer": {
+          "$ref": "defs.json#/$defs/PersonalComputer"
+        }
+      },
+      "required": [
+        "computer"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerDisableInput": {
+      "properties": {
+        "computerId": {
+          "$ref": "defs.json#/$defs/PersonalComputerId"
+        }
+      },
+      "required": [
+        "computerId"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerDisableOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerStopInput": {
+      "properties": {
+        "computerId": {
+          "$ref": "defs.json#/$defs/PersonalComputerId"
+        },
+        "runId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "computerId"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerStopOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "stopped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "stopped"
+      ],
+      "type": "object"
     }
   },
   "$ref": "#/$defs/McpTools",

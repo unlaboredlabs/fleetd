@@ -9,7 +9,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { PRESSED_OPACITY } from "../../ui/motion";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { readComputer, rebuildImage } from "./api";
+import { readComputer, readSetup, rebuildImage } from "./api";
 import { canRebuild, commandsOf, imageRows, setupTargets, touchesComputer, type SetupTarget } from "./computerModel";
 import { errorWords, Problem, useRead } from "./parts";
 
@@ -57,15 +57,18 @@ function Setup({ project: p, target, gen, onLog }: { project: ProjectSummary; ta
   const session = useSession();
   const live = useHubSelect((s) => s.hub.phase === "live") ?? false;
   const key = `${p.machineId}/${p.projectId}`;
+  // The setup shows as soon as the workspace says it; the image follows once the bot's computer has answered.
+  const quick = useRead(() => readSetup(session, refOf(key), target.repo), [session, key, target.repo, gen]);
   const read = useRead(() => readComputer(session, refOf(key), target.repo), [session, key, target.repo, gen]);
   // Rebuild's answer, shown at once until the next read brings the hub's.
   const [answered, setAnswered] = useState<ComputerImage | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const result = read.value;
-  const settings = result?.ok === true ? result.value : undefined;
-  useEffect(() => setAnswered(undefined), [settings]);
+  const whole = result?.ok === true ? result.value : undefined;
+  const settings = quick.value?.ok === true ? quick.value.value : whole;
+  useEffect(() => setAnswered(undefined), [whole]);
   const commands = commandsOf(settings?.setup);
-  const image = answered ?? settings?.image;
+  const image = answered ?? whole?.image;
   const rows = imageRows(image, commands.length > 0, now);
 
   const rebuild = () => {
@@ -97,6 +100,8 @@ function Setup({ project: p, target, gen, onLog }: { project: ProjectSummary; ta
       <ListSection header={target.title}>
         {commands.length === 0 ? <ListRow title="No commands" /> : commands.map((c, i) => <Command key={`${String(i)}:${c}`} text={c} />)}
       </ListSection>
+      {/* Its image couldn't be read, though its setup was. */}
+      <Problem text={result?.ok === false ? errorWords(result.error) : undefined} />
       {rows.length === 0 ? null : (
         <ListSection>
           {rows.map((row) => (

@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tellHub, type Told } from "../node/agents_mac/leave.ts";
+import { restoreIdleSaver } from "../node/agents_mac/screen_saver.ts";
 import { readConfig, type NodeConfig } from "../node/config.ts";
 import { loadOrCreateIdentity } from "../node/identity.ts";
 import { settingsPath } from "../shared/settings_path.ts";
@@ -39,6 +40,12 @@ export async function leave(home: string, ports: LeavePorts): Promise<number> {
   const stopped = ports.stopService(home);
   if (stopped !== undefined) {
     ports.say(`fleetd: the node's service didn't stop: ${stopped}. Fix: log in as this user at the Mac's screen, then try again`);
+    return 1;
+  }
+  try {
+    if (process.platform === "darwin") restoreIdleSaver(home);
+  } catch {
+    ports.say("fleetd: couldn't restore the screen saver timer. The previous setting is saved. Run fleetd node leave to retry.");
     return 1;
   }
   const told: Told | "none" = config?.enrolled === true && existsSync(join(home, "node-key.pem")) ? await ports.tellHub(config, home) : "none";

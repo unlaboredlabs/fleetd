@@ -1,7 +1,7 @@
 // The Activity feed's reads: events_list a page at a time back through the log, and the events that arrive while it
 // is open, from the data layer's event stream rather than a refetch, so a busy hub costs no reads.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { HubEvent, ToolOutput } from "../../../shared/contracts";
+import type { HubEvent, ToolInput, ToolOutput } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolPages } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import type { ProjectKey } from "../shell/routes";
@@ -42,6 +42,8 @@ function useStreamed(project: ProjectKey): readonly HubEvent[] {
 }
 
 export interface ActivityFeed {
+  /** What its events_list read asks. */
+  readonly input: ToolInput<"events_list">;
   /** Newest first; undefined until the first page is read. */
   readonly lines: readonly Line[] | undefined;
   readonly error: Error | null;
@@ -86,6 +88,7 @@ export function useActivityFeed(project: ProjectKey, filter: KindFilter, enabled
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   const retryOlder = useCallback(() => void fetchNextPage(), [fetchNextPage]);
   return {
+    input,
     lines,
     error: pages.error,
     retry: () => void refetch(),

@@ -1,0 +1,74 @@
+use rune::{Color, El, Span, TextStyle, col, rich, row, text};
+
+use crate::theme::{self, Theme, radius};
+
+/// Words with `code` between backticks in them, set as inline code; an unpaired backtick stays as written.
+pub fn said(t: &Theme, words: &str, style: TextStyle, color: Color) -> El {
+    let (mut out, mut spans) = (String::with_capacity(words.len()), Vec::new());
+    let mut rest = words;
+    while let Some(a) = rest.find('`') {
+        let Some(len) = rest[a + 1..].find('`') else {
+            break;
+        };
+        // The code's ground is wider than its letters: a hair of space keeps it off its neighbours.
+        out.push_str(&rest[..a]);
+        if a > 0 {
+            out.push('\u{200a}');
+        }
+        let from = out.len();
+        out.push_str(&rest[a + 1..a + 1 + len]);
+        spans.push(inline(t, from, out.len(), style.size));
+        rest = &rest[a + len + 2..];
+        if !rest.is_empty() {
+            out.push('\u{200a}');
+        }
+    }
+    out.push_str(rest);
+    rich(out, spans)
+        .font(style)
+        .color(color)
+        .span_radius(radius::XS)
+}
+
+/// Bytes `from..to` as inline code beside text of `size`.
+pub fn inline(t: &Theme, from: usize, to: usize, size: f32) -> Span {
+    Span::new(from, to)
+        .mono()
+        .size(size * 0.92)
+        .bg(t.selected, 3.0)
+}
+
+/// A block of code or output: its own words over it ("bash"), and lines that scroll sideways and copy whole.
+pub fn block(t: &Theme, key: &str, head: Option<&str>, code: &str) -> El {
+    let el = col()
+        .key(key.to_string())
+        .w_full()
+        .radius(radius::MD)
+        .fill(t.inset)
+        .border(1.0, t.hairline);
+    let el = match head {
+        Some(head) => el.child(
+            row()
+                .items_center()
+                .h(28.0)
+                .px(12.0)
+                .child(text(head.to_string()).font(theme::xs()).color(t.quiet)),
+        ),
+        None => el,
+    };
+    el.child(
+        row()
+            .key(format!("{key}-lines"))
+            .px(12.0)
+            .pt(if head.is_some() { 0.0 } else { 8.0 })
+            .pb(8.0)
+            .scroll_x()
+            .child(
+                text(code.to_string())
+                    .font(theme::sm().mono())
+                    .color(t.text)
+                    .nowrap()
+                    .selectable(true),
+            ),
+    )
+}

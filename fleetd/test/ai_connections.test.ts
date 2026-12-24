@@ -4,30 +4,41 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { noteRun } from "../src/hub/connections/follow.ts";
 import { connections, launchConnection, servedBy } from "../src/hub/connections/index.ts";
 import { modelChecks } from "../src/hub/doctor/checks.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
 import { launchCall } from "../src/hub/executor/launch_call.ts";
+import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { link } from "../src/hub/link/index.ts";
 import { joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { localUsageKey } from "../src/hub/model_accounts/index.ts";
 import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { guides, read as readSteps } from "../src/hub/setup/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
+import { tasks } from "../src/hub/tasks/index.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { death } from "../src/hub/tasks/recovery.ts";
+import { time } from "../src/hub/time/index.ts";
 import { applyConnectionKey, connectionKey, testConnection } from "../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../src/node/identity.ts";
-import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, DoctorCheck, HubEvent } from "../src/shared/contracts.ts";
 import { connectionCompany } from "../src/shared/connections.ts";
+import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, DoctorCheck, HubEvent } from "../src/shared/contracts.ts";
+import { newCallId } from "../src/shared/lead_once.ts";
 import { CAP_CONNECTIONS, CAP_OPENCODE } from "../src/shared/node_link.ts";
 import { seal } from "../src/shared/sealed_box.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { turnFor } from "./lead-input.ts";
 import { LISTED, standIn, type StandIn, type StandInSet } from "./stand_in_endpoint.ts";
+import { GIB, launchNode } from "./tasks-kit.ts";
+import { workstream } from "./work-kit.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -562,6 +573,32 @@ test("the audit log says who changed which endpoint", async () => {
       "Disconnected the model endpoint Bolt",
     ]
   `);
+});
+
+test("a lead starts an agent on exactly the chosen endpoint and cannot name an unavailable model", async () => {
+  const k = rig();
+  const { hub } = k;
+  const raw = "openai/gpt-oss-20b";
+  const set = { models: [{ ...LISTED[0], id: raw }] };
+  await added(k, "First", { [raw]: undefined }, set);
+  const { ref } = await added(k, "Second", { [raw]: undefined }, set);
+  const { workstreamId } = workstream(hub, PROJECT, "Report");
+  turnFor(hub, PROJECT);
+  slots(hub).observeMachine(PROJECT.machineId, "devbox", { cpus: 16, load1: 0.5, memTotalBytes: 32 * GIB });
+  cleanups.push(() => time(hub).flush());
+  const launches = launchNode(hub, PROJECT.machineId);
+  link(hub).can = (_, cap) => cap === CAP_OPENCODE;
+  tasks(hub).ports.isConnected = () => true;
+  hub.area("policy", () => ({ get: async () => ({}) }));
+  registerLeadCalls(hub);
+  const spawn = (model: string, title: string) => leadCalls(hub).answer(PROJECT.machineId, {
+    id: crypto.randomUUID(), callId: newCallId(1, crypto.randomUUID()), cwd: "/srv/shop", threadId: "th-lead",
+    call: callOf("lead", "spawn_agent", { kind: "read", workstreamId, title, prompt: title, model, reasoning: "high" }) as LeadCall,
+  });
+  expect(await spawn(ref(raw), "Check the report")).toMatchObject({ result: { task: { state: "running" } } });
+  expect(launches).toMatchObject([{ model: ref(raw), effort: "high", connection: { name: "Second", model: { id: raw } } }]);
+  expect(await spawn(ref("missing"), "Check the figures")).toMatchObject({ error: { code: "invalid", message: expect.stringContaining("isn't switched on") } });
+  expect(launches).toHaveLength(1);
 });
 
 test("a launch carries its endpoint without a key, and its effort is one the model takes now", async () => {

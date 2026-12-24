@@ -48,11 +48,26 @@ export interface Snapshot {
 
 /** This build's tools.json. */
 const all = snapshotJson as Snapshot;
-export const BUILT_IN: Snapshot = { ...all, tools: all.tools.filter(t => t.name !== "pull_request") };
+/** Tools offered only when enabled for a session or workspace. */
+const OPT_IN = new Set(["pull_request", "personal_computer"]);
+export const BUILT_IN: Snapshot = { ...all, tools: all.tools.filter((t) => !OPT_IN.has(t.name)) };
+const PERSONAL_COMPUTER_SPEC = all.tools.find((t) => t.name === "personal_computer");
 
-export function forGitHost(git: GitTools): Snapshot {
+/** Includes `personal_computer` in a snapshot only when the workspace has at least one enabled personal computer. */
+export function withPersonalComputer(snapshot: Snapshot, enabled: boolean): Snapshot {
+  if (!enabled || !PERSONAL_COMPUTER_SPEC) {
+    return snapshot.tools.some((t) => t.name === "personal_computer")
+      ? { ...snapshot, tools: snapshot.tools.filter((t) => t.name !== "personal_computer") }
+      : snapshot;
+  }
+  if (snapshot.tools.some((t) => t.name === "personal_computer")) return snapshot;
+  return { ...snapshot, tools: [...snapshot.tools, PERSONAL_COMPUTER_SPEC] };
+}
+
+export function forGitHost(git: GitTools, personalComputer = false): Snapshot {
   const words = gitWords(git.host);
   const tools = all.tools.flatMap((t): ToolSpec[] => {
+    if (t.name === "personal_computer") return personalComputer ? [t] : [];
     if (t.name === "pull_request") {
       if (git.access === "lead") return [];
       if (git.access === "write") return [{ ...t, description: t.description.replace("{{open}}", words.open) }];

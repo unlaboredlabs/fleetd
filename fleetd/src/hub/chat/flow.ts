@@ -63,7 +63,6 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { usageContinueId } from "../usage/service.ts";
 import { usage } from "../usage/wire.ts";
-import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
@@ -874,10 +873,8 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
  * steer_send's own interrupt, which stops the running step first.
  */
 async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<SendResult> {
-  // OpenAI can take a person's steer before queued wakes without interrupting the turn. On the other
-  // runners a boundary can supersede the turn, so keep their ordinary chat sends plain.
-  const steer = message.author === "human" && providerOf(store(hub).threadGet(thread)?.thread.model)?.name === "openai";
-  const mode = steer ? "boundary" : "plain";
+  // Let the runner join a person's message at its next safe step. Background messages wait for a new turn.
+  const mode = message.author === "human" ? "boundary" : "plain";
   const id = `chat:${message.messageId}` + (again === undefined ? "" : `:again:${again}`);
   // A resend has its own run, but answers the same authenticated input.
   if (again !== undefined) {

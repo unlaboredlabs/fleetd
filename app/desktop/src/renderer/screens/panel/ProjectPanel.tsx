@@ -5,11 +5,11 @@
 // Back are all routes (shell/routes.ts), so links from the chat, Status and the palette open the same views. Only the
 // open tab's pane is mounted and reads from the hub; the counts on the tabs read only what is cheap.
 import { ChevronLeft, Settings } from "lucide-react";
-import { Suspense } from "react";
+
 import { Boundary } from "../../src/Boundary";
 import { useData, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { Button, preloadable, preloadWhenIdle, TabPanel, Tabs, Tooltip, cx, type Preloadable } from "../../ui";
+import { Arriving, Button, cx, preloadable, type Preloadable, preloadWhenIdle, TabPanel, Tabs, Tooltip } from "../../ui";
 import { navigate } from "../shell/navigation";
 import { backView, hasItem, listView, panelPresentation, panelRoute, projectSkills, type PanelView, type ProjectKey } from "../shell/routes";
 import { usePhoneMacs } from "../phone/usePhones";
@@ -61,7 +61,7 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
       {/* Keyed by the tab, not the view: a link to a place in the open list (its screens, the merge line) moves the
           list, it doesn't read it again. */}
       <Boundary key={section.id} part={`the ${section.label} tab`}>
-        <Suspense fallback={<PaneLoading />}>{Pane === undefined ? null : <Pane project={project} view={view} onWide={onWide} />}</Suspense>
+        <Arriving fallback={<PaneLoading />}>{Pane === undefined ? null : <Pane project={project} view={view} onWide={onWide} />}</Arriving>
       </Boundary>
     </div>
   );
@@ -118,8 +118,8 @@ function Count({ id, project }: { id: PanelTab; project: ProjectKey }) {
   const Load = COUNTS[id];
   if (Load === undefined) return null;
   return (
-    <Suspense fallback={null}>
+    <Arriving fallback={null}>
       <Load project={project} />
-    </Suspense>
+    </Arriving>
   );
 }

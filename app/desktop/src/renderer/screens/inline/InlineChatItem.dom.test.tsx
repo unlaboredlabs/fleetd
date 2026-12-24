@@ -60,10 +60,11 @@ const snapshot: HubFrame = {
 const mount = (answer: (input: unknown) => Promise<CallOutcome>) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const answers: unknown[] = [];
-  const requests: { current: Record<string, unknown>[] } = { current: [] };
+  const requests: { current: Record<string, unknown>[]; wait?: Promise<void> } = { current: [] };
   const hub: HubApi = {
     call: (tool, input) => {
-      if (tool !== "approval_answer" && tool !== "sign_in_dismiss") return Promise.resolve({ ok: true, output: tool === "requests_list" ? { requests: requests.current } : {} });
+      if (tool === "requests_list") return (requests.wait ?? Promise.resolve()).then(() => ({ ok: true, output: { requests: requests.current } }));
+      if (tool !== "approval_answer" && tool !== "sign_in_dismiss") return Promise.resolve({ ok: true, output: {} });
       answers.push(input);
       return answer(input);
     },
@@ -223,6 +224,64 @@ describe("a command that can't be undone", () => {
   });
 });
 
+describe("an answer on its way", () => {
+  /** An approval_answer that lands when the test says. */
+  const held = () => {
+    let land: (out: CallOutcome) => void = () => undefined;
+    const answer = () => new Promise<CallOutcome>((resolve) => (land = resolve));
+    return { answer, land: (out: CallOutcome) => act(async () => { land(out); await Promise.resolve(); await Promise.resolve(); }) };
+  };
+  const words = () => host.textContent;
+  const plain = { requestId: "Q803", kind: "command_approval", machineId: "devbox", state: "open", gated: { argv: ["bun", "test"], class: "credential", reason: "Run the tests", timeoutSec: 60 } } as unknown as ChatItem;
+
+  it("says it is on its way, and given only once the workspace took it", async () => {
+    const { answer, land } = held();
+    const hub = await render(plain, answer);
+    await click(button("Approve"));
+    expect(hub.answers).toEqual([{ requestId: "Q803", decision: "approve" }]);
+    expect(words()).toContain("Sending…");
+    expect(words()).not.toContain("Approved");
+    await land({ ok: true, output: {} });
+    await settle();
+    expect(words()).toContain("Approved, running…");
+  });
+
+  it.each([
+    ["Approve", "Approved", "forbidden", "Not approved: this computer can't answer for"],
+    ["Approve", "Approved", "timeout", "Not approved: no answer in time."],
+    ["Deny", "Denied", "timeout", "Not denied: no answer in time."],
+  ] as const)("%s, refused: the card never says it was given, and says why (%s, %s)", async (press, given, code, why) => {
+    const { answer, land } = held();
+    await render(plain, answer);
+    button(press).focus();
+    await click(button(press));
+    expect(words()).toContain("Sending…");
+    expect(words()).not.toContain(given);
+    await land({ ok: false, error: { code, message: "raw words of the workspace" } });
+    await settle();
+    expect(words()).toContain(why);
+    expect(words()).not.toContain(given);
+    expect(words()).not.toContain("raw words");
+    expect(has("Retry")).toBe(true);
+    expect(has(press === "Approve" ? "Deny" : "Approve")).toBe(true);
+    expect(document.activeElement).toBe(button("Retry"));
+  });
+
+  it("leaves the cursor where the person has gone on to", async () => {
+    const { answer, land } = held();
+    await render(plain, answer);
+    const composer = document.body.appendChild(document.createElement("textarea"));
+    button("Approve").focus();
+    await click(button("Approve"));
+    composer.focus();
+    await land({ ok: false, error: { code: "timeout", message: "" } });
+    await settle();
+    expect(has("Retry")).toBe(true);
+    expect(document.activeElement).toBe(composer);
+    composer.remove();
+  });
+});
+
 describe("a request the hub reopens", () => {
   // As requests_list holds it: the item's state, and its evidence (why it is open again) as the note.
   const request = (requestId: string, state: string, evidence?: string, answeredAt?: string) => ({
@@ -263,6 +322,32 @@ describe("a request the hub reopens", () => {
     await settle();
     expect(host.textContent).toContain("Approved, running…");
     expect(has("Approve")).toBe(false);
+  });
+});
+
+describe("an approval through a reconnect that couldn't resume", () => {
+  it("can't be answered until the requests are read again, and never once another device has answered it", async () => {
+    vi.useFakeTimers();
+    const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const hub = await render("Q4");
+    await wait();
+    expect(button("Approve").disabled).toBe(false);
+    // Another device approves it while this one is away; this one's read of it is still on its way.
+    let land: () => void = () => undefined;
+    const read = new Promise<void>((resolve) => (land = resolve));
+    hub.requests.wait = read;
+    hub.requests.current = [{ requestId: "Q4", kind: "approval", state: "done", answeredAt: "2026-10-19T10:31:00.000Z" }];
+    act(() => {
+      hub.send({ t: "state", state: { phase: "retrying", hub: `devbox-${String(hubs)}:4710`, reason: "closed", retryAt: 1 } });
+      hub.send({ t: "state", state: { phase: "live", hub: `devbox-${String(hubs)}:4710`, protocol: 1 } });
+      hub.send({ ...snapshot, snapshot: { ...snapshot.snapshot, cursor: 900 } });
+    });
+    await wait();
+    expect(button("Approve").disabled).toBe(true);
+    land();
+    await wait();
+    expect(has("Approve")).toBe(false);
+    expect(hub.answers).toEqual([]);
   });
 });
 

@@ -16,7 +16,7 @@ import { vaultServed } from "./vaultModel";
 import { Button, Field, InlineCode, SecretInput, Text } from "../../ui";
 import { sealedLine } from "./claudeModel";
 import { ConfirmRemove, Problem, useMachines } from "./claudeParts";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
@@ -57,13 +57,14 @@ const IMPORT_INTRO =
 /** 1Password, as one row of Your accounts. */
 export function OnePasswordSettings() {
   const live = useLive();
+  const shown = useShown();
   const vault = useData((st) => vaultServed(st.features));
   const read = useToolQuery("onepassword_get", noInput, { enabled: live });
   const hint = vault
     ? IMPORT_INTRO
     : "The logins your agents sign in to sites with, in the orders you start. They name a 1Password item and fleetd types the value in; no agent ever sees it.";
   const note = (line: string, tone: "quiet" | "danger" = "quiet") => <SettingsRow reveal="onepassword" mark="off" title="1Password" hint={hint} line={line} lineTone={tone} />;
-  if (!live) return note("Not connected. Connect to a workspace to set up 1Password.");
+  if (!shown) return note("Not connected. Connect to a workspace to set up 1Password.");
   if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace reads 1Password only with a bot's OP_SERVICE_ACCOUNT_TOKEN variable. Update fleetd on the workspace to save your own.");
   if (read.error instanceof CallError && read.error.error.code === "forbidden") return note("This device isn't signed in as a person. Pair the app as yourself to set it up.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");

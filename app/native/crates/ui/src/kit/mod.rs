@@ -1,0 +1,19 @@
+//! The parts every screen is made of. Each takes the view's `cx` for the theme, a key where it can have the focus,
+//! and gives an element, so a screen can still place it.
+
+mod avatar;
+mod button;
+mod check;
+mod code;
+mod dialog;
+pub mod field;
+pub mod menu;
+pub(crate) mod toast;
+
+pub use avatar::{dot, person, workspace};
+pub use button::{Button, Kind, button, icon_button};
+pub use check::check;
+pub use code::{block, inline, said};
+pub use dialog::{Dialog, dialog, popover};
+pub use menu::{At, Item, Menu, item, submenu};
+pub use toast::Toast;

@@ -103,7 +103,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [
@@ -529,6 +529,33 @@
      "handle": { "type": "string", "minLength": 1, "maxLength": 128 }
     },
     "required": ["machine"],
+    "type": "object"
+   }
+  },
+  {
+   "name": "personal_computer",
+   "op": "personal_computer",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Run commands or use files on the asking person's own computer (real home, login shell). Available only while answering that owner directly (not orders, automations, background news, or relayed messages). Actions: list, run (16000 chars, 30s default / 60s max fg; use background: true for work that outlives a call — leftover child processes end when a command finishes), read_file, write_file, fetch_file (copies into your temp folder; secret masking is pattern-based on output only, not fetched files), result (read a validly started background handle within 30m), stop (ends what is running now; a command can still leave something behind on purpose). Omit computer if the owner has one.",
+   "inputSchema": {
+    "properties": {
+     "action": { "type": "string", "enum": ["list", "run", "read_file", "write_file", "fetch_file", "result", "stop"] },
+     "computer": { "type": "string", "minLength": 1, "maxLength": 80 },
+     "command": { "type": "string", "minLength": 1, "maxLength": 16000 },
+     "cwd": { "type": "string", "minLength": 1, "maxLength": 1000 },
+     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 1800 },
+     "background": { "type": "boolean" },
+     "path": { "type": "string", "minLength": 1, "maxLength": 1000 },
+     "content": { "type": "string", "maxLength": 1048576 },
+     "append": { "type": "boolean" },
+     "offset": { "type": "integer", "minimum": 0 },
+     "limit": { "type": "integer", "minimum": 1, "maximum": 262144 },
+     "length": { "type": "integer", "minimum": 1, "maximum": 524288 },
+     "handle": { "type": "string", "minLength": 1, "maxLength": 128 }
+    },
+    "required": ["action"],
     "type": "object"
    }
   },
@@ -2264,7 +2291,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [
@@ -3670,6 +3697,21 @@
    "/cwd": { "expected": "a string", "pattern": "expected an absolute path of at most 1000 characters, got {got}" },
    "/timeoutSec": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected an integer between 1 and 1800" },
    "/background": { "expected": "a boolean" },
+   "/handle": { "expected": "a string" }
+  },
+  "personal_computer": {
+   "/action": { "expected": "a string", "variants": ["list", "run", "read_file", "write_file", "fetch_file", "result", "stop"] },
+   "/computer": { "expected": "a string" },
+   "/command": { "expected": "a string", "maxUtf16": "Commands are limited to 16000 characters" },
+   "/cwd": { "expected": "a string" },
+   "/timeoutSec": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected an integer between 1 and 1800" },
+   "/background": { "expected": "a boolean" },
+   "/path": { "expected": "a string" },
+   "/content": { "expected": "a string" },
+   "/append": { "expected": "a boolean" },
+   "/offset": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected a non-negative integer" },
+   "/limit": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected an integer between 1 and 262144" },
+   "/length": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected an integer between 1 and 524288" },
    "/handle": { "expected": "a string" }
   },
   "gated_run": {

@@ -1,0 +1,343 @@
+// Real OS subprocess tests for the computer-side child runtime (`fleetd/src/personal_computer/child.ts`):
+// 1. Parent `kill -9` (SIGKILL) kills the child AND its running command (zero orphans).
+// 2. Stop kills BOTH the command shell AND a detached (`setsid` / double-forked) descendant process,
+//    and tells the lead the person stopped it (not that it failed).
+// 3. Offline switch-off kills running work immediately without waiting for network and records a pending revoke.
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Registry } from "../src/hub/api/registry.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { serve, stop } from "../src/hub/http/index.ts";
+import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
+import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
+import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
+import { PC_REFUSE } from "../src/shared/personal_computer.ts";
+import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
+import type { PersonRef, ProjectRef } from "../src/shared/contracts.ts";
+import { caller, testHub } from "./hub-helpers.ts";
+import { answering } from "./lead-input.ts";
+
+const CHILD_SCRIPT = join(import.meta.dir, "../src/personal_computer/child.ts");
+const BOT: ProjectRef = { machineId: "devbox", projectId: "shop" };
+const THREAD = { machineId: BOT.machineId, threadId: "th-lead" };
+const ALICE: PersonRef = { personId: "p_alice123", name: "Alice" };
+
+const cleanups: (() => Promise<void> | void)[] = [];
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) {
+    await fn();
+  }
+});
+
+function isAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+async function waitFor(cond: () => boolean, timeoutMs = 6000, label = "condition"): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return;
+    await Bun.sleep(25);
+  }
+  throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms`);
+}
+
+function setupHub() {
+  const th = testHub(Date.now());
+  const { hub } = th;
+  const tools = new Registry();
+  const root = mkdtempSync(join(tmpdir(), "fleetd-pc-child-test-"));
+  registerPersonalComputers(tools);
+  wirePersonalComputers(hub);
+
+  hub.db.conn
+    .query("INSERT OR REPLACE INTO people (person_id, name, role, created_ms) VALUES (?1, ?2, 'owner', 1)")
+    .run(ALICE.personId, ALICE.name);
+
+  store(hub).projectsUpsertMany(BOT.machineId, [
+    {
+      ...BOT,
+      title: "Shop Bot",
+      workspaceRoot: join(root, "workspace-shop"),
+      lastActivityAt: new Date(hub.clock.now()).toISOString(),
+      threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
+    } as never,
+  ]);
+  new LeadRecords(hub.db).leadPut({
+    projectRef: BOT,
+    threadId: THREAD.threadId,
+    sessionGeneration: 1,
+    startedAt: new Date(hub.clock.now()).toISOString(),
+  });
+  const aliceMsg = chat(hub).add(BOT, { author: "human", person: ALICE, text: "Run on my machine", delivery: "turn" }).message;
+  answering(hub, BOT, aliceMsg);
+
+  const server = serve(hub, tools, 0);
+  const hubUrl = `http://127.0.0.1:${server.port}`;
+
+  cleanups.push(async () => {
+    hub.shutdown.abort();
+    await stop(server);
+    th.done();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const callTool = async <T,>(
+    c: ReturnType<typeof caller>,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<T> => {
+    const out = await tools.call(hub, c, name, args);
+    if ("error" in out) throw new Error(`Tool ${name} failed: ${JSON.stringify(out.error)}`);
+    return out.output as T;
+  };
+
+  const enableComputer = async (name: string) => {
+    const keys = generatePersonalComputerKey();
+    const res = await callTool<{ computer: { computerId: string; name: string } }>(
+      caller("operate", true, ALICE),
+      "personal_computer_enable",
+      {
+        name,
+        platform: process.platform === "darwin" ? "macos" : "linux",
+        pubKey: keys.pubKey,
+      },
+    );
+    const dataDir = join(root, `data-${res.computer.computerId}`);
+    mkdirSync(dataDir, { recursive: true });
+    return { ...res.computer, ...keys, dataDir };
+  };
+
+  const callAsLead = async (
+    args: Record<string, unknown>,
+  ): Promise<{ id: string; result?: Record<string, unknown>; error?: { code: string; message: string } }> =>
+    (await leadCalls(hub).answer(BOT.machineId, {
+      id: crypto.randomUUID(),
+      cwd: join(root, "workspace-shop"),
+      threadId: THREAD.threadId,
+      call: { op: "personal_computer", ...args } as LeadCall,
+    })) as { id: string; result?: Record<string, unknown>; error?: { code: string; message: string } };
+
+  return { hub, tools, callTool, server, root, hubUrl, enableComputer, callAsLead };
+}
+
+describe("personal computer child process lifecycle", () => {
+  test("parent kill -9 (SIGKILL) terminates the child AND its active command with zero orphans", async () => {
+    const rig = setupHub();
+    const { hub, root, hubUrl, enableComputer, callAsLead } = rig;
+    const comp = await enableComputer("Alice Kill9 Box");
+    const childPidFile = join(root, "child.pid");
+    const sleeperPidFile = join(root, "sleeper.pid");
+
+    // Spawn a real intermediate "desktop app" parent process that forks our child and holds its stdin open.
+    const parentScript = `
+      import { writeFileSync } from "node:fs";
+      const child = Bun.spawn([process.execPath, "run", ${JSON.stringify(CHILD_SCRIPT)}], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
+      const startMsg = ${JSON.stringify({
+        t: "start",
+        config: {
+          hubUrl,
+          computerId: comp.computerId,
+          name: comp.name,
+          platform: process.platform === "darwin" ? "macos" : "linux",
+          dataDir: comp.dataDir,
+          privateKeyB64: comp.privateKeyB64,
+          pubKey: comp.pubKey,
+          parentPid: 0,
+        },
+      })};
+      startMsg.config.parentPid = process.pid;
+      child.stdin.write(JSON.stringify(startMsg) + "\\n");
+      child.stdin.flush();
+      setInterval(() => {}, 10_000);
+    `;
+    const parent = Bun.spawn([process.execPath, "-e", parentScript], {
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    cleanups.push(() => {
+      try {
+        process.kill(parent.pid, "SIGKILL");
+      } catch {}
+    });
+
+    await waitFor(() => existsSync(childPidFile) && personalComputerLinkArea(hub).isOnline(comp.computerId), 8000, "child online");
+    const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+    expect(isAlive(childPid)).toBe(true);
+
+    // Start a long-running command that records its own PID.
+    const runPromise = callAsLead({
+      action: "run",
+      command: `sleep 60 & echo $! > ${JSON.stringify(sleeperPidFile)}; wait`,
+      timeoutSec: 60,
+    });
+    await waitFor(() => existsSync(sleeperPidFile) && readFileSync(sleeperPidFile, "utf8").trim().length > 0, 5000, "sleeper pid");
+    const sleeperPid = Number(readFileSync(sleeperPidFile, "utf8").trim());
+    expect(isAlive(sleeperPid)).toBe(true);
+
+    // Hard-kill (`kill -9`) the parent app process!
+    process.kill(parent.pid, "SIGKILL");
+    await parent.exited;
+
+    // Both the child process AND the running command must exit promptly with zero orphans.
+    await waitFor(() => !isAlive(childPid) && !isAlive(sleeperPid), 6000, "child and sleeper dead after parent SIGKILL");
+    expect(isAlive(childPid)).toBe(false);
+    expect(isAlive(sleeperPid)).toBe(false);
+
+    // Clean up any leftover pending promise from hub disconnect.
+    await runPromise;
+  }, 15_000);
+
+  test("Stop kills both the command and a detached (setsid/double-forked) descendant, and reports stoppedByPerson", async () => {
+    const rig = setupHub();
+    const { hub, callTool, root, hubUrl, enableComputer, callAsLead } = rig;
+    const comp = await enableComputer("Alice Detach Box");
+    const detachedPidFile = join(root, "detached.pid");
+
+    const child = Bun.spawn([process.execPath, "run", CHILD_SCRIPT], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    });
+
+    const startMsg: PcAppToChild = {
+      t: "start",
+      config: {
+        hubUrl,
+        computerId: comp.computerId,
+        name: comp.name,
+        platform: process.platform === "darwin" ? "macos" : "linux",
+        dataDir: comp.dataDir,
+        privateKeyB64: comp.privateKeyB64,
+        pubKey: comp.pubKey,
+        parentPid: process.pid,
+      },
+    };
+    child.stdin.write(`${JSON.stringify(startMsg)}\n`);
+    await child.stdin.flush();
+
+    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId), 8000, "child online");
+
+    // Launch a command that spawns a completely detached (`detached: true` -> own session/pgid) descendant sleeper.
+    const spawnDetachedCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+      `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs"; ` +
+        `const p = spawn("sleep", ["60"], { detached: true, stdio: "ignore" }); p.unref(); ` +
+        `writeFileSync(${JSON.stringify(detachedPidFile)}, String(p.pid)); ` +
+        `setInterval(() => {}, 1000);`,
+    )}`;
+
+    const runPromise = callAsLead({ action: "run", command: spawnDetachedCmd, timeoutSec: 60 });
+    await waitFor(() => existsSync(detachedPidFile) && readFileSync(detachedPidFile, "utf8").trim().length > 0, 6000, "detached pid");
+    const detachedPid = Number(readFileSync(detachedPidFile, "utf8").trim());
+    expect(isAlive(detachedPid)).toBe(true);
+
+    // Person clicks Stop!
+    const stopRes = await callTool<{ ok: boolean; stopped: boolean }>(
+      caller("operate", true, ALICE),
+      "personal_computer_stop",
+      { computerId: comp.computerId },
+    );
+    expect(stopRes).toEqual({ ok: true, stopped: true });
+
+    // Detached descendant MUST be dead.
+    await waitFor(() => !isAlive(detachedPid), 5000, "detached descendant dead");
+    expect(isAlive(detachedPid)).toBe(false);
+
+    // Lead is told the person stopped it — NOT that it failed!
+    const runResult = await runPromise;
+    expect(runResult.error).toBeUndefined();
+    expect(runResult.result).toMatchObject({
+      stoppedByPerson: true,
+      notice: PC_REFUSE.stoppedByPerson,
+    });
+
+    const shutdownMsg: PcAppToChild = { t: "shutdown", revoke: false };
+    child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
+    await child.stdin.flush();
+    expect(await child.exited).toBe(0);
+  }, 15_000);
+
+  test("offline switch-off kills running work immediately and records pending revoke", async () => {
+    const rig = setupHub();
+    const { hub, server, root, hubUrl, enableComputer, callAsLead } = rig;
+    const comp = await enableComputer("Alice Offline Box");
+    const sleeperPidFile = join(root, "offline-sleeper.pid");
+
+    const child = Bun.spawn([process.execPath, "run", CHILD_SCRIPT], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    });
+
+    const startMsg: PcAppToChild = {
+      t: "start",
+      config: {
+        hubUrl,
+        computerId: comp.computerId,
+        name: comp.name,
+        platform: process.platform === "darwin" ? "macos" : "linux",
+        dataDir: comp.dataDir,
+        privateKeyB64: comp.privateKeyB64,
+        pubKey: comp.pubKey,
+        parentPid: process.pid,
+      },
+    };
+    child.stdin.write(`${JSON.stringify(startMsg)}\n`);
+    await child.stdin.flush();
+    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId), 8000, "child online");
+
+    // Start a long-running command.
+    const runPromise = callAsLead({
+      action: "run",
+      command: `sleep 60 & echo $! > ${JSON.stringify(sleeperPidFile)}; wait`,
+      timeoutSec: 60,
+    });
+    await waitFor(() => existsSync(sleeperPidFile) && readFileSync(sleeperPidFile, "utf8").trim().length > 0, 5000, "offline sleeper pid");
+    const sleeperPid = Number(readFileSync(sleeperPidFile, "utf8").trim());
+    expect(isAlive(sleeperPid)).toBe(true);
+
+    // Go offline (stop the hub server completely) while the command is running.
+    await stop(server);
+    await Bun.sleep(150);
+
+    // Turn the switch off while offline (`shutdown { revoke: true }`).
+    const offMsg: PcAppToChild = { t: "shutdown", revoke: true };
+    child.stdin.write(`${JSON.stringify(offMsg)}\n`);
+    await child.stdin.flush();
+
+    expect(await child.exited).toBe(0);
+    await waitFor(() => !isAlive(sleeperPid), 4000, "sleeper dead after offline off");
+    expect(isAlive(sleeperPid)).toBe(false);
+    expect(readPendingRevokes(comp.dataDir)).toContain(comp.computerId);
+    expect(existsSync(join(comp.dataDir, "activity.jsonl"))).toBe(false);
+
+    await runPromise;
+  }, 15_000);
+});

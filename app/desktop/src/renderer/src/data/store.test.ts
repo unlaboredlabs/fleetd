@@ -45,7 +45,7 @@ describe("connection", () => {
     }
   });
 
-  it("shows skeletons until a snapshot lands after every (re)connect, and drops the old connection's call data", () => {
+  it("reads nothing until a snapshot lands after every (re)connect, and keeps the last connection's board meanwhile", () => {
     let s = run([live()]);
     expect(selectConnection(s).view).toBe("skeleton");
     s = withBoard(run([snapshot(10)], s));
@@ -55,9 +55,10 @@ describe("connection", () => {
     s = run([{ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } }, live()], s);
     expect(selectConnection(s).view).toBe("skeleton");
     expect(s.live.stale).toBe(true);
+    expect(work(s)?.orders).toEqual(["W1"]);
     s = run([snapshot(12)], s);
     expect(selectConnection(s).view).toBe("live");
-    expect(work(s)).toBeUndefined();
+    expect(work(s)?.orders).toEqual(["W1"]);
   });
 
   it("ignores an event it already applied", () => {
