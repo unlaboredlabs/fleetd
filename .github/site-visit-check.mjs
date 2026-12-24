@@ -130,7 +130,7 @@ async function visitor({ agent = AGENT, posthog = () => new Response("{}"), bloc
   const replayed = [];
   const requests = [];
   const upstream = async (url, init) => {
-    if (/^https:\/\/eu-assets\.i\.posthog\.com\/array\/phc_\w+\/config$/u.test(url)) return new Response(CONFIG);
+    if (/^https:\/\/eu-assets\.i\.posthog\.com\/array\/phc_\w+\/config$/u.test(url)) return new Response(config(init.headers?.origin));
     if (url.startsWith("https://eu.i.posthog.com/s/")) {
       assert.deepEqual(Object.keys(init.headers), ["content-type"]);
       const body = Buffer.from(init.body);
@@ -215,8 +215,9 @@ async function visitor({ agent = AGENT, posthog = () => new Response("{}"), bloc
     },
   };
 }
-/** PostHog's settings for the project, as far as the recorder asks: record everything, and mask nothing by itself. */
-const CONFIG = JSON.stringify({ supportedCompression: ["gzip-js"], sessionRecording: { endpoint: "/s/", recorderVersion: "v2" }, capturePerformance: false, autocapture_opt_out: true, surveys: false });
+/** PostHog's settings for the project, as far as the recorder asks: mask nothing by itself, and record everything, but only
+ * for a request that says it comes from an address on the project's list. */
+const config = (origin) => JSON.stringify({ supportedCompression: ["gzip-js"], sessionRecording: origin === "https://fleetd.sh" && { endpoint: "/s/", recorderVersion: "v2" }, capturePerformance: false, autocapture_opt_out: true, surveys: false });
 /** Presses the choice's No or Yes as a person does, once it is there. */
 const say = async (v, word) => {
   await until("the choice", () => v.run("!!document.querySelector('.replays button')"));
