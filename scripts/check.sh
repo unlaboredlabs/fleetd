@@ -2,7 +2,7 @@
 # CI's quick Linux checks, run before a push, for what changed since origin/main (committed or not):
 #
 #   scripts/check.sh              what the changes reach, less what an earlier pass still covers
-#   scripts/check.sh <check>...   these in full, changed or not: fleetd site desktop qa
+#   scripts/check.sh <check>...   these in full, changed or not: fleetd site desktop mobile qa
 #   scripts/check.sh --background [<check>...]   the same, detached, its output in the git dir's fleetd-check.log
 #   scripts/check.sh --wait       waits for the background run to end, and prints its last line
 #
@@ -22,6 +22,10 @@
 #   read every tracked file, and the untracked ones not ignored.
 # - desktop, for app/desktop, ci.yml and the hub files the app's tests read (ci.yml's scope): its case clashes,
 #   typecheck, lint, unit tests and the web app's bundle.
+# - mobile, for app/mobile and every file outside it that app/mobile imports or reads (app/desktop/src/shared, fleetd,
+#   site/cloudflare, mobile-release.yml, .github/release/minor): its type check (tsc-rs and tsc --incremental) and unit
+#   tests (vitest), run beside the other parts so the whole check takes no longer. The Metro start-budget bundle (~31 s),
+#   Android APK and iOS builds stay with CI.
 # - reverts: on every call, whether HEAD would undo work already on origin/main (scripts/reverts.sh, the merge train's
 #   own check before review): a commit made on a fresh main while its files were an older tree's.
 # - qa: desktop-qa.yml's screens, all shards in one run, when named. With none named, a change to app/desktop's
@@ -86,13 +90,14 @@ if [ -z "${FLEETD_HEAVY_SLOT:-}${FLEETD_CHECK_SLOT:-}" ]; then
   heavy=$(command -v fleetd-heavy || command -v fleetd-check-slot) && exec "$heavy" "$PWD/scripts/check.sh" "$@"
 fi
 
-all=(fleetd site desktop qa)
+all=(fleetd site desktop mobile qa)
 for name in "$@"; do
   [[ " ${all[*]} " == *" $name "* ]] || { echo "unknown check: $name (checks: ${all[*]})" >&2; exit 2; }
 done
 named=("$@")
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+mobile_pid=''
+trap '[ -n "$mobile_pid" ] && kill "$mobile_pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 git fetch -q origin main || echo "check.sh: couldn't fetch origin/main; comparing with the one fetched before" >&2
 base=$(git merge-base origin/main HEAD) || exit 1
@@ -136,19 +141,20 @@ merged() {
 # The plan (fleetd/scripts/check_scope.ts): needed, the checks the changes touch, which a tree must pass to be pushed;
 # covered, those an earlier pass still covers whole; run_<check> with its fleetd_tests and qa_files, what to run of the
 # others; notes, what it skips and why.
-needed=() covered=() notes=() fleetd_tests=() qa_files=() run_fleetd='' run_site='' run_desktop='' run_qa=''
+needed=() covered=() notes=() fleetd_tests=() qa_files=() run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
 plan=$(cd fleetd && bun scripts/check_scope.ts plan "$checked_tree" "$base" "$marks") || {
   echo "check.sh: failed (fleetd/scripts/check_scope.ts couldn't plan the run)"
   exit 1
 }
 eval "$plan"
 if [ ${#named[@]} -gt 0 ]; then
-  run_fleetd='' run_site='' run_desktop='' run_qa=''
+  run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
   for name in "${named[@]}"; do
     case $name in
       fleetd) run_fleetd=1 fleetd_tests=(all) ;;
       site) run_site=full ;;
       desktop) run_desktop=1 ;;
+      mobile) run_mobile=1 ;;
       qa) run_qa=all ;;
     esac
   done
@@ -161,6 +167,72 @@ bun_install() {
   [ fleetd/node_modules/.bun-tag -nt fleetd/bun.lock ] || { (cd fleetd && bun install --frozen-lockfile) && touch fleetd/node_modules/.bun-tag; }
 }
 in_fleetd() { (cd fleetd && "$@"); }
+in_mobile() { (cd app/mobile && "$@"); }
+
+# npm ci in app/mobile/, unless its node_modules is already newer than its lockfile and patches/.
+mobile_install() {
+  local stamp=app/mobile/node_modules/.package-lock.json
+  if [ -f "$stamp" ] && [ -x app/mobile/node_modules/.bin/tsc ] && [ -x app/mobile/node_modules/.bin/tsc-rs ] && [ -x app/mobile/node_modules/.bin/vitest ] && [ "$stamp" -nt app/mobile/package-lock.json ]; then
+    local p stale=''
+    for p in app/mobile/patches/*; do
+      [ -e "$p" ] && [ "$p" -nt "$stamp" ] && { stale=1; break; }
+    done
+    [ -z "$stale" ] && return 0
+  fi
+  (cd app/mobile && npm ci --no-audit --no-fund)
+}
+
+# Phone app type check (tsc-rs + tsc --incremental) and unit tests (vitest), run beside the other parts.
+run_mobile_check() {
+  local fail_file=$tmp/mobile.failed
+  local tsbuildinfo
+  tsbuildinfo=$(git rev-parse --path-format=absolute --git-path mobile-tsc.tsbuildinfo)
+  echo "==> mobile: mobile_install"
+  if ! mobile_install; then
+    echo "mobile: mobile_install" >>"$fail_file"
+    echo "==> FAILED mobile: mobile_install"
+    return 1
+  fi
+  local m_labels=() m_pids=() m_logs=()
+  m_start() {
+    local label=$1 idx=${#m_pids[@]}
+    shift
+    local out="$tmp/mobile-par-$idx.log"
+    m_labels+=("$label")
+    m_logs+=("$out")
+    "$@" >"$out" 2>&1 &
+    m_pids+=($!)
+  }
+  trap 'kill ${m_pids[@]+"${m_pids[@]}"} 2>/dev/null || true' INT TERM EXIT
+  local vitest_args=()
+  # Leave cores for other parts running alongside mobile; alone, use the full pool.
+  if [ -n "$run_fleetd$run_site$run_desktop$run_qa" ]; then
+    vitest_args=(--maxWorkers=2)
+  fi
+  m_start "in_mobile tsc-rs --noEmit -p ." in_mobile ./node_modules/.bin/tsc-rs --noEmit -p .
+  m_start "in_mobile tsc --noEmit -p . --incremental" in_mobile ./node_modules/.bin/tsc --noEmit -p . --incremental --tsBuildInfoFile "$tsbuildinfo"
+  m_start "in_mobile vitest run" in_mobile ./node_modules/.bin/vitest run "${vitest_args[@]}"
+  local ok=0 i
+  for i in "${!m_pids[@]}"; do
+    echo "==> mobile: ${m_labels[$i]}"
+    if wait "${m_pids[$i]}"; then
+      cat "${m_logs[$i]}"
+    else
+      cat "${m_logs[$i]}"
+      echo "mobile: ${m_labels[$i]}" >>"$fail_file"
+      echo "==> FAILED mobile: ${m_labels[$i]}"
+      ok=1
+    fi
+  done
+  trap - INT TERM EXIT
+  return $ok
+}
+
+if [ -n "$run_mobile" ]; then
+  [ -n "$run_fleetd$run_site$run_desktop$run_qa" ] && echo "==> mobile: running beside the other checks"
+  run_mobile_check >"$tmp/mobile.log" 2>&1 &
+  mobile_pid=$!
+fi
 
 if [ -n "$run_fleetd" ]; then
   step fleetd bun_install
@@ -304,6 +376,18 @@ elif [ ${#named[@]} -eq 0 ] && [[ " ${needed[*]} " == *" desktop "* && " ${neede
   echo "==> qa: app/desktop changed; if a screen shows something new, scripts/check.sh qa runs the screens CI runs"
 fi
 
+if [ -n "$mobile_pid" ]; then
+  mobile_rc=0
+  wait "$mobile_pid" || mobile_rc=$?
+  mobile_pid=''
+  cat "$tmp/mobile.log"
+  if [ -s "$tmp/mobile.failed" ]; then
+    while IFS= read -r line; do failed+=("$line"); done <"$tmp/mobile.failed"
+  elif [ "$mobile_rc" -ne 0 ]; then
+    failed+=("mobile: exit $mobile_rc")
+  fi
+fi
+
 # For fleetd's pre-push gate, newest last: "<tree> <base> <check>" for each check that passed on the tree, or that an
 # earlier pass covers (the plan's notes), and "<tree>" once every check the tree needs has. A check run on every call
 # (reverts, the identifier check) that fails records none, and a run that fails anything never marks its tree whole: a
@@ -312,6 +396,7 @@ ran=()
 [ -n "$run_fleetd" ] && ran+=(fleetd)
 [ -n "$run_site" ] && ran+=(site)
 [ -n "$run_desktop" ] && ran+=(desktop)
+[ -n "$run_mobile" ] && ran+=(mobile)
 [ -n "$run_qa" ] && ran+=(qa)
 passed=()
 for c in "${covered[@]}" "${ran[@]}"; do

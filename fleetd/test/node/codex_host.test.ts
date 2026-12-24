@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
+import { CodexUsage } from "../../src/node/runner/host/codex_usage.ts";
 import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
 import { GATEWAY } from "../../src/node/runner/antigravity_spec.ts";
 import * as codexSpec from "../../src/node/runner/codex_spec.ts";
@@ -472,4 +473,16 @@ test("a blocked request's failure says what it carried, by tool, size and key-li
   const failure = s.ends()[0]?.outcome.Failed;
   expect(failure.message).toEndWith(`\nLast request: 2 tool results: Bash ${env.length} chars, key-like: github_token at ${env.indexOf("ghp_")}; mcp__fleetd__agents 4 chars.`);
   expect(JSON.stringify(s.events.filter((e) => e.RunEnded || e.Item?.kind?.type === "error"))).not.toContain(token);
+});
+
+test("a run's tokens in requests over OpenAI's long-context size are told apart", () => {
+  const usage = new CodexUsage(undefined, (prompt) => prompt >= 272_001);
+  const ask = (inputTokens: number, cachedInputTokens: number, outputTokens: number) => ({ inputTokens, cachedInputTokens, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 0, totalTokens: inputTokens + outputTokens });
+  const first = ask(100_000, 80_000, 10);
+  const second = ask(300_000, 250_000, 20);
+  usage.update({ last: first, total: first });
+  expect(usage.long).toBeUndefined();
+  usage.update({ last: second, total: ask(400_000, 330_000, 30) });
+  expect(usage.usage).toEqual({ inputTokens: 400_000, cacheReadInputTokens: 330_000, cacheCreationInputTokens: 0, outputTokens: 30 });
+  expect(usage.long).toEqual({ inputTokens: 300_000, cacheReadInputTokens: 250_000, cacheCreationInputTokens: 0, outputTokens: 20 });
 });

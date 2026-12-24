@@ -703,7 +703,9 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
       case "time_breakdown": {
         const i = input as TimeBreakdownInput;
         const order = scopeOrder(i);
-        const d = data(order, false, i.scope);
+        const prevOnly =
+          order === undefined && i.compare === undefined && i.until !== undefined && Date.parse(i.until) <= Date.parse("2026-10-11T00:00:00.000Z");
+        const d = data(order, prevOnly, i.scope);
         const out: Mutable<TimeBreakdownOutput> = { ...breakdownOf(d), coverage: coverage(d) };
         if (i.compare !== undefined && order === undefined) {
           const p = breakdownOf(data(undefined, true, i.scope));

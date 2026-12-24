@@ -25259,16 +25259,16 @@
           "minLength": 1,
           "type": "string"
         },
+        "costUsd": {
+          "description": "`run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known.",
+          "minimum": 0,
+          "type": "number"
+        },
         "count": {
           "description": "`gap`: how many spans were lost.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
-        },
-        "costUsd": {
-          "description": "`run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known.",
-          "minimum": 0,
-          "type": "number"
         },
         "decidedBy": {
           "$ref": "#/$defs/DecidedBy"
@@ -25302,9 +25302,30 @@
           "minLength": 1,
           "type": "string"
         },
+        "longCacheReadTokens": {
+          "description": "`run`: the part of the run's tokens that went in requests long enough for the model's long-context price, each\ncounted as its whole is (`cacheReadTokens`, …). Absent: none, or the runner doesn't tell its requests apart.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "longCacheWriteTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "longInputTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "longOutputTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "model": {
           "description": "`run`: the model id that ran the turn, when known.",
-          "maxLength": 120,
+          "maxLength": 220,
           "minLength": 1,
           "type": "string"
         },
@@ -25318,6 +25339,14 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "paid": {
+          "description": "`run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a person's own account. Absent: not known, on the machine's own sign-in or key, or from a machine that doesn't say.",
+          "enum": [
+            "key",
+            "plan"
+          ],
+          "type": "string"
         },
         "reason": {
           "description": "Free text from the source, e.g. a queue reason or a stop reason.",
@@ -29751,6 +29780,10 @@
           "description": "fleetd cloud: what that time cost, in `currency`'s cents. Absent on a self-hosted workspace.",
           "minimum": 0,
           "type": "integer"
+        },
+        "tokens": {
+          "$ref": "#/$defs/WorkspaceUsageTokens",
+          "description": "What its model runs took. Absent from an older workspace; in `previous`, also when the period before began before\n`tokensSince`, so the two wouldn't compare."
         }
       },
       "required": [
@@ -29787,6 +29820,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "models": {
+          "description": "The day's tokens by model, most value first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageDayModel"
+          },
+          "type": "array"
+        },
         "orders": {
           "minimum": 0,
           "type": "integer"
@@ -29795,6 +29835,9 @@
           "description": "fleetd cloud only.",
           "minimum": 0,
           "type": "integer"
+        },
+        "tokens": {
+          "$ref": "#/$defs/WorkspaceUsageTokens"
         }
       },
       "required": [
@@ -29803,6 +29846,32 @@
         "failed",
         "merged",
         "orders"
+      ],
+      "type": "object"
+    },
+    "WorkspaceUsageDayModel": {
+      "description": "One model's part of a day.",
+      "properties": {
+        "model": {
+          "description": "As in the period's `models`.",
+          "maxLength": 120,
+          "type": "string"
+        },
+        "tokens": {
+          "description": "All four kinds together.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "valueUsd": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "model",
+        "tokens",
+        "valueUsd"
       ],
       "type": "object"
     },
@@ -29891,6 +29960,38 @@
       ],
       "type": "object"
     },
+    "WorkspaceUsageModel": {
+      "description": "One model's part of a period, or of one kind of work in it.",
+      "properties": {
+        "company": {
+          "$ref": "#/$defs/AiCompany",
+          "description": "An added endpoint is its own: `@<connection id>`. Absent for a model of none fleetd knows."
+        },
+        "companyName": {
+          "type": "string"
+        },
+        "model": {
+          "description": "Its id as its provider lists it, `@<connection id>/<id>` on an added endpoint; empty for runs whose model wasn't recorded.",
+          "maxLength": 120,
+          "type": "string"
+        },
+        "modelName": {
+          "description": "Plain model name (e.g. `Opus 5.6`).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tokens": {
+          "$ref": "#/$defs/WorkspaceUsageTokens"
+        }
+      },
+      "required": [
+        "model",
+        "modelName",
+        "tokens"
+      ],
+      "type": "object"
+    },
     "WorkspaceUsageNow": {
       "description": "The workspace right now.",
       "properties": {
@@ -29920,6 +30021,10 @@
     "WorkspaceUsageOutput": {
       "description": "Settings › Workspace › Usage: for the workspace's owners and admins only.",
       "properties": {
+        "billedSince": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "From when machines say what a run ran on: the first one known. Earlier ones are in no `billedUsd`. Absent: none yet."
+        },
         "bots": {
           "description": "Each bot with any count in the period, most agent time first.",
           "items": {
@@ -29959,6 +30064,13 @@
           "maxItems": 1000,
           "type": "array"
         },
+        "models": {
+          "description": "Each model that ran in the period, most value first; they add up to `total.tokens`.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageModel"
+          },
+          "type": "array"
+        },
         "next": {
           "type": "string"
         },
@@ -29976,6 +30088,14 @@
         "since": {
           "$ref": "defs.json#/$defs/Timestamp"
         },
+        "tokensPending": {
+          "description": "Runs recorded earlier are still being added up, so this answer has no tokens at all yet, never a part of them.",
+          "type": "boolean"
+        },
+        "tokensSince": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "From when runs' tokens are recorded: the first run counted. Absent: none yet."
+        },
         "total": {
           "$ref": "#/$defs/WorkspaceUsageCounts",
           "description": "The whole workspace over the period."
@@ -29989,6 +30109,14 @@
         },
         "until": {
           "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "work": {
+          "description": "Each kind of work with a run in the period; they add up to `total.tokens`.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageWork"
+          },
+          "maxItems": 4,
+          "type": "array"
         }
       },
       "required": [
@@ -30017,6 +30145,12 @@
           "description": "Total review cost in USD across all lanes.",
           "minimum": 0,
           "type": "number"
+        },
+        "earlierRuns": {
+          "description": "How many of `runs` the token totals don't have, so `work` doesn't either. Absent: none.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "estimated": {
           "description": "True when any lane's cost includes token-based estimates.",
@@ -30093,7 +30227,7 @@
         },
         "noPrice": {
           "const": true,
-          "description": "Runs on an added endpoint that publishes no price, or left what they cost unknown: `costUsd` leaves them out.",
+          "description": "Runs on an added endpoint that publishes no price or left what they cost unknown, or on a model with no published price: `costUsd` leaves them out.",
           "type": "boolean"
         },
         "outputTokens": {
@@ -30119,6 +30253,106 @@
         "modelName",
         "outputTokens",
         "runs"
+      ],
+      "type": "object"
+    },
+    "WorkspaceUsageTokens": {
+      "description": "What model runs took: leads', agents' and reviews'. The four kinds of token never overlap, whatever way the model's\nprovider counts cached ones. A person's or a bot's are those of the runs they are answerable for: an agent's, its\norder's starter's; a lead's turn, the starters of the orders it was about (shared evenly), else who last wrote to it.",
+      "properties": {
+        "billedUsd": {
+          "description": "The part of `valueUsd` that ran on the workspace's own keys, which their providers bill. Absent: none known.",
+          "minimum": 0,
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "description": "Input tokens a cache served.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cacheWriteTokens": {
+          "description": "Input tokens written to a cache.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "estimated": {
+          "description": "Some of `valueUsd` is the tokens at published prices, as their runner reported no value.",
+          "const": true
+        },
+        "inputTokens": {
+          "description": "Input tokens no cache served.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runMs": {
+          "description": "Runs' time from start to end.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unpricedTokens": {
+          "description": "Tokens of a model fleetd knows no published price for, or of a run whose added endpoint left its cost unknown: counted above, no part of `valueUsd`. Absent: none.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "valueUsd": {
+          "description": "Token value: what the tokens are worth at the provider's published API prices, or what the runner itself reported.\nOn a person's own plan nobody is billed it.",
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "inputTokens",
+        "outputTokens",
+        "runMs",
+        "runs",
+        "valueUsd"
+      ],
+      "type": "object"
+    },
+    "WorkspaceUsageWork": {
+      "description": "One kind of work's part of a period.",
+      "properties": {
+        "kind": {
+          "description": "`lead`: leads' turns; `agent`: agents that write or read; `review`: reviews and screen checks; `other`: the rest.",
+          "enum": [
+            "lead",
+            "agent",
+            "review",
+            "other"
+          ],
+          "type": "string"
+        },
+        "models": {
+          "description": "Its models, most value first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageModel"
+          },
+          "type": "array"
+        },
+        "tokens": {
+          "$ref": "#/$defs/WorkspaceUsageTokens"
+        }
+      },
+      "required": [
+        "kind",
+        "models",
+        "tokens"
       ],
       "type": "object"
     },

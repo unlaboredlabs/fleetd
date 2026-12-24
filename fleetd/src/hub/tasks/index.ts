@@ -561,6 +561,11 @@ export class Tasks {
     const memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId), canAskLead);
     // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief.
     const git = gitTools(this.reposOf(r), task);
+    const noCi = write && baseBranch !== undefined
+      ? offlineBench(this.hub) !== undefined ||
+        (this.ports.repoWithoutCi !== undefined &&
+          (await within(BIND_WAIT_MS, this.ports.repoWithoutCi(r, task.repoId, baseBranch, branch).catch(() => false))) === true)
+      : false;
     const rendered = task.screens
       ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: memory.text }
       : renderTaskPrompt(set, {
@@ -576,6 +581,7 @@ export class Tasks {
           memory: memory.text,
           leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value ?? process.env.FLEETD_LEAN_WRITERS : undefined,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
+          ...(noCi ? { noCi: true } : {}),
         });
     if (offlineBench(this.hub)) {
       const bench = "\n## Offline Bench\nUse the pinned local checkout. No GitHub, remote Git, web or external tools. These transport rules replace all instructions to fetch, push, open PRs, use CI or post externally. Keep all required local checks. A writer ends each ready turn with one clean local commit on the assigned tip; protected control publishes it and repairs to the same PR. No stacking or rewriting history.";

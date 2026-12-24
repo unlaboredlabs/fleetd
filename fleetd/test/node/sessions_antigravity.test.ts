@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { ACCOUNT_MOVED_NOTE } from "../../src/shared/key_fallback.ts";
 import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
@@ -129,6 +130,28 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
     await ok("project_env", { projectId: "p1", set: [], remove: ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"] });
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
+test("a run's span says it ran on the workspace's Gemini key only when it did: on the machine's own sign-in or key, nothing", async () => {
+  const teamKey = join(home.dir, "node", "gemini-key.json");
+  const ranOn = async (id: string) => {
+    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    const span = await until(`${id}'s span`, () => service.store.spansAfter(0, 1_000).map(([, s]) => s as SpanWire).find((s) => s.sessionId === id && s.kind === "run"));
+    const key = (JSON.parse(readFileSync(started, "utf8")) as { env: Record<string, string> }).env.GEMINI_API_KEY;
+    await ok("stop", { sessionId: id });
+    return [key, span.extra?.paid];
+  };
+  try {
+    expect(await ranOn("paid-signin")).toEqual([undefined, undefined]);
+    writeFileSync(teamKey, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+    expect(await ranOn("paid-team")).toEqual(["team-key", "key"]);
+    // The machine's own key goes before the workspace's, and whose it is isn't known.
+    writeFileSync(join(home.dir, "claude.env"), "GEMINI_API_KEY=machine-key\n");
+    expect(await ranOn("paid-machine")).toEqual(["machine-key", undefined]);
+  } finally {
+    rmSync(join(home.dir, "claude.env"), { force: true });
+    rmSync(teamKey, { force: true });
   }
 });
 

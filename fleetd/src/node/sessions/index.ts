@@ -51,6 +51,7 @@ import * as opencodeSpec from "../runner/opencode_spec.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
+import type { SpanWire } from "../runner/host/spans.ts";
 import { isCompact, MAX_PASSES } from "../runner/host/lead_inputs.ts";
 import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
@@ -528,6 +529,8 @@ type Live = {
   /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
    * for another never goes to it (`#onItsAccount`). */
   account?: ClaudeAccount;
+  /** What the process really runs on (`paidOf`), for its runs' spans; none for one a node from before this started. */
+  paid?: "key" | "plan" | undefined;
 };
 
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
@@ -553,6 +556,17 @@ const planOf = (row: SessionRow): ClaudeAccount | undefined => {
   const provider = providerOfModel(row.summary.model);
   if (provider === "connection") return undefined;
   return provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+};
+
+/** Whether a process started for `row` runs on the workspace's key (`teamKey`: an Antigravity one was given it with no
+ * account chosen) or an added endpoint's, or on a person's account. Undefined on the machine's own sign-in or key: whose
+ * it is and what it bills isn't known. */
+const paidOf = (row: SessionRow, teamKey = false): "key" | "plan" | undefined => {
+  const provider = providerOfModel(row.summary.model);
+  const account = planOf(row);
+  if (account) return account.kind === "hub" ? "key" : "plan";
+  // With no account chosen, Codex and Grok run on the workspace's key alone.
+  return provider === "claude" || (provider === "google" && !teamKey) ? undefined : "key";
 };
 
 /** The session goes on on run `runId`'s account (`runAccounts`) from its next start, with that turn's leave to go on on
@@ -874,6 +888,7 @@ export class SessionService {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
     live.account = planOf(row);
+    live.paid = row.local.paid;
     for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
       live.aliases.set(uuid, runId);
       if (attempt) {
@@ -2757,7 +2772,7 @@ export class SessionService {
         link.send(shutdown(0));
         throw invalid("Offline Bench dispatch interrupted");
       }
-      return this.#attach(id, link, planOf(row), stages);
+      return this.#attach(id, link, planOf(row), paidOf(row), stages);
     }
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
@@ -2817,7 +2832,7 @@ export class SessionService {
     if (onGrok && provider !== undefined) throw new Refusal("runner_unavailable", "Grok Build needs a linked machine on this workspace.");
     if (isConnectionModel(row.summary.model) && !connection) throw new Refusal("runner_unavailable", "This work was started without its model's endpoint. Start it again.");
     if (connection && provider !== undefined) throw new Refusal("runner_unavailable", `Work on ${connection.name} needs a linked machine on this workspace.`);
-    const agent = connection ? await this.#opencode(row, connection, spec, mark) : agy || onGrok ? await this.#acp(row, spec, mark, onGrok) : onCodex ? await this.#codex(row, spec, mark) : undefined;
+    const agent: { program: string; args: string[]; env: Env; teamKey?: boolean } | undefined = connection ? await this.#opencode(row, connection, spec, mark) : agy || onGrok ? await this.#acp(row, spec, mark, onGrok) : onCodex ? await this.#codex(row, spec, mark) : undefined;
     // A machine that joined with only what its workspace's models needed has no Claude Code: its first Claude session
     // installs it (the chat shows it, #send), never a command for the person to copy.
     if (!agent && provider === undefined) {
@@ -2882,10 +2897,10 @@ export class SessionService {
       await place.stop(launch.dir);
       turn.abort.signal.throwIfAborted();
     }
-    return this.#attach(id, link, startedFor, stages, note, ahead, tools, fresh, row);
+    return this.#attach(id, link, startedFor, paidOf(row, agent?.teamKey), stages, note, ahead, tools, fresh, row);
   }
 
-  #attach(id: string, link: HostLink, startedFor: ReturnType<typeof planOf>, stages: Stages, note?: string, ahead = false,
+  #attach(id: string, link: HostLink, startedFor: ReturnType<typeof planOf>, paid: ReturnType<typeof paidOf>, stages: Stages, note?: string, ahead = false,
     tools?: ReturnType<typeof toolsRole>, fresh = false, row = this.#session(id)): [Live, string | undefined] {
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
@@ -2895,6 +2910,8 @@ export class SessionService {
       throw invalid(`session ${id} was superseded by a newer thread`);
     }
     latest.local.started = true;
+    if (paid) latest.local.paid = paid;
+    else delete latest.local.paid;
     delete latest.local.stoppedRetryIds;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
@@ -2907,6 +2924,7 @@ export class SessionService {
     this.store.commit(latest, [], false);
     const live = this.#newLive(link, this.#secrets(latest));
     live.account = startedFor;
+    live.paid = paid;
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -2990,7 +3008,7 @@ export class SessionService {
    * (`gemini_key`) unless an endpoint the machine set would get it, else signed in as the machine's agy is, and the
    * ACP spec its host drives it with (runner/host/acp.ts). Bot and order variables reach shell commands through
    * `BASH_ENV` (never agy's own auth). */
-  async #acp(row: SessionRow, spec: claude.SessionSpec, mark: string, onGrok: boolean): Promise<{ program: string; args: string[]; env: Env }> {
+  async #acp(row: SessionRow, spec: claude.SessionSpec, mark: string, onGrok: boolean): Promise<{ program: string; args: string[]; env: Env; teamKey: boolean }> {
     let program: string;
     try {
       program = onGrok ? await grokInstall.ensure() : await antigravity.ensure();
@@ -3008,6 +3026,7 @@ export class SessionService {
       delete authEnv[antigravity.ENDPOINT_ENV];
     }
     let signinDir: string | undefined;
+    let teamKey = false;
     if (chosen && chosen.provider !== (onGrok ? "xai" : "google")) throw invalid("The sign-in doesn't match the model provider.");
     if (chosen?.account.kind === "person") {
       try {
@@ -3035,6 +3054,7 @@ export class SessionService {
         );
       }
       for (const [k, v] of team) authEnv[k] = v;
+      teamKey = team.length > 0;
     }
     let xai: grok.Auth | undefined;
     if (onGrok) {
@@ -3059,7 +3079,7 @@ export class SessionService {
     }
     delete env[claude.ORDER_ENV_FILE_ENV];
     this.#acpEnv(row, env, mark);
-    return { program, args: onGrok ? grok.args(spec.model, spec.effort) : signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
+    return { program, args: onGrok ? grok.args(spec.model, spec.effort) : signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env, teamKey };
   }
 
   /** A node keeps the chat independently of the harness. Carry the original brief and recent settled messages
@@ -3572,7 +3592,11 @@ exec /bin/sh "$@"
             break;
           case "Spans":
             this.store.putSpans(
-              (body as { sessionId: string; endMs: number }[]).map((s) => ({ ...s, sessionId: s.sessionId ?? id })),
+              (body as SpanWire[]).map((s) => ({
+                ...s,
+                sessionId: s.sessionId ?? id,
+                ...(s.kind === "run" && live.paid ? { extra: { ...s.extra, paid: live.paid } } : {}),
+              })),
               Date.now(),
               SPANS_KEPT,
               this.#spans.sent,

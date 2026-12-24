@@ -123,6 +123,8 @@ export type PromptInput = {
   memory: string;
   /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
   helpers?: boolean;
+  /** A writer on a repo known to run no CI on PRs: replace the "leave the full suite to CI" rule. */
+  noCi?: boolean;
   leanWriters?: string;
   splitWork?: boolean;
 };
@@ -130,6 +132,17 @@ export type PromptInput = {
 /** A writer's rule while its bot's cheap helpers are on. */
 export const HELPERS_RULE =
   "- Cheap helpers are on: hand looking that would fill your context (finding where something is defined or used, reading a long log, running a suite and reading its failures) to `start_helper`, one question each, and carry on meanwhile. Its pointers are leads: open what it points to yourself before you edit or decide.";
+
+const WRITER_CI =
+  "Run only the tests that cover what you changed (its module, crate or app area); leave the full suite to CI.";
+const WRITER_NO_CI =
+  "No CI runs on this repo, so nothing else runs its tests: search for existing tests that import, call, or exercise the changed files, names, or behavior (including removed or renamed ones, not only the test file beside the change, and not the whole suite) and run those too.";
+
+/** Replaces the writer's CI test rule when fleetd knows no CI runs on the repo; appends it if an override removed it. */
+function withoutCiWrite(rules: string): string {
+  if (rules.includes(WRITER_CI)) return rules.replace(WRITER_CI, WRITER_NO_CI);
+  return `${rules}\n- ${WRITER_NO_CI}`;
+}
 
 /** Where a read or review task works, for its brief's `{{workspace}}`. */
 function workspaceLine(kind: TaskKind, baseBranch: string | undefined): string {
@@ -220,6 +233,7 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
 - Use ask_lead for missing prerequisites. Never request, print or send secrets. Use fill_credential or request_sign_in for logins.`
     : at >= 0 ? text.slice(at + 1) : "";
   let system = input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd();
+  if (task.kind === "write" && input.noCi === true && system !== "") system = withoutCiWrite(system);
   if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
   const check = input.splitWork && task.kind === "write"
     ? `\n- Before expensive checks, fetch origin ${vars.baseBranch} then call agents({taskId:"${task.taskId}"}) for pending and landed overlaps. Coordinate real conflicts; don't restart checks just for overlap.`

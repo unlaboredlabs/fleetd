@@ -1,6 +1,6 @@
 // What the Usage page draws from `workspace_usage`: the period's columns (a day each, a week each past a month), the
 // figures as the page writes them, and the changes against the period before. Pure, so the phone reads the same.
-import type { WorkspaceUsageCounts, WorkspaceUsageDay, WorkspaceUsageOutput } from "./contracts";
+import type { KnownAiCompany, WorkspaceUsageCounts, WorkspaceUsageDay, WorkspaceUsageModel, WorkspaceUsageOutput, WorkspaceUsageTokens } from "./contracts";
 
 export const PERIODS = [7, 30, 90] as const;
 export type Period = (typeof PERIODS)[number];
@@ -49,12 +49,23 @@ export const usd = (amount: number, estimated = false): string => {
   return `${prefix}${money(Math.round(amount * 100), "USD")}`;
 };
 
-/** Compact token count: "840", "12.4k", "1.4M". */
+/** Compact token count: "840", "12.4k", "1.4M", "28.4B". */
 export const tokens = (n: number): string => {
   if (n < 1_000) return count(n);
   if (n < 1_000_000) return `${(n / 1_000).toFixed(n < 100_000 ? 1 : 0).replace(/\.0$/u, "")}k`;
-  return `${(n / 1_000_000).toFixed(n < 100_000_000 ? 1 : 0).replace(/\.0$/u, "")}M`;
+  if (n < 999_500_000) return `${(n / 1_000_000).toFixed(n < 100_000_000 ? 1 : 0).replace(/\.0$/u, "")}M`;
+  return `${(n / 1_000_000_000).toFixed(n < 100_000_000_000 ? 1 : 0).replace(/\.0$/u, "")}B`;
 };
+
+/** A dollar axis' tick: "$0", "$250", "$1.5k". */
+export const usdTick = (n: number): string => (n < 1_000 ? `$${n < 1 && n > 0 ? n.toFixed(2) : String(Math.round(n * 100) / 100)}` : `$${(n / 1_000).toFixed(1).replace(/\.0$/u, "")}k`);
+
+/** All four kinds of token together. */
+export const allTokens = (t: Pick<WorkspaceUsageTokens, "inputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "outputTokens"> | undefined): number =>
+  t === undefined ? 0 : t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens + t.outputTokens;
+
+/** "58%", "<1%": its part of the whole; empty for none of it. */
+export const part = (v: number, whole: number): string => (v <= 0 || whole <= 0 ? "" : v / whole < 0.01 ? "<1%" : `${String(Math.round((v / whole) * 100))}%`);
 
 export type Better = "up" | "down" | "none";
 
@@ -104,6 +115,10 @@ export interface Column {
   readonly failed: number;
   readonly agentMs: number;
   readonly spendCents?: number;
+  readonly tokens: number;
+  readonly valueUsd: number;
+  /** Each model's part of the column, by its id. */
+  readonly models: ReadonlyMap<string, { readonly tokens: number; readonly valueUsd: number }>;
 }
 
 /** Past a month, a column is a week: 13 of them for 90 days, rather than 90 slivers. */
@@ -114,6 +129,19 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export const dayLabel = (date: string): string => {
   const [, m, d] = date.split("-").map(Number);
   return `${MONTHS[(m ?? 1) - 1] ?? ""} ${d ?? ""}`;
+};
+
+const modelsIn = (days: readonly WorkspaceUsageDay[]): Column["models"] => {
+  const out = new Map<string, { tokens: number; valueUsd: number }>();
+  for (const m of days.flatMap((d) => d.models ?? [])) {
+    const had = out.get(m.model);
+    if (had === undefined) out.set(m.model, { tokens: m.tokens, valueUsd: m.valueUsd });
+    else {
+      had.tokens += m.tokens;
+      had.valueUsd += m.valueUsd;
+    }
+  }
+  return out;
 };
 
 export const columnsOf = (days: readonly WorkspaceUsageDay[]): Column[] => {
@@ -134,6 +162,9 @@ export const columnsOf = (days: readonly WorkspaceUsageDay[]): Column[] => {
       failed: chunk.reduce((a, d) => a + d.failed, 0),
       agentMs: chunk.reduce((a, d) => a + d.agentMs, 0),
       ...(spend === undefined ? {} : { spendCents: spend }),
+      tokens: chunk.reduce((a, d) => a + allTokens(d.tokens), 0),
+      valueUsd: chunk.reduce((a, d) => a + (d.tokens?.valueUsd ?? 0), 0),
+      models: modelsIn(chunk),
     });
   }
   return out;
@@ -150,6 +181,63 @@ export const ticks = (max: number, unit = 1): number[] => {
   return out;
 };
 
+// ---- the models a chart tells apart -----------------------------------------------------------------------------------
+
+/** How many models a chart shows by name; the rest are one "Other models". */
+const NAMED = 6;
+/** The colours each company's models have (tokens.css, --model-<company>-<n>). */
+type Hue = KnownAiCompany | "none";
+const HUES: Readonly<Record<Hue, number>> = { claude: 3, openai: 3, google: 3, xai: 1, none: 1 };
+const ORDER = Object.keys(HUES) as readonly Hue[];
+
+const hueOf = (m: WorkspaceUsageModel): Hue => ORDER.find((x) => x === m.company) ?? "none";
+
+/** A chart's series: one model, or every other one together. */
+export interface ModelSeries {
+  /** Its colour, "claude-1"; "other" for the rest together. */
+  readonly slot: string;
+  readonly label: string;
+  /** The models in it, by id. */
+  readonly models: readonly string[];
+}
+
+/**
+ * The series of the period's models, in the order they stack: a company's side by side, and the smaller models together
+ * last. A model keeps the colour it had in `held` (the periods seen before), so switching the period repaints none;
+ * its company's hue says whose it is. What counts is its part of the value or of the tokens, whichever is larger, so a
+ * model without a known price has its place too. `held` is changed.
+ */
+export const seriesOf = (models: readonly WorkspaceUsageModel[], held: Map<string, string>): ModelSeries[] => {
+  const value = models.reduce((a, m) => a + m.tokens.valueUsd, 0);
+  const tokens = models.reduce((a, m) => a + allTokens(m.tokens), 0);
+  const weight = (m: WorkspaceUsageModel) => Math.max(value > 0 ? m.tokens.valueUsd / value : 0, tokens > 0 ? allTokens(m.tokens) / tokens : 0);
+  const named: WorkspaceUsageModel[] = [];
+  // Not toSorted: Hermes, which runs the phone, has none.
+  for (const m of [...models].sort((a, b) => weight(b) - weight(a))) {
+    const of = hueOf(m);
+    if (named.length < NAMED && named.filter((x) => hueOf(x) === of).length < HUES[of]) named.push(m);
+  }
+  const taken = new Set<string>();
+  for (const m of named) {
+    const had = held.get(m.model);
+    if (had !== undefined && !taken.has(had)) taken.add(had);
+    else held.delete(m.model);
+  }
+  for (const m of named) {
+    if (held.has(m.model)) continue;
+    const of = hueOf(m);
+    const free = Array.from({ length: HUES[of] }, (_, i) => `${of}-${String(i + 1)}`).find((x) => !taken.has(x)) ?? `${of}-1`;
+    held.set(m.model, free);
+    taken.add(free);
+  }
+  const at = (slot: string) => ORDER.findIndex((x) => slot.startsWith(`${x}-`)) * 10 + Number(slot.at(-1));
+  const out: ModelSeries[] = named.map((m) => ({ slot: held.get(m.model) ?? "other", label: m.modelName, models: [m.model] })).sort((a, b) => at(a.slot) - at(b.slot));
+  const rest = models.filter((m) => !named.includes(m));
+  if (rest.length === 1 && rest[0] !== undefined) out.push({ slot: "other", label: rest[0].modelName, models: [rest[0].model] });
+  else if (rest.length > 1) out.push({ slot: "other", label: "Other models", models: rest.map((m) => m.model) });
+  return out;
+};
+
 /** Whether the answer is a fleetd cloud team's, with time on fleetd's computers and what it cost. */
 export const onCloud = (u: Pick<WorkspaceUsageOutput, "total" | "currency">): boolean => u.currency !== undefined && u.total.spendCents !== undefined;
 
@@ -161,7 +249,7 @@ export const share = (v: number, max: number): number => (max <= 0 ? 0 : Math.mi
  * computers counts too: the "No one" row often holds only that, the leads' own boxes.
  */
 export const idle = (c: WorkspaceUsageCounts): boolean =>
-  c.messages + c.orders + c.agents + c.agentMs + c.merged + c.approvals + c.failed + (c.computerMs ?? 0) + (c.spendCents ?? 0) === 0;
+  c.messages + c.orders + c.agents + c.agentMs + c.merged + c.approvals + c.failed + (c.computerMs ?? 0) + (c.spendCents ?? 0) + (c.tokens?.runs ?? 0) === 0;
 
 /** "the 30 days before". */
 export const before = (days: Period): string => `the ${days} days before`;

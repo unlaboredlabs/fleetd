@@ -376,3 +376,23 @@ test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usag
   expect(legSpans[0]?.extra?.costUsd).toBeUndefined();
   expect(legSpans[1]?.extra?.costUsd).toBe(0.35);
 });
+
+test("a Claude run cut before its result keeps the tokens its messages told, a long request's apart", () => {
+  const mapper = new StreamMapper("cut-1", () => undefined);
+  mapper.feed(decode({ type: "system", subtype: "init", model: "claude-haiku-5-5", cwd: "/w", session_id: "s1" })!, nowAt(100));
+  mapper.send("r1", "work", "plain", nowAt(200));
+  mapper.feed(decode({ type: "command_lifecycle", command_uuid: "r1", state: "started" })!, nowAt(210));
+  const message = (id: string, read: number, output: number, at: number) => {
+    const event = (e: Record<string, unknown>) => mapper.feed(decode({ type: "stream_event", event: e })!, nowAt(at));
+    event({ type: "message_start", message: { id, usage: { input_tokens: 1_000, output_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: 500 } } });
+    event({ type: "message_delta", usage: { output_tokens: output } });
+  };
+  message("m1", 10_000, 40, 300);
+  message("m2", 200_000, 60, 400);
+  const run = mapper.exited({ code: 137 } as never, nowAt(500)).flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).find((s) => s.kind === "run");
+  expect(run?.extra).toMatchObject({
+    inputTokens: 2_000, cacheReadTokens: 210_000, cacheWriteTokens: 1_000, runOutputTokens: 100,
+    longInputTokens: 1_000, longCacheReadTokens: 200_000, longCacheWriteTokens: 500, longOutputTokens: 60,
+  });
+  expect(run?.extra?.costUsd).toBeUndefined();
+});

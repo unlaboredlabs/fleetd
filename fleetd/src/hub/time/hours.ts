@@ -5,6 +5,7 @@
 // covers yet, such as the edges of the period. A change to spans already digested (`resetHours`) unbuilds the hour.
 import type { Database } from "bun:sqlite";
 import { addDigest, addWire, decodeWire, digestOf, type Digest, emptyDigest, encode, fold, inSeq, type Seq, seqOf } from "./digest.ts";
+import { kindCode } from "./kinds.ts";
 import { dur, type Row } from "./model.ts";
 import { DAY, type Filter, HOUR, readLiveDigestSpans, readMeta, retentionDays, spansRevision } from "./store.ts";
 
@@ -112,10 +113,10 @@ export type Selection = {
   cacheKey?: string;
 };
 
-export type DigestMode = "breakdown" | "insights";
+export type DigestMode = "breakdown" | "insights" | "totals";
 
 /** A period's spans, digested: the sums and rows, and each thread's commands folded over the period. */
-export type Merged = { d: Digest; seqs: Map<string, Seq> };
+export type Merged = { d: Digest; seqs: Map<string, Seq>; edits?: Map<string, number[]> };
 
 type HourRow = { hour: number; version: number; reset: number; built_version: number; upto: number; live: string; min_start: number | null; max_start: number | null };
 
@@ -126,14 +127,39 @@ const inside = (h: HourRow, since: number, until: number) =>
     : (h.hour * HOUR >= since || h.min_start >= since) && ((h.hour + 1) * HOUR <= until || h.max_start < until);
 
 type SeqPart = { seq: Seq; machines: Set<string>; parts: number };
-type InteriorEntry = { d: Digest; folded: Map<string, Seq> };
-type LiveHourEntry = { d: Digest; seqs: Map<string, Seq>; machines: Map<string, Set<string>> };
+type InteriorEntry = { d: Digest; folded: Map<string, Seq>; edits?: Map<string, number[]> };
+type LiveHourEntry = { d: Digest; seqs: Map<string, Seq>; machines: Map<string, Set<string>>; edits?: Map<string, number[]> };
 
 const interiorCaches = new WeakMap<Database, Map<string, InteriorEntry>>();
 const liveHourCaches = new WeakMap<Database, { rev: string; entries: Map<string, LiveHourEntry> }>();
 
-function insightsDigestOf(rows: Row[]): Digest {
+function pushEdit(edits: Map<string, number[]>, thread: string, startMs: number): void {
+  let list = edits.get(thread);
+  if (!list) edits.set(thread, (list = []));
+  list.push(startMs);
+}
+
+function mergeEdits(into: Map<string, number[]>, from: Map<string, number[]>, since?: number, until?: number): void {
+  for (const [thread, list] of from) {
+    let dst = into.get(thread);
+    if (since === undefined || until === undefined) {
+      if (!dst) into.set(thread, list.slice());
+      else for (let i = 0; i < list.length; i++) dst.push(list[i] as number);
+    } else {
+      for (let i = 0; i < list.length; i++) {
+        const ms = list[i] as number;
+        if (ms >= since && ms < until) {
+          if (!dst) into.set(thread, (dst = []));
+          dst.push(ms);
+        }
+      }
+    }
+  }
+}
+
+function insightsDigestOf(rows: Row[]): { d: Digest; edits: Map<string, number[]> } {
   const d = emptyDigest();
+  const edits = new Map<string, number[]>();
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i] as Row;
     if ((r.kind === "tool.bash" || r.kind === "git") && r.labelId !== undefined) {
@@ -143,8 +169,22 @@ function insightsDigestOf(rows: Row[]): Digest {
         v[1] += dur(r);
       } else d.labels.set(r.labelId, [1, dur(r)]);
     } else if (r.kind === "tool.edit" && r.threadId !== undefined) {
-      d.rows.push(r);
+      pushEdit(edits, r.threadId, r.startMs);
     }
+  }
+  return { d, edits };
+}
+
+function totalsDigestOf(rows: Row[]): Digest {
+  const d = emptyDigest();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] as Row;
+    const code = kindCode(r.kind);
+    const v = d.kinds.get(code);
+    if (v) {
+      v[0] += r.exclMs;
+      v[1] += 1;
+    } else d.kinds.set(code, [r.exclMs, 1]);
   }
   return d;
 }
@@ -217,10 +257,16 @@ export function digestRead(
   until: number,
   skip?: [number, number],
   mode: DigestMode = "breakdown",
+  period?: [number, number],
 ): Merged {
   const insightsOnly = mode === "insights";
+  const totalsOnly = mode === "totals";
+  const breakdownMode = mode === "breakdown";
+  const rowFilter = totalsOnly ? ("none" as const) : insightsOnly ? ("editsOnly" as const) : ("nonEdits" as const);
+  const liveMode = totalsOnly ? "totals" : insightsOnly ? "insights" : "full";
   const h0 = Math.floor(since / HOUR);
   const h1 = Math.floor((until - 1) / HOUR);
+  if (until <= since) return { d: emptyDigest(), seqs: new Map(), ...(insightsOnly ? { edits: new Map() } : {}) };
   const skipped = (ms: number) => skip !== undefined && ms >= skip[0] && ms < skip[1];
   const hourRows = c
     .query<HourRow, [number, number]>(
@@ -267,7 +313,7 @@ export function digestRead(
     }
   }
 
-  const base = { ...pick.filter, sinceMs: since, untilMs: until };
+  const base = { ...pick.filter, sinceMs: period ? period[0] : since, untilMs: period ? period[1] : until };
   let interiorEntry: InteriorEntry | undefined;
   if (interiorSet) {
     const skipKey = skip ? `${skip[0]}:${skip[1]}` : "";
@@ -277,18 +323,24 @@ export function digestRead(
     if (!interiorEntry) {
       const intD = emptyDigest();
       const intSeqs = new Map<string, Map<number, SeqPart>>();
+      const intEdits = insightsOnly ? new Map<string, number[]>() : undefined;
       for (const row of queryDigestRows(c, pick, interiorStart, interiorEnd)) {
         if (!pick.mayRead(row.machine_id || undefined, row.project_id || undefined)) continue;
         const w = decodeWire(row.data);
         addWire(intD, w, !insightsOnly && !skipped(row.hour * HOUR), {
-          profiles: !insightsOnly,
-          editsOnly: insightsOnly,
-          onSeq: insightsOnly ? undefined : (t, s) => addSeqPart(intSeqs, row.hour, t, s, row.machine_id),
+          profiles: breakdownMode,
+          labels: !totalsOnly,
+          rows: rowFilter,
+          onEdit: intEdits ? (t, ms) => pushEdit(intEdits, t, ms) : undefined,
+          onSeq: breakdownMode ? (t, s) => addSeqPart(intSeqs, row.hour, t, s, row.machine_id) : undefined,
         });
       }
-      intD.rows.sort((a, b) => a.id - b.id);
-      const folded = insightsOnly ? new Map<string, Seq>() : resolveSeqs(c, pick, base, interiorStart * HOUR, (interiorEnd + 1) * HOUR, intSeqs);
-      interiorEntry = { d: intD, folded };
+      if (intD.rows.length > 1) intD.rows.sort((a, b) => a.id - b.id);
+      if (intEdits) {
+        for (const list of intEdits.values()) if (list.length > 1) list.sort((a, b) => a - b);
+      }
+      const folded = breakdownMode ? resolveSeqs(c, pick, base, interiorStart * HOUR, (interiorEnd + 1) * HOUR, intSeqs) : new Map<string, Seq>();
+      interiorEntry = { d: intD, folded, ...(intEdits ? { edits: intEdits } : {}) };
       if (!cache) interiorCaches.set(c, (cache = new Map()));
       if (cache.size >= 16) cache.clear();
       cache.set(cacheKey, interiorEntry);
@@ -296,8 +348,24 @@ export function digestRead(
   }
 
   const d = emptyDigest();
+  let edits: Map<string, number[]> | undefined;
+  let sharedEdits = false;
+  const ensureMutableEdits = () => {
+    if (!edits) edits = new Map();
+    else if (sharedEdits) {
+      const copy = new Map<string, number[]>();
+      for (const [t, list] of edits) copy.set(t, list.slice());
+      edits = copy;
+      sharedEdits = false;
+    }
+    return edits;
+  };
   if (interiorEntry) {
-    addDigest(d, interiorEntry.d, !insightsOnly, { profiles: !insightsOnly, editsOnly: insightsOnly });
+    addDigest(d, interiorEntry.d, !insightsOnly, { profiles: breakdownMode, labels: !totalsOnly, rows: rowFilter });
+    if (insightsOnly && interiorEntry.edits) {
+      edits = interiorEntry.edits;
+      sharedEdits = true;
+    }
   }
 
   const seqs = new Map<string, Map<number, SeqPart>>();
@@ -313,17 +381,25 @@ export function digestRead(
     }
   };
 
+  const wireOpts = (hour: number, machineId: string) => ({
+    profiles: breakdownMode,
+    labels: !totalsOnly,
+    rows: rowFilter,
+    onEdit: insightsOnly
+      ? (t: string, ms: number) => {
+          if (ms >= since && ms < until) pushEdit(ensureMutableEdits(), t, ms);
+        }
+      : undefined,
+    onSeq: breakdownMode ? (t: string, s: Seq) => addSeqPart(seqs, hour, t, s, machineId) : undefined,
+  });
+
   // Built hours not covered by the cached interior block.
   if (!interiorSet) {
     if (hours.size > 0) {
       for (const row of queryDigestRows(c, pick, h0, h1)) {
         if (!hours.has(row.hour)) continue;
         if (!pick.mayRead(row.machine_id || undefined, row.project_id || undefined)) continue;
-        addWire(d, decodeWire(row.data), !insightsOnly && !skipped(row.hour * HOUR), {
-          profiles: !insightsOnly,
-          editsOnly: insightsOnly,
-          onSeq: insightsOnly ? undefined : (t, s) => addSeqPart(seqs, row.hour, t, s, row.machine_id),
-        });
+        addWire(d, decodeWire(row.data), !insightsOnly && !skipped(row.hour * HOUR), wireOpts(row.hour, row.machine_id));
       }
     }
   } else {
@@ -331,11 +407,7 @@ export function digestRead(
       if (!hours.has(edgeH)) continue;
       for (const row of queryDigestRows(c, pick, edgeH, edgeH)) {
         if (!pick.mayRead(row.machine_id || undefined, row.project_id || undefined)) continue;
-        addWire(d, decodeWire(row.data), !insightsOnly && !skipped(row.hour * HOUR), {
-          profiles: !insightsOnly,
-          editsOnly: insightsOnly,
-          onSeq: insightsOnly ? undefined : (t, s) => addSeqPart(seqs, row.hour, t, s, row.machine_id),
-        });
+        addWire(d, decodeWire(row.data), !insightsOnly && !skipped(row.hour * HOUR), wireOpts(row.hour, row.machine_id));
       }
     }
   }
@@ -343,7 +415,7 @@ export function digestRead(
   // Spans read live: hours no build covers, spans written into built hours since, and those the builds left out.
   const live: Row[] = [];
   const take = (f: Filter) => {
-    const res = readLiveDigestSpans(c, f, pick.mayRead, insightsOnly);
+    const res = readLiveDigestSpans(c, f, pick.mayRead, liveMode);
     for (let i = 0; i < res.rows.length; i++) live.push(res.rows[i] as Row);
   };
 
@@ -359,6 +431,24 @@ export function digestRead(
       }
     }
     return liveCache;
+  };
+
+  const buildLiveEntry = (rows: Row[]): LiveHourEntry => {
+    if (totalsOnly) return { d: totalsDigestOf(rows), seqs: new Map(), machines: new Map() };
+    if (insightsOnly) {
+      const ins = insightsDigestOf(rows);
+      return { d: ins.d, seqs: new Map(), machines: new Map(), edits: ins.edits };
+    }
+    const hourD = digestOf(rows);
+    const machines = new Map<string, Set<string>>();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] as Row;
+      if (r.threadId === undefined) continue;
+      let set = machines.get(r.threadId);
+      if (!set) machines.set(r.threadId, (set = new Set()));
+      set.add(r.machineId ?? "");
+    }
+    return { d: hourD, seqs: hourD.seqs, machines };
   };
 
   // Hours with no built digest: short runs (up to 4 hours, e.g. the live tail) use the per-hour cache;
@@ -380,26 +470,16 @@ export function digestRead(
           const lkey = `${pick.cacheKey}|${mode}|${g}`;
           let entry = cache.entries.get(lkey);
           if (!entry) {
-            const res = readLiveDigestSpans(c, { ...base, startFrom: g * HOUR, startBefore: (g + 1) * HOUR }, pick.mayRead, insightsOnly);
-            const hourD = insightsOnly ? insightsDigestOf(res.rows) : digestOf(res.rows);
-            const machines = new Map<string, Set<string>>();
-            if (!insightsOnly) {
-              for (let i = 0; i < res.rows.length; i++) {
-                const r = res.rows[i] as Row;
-                if (r.threadId === undefined) continue;
-                let set = machines.get(r.threadId);
-                if (!set) machines.set(r.threadId, (set = new Set()));
-                set.add(r.machineId ?? "");
-              }
-            }
-            entry = { d: hourD, seqs: hourD.seqs, machines };
+            const res = readLiveDigestSpans(c, { ...base, startFrom: g * HOUR, startBefore: (g + 1) * HOUR }, pick.mayRead, liveMode);
+            entry = buildLiveEntry(res.rows);
             if (!res.hasVariable) {
               if (cache.entries.size >= 16) cache.entries.clear();
               cache.entries.set(lkey, entry);
             }
           }
-          addDigest(d, entry.d, !insightsOnly && !skipped(g * HOUR), { profiles: !insightsOnly, editsOnly: insightsOnly });
-          if (!insightsOnly) addSeqs(g, entry.seqs, (thread) => entry!.machines.get(thread) ?? []);
+          addDigest(d, entry.d, !insightsOnly && !skipped(g * HOUR), { profiles: breakdownMode, labels: !totalsOnly, rows: rowFilter });
+          if (insightsOnly && entry.edits && entry.edits.size > 0) mergeEdits(ensureMutableEdits(), entry.edits, since, until);
+          if (breakdownMode) addSeqs(g, entry.seqs, (thread) => entry!.machines.get(thread) ?? []);
           continue;
         }
         if (g <= end) from ??= Math.max(since, g * HOUR);
@@ -426,34 +506,24 @@ export function digestRead(
             c,
             { ...base, startFrom: h.hour * HOUR, startBefore: (h.hour + 1) * HOUR, afterId: h.upto },
             pick.mayRead,
-            insightsOnly,
+            liveMode,
           );
-          const hourD = insightsOnly ? insightsDigestOf(res.rows) : digestOf(res.rows);
-          const machines = new Map<string, Set<string>>();
-          if (!insightsOnly) {
-            for (let i = 0; i < res.rows.length; i++) {
-              const r = res.rows[i] as Row;
-              if (r.threadId === undefined) continue;
-              let set = machines.get(r.threadId);
-              if (!set) machines.set(r.threadId, (set = new Set()));
-              set.add(r.machineId ?? "");
-            }
-          }
-          entry = { d: hourD, seqs: hourD.seqs, machines };
+          entry = buildLiveEntry(res.rows);
           if (!res.hasVariable) {
             if (cache.entries.size >= 16) cache.entries.clear();
             cache.entries.set(dkey, entry);
           }
         }
-        addDigest(d, entry.d, !insightsOnly && !skipped(h.hour * HOUR), { profiles: !insightsOnly, editsOnly: insightsOnly });
-        if (!insightsOnly) addSeqs(h.hour, entry.seqs, (thread) => entry!.machines.get(thread) ?? []);
+        addDigest(d, entry.d, !insightsOnly && !skipped(h.hour * HOUR), { profiles: breakdownMode, labels: !totalsOnly, rows: rowFilter });
+        if (insightsOnly && entry.edits && entry.edits.size > 0) mergeEdits(ensureMutableEdits(), entry.edits, since, until);
+        if (breakdownMode) addSeqs(h.hour, entry.seqs, (thread) => entry!.machines.get(thread) ?? []);
       } else {
         take({ ...base, startFrom: Math.max(since, h.hour * HOUR), startBefore: Math.min(until, (h.hour + 1) * HOUR), afterId: h.upto });
       }
     }
     if (h.live !== "[]") for (const id of JSON.parse(h.live) as number[]) leftOut.push(id);
   }
-  if (leftOut.length > 0) take({ ...base, startFrom: since, ids: leftOut });
+  if (leftOut.length > 0) take({ ...base, startFrom: since, startBefore: until, ids: leftOut });
 
   if (live.length > 0) {
     const byHour = new Map<number, Row[]>();
@@ -465,9 +535,15 @@ export function digestRead(
       list.push(r);
     }
     for (const [h, rows] of byHour) {
-      const one = insightsOnly ? insightsDigestOf(rows) : digestOf(rows);
-      addDigest(d, one, !insightsOnly && !skipped(h * HOUR), { profiles: !insightsOnly, editsOnly: insightsOnly });
-      if (!insightsOnly) {
+      if (totalsOnly) {
+        addDigest(d, totalsDigestOf(rows), !skipped(h * HOUR), { profiles: false, labels: false, rows: "none" });
+      } else if (insightsOnly) {
+        const ins = insightsDigestOf(rows);
+        addDigest(d, ins.d, false, { profiles: false, labels: true, rows: "none" });
+        if (ins.edits.size > 0) mergeEdits(ensureMutableEdits(), ins.edits, since, until);
+      } else {
+        const one = digestOf(rows);
+        addDigest(d, one, !skipped(h * HOUR), { profiles: true, labels: true, rows: "nonEdits" });
         const machines = new Map<string, Set<string>>();
         for (let i = 0; i < rows.length; i++) {
           const r = rows[i] as Row;
@@ -482,7 +558,8 @@ export function digestRead(
   }
   if (d.rows.length > 1) d.rows.sort((a, b) => a.id - b.id);
 
-  if (insightsOnly) return { d, seqs: new Map() };
+  if (totalsOnly) return { d, seqs: new Map() };
+  if (insightsOnly) return { d, seqs: new Map(), edits: edits ?? new Map() };
 
   // Fold sequences: if we reused a clean contiguous interior block, fold h0 -> interior -> h1 cleanly.
   if (interiorEntry) {
