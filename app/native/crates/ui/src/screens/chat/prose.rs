@@ -178,6 +178,10 @@ fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle)
         .child(body)
 }
 
+/// The space beside code. Not a thin one: the app's own type has none, so a box would stand there until the system's
+/// fonts are read. No line ends at it, so code stays with the comma after it.
+const AIR: &str = "\u{a0}";
+
 /// Words with a hair of space at both ends of each run of code, where its ground goes, and where those spaces are.
 fn aired(w: &Words) -> (Cow<'_, Words>, Vec<usize>) {
     let mut cuts = Vec::new();
@@ -193,7 +197,6 @@ fn aired(w: &Words) -> (Cow<'_, Words>, Vec<usize>) {
     if cuts.is_empty() {
         return (Cow::Borrowed(w), cuts);
     }
-    const AIR: &str = "\u{2009}";
     let mut text = String::with_capacity(w.text.len() + cuts.len() * AIR.len());
     let mut from = 0;
     let mut spaces = Vec::with_capacity(cuts.len());
@@ -269,7 +272,7 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
         .max_w_full()
         .pills(chips);
     for at in spaces {
-        out = out.uncopied(at..at + 3);
+        out = out.uncopied(at..at + AIR.len());
     }
     if !w.links.is_empty() {
         for (r, to) in &w.links {
