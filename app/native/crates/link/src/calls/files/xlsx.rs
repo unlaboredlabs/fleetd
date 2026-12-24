@@ -1,0 +1,475 @@
+//! An Excel workbook's sheets as rows of text, read from its zip by range: the list of sheets, the shared strings and
+//! the styles that are dates or percentages, then one sheet's rows as they inflate, up to the cap. A cell shows its value
+//! as Excel last saved it (a formula's result, not the formula) (app/desktop: files/xlsx.ts).
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use super::source::{Fault, Ranged};
+use super::table::{MAX_COLUMNS, Table};
+use super::zip::{self, Entry};
+
+pub struct Sheet {
+    pub name: String,
+    entry: usize,
+}
+
+/// How a style shows a number, where that isn't as it is.
+#[derive(Clone, Copy)]
+enum Style {
+    Plain,
+    Date,
+    /// With so many decimals.
+    Percent(usize),
+}
+
+pub struct Workbook {
+    pub sheets: Vec<Sheet>,
+    entries: Vec<Entry>,
+    /// The shared strings, one after the other, and where each ends.
+    strings: (String, Vec<u32>),
+    styles: Vec<Style>,
+}
+
+/// A workbook with more shared words than this shows the cells it has them for.
+const STRINGS_MOST: usize = 32 * 1024 * 1024;
+const PART_MOST: usize = 8 * 1024 * 1024;
+/// A table's words, however few its rows: past this it is cut.
+const WORDS_MOST: usize = 64 * 1024 * 1024;
+
+/// A tag and the text after it, up to the next one.
+struct Tag<'a> {
+    /// Without its prefix; `/` before a closing one's.
+    name: &'a str,
+    end: bool,
+    attrs: &'a str,
+    /// `<it/>`: it opens and closes.
+    alone: bool,
+    text: &'a str,
+}
+
+fn tags(xml: &str) -> impl Iterator<Item = Tag<'_>> {
+    let mut rest = xml.find('<').map_or("", |at| &xml[at..]);
+    std::iter::from_fn(move || {
+        let inner = rest.strip_prefix('<')?;
+        // A `>` in an attribute's quotes ends nothing.
+        let mut quote = 0;
+        let close = inner.bytes().position(|c| {
+            match c {
+                b'"' | b'\'' if quote == 0 => quote = c,
+                _ if c == quote => quote = 0,
+                b'>' => return quote == 0,
+                _ => {}
+            }
+            false
+        })?;
+        let (tag, after) = (&inner[..close], &inner[close + 1..]);
+        let next = after.find('<').unwrap_or(after.len());
+        rest = &after[next..];
+        let alone = tag.ends_with('/');
+        let tag = tag.strip_suffix('/').unwrap_or(tag);
+        let end = tag.starts_with('/');
+        let tag = tag.strip_prefix('/').unwrap_or(tag);
+        let cut = tag.find(|c: char| c.is_ascii_whitespace());
+        let (name, attrs) = tag.split_at(cut.unwrap_or(tag.len()));
+        Some(Tag {
+            name: name.rsplit(':').next().unwrap_or(name),
+            end,
+            attrs,
+            alone,
+            text: &after[..next],
+        })
+    })
+}
+
+impl<'a> Tag<'a> {
+    fn opens(&self, name: &str) -> bool {
+        !self.end && self.name == name
+    }
+
+    fn raw(&self, key: &str) -> Option<&'a str> {
+        let mut rest = self.attrs;
+        loop {
+            let (name, after) = rest.split_once('=')?;
+            let after = after.trim_start();
+            let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let (value, more) = after[1..].split_once(quote)?;
+            if name.trim() == key {
+                return Some(value);
+            }
+            rest = more;
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Cow<'a, str>> {
+        self.raw(key).map(words)
+    }
+}
+
+/// XML's text as it reads: its entities, and a workbook's own `_x000D_`.
+fn words(s: &str) -> Cow<'_, str> {
+    if !s.contains('&') && !s.contains("_x") {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find(['&', '_']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (read, long) = if let Some(rest) = rest.strip_prefix('&') {
+            let name = rest.split_once(';').map_or("", |(n, _)| n);
+            let code = |hex: &str, of| u32::from_str_radix(hex, of).ok().and_then(char::from_u32);
+            let read = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                n => match n.strip_prefix('#') {
+                    Some(n) => match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => code(hex, 16),
+                        None => code(n, 10),
+                    },
+                    None => None,
+                },
+            };
+            (read, name.len() + 2)
+        } else {
+            let hex = rest
+                .strip_prefix("_x")
+                .and_then(|r| r.get(..5))
+                .and_then(|r| r.strip_suffix('_'));
+            let read = hex.and_then(|h| u32::from_str_radix(h, 16).ok());
+            (read.and_then(char::from_u32), 7)
+        };
+        match read {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[long..];
+            }
+            None => {
+                out.push_str(&rest[..1]);
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// A format's code without its quoted words, its colours and conditions, and its escaped letters.
+fn bare(code: &str) -> String {
+    let mut out = String::new();
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => drop(chars.by_ref().find(|c| *c == '"')),
+            '[' => drop(chars.by_ref().find(|c| *c == ']')),
+            '\\' => drop(chars.next()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What the built-in formats (ECMA-376 18.8.30) and a workbook's own show.
+fn style(id: u32, own: Option<&str>) -> Style {
+    let Some(code) = own else {
+        return match id {
+            9 => Style::Percent(0),
+            10 => Style::Percent(2),
+            14..=22 | 45..=47 => Style::Date,
+            _ => Style::Plain,
+        };
+    };
+    let code = bare(code);
+    let first = code.split(';').next().unwrap_or_default();
+    if first.contains('%') {
+        let decimals = first.split_once('.').map_or(0, |(_, d)| {
+            d.bytes().take_while(|c| matches!(c, b'0' | b'#')).count()
+        });
+        Style::Percent(decimals)
+    } else if code.contains(['d', 'm', 'y', 'h', 's', 'D', 'M', 'Y', 'H', 'S']) {
+        Style::Date
+    } else {
+        Style::Plain
+    }
+}
+
+fn target(to: &str) -> String {
+    match to.strip_prefix('/') {
+        Some(from_the_top) => from_the_top.into(),
+        None => format!("xl/{}", to.trim_start_matches("./")),
+    }
+}
+
+impl Workbook {
+    pub fn open(file: &impl Ranged) -> Result<Workbook, Fault> {
+        let entries = zip::entries(file)?;
+        let named = |name: &str| entries.iter().position(|e| e.name == name);
+        let part = |name: &str, most: usize| {
+            zip::text(file, named(name).map(|i| &entries[i]), most)
+        };
+        if named("xl/workbook.xml").is_none() {
+            return Err(Fault::Says("This isn’t a spreadsheet fleetd can read."));
+        }
+        let book = part("xl/workbook.xml", PART_MOST)?;
+        let links = part("xl/_rels/workbook.xml.rels", PART_MOST)?;
+        let styles = part("xl/styles.xml", PART_MOST)?;
+        let shared = part("xl/sharedStrings.xml", STRINGS_MOST)?;
+        let targets: BTreeMap<_, _> = tags(&links)
+            .filter(|t| t.opens("Relationship"))
+            .filter_map(|t| Some((t.get("Id")?, target(&t.get("Target")?))))
+            .collect();
+        let mut sheets = Vec::new();
+        for (n, tag) in tags(&book).filter(|t| t.opens("sheet")).enumerate() {
+            let hidden = matches!(tag.raw("state"), Some("hidden" | "veryHidden"));
+            let path = tag.get("r:id").and_then(|id| targets.get(&id).cloned());
+            let path = path.unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", n + 1));
+            if let (false, Some(entry)) = (hidden, named(&path)) {
+                let name = tag.get("name").map(Cow::into_owned);
+                let name = name.unwrap_or_else(|| format!("Sheet {}", sheets.len() + 1));
+                sheets.push(Sheet { name, entry });
+            }
+        }
+        Ok(Workbook {
+            sheets,
+            strings: strings(&shared),
+            styles: formats(&styles),
+            entries,
+        })
+    }
+
+    fn string(&self, n: usize) -> &str {
+        let (text, ends) = &self.strings;
+        let start = n.checked_sub(1).and_then(|p| ends.get(p)).copied();
+        ends.get(n)
+            .map_or("", |end| &text[start.unwrap_or(0) as usize..*end as usize])
+    }
+
+    /// A value as the cell shows it.
+    fn shown<'a>(&'a self, kind: &str, style: usize, value: &'a str) -> Cow<'a, str> {
+        match kind {
+            "s" => return value.trim().parse().map_or("", |n| self.string(n)).into(),
+            "b" => return if value == "1" { "TRUE" } else { "FALSE" }.into(),
+            "str" | "e" | "d" => return words(value),
+            _ => {}
+        }
+        let Some(n) = value.trim().parse::<f64>().ok().filter(|n| n.is_finite()) else {
+            return value.into();
+        };
+        match self.styles.get(style) {
+            Some(Style::Percent(decimals)) => format!("{:.*}%", *decimals, n * 100.0).into(),
+            Some(Style::Date) => date(n).into(),
+            _ => number(n).into(),
+        }
+    }
+
+    /// A sheet's first `most` rows, read no further than those: blank rows between them kept, blank ones at the end not.
+    pub fn read(
+        &self,
+        file: &impl Ranged,
+        sheet: usize,
+        most: usize,
+    ) -> Result<Table, Fault> {
+        let Some(sheet) = self.sheets.get(sheet) else {
+            return Err(Fault::Says("This workbook has no such sheet."));
+        };
+        let mut rows = Rows {
+            book: self,
+            most,
+            table: Table::default(),
+            row: None,
+            cell: None,
+            guide: false,
+        };
+        let mut left: Vec<u8> = Vec::new();
+        zip::read(file, &self.entries[sheet.entry], |part| {
+            left.extend_from_slice(part);
+            // Up to the last tag that has begun: it, and the text after it, may not be whole.
+            let Some(whole) = left.iter().rposition(|c| *c == b'<') else {
+                return true;
+            };
+            let on = rows.take(&String::from_utf8_lossy(&left[..whole]));
+            left.drain(..whole);
+            on
+        })?;
+        rows.take(&String::from_utf8_lossy(&left));
+        rows.end();
+        rows.table.shrink();
+        Ok(rows.table)
+    }
+}
+
+/// A sheet as far as it is read.
+struct Rows<'a> {
+    book: &'a Workbook,
+    most: usize,
+    table: Table,
+    /// The row being read, by its number from 0.
+    row: Option<usize>,
+    cell: Option<Cell>,
+    /// In a phonetic guide, which isn't the cell's text.
+    guide: bool,
+}
+
+struct Cell {
+    column: usize,
+    kind: String,
+    style: usize,
+    value: String,
+}
+
+impl Rows<'_> {
+    /// `false`: there are enough.
+    fn take(&mut self, xml: &str) -> bool {
+        for tag in tags(xml) {
+            match (tag.name, tag.end) {
+                ("row", false) => {
+                    self.end();
+                    let next = self.table.rows();
+                    let row = tag.raw("r").and_then(|r| r.parse::<usize>().ok());
+                    // A row before the last one read is no row of ours.
+                    let row = row.map_or(next, |r| r.saturating_sub(1)).max(next);
+                    if row >= self.most || self.table.long(WORDS_MOST) {
+                        self.table.more = true;
+                        return false;
+                    }
+                    (next..row).for_each(|_| self.table.end_row());
+                    self.row = Some(row);
+                }
+                ("row", true) => self.end(),
+                ("c", false) if self.row.is_some() => {
+                    self.put();
+                    let column = tag.raw("r").and_then(column_of);
+                    self.cell = Some(Cell {
+                        column: column.unwrap_or(self.table.open()),
+                        kind: tag.raw("t").unwrap_or_default().into(),
+                        style: tag.raw("s").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        value: String::new(),
+                    });
+                }
+                ("c", true) => self.put(),
+                ("rPh", end) => self.guide = !end && !tag.alone,
+                ("v", false) => {
+                    if let Some(cell) = &mut self.cell {
+                        cell.value.push_str(tag.text);
+                    }
+                }
+                ("t", false) if !self.guide => {
+                    if let Some(cell) = self.cell.as_mut().filter(|c| c.kind == "inlineStr") {
+                        cell.value.push_str(&words(tag.text));
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn put(&mut self) {
+        let Some(cell) = self.cell.take() else { return };
+        let text = match &*cell.kind {
+            "inlineStr" => Cow::Borrowed(&*cell.value),
+            _ if cell.value.is_empty() => return,
+            kind => self.book.shown(kind, cell.style, &cell.value),
+        };
+        if text.is_empty() || cell.column >= MAX_COLUMNS || cell.column < self.table.open() {
+            return;
+        }
+        while self.table.open() < cell.column {
+            self.table.end_cell();
+        }
+        self.table.put(&text);
+        self.table.end_cell();
+    }
+
+    fn end(&mut self) {
+        self.put();
+        if self.row.take().is_some() {
+            self.table.end_row();
+        }
+    }
+}
+
+fn strings(xml: &str) -> (String, Vec<u32>) {
+    let (mut text, mut ends) = (String::new(), Vec::new());
+    let mut guide = false;
+    for tag in tags(xml) {
+        match (tag.name, tag.end) {
+            ("si", end) if end || tag.alone => ends.push(text.len() as u32),
+            ("rPh", end) => guide = !end && !tag.alone,
+            ("t", false) if !guide => text.push_str(&words(tag.text)),
+            _ => {}
+        }
+    }
+    text.shrink_to_fit();
+    (text, ends)
+}
+
+/// How each of the cells' styles shows a number.
+fn formats(xml: &str) -> Vec<Style> {
+    let (mut own, mut styles, mut cells) = (BTreeMap::new(), Vec::new(), false);
+    for tag in tags(xml) {
+        let id = || tag.raw("numFmtId").and_then(|n| n.parse().ok()).unwrap_or(0);
+        match tag.name {
+            "numFmt" => drop(own.insert(id(), tag.get("formatCode").unwrap_or_default())),
+            "cellXfs" => cells = !tag.end,
+            "xf" if cells && !tag.end => {
+                let id = id();
+                styles.push(style(id, own.get(&id).map(|c| &**c)));
+            }
+            _ => {}
+        }
+    }
+    styles
+}
+
+/// A column's letters as its number: A is 0, AA 26.
+fn column_of(cell: &str) -> Option<usize> {
+    let letters = cell.bytes().take_while(u8::is_ascii_uppercase).take(4);
+    letters
+        .fold(0, |n, c| n * 26 + usize::from(c - b'A') + 1)
+        .checked_sub(1)
+}
+
+/// A number as Excel shows it in a plain cell: 0.1 + 0.2 reads 0.3.
+fn number(n: f64) -> String {
+    let n = format!("{n:.14e}").parse().unwrap_or(n);
+    if n != 0.0 && !(1e-6..1e21).contains(&f64::abs(n)) {
+        let text = format!("{n:e}");
+        return if text.contains("e-") { text } else { text.replace('e', "e+") };
+    }
+    // Never `-0`.
+    format!("{}", n + 0.0)
+}
+
+/// Days since 1899-12-30, the time their fraction: the date, the time, or both.
+fn date(serial: f64) -> String {
+    let minutes = (serial * 1440.0 * 60.0).round() / 60.0;
+    let days = (minutes / 1440.0).floor();
+    if !(-700_000.0..=3_000_000.0).contains(&days) {
+        return number(serial);
+    }
+    let minute = (minutes - days * 1440.0) as u32;
+    let time = format!("{:02}:{:02}", minute / 60, minute % 60);
+    if (0.0..1.0).contains(&serial) {
+        return time;
+    }
+    // The civil date of a day (Howard Hinnant's civil_from_days).
+    let z = days as i64 - 25_569 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let day = format!("{year}-{month:02}-{day:02}");
+    if serial.fract() == 0.0 {
+        day
+    } else {
+        format!("{day} {time}")
+    }
+}
