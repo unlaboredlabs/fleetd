@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
-import { decodeLeadCall } from "../src/hub/api/decode.ts";
+import { decodeInput, decodeLeadCall } from "../src/hub/api/decode.ts";
+import { readVerdict } from "../src/hub/reviews/verdict_input.ts";
+import { connectionModelName } from "../src/shared/connections.ts";
 
 const refusal = (fn: () => unknown) => {
   try {
@@ -21,6 +23,24 @@ describe("agent-mcp", () => {
       expect(decodeLeadCall({ op: "session_route", frame })).toMatchObject({ frame });
       expect(refusal(() => callOf(role, "fill_variable", { ...args, value: "canary" }))).toContain("unknown field");
       expect(refusal(() => callOf(role, "fill_variable", { ...args, submit: true }))).toContain("unknown field");
+    }
+  });
+
+  test("an endpoint's longest model ID survives both reviewer selection paths", () => {
+    const model = connectionModelName("0nyel08c", "Maker/[A]@v:2~+=#._-".padEnd(200, "x"));
+    const pick = { model, reasoning: "high" };
+    expect(decodeInput("ai_picks_set", { part: "agents", pick })).toMatchObject({ pick });
+    const chips = [{ model }];
+    expect(decodeInput("chat_send", { projectRef: { machineId: "devbox", projectId: "shop" }, clientRequestId: "a", text: "Check", chips })).toMatchObject({ chips });
+    const reviewers = [{ model, effort: "high" }];
+    const spawn = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
+    expect(decodeLeadCall(callOf("lead", "spawn_agent", { ...spawn, model, reviewers }))).toMatchObject({ model, reviewers });
+    const plan = { repo: "acme/shop", number: 7, request: "a", action: "plan", headSha: "a".repeat(40) };
+    expect(decodeLeadCall(callOf("lead", "review_plan", { ...plan, reviewers }))).toMatchObject({ reviewers });
+    const verdict = decodeLeadCall({ op: "review_verdict", model, summary: "Checked", findings: [] });
+    expect(readVerdict(verdict as Record<string, unknown>).model).toBe(model);
+    for (const bad of [model + "x", "@short/model", "@0nyel08c/", "@0nyel08c/has spaces"]) {
+      expect(() => decodeLeadCall(callOf("lead", "spawn_agent", { ...spawn, model: bad }))).toThrow();
     }
   });
 

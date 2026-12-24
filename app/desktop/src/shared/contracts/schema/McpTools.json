@@ -1276,7 +1276,7 @@
           "minimum": 1
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "What a pick names: `@<connection id>/<id>`."
         },
         "name": {
@@ -1746,7 +1746,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.5\", \"GPT-6.2 Sol\".",
@@ -1786,7 +1786,7 @@
         "connection": {
           "$ref": "#/$defs/AiModelConnection"
         },
-        "model": { "$ref": "#/$defs/ModelName" },
+        "model": { "$ref": "defs.json#/$defs/ModelName" },
         "name": { "type": "string" },
         "efforts": { "type": "array", "items": { "$ref": "#/$defs/Effort" } },
         "speeds": { "type": "array", "items": { "type": "string", "enum": ["fast", "ultrafast"] } }
@@ -1803,7 +1803,7 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "model": { "$ref": "#/$defs/ModelName" },
+        "model": { "$ref": "defs.json#/$defs/ModelName" },
         "effort": { "$ref": "#/$defs/Effort" },
         "speed": { "type": "string", "enum": ["fast", "ultrafast"] }
       },
@@ -1839,7 +1839,7 @@
           "$ref": "#/$defs/AiCompany"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`."
         }
       },
@@ -1860,7 +1860,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "ultrafast": {
           "const": true,
@@ -1876,7 +1876,7 @@
       "description": "Remove a model ID a person added; fleetd's own and a live list's stay and are switched off instead.",
       "properties": {
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -1899,7 +1899,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -1979,7 +1979,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.5\", \"Gemini 2.5 Pro\".",
@@ -2080,7 +2080,7 @@
               "description": "Its model's Fast speed."
             },
             "model": {
-              "$ref": "#/$defs/ModelName"
+              "$ref": "defs.json#/$defs/ModelName"
             },
             "reasoning": {
               "$ref": "#/$defs/Effort"
@@ -2351,7 +2351,7 @@
           "$ref": "#/$defs/AiCompany"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "description": "Its short name: \"Opus 5.6\".",
@@ -17136,10 +17136,6 @@
       "pattern": "^[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200}$",
       "type": "string"
     },
-    "ModelName": {
-      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
-      "type": "string"
-    },
     "ModelAccountsGetInput": {
       "properties": {
         "provider": {
@@ -19612,7 +19608,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
@@ -19663,7 +19659,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
@@ -19750,7 +19746,7 @@
           "type": "boolean"
         },
         "id": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": [
@@ -19814,7 +19810,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "Setting the model again clears a refusal."
         },
         "name": {
@@ -20074,7 +20070,7 @@
           "$ref": "#/$defs/ApprovalMode"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The checker's model: always [`CHECKER_MODEL`] since W467, which dropped the per-project pick. Kept, with\n`effort`, for older phones, which showed them."
         }
       },
@@ -20163,7 +20159,7 @@
           "$ref": "#/$defs/ApprovalMode"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "Ignored: the checker always runs on the hub's default model. Taken so an older app's call still works."
         },
         "projectId": {
@@ -22810,7 +22806,7 @@
           "type": "string"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         }
       },
       "required": ["model", "effort"],
@@ -23538,7 +23534,7 @@
           "type": "string"
         },
         "model": {
-          "$ref": "#/$defs/ModelName",
+          "$ref": "defs.json#/$defs/ModelName",
           "description": "The model it runs on; absent: no model can give one, so the panel runs without it, and from older hubs."
         },
         "modelName": {
@@ -23577,7 +23573,7 @@
           "type": "boolean"
         },
         "model": {
-          "$ref": "#/$defs/ModelName"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "reasoning": {
           "$ref": "#/$defs/Effort"
