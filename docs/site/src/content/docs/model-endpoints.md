@@ -59,7 +59,7 @@ plugins aren't loaded.
 ## What it costs {#cost}
 
 The endpoint bills your key. **Usage** counts these models at the price the endpoint publishes. Where it publishes none,
-it says **No price**.
+or a call ends without its cost, it says **Cost unknown**.
 
 ## When something is wrong {#problems}
 
