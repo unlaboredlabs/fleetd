@@ -672,7 +672,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
-        .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
+        .on_drop_hover(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
+        // A folder or a link to a website is for a new bot.
+        .accepts_files(|p| !link::calls::dropped::may_be(p))
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], tx: &mut Tx| {
             s.screens.chat.over = false;
             composer::read(s, paths);
