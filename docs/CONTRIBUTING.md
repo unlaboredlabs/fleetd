@@ -100,7 +100,8 @@ Too long for one command: start `scripts/check.sh --background`, then wait with 
 every check its changes touch has passed on it, in one run or several, so after a fix run `scripts/check.sh` again.
 It runs what the change most likely broke (`fleetd/scripts/check_scope.ts` picks the parts, and fleetd's tests nearest
 the change), so it takes minutes on a small computer too: a type error, a stale generated file, a migration or a test
-next to the change fails there. CI's required checks run every test, the whole lint and every screen on each pull
+next to the change fails there. On a slow computer it runs fewer tests at once, and a test file that failed only on
+bun's time limit runs again by itself before it counts. CI's required checks run every test, the whole lint and every screen on each pull
 request before it merges; `scripts/check.sh <check>` runs one part in full, 10 minutes and more on 4 CPUs, which is
 rarely worth the wait. A check's pass still holds after a clean merge of a newer main
 whose new commits touch none of the change's files; otherwise only what the pass hasn't seen runs again, so a desktop
