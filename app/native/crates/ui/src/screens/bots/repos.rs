@@ -208,7 +208,7 @@ pub(super) fn layer(s: &App, cx: &mut Cx<App>, bot: &Bot) -> Option<El> {
                 kit::button(cx, "repo.keep", "Keep it", Kind::Secondary, close).disabled(busy).build(),
                 kit::button(cx, "repo.go", label, Kind::Danger, go).busy(busy).disabled(!live(s)).build(),
             ],
-            width: 440.0,
+            width: 520.0,
         };
         return Some(kit::dialog(cx, "repo.going", dialog, close));
     }
@@ -234,7 +234,7 @@ pub(super) fn layer(s: &App, cx: &mut Cx<App>, bot: &Bot) -> Option<El> {
                 choice(cx, "repo.copy", "Make a separate copy", Kind::Secondary, There::Copy),
                 choice(cx, "repo.same", "Use the same copy", Kind::Primary, There::Use),
             ],
-            width: 440.0,
+            width: 520.0,
         };
         return Some(kit::dialog(cx, "repo.there", dialog, close));
     }
@@ -265,7 +265,7 @@ pub(super) fn layer(s: &App, cx: &mut Cx<App>, bot: &Bot) -> Option<El> {
                 .disabled(!busy && !(ready && live(s)))
                 .build(),
         ],
-        width: 440.0,
+        width: 520.0,
     };
     Some(kit::dialog(cx, "repo.adding", dialog, close))
 }

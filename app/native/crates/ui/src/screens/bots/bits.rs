@@ -69,10 +69,12 @@ pub fn area(
     lines: usize,
     at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
 ) -> El {
-    labeled(cx, label, grow(cx, key, label, edit, (lines, lines), written(), at))
+    labeled(cx, label, grow(cx, key, label, edit, (lines, lines), written(), at, |field| field))
 }
 
-/// A field that is as high as its text, from `lines.0` to `lines.1` lines; what is longer scrolls in it.
+/// A field as tall as its words, from `lines.0` lines to `lines.1`; what is longer scrolls in it. `with` adds to the
+/// field itself: what stands in it while empty, what its keys do.
+#[allow(clippy::too_many_arguments, reason = "a field's parts; a struct for them would be named once per use")]
 pub fn grow(
     cx: &Cx<App>,
     key: impl Into<String>,
@@ -81,18 +83,38 @@ pub fn grow(
     lines: (usize, usize),
     style: rune::TextStyle,
     at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+    with: impl FnOnce(El) -> El,
 ) -> El {
     let t = theme::of(cx);
-    let high = |n: usize| n as f32 * style.line_height + 18.0;
+    let high = |n: usize| n as f32 * style.line_height + 16.0;
+    let key = key.into();
     let field = text_input(edit, style)
-        .key(key.into())
+        .key(key.clone())
         .label(label.into())
         .color(t.text)
         .caret(t.text, t.link.alpha(0.28))
         .on_edit(at)
+        .return_inserts_newline(true)
+        .w_full()
+        .min_h(high(lines.0))
         .px(12.0)
-        .py(8.0);
-    boxed(cx, field).min_h(high(lines.0)).max_h(high(lines.1))
+        .py(8.0)
+        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT);
+    // A field doesn't scroll by itself: words past its height would stand over what comes under it.
+    let scrolls = rune::auto_grow(with(field), lines.0, lines.1)
+        .min_h(high(lines.0))
+        .max_h(high(lines.1))
+        .radius(radius::MD - 1.0)
+        .focus_within_ring(1.0, 0.0, t.field_border_focus);
+    col()
+        .key(format!("{key}.box"))
+        .w_full()
+        .radius(radius::MD)
+        .fill(t.field_bg)
+        .border(1.0, t.field_border)
+        .hover_border(t.field_border_hover)
+        .focus_within_ring(3.0, 0.0, t.field_border_focus.alpha(if t.dark { 0.3 } else { 0.22 }))
+        .child(scrolls)
 }
 
 /// The type of a file that is edited as it is written.

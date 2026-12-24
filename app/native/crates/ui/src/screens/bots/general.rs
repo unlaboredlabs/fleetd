@@ -9,6 +9,7 @@ use super::super::settings::parts::{
     Leaf, Row, card, leaf, live, plain_card, setting,
 };
 use super::super::settings::{self, Page};
+use super::super::vault;
 use super::bits::swatches;
 use super::{
     ADMINS, agents, computer, fleet, kept, may, picture, record, repos, set, setting_to, settings_of,
@@ -198,15 +199,6 @@ fn issues(s: &App, cx: &Cx<App>, bot: &Bot) -> Option<El> {
     Some(with(row, unset(s, cx, |set| matches!(set, Set::Issues(_)))).into())
 }
 
-fn variables(s: &App, cx: &Cx<App>) -> Row {
-    const WHAT: &str = "Given to every agent the bot starts. They are kept in the bot's vault.";
-    if s.features.iter().any(|f| f == "vault") {
-        return opens(cx, "projects.env", "Environment variables", WHAT, "Open Vault", Page::BotVault);
-    }
-    let row = setting(cx, "Environment variables").reveal("projects.env").hint("Given to every agent the bot starts.");
-    row.line("They need a vault, which this workspace's fleetd is too old for.")
-}
-
 fn models(s: &App, cx: &mut Cx<App>, id: &BotId) -> El {
     let out = card(cx, "Models & limits");
     let out = out.child(opens(
@@ -308,7 +300,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>, id: &BotId) -> Leaf {
         Some(_) => repos::code(s, cx, &bot),
         None => card(cx, "Code").reveal("projects.repos").children(kept(s, &Read::Fleet).view(s, cx, "its repos", super::again, |_| Vec::new())),
     };
-    let code = code.children(issues(s, cx, &bot)).child(variables(s, cx));
+    let code = code.children(issues(s, cx, &bot)).children(vault::row_of_bot(s, cx, &bot.id()));
     leaf()
         .children(lost)
         .child(profile(s, cx, &bot))

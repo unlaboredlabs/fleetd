@@ -11,7 +11,7 @@ use rune::{Cx, El, TextEdit, Tx, col, edit_access, row, text};
 
 use super::super::settings::parts::{Leaf, Tone, card, entry, leaf, list, live, loading, notice};
 use super::super::settings::Page;
-use super::bits::{grow, written};
+use super::bits::grow;
 use super::diff::{self, Line, diff};
 use super::{act, catalog, failed, kept};
 use crate::State as App;
@@ -441,14 +441,19 @@ fn all(s: &App, cx: &Cx<App>, bot: Option<&BotId>) -> Leaf {
     leaf().children(lost).children(own).children(rest(s, cx, bot, &others, title))
 }
 
+/// The type of a prompt: words, so not a file's.
+fn prose() -> rune::TextStyle {
+    theme::md().lh(20.0)
+}
+
 /// Text to read and copy, in the look of its field.
 fn read_only(cx: &Cx<App>, label: &str, words: &str) -> El {
     let t = theme::of(cx);
-    let words = text(words.to_string()).font(written()).color(t.text).w_full().wrap().selectable(true);
+    let words = text(words.to_string()).font(prose()).color(t.text).w_full().wrap().selectable(true);
     rune::el()
         .key("prompt.read")
         .w_full()
-        .max_h(28.0 * written().line_height + 18.0)
+        .max_h(28.0 * prose().line_height + 18.0)
         .radius(radius::MD)
         .border(1.0, t.hairline)
         .scroll(rune::ScrollSpec::default())
@@ -625,8 +630,10 @@ fn editor(s: &App, cx: &Cx<App>, place: &Place, it: &Text, draft: &Draft) -> Vec
     });
     let name = catalog::name(&it.id, &it.title);
     let label = if both { "Both changes together".into() } else { format!("{name}: text") };
-    let field = grow(cx, FIELD, label, &draft.edit, (10, if both { 20 } else { 28 }), written(), access);
-    out.push(field.placeholder("An empty prompt can't be saved.", t.quiet));
+    let field = grow(cx, FIELD, label, &draft.edit, (10, if both { 20 } else { 28 }), prose(), access, |field| {
+        field.placeholder("An empty prompt can't be saved.", t.quiet)
+    });
+    out.push(field);
     out.extend(warnings(cx, &draft.warned));
     out.extend(failed(s, cx, |act| matches!(act, Act::Prompt(it) if !it.check && of_(it, place))));
     out.extend(foot(s, cx, place, it, draft));
@@ -737,7 +744,7 @@ pub(super) fn layer(s: &App, cx: &Cx<App>) -> Option<El> {
             kit::button(cx, "prompt.keep", "Cancel", Kind::Secondary, close).build(),
             kit::button(cx, "prompt.go", go, Kind::Danger, press).disabled(!live(s)).build(),
         ],
-        width: 440.0,
+        width: 520.0,
     };
     Some(kit::dialog(cx, "prompt.asks", dialog, close))
 }

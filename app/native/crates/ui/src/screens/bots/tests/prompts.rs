@@ -277,3 +277,18 @@ fn a_member_never_lands_on_what_every_bot_gets() {
     assert!(!w.there("hub.tools"));
     assert!(!w.rt.state.screens.bots.shown.iter().any(|r| matches!(r, Read::Prompts(_))));
 }
+
+#[test]
+fn return_makes_a_line_and_a_long_text_scrolls_in_its_field() {
+    let mut w = editor();
+    write(&mut w, "One.");
+    w.press(Key::Enter);
+    w.types("Two.");
+    assert_eq!(typed(&w), "One.\nTwo.");
+    write(&mut w, &"A line of its own.\n".repeat(200));
+    let at = |key: &str| w.rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    let ([_, y, _, h], [_, save, ..]) = (at("prompt.text.box"), at("prompt.save"));
+    assert!(h < 28.0 * 20.0 + 20.0, "{h}");
+    assert!(save >= y + h, "Save stands under it");
+    assert!(at("prompt.text")[3] > at("prompt.text.box/scroll")[3] * 2.0, "the text is longer than what shows");
+}
