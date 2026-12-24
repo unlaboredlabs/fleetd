@@ -1,17 +1,18 @@
 //! Every bot's work at a glance: what came out in a range of days, and what it cost.
 
-// The charts of the period's details and the list of merges, next, use what is unused here.
-#![allow(dead_code)]
-
 mod bar;
+mod ci;
+mod columns;
 mod filters;
 mod lead;
+mod list;
 mod model;
 mod page;
 mod parts;
 pub mod plot;
 mod requests;
 mod slow;
+mod tiles;
 mod trend;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +49,7 @@ const KEPT: &str = "factory.filters";
 /// Answers held, so that a filter used a moment ago shows at once.
 const HELD: usize = 12;
 const WIDEST: f32 = 1280.0;
+const DETAILS: &str = "factory.details";
 
 #[derive(Default)]
 pub struct State {
@@ -61,6 +63,10 @@ pub struct State {
     want: Option<Want>,
     page: Option<Page>,
     sort: Sort,
+    /// Which CI time the chart shows: runner time rather than wall time.
+    runner: bool,
+    /// Counts what changes the list's rows.
+    version: u64,
     /// The column whose merges are looked into.
     picked: Option<usize>,
     listed: Listed,
@@ -96,13 +102,21 @@ enum Dialog {
     Requests,
     Lead,
     Range,
+    Seen,
 }
 
 impl State {
+    /// The period taken apart from the start, for pictures and tests.
+    #[doc(hidden)]
+    pub fn unfold(&mut self) {
+        self.toggle(DETAILS);
+    }
+
     fn toggle(&mut self, key: &str) {
         if !self.open.remove(key) {
             self.open.insert(key.into());
         }
+        self.version += 1;
     }
 
     /// `None` lets go of a mark of this chart only: another may have taken over already.
@@ -134,6 +148,7 @@ impl State {
     }
 
     fn list(&mut self) {
+        self.version += 1;
         self.listed = match (&self.page, self.detail()) {
             (None, _) => Listed::Loading,
             (Some(page), None) => {
@@ -300,12 +315,15 @@ impl Part for State {
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         let page = &s.screens.factory;
         let close = |s: &mut App| s.screens.factory.dialog = None;
-        let about = |title: &str, words: &str, body: Vec<String>, cx: &Cx<App>| {
+        let lines = |lines: Vec<String>, cx: &Cx<App>| {
             let t = theme::of(cx);
+            lines.into_iter().map(|line| say(t, line)).collect()
+        };
+        let about = |title: &str, words: &str, body: Vec<El>, cx: &Cx<App>| {
             let said = kit::Dialog {
                 title: title.into(),
                 words: Some(words.into()),
-                body: body.into_iter().map(|line| say(t, line)).collect(),
+                body,
                 foot: Vec::new(),
                 width: 520.0,
             };
@@ -331,9 +349,17 @@ impl Part for State {
                 Some(about(
                     "Request time",
                     words,
-                    requests::about(page.page.as_ref()?)?,
+                    lines(requests::about(page.page.as_ref()?)?, cx),
                     cx,
                 ))
+            }
+            Dialog::Seen => {
+                let words = "Each act you make (a chat message, an approval, a review, a steer, time with the app \
+                             open on a bot) counts the least time it could take; acts under five minutes apart join \
+                             into one stretch.";
+                let page = page.page.as_ref()?;
+                let title = "Your minutes, from what fleetd sees";
+                Some(about(title, words, tiles::seen(theme::of(cx), page), cx))
             }
             Dialog::Lead => {
                 let words = "Elapsed time from the request to each change merging. One order can produce several \
@@ -341,7 +367,7 @@ impl Part for State {
                 Some(about(
                     "Order to merge",
                     words,
-                    lead::about(page.page.as_ref()?),
+                    lines(lead::about(page.page.as_ref()?), cx),
                     cx,
                 ))
             }
@@ -480,9 +506,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(card(page, cx))
 }
 
-fn card(page: &State, cx: &mut Cx<App>) -> Option<El> {
-    let over = page.over.as_ref()?;
-    let (name, lines): (String, Vec<Line>) = lead::said(page.page.as_ref()?, over.at);
+fn card(s: &State, cx: &mut Cx<App>) -> Option<El> {
+    let (over, page) = (s.over.as_ref()?, s.page.as_ref()?);
+    let (name, lines): (String, Vec<Line>) = match over.chart {
+        lead::KEY => lead::said(page, over.at),
+        ci::KEY => ci::said(page, s.runner, over.at),
+        chart => columns::said(theme::of(cx), page, chart, over.at),
+    };
     parts::card(cx, over, name, lines)
 }
 
@@ -520,10 +550,45 @@ fn figures(s: &App, p: &Paper) -> El {
         ));
     }
     out = out.children(requests::view(p, s));
-    if data.tiles.merged.n == 0 {
-        return out.child(nothing(p));
+    let none = data.tiles.merged.n == 0;
+    out = if none {
+        out.child(nothing(p))
+    } else {
+        out.child(lead::view(p)).child(slow::view(p))
+    };
+    let list = || (!none).then(|| list::view(p));
+    let picked = p.s.picked.is_some();
+    out.children(picked.then(list).flatten())
+        .child(details(p, none))
+        .children(tiles::repos(p, s))
+        .children((!picked).then(list).flatten())
+}
+
+/// The period taken apart, drawn only once it is asked for.
+fn details(p: &Paper, none: bool) -> El {
+    let t = p.t;
+    let name = text("Period details · Merge routes, checks and your minutes")
+        .font(theme::md().medium())
+        .color(t.text)
+        .wrap()
+        .min_w(0.0);
+    let out = col()
+        .w_full()
+        .child(parts::fold(p, DETAILS.into(), name, Vec::new()).py(8.0));
+    if !p.s.open.contains(DETAILS) {
+        return out;
     }
-    out.child(lead::view(p)).child(slow::view(p))
+    let mut inside = vec![tiles::view(p)];
+    if !none {
+        let trained = |c: &model::Column| c.pipeline.as_ref().is_some_and(|p| p.n > 0);
+        inside.push(columns::view(p, columns::MERGED));
+        inside.extend(ci::view(p));
+        if p.page.columns.iter().any(trained) {
+            inside.push(columns::view(p, columns::STAGED));
+        }
+        inside.push(columns::view(p, columns::MINUTES));
+    }
+    out.child(col().w_full().pt(16.0).gap(24.0).children(inside))
 }
 
 fn nothing(p: &Paper) -> El {
