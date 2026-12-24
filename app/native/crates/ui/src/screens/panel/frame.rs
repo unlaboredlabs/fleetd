@@ -152,8 +152,10 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
         // Asked for in a narrow window it stays until that has been wide.
         mine.asked.set(false);
     }
-    if mine.told != on_show(s) {
-        // `tick` tells the tabs; without this it would first run with the next press.
+    let seen = on_show(s);
+    if mine.told != seen && mine.woke.replace(Some(seen)) != Some(seen) {
+        // `tick` tells the tabs; without this it would first run with the next press. Once: a wake is due at once, so
+        // asking with every view would never end where nothing ticks.
         cx.wake_at_unix(cx.unix_ms());
     }
     if !open(s) {

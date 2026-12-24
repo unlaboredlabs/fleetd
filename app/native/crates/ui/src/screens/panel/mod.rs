@@ -45,6 +45,8 @@ pub struct State {
     also: bool,
     /// The tab the others were last told is seen.
     told: Option<Tab>,
+    /// For what a wake was asked, to tell them.
+    woke: Cell<Option<Option<Tab>>>,
     /// What the hub said since the last look at the agents' lines.
     fresh: bool,
     /// When the next line may take its place.
