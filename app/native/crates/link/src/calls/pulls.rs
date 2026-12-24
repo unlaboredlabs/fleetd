@@ -351,9 +351,9 @@ struct Moved {
     cards: bool,
 }
 
-/// The train while it is read: how many of its states are still to come, and what the others said.
-#[derive(Default)]
+/// A bot's train while it is read: how many of its states are still to come, and what the others said.
 struct Train {
+    bot: BotId,
     left: usize,
     have: Vec<Change>,
     failed: Option<String>,
@@ -369,7 +369,8 @@ pub struct Area {
     resting: bool,
     /// On their way, and whether each was wanted again meanwhile.
     flying: Vec<(Read, bool)>,
-    train: Train,
+    /// One of each bot: the person may go on to another while the first is on its way.
+    trains: Vec<Train>,
     /// The link was down when something was asked: what is on show is to be read once it is up.
     lost: bool,
 }
@@ -390,10 +391,12 @@ impl Area {
                 )
             }
             Read::Train(bot) => {
-                self.train = Train {
+                self.trains.push(Train {
+                    bot: bot.clone(),
                     left: MOVING.len(),
-                    ..Train::default()
-                };
+                    have: Vec::new(),
+                    failed: None,
+                });
                 self.flying.push((read.clone(), false));
                 // Each state is a read of its own, so that what moves is never cut by how many wait.
                 for state in MOVING {
@@ -574,17 +577,21 @@ impl super::Area for Area {
                 self.came(desk, &read);
             }
             Tag::Train(bot) => {
+                let Some(i) = self.trains.iter().position(|t| t.bot == bot) else {
+                    return;
+                };
+                let train = &mut self.trains[i];
                 match take::<Changes>(answer) {
                     Ok(more) => {
-                        let have = &mut self.train.have;
+                        let have = &mut train.have;
                         more.changes.into_iter().for_each(|c| newer(have, c));
                     }
-                    Err(why) => self.train.failed = Some(why),
+                    Err(why) => train.failed = Some(why),
                 }
-                self.train.left = self.train.left.saturating_sub(1);
-                if self.train.left == 0 {
+                train.left -= 1;
+                if train.left == 0 {
                     // One read that failed fails them all: half a train says nothing true.
-                    let all = std::mem::take(&mut self.train);
+                    let all = self.trains.swap_remove(i);
                     let all = all.failed.map_or(Ok(all.have), Err);
                     desk.say(Heard::Train(bot.clone(), all));
                     self.came(desk, &Read::Train(bot));

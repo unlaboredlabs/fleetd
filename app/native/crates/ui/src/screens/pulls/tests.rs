@@ -479,3 +479,15 @@ fn cards_that_are_read_push_out_neither_each_other_nor_the_changes_on_show() {
     let open = kept.iter().find(|k| k.0 == pull()).expect("the open one");
     assert_eq!(open.1.changes.files.len(), 1);
 }
+
+#[test]
+fn a_lone_cards_checks_are_read_when_its_tab_comes_after_it() {
+    let (mut rt, sent) = window(&[row_json("")]);
+    let s = &mut rt.state;
+    screens::tab(s, Some(Tab::Agents));
+    let change = r#"{"changes":[{"changeId":"X1","repo":"acme/storefront","prNumber":233,"branch":"b","state":"ci","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}]}"#;
+    hear(s, Heard::Train(bot(), Ok(of::<Changes>(change).changes)));
+    asked(&sent);
+    screens::tab(s, Some(Tab::Shipping));
+    assert_eq!(asked(&sent), [Ask::Read(Read::One(pull()))]);
+}
