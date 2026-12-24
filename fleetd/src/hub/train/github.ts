@@ -684,6 +684,13 @@ export class TrainGitHub implements HostApi {
     await this.json("POST", `repos/${repo}/actions/runs/${run}/rerun`, [], (v) => v ?? null);
   }
 
+  /** Cancels workflow run `run`: its queued and running jobs stop. GitHub answers 409 for one that has ended. */
+  async cancelRun(repo: string, run: number): Promise<void> {
+    const path = `repos/${repo}/actions/runs/${run}/cancel`;
+    const r = await this.exchange("POST", path, ACCEPT);
+    if (!r.ok && r.status !== 409) throw TrainGitHub.failed(path, r.status, r.message);
+  }
+
   /** The log of Actions job `job`, as text, terminal escape sequences and all: never print it. */
   async jobLog(repo: string, job: number): Promise<string> {
     const path = `repos/${repo}/actions/jobs/${job}/logs`;

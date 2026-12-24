@@ -7,6 +7,7 @@
 import { hostOf, prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
+import { batchMade, stopRuns } from "./batch_runs.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { heldPass } from "./held.ts";
 import * as next from "./next.ts";
@@ -566,6 +567,7 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     t.hostRefused(repo);
     return release(t, kept, githubWhy(error));
   }
+  batchMade(t, repo, pr, sha);
   // Its branch already gets the expensive jobs; the label shows it is next.
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");
@@ -633,6 +635,7 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     release(t, kept, githubWhy(error));
     return undefined;
   }
+  batchMade(t, repo, pr, sha);
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");
   if (inCi.length !== kept.length) {
@@ -651,8 +654,11 @@ export function stacker(t: Train, repo: string, base: string, chain: Stage[]): B
   let tried: number | undefined;
   return async () => {
     const now = t.nowMs();
-    if (chain.length >= depth || (tried !== undefined && now - tried < every)) return;
+    if (tried !== undefined && now - tried < every) return;
     tried = now;
+    // A batch given up whose runs GitHub hasn't stopped yet; without one it asks nothing.
+    await stopRuns(t, repo, chain);
+    if (chain.length >= depth) return;
     const ahead = chain.at(-1);
     if (!ahead) return;
     const nextStage = await follower(t, repo, base, ahead, chain.length);
@@ -666,19 +672,24 @@ async function ride(t: Train, repo: string, base: string, lead: Stage): Promise<
   const chain: Stage[] = [lead];
   const failed = await stageCi(t, repo, base, lead, undefined, stacker(t, repo, base, chain));
   if (failed) {
-    dropBehind(t, chain, failedWhat(failed), base);
+    // Before its PRs go alone: their own CI wants the machines.
+    await dropBehind(t, chain, failedWhat(failed), base);
     if (failed.kind === "held") return releaseHeld(t, lead, lead.members, failed.ids);
     if (failed.kind === "ci") return failAlone(t, lead, failed.what);
   }
   await landChain(t, repo, base, chain, started);
 }
 
-/** The batches stacked on `chain`'s first stage, which `what`: their own PRs back in line, for a batch on the base. */
-export function dropBehind(t: Train, chain: Stage[], what: string, base: string): void {
+/**
+ * The batches stacked on `chain`'s first stage, which `what`: their own PRs back in line, for a batch on the base. The
+ * CI runs of the whole chain's batches stop with it: the first stage is given up too, or a PR alone, whose runs stay.
+ */
+export async function dropBehind(t: Train, chain: Stage[], what: string, base: string): Promise<void> {
   const lead = chain[0];
   if (!lead) return;
   const why = `${stageName(lead)} ahead of it ${what}; it forms again on ${base}`;
   for (const stage of chain.slice(1)) release(t, own(stage), why);
+  await stopRuns(t, lead.members[0]!.change.repo);
 }
 
 /** `chain`, whose first stage passed CI, to merged: the furthest batch that passed lands as one squash of all. */
@@ -718,6 +729,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     if (f.kind === "held") releaseHeld(t, stage, own(stage), f.ids);
     const why = `batch #${stage.pr} ahead of it ${failedWhat(f)}; it forms again on ${base}`;
     for (const behind of chain.slice(at + 1)) release(t, own(behind), why);
+    await stopRuns(t, repo, chain.slice(0, landing + 1));
   }
   // The furthest passed batch lands; one that can't gives way to the nearest passed stage ahead of it still clean.
   let at = landing;
@@ -752,6 +764,8 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     for (const stage of chain.slice(ahead + 1, at + 1)) release(t, own(stage), why);
     at = ahead;
   }
+  // GitHub may still have taken a merge it didn't answer: the next pass reads whether it did.
+  if (landed.ok || landed.unlanded.kind !== "unknown") await stopRuns(t, repo, landed.ok ? [chain[at]!] : []);
   if (landed.ok) {
     if (failed?.[1].kind === "ci") await failAlone(t, chain[failed[0]]!, failed[1].what);
   } else {
