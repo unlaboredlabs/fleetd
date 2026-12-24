@@ -209,6 +209,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         way("the owner's Grok subscription", ["hub/xai_owner"]),
         way("the workspace's Gemini key", ["hub/google_key"]),
         way("the owner's Google sign-in", ["hub/google_owner"]),
+        way("an added endpoint", ["hub/endpoint"]),
       ],
     }),
     // The hub's own GitHub App (D190) first; gh logged in on the hub still works without one.

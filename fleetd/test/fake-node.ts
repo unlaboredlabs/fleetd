@@ -27,7 +27,7 @@ export type FakeNodeOptions = {
   /** The fleetd its hello says it runs; 0.0.0-test by default. */
   nodeVersion?: string;
   /** Answers each `session_call runner_info` as logged in; false leaves them unanswered. */
-  runner?: "logged_in" | "logged_out" | false;
+  runner?: "logged_in" | "logged_out" | "unknown" | false;
   /** Answers each `cmd_check` as a real node with no command roots does: refused, in the node's own words. False
    * leaves them unanswered. */
   cmdCheck?: false;
@@ -72,7 +72,7 @@ export class FakeNode {
       this.send({
         t: "session_reply",
         id: frame.id,
-        result: { ok: { kind: "runner_info", runner: "claude", supported: "*", versionOk: true, login, ...(login === "logged_in" ? {} : { problem: "claude is logged out" }) } },
+        result: { ok: { kind: "runner_info", runner: "claude", supported: "*", versionOk: true, login, ...(login === "logged_in" ? {} : { problem: login === "unknown" ? "claude did not start" : "claude is logged out" }) } },
       });
     }
     if (frame.t === "cmd_check" && this.options.cmdCheck !== false) {

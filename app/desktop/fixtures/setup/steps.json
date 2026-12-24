@@ -202,6 +202,12 @@
             "hub/google_owner"
           ],
           "label": "the owner's Google sign-in"
+        },
+        {
+          "checks": [
+            "hub/endpoint"
+          ],
+          "label": "an added endpoint"
         }
       ],
       "why": "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough."

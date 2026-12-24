@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { ConnectionStore } from "../src/hub/connections/store.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { link, NodeCommandError } from "../src/hub/link/index.ts";
@@ -106,9 +107,52 @@ test("a slow runner read retries without taking a healthy machine out of service
     node.send({ t: "session_reply", id: retry.id, result: { ok: { kind: "runner_info", login: "logged_out", problem: "signed out" } } });
     await until(() => !links.ready(node.machineId));
     expect(store(hub).machineGet(node.machineId)?.degradedReason).toBe("signed out");
+    expect(store(hub).machineGet(node.machineId)?.claudeLogin).toBe("logged_out");
   } finally {
     links.timings = saved;
     node.close();
+  }
+});
+
+test("a machine's own Claude login is kept with it, and an event says each change while it stays online", async () => {
+  const workspace = kit();
+  const at = "2026-12-09T10:00:00.000Z";
+  // Only an added endpoint: nothing there needs a Claude login, so a machine without one is online.
+  new ConnectionStore(workspace.hub.db.conn).put(
+    { id: "a1b2c3d4", name: "Acme", address: "https://models.example.com/v1", kinds: ["chat"], keyHeader: "bearer", hasKey: false, sealedOn: [], testedAt: at, updatedAt: at },
+    { personId: "p_aaaaaaaa", name: "Ann" },
+  );
+  const local = serve(workspace.hub, workspace.tools, 0);
+  const machineId = "devbox";
+  const { token } = workspace.hub.auth.nodes.createEnrollToken(machineId, "test");
+  const join = { machineId, enrollToken: token, runner: "unknown" } as const;
+  const node = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, join);
+  const machine = () => store(workspace.hub).machineGet(machineId);
+  const said = () => events(workspace.hub).page(0).events.filter((e) => e.type === "machine.claude_login").map((e) => (e.data as { claudeLogin: string }).claudeLogin);
+  let back: FakeNode | undefined;
+  try {
+    await until(() => machine()?.status === "online");
+    // Checked, and its Claude didn't start: said as that, not left out as if nothing had checked.
+    expect(machine()?.claudeLogin).toBe("unknown");
+    for (const login of ["logged_in", "logged_out", "logged_in", "unknown"] as const) {
+      node.options.runner = login;
+      link(workspace.hub).recheckRunners();
+      await until(() => machine()?.claudeLogin === login);
+      expect(machine()?.status).toBe("online");
+    }
+    expect(said()).toEqual(["unknown", "logged_in", "logged_out", "logged_in", "unknown"]);
+    // Linked again with the same login: kept, and nothing to say.
+    back = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, { machineId, key: node.key, runner: "unknown" });
+    await back.tag("welcome");
+    expect(machine()?.claudeLogin).toBe("unknown");
+    await until(() => machine()?.status === "online");
+    expect(said()).toHaveLength(5);
+  } finally {
+    back?.close();
+    node.close();
+    workspace.hub.shutdown.abort();
+    await stop(local);
+    workspace.hub.db.close();
   }
 });
 

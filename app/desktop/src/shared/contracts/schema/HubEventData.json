@@ -597,6 +597,9 @@
         "hub.update": {
           "$ref": "defs.json#/$defs/HubUpdateData"
         },
+        "machine.claude_login": {
+          "$ref": "#/$defs/MachineClaudeLoginData"
+        },
         "machine.guard": {
           "$ref": "#/$defs/MachineGuardData"
         },
@@ -772,6 +775,7 @@
         "checklist.changed",
         "ci.main",
         "hub.update",
+        "machine.claude_login",
         "machine.guard",
         "machine.recovery_paused",
         "machine.slept",
@@ -876,6 +880,18 @@
         "runId",
         "machineId",
         "state"
+      ],
+      "type": "object"
+    },
+    "MachineClaudeLoginData": {
+      "description": "`machine.claude_login`.",
+      "properties": {
+        "claudeLogin": {
+          "$ref": "defs.json#/$defs/ClaudeLogin"
+        }
+      },
+      "required": [
+        "claudeLogin"
       ],
       "type": "object"
     },

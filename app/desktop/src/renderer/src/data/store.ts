@@ -538,6 +538,13 @@ export const applyEvent = (s: DataState, event: HubEvent, nowMs: number = Date.n
       }
       break;
     }
+    case "machine.claude_login": {
+      const id = event.machineId;
+      const machine = id === undefined ? undefined : next.machines[id];
+      const data = eventData<"machine.claude_login">(event as HubEventOf<"machine.claude_login">);
+      if (id !== undefined && machine !== undefined && data !== undefined) next = { ...next, machines: { ...next.machines, [id]: { ...machine, claudeLogin: data.claudeLogin } } };
+      break;
+    }
     default:
       break;
   }

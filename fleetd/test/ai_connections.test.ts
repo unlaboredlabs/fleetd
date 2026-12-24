@@ -7,19 +7,22 @@ import { join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
 import { noteRun } from "../src/hub/connections/follow.ts";
 import { connections, launchConnection, servedBy } from "../src/hub/connections/index.ts";
+import { modelChecks } from "../src/hub/doctor/checks.ts";
+import { doctor } from "../src/hub/doctor/index.ts";
 import { launchCall } from "../src/hub/executor/launch_call.ts";
 import { joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { localUsageKey } from "../src/hub/model_accounts/index.ts";
 import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { guides, read as readSteps } from "../src/hub/setup/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { death } from "../src/hub/tasks/recovery.ts";
 import { applyConnectionKey, connectionKey, testConnection } from "../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../src/node/identity.ts";
-import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, HubEvent } from "../src/shared/contracts.ts";
+import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, DoctorCheck, HubEvent } from "../src/shared/contracts.ts";
 import { connectionCompany } from "../src/shared/connections.ts";
 import { CAP_CONNECTIONS, CAP_OPENCODE } from "../src/shared/node_link.ts";
 import { seal } from "../src/shared/sealed_box.ts";
@@ -395,6 +398,21 @@ test("an added model is offered only where a machine online can run it", async (
   k.machines.get("lab-b")!.runs = true;
   expect(await offers()).toBe(true);
   await pick();
+});
+
+test("setup's model step is done with an added endpoint alone, once a machine online can run a model of it that is on", async () => {
+  const k = rig();
+  const read = (checks: DoctorCheck[]) => readSteps(guides("http://devbox:4790"), checks).find((s) => s.id === "claude")!;
+  const step = () => read(doctor(k.hub).setupChecks());
+  const { id } = await added(k, "Acme", {});
+  expect(step().status).not.toBe("done");
+  await k.call("ai_connection_model_set", { connectionId: id, id: KIMI, enabled: true });
+  expect(step()).toMatchObject({ status: "done", way: "an added endpoint", said: "Acme has a model switched on that a machine here can run." });
+  for (const m of k.machines.values()) m.runs = false;
+  expect(step().status).not.toBe("done");
+  // A provider alone does it as before.
+  const key = { updatedAt: "x", sealedOn: MACHINES.map((machineId) => ({ machineId, fingerprint: "ab" })), lastTest: { at: "x", machineId: "lab-a", ok: true } };
+  expect(read(modelChecks({ configured: true, machines: MACHINES, hubApi: key }))).toMatchObject({ status: "done", way: "the workspace's API key" });
 });
 
 test("the built-in providers' switch refuses an endpoint's model", async () => {
