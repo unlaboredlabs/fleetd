@@ -57,6 +57,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | ui::poll(s, now, tx)
         | vault::poll(s, tx)
         | settings::admin::poll(s)
+        | panel::poll(s, tx)
 }
 
 /// A picture's name, and what makes the state it shows.

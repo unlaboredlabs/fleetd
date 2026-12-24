@@ -213,10 +213,10 @@ pub fn escape(s: &mut App, tx: &mut Tx) {
     }
     if s.screens.panel.simple.saved.take().is_some() {
         tx.focus(format!("simple.{tab:?}"), false);
-        tx.animated();
+        tx.instant();
     } else if s.screens.panel.page.take().is_some() {
         tx.focus(format!("panel.{tab:?}"), false);
-        tx.animated();
+        tx.instant();
     } else {
         set_open(s, false);
         tx.focus(composer::FIELD, false);
