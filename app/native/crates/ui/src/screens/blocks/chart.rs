@@ -223,7 +223,7 @@ fn standing(p: Pen, head: &Head, c: &Shown) -> El {
         let need = named.iter().map(ends).fold(0.0, f32::max).ceil() + END + 4.0;
         let wanted: Vec<f32> = named.iter().map(|e| e.y).collect();
         match spread(&wanted, PITCH, top + 4.0, area.foot() - 4.0) {
-            Some(ys) if need <= wide * 0.34 && !named.is_empty() => {
+            Some(ys) if need <= wide * 0.35 && !named.is_empty() => {
                 area.w = (wide - need - left).max(1.0);
                 named.iter_mut().zip(ys).for_each(|(e, y)| e.y = y);
             }

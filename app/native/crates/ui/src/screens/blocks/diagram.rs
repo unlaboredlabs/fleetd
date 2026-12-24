@@ -67,9 +67,10 @@ pub fn draw(p: Pen, head: &Head, d: &Diagram) -> El {
     }
     for (e, drawn) in d.edges.iter().zip(&lay.edges) {
         if let Some(r) = drawn.label {
-            let [x, y] = at([r.x, r.y]);
-            shape = shape.rounded_rect([x, y, r.w * k, r.h * k], 3.0 * k, t.panel);
-            words.push(put(e.label.clone(), sub(k), t.quiet, [x + r.w * k / 2.0, y + r.h * k / 2.0], Anchor::Middle));
+            let [x, y] = at([r.x + r.w / 2.0, r.y + r.h / 2.0]);
+            let (w, h) = (long(&e.label, sub(k)) + 4.0 * k, 13.0 * k);
+            shape = shape.rounded_rect([x - w / 2.0, y - h / 2.0, w, h], 3.0 * k, t.panel);
+            words.push(put(e.label.clone(), sub(k), t.quiet, [x, y], Anchor::Middle));
         }
     }
     for (n, r) in d.nodes.iter().zip(&lay.nodes) {

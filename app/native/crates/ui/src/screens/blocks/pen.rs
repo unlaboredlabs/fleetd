@@ -80,8 +80,8 @@ pub fn heading(t: &Theme, head: &Head, right: Vec<El>) -> Option<El> {
         said(s).then(|| text(s.clone()).font(style).color(ink).wrap().selectable(true).copy_breaks(1, 1))
     };
     let titles = col()
-        .w(200.0)
         .grow(1.0)
+        .flex_basis(200.0)
         .min_w(0.0)
         .gap(2.0)
         .children(line(&head.title, theme::md().strong(), t.text).map(|l| l.role("heading")))
@@ -120,7 +120,7 @@ pub fn beside(x: f32, wide: f32, top: f32) -> (f32, f32, bool) {
 fn sizes(head: &str, lines: &[Said]) -> [f32; 4] {
     let value = lines.iter().map(|l| long(&l.value, theme::sm().strong().features("'tnum' 1"))).fold(0.0, f32::max);
     let name = lines.iter().map(|l| long(&l.name, theme::sm())).fold(0.0, f32::max);
-    let keys = if name > 0.0 { 34.0 } else { 0.0 };
+    let keys = if name > 0.0 { 26.0 } else { 0.0 };
     let title = long(head, theme::sm().medium());
     let wide = ((keys + value + name).max(title).ceil() + 25.0).clamp(96.0, 280.0);
     let head = rune::text::measure(head, &[], theme::sm().medium(), Some(wide - 24.0)).1;
@@ -161,11 +161,11 @@ pub fn readout(p: Pen, head: &str, lines: &[Said], bars: bool, (x, y, left): (f3
         .fill(t.raised)
         .child(text(head.to_string()).font(theme::sm().medium()).color(t.quiet).wrap().mb(2.0))
         .children(lines.iter().map(line));
-    let near = theme::drop(2.0, 4.0, -1.0, t.shadow);
+    // The last is on top, unlike CSS: the hairline stays clear of the shadows.
     let tip = tip
-        .box_shadow(theme::ring(t.hairline))
-        .box_shadow(near)
         .box_shadow(theme::drop(16.0, 36.0, -12.0, t.shadow))
+        .box_shadow(theme::drop(2.0, 4.0, -1.0, t.shadow))
+        .box_shadow(theme::ring(t.hairline))
         .absolute(if left { x - wide } else { x }, y)
         .raise()
         .inert()
