@@ -34,9 +34,10 @@ it("wraps a choice rather than cutting it", async () => {
   const choice = "Send it to the whole team now, with the numbers from last week (Recommended)";
   await show(<Ask ask={{ question: "Who gets it?", options: [choice, "Nobody"] }} answer={undefined} replyTo={replyTo} />);
   expect(button(choice).className).toContain("wrap");
-  // The chat's whole width is the question's: beside a panel, a share of it breaks words in two.
-  const item = { id: "m1", author: "lead", kind: "message", text: "x", state: "sent", message: { parts: [{ start: 0, end: 1, block: { v: 1, kind: "ask", question: "Who gets it?", options: [choice, "Nobody"] } }] } } as never;
-  expect(bubblesOf(item).map(isWide)).toEqual([true]);
+  // The chat's whole width is a question's, and a preview's: beside a panel, a share of it breaks words in two.
+  const wide = (block: object) => bubblesOf({ id: "m1", author: "lead", kind: "message", text: "x", state: "sent", message: { parts: [{ start: 0, end: 1, block }] } } as never).map(isWide);
+  expect(wide({ v: 1, kind: "ask", question: "Who gets it?", options: [choice, "Nobody"] })).toEqual([true]);
+  expect(wide({ v: 1, kind: "preview", name: "k7p2m4q9x3wd" })).toEqual([true]);
 });
 
 it("opens Connections at the service a bot asks for", async () => {
