@@ -55,8 +55,11 @@ const remove = (list: string[], item: string) => {
   for (let i = list.length - 1; i >= 0; i--) if (list[i] === item) list.splice(i, 1);
 };
 /** When a send between turns compacts first: once claude's last model call is older than the prompt cache's life
- * (`ttlMs`) and its context had at least `minTokens`. */
-export type ColdCompact = { ttlMs: number; minTokens: number };
+ * (`ttlMs`) and its context had at least `minTokens`. `quietTokens`: the context from which a lead compacts after a
+ * turn, while nobody waits. */
+export type ColdCompact = { ttlMs: number; minTokens: number; quietTokens?: number };
+/** How much a context grows before a quiet compaction that didn't finish is tried again. */
+const QUIET_RETRY_TOKENS = 20_000;
 /** One model call: when claude started reading its answer, and the context the call sent. */
 export type ModelCall = { ms: number; context: number };
 /** A `/compact` sent ahead of run `runId`'s message: that message and any sent meanwhile wait in `held`, in order. */
@@ -140,7 +143,11 @@ export class StreamMapper {
   /** claude's latest model call of the session's own turns (a resumed one's from its transcript). */
   #lastCall: ModelCall | undefined;
   #cold: ColdPending | undefined;
-  /** Every `/compact` a cold wake sent: their lines after the one that ended it are bookkeeping. */
+  /** The `/compact` sent after a turn, while nobody waits (`compactQuietly`); `cut`: a message came, stop it. */
+  #quiet: { uuid: string; started: boolean; cut: boolean } | undefined;
+  /** The context from which the next one is tried, once one was. */
+  #quietFrom: number | undefined;
+  /** Every `/compact` fleetd sent: their lines after the one that ended it are bookkeeping. */
   #coldSent = new Set<string>();
   /** A run whose message claude starts after its cold compaction: its `started` continues the run. */
   #afterCold: string | undefined;
@@ -239,6 +246,42 @@ export class StreamMapper {
     return this.#cold ? this.#stopRequest(runId, { subtype: "interrupt" }) : undefined;
   }
 
+  /** The `/compact` to send now that the turn is over and nobody waits; undefined when the context isn't worth it yet.
+   * The cache is still warm, so it costs what claude's own at `compactAt` would, and that one, which nothing gets past,
+   * isn't reached. It is no run of fleetd's: the session stays idle. */
+  compactQuietly(): Input | undefined {
+    const from = this.#quietFrom ?? this.coldCompact?.quietTokens;
+    const context = this.#lastCall?.context ?? 0;
+    if (from === undefined || context < from || this.#quiet || this.#cold || this.#openRuns.length || this.#stopping) return undefined;
+    // claude starts a turn of its own now, for a background task that ended as it wrote its last answer.
+    if (this.#untold.length) return undefined;
+    const uuid = crypto.randomUUID();
+    this.#quiet = { uuid, started: false, cut: false };
+    this.#quietFrom = context + QUIET_RETRY_TOKENS;
+    this.#coldSent.add(uuid);
+    return userLine(uuid, "/compact");
+  }
+
+  compactingQuietly(): boolean {
+    return this.#quiet !== undefined;
+  }
+
+  /** Stops the quiet compaction for a message; one claude hasn't started yet is stopped as it starts. */
+  cutQuiet(): Input | undefined {
+    const quiet = this.#quiet;
+    if (!quiet || quiet.cut) return undefined;
+    quiet.cut = true;
+    return quiet.started ? this.interrupt() : undefined;
+  }
+
+  #quietEnded(events: RunnerEvent[]): void {
+    this.#quiet = undefined;
+    this.#interrupt = undefined;
+    if (!this.#compacting) return;
+    this.#compacting = false;
+    events.push({ Compacting: false });
+  }
+
   /** A person's (or the watchdog's) stop: the interrupt, then a withdraw of every steer that waited on the turn. The
    * turn ends interrupted, not superseded, and the steers end withdrawn, never as a new turn after the stop. */
   stop(): Input[] {
@@ -321,6 +364,8 @@ export class StreamMapper {
   feed(line: Line, now: Now): Mapped {
     const out: Mapped = { events: [], replies: [] };
     const turnOutput = (line.type === "assistant" || line.type === "stream_event") && line.parent_tool_use_id === undefined;
+    // What a quiet compaction says ("Compaction canceled.") is nobody's answer.
+    if (turnOutput && this.#quiet?.started) return out;
     if (turnOutput && this.#openRuns.length === 0 && !this.#stopping) this.#woke(now, out.events);
     // Claude answered: a 401 after this is a new one, claude's own refresh to try first.
     if (turnOutput) this.#unauthorized = 0;
@@ -481,6 +526,7 @@ export class StreamMapper {
         const meta = system.compact_metadata;
         // What the next call sends is the summary: small, whatever the call before it read.
         this.#lastCall = { ms: now.ms, context: meta?.post_tokens ?? 0 };
+        this.#quietFrom = undefined;
         const id = system.uuid ?? this.#mint("compact");
         const trigger = meta?.trigger ?? "auto";
         const kind: ItemKind = {
@@ -515,6 +561,13 @@ export class StreamMapper {
 
   #lifecycle(lifecycle: CommandLifecycle, now: Now, out: Mapped): void {
     const runId = lifecycle.command_uuid;
+    if (this.#quiet?.uuid === runId) {
+      if (lifecycle.state === "started") {
+        this.#quiet.started = true;
+        if (this.#quiet.cut) out.replies.push(this.interrupt());
+      } else if (lifecycle.state === "cancelled") this.#quietEnded(out.events);
+      return;
+    }
     if (this.#coldSent.has(runId)) {
       // The compaction ahead of a message starts that message's run; its result (or a cancel with none) says the rest.
       const cold = this.#cold;
@@ -619,11 +672,12 @@ export class StreamMapper {
     this.#lastCall = { ms: now.ms, context: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens") };
   }
 
-  /** The `result` of a cold wake's `/compact`: its held messages go to claude now, or end with it when it was cut. */
+  /** The `result` of a `/compact` fleetd sent. A cold wake's: its held messages go to claude now, or end with it when it was cut. */
   #coldResult(result: ResultLine, now: Now, out: Mapped): boolean {
     const uuid = result.user_message_uuid;
     if (uuid === undefined || !this.#coldSent.has(uuid)) return false;
     this.#setAside(result);
+    if (this.#quiet?.uuid === uuid) this.#quietEnded(out.events);
     const cold = this.#cold;
     if (cold?.uuid !== uuid) return true;
     const cut = !!result.terminal_reason?.startsWith("aborted") || this.#interrupt !== undefined || this.#stopping;
