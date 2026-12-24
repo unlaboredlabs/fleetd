@@ -23,6 +23,7 @@ import { missingTool, type CallOutcome, type HubError, type HubState } from "../
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
 import { readFile } from "../shared/transfer";
+import { emptyPersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { KeyedTeam } from "../main/cloud/invites";
 
@@ -628,6 +629,15 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       openPane: () => Promise.resolve(),
     },
     menuBar: { read: () => Promise.resolve(null), fit: never, hide: never, menu: never },
+    personalComputer: {
+      state: (hub) => Promise.resolve(emptyPersonalComputerSnapshot(hub)),
+      enable: (hub) => Promise.resolve({ ok: false, message: NEEDS_DESKTOP, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      disable: (hub) => Promise.resolve({ ok: true, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      stop: (hub) => Promise.resolve({ ok: true, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      active: () => Promise.resolve({ runs: [] }),
+      subscribe: () => () => undefined,
+      subscribeActive: () => () => undefined,
+    },
     projects: { pickFolder: () => Promise.resolve(null), readDrop: () => Promise.resolve({ kind: "other" }) },
     updates: {
       // fleetd cloud serves the newest web app: a reload is the update.

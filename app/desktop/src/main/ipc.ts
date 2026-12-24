@@ -31,6 +31,7 @@ import type { JoinHere } from "../shared/joinHere";
 import { hubOrigin, MacSetup, realMacPorts, signedInPorts } from "./macSetup";
 import { MAC_PERSONAL_PANE_URLS, readMacPersonalPermissions, requestMacPersonalPermission } from "./macPersonalTcc";
 import type { MenuBar } from "./menuBar";
+import type { PersonalComputerController } from "./personalComputer";
 import { fixtureMacPorts } from "./macSetupFixture";
 import { softwareCompositing } from "./compositing";
 import { isOwnPage } from "./security";
@@ -77,6 +78,8 @@ export const registerIpc = (
     macSetupWindow: { show(): void; exit(): void };
     /** The agents' Mac's menu bar icon and its popover. */
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
+    /** "Let bots use this computer" (main/personalComputer.ts). */
+    personalComputer: PersonalComputerController;
     /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
     reportProblem: (details?: string) => void;
     /** Renderer hot updates (renderer-hot.ts), in a release build that takes them. */
@@ -272,6 +275,17 @@ export const registerIpc = (
   handle(IPC.menuBarFit, (_event, height) => frame.menuBar.fit(height));
   handle(IPC.menuBarHide, () => frame.menuBar.hide());
   handle(IPC.menuBarMenu, () => frame.menuBar.showMenu());
+  handle(IPC.personalComputerState, (_event, id) => frame.personalComputer.snapshot(id));
+  handle(IPC.personalComputerEnable, (_event, id) => frame.personalComputer.enable(id));
+  handle(IPC.personalComputerDisable, (_event, id) => frame.personalComputer.disable(id));
+  handle(IPC.personalComputerStop, (_event, id, runId) => frame.personalComputer.stop(id, runId));
+  handle(IPC.personalComputerActive, () => frame.personalComputer.active());
+  frame.personalComputer.onChange((id, snapshot) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerChanged, id, snapshot);
+  });
+  frame.personalComputer.onActiveChange((active) => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerActiveChanged, active);
+  });
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
   handle(IPC.softwareCompositing, compositesInSoftware);

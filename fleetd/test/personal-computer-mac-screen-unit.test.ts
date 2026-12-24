@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toolResult } from "../src/cli/agent_mcp/results.ts";
@@ -15,6 +15,7 @@ import {
 import {
   MacScreenController,
   ProcessMacScreenTransport,
+  resolveMacScreenHelperPath,
   type MacScreenHelperRequest,
   type MacScreenHelperResponse,
   type MacScreenTransport,
@@ -44,6 +45,24 @@ class StubTransport implements MacScreenTransport {
     this.closed = true;
   }
 }
+
+test("the helper in the app's own bundle is used only when the app names it", () => {
+  const app = mkdtempSync(join(tmpdir(), "fleetd-mac-bundle-"));
+  const helper = join(app, "Helpers", "fleetd-mac-screen");
+  mkdirSync(join(app, "Helpers"));
+  writeFileSync(helper, "");
+  const proc = process as { resourcesPath?: string };
+  const before = proc.resourcesPath;
+  proc.resourcesPath = join(app, "Resources");
+  try {
+    expect(resolveMacScreenHelperPath()).toBeUndefined();
+    expect(resolveMacScreenHelperPath(helper)).toBe(helper);
+  } finally {
+    if (before === undefined) delete proc.resourcesPath;
+    else proc.resourcesPath = before;
+    rmSync(app, { recursive: true, force: true });
+  }
+});
 
 describe("personal_computer macOS screen actions parsing", () => {
   test("parses screenshot, screen_tree, screen_act, and screen_input cleanly", () => {
