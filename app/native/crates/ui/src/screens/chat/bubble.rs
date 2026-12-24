@@ -1,6 +1,6 @@
 //! One message: who says it, what it answers, its bubbles and blocks, what stands beside them on hover.
 
-use link::model::{Author, Bot, Message, Part, Quote, Relay};
+use link::model::{Author, Block, Bot, Image, Message, Part, Quote, Relay};
 use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 
 use super::markdown;
@@ -93,12 +93,9 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     } else {
         &m.parts[..]
     };
-    let shown: Vec<(usize, &Part)> = parts
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.block.is_some() || !p.text.trim().is_empty())
-        .collect();
-    for (n, (i, part)) in shown.iter().enumerate() {
+    let shown = lines(m);
+    for (n, (i, folded)) in shown.iter().enumerate() {
+        let part = &parts[*i];
         let (top, last) = (n == 0 && first, n + 1 == shown.len());
         if let Some(q) = &part.answers {
             out = out.child(answers(t, q, mine, l.wide).mt(if n > 0 { 8.0 } else { 0.0 }));
@@ -109,11 +106,12 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
             top,
             end: last && end && m.images.is_empty() && m.files.is_empty(),
             last,
+            folded: *folded,
         };
         out = out.child(line(s, m, part, &place, l));
     }
     if !m.images.is_empty() {
-        out = out.child(picture::strip(s, &m.images, l));
+        out = out.child(picture::strip(s, &m.images.iter().collect::<Vec<_>>(), l, l.wide));
     }
     for f in &m.files {
         out = out.child(files::card(s, t, f, &key, l.still));
@@ -133,6 +131,33 @@ struct Place<'a> {
     top: bool,
     end: bool,
     last: bool,
+    /// How many pictures one after the other it stands for.
+    folded: usize,
+}
+
+fn image(part: &Part) -> Option<&Image> {
+    match &part.block {
+        Some(Block::Image { image, .. }) => Some(image),
+        _ => None,
+    }
+}
+
+/// The parts of a message that show, by place: the first of a row of pictures stands for all of them, so many.
+pub(super) fn lines(m: &Message) -> Vec<(usize, usize)> {
+    if m.parts.is_empty() {
+        return if m.text.trim().is_empty() { Vec::new() } else { vec![(0, 0)] };
+    }
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, part) in m.parts.iter().enumerate() {
+        let picture = image(part).is_some();
+        match out.last_mut() {
+            _ if part.block.is_none() && part.text.trim().is_empty() => {}
+            // One that answers a message of its own starts anew.
+            Some((_, n)) if *n > 0 && picture && part.answers.is_none() => *n += 1,
+            _ => out.push((i, usize::from(picture))),
+        }
+    }
+    out
 }
 
 /// A bubble or a block with what stands beside it.
@@ -142,6 +167,10 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let wide = part.block.as_ref().is_some_and(blocks::is_wide);
     let most = if l.wide < 480.0 { l.wide } else { (l.wide * 0.86).floor() };
     let body = match &part.block {
+        Some(_) if p.folded > 1 => {
+            let run: Vec<&Image> = m.parts[p.part..].iter().filter_map(image).take(p.folded).collect();
+            picture::strip(s, &run, l, most)
+        }
         Some(block) => {
             let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), m, l);
             if wide { drawn.w(l.wide) } else { drawn.max_w(most) }
@@ -545,4 +574,22 @@ pub fn event(m: &Message, l: &Look) -> El {
                 .color(t.faint)
                 .nowrap(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_one_after_the_other_are_one_line() {
+        let picture = || Part {
+            block: Some(Block::Image { image: Image::default(), caption: String::new() }),
+            ..Part::default()
+        };
+        let says = |text: &str| Part { text: text.into(), ..Part::default() };
+        let answer = Part { answers: Some(Quote::default()), ..picture() };
+        let parts = vec![says("two"), picture(), says(" "), picture(), says("one"), picture(), answer, picture()];
+        let m = Message { parts, ..Message::default() };
+        assert_eq!(lines(&m), [(0, 0), (1, 2), (4, 0), (5, 1), (6, 2)]);
+    }
 }

@@ -289,6 +289,28 @@ fn charts(s: &State) -> Vec<Message> {
     ]
 }
 
+/// Pictures one after the other, from the bot and from the person.
+fn strips(s: &State) -> Vec<Message> {
+    let picture = |i: u8| Image {
+        attachment: format!("p{i}"),
+        name: format!("receipt-{i}.png"),
+        width: 900,
+        height: 600,
+    };
+    let blocks = |of: std::ops::Range<u8>| {
+        let one = |i| Block::Image {
+            image: picture(i),
+            caption: format!("Receipt {i}"),
+        };
+        of.map(one).collect()
+    };
+    let mut mine = says(s, 4, "These two look off on my phone");
+    mine.mine = true;
+    mine.author = Author::Human;
+    mine.images = (0..2).map(picture).collect();
+    vec![mine, sends(s, 3, blocks(2..4)), sends(s, 2, blocks(4..10))]
+}
+
 /// A made-up photograph as a PNG, stored without compression.
 fn png(seed: u8) -> Vec<u8> {
     const W: usize = 300;
@@ -508,6 +530,16 @@ pub const ALL: &[crate::Scene] = &[
             s.apply(Event::Image {
                 attachment: format!("p{i}"),
                 bytes: png(i),
+            });
+        }
+        s.screens.chat.pictures.wait();
+    }),
+    ("strips", |s| {
+        *s = chat(strips);
+        for i in 0..10 {
+            s.apply(Event::Image {
+                attachment: format!("p{i}"),
+                bytes: png(i % 3),
             });
         }
         s.screens.chat.pictures.wait();
