@@ -103,6 +103,7 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
 pub fn look_for(s: &mut State, words: &str, tx: &mut Tx) {
     open(s, tx);
     s.palette.find.typed = TextEdit::new(words);
+    s.palette.find.list = true;
     look(s, tx);
 }
 
@@ -218,7 +219,7 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
                 jump(s, i);
             }
         }
-        Heard::Agents(_) | Heard::Pulls(..) | Heard::Files(..) => {}
+        reach => super::items::reached(s, reach),
     }
 }
 
