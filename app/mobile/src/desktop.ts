@@ -242,6 +242,7 @@ export {
   heldWords,
   idleWait,
   leadRun,
+  leadStart,
   leadWaitingFor,
   replied,
   restartNote,

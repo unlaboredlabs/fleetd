@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatItems, emptyChat, leadLaneId, leadRun, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatStatus } from "./chatStatus";
+import { chatItems, emptyChat, leadLaneId, leadRun, leadStart, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
 import { botOf } from "./botState";
 import { leadActivityOf } from "./turn";
 import { chatWakeIn } from "./wake";
@@ -103,8 +104,17 @@ describe("Session", () => {
     expect(shown()).toEqual(held);
     session.openChat(KEY);
     hub.answer("chat_history", { ...page([message(2, "Hello", { author: "human" })]), state: { ...snapshot.chats[0], leadWorking: true } });
-    live({ kind: "starting", text: "Starting", failed: { reason: "No computer free", retryAt: AT } });
-    expect(shown()).toEqual(["Working…", true, "working", "error", "failed"]);
+    // A first try that failed with the next one due: it still starts, in the list and the chat's name alike.
+    const quick: Activity = { kind: "starting", text: "Starting", startedAt: AT, failed: { reason: "Its computer couldn’t be reached", retryAt: "2026-10-28T10:00:12Z" } };
+    live(quick);
+    expect(shown()).toEqual(["Starting…", true, "working", "waking", "waking"]);
+    const header = (activity: Activity) =>
+      chatStatus({ link: undefined, linkWord: undefined, working: true, start: leadStart(true, activity), machineOffline: false, waitsOnMe: false, quiet: undefined });
+    expect(header(quick)).toEqual({ text: "Starting…", busy: true });
+    const over: Activity = { ...quick, failed: { reason: "Its computer couldn’t be reached", retryAt: "2026-10-28T10:05:00Z" } };
+    live(over);
+    expect(shown()).toEqual(["Couldn’t start", true, "working", "error", "failed"]);
+    expect(header(over)).toEqual({ text: "Couldn’t start", busy: false });
     await status(false);
     live({ kind: "starting", text: "Starting", failed: { reason: blocked.blockedReason } });
     expect(shown()).toEqual(held);
@@ -180,6 +190,35 @@ describe("Session", () => {
     // Released twice (or after it went), it goes once.
     session.release(KEY, id, [up]);
     expect(sends()).toHaveLength(1);
+  });
+
+  it("holds a message refused for the moment and sends it by itself, once and in order", async () => {
+    vi.useFakeTimers();
+    try {
+      const { hub, session } = setup();
+      session.openChat(KEY);
+      hub.answer("chat_history", page([]));
+      await vi.advanceTimersByTimeAsync(0);
+      const sends = () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { text: string }).text);
+      const shown = () => chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? []).map((i) => [i.text, i.state]);
+      session.send(KEY, "hello");
+      hub.fail("chat_send", "failed", "This workspace made 1200 requests this minute, its limit.", { reason: "not_now" });
+      await vi.advanceTimersByTimeAsync(0);
+      session.send(KEY, "and this");
+      expect(shown()).toEqual([["hello", "pending"], ["and this", "pending"]]);
+      expect(sends()).toEqual(["hello"]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sends()).toEqual(["hello", "hello"]);
+      hub.answer("chat_send", { message: message(1, "hello", { author: "human" }) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sends()).toEqual(["hello", "hello", "and this"]);
+      hub.answer("chat_send", { message: message(2, "and this", { author: "human" }) });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sends()).toHaveLength(3);
+      expect(shown()).toEqual([["hello", "sent"], ["and this", "sent"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never sends a held message taken back because its upload failed", async () => {

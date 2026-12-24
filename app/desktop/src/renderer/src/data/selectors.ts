@@ -11,10 +11,10 @@
 import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
-import { chatItems, emptyChat, retrying, type ChatItem, type ChatSend } from "./chat";
+import { chatItems, emptyChat, notSent, retrying, type ChatItem, type ChatSend } from "./chat";
 import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
-import { leadRun } from "../../../shared/wake";
+import { leadRun, leadStart, startFailed } from "../../../shared/wake";
 
 export { leadLaneId };
 
@@ -240,6 +240,10 @@ export interface ProjectRow {
   readonly running: number;
   /** The lead itself is mid-turn: its row says "Working…". */
   readonly leadWorking: boolean;
+  /** Where the lead's start stands, as its chat says it (shared/wake.ts). */
+  readonly start?: "starting" | "failed" | undefined;
+  /** A message of yours in it didn't go. */
+  readonly notSent?: boolean | undefined;
   /** The lead's own line on where things stand (the chat state's `status`), while no one wrote since. */
   readonly status?: string | undefined;
   /** The chat's newest message seq, when the hub has its chat state: the sidebar's unread mark. */
@@ -264,6 +268,8 @@ const sameRow = (a: ProjectRow, b: ProjectRow): boolean =>
   a.running === b.running &&
   a.working === b.working &&
   a.leadWorking === b.leadWorking &&
+  a.start === b.start &&
+  a.notSent === b.notSent &&
   a.status === b.status &&
   a.state === b.state &&
   a.lastSeq === b.lastSeq;
@@ -275,8 +281,8 @@ let lastRows: readonly ProjectRow[] | undefined;
 let lastLive: ReadonlyMap<ProjectKey, ProjectRow> = new Map();
 
 export const selectProjectList = memo(
-  (s) => [s.fresh, s.projects, s.chatStates, selectWorkByProject(s), s.live.lanes, s.me],
-  (fresh, projects, chats, work, liveLanes, me): readonly ProjectRow[] | undefined => {
+  (s) => [s.fresh, s.projects, s.chatStates, selectWorkByProject(s), s.live.lanes, s.me, s.chatSends],
+  (fresh, projects, chats, work, liveLanes, me, sends): readonly ProjectRow[] | undefined => {
     if (!fresh || work === undefined) return (lastRows = undefined);
     const before = new Map((lastRows ?? []).map((r) => [r.key, r]));
     const rows = Object.entries(projects)
@@ -288,7 +294,8 @@ export const selectProjectList = memo(
         const needsYou = waitsOnMe(chat, me);
         const working = running > 0 || leadWorking;
         const status = run === "blocked" ? "Blocked" : chat?.status?.line;
-        const row = { key, project, needsYou, running, working, leadWorking, status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
+        const start = leadStart(chat?.leadWorking ?? leadWorking, leadLane(liveLanes, key)?.activity?.activity);
+        const row = { key, project, needsYou, running, working, leadWorking, start, notSent: notSent(sends[key]), status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;
       })
@@ -310,8 +317,8 @@ export const selectProjectList = memo(
  * is held.
  */
 export const selectShownProjects = memo(
-  (s) => [selectProjectList(s), s.fresh, s.projects, s.chatStates, s.me],
-  (live, fresh, projects, chats, me): readonly ProjectRow[] | undefined => {
+  (s) => [selectProjectList(s), s.fresh, s.projects, s.chatStates, s.me, s.chatSends],
+  (live, fresh, projects, chats, me, sends): readonly ProjectRow[] | undefined => {
     if (live !== undefined) return live;
     const held = Object.entries(projects);
     if (held.length === 0) return undefined;
@@ -322,7 +329,7 @@ export const selectShownProjects = memo(
         const running = before?.running ?? 0;
         const working = before?.working ?? false;
         const leadWorking = before?.leadWorking ?? false;
-        return { key, project, needsYou, running, working, leadWorking, status: chats[key]?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
+        return { key, project, needsYou, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
       })
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   },
@@ -388,7 +395,7 @@ export const selectLeadAtWork = perKey((key) => (s: DataState): "live" | "held" 
 export const selectLeadHeld = perKey((key) => (s: DataState): boolean => {
   const lead = leadLane(s.live.lanes, key);
   const a = lead?.activity?.activity;
-  return lead?.status === "parked" || (a?.kind === "starting" && a.failed !== undefined);
+  return lead?.status === "parked" || startFailed(a) !== undefined;
 });
 
 /** The hub can stop a lead mid-turn: false until it said so on this connection. */

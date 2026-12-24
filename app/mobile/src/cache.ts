@@ -50,7 +50,8 @@ export interface Cached {
 }
 
 /** Where a send stands in the cache: one on its way when the app went may have reached the hub, so it goes again. */
-const keptSend = (row: ChatSend): ChatSend => (row.state.t === "sending" ? { ...row, state: { t: "reconnecting" }, reached: true } : row);
+const keptSend = ({ tries: _, ...row }: ChatSend): ChatSend =>
+  row.state.t === "sending" ? { ...row, state: { t: "reconnecting" }, reached: true } : row.state.t === "waiting" ? { ...row, state: { t: "queued" } } : row;
 
 /**
  * The open chat as kept: its messages from a screen before the oldest that showed to the newest. One scrolled further

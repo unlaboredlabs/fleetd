@@ -323,6 +323,7 @@ export class LeadWakes {
       at: this.nowIso(),
       workstreams,
       openRequests: requests,
+      questions: chat(this.hub).questions(r),
       decisions,
       ...(agents ? { agents } : {}),
       ...(idle === undefined ? {} : { idle }),

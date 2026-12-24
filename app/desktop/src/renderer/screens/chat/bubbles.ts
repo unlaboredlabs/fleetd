@@ -151,7 +151,7 @@ export function quoted(items: readonly ChatItem[], before: number, quote: string
 
 export function askAnswer(items: readonly ChatItem[], at: number, part: number, options: readonly string[] | undefined): string | undefined {
   const ask = items[at];
-  if (ask?.message?.parts?.[part]?.dismissed) return "Dismissed";
+  if (ask?.message?.parts?.[part]?.dismissed) return "Closed";
   const who = ask?.message?.for?.personId;
   const labels = options ?? ["Approve", "Deny"];
   for (let n = at + 1; n < items.length; n++) {

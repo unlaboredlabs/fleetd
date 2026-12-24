@@ -5,9 +5,21 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
-import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
+import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
+
+let lastStarts: Readonly<Record<string, "starting" | "failed">> = {};
+/** Where each lead's start stands, by lane: the same object until one changes, as the lanes say more many times a second. */
+const startsOf = (live: State["leadActivity"]): typeof lastStarts => {
+  const next = Object.fromEntries(
+    Object.entries(live).flatMap(([lane, activity]) => {
+      const start = leadStart(true, activity);
+      return start === undefined ? [] : [[lane, start] as const];
+    }),
+  );
+  return sameJson(next, lastStarts) ? lastStarts : (lastStarts = next);
+};
 
 export const chatsState = (state: State, searching: boolean) => ({
   admin: state.admin,
@@ -19,6 +31,7 @@ export const chatsState = (state: State, searching: boolean) => ({
   projects: state.projects,
   chatStates: state.chatStates,
   billingHeld: state.billingHeld,
+  starts: startsOf(state.leadActivity),
   machines: state.machines,
   requests: state.requests,
   chats: state.chats,
@@ -43,6 +56,10 @@ export interface Row {
   /** The lead's own line on where things stand (the chat state's `status`), while no one wrote since. */
   readonly status: string | undefined;
   readonly working: boolean;
+  /** Where its lead's start stands, as its chat says it, while that is on screen. */
+  readonly start?: "starting" | "failed" | undefined;
+  /** A message of yours in it didn't go. */
+  readonly notSent?: boolean | undefined;
   /** The open approvals it asks: the row's badge. */
   readonly approvals: number;
   /** Its newest message in one line, from its chat once read, else from its newest messages: "" when none of those is
@@ -237,7 +254,7 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
-export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running" | "machines">>): Lists | undefined => {
+export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running" | "machines">> & { readonly starts?: typeof lastStarts }): Lists | undefined => {
   if (s.projects === undefined) return undefined;
   const openByKey = indexOpenRequests(s.requests, s.me);
   const rows = Object.entries(s.projects)
@@ -254,6 +271,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         waiting: waitingFromBucket(bucket, needsMe, s.machines),
         status: blocked ? "Blocked" : chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
+        start: !blocked && chat?.leadWorking === true ? s.starts?.[leadLaneId(project)] : undefined,
+        notSent: notSent(s.sends?.[key]),
         approvals: bucket?.approvals.length ?? 0,
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,
@@ -273,13 +292,15 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
 };
 
 /**
- * A row's line, as the desktop's sidebar says it (shared/rowLine.ts): what waits on you, else "Working…" while its lead
- * works, else its lead's status line, else its newest message, else how many of its agents work, else Idle. Empty, its
+ * A row's line, as the desktop's sidebar says it (shared/rowLine.ts): what waits on you, else a message of yours that
+ * wasn't sent, else where its lead's start stands, else "Working…" while its lead works, else its lead's status line, else its newest message, else how many of its agents work, else Idle. Empty, its
  * place held, only while its newest messages aren't read yet.
  */
-export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running">>): RowLine =>
+export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running" | "start" | "notSent">>): RowLine =>
   rowSay({
     waiting: row.waiting,
+    notSent: row.notSent,
+    start: row.start,
     leadWorking: row.working,
     status: row.status,
     newest: row.preview !== undefined && row.preview !== "" ? row.preview : row.empty ? "No messages yet" : row.preview,
@@ -316,6 +337,8 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
     a.waiting === b.waiting &&
     a.status === b.status &&
     a.working === b.working &&
+    a.start === b.start &&
+    a.notSent === b.notSent &&
     a.approvals === b.approvals &&
     a.preview === b.preview &&
     a.running === b.running &&
