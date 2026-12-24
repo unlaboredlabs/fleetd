@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 link.workspace = true
 rune.workspace = true
+
+[dev-dependencies]
+rune = { workspace = true, features = ["headless", "json", "tooling"] }

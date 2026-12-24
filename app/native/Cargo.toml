@@ -15,9 +15,11 @@ link = { path = "crates/link" }
 ui = { path = "crates/ui" }
 # One commit of Rune's `dev`, everywhere. Features are named one by one: each costs size (bench/README.md).
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
-  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "jpeg", "metal-backend", "png", "retained-paint",
+  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "icons", "jpeg", "metal-backend", "png", "retained-paint",
   "partial-damage", "text-edit", "text-full", "text-selection", "uber-shaders", "virtual-list", "x11",
 ] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+libc = "0.2"
 
 [profile.dev]
 debug = "line-tables-only"
