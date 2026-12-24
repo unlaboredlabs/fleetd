@@ -8,7 +8,7 @@ import type { ToolInput, ToolName, ToolOutput } from "../../../shared/contracts"
 import { FIRST_HUB } from "../../../shared/hubs";
 import type { HubSet, HubSetStore, HubView } from "./hubs";
 import { callKey, type DataLayer } from "./queries";
-import { selectLiveText, type LiveAgent } from "./selectors";
+import { selectLiveText, selectNotLive, type LiveAgent } from "./selectors";
 import type { DataState } from "./store";
 
 const DataContext = createContext<DataLayer | undefined>(undefined);
@@ -146,7 +146,7 @@ const NO_STORE = createStore<DataState | undefined>(() => undefined);
 export const useDataIf = <T,>(selector: (s: DataState | undefined) => T): T =>
   useStore(useContext(DataContext)?.store ?? NO_STORE, selector);
 
-/** Fresh and connected: a restart's held view (store.ts RESTART_HOLD_MS) keeps its answers and asks nothing meanwhile. */
+/** Fresh and connected: while the link is away a read keeps its answer and asks nothing. */
 const linked = (s: DataState): boolean => s.fresh && s.hub.phase === "live";
 
 /**
@@ -230,6 +230,28 @@ export const useReadOf = <T extends ToolName>(tool: T, input: ToolInput<T>): num
     [queryClient, hash],
   );
   return useSyncExternalStore(subscribe, () => (queryClient.getQueryData(key) === undefined ? undefined : readOf(tool, input)));
+};
+
+/** Whether what the cache holds for `tool(input)` is from before the last reconnect (DataState.held). */
+const useHeld = <T extends ToolName>(tool: T, input: ToolInput<T>): DataState["held"] => {
+  const held = useData((s) => s.held);
+  const read = useReadOf(tool, input);
+  return held !== undefined && read !== undefined && read <= held.reads ? held : undefined;
+};
+
+/**
+ * A list's "Not live: reconnecting": no fresh connection, past the first connect's quiet seconds, or one so new that
+ * the list still shows what it held through the drop.
+ */
+export const useNotLive = <T extends ToolName>(tool: T, input: ToolInput<T>): boolean => {
+  const notLive = useData(selectNotLive);
+  return useHeld(tool, input)?.said === true || notLive;
+};
+
+/** Whether what `tool(input)` says can be acted on: the link is up, and it was read on it, or never. */
+export const useActable = <T extends ToolName>(tool: T, input: ToolInput<T>): boolean => {
+  const up = useData(linked);
+  return useHeld(tool, input) === undefined && up;
 };
 
 /**

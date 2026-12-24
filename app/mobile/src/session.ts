@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { botsOf, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -18,6 +18,7 @@ import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
+import { PartReads } from "./partReads";
 import { initial, keyOf, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
 import { LOOK, sayable, WARM } from "./store";
 
@@ -188,12 +189,8 @@ export class Session {
   #stopped = false;
   /** The open chat, when the link dropped with its latest page shown: a replay after the drop keeps it going. */
   #resumable: Key | null = null;
-  /** An orders_board read on its way, and another one asked for meanwhile. */
-  #boarding = false;
-  #boardAgain = false;
-  /** A status_get read on its way, and another one asked for meanwhile. */
-  #statusing = false;
-  #statusAgain = false;
+  readonly #board = new PartReads((bot) => this.#readBoard(bot));
+  readonly #status = new PartReads(() => this.#readStatus());
 
   constructor(options: SessionOptions) {
     this.#now = options.now ?? Date.now;
@@ -348,6 +345,8 @@ export class Session {
    * life and dialled again only without one (client.ts wake). A live link keeps what the screens show.
    */
   wake(): void {
+    this.#board.behind(false);
+    this.#status.behind(false);
     if (this.#state.hub.phase === "refused") return;
     this.#client.wake();
     // The open chat's streamed text and turn line again (a delta past what's held reads its latest page).
@@ -356,9 +355,12 @@ export class Session {
 
   /**
    * The app went behind, where iOS may end it: what the cache keeps is written now, and the open chat's streamed text
-   * and turn line stop, as nobody sees them; the link and its events stay.
+   * and turn line stop, as nobody sees them; the link and its events stay, and what they change on the orders board and
+   * in Status is read once it's back.
    */
   sleep(): void {
+    this.#board.behind(true);
+    this.#status.behind(true);
     this.#client.sleep();
     if (this.#open !== null) this.#client.chat(null);
     if (this.#open !== null || this.#cacheDirty || this.#saveTimer !== null) this.#saveNow();
@@ -937,29 +939,18 @@ export class Session {
         ? { t: "sent", key, clientRequestId: row.clientRequestId, result: { ok: true, message: r.output.message }, leadWaiting: r.output.leadWaiting }
         : { t: "sent", key, clientRequestId: row.clientRequestId, result: r },
     );
-    if (r.ok) void this.#readStatus();
+    if (r.ok) this.#status.owe();
   }
 
   /**
    * Which bots are blocked and why (a usage pause, a machine offline), as the desktop's chat reads Status: the bot in
    * the reply's place says so (wake.ts). Read with the snapshot, as a chat opens and you send, and again as a machine or
-   * its usage changes: one read at a time, and one more if asked meanwhile.
+   * its usage changes.
    */
-  async #readStatus(): Promise<void> {
-    if (this.#statusing) {
-      this.#statusAgain = true;
-      return;
-    }
-    this.#statusing = true;
-    try {
-      do {
-        this.#statusAgain = false;
-        const r = await this.#client.call("status_get", {});
-        if (r.ok) this.#dispatch({ t: "status", rows: r.output.rows ?? [] });
-      } while (this.#statusAgain);
-    } finally {
-      this.#statusing = false;
-    }
+  async #readStatus(): Promise<boolean> {
+    const r = await this.#client.call("status_get", {});
+    if (r.ok) this.#dispatch({ t: "status", rows: r.output.rows ?? [] });
+    return r.ok;
   }
 
   async #loadLatest(key: Key, deferStatus = false): Promise<void> {
@@ -971,7 +962,7 @@ export class Session {
       const kept = this.#state.latest[key];
       const call = this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
       // Send chat_history before status_get on the wire; on cold snapshot, status_get runs after chat_history returns.
-      if (!deferStatus) void this.#readStatus();
+      if (!deferStatus) this.#status.owe();
       const r = await call;
       if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
       if (this.#stopped || gen !== this.#snapshotGen) return;
@@ -1137,27 +1128,15 @@ export class Session {
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
   }
 
-  /** The open orders, for who works where (store.ts running): one read at a time, and one more if asked meanwhile, as
-   * an order's agents come in bursts of events. */
-  async #readBoard(): Promise<void> {
-    if (this.#boarding) {
-      this.#boardAgain = true;
-      return;
-    }
-    this.#boarding = true;
-    try {
-      do {
-        this.#boardAgain = false;
-        const r = await this.#client.call("orders_board", {});
-        if (!r.ok) continue;
-        this.#dispatch({ t: "board", orders: r.output.orders });
-        // An agent that finished or was woken changes whether its open screens are live (screen.ts liveNow): its
-        // chat's screens read again, where one of them is an agent's.
-        for (const key of screensOfAgents(this.#state.screens)) void this.readScreens(key);
-      } while (this.#boardAgain);
-    } finally {
-      this.#boarding = false;
-    }
+  /** The open orders, for who works where (store.ts running), or one bot's, put among the others'. */
+  async #readBoard(bot?: Key): Promise<boolean> {
+    const r = await this.#client.call("orders_board", bot === undefined ? {} : { projectRef: refOf(bot) });
+    if (!r.ok) return false;
+    this.#dispatch({ t: "board", orders: bot === undefined ? r.output.orders : withBotOrders(this.#state.orders, bot, r.output.orders) });
+    // An agent that finished or was woken changes whether its open screens are live (screen.ts liveNow): its
+    // chat's screens read again, where one of them is an agent's.
+    for (const key of screensOfAgents(this.#state.screens)) if (bot === undefined || key === bot) void this.readScreens(key);
+    return true;
   }
 
   async #readRequests(): Promise<void> {
@@ -1261,8 +1240,8 @@ export class Session {
       const background = () => {
         if (this.#stopped) return;
         if (active !== null) void this.readMessagePins(active);
-        void this.#readBoard();
-        void this.#readStatus();
+        this.#board.owe();
+        this.#status.owe();
         // After the snapshot: an older build's pins go up only for this hub's own chats.
         void this.#pins.read();
         void this.#sections.read();
@@ -1295,8 +1274,9 @@ export class Session {
       for (const listener of this.#eventListeners) listener(frame.event);
       const effects = effectsOf(frame.event, this.#state.projects);
       if (effects.requests) void this.#readRequests();
-      if (effects.board) void this.#readBoard();
-      if (effects.status) void this.#readStatus();
+      if (effects.board) this.#board.owe(botsOf(frame.event, this.#state.projects ?? {}, this.#state.orders));
+      // Of every bot: a machine and an account's usage reach all that are on them, whichever the event names.
+      if (effects.status) this.#status.owe();
       if (effects.snapshot) this.#client.resync();
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();

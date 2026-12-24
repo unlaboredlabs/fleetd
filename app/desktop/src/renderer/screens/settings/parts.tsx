@@ -12,7 +12,7 @@ import s from "./settings.module.css";
 import g from "./groups.module.css";
 
 /** The hub's projects, for the pickers: the snapshot's, kept current by the data layer. Undefined until the
- * connection is fresh (not an empty list: an empty hub and one still loading must not look alike). */
+ * hub's first snapshot (not an empty list: an empty hub and one still loading must not look alike). */
 export const useProjects = (): ReadonlyArray<ProjectSummary> | undefined => useData(selectProjects);
 
 export function scopeName(scope: Scope, projects: ReadonlyArray<ProjectSummary> | undefined): string {

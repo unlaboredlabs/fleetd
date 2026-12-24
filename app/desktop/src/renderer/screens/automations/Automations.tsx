@@ -10,7 +10,7 @@ import type { Automation, ProjectRef } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { parseScope, projectRefOf, type Scope } from "../settings/editor";
-import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "../settings/hub";
 import { ListDetail } from "../settings/ListDetail";
 import { AddMenu, GroupNote, PageHead, RowMenu, scopeName, SettingsRow, SettingsSection, useProjects } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
@@ -45,6 +45,7 @@ const READS = ["automation_list", "automation_runs"] as const;
 
 export function Automations({ route }: { route: SettingsRoute }) {
   const live = useLive();
+  const shown = useShown();
   const projects = useProjects();
   const picked = route.for ? parseScope(route.for) : null;
   const project: Scope | null = picked?.kind === "project" ? picked : null;
@@ -60,7 +61,7 @@ export function Automations({ route }: { route: SettingsRoute }) {
     replaceRoute({ tab: "automations", for: route.for });
   }, [route.for]);
 
-  if (!live) {
+  if (!shown) {
     return (
       <div className={settings.scroll} data-screen="settings.automations">
         <div className={settings.column}>

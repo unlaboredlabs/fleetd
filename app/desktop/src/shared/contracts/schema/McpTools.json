@@ -13779,6 +13779,12 @@
         "mcp_oauth_start.output": {
           "$ref": "#/$defs/McpOauthStartOutput"
         },
+        "names_get.input": {
+          "$ref": "#/$defs/NamesGetInput"
+        },
+        "names_get.output": {
+          "$ref": "#/$defs/NamesGetOutput"
+        },
         "oauth_finish.input": {
           "$ref": "#/$defs/OauthFinishInput"
         },
@@ -15061,6 +15067,8 @@
         "machine_roles_set.output",
         "mcp_oauth_start.input",
         "mcp_oauth_start.output",
+        "names_get.input",
+        "names_get.output",
         "oauth_finish.input",
         "oauth_finish.output",
         "mcp_server_remove.input",
@@ -17641,6 +17649,66 @@
         "prs",
         "createdAt",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "NameOf": {
+      "description": "An agent's or an order's name, and its bot.",
+      "properties": {
+        "id": {
+          "description": "T<n> or W<n>, as asked.",
+          "type": "string"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "title": {
+          "description": "An agent's title as task_get gives it, an order's as its card shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectRef",
+        "title"
+      ],
+      "type": "object"
+    },
+    "NamesGetInput": {
+      "properties": {
+        "ids": {
+          "description": "Agents (T<n>) and orders (W<n>), at most 500.",
+          "items": {
+            "pattern": "^[TW][1-9][0-9]*$",
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "NamesGetOutput": {
+      "properties": {
+        "names": {
+          "description": "The ones the caller may read, in the order asked; one it doesn't know or may not read is left out.",
+          "items": {
+            "$ref": "#/$defs/NameOf"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "names"
       ],
       "type": "object"
     },

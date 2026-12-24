@@ -121,6 +121,8 @@ test.skipIf(!chrome)("a bot's profile from before goes into the workspace once, 
   await visit(r, THREAD, url, "Welcome back");
   await r.call("session_end");
   expect(ws.state.set?.cookies.map((c) => [c.name, c.value])).toEqual([["session", "ada"]]);
+  // The profile goes once its browser has closed, after the answer.
+  await r.broker.finished(THREAD);
   expect(existsSync(dir)).toBe(false);
   // Every session of the bot is signed in from the workspace now: the lead's, an agent's, a person's screen.
   await visit(r, THREAD, url, "Welcome back");

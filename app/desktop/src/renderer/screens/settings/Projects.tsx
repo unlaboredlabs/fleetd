@@ -25,7 +25,7 @@ import { archiveProject } from "../projects/actions";
 import { when } from "../live/when";
 import { navigate } from "../shell/navigation";
 import { parseScope, projectRefOf, scopeKey, type Scope } from "./editor";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { BotConnections } from "../connections/BotConnections";
 import { ApprovalsSetting } from "./Approvals";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
@@ -84,6 +84,7 @@ function useEnvSubmit(ref: Ref) {
 
 export function ProjectSettings({ route }: { route: SettingsRoute }) {
   const live = useLive();
+  const shown = useShown();
   const scope: Scope | null = route.for ? parseScope(route.for) : null;
   const ref = scope ? projectRefOf(scope) : undefined;
   const key = scope ? scopeKey(scope) : null;
@@ -110,7 +111,7 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
     if (holderKey !== null) replaceRoute({ tab, for: holderKey });
   }, [holderKey, tab]);
 
-  if (!live) {
+  if (!shown) {
     return (
       <div className={s.scroll} data-screen="settings.projects">
         <div className={s.column}>

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, readFile, unlink } from "node:fs/promises";
+import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { exec } from "../util.ts";
@@ -28,9 +28,14 @@ function receipts(root: string): Receipt {
   return new Map(row ? JSON.parse(new TextDecoder().decode(Bun.gunzipSync(row.files))) : []);
 }
 
-async function batches(paths: string[], visit: (path: string) => Promise<void>): Promise<void> {
-  for (let offset = 0; offset < paths.length; offset += 64) await Promise.all(paths.slice(offset, offset + 64).map(visit));
+async function batches(paths: string[], visit: (path: string) => Promise<void>, size = 64): Promise<void> {
+  for (let offset = 0; offset < paths.length; offset += size) await Promise.all(paths.slice(offset, offset + size).map(visit));
 }
+
+/** Setup's files still being fingerprinted behind their agent's start, by worktree. */
+const recording = new Map<string, Promise<void>>();
+/** Files fingerprinted at once behind an agent's start: few, as the agent starts meanwhile. */
+const BEHIND = 8;
 
 export async function beforeSetup(root: string): Promise<Set<string> | undefined> {
   if (storageAt(root)?.entry(root)?.kind !== "worktree") return;
@@ -39,13 +44,61 @@ export async function beforeSetup(root: string): Promise<Set<string> | undefined
   return new Set(result.stdout.split("\0").map((path) => path.slice(2)));
 }
 
-export async function recordOutputs(root: string, before?: Set<string>): Promise<void> {
+/** Records a warm target's files as fleetd's own. */
+export async function recordOutputs(root: string): Promise<void> {
   const storage = storageAt(root);
   if (!storage) return;
+  await recording.get(root);
   const files = receipts(root);
-  const created = (await ignored(root)).filter((path) => before ? !before.has(path) : path.startsWith("target/"));
-  await batches(created, async (path) => { files.set(path, await stamp(join(root, path), !!before)); });
+  await batches((await ignored(root)).filter((path) => path.startsWith("target/")), async (path) => { files.set(path, await stamp(join(root, path), false)); });
+  save(storage, root, files);
+}
+
+const save = (storage: NonNullable<ReturnType<typeof storageAt>>, root: string, files: Receipt) =>
   storage.db.run("INSERT OR REPLACE INTO storage_outputs VALUES (?, ?)", [root, Bun.gzipSync(Buffer.from(JSON.stringify([...files])))]);
+
+/**
+ * Records the files setup made as fleetd's own: those not there `before` it. Returns once they are listed; reading them
+ * all takes seconds, so that goes on behind the agent's start, and whoever checks the worktree's files waits for it. A
+ * file changed after setup ended is not recorded, as the agent may have changed it.
+ */
+export async function recordSetup(root: string, before: Set<string>): Promise<void> {
+  const storage = storageAt(root);
+  if (!storage) return;
+  await recording.get(root);
+  // Setup's end on the filesystem's own clock: a chmod to the same mode sets only the folder's ctime.
+  await chmod(root, Number((await lstat(root)).mode) & 0o7777);
+  const ended = (await lstat(root, { bigint: true })).ctimeNs;
+  const created = (await ignored(root)).filter((path) => !before.has(path));
+  const identity = storage.entry(root)?.identity;
+  const done = fingerprint(root, created, ended).then((made) => {
+    // The worktree went meanwhile, or another was made at its path.
+    if (storage.entry(root)?.identity !== identity) return;
+    save(storage, root, new Map([...receipts(root), ...made]));
+  }).catch(console.warn).finally(() => {
+    if (recording.get(root) === done) recording.delete(root);
+  });
+  recording.set(root, done);
+}
+
+/** The stamps of those of `paths` that nothing changed after `ended`. */
+async function fingerprint(root: string, paths: string[], ended: bigint): Promise<Receipt> {
+  const look = (path: string) => lstat(join(root, path), { bigint: true }).catch(() => undefined);
+  const made = new Map<string, NonNullable<Awaited<ReturnType<typeof look>>>>();
+  await batches(paths, async (path) => {
+    const info = await look(path);
+    if (info && info.ctimeNs <= ended) made.set(path, info);
+  });
+  const files: Receipt = new Map();
+  await batches([...made.keys()], async (path) => {
+    const digest = await stamp(join(root, path), true).catch(() => undefined);
+    const was = made.get(path)!;
+    const now = await look(path);
+    if (!digest || !now || now.dev !== was.dev || now.ino !== was.ino || now.mode !== was.mode || now.size !== was.size || now.mtimeNs !== was.mtimeNs) return;
+    // Another worktree's install linking the same file of a shared package store changes its ctime, not its contents.
+    if (now.ctimeNs === was.ctimeNs || now.nlink !== was.nlink) files.set(path, digest);
+  }, BEHIND);
+  return files;
 }
 
 async function localPackageCopy(root: string, path: string): Promise<boolean> {
@@ -65,6 +118,7 @@ async function localPackageCopy(root: string, path: string): Promise<boolean> {
 
 /** `woken`: aborted once the worktree's agent goes on again. Nothing more is deleted from then, and it throws. */
 export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
+  await recording.get(root);
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
