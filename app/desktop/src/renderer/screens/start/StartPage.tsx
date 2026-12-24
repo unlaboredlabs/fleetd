@@ -45,7 +45,7 @@ export interface StartActions {
   /** Hosted sandboxes that didn't get ready: their provider's key tested again, and the wait started over. */
   readonly onHostedRetry?: () => void;
   /** The model step's Continue: the company connected, used; the step ticks with it. */
-  readonly onModelUse?: (provider: ModelProvider) => void;
+  readonly onModelUse?: (provider: ModelProvider | undefined) => void;
   /** The model step opened again. */
   readonly onModelChange?: () => void;
   /** On the cloud before paying: a company's plan signed in with after Start's checkout. */
@@ -307,7 +307,7 @@ function WithoutRepo({ actions }: { actions: StartActions }) {
 
 /**
  * What the agents think with: Settings › AI's own company rows (Claude, Google Antigravity, OpenAI), each with
- * Connect: sign in with your plan, or add the workspace's key. Once one reaches the agents, Continue goes on with it.
+ * Connect: sign in with your plan, or add the workspace's key. Once one, or an added endpoint, reaches the agents, Continue goes on with it.
  * On the cloud before paying, a plan's sign-in has nowhere to run yet: picking it goes on to Start, and it comes after
  * the checkout.
  */
@@ -316,7 +316,7 @@ function Model({ step, actions }: { step: ModelStep; actions: StartActions }) {
   return (
     <>
       <CompanyList planLater={step.laterOk === true ? actions.onModelLater : undefined} />
-      {connected === undefined ? null : (
+      {connected === undefined && step.endpoint === undefined ? null : (
         <div className={s.actions}>
           <Button variant="primary" size="md" onClick={() => actions.onModelUse?.(connected)}>
             Continue

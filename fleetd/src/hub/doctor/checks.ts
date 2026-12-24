@@ -551,6 +551,8 @@ export type ClaudeSetupView = {
   machines: string[];
   /** The companies beside Claude: any one connected makes the Model step done, as Claude does. */
   models?: ModelSetupView[];
+  /** An added endpoint with a model the pickers offer, by its name: it makes the step done too. */
+  endpoint?: string;
 };
 
 /** A company beside Claude as the Model step reads it: the workspace's key for it, and the owner's own sign-in. */
@@ -659,11 +661,12 @@ export function modelOwner(setup: ClaudeSetupView, m: ModelSetupView): DoctorChe
   return hubEntry(name, "ok", `${what} works${sub.plan ? ` (${sub.plan})` : ""}.`);
 }
 
-/** The Claude checks and those of the companies beside it, as the Model step reads them. */
+/** The Claude checks, those of the companies beside it and an added endpoint's, as the Model step reads them. */
 export const modelChecks = (setup: ClaudeSetupView): DoctorCheck[] => [
   claudeKey(setup),
   claudeOwner(setup),
   ...(setup.models ?? []).flatMap((m) => [modelKey(setup, m), modelOwner(setup, m)]),
+  ...(setup.endpoint === undefined ? [] : [hubEntry("endpoint", "ok", `${setup.endpoint} has a model switched on that a machine here can run.`)]),
 ];
 
 /** The usage breaker's view (hub/usage/service.rs `UsageBreaker`). */
