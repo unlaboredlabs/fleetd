@@ -105,11 +105,17 @@ test("a release.signed that a listed key didn't sign as it is installs nothing, 
     changed[index] = changed[index]! ^ 1;
     return changed;
   };
+  // Another letter of base64 in the signature's place: a changed bit can leave base64's letters.
+  const letter = (index: number) => {
+    const changed = Uint8Array.from(good);
+    changed[index] = changed[index] === 0x41 ? 0x42 : 0x41;
+    return changed;
+  };
   const notOurs = "the release's release.signed isn't signed by fleetd's release key: nothing was installed";
   const notSigned = "the release's release.signed isn't a signed release file (its first line isn't `fleetd release v1`): nothing was installed";
   const cases: [string, Uint8Array | string, string][] = [
     ["one byte of the JSON changed", at(good.length - 3), notOurs],
-    ["one byte of the signature changed", at(30), notOurs],
+    ["one letter of the signature changed", letter(30), notOurs],
     ["signed by another key", signFile("release", releaseJson("1.1.0"), OTHER.key), notOurs],
     ["a rollout's signature", signFile("rollout", releaseJson("1.1.0"), KEY.key), notSigned],
     ["release.json itself under the name", releaseJson("1.1.0"), notSigned],
