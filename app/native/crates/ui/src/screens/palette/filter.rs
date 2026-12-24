@@ -196,7 +196,7 @@ fn thousands(n: u64) -> String {
 
 fn date(at: i64) -> Day {
     let t = LocalTime::at(at);
-    (t.year, t.month.into(), t.day.into())
+    (t.year, t.month, t.day)
 }
 
 fn named((y, m, d): Day) -> String {
@@ -227,7 +227,9 @@ fn day_of(text: &str, now: i64) -> Option<Day> {
     let mut parts = text.split('-');
     let mut part = |most: usize| {
         let p = parts.next().filter(|p| !p.is_empty() && p.len() <= most)?;
-        p.bytes().all(|b| b.is_ascii_digit()).then(|| p.parse::<u32>().ok())?
+        p.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| p.parse::<u32>().ok())?
     };
     let day = (part(4).filter(|y| *y > 999)? as i32, part(2)?, part(2)?);
     if parts.next().is_some() || !(1..=12).contains(&day.1) || !(1..=31).contains(&day.2) {
@@ -369,12 +371,18 @@ impl Folded {
 
 /// One line around the first word found, with the marks in it.
 fn line(text: String, marks: Vec<(usize, usize)>) -> (String, Vec<(usize, usize)>) {
-    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([text.len()])
+        .collect();
     let long = ends.len() - 1;
     if long <= LINE {
         return (text, marks);
     }
-    let first = marks.first().map_or(0, |m| ends.partition_point(|at| *at < m.0));
+    let first = marks
+        .first()
+        .map_or(0, |m| ends.partition_point(|at| *at < m.0));
     let from = first.saturating_sub(BEFORE);
     let head = usize::from(from > 0);
     let mut take = (LINE - head).min(long - from);
@@ -390,7 +398,10 @@ fn line(text: String, marks: Vec<(usize, usize)>) -> (String, Vec<(usize, usize)
 
 fn holds(m: &Message, raw: &str, what: &str) -> bool {
     let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
-    let after = |mark: &str| raw.match_indices(mark).any(|(at, _)| digit(&raw[at + mark.len()..]));
+    let after = |mark: &str| {
+        raw.match_indices(mark)
+            .any(|(at, _)| digit(&raw[at + mark.len()..]))
+    };
     match what {
         "link" => raw.contains("https://") || raw.contains("http://"),
         "image" => !m.images.is_empty(),
@@ -409,7 +420,7 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
     let mut folded = Folded::default();
     let mut out = Vec::new();
     // The hub's own, whole.
-    let whole = messages.iter().rev().filter(|m| m.seq != 0 && !m.streaming);
+    let whole = messages.iter().rev().filter(|m| m.seq != 0);
     for m in whole.take(AT_HAND) {
         let wrote = match &q.person {
             Some(id) => m.person.as_ref().is_some_and(|p| p.id == *id),
@@ -422,7 +433,11 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
         let raw = match &m.parts[..] {
             [] => &m.text,
             all => {
-                parts = all.iter().map(|p| &*p.text).collect::<Vec<_>>().join("\n\n");
+                parts = all
+                    .iter()
+                    .map(|p| &*p.text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
                 &parts
             }
         };
@@ -478,20 +493,39 @@ mod tests {
     const NOW: i64 = 1_792_400_587_195; // 19 October 2026
 
     fn people() -> Vec<(String, String)> {
-        vec![("p1".into(), "Ada Berg".into()), ("p2".into(), "Kim Lund".into())]
+        vec![
+            ("p1".into(), "Ada Berg".into()),
+            ("p2".into(), "Kim Lund".into()),
+        ]
     }
 
     #[test]
     fn a_typed_filter_becomes_a_chip_once_it_is_whole() {
         let all = people();
-        let who = People { all: &all, me: "p1" };
+        let who = People {
+            all: &all,
+            me: "p1",
+        };
         let chip = |word: &str| chip_of(word, &who, NOW).map(|c| c.label());
         assert_eq!(chip("from:lead").as_deref(), Some("From the bot"));
         assert_eq!(chip("FROM:kim").as_deref(), Some("From Kim Lund"));
         assert_eq!(chip("is:photos").as_deref(), Some("Images"));
-        assert_eq!(chip("before:2026-10-9").as_deref(), Some("Before 9 Oct 2026"));
-        assert_eq!(chip("after:yesterday").as_deref(), Some("After 18 Oct 2026"));
-        for not_yet in ["from:", "from:ki", "has:l", "on:2026-02-30", "on:2026-10", "http://a.b"] {
+        assert_eq!(
+            chip("before:2026-10-9").as_deref(),
+            Some("Before 9 Oct 2026")
+        );
+        assert_eq!(
+            chip("after:yesterday").as_deref(),
+            Some("After 18 Oct 2026")
+        );
+        for not_yet in [
+            "from:",
+            "from:ki",
+            "has:l",
+            "on:2026-02-30",
+            "on:2026-10",
+            "http://a.b",
+        ] {
             assert_eq!(chip(not_yet), None, "{not_yet}");
         }
 
@@ -500,13 +534,23 @@ mod tests {
         };
         assert_eq!(labels("", &[]).len(), 7);
         assert_eq!(labels("fr", &[]).len(), 0);
-        assert_eq!(labels("deploy from:", &[]), ["From the bot", "From me", "From Kim Lund"]);
+        assert_eq!(
+            labels("deploy from:", &[]),
+            ["From the bot", "From me", "From Kim Lund"]
+        );
         assert_eq!(labels("from:lun", &[]), ["From Kim Lund"]);
         assert_eq!(labels("has:p", &[Chip::Has("pr")]), ["Pinned"]);
 
         // One writer and one stretch of days; what a message holds adds up.
         let mut chips = Vec::new();
-        for word in ["from:me", "has:link", "after:2026-10-01", "before:2026-10-08", "has:pr", "from:lead"] {
+        for word in [
+            "from:me",
+            "has:link",
+            "after:2026-10-01",
+            "before:2026-10-08",
+            "has:pr",
+            "from:lead",
+        ] {
             add(&mut chips, chip_of(word, &who, NOW).unwrap());
         }
         let q = query(BotId::default(), " deploy ", &chips, "p1");
@@ -526,7 +570,11 @@ mod tests {
             at: NOW,
             ..Message::default()
         };
-        let long = format!("{} the **deploy** went out {}", "word ".repeat(60), "after ".repeat(60));
+        let long = format!(
+            "{} the **deploy** went out {}",
+            "word ".repeat(60),
+            "after ".repeat(60)
+        );
         let all = [
             message(1, "Redeploy it"),
             message(2, "[Déployed](https://a.b/pull/7) to `staging`"),
@@ -535,7 +583,14 @@ mod tests {
         ];
         let found = |words: &str, has: &[&'static str]| -> Vec<Hit> {
             let words = words.into();
-            here(&all, &Query { words, has: has.to_vec(), ..Query::default() })
+            here(
+                &all,
+                &Query {
+                    words,
+                    has: has.to_vec(),
+                    ..Query::default()
+                },
+            )
         };
         let ids = |hits: &[Hit]| hits.iter().map(|h| h.seq).collect::<Vec<_>>();
         // A word's start, whatever its accents, the newest first.
@@ -544,11 +599,19 @@ mod tests {
         assert_eq!(ids(&found("and-dep build", &[])), [4]);
         assert_eq!(ids(&found("", &["pr"])), [2]);
         let hits = found("deploy", &[]);
-        let marked = |h: &Hit| h.marks.iter().map(|&(a, b)| h.text[a..b].to_string()).collect::<Vec<_>>();
+        let marked = |h: &Hit| {
+            h.marks
+                .iter()
+                .map(|&(a, b)| h.text[a..b].to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(marked(&hits[2]), ["Déploy"]);
         assert_eq!(hits[2].text, "Déployed to staging");
         // One line that begins a little before the word.
-        assert_eq!((hits[1].text.chars().count(), marked(&hits[1])), (LINE, vec!["deploy".to_string()]));
+        assert_eq!(
+            (hits[1].text.chars().count(), marked(&hits[1])),
+            (LINE, vec!["deploy".to_string()])
+        );
         assert!(hits[1].text.starts_with('…') && hits[1].text.ends_with('…'));
         assert_eq!(count(12_345, true, Some(2)), "3 of 12,345+");
     }

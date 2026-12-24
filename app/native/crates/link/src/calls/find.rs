@@ -10,6 +10,7 @@ use super::Desk;
 use crate::conn::CallError;
 use crate::json::{Json, Obj};
 use crate::model::{BotId, Trouble};
+use crate::shapes::People;
 use crate::wire::{Shape, Time, Wire};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -20,6 +21,8 @@ const PAGE: u64 = 20;
 pub enum Ask {
     /// Everything there is to go to, for the search over the whole app. `open`: the bot on show.
     Reach { open: Option<BotId> },
+    /// Who can have written in a chat.
+    People,
     /// A chat's messages. `run` comes back with the answer; `before` is the last hit held, for the page after it.
     Words {
         run: u64,
@@ -48,6 +51,8 @@ pub enum Heard {
     Agents(Vec<Agent>),
     Pulls(BotId, Vec<Pull>),
     Files(BotId, Vec<File>),
+    /// Everyone's id and name.
+    People(Vec<(String, String)>),
     Hits { run: u64, page: Result<Page, Trouble> },
 }
 
@@ -243,6 +248,7 @@ pub enum Tag {
     Agents,
     Pulls(BotId),
     Files(BotId),
+    People,
     Words(u64),
 }
 
@@ -278,6 +284,7 @@ impl super::Area for Area {
                     desk.call("artifacts_list", &input, TIMEOUT, Tag::Files(bot));
                 }
             }
+            Ask::People => desk.call("people_list", "{}", TIMEOUT, Tag::People),
             Ask::Words { run, query, before } if self.flying => {
                 self.next = Some((run, query, before));
             }
@@ -296,6 +303,10 @@ impl super::Area for Area {
             Tag::Agents => read(answer).map(|out: AgentsOut| Heard::Agents(out.agents)),
             Tag::Pulls(bot) => read(answer).map(|out: PullsOut| Heard::Pulls(bot, out.prs)),
             Tag::Files(bot) => read(answer).map(|out| Heard::Files(bot, files(out))),
+            Tag::People => read(answer).map(|out: People| {
+                let here = out.people.into_iter().filter(|p| p.removed.is_none());
+                Heard::People(here.map(|p| (p.id, p.name)).collect())
+            }),
             Tag::Words(run) => {
                 self.flying = false;
                 let page = page(answer);
@@ -353,7 +364,7 @@ fn page(answer: Result<Json<'_>, CallError>) -> Result<Page, Trouble> {
 }
 
 /// The hub's calls made here; tests/schema.rs knows them.
-pub const CALLS: &[&str] = &["agents_list", "artifacts_list", "chat_find", "pr_list"];
+pub const CALLS: &[&str] = &["agents_list", "artifacts_list", "chat_find", "people_list", "pr_list"];
 
 /// Every `wire!` type here that the hub sends.
 pub fn shapes() -> Vec<Shape> {
