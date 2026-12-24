@@ -146,6 +146,7 @@ imported.
 | `fleetd/apps/push` | the phone's own reading of a notification (`app/mobile/src/pushPayload.ts`): a sealed payload opened with a given `open` (`openPayload`; `fleetd/shared/sealed_box_core`'s `openSealed` opens it outside the phone), what shows for it (`shownOf`: title, channel, buttons) and where tapping it goes (`routeOf`), the `devices` route among them |
 | `fleetd/shared/<module>` | `src/shared`'s pure modules: the node link's frames (`node_link`) and tags (`wire_tags`), `ToolError` (`errors`), the Settings group fleetd's lines name (`settings_path`: fleetd cloud calls `setSettingsFlavour("team")` as it starts), the rest |
 | `fleetd/tools` | the MCP tools (`src/pkg/tools.ts`): `TOOL_LIST`, each with its description, role and schemas in tools/list's order, `SCHEMAS` (McpTools.json, parsed), `decodeInput` and `AUDITED_TOOLS` (the calls the audit log records) |
+| `fleetd/update/signed` | a release's signed files (`src/update/signed.ts`): `verifySigned` gives the JSON of a `release.signed` or `rollout.signed` once a certificate of `RELEASE_CERTS` signed it, the list built into the programs (`release-certs.pem`), so a server reads a rollout as `fleetd update` does |
 | `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`test/fake-app.ts`, `test/fake-node.ts`) |
 | `fleetd/gen/migrations` | the hub's migrations in order, each with its SQL |
 | `fleetd/hub/<area>/<module>` | the hub's pure modules, each at its own path under `src/hub` |
