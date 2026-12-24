@@ -245,6 +245,7 @@ pub static PAGES: [Entry; 25] = [
             find("accounts.plans", "Your AI accounts", &["claude account", "google account", "antigravity account", "openai account", "chatgpt", "grok", "plan", "subscription", "sign in"]).only(models::with_plans),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
+            find("github.account", "Your GitHub", &["github", "connect", "pr", "pull request", "sign in", "token"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
             find("onepassword", "1Password", &["one password", "password", "logins", "sign in", "vault", "fill", "credentials"]),
@@ -294,8 +295,7 @@ pub static PAGES: [Entry; 25] = [
             find("admin.github", "GitHub App", &["app", "manifest", "installation", "webhook", "workspace accounts"]),
             find("admin.gitcafe", "GitCafe", &["git.cafe", "app", "connect", "repos", "disconnect"]).only(own),
             find("admin.origin", "Origin", &["cursor", "app", "connect", "repos", "disconnect"]).only(own),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Machines, "Machines", At::Index(Section::Workspace), admin, machines::page)
         .about("Add a machine, its roles, max agents, updates, share links")
         .also(&["machine", "computer", "box", "repair", "remove", "devices"])

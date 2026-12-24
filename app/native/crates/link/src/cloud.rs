@@ -355,7 +355,7 @@ pub(crate) fn landing((title, line): (&str, &str)) -> String {
     words.replace("{line}", &html(line))
 }
 
-fn page(to: &mut TcpStream, status: &str, words: (&str, &str)) {
+pub(crate) fn page(to: &mut TcpStream, status: &str, words: (&str, &str)) {
     let html = landing(words);
     let _ = write!(
         to,
@@ -430,7 +430,7 @@ pub(crate) fn random<const N: usize>() -> Option<String> {
 }
 
 /// PKCE's challenge to a verifier (RFC 7636, S256).
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     b64::url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 

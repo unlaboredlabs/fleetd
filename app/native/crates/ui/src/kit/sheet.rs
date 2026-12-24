@@ -100,12 +100,14 @@ pub fn sheet<S: 'static, M>(
         .children(foot)
         .modal_handler(true, close.clone());
     let card = t.sheet_lift(card).transition(slide(cx.is_reduced_motion()));
-    el().key(format!("{key}-over"))
+    let over = el()
+        .key(format!("{key}-over"))
         .absolute(0.0, 0.0)
         .w(w)
         .h(h)
         .fill(rune::Color::BLACK.alpha(0.32))
         .on_press(close)
         .transition(theme::fade())
-        .child(row().w_full().padding(EDGE).justify_end().child(card))
+        .child(row().w_full().padding(EDGE).justify_end().child(card));
+    super::covers(over)
 }

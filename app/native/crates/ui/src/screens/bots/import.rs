@@ -9,7 +9,7 @@ use super::bits::grow;
 use super::memory::{mine, state};
 use super::{act, failed, kept, words};
 use crate::State as App;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::theme::{self, Weight, radius};
 
 const COPIED_MS: i64 = 1500;
@@ -97,7 +97,7 @@ fn ask(s: &App, cx: &Cx<App>) -> El {
     let button = kit::button(cx, "import.copy", label, Kind::Secondary, press).disabled(prompt.is_none()).build();
     let shown = match (prompt, &read.trouble) {
         (Some(words), _) => {
-            let words = text(words.clone()).font(theme::xs()).color(t.quiet).w_full().wrap().selectable(true).key("import.words");
+            let words = text(words.clone()).font(theme::xs()).color(t.quiet).w_full().wrap().selects(t).key("import.words");
             el().key("import.prompt")
                 .w_full()
                 .max_h(160.0)
@@ -186,7 +186,7 @@ pub(super) fn card_of(s: &App, cx: &Cx<App>) -> Option<El> {
         it.open = !it.open;
     };
     let label = if open { "Close" } else { "Import…" };
-    let button = kit::button(cx, "import.open", label, if open { Kind::Quiet } else { Kind::Secondary }, press).build();
+    let button = kit::button(cx, "import.open", label, if open { Kind::Ghost } else { Kind::Secondary }, press).build();
     let hint = "Bring what another AI assistant knows about you, so you don't teach it all again.";
     let mut row = setting(cx, "Import from another assistant").hint(hint).control(button.expanded(open));
     if let (false, Some(Went::In(done))) = (open, &it.went) {

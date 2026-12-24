@@ -201,16 +201,17 @@ pub(crate) fn clock(s: &App) -> i64 {
 fn look(s: &mut App) {
     let now = clock(s);
     let page = &mut s.screens.factory;
-    let want = page.filters.want(page.bot.clone(), now);
+    let show = page.filters.show(page.bot.clone(), now);
+    let want = &show.want;
     page.now = now;
-    if page.want.as_ref() != Some(&want) {
+    if page.want.as_ref() != Some(want) {
         (page.picked, page.over, page.page) = (None, None, None);
         page.open.clear();
         page.turns += 1;
     }
     page.want = Some(want.clone());
     page.read();
-    s.send(Ask::Show(Some(want)).into());
+    s.send(Ask::Show(Some(show)).into());
 }
 
 fn of_bot(s: &mut App, bot: Option<BotId>) {
@@ -272,15 +273,16 @@ impl Part for State {
         }
     }
 
-    fn run(s: &mut App, _: Command, _: &mut Tx) {
-        s.turn(Screen::Factory);
+    fn run(s: &mut App, _: Command, tx: &mut Tx) {
+        Self::go(s, Place::Factory, tx);
     }
 
     fn takes(place: &Place) -> bool {
         *place == Place::Factory
     }
 
-    fn go(s: &mut App, _: Place, _: &mut Tx) {
+    fn go(s: &mut App, _: Place, tx: &mut Tx) {
+        tx.instant();
         s.turn(Screen::Factory);
     }
 
@@ -433,7 +435,9 @@ fn loading(t: &Theme, wide: f32) -> El {
             .h(48.0)
             .child(el().w_full().h(1.0).fill(t.hairline))
     });
+    // Named, or its grey would fade out of the figures that come in its place.
     col()
+        .key("factory.wait")
         .role("status")
         .label("Loading the figures")
         .w_full()
@@ -447,7 +451,7 @@ fn loading(t: &Theme, wide: f32) -> El {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let page = &s.screens.factory;
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let window = cx.window_size().0;
     let wide = (window - side - 48.0).clamp(280.0, WIDEST);
     let answer = page.want.as_ref().and_then(|w| page.answers.get(w));
@@ -496,9 +500,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .pb(32.0)
                 .child(body.max_w(WIDEST)),
         );
-    col()
-        .w_full()
-        .h_full()
+    whole()
         .child(top(
             s,
             cx,
@@ -510,6 +512,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(bar::filters(s, cx))
         .child(scroll)
         .children(card(page, cx))
+}
+
+/// A page of figures. It and what changes in it are there at once: a press would else fade it through what stood there
+/// and slide its rows to their places.
+pub fn whole() -> El {
+    col()
+        .w_full()
+        .h_full()
+        .instant_changes()
+        .transition(rune::Transition::none())
 }
 
 fn card(s: &State, cx: &mut Cx<App>) -> Option<El> {

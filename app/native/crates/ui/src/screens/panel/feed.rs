@@ -13,7 +13,7 @@ use rune::{El, GrowthSpec, Span, Tx, col, el, memo, rich, row, text};
 use super::look::Look;
 use super::steps::{self, Label};
 use crate::State as App;
-use crate::kit::{self, Kind};
+use crate::kit::{self, Kind, Selects};
 use crate::screens::chat::markdown::{self, Block};
 use crate::screens::chat::prose::{self, Ink};
 use crate::screens::chat::flipped;
@@ -414,7 +414,7 @@ fn told(look: &Look, key: &str, id: &str, user: bool, words: &str, open: bool) -
             .on_press(flip(id))
             .child(said)
     } else {
-        said.selectable(true)
+        said.selects(t)
     };
     let body = col()
         .w_full()
@@ -505,7 +505,7 @@ fn did(look: &Look, key: &str, id: &str, label: &Label, output: Option<&str>, op
                     .color(color)
                     .wrap()
                     .wrap_anywhere()
-                    .selectable(true),
+                    .selects(t),
             )
     };
     let raw = label.raw.as_deref().map(|raw| block("raw", raw, t.quiet));
