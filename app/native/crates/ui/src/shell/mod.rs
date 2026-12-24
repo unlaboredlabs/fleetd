@@ -9,6 +9,7 @@ mod sidebar;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use link::json::{Json, Obj};
 use link::model::{BotId, HIDDEN, Section};
 use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 
@@ -85,6 +86,56 @@ impl Shell {
         }
     }
 
+    /// What outlives the window, as text for a file.
+    pub fn saved(&self) -> String {
+        let folded = self.folded.iter();
+        Obj::new()
+            .num("width", self.width as u64)
+            .bool("closed", self.closed)
+            .bool("byName", self.by_name)
+            .bool("compact", self.compact)
+            .str(
+                "look",
+                match self.look {
+                    ColorScheme::Light => "light",
+                    ColorScheme::Dark => "dark",
+                    _ => "system",
+                },
+            )
+            .raw(
+                "folded",
+                &folded
+                    .fold(Obj::new(), |all, (id, yes)| all.bool(id, *yes))
+                    .end(),
+            )
+            .end()
+    }
+
+    /// Takes back what `saved` said; what it can't read stays as it is.
+    pub fn restore(&mut self, text: &str) {
+        let Some(saved) = Json::parse_str(text) else {
+            return;
+        };
+        let yes = |key: &str| saved.get(key).and_then(Json::bool).unwrap_or_default();
+        if let Some(width) = saved.get("width").and_then(Json::f64) {
+            self.width = (width as f32).clamp(NARROWEST, WIDEST);
+        }
+        self.closed = yes("closed");
+        self.by_name = yes("byName");
+        self.compact = yes("compact");
+        self.look = match saved.get("look").and_then(Json::str).as_deref() {
+            Some("light") => ColorScheme::Light,
+            Some("dark") => ColorScheme::Dark,
+            _ => ColorScheme::System,
+        };
+        let folded = saved.get("folded").and_then(Json::entries);
+        self.folded = folded
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, yes)| Some((id.into(), yes.bool()?)))
+            .collect();
+    }
+
     fn fold(&mut self, section: &str) {
         let folded = !self.is_folded(section);
         self.folded.insert(section.into(), folded);
@@ -150,4 +201,21 @@ fn edge(s: &State, t: &'static theme::Theme) -> El {
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sidebar_comes_back_as_it_was_left() {
+        let mut left = Shell::default();
+        (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
+        left.fold("one");
+        let mut back = Shell::default();
+        back.restore("nothing a sidebar wrote");
+        back.restore(&left.saved());
+        assert_eq!(back.saved(), left.saved());
+        assert!(back.is_folded("one") && back.is_folded(HIDDEN));
+    }
 }
