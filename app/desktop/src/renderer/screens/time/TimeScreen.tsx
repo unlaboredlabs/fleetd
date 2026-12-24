@@ -2,7 +2,7 @@
 // time went. One filter bar over three tabs: the timeline (an order's lanes), the breakdown and the insights. Every
 // number is the hub's (`time_*` tools); the screen lays them out and says plainly where a figure is a bound, a split
 // or an approximation rather than a measurement (spec §2f).
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Dot, FrameTitle, Tab, TabList, TabPanel, Tabs, Text, Truncate, copyText, cx, toast } from "../../ui";
 import { selectConnection } from "../../src/data/selectors";
 import { useData } from "../../src/data/react";
@@ -91,7 +91,7 @@ export function TimeScreen(props: TimeScreenProps) {
   const reaim = useCallback(() => setNow(fixedNow ?? minuteNow()), [fixedNow]);
 
   const query = useMemo(() => queryOf(filters, order, nowMs), [filters, order, nowMs]);
-  const data = useTimeData(query);
+  const data = useTimeData(query, tab);
   const connection = useData(selectConnection);
   // Off the hub nothing can be asked; say so rather than show a loading line that never ends.
   const offline =
@@ -242,6 +242,14 @@ export function TimeScreen(props: TimeScreenProps) {
   const who = lane === undefined ? "An agent" : `${ROLE_WORD[lane.role]}: ${agentName(lane)}`;
   const orderOf = windowAt?.workstreamId ?? order;
 
+  // Fixed-height status slot in the tab row: quiet loading/refresh or kept-figures error + Try again, with zero layout jump.
+  const activeRefreshError = tab === "breakdown" ? data.breakdownRefreshError : tab === "insights" ? data.insightsRefreshError : undefined;
+  const activeRefreshing = tab === "breakdown" ? data.breakdownRefreshing : tab === "insights" ? data.insightsRefreshing : false;
+  const activeFirstLoading =
+    offline === undefined &&
+    ((tab === "breakdown" && data.breakdown === undefined) || (tab === "insights" && data.insights === undefined));
+  const activeRetry = tab === "breakdown" ? data.retryBreakdown : data.retryInsights;
+
   return (
     <div className={cx(s.screen)} data-screen="time">
       <FrameTitle
@@ -270,15 +278,38 @@ export function TimeScreen(props: TimeScreenProps) {
       </FrameTitle>
       <FilterBar filters={filters} order={order} names={names} nowMs={nowMs} onFilters={changeFilters} onOrder={changeOrder} />
       <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)} className={cx(s.tabs)}>
-        <TabList className={cx(s.tabList)} aria-label="Views">
-          <Tab value="timeline" disabled={order === undefined} title={order === undefined ? "Pick one piece of work to see its timeline" : undefined}>
-            Timeline
-          </Tab>
-          <Tab value="breakdown">Breakdown</Tab>
-          <Tab value="insights" count={data.insights?.ok === true && data.insights.value.insights.length > 0 ? data.insights.value.insights.length : undefined}>
-            Insights
-          </Tab>
-        </TabList>
+        <div className={cx(s.tabBar)}>
+          <TabList className={cx(s.tabList)} aria-label="Views">
+            <Tab value="timeline" disabled={order === undefined} title={order === undefined ? "Pick one piece of work to see its timeline" : undefined}>
+              Timeline
+            </Tab>
+            <Tab value="breakdown">Breakdown</Tab>
+            <Tab value="insights" count={data.insights?.ok === true && data.insights.value.insights.length > 0 ? data.insights.value.insights.length : undefined}>
+              Insights
+            </Tab>
+          </TabList>
+          <div className={cx(s.tabStatus)} role={activeRefreshError !== undefined ? "alert" : "status"} aria-live="polite">
+            {activeRefreshError !== undefined ? (
+              <>
+                <Dot color="var(--danger)" />
+                <Truncate size="xs" tone="danger" className={cx(s.statusText)}>
+                  {`Showing last figures · ${activeRefreshError}`}
+                </Truncate>
+                <Button variant="secondary" onClick={activeRetry}>
+                  Try again
+                </Button>
+              </>
+            ) : activeRefreshing ? (
+              <Text size="xs" tone="quiet">
+                Refreshing…
+              </Text>
+            ) : activeFirstLoading ? (
+              <Text size="xs" tone="quiet">
+                Loading…
+              </Text>
+            ) : null}
+          </div>
+        </div>
         <TabPanel value="timeline" className={cx(s.panel)}>
           {coverageText !== undefined ? (
             <div className={cx(s.banner)} role="note">
@@ -324,9 +355,13 @@ export function TimeScreen(props: TimeScreenProps) {
         </TabPanel>
         <TabPanel value="breakdown" className={cx(s.panel)}>
           {data.breakdown === undefined ? (
-            <div className={cx(s.empty)} {...(offline === undefined ? {} : { "data-screen": "time.breakdown.offline" })}>
-              <Text tone="quiet">{offline ?? "Asking the workspace where the time went…"}</Text>
-            </div>
+            offline !== undefined ? (
+              <div className={cx(s.empty)} data-screen="time.breakdown.offline">
+                <Text tone="quiet">{offline}</Text>
+              </div>
+            ) : (
+              <BreakdownLoading compare={compareOn} />
+            )
           ) : !data.breakdown.ok ? (
             <div className={cx(s.empty)} data-screen="time.breakdown.error">
               <Text strong>The workspace couldn&apos;t answer</Text>
@@ -334,14 +369,27 @@ export function TimeScreen(props: TimeScreenProps) {
               <Button onClick={data.retryBreakdown}>Try again</Button>
             </div>
           ) : (
-            <Breakdown data={data.breakdown.value} order={order !== undefined} missing={shown} pathIds={pathIds} onLinked={showLinked} names={names} />
+            <Breakdown
+              data={data.breakdown.value}
+              order={order !== undefined}
+              missing={shown}
+              pathIds={pathIds}
+              onLinked={showLinked}
+              names={names}
+              dimmed={data.breakdownDimmed}
+              comparePending={data.comparePending}
+            />
           )}
         </TabPanel>
         <TabPanel value="insights" className={cx(s.panel)}>
           {data.insights === undefined ? (
-            <div className={cx(s.empty)} {...(offline === undefined ? {} : { "data-screen": "time.insights.offline" })}>
-              <Text tone="quiet">{offline ?? "Asking the workspace for findings in this period…"}</Text>
-            </div>
+            offline !== undefined ? (
+              <div className={cx(s.empty)} data-screen="time.insights.offline">
+                <Text tone="quiet">{offline}</Text>
+              </div>
+            ) : (
+              <InsightsLoading />
+            )
           ) : !data.insights.ok ? (
             <div className={cx(s.empty)} data-screen="time.insights.error">
               <Text strong>The workspace couldn&apos;t answer</Text>
@@ -349,7 +397,12 @@ export function TimeScreen(props: TimeScreenProps) {
               <Button onClick={data.retryInsights}>Try again</Button>
             </div>
           ) : (
-            <Insights insights={data.insights.value.insights} compare={query.insights.compare !== undefined} onLinked={showLinked} />
+            <Insights
+              insights={data.insights.value.insights}
+              compare={query.insights.compare !== undefined}
+              onLinked={showLinked}
+              dimmed={data.insightsDimmed}
+            />
           )}
         </TabPanel>
       </Tabs>
@@ -377,6 +430,128 @@ export function TimeScreen(props: TimeScreenProps) {
           openSpan(x);
         }}
       />
+    </div>
+  );
+}
+
+const SKELETON_GROUPS: readonly { readonly heading: number; readonly rows: readonly { readonly label: number; readonly bar: number; readonly inside?: number }[] }[] = [
+  {
+    heading: 58,
+    rows: [
+      { label: 124, bar: 78, inside: 52 },
+      { label: 112, bar: 44, inside: 36 },
+      { label: 102, bar: 12, inside: 48 },
+    ],
+  },
+  {
+    heading: 64,
+    rows: [
+      { label: 96, bar: 28 },
+      { label: 114, bar: 22 },
+      { label: 62, bar: 16, inside: 38 },
+    ],
+  },
+  {
+    heading: 52,
+    rows: [
+      { label: 92, bar: 24 },
+      { label: 104, bar: 12, inside: 58 },
+    ],
+  },
+];
+
+/** Static first-load placeholder matching the Breakdown layout: no animation, no layout jump into place. */
+function BreakdownLoading({ compare }: { compare: boolean }) {
+  return (
+    <div className={cx(s.scroll)} data-screen="time.breakdown.loading" aria-busy="true" aria-label="Loading agent time breakdown">
+      <div className={cx(s.summary)} aria-hidden>
+        <div className={cx(s.summaryLine)}>
+          <span className={cx(s.skelBar, s.skelSummary)} />
+        </div>
+        <span className={cx(s.skelBar, s.skelSub)} />
+      </div>
+      <div className={cx(s.table, compare ? s.catsCompare : s.cats)} aria-hidden>
+        <div className={cx(s.tableHead)}>
+          <Text size="xs" tone="quiet">
+            Agent time
+          </Text>
+          <span />
+          <span />
+          <span />
+          <Text size="xs" tone="quiet">
+            inside
+          </Text>
+          {compare ? (
+            <>
+              <Text size="xs" tone="quiet" className={cx(s.num)}>
+                before
+              </Text>
+              <Text size="xs" tone="quiet" className={cx(s.num)}>
+                change
+              </Text>
+            </>
+          ) : null}
+        </div>
+        {SKELETON_GROUPS.map((group, gIdx) => (
+          <Fragment key={gIdx}>
+            <div className={cx(s.tableHead, s.partHead, s.skelRow)}>
+              <span className={cx(s.skelBar, s.skelHeading)} style={{ width: `${group.heading}px` }} />
+              <span className={cx(s.skelBar, s.skelNum)} />
+              <span className={cx(s.skelBar, s.skelPct)} />
+              {compare ? (
+                <>
+                  <span />
+                  <span />
+                  <span className={cx(s.skelBar, s.skelNum)} />
+                  <span className={cx(s.skelBar, s.skelPct)} />
+                </>
+              ) : null}
+            </div>
+            {group.rows.map((row, idx) => (
+              <div key={idx} className={cx(s.tableRow, s.skelRow)}>
+                <span className={cx(s.catCell)}>
+                  <span className={cx(s.swatch, s.skelSwatch)} />
+                  <span className={cx(s.skelBar, s.skelLabel)} style={{ width: `${row.label}px` }} />
+                </span>
+                <span className={cx(s.skelBar, s.skelNum)} />
+                <span className={cx(s.skelBar, s.skelPct)} />
+                <span className={cx(s.meter)}>
+                  <span className={cx(s.skelFill)} style={{ width: `${row.bar}%` }} />
+                </span>
+                {row.inside !== undefined ? <span className={cx(s.skelBar, s.skelInside)} style={{ width: `${row.inside}%` }} /> : <span />}
+                {compare ? (
+                  <>
+                    <span className={cx(s.skelBar, s.skelNum)} />
+                    <span className={cx(s.skelBar, s.skelPct)} />
+                  </>
+                ) : null}
+              </div>
+            ))}
+          </Fragment>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Static first-load placeholder matching the Insights list. */
+function InsightsLoading() {
+  return (
+    <div className={cx(s.scroll)} data-screen="time.insights.loading" aria-busy="true" aria-label="Loading insights">
+      <Text as="p" size="xs" tone="quiet" className={cx(s.intro)}>
+        Asking the workspace for findings in this period…
+      </Text>
+      <div className={cx(s.insights)} aria-hidden>
+        {[82, 68, 56].map((w, idx) => (
+          <div key={idx} className={cx(s.insight, s.skelRow)}>
+            <span className={cx(s.skelBar, s.skelNo)} />
+            <div className={cx(s.insightBody)}>
+              <span className={cx(s.skelBar)} style={{ width: `${w}%`, height: "14px" }} />
+              <span className={cx(s.skelBar)} style={{ width: `${Math.max(30, w - 28)}%`, height: "12px" }} />
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
