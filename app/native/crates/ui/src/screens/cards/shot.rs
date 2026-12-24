@@ -1,16 +1,17 @@
 //! The picture of the page a bot wants to click on: 140 points high while it is on its way, there or missing, so
 //! nothing under it moves.
 
+use std::sync::Arc;
+
 use link::model::Command;
-use rune::{El, Pixels, SurfaceFit, col, el, row, text};
+use rune::{El, ImageCache, Pixels, SurfaceFit, col, el, row, text};
 
 use super::Cards;
 use super::frame::{Paper, tint};
 use crate::theme::{self, radius};
 
 const HIGH: f32 = 140.0;
-/// The widest it is drawn, on a sharp screen.
-const SIDE: u32 = 840;
+const WIDE: f32 = 420.0;
 
 /// Asked for; then the picture, or none that can be drawn.
 #[derive(Clone, Default)]
@@ -29,15 +30,11 @@ impl Cards {
     }
 }
 
-fn drawn(png: &[u8]) -> Option<Pixels> {
-    let (w, h, rgba) = rune::image::png_rgba_bytes(png)?;
-    let most = w.max(h);
-    if most <= SIDE {
-        return Some(Pixels::from_rgba(w, h, rgba));
-    }
-    let to = |side: u32| (u64::from(side) * u64::from(SIDE) / u64::from(most)).max(1) as u32;
-    let small = rune::downsample_rgba(w, h, &rgba, to(w), to(h)).ok()?;
-    Some(Pixels::from_rgba(to(w), to(h), small))
+/// The workspace sends a page as a JPEG or as it was taken, at most 720 pixels a side: small enough to be read here.
+fn drawn(bytes: &[u8]) -> Option<Pixels> {
+    let image = ImageCache::new(Arc::new(|| {})).load_scaled(bytes, WIDE, 2.0);
+    image.wait().ok()?;
+    Some(image.pixels().clone())
 }
 
 pub fn picture(p: &Paper, attachment: &str) -> El {
@@ -53,7 +50,7 @@ pub fn picture(p: &Paper, attachment: &str) -> El {
     let picture = match shot {
         Shot::Came(Some(pixels)) => {
             let (w, h) = pixels.size();
-            room((HIGH * w as f32 / h.max(1) as f32).min(420.0))
+            room((HIGH * w as f32 / h.max(1) as f32).min(WIDE))
                 .pixels_fit(pixels, SurfaceFit::Fit)
                 .role("img")
                 .label("What the page shows")
@@ -75,4 +72,14 @@ pub fn picture(p: &Paper, attachment: &str) -> El {
         .gap(6.0)
         .child(picture)
         .child(text("What the page shows").font(theme::xs()).color(t.quiet))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_sent_as_a_jpeg_is_drawn() {
+        let page = super::drawn(include_bytes!("../../../tests/page.jpg")).unwrap();
+        assert_eq!(page.size(), (840, 525));
+        assert!(super::drawn(b"no picture").is_none());
+    }
 }

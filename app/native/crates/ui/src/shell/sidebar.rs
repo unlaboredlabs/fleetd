@@ -95,6 +95,18 @@ fn head(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
     let search = |s: &mut State, tx: &mut Tx| {
         commands::run(s, Command::Palette, tx);
     };
+    let find = (commands::on(s, Command::Palette) != On::Hidden).then(|| {
+        round(icon_button(
+            cx,
+            "search",
+            &icons::SEARCH,
+            "Search",
+            30.0,
+            search,
+        ))
+        .help("Search")
+        .help_keys(keys(Command::Palette))
+    });
     row()
         .w_full()
         .h(48.0)
@@ -103,32 +115,17 @@ fn head(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         .items_center()
         .child(row().grow(1.0).min_w(0.0).child(switcher))
         .child(
-            row()
-                .gap(8.0)
-                .pl(8.0)
-                .child(
-                    round(icon_button(
-                        cx,
-                        "search",
-                        &icons::SEARCH,
-                        "Search",
-                        30.0,
-                        search,
-                    ))
-                    .help("Search")
-                    .help_keys(keys(Command::Palette)),
-                )
-                .child(
-                    round(icon_button(
-                        cx,
-                        "new-bot",
-                        &icons::PLUS,
-                        "New bot",
-                        30.0,
-                        |s: &mut State, _: &mut Tx| s.screen = Screen::NewBot,
-                    ))
-                    .help("New bot"),
-                ),
+            row().gap(8.0).pl(8.0).children(find).child(
+                round(icon_button(
+                    cx,
+                    "new-bot",
+                    &icons::PLUS,
+                    "New bot",
+                    30.0,
+                    |s: &mut State, _: &mut Tx| s.screen = Screen::NewBot,
+                ))
+                .help("New bot"),
+            ),
         )
 }
 

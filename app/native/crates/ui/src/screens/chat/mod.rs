@@ -67,6 +67,8 @@ pub struct State {
     sent: u32,
     /// The files of what is on its way or didn't go, by its own id, to send them again.
     outbox: HashMap<String, Vec<Upload>>,
+    /// The names of the files being saved, by attachment.
+    saving: HashMap<String, String>,
     /// The rows in sight, with a good margin: only their cards are made.
     near: std::ops::Range<usize>,
     /// The rows in sight now, and whether the keyboard is in one of them.
@@ -231,27 +233,81 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     s.screens.chat.later(1.4, tx);
 }
 
+/// The same message once more, under the name it went out with: the outbox then has one of it, and its files.
 fn again(s: &mut App, key: &str, tx: &mut Tx) {
-    if let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) {
-        let m = s.messages.remove(i);
-        let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
-        composer::go(s, m.text, m.reply_to, files, tx);
-    }
+    let failed = s.messages.iter().find(|m| rows::key(m) == key).cloned();
+    let (Some(m), Some(bot)) = (failed, s.open.clone()) else {
+        return;
+    };
+    let files = s.screens.chat.outbox.get(key).cloned().unwrap_or_default();
+    s.put(Message {
+        failed: None,
+        ..m.clone()
+    });
+    refresh(s);
+    tx.scroll_to_bottom(format!("{LIST}.{bot}"));
+    s.send(Command::Send {
+        bot,
+        client_id: key.to_string(),
+        text: m.text,
+        reply_to: m.reply_to,
+        files,
+    });
 }
 
+/// Its words go back to the composer, and it leaves the outbox.
 fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
-    if let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) {
-        let m = s.messages.remove(i);
-        let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
-        s.screens.chat.edit = TextEdit::new(&m.text);
-        composer::typed(s);
-        if let Some(with) = composer::with(s) {
-            with.reply = m.reply_to;
-            with.files.extend(files);
-        }
-        refresh(s);
-        tx.focus(composer::FIELD, false);
+    let Some(i) = s.messages.iter().position(|m| rows::key(m) == key) else {
+        return;
+    };
+    let m = s.messages.remove(i);
+    let files = s.screens.chat.outbox.remove(key).unwrap_or_default();
+    // After a restart only the outbox has them, and what it gives up is gone.
+    let lost = files.is_empty() && !(m.files.is_empty() && m.images.is_empty());
+    if let Some(bot) = s.open.clone() {
+        s.send(Command::Discard {
+            bot,
+            client_id: key.to_string(),
+        });
     }
+    s.screens.chat.edit = TextEdit::new(&m.text);
+    composer::typed(s);
+    if let Some(with) = composer::with(s) {
+        with.reply = m.reply_to;
+        with.files.extend(files);
+        if lost {
+            with.error = Some("Attach the files again: only the words were kept.".into());
+        }
+    }
+    refresh(s);
+    tx.focus(composer::FIELD, false);
+}
+
+/// Asks where a file goes, and has it saved there.
+pub(super) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
+    let Some(bot) = s.open.clone() else { return };
+    let (attachment, name) = (file.attachment.clone(), file.name.clone());
+    let options = rune::FileDialogOptions {
+        file_name: name.rsplit(['/', '\\']).next().map(str::to_string),
+        ..Default::default()
+    };
+    tx.save_file(options, move |s: &mut App, to, _| match to {
+        Ok(Some(to)) => {
+            s.screens.chat.saving.insert(attachment.clone(), name);
+            s.send(Command::Save { bot, attachment, to });
+        }
+        Ok(None) => {}
+        Err(e) => s.toast = Some(crate::kit::Toast::new(format!("Couldn’t save {name}"), e.to_string())),
+    });
+}
+
+pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
+    let name = s.screens.chat.saving.remove(attachment);
+    let name = name.as_deref().unwrap_or("the file");
+    s.toast = Some(match result {
+        Ok(()) => crate::kit::Toast::new(format!("Saved {name}"), ""),
+        Err(why) => crate::kit::Toast::new(format!("Couldn’t save {name}"), why),
+    });
 }
 
 /// The message a search, a notification or a link named, once its page is here; the pages before are asked for until

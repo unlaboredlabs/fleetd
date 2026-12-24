@@ -234,7 +234,7 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
             .children(caption_of(t, caption, "")),
         Block::File { file, caption } => col()
             .gap(4.0)
-            .child(file_card(t, file))
+            .child(file_card(t, file, id))
             .children(caption_of(t, caption, &file.name)),
         Block::Ask { question, options, answered } => {
             let mut out = card(t).child(
@@ -310,7 +310,7 @@ fn size(bytes: u64) -> String {
     }
 }
 
-fn file_card(t: &Theme, f: &File) -> El {
+fn file_card(t: &'static Theme, f: &File, id: &str) -> El {
     let end = f.name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
     let (kind, color) = match end.as_str() {
         "pdf" => ("PDF", t.danger),
@@ -355,11 +355,31 @@ fn file_card(t: &Theme, f: &File) -> El {
                 )
                 .child(text(says).font(theme::xs()).color(t.quiet).nowrap()),
         )
+        .children(save(t, f, id, 28.0))
+}
+
+/// Saves the file where the person says; none for one the workspace doesn't have yet.
+fn save(t: &'static Theme, f: &File, id: &str, size: f32) -> Option<El> {
+    (!f.attachment.is_empty()).then(|| {
+        let file = f.clone();
+        row()
+            .key(format!("save.{id}.{}", f.attachment))
+            .center()
+            .size(size, size)
+            .radius(radius::XS)
+            .hover_fill(t.row_on)
+            .cursor(rune::Cursor::Pointer)
+            .role("button")
+            .label(format!("Save {}", f.name))
+            .focusable(true)
+            .on_press(move |s: &mut State, tx: &mut Tx| super::save(s, &file, tx))
+            .child(icon(&icons::DOWNLOAD, (size / 2.0).max(12.0), t.quiet))
+    })
 }
 
 /// A file beside words, small.
-pub fn chip(t: &Theme, f: &File) -> El {
-    file_chip(t, &f.name, f.bytes)
+pub fn chip(t: &'static Theme, f: &File, id: &str) -> El {
+    file_chip(t, &f.name, f.bytes).children(save(t, f, id, 18.0))
 }
 
 pub fn file_chip(t: &Theme, name: &str, bytes: u64) -> El {

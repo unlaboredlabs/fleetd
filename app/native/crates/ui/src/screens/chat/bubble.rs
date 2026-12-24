@@ -114,7 +114,7 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         out = out.child(picture::strip(s, &m.images, l));
     }
     for f in &m.files {
-        out = out.child(blocks::chip(t, f));
+        out = out.child(blocks::chip(t, f, &key));
     }
     if m.stopped {
         out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
