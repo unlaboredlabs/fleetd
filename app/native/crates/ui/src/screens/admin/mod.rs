@@ -3,6 +3,7 @@
 //! What a page shows is read while it is on show (`State::tick` tells the link which), and a change is an [`Act`]: on its
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
+mod audit;
 mod billing;
 mod browser;
 mod limits;
@@ -20,7 +21,7 @@ use link::model::{BotId, Trouble};
 use rune::{Cx, El, TextEdit, Tx, row, text, text_input};
 
 use super::Part;
-use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said, to_come};
+use super::settings::parts::{Kept, Leaf, Row, Tone, notice, said};
 use super::settings::{self, Page, admin, cloud};
 use crate::State as App;
 use crate::icons::{self, icon};
@@ -42,6 +43,7 @@ pub struct State {
     browser: browser::Mine,
     share: share::Mine,
     usage: usage::Mine,
+    audit: audit::Mine,
     /// On their way.
     busy: Vec<Act>,
     failed: Vec<(Act, Trouble)>,
@@ -105,6 +107,8 @@ fn shows(s: &App) -> &'static [What] {
         Page::Billing => &[What::Billing, What::People],
         // The people, for what Billing's foot has where there is no Billing.
         Page::Usage => &[What::Usage, What::Slow, What::People],
+        // The people and the bots are what it is narrowed to.
+        Page::Audit => &[What::Audit, What::Ran, What::People],
         Page::Browser => &[What::Browser],
         Page::Share => &[What::Shares],
         // A bot's own limit, and the person's.
@@ -132,19 +136,25 @@ impl Part for State {
         if let Some(url) = mine.opens.take() {
             let _ = tx.open_url(&url.0);
         }
-        if mine.shows != now {
+        let turned = mine.shows != now;
+        if turned {
             mine.shows = now;
             (mine.over, mine.cap, mine.limit) = (None, None, None);
             mine.browser.clear();
             mine.share.clear();
             mine.usage.clear();
+            mine.audit.clear();
             mine.failed.clear();
             if now.contains(&What::Usage) {
                 s.send(Ask::Period(usage::days(s)).into());
             }
+            if now.contains(&What::Audit) {
+                audit::opens(s);
+            }
             s.send(Ask::Show(now).into());
         }
-        false
+        let other = now.contains(&What::Audit) && audit::tick(s);
+        turned || other
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
@@ -183,6 +193,10 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Shares(got) => mine.share.kept.heard(got),
         Heard::Usage(got) => mine.usage.heard(*got),
         Heard::Slow(slow) => mine.usage.slow(slow),
+        Heard::Audit(got) => mine.audit.heard(got),
+        Heard::Exported(got) => audit::exported(s, got),
+        Heard::Ran(got) => mine.audit.ran(got),
+        Heard::Older(got) => mine.audit.older(got),
         Heard::Page(url) => mine.opens = Some(url),
         Heard::Stopped { again } => {
             let more = match again {
@@ -357,10 +371,17 @@ fn boxed(
     items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
 ) -> El {
     let t = theme::of(cx);
-    let out = select(cx, key, label, chosen, enabled, items);
+    let (key, label) = (key.into(), label.into());
+    let out = opener(cx, key.clone(), label.clone(), chosen, enabled);
     let out = out.h(30.0).gap(8.0).pr(8.0).mr(0.0).fill(t.field_bg);
     let out = out.border(1.0, t.field_border);
-    if enabled { out.hover_border(t.field_border_hover) } else { out }
+    if !enabled {
+        return out;
+    }
+    let out = out.hover_border(t.field_border_hover);
+    out.on_press(move |s: &mut App| {
+        s.menu = Some(Menu::new(At::Under(key.clone()), label.clone(), items.clone()));
+    })
 }
 
 /// One of several, behind its button: `items` are its menu's.
@@ -372,24 +393,30 @@ pub(crate) fn select(
     enabled: bool,
     items: impl Fn(&App) -> Vec<Item> + Clone + 'static,
 ) -> El {
+    let (key, label) = (key.into(), label.into());
+    let out = opener(cx, key.clone(), label.clone(), chosen, enabled);
+    if !enabled {
+        return out;
+    }
+    out.on_press(move |s: &mut App| {
+        s.menu = Some(Menu::new(At::UnderEnd(key.clone()), label.clone(), items.clone()));
+    })
+}
+
+fn opener(cx: &Cx<App>, key: String, label: String, chosen: impl Into<String>, enabled: bool) -> El {
     let t = theme::of(cx);
-    let (key, label, chosen) = (key.into(), label.into(), chosen.into());
+    let chosen = chosen.into();
     let color = if enabled { t.text } else { t.faint };
     let out = row().center().h(28.0).pl(10.0).pr(6.0).gap(4.0).radius(radius::SM);
-    let out = out.key(key.clone()).role("combobox").label(label.clone());
+    let out = out.key(key).role("combobox").label(label);
     let out = out.a11y_value(chosen.clone()).focusable(true).mr(-6.0);
     let out = out
-        .child(text(chosen).font(theme::md()).color(color))
+        .child(text(chosen).font(theme::md()).color(color).truncate().min_w(0.0).shrink())
         .child(icon(&icons::CHEVRON_DOWN, 14.0, if enabled { t.quiet } else { t.faint }));
     if !enabled {
         return out.disabled(true);
     }
-    out.hover(t.hover)
-        .hover_motion(QUICK, QUICK)
-        .on_press(move |s: &mut App| {
-            let at = At::UnderEnd(key.clone());
-            s.menu = Some(Menu::new(at, label.clone(), items.clone()));
-        })
+    out.hover(t.hover).hover_motion(QUICK, QUICK)
 }
 
 /// A field of one line for a row's end or under it, with no label of its own beside it.
@@ -449,8 +476,8 @@ pub fn billing(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// Who did what.
-pub fn audit(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn audit(s: &App, cx: &mut Cx<App>) -> Leaf {
+    audit::page(s, cx)
 }
 
 /// Whether this person has a Billing here: fleetd's computers are on for the workspace, and they run it. Not until it has

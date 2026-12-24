@@ -106,7 +106,7 @@ pub fn days(s: &App) -> u64 {
 }
 
 /// Digits that keep their places.
-fn tnum(style: TextStyle) -> TextStyle {
+pub(super) fn tnum(style: TextStyle) -> TextStyle {
     style.features("'tnum' 1")
 }
 

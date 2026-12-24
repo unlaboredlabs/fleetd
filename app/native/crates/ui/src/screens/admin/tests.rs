@@ -34,6 +34,7 @@ const BILLING: &str = r#"{"setUp":true,"providedOn":true,"currency":"eur","plan"
 "bots":[{"projectId":"shop","name":"Shop","limitCents":2500,"spentCents":2104,"stopped":false}]}}"#;
 const SIGN_IN: &str = r#"{"domains":[{"domain":"acme.example","state":"verified"}],"require":null,"domainJoin":false}"#;
 
+mod audit;
 mod net;
 mod usage;
 
