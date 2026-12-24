@@ -40,6 +40,7 @@ Time is split by what was happening, under three headings. Each heading shows it
 | Waiting | Is |
 |---|---|
 | Waiting on you | Your reply or approval |
+| Held changes | A ready PR held by the `hold` label |
 | Waiting to start | A free slot, another agent, an earlier run, an offline machine, or the agent starting up |
 | Usage limit | A plan's limit to reset |
 

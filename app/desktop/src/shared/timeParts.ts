@@ -21,6 +21,7 @@ export const TIME_PARTS = {
   conflicts: { heading: "Checking", label: "Conflicts and blocked" },
   merge: { heading: "Checking", label: "Waiting to merge" },
   you: { heading: "Waiting", label: "Waiting on you" },
+  held: { heading: "Waiting", label: "Held changes" },
   start: { heading: "Waiting", label: "Waiting to start" },
   usage: { heading: "Waiting", label: "Usage limit" },
 } as const satisfies Record<string, { heading: TimeHeading; label: string; note?: string }>;
@@ -69,6 +70,7 @@ export const KIND_PART = {
   "ci.check": "ci",
   "ci.queue": "ci",
   "change.blocked": "conflicts",
+  "change.held": "held",
   "change.queue": "merge",
   // Every PR passes through this on its way in; one with a conflict goes on to `change.blocked`.
   "change.rebase": "merge",

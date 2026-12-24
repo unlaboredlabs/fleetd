@@ -140,6 +140,12 @@ export function originPulls(api: Api, appId?: string) {
     },
     async closedBy() { return undefined; }, // No timeline over REST.
     async pullEvents() { return undefined; },
+    async labelActor() { return undefined; },
+    async pullComments(repo, n, sinceMs) {
+      return (await comments(repo, n))
+        .map((c) => ({ atMs: Date.parse(c.createdAt), body: c.body }))
+        .filter((c) => Number.isFinite(c.atMs) && c.atMs >= sinceMs);
+    },
     async recentPulls() { return { pulls: [], more: false }; },
     async editReviewComment(repo, id, body, n) {
       ensure(typeof id === "string");

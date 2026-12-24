@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
 import { ALLOW_ESCAPES, workflowRun } from "../src/hub/train/github.ts";
+import { mentionsPr } from "../src/hub/train/held_rules.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "../src/hub/train/host.ts";
 import { isLabelBrief } from "../src/hub/train/label.ts";
 import { type ReviewGate, Train, type TrainOptions, type Verdict } from "../src/hub/train/service.ts";
@@ -92,6 +93,8 @@ export type FakePull = {
   labels: string[];
   draft: boolean;
   comments: string[];
+  /** Timed comments when a test records their timestamps explicitly. */
+  commentEntries?: { body: string; createdAt: string }[];
   mergeable?: boolean;
   /** False: a branch GitHub can't rebase (merge commits in it), which it refuses to, and says so on the PR. */
   rebaseable?: boolean;
@@ -140,8 +143,10 @@ export class FakeGh implements GhRunner {
   shaRuns: (sha: string) => unknown[] = () => [];
   /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
   workflowState = "active";
-  /** What people did to PRs, [PR, event, when]. */
-  readonly pullEvents: [number, string, string][] = [];
+  /** What people did to PRs, [PR, event, when, label?, actor?]. */
+  readonly pullEvents: ([number, string, string] | [number, string, string, string?, string?])[] = [];
+  /** Who added a label on a PR, keyed `"<pr>:<label>"` (lowercased label). */
+  readonly labelActors = new Map<string, string>();
   /** No workflows: the repo has no CI. */
   noCi = false;
   /** Main requires an approving review: through a ruleset, or classic branch protection. */
@@ -533,12 +538,21 @@ export class FakeGh implements GhRunner {
     if (a === "issues" && c === "comments" && method === "GET") {
       const p = this.pulls.get(Number(b));
       if (!p) return httpError(404, "Not Found");
-      return ok(p.comments.map((body) => ({ body })));
+      if ((q("page") ?? "1") !== "1") return ok([]);
+      const sinceRaw = q("since");
+      const sinceMs = sinceRaw ? Date.parse(decodeURIComponent(sinceRaw)) : Number.NEGATIVE_INFINITY;
+      const list =
+        p.commentEntries !== undefined
+          ? p.commentEntries.map((entry) => ({ body: entry.body, created_at: entry.createdAt }))
+          : p.comments.map((body) => ({ body, created_at: new Date(this.now()).toISOString() }));
+      return ok(list.filter((entry) => !(Date.parse(entry.created_at) < sinceMs)));
     }
     if (a === "issues" && c === "comments" && method === "POST") {
       const p = this.pulls.get(Number(b));
       if (!p) return httpError(404, "Not Found");
-      p.comments.push(fields.get("body") ?? "");
+      const body = fields.get("body") ?? "";
+      p.comments.push(body);
+      p.commentEntries?.push({ body, createdAt: new Date(this.now()).toISOString() });
       return ok({});
     }
     if (a === "issues" && parts.length === 1) {
@@ -650,7 +664,24 @@ export class FakeGh implements GhRunner {
     if (a === "commits" && parts.length === 2 && diff) return { exitCode: 0, stdout: `${git(this.origin, ["diff", `${b}^`, b!])}\n`, stderr: "" };
     if (a === "commits" && parts.length === 2) return ok({ files: gitOut(this.origin, ["rev-parse", "--verify", "-q", `${b}^`]) === undefined ? [] : this.changed(`${b}^`, b!) });
     if (a === "activity") return ok(this.activity(q("ref") && decodeURIComponent(q("ref")!)));
-    if (a === "issues" && c === "events") return ok(q("page") === "1" ? this.pullEvents.filter(([n]) => n === Number(b)).map(([, event, at]) => ({ event, created_at: at })) : []);
+    if (a === "issues" && c === "events") {
+      if (q("page") !== "1") return ok([]);
+      const n = Number(b);
+      const out = this.pullEvents
+        .filter(([pr]) => pr === n)
+        .map(([, event, at, label, actor]) => ({
+          event,
+          created_at: at,
+          ...(label !== undefined ? { label: { name: label } } : {}),
+          ...(actor !== undefined ? { actor: { login: actor } } : {}),
+        }));
+      const prefix = `${n}:`;
+      for (const [k, actor] of this.labelActors) {
+        if (!k.startsWith(prefix)) continue;
+        out.push({ event: "labeled", created_at: new Date(this.now()).toISOString(), label: { name: k.slice(prefix.length) }, actor: { login: actor } });
+      }
+      return ok(out);
+    }
     if (a === "statuses" && method === "POST") {
       this.statuses.push([b!, fields.get("context") ?? "", fields.get("state") ?? ""]);
       this.log.push(`status ${fields.get("context")} ${fields.get("state")} ${b}`);
@@ -894,6 +925,17 @@ export class FakeHost implements TrainHost {
     this.wakes.push(line);
     if (typeof notice === "object") notice.accepted();
   }
+  /** Chat notes written by the lead, for hold-renewal tests. */
+  readonly leadNotes: { text: string; atMs: number }[] = [];
+  leadNoteAfter(_r: ProjectRef, prNumber: number, prUrl: string, sinceMs: number): number | undefined {
+    let newest: number | undefined;
+    for (const note of this.leadNotes) {
+      if (note.atMs > sinceMs && mentionsPr(note.text, prNumber, prUrl)) {
+        newest = newest === undefined ? note.atMs : Math.max(newest, note.atMs);
+      }
+    }
+    return newest;
+  }
   whoMerges(): { merges: Merger; rules: RiskRules } {
     return this.who ?? { merges: "fleetd", rules: { itself: [], person: [] } };
   }
@@ -1107,6 +1149,15 @@ export class Kit {
   /** A person approves PR `n` on GitHub. */
   approve(n: number): void {
     this.gh.pulls.get(n)!.approved = true;
+  }
+
+  /** Posts a comment on PR `n` stamped at the kit's current clock time. */
+  comment(n: number, body: string): void {
+    const p = this.gh.pulls.get(n)!;
+    const at = new Date(this.clock.ms).toISOString();
+    p.commentEntries ??= p.comments.map((existing) => ({ body: existing, createdAt: at }));
+    p.comments.push(body);
+    p.commentEntries.push({ body, createdAt: at });
   }
 
   mainLog(): string[] {

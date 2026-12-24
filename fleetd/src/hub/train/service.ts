@@ -35,7 +35,7 @@ import * as person from "./person.ts";
 import * as landing from "./landing.ts";
 import { CI_HISTORY, goneText, type History, lastSeen, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
@@ -356,6 +356,8 @@ export class Train {
   readonly decisions = new Map<string, [number, string, string | undefined]>();
   /** Per ready Change that waits on a person, when the train last looked at it (`person.waits`). */
   readonly personChecks = new Map<string, number>();
+  /** Per ready held Change already asked at 2 hours, when renewal comments/notes were last checked (`heldPass`). */
+  readonly holdChecks = new Map<string, number>();
   /** Per Change a person merges, when the train last brought it up to date with its base. */
   readonly heldUpdates = new Map<string, number>();
   /** Per Change on a bot whose people merge its PRs, its files as last read, and the head they were read at. */
@@ -536,6 +538,7 @@ export class Train {
     if (changed.state !== was) {
       const bounced = changed.state === "ready" && HEAD_STATES.includes(was);
       const reason = bounced || changed.lastError !== shown ? changed.lastError : undefined;
+      const held = heldFor(changed);
       const data: Record<string, unknown> = {
         changeId: changed.changeId,
         workstreamId: changed.workstreamId,
@@ -543,6 +546,7 @@ export class Train {
         prNumber: changed.prNumber,
         from: was,
         to: changed.state,
+        ...(held === "hold" ? { heldFor: held } : {}),
       };
       if (reason !== undefined) data.reason = reason;
       this.emit(
@@ -578,7 +582,8 @@ export class Train {
    */
   private stateSpan(was: Change | undefined, change: Change): void {
     const fixing = beingFixed(change);
-    if (was !== undefined && was.state === change.state && beingFixed(was) === fixing) return;
+    const held = heldFor(change) === "hold";
+    if (was !== undefined && was.state === change.state && beingFixed(was) === fixing && (heldFor(was) === "hold") === held) return;
     const time = this.host.time();
     if (!time) return;
     const now = this.nowMs();
@@ -587,7 +592,7 @@ export class Train {
     const kinds: Partial<Record<ChangeState, [string, string?]>> = {
       queued: ["change.reviewing"],
       reviewing: [fixing ? "change.fixing" : "change.reviewing"],
-      ready: ["change.queue"],
+      ready: [held ? "change.held" : "change.queue"],
       rebasing: ["change.rebase"],
       ci: ["change.ci"],
       merging: ["change.merge"],
@@ -597,7 +602,7 @@ export class Train {
     const k = kinds[change.state];
     if (!k) return;
     time.span({
-      srcKey: `${prefix}${fixing ? "fixing" : change.state}/${now}/${++this.spans}`,
+      srcKey: `${prefix}${fixing ? "fixing" : held ? "held" : change.state}/${now}/${++this.spans}`,
       kind: k[0],
       startMs: now,
       ids: changeIds(change),
@@ -698,6 +703,11 @@ export class Train {
     return pull;
   }
 
+  /** Returns a PR already read earlier in the current `stepInner` pass, without calling the host. */
+  peekPull(repo: string, prNumber: number): Pull | undefined {
+    return this.passPulls.get(repo.toLowerCase())?.get(prNumber);
+  }
+
   /** Drops any pass-scoped cached read of `repo#prNumber` after a state-changing action on GitHub. */
   invalidatePull(repo: string, prNumber: number): void {
     this.passPulls.get(repo.toLowerCase())?.delete(prNumber);
@@ -711,6 +721,7 @@ export class Train {
     this.mergeRefusals.delete(id);
     this.decisions.delete(id);
     this.personChecks.delete(id);
+    this.holdChecks.delete(id);
     this.heldUpdates.delete(id);
     this.pullFiles.delete(id);
     this.patchBases.delete(id);
@@ -1459,7 +1470,11 @@ export class Train {
   /** A Change that got the `hold` label while the train had it: back in line, held, and the next PR goes. */
   stepAside(change: Change): void {
     console.info(`train: ${change.changeId} got the \`hold\` label while the train had it; it waits in line, held`);
-    this.update(change.changeId, ["rebasing", "ci", "merging"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: HELD }));
+    const updated = this.update(change.changeId, ["rebasing", "ci", "merging"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: HELD }));
+    if (updated && heldFor(updated) === "hold") {
+      const now = this.nowMs();
+      this.records.startWait(updated, WAIT_HOLD, String(now), now, WAITING);
+    }
   }
 
   /** Sets or clears a person's urgent priority on an open PR in the merge train. */
@@ -2462,7 +2477,7 @@ export class Train {
   async refresh(repo: string): Promise<void> {
     const changes = this.records.inTrain(repo, ["queued", "reviewing", "ready", "needs_rebase", "ci_failed"]);
     const ids = new Set(changes.map((c) => c.changeId));
-    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED], [...ids]);
+    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WAIT_HOLD], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     person.forget(this, repo, ids);
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);

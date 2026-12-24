@@ -16503,6 +16503,10 @@
           "maxItems": 200,
           "type": "array"
         },
+        "requests": {
+          "$ref": "#/$defs/MetricsRequests",
+          "description": "Per-order request time (asking to done), open orders, and kept-apart counts; absent from older hubs."
+        },
         "reviews": {
           "$ref": "#/$defs/MetricsReviews"
         },
@@ -16926,6 +16930,144 @@
         "how",
         "by",
         "foundAt"
+      ],
+      "type": "object"
+    },
+    "MetricsRequestOrder": {
+      "description": "One human request (order) behind the request-time figure, done or still open.",
+      "properties": {
+        "doneAt": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When the lead marked the order done; absent while still open."
+        },
+        "durationMs": {
+          "description": "Elapsed time from asking to done when closed, or age when still open.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef",
+          "description": "Which bot owns the order, for linking to its chat."
+        },
+        "requestedAt": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When the order was asked for (matches `getRequested`)."
+        },
+        "requestedBasis": {
+          "$ref": "#/$defs/RequestedBasis"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "workstreamId": {
+          "$ref": "defs.json#/$defs/WorkstreamId"
+        }
+      },
+      "required": [
+        "workstreamId",
+        "requestedAt",
+        "durationMs"
+      ],
+      "type": "object"
+    },
+    "MetricsRequests": {
+      "description": "Per-order request time: asking to done, once per human request, with unfinished requests and excluded orders counted.",
+      "properties": {
+        "automated": {
+          "description": "Automation and scheduled-check orders kept apart in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "done": {
+          "description": "Human orders closed as done in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "doneOrders": {
+          "description": "Done human orders in the period, newest-done first.",
+          "items": {
+            "$ref": "#/$defs/MetricsRequestOrder"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "fromOpened": {
+          "description": "Of `done`, orders timed from when the lead opened the order rather than an explicit ask.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "medianMs": {
+          "description": "Median asking-to-done time across all `done` orders in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldestOpenMs": {
+          "description": "Age of the oldest still-open human order.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open": {
+          "description": "Still-open human orders.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "openOrders": {
+          "description": "Still-open human orders, longest-open first.",
+          "items": {
+            "$ref": "#/$defs/MetricsRequestOrder"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "p90Ms": {
+          "description": "Nearest-rank 90th percentile across all `done` orders in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previousDone": {
+          "description": "Previous period's count of done human orders.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previousMedianMs": {
+          "description": "Previous period's median asking-to-done time.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previousP90Ms": {
+          "description": "Previous period's nearest-rank 90th percentile.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "description": "Human orders cancelled or dropped (`stopped`) in the period, excluded from timing.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "fromOpened",
+        "open",
+        "stopped",
+        "automated",
+        "doneOrders",
+        "openOrders"
       ],
       "type": "object"
     },
@@ -25363,6 +25505,11 @@
         {
           "const": "change.fixing",
           "description": "A change back with its writer for what its review found, until the next head.",
+          "type": "string"
+        },
+        {
+          "const": "change.held",
+          "description": "A ready change held by the `hold` label. An app that doesn't list `held_time` in its features gets it folded into `change.queue`.",
           "type": "string"
         },
         {

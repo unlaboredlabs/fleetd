@@ -185,6 +185,7 @@ const KIND_WORD: Record<SpanKind, string> = {
   "change.review": "review",
   "change.reviewing": "being reviewed",
   "change.fixing": "fixing what it found",
+  "change.held": "held",
   "change.queue": "merge queue",
   "change.rebase": "rebase",
   "change.ci": "CI",

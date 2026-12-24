@@ -549,6 +549,48 @@
   border-collapse: collapse;
   table-layout: fixed;
 }
+.requestSection {
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--hairline);
+}
+.requestLink {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+.requestLink:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 2px;
+}
+.requestLink:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: var(--radius-bar);
+}
+.requestTable {
+  min-width: 0;
+}
+.requestBotCol {
+  width: 18%;
+}
+.requestWhenCol {
+  width: 120px;
+}
+.requestDurCol {
+  width: 112px;
+}
+@container factory (max-width: 560px) {
+  .requestBotCol {
+    width: 22%;
+  }
+  .requestWhenCol {
+    width: 96px;
+  }
+  .requestDurCol {
+    width: 88px;
+  }
+}
 .table th,
 .table td {
   padding: var(--space-1) var(--space-2);

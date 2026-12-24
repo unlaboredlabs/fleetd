@@ -121,6 +121,41 @@ test("an app from before a review's time was split reads it whole, with the same
   });
 });
 
+test("an app without held_time folds change.held into change.queue, while an app with held_time keeps them apart", async () => {
+  const MIN = 60_000;
+  const start = hub.clock.now() - 100 * MIN;
+  hub.db.transaction((c) => {
+    let at = start;
+    for (const [kind, minutes] of [["change.queue", 10], ["change.held", 35], ["change.ci", 12]] as const) {
+      const endMs = at + minutes * MIN;
+      write(c, { src: "h", srcKey: `change/H1/${at}`, lane: "change:H1", ids: { machineId: "devbox-held" }, kind, status: "ok", startMs: at, endMs });
+      at = endMs;
+    }
+  });
+  const read = async (name: string, features: string[]) => {
+    const { app } = await authed(insertKey(hub.db, all, name), features);
+    const scope = { kind: "machine", machineId: "devbox-held" };
+    const since = new Date(start).toISOString();
+    const call = async (id: string, tool: string, input: unknown) => {
+      await app.send({ t: "call", id, tool, input });
+      return (await app.next((f) => f.id === id)).output as never;
+    };
+    const total = await call("b", "time_breakdown", { scope, since, compare: { since, until: new Date(start + 45 * MIN).toISOString() } }) as
+      { byCategory: { cat: string; ms: number; kinds: { kind: string; ms: number; n: number }[] }[]; compare: { byCategory: { kinds: { kind: string; ms: number }[] }[] } };
+    const steps = await call("s", "time_spans", { scope, since, kinds: ["change.queue"], limit: 50 }) as { spans: { kind: string }[] };
+    app.close();
+    const pipeline = total.byCategory.find((x) => x.cat === "pipeline")!;
+    const minutes = (kinds: { kind: string; ms: number }[]) => Object.fromEntries(kinds.map((k) => [k.kind, k.ms / MIN]));
+    return { minutes: pipeline.ms / MIN, kinds: minutes(pipeline.kinds), before: minutes(total.compare.byCategory.flatMap((x) => x.kinds)), steps: steps.spans.map((x) => x.kind) };
+  };
+  expect(await read("pre-held-app", ["deflate", "review_split"])).toEqual({
+    minutes: 57, kinds: { "change.queue": 45, "change.ci": 12 }, before: { "change.queue": 45 }, steps: ["change.queue", "change.queue"],
+  });
+  expect(await read("held-app", ["deflate", "review_split", "held_time"])).toEqual({
+    minutes: 57, kinds: { "change.queue": 10, "change.held": 35, "change.ci": 12 }, before: { "change.queue": 10, "change.held": 35 }, steps: ["change.queue"],
+  });
+});
+
 test("a key revoked on this workspace closes its connections as unauthorized", async () => {
   const key = insertKey(hub.db, all, "lost");
   const { app } = await authed(key);

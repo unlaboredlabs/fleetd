@@ -49,7 +49,7 @@ declare global {
 }
 
 /** A team's socket address as the app's hub dials it: shell.ts's socketUrl with hub.ts's features (hub.test.ts keeps them equal). */
-export const earlySocketUrl = (origin: string, teamId: string): string => `${origin.replace(/^http/u, "ws")}/t/${encodeURIComponent(teamId)}/app?features=review_split`;
+export const earlySocketUrl = (origin: string, teamId: string): string => `${origin.replace(/^http/u, "ws")}/t/${encodeURIComponent(teamId)}/app?features=review_split%2Cheld_time`;
 
 /** The first team's id a session's answer or the kept account names, or null. */
 export const firstTeam = (body: unknown): string | null => {
