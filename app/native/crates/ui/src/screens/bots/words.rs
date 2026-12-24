@@ -65,6 +65,33 @@ pub fn when(at: i64, h24: bool) -> String {
     }
 }
 
+/// "today 04:00", "tomorrow 04:00", "Thu 04:00": when something comes next.
+pub fn next(at: i64, h24: bool) -> String {
+    let days = day(at) - day(crate::now());
+    let word = match days {
+        ..=0 => "today".into(),
+        1 => "tomorrow".into(),
+        _ => words::short(at, at + 2 * 86_400_000, h24),
+    };
+    format!("{word} {}", clock(at, h24))
+}
+
+/// "1,234".
+pub fn grouped(n: u64) -> String {
+    commas(&n.to_string())
+}
+
+fn commas(digits: &str) -> String {
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// "€1,299.00", "CHF 40.00": the hub's plain number with its sign or its letters.
 pub fn money(amount: &str, currency: &str) -> String {
     let (minus, amount) = match amount.strip_prefix('-') {
@@ -72,13 +99,7 @@ pub fn money(amount: &str, currency: &str) -> String {
         None => ("", amount),
     };
     let (whole, part) = amount.split_at(amount.find('.').unwrap_or(amount.len()));
-    let mut out = String::new();
-    for (at, digit) in whole.chars().enumerate() {
-        if at > 0 && (whole.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
+    let out = commas(whole);
     let currency = currency.to_uppercase();
     let sign = match currency.as_str() {
         "EUR" => "€",

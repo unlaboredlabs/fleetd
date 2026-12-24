@@ -11,6 +11,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
 
+mod memory;
+
 struct Window {
     rt: Runtime<App>,
     at: f64,
@@ -51,6 +53,11 @@ fn says(read: &Read) -> Option<&'static str> {
         Read::Cards(_) => {
             r#"{"items":[{"itemId":"c1","kind":"card","label":"Company card","meta":{"brand":"visa","last4":"4242"}}]}"#
         }
+        Read::Memory(Some(_)) => memory::BOT,
+        Read::Memory(None) => memory::MINE,
+        Read::Nightly(_) => memory::NIGHTLY,
+        Read::ImportWords => r#"{"prompt":"Say what you know about me.","added":[],"skipped":[],"cap":4000,"chars":9}"#,
+        Read::Prompts(_) => r#"{"prompts":[],"orphans":[]}"#,
         _ => return None,
     })
 }
@@ -95,6 +102,11 @@ impl Window {
             self.rt.update_if(|s, tx| crate::poll(s, at, tx));
             self.rt.frame(at);
         }
+    }
+    /// Until what comes in is where it stays.
+    fn rest(&mut self) {
+        self.at += 1.0;
+        self.frames();
     }
     fn hear(&mut self, it: Heard) {
         self.rt.update(|s, _| heard(s, it));
@@ -376,10 +388,10 @@ fn what_couldnt_be_read_says_so_and_is_read_again() {
 
 #[test]
 fn every_page_fits_the_smallest_window() {
-    for page in [Page::Bots, Page::Bot, Page::Rules] {
+    for page in [Page::Bots, Page::Bot, Page::Rules, Page::BotMemory, Page::Memory] {
         let mut w = asked(page, true, (640.0, 480.0));
         w.answer();
-        let out: Vec<_> = ["projects.look", "agents.project", "projects.merges", "projects.approvals", "projects.payments"]
+        let out: Vec<_> = ["projects.look", "agents.project", "projects.merges", "projects.approvals", "projects.payments", "memory", "memory-held", "memory.search", "import-memory"]
             .into_iter()
             .filter_map(|key| Some((key, w.rt.presented(key)?.0)))
             .filter(|(_, [x, _, wide, _])| *x < 0.0 || x + wide > 640.0)

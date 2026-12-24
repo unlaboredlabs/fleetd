@@ -63,6 +63,29 @@ const rich = (f: Fixture) => {
     other.settings.image = { state: "failed", where: "devbox", failedAt: at(2, now), log: log.join("\n") };
     say(f, "project_settings_get", { ...storefront, repo: "storefront-api" }, other);
   }
+  // Who taught what, a person's own topics, and the last cleanup of their memory.
+  for (const { tool, input, outcome } of f.calls) {
+    if (tool !== "memory_get") continue;
+    const { output } = outcome;
+    const first = output.files?.[0];
+    if (first?.text) {
+      const said = (text: string, who?: string) => ({ text, at: at(50, now), ...(who && { by: { personId: `p-${who}`, name: who } }) });
+      first.authors = [said("No npm here: use pnpm.", "Ben"), said("Public repo: nothing private in PRs or docs.")];
+    }
+    if (input !== undefined) continue;
+    output.userFiles = [{ scope: "user", topic: "writing", text: "- British spelling.\n- No exclamation marks.\n", chars: 43, cap: 4000, notes: [] }];
+    output.tidied = {
+      messageId: "m70", projectRef: storefront, seq: 70, author: "system", state: "final", createdAt: at(30, now), text: "Your memory was tidied: +1 ~1 −1",
+      memoryRefreshed: {
+        items: [
+          { text: "Never estimate time.", scope: "user", reason: "Said twice this week." },
+          { text: "Concise. State first, then what you need from me.", scope: "user", replaced: "Concise." },
+          { text: "Prefers mornings.", scope: "user", forgotten: true, undone: true },
+        ],
+      },
+    };
+    output.changes = f.calls.find((c) => c.tool === "memory_get" && c.input !== undefined && c.outcome.output.changes)?.outcome.output.changes;
+  }
   const card = { ref: "vault:V0000000000000000000000000000000c", brand: "visa", label: "Company card", last4: "4242" };
   const bought = (n: number, state: string, shop: Json, total: Json, hours: number) => ({
     requestId: `q${String(n)}`, state, askedAt: at(hours, now), answeredAt: at(hours, now), answeredBy: "human:Ana",

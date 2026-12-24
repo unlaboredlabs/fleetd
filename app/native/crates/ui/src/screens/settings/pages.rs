@@ -233,8 +233,7 @@ pub static PAGES: [Entry; 24] = [
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
         .finds(&[
             find("import-memory", "Import memory", &["chatgpt", "claude", "grok", "other assistant", "export", "bring"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Bots, "Bots", At::Index(Section::Bots), all, bots::page)
         .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
@@ -348,12 +347,11 @@ pub static PAGES: [Entry; 24] = [
         .also(&["vault", "env", ".env", "secrets", "api key", "token"])
         .unwritten(),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
-        .also(&["bot memory", "rules", "project", "review", "reviewer", "skills"])
+        .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[
             find("memory", "Bot memory", &["remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"]),
-            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]),
-        ])
-        .unwritten(),
+            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]).only(bots::holds),
+        ]),
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
         .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"])

@@ -144,6 +144,24 @@ fn a_whole_file_never_drops_what_the_lead_added_meanwhile() {
 }
 
 #[test]
+fn a_topic_that_is_gone_comes_back_whole_and_a_persons_own_is_theirs() {
+    let mut t = Trial::<Area>::default();
+    let topic = |bot| File { bot, topic: Some("deploys".into()) };
+    let change = Change::Whole { from: String::new(), text: "- one\n".into() };
+    t.ask(Ask::Do(Act::Memory(topic(Some(a())), change)));
+    t.answer("memory_get", &memory("- other\n"));
+    assert!(t.answer("memory_set", "{}").contains(r#""topic":"deploys""#));
+
+    let change = Change::Line { at: 0, raw: "- one".into(), text: Some("two".into()) };
+    t.ask(Ask::Do(Act::Memory(topic(None), change)));
+    let own = r#"{"user":{"scope":"user","cap":9,"chars":0,"text":"- one\n","notes":[]},
+        "userFiles":[{"scope":"user","topic":"deploys","cap":9,"chars":0,"text":"- zero\n- one\n","notes":[]}]}"#;
+    t.answer("memory_get", own);
+    let input = t.answer("memory_set", "{}");
+    assert_eq!(input, r#"{"scope":"user","topic":"deploys","text":"- zero\n- two\n"}"#);
+}
+
+#[test]
 fn keeping_all_stops_at_the_first_that_fails() {
     let mut t = Trial::<Area>::default();
     t.ask(Ask::Do(Act::Held(a(), vec!["m1".into(), "m2".into(), "m3".into()], true)));
@@ -170,6 +188,20 @@ fn a_repository_that_is_there_already_is_a_question() {
     t.ask(Ask::Do(Act::AddRepo(a(), new(Some(There::Copy)))));
     let input = t.answer("project_repo_add", r#"{"path":"/home/ada/web-2","addId":"x"}"#);
     assert!(input.ends_with(r#""url":"acme/web","copy":true}"#));
+}
+
+#[test]
+fn an_import_with_no_bot_to_run_in_says_so() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Do(Act::Import("I live in Lisbon".into())));
+    let none = CallError {
+        code: "conflict".into(),
+        message: "no live project".into(),
+        fix: None,
+        reason: Some("no_project".into()),
+    };
+    t.refuse("memory_import", none);
+    assert_eq!(did(&mut t), [Ok(Done::NoBot)]);
 }
 
 #[test]

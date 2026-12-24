@@ -119,9 +119,11 @@ wire! {
 
     Memory = "MemoryGetOutput" {
         you "user": Recall,
+        /// The topics of the person's own.
+        yours "userFiles": Vec<Recall>,
         files "files": Vec<Recall>,
         held "held": Vec<Held>,
-        changes "changes": Vec<Change>,
+        changes "changes": Vec<Changed>,
         cap "projectCap": Option<u64>,
         chars "projectChars": Option<u64>,
         tidied "tidied": Option<Tidied>,
@@ -148,7 +150,7 @@ wire! {
         forgotten "forgotten": bool,
         topic "topic": Option<String>,
     }
-    Change = "MemoryChange" {
+    Changed = "MemoryChange" {
         at "createdAt": Time,
         message "messageId": String,
         bot "projectRef": BotId,
@@ -156,7 +158,13 @@ wire! {
         one "remembered": Option<Item>,
         many "memoryRefreshed": Option<Cleanup>,
     }
-    Tidied = "ChatMessage" { at "createdAt": Time, message "messageId": String, many "memoryRefreshed": Option<Cleanup> }
+    Tidied = "ChatMessage" {
+        at "createdAt": Time,
+        message "messageId": String,
+        bot "projectRef": BotId,
+        text "text": String,
+        many "memoryRefreshed": Option<Cleanup>,
+    }
     Cleanup = "MemoryRefreshed" { items "items": Vec<Item>, total "total": Option<u64>, undone "undone": Option<u64> }
     Item = "RememberedItem" {
         text "text": String,
@@ -172,6 +180,8 @@ wire! {
     }
     Refreshed = "MemoryRefreshRun" {
         at "at": Time,
+        /// `manual` when someone asked for it.
+        began "trigger": String,
         state "state": RunState,
         added "added": u64,
         replaced "replaced": u64,

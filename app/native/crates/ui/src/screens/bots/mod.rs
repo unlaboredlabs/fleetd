@@ -6,9 +6,13 @@
 
 mod agents;
 mod bits;
+mod changes;
 mod computer;
+mod entries;
 mod general;
+mod import;
 mod list;
+mod memory;
 mod merging;
 mod pay;
 mod picture;
@@ -20,7 +24,7 @@ mod words;
 
 use std::collections::BTreeMap;
 
-use link::calls::bots::{Act, Ask, Bot, Boxes, Done, Fleet, Got, Heard, Of, Read, Set, Settings};
+use link::calls::bots::{Act, Ask, Bot, Boxes, Change, Done, Fleet, Got, Heard, Of, Read, Set, Settings};
 use link::model::{BotId, Trouble};
 use rune::{Cx, El, Tx};
 
@@ -43,6 +47,7 @@ pub struct State {
     list: list::State,
     general: general::State,
     rules: rules::State,
+    memory: memory::State,
 }
 
 impl Part for State {
@@ -60,6 +65,7 @@ impl Part for State {
             mine.failed.clear();
             mine.general = general::State::default();
             mine.rules = rules::State::default();
+            memory::leave(s);
             list::came(s, before, tx);
         }
         let shown = if open { reads(s) } else { Vec::new() };
@@ -71,6 +77,7 @@ impl Part for State {
         if open && page == Page::Bot {
             general::tick(s, now, tx);
         }
+        memory::tick(s, tx);
         moved
     }
 
@@ -90,12 +97,14 @@ fn reads(s: &App) -> Vec<Read> {
         Page::Bot | Page::Rules | Page::BotMemory | Page::Prompts => vec![Read::Fleet],
         // Their row in the sidebar has the name of an archived one.
         Page::BotVault | Page::Skills | Page::Automations => return vec![Read::Fleet],
+        Page::Memory => return vec![Read::Memory(None), Read::ImportWords],
         _ => return Vec::new(),
     };
     let Some(bot) = whose(s) else { return out };
     match page {
         Page::Bot => general::reads(s, &bot, &mut out),
         Page::Rules => rules::reads(s, &bot, &mut out),
+        Page::BotMemory => memory::reads(&bot, &mut out),
         _ => {}
     }
     out
@@ -105,8 +114,12 @@ fn reads(s: &App) -> Vec<Read> {
 pub(crate) fn heard(s: &mut App, heard: Heard) {
     match heard {
         Heard::Got(read, got) => {
+            let remembered = matches!(read, Read::Memory(_)) && got.is_ok();
             let mine = &mut s.screens.bots;
             mine.read.entry(read).or_default().heard(got.map(|it| *it));
+            if remembered {
+                entries::came(s);
+            }
         }
         Heard::Did(act, done) => {
             let mine = &mut s.screens.bots;
@@ -127,6 +140,7 @@ fn did(s: &mut App, act: Act, done: Done) {
     match &act {
         Act::Card(..) | Act::ForgetSignins(_) => rules::did(s, act),
         Act::Set(_, Set::Merges(_) | Set::Rules(_)) => rules::did(s, act),
+        Act::Memory(..) | Act::CleanUp(_) | Act::Import(_) => memory::did(s, act, done),
         _ => general::did(s, act, done),
     }
 }
@@ -152,6 +166,14 @@ fn subject(act: &Act) -> Option<&BotId> {
 }
 
 fn on_show(s: &App, act: &Act) -> bool {
+    let on = s.screens.bots.on.as_ref();
+    match act {
+        // Asked by a toast.
+        Act::Memory(_, Change::Back { .. }) => return false,
+        // A person's own memory has changes of every bot.
+        Act::Undo(..) if on.is_some_and(|(at, _)| *at == Page::Memory) => return true,
+        _ => {}
+    }
     let page = match act {
         Act::Set(_, Set::Proof(_) | Set::MergeMode(_) | Set::Merges(_) | Set::Rules(_) | Set::UpToDateOff(_))
         | Act::Approvals(..)
@@ -165,7 +187,6 @@ fn on_show(s: &App, act: &Act) -> bool {
         Act::Prompt(_) => Page::Prompts,
         _ => Page::Bot,
     };
-    let on = s.screens.bots.on.as_ref();
     on.is_some_and(|(at, bot)| *at == page && subject(act).is_none_or(|it| bot.as_ref() == Some(it)))
 }
 
@@ -176,7 +197,13 @@ fn alike(a: &Act, b: &Act) -> bool {
         (Act::Set(_, a), Act::Set(_, b)) => discriminant(a) == discriminant(b),
         (Act::Rebuild(_, a), Act::Rebuild(_, b)) => a == b,
         (Act::RemoveRepo(_, a), Act::RemoveRepo(_, b)) => a == b,
-        (Act::Memory(a, _), Act::Memory(b, _)) => a == b,
+        (Act::Memory(a, x), Act::Memory(b, y)) => {
+            a == b
+                && match (x, y) {
+                    (Change::Line { raw: x, .. }, Change::Line { raw: y, .. }) => x == y,
+                    _ => discriminant(x) == discriminant(y),
+                }
+        }
         (Act::Undo(_, a, i), Act::Undo(_, b, j)) => (a, i) == (b, j),
         _ => discriminant(a) == discriminant(b),
     };
@@ -321,8 +348,8 @@ pub fn defaults(_: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// What the leads remember of the person.
-pub fn memory(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn memory(s: &App, cx: &mut Cx<App>) -> Leaf {
+    memory::page(s, cx)
 }
 
 /// A bot’s own first page: its name, look, repositories, computer.
@@ -331,8 +358,14 @@ pub fn bot(s: &App, cx: &mut Cx<App>) -> Leaf {
 }
 
 /// A bot’s memory.
-pub fn of_bot(_: &App, cx: &mut Cx<App>) -> Leaf {
-    to_come(cx)
+pub fn of_bot(s: &App, cx: &mut Cx<App>) -> Leaf {
+    about_bot(s, cx, memory::of_bot)
+}
+
+/// Whether anything of its memory waits for an admin.
+pub fn holds(s: &App) -> bool {
+    let bot = whose(s);
+    bot.is_some_and(|bot| memory::read_of(s, Some(&bot)).is_some_and(|m| !m.held.is_empty()))
 }
 
 /// What fleetd itself tells its agents.
