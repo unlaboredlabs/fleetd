@@ -50,6 +50,8 @@ impl Drop for Kill {
 
 /// What shows through a window that hasn't drawn yet.
 const UNPAINTED: u32 = 0x00ff_00ff;
+/// What the server itself fills Rune's new window with, before the program has drawn.
+const UNTOUCHED: u32 = 0;
 
 pub fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -138,7 +140,10 @@ pub fn main() -> Res<()> {
                 let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
                 if !one_colour(&whole) {
                     first = Some(at);
-                } else if whole[..3] != UNPAINTED.to_le_bytes()[..3] {
+                } else if ![UNPAINTED, UNTOUCHED]
+                    .iter()
+                    .any(|c| picture[..3] == c.to_le_bytes()[..3])
+                {
                     painted = painted.or(Some(at));
                 }
             }

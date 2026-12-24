@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use link::model::{BotId, Command, Conn, Event};
-use rune::{App, AppHandle, KeyEvent, NetworkStatus, PowerEvent, Tx, WakeKey, WindowHandle};
+use rune::{
+    App, AppHandle, ColorScheme, KeyEvent, NetworkStatus, PowerEvent, Tx, WakeKey, WindowHandle,
+};
 use rune_notify::Identity;
 use ui::State;
 use ui::commands;
@@ -26,6 +28,8 @@ const MAC: bool = cfg!(target_os = "macos");
 /// Saves the window's place once it stops moving.
 const PLACE: WakeKey = WakeKey::new(0x91ace);
 const STILL: Duration = Duration::from_millis(500);
+/// The file of how the sidebar stands.
+const SHELL: &str = "sidebar";
 
 /// What the desktop was last told. Rune's hooks are plain functions, so it lives beside the state; all of it runs on
 /// the window's thread.
@@ -35,6 +39,9 @@ struct Desk {
     window: Option<WindowHandle>,
     focused: bool,
     drafts: BTreeMap<BotId, String>,
+    /// How the sidebar stands, as saved.
+    shell: String,
+    look: ColorScheme,
     menu: Option<menu::Now>,
     badge: u32,
     seen: Option<(BotId, u64)>,
@@ -45,6 +52,16 @@ struct Desk {
     place: place::Place,
     /// When it last moved, until that is saved.
     moved: Option<Instant>,
+}
+
+impl Desk {
+    /// Light or dark for the whole program: its own windows, and the system's parts in them.
+    fn wear(&mut self, look: ColorScheme) {
+        if let Some(app) = self.app.as_ref().filter(|_| self.look != look) {
+            app.set_color_scheme(look);
+            self.look = look;
+        }
+    }
 }
 
 thread_local! {
@@ -83,11 +100,19 @@ fn first_here() -> bool {
     false
 }
 
-/// What was typed and not sent, for the first frame.
-pub fn drafts() -> BTreeMap<BotId, String> {
-    let drafts = crash::drafts::read(&dirs::data());
-    desk(|d| d.drafts.clone_from(&drafts));
-    drafts
+/// What the last run left, for the first frame: what was typed and not sent, and how the sidebar stood.
+pub fn restore(s: &mut State) {
+    let data = dirs::data();
+    s.drafts = crash::drafts::read(&data);
+    if let Ok(shell) = std::fs::read_to_string(data.join(SHELL)) {
+        s.shell.restore(&shell);
+    }
+    desk(|d| {
+        d.drafts.clone_from(&s.drafts);
+        d.shell = s.shell.saved();
+        // Before the window opens, so it never flashes the other one.
+        d.wear(s.shell.look);
+    });
 }
 
 pub fn add(app: App<State>) -> App<State> {
@@ -220,6 +245,12 @@ fn settle(s: &State, _tx: &mut Tx) {
         if d.drafts != s.drafts {
             crash::drafts::save(&dirs::data(), &s.drafts);
             d.drafts.clone_from(&s.drafts);
+        }
+        let shell = s.shell.saved();
+        if d.shell != shell {
+            crash::save(dirs::data().join(SHELL), Some(shell.clone().into_bytes()));
+            d.shell = shell;
+            d.wear(s.shell.look);
         }
         if d.moved.is_some_and(|at| at.elapsed() >= STILL) {
             d.moved = None;
