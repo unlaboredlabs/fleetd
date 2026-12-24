@@ -2,13 +2,16 @@
 
 mod bar;
 mod breakdown;
+mod cards;
 pub(crate) mod custom;
 mod filters;
 mod findings;
 #[allow(dead_code)]
 pub(crate) mod format;
+mod model;
 mod parts;
 mod sheets;
+mod timeline;
 mod words;
 
 use std::collections::BTreeMap;
@@ -30,6 +33,7 @@ use custom::Custom;
 use filters::{Filters, minute};
 use format::{DAY, HOUR, dur};
 use sheets::{Around, List};
+use timeline::Line;
 use words::{Missing, Names};
 
 /// The filters' name among what a start keeps.
@@ -42,6 +46,8 @@ enum Tab {
     #[default]
     Breakdown,
     Findings,
+    /// Of one piece of work alone.
+    Timeline,
 }
 
 /// What was last read, and what went wrong reading it since.
@@ -91,6 +97,8 @@ pub struct State {
     dated: bool,
     list: Option<List>,
     around: Option<Around>,
+    /// The last piece of work's steps. They stay when it is left: opened again, only what changed is asked for.
+    line: Line,
     /// Counts the filters set: each page begins at its top.
     turns: u32,
 }
@@ -129,6 +137,18 @@ impl State {
 
     fn named(&mut self) {
         self.names = Rc::new(Names::of(&self.orders, self.whole.as_deref()));
+        self.arrange(None);
+    }
+
+    /// Lays the work's steps out anew, with those that came if any did.
+    fn arrange(&mut self, steps: Option<Vec<Step>>) {
+        if self.line.order != self.order {
+            return;
+        }
+        if let Some(steps) = steps.or_else(|| self.line.steps()) {
+            let figures = self.show.as_ref().and_then(|s| self.at(s)).cloned();
+            self.line.arrange(steps, figures.as_deref(), &self.names);
+        }
     }
 
     /// Lets go of the answers nothing on show needs.
@@ -200,10 +220,22 @@ pub fn of_order(s: &mut App, order: Option<String>) {
     let page = &mut s.screens.time;
     if page.order != order {
         (page.order, page.whole, page.was) = (order, None, None);
-        page.tab = Tab::Breakdown;
+        page.tab = match (&page.order, page.tab) {
+            (Some(_), _) => Tab::Timeline,
+            (None, Tab::Timeline) => Tab::Breakdown,
+            (None, tab) => tab,
+        };
+        if page.order.is_some() && page.line.order != page.order {
+            page.line = Line::of(page.order.clone());
+        }
         page.named();
     }
     look(s);
+}
+
+/// Shows the figures of what is chosen.
+pub fn breakdown(s: &mut App) {
+    turn(s, Tab::Breakdown);
 }
 
 /// Shows what the rules found.
@@ -211,15 +243,34 @@ pub fn insights(s: &mut App) {
     turn(s, Tab::Findings);
 }
 
-/// Lists the steps of one of the parts, by its place in the legend.
-pub fn list(s: &mut App, part: usize) {
+/// The steps of one of the parts, by its place in the legend.
+fn of_part(part: usize) -> Steps {
     let part = parts::Part::ALL[part];
-    let steps = Steps {
+    Steps {
         title: part.label().into(),
         kinds: part.kinds(),
         own: true,
         ..Steps::default()
-    };
+    }
+}
+
+/// Lists the steps of one of the parts.
+pub fn list(s: &mut App, part: usize) {
+    sheets::open(s, of_part(part));
+}
+
+/// Lights the steps of one of the parts where they ran.
+pub fn light_part(s: &mut App, part: usize) {
+    light(s, of_part(part));
+}
+
+/// Shows the steps behind a row or a finding where they ran, or lists them where there is no timeline of them.
+fn light(s: &mut App, steps: Steps) {
+    let page = &mut s.screens.time;
+    let own = page.order.is_some() && page.line.order == page.order;
+    if own && page.line.light(steps.clone()) {
+        return turn(s, Tab::Timeline);
+    }
     sheets::open(s, steps);
 }
 
@@ -335,10 +386,25 @@ impl Part for State {
             also: &[],
             run: Rc::new(move |s, _| run(s)),
         };
-        let mut out = vec![
-            offer("breakdown", "breakdown", |s| turn(s, Tab::Breakdown)),
+        let mut out = Vec::new();
+        if page.order.is_some() {
+            out.push(offer("timeline", "timeline", |s| turn(s, Tab::Timeline)));
+        }
+        if page.tab == Tab::Timeline && page.line.is_zoomed() {
+            let whole = |s: &mut App| s.screens.time.line.unzoom();
+            out.push(Offer {
+                detail: "Undo the zoom".into(),
+                ..offer("whole", "show it start to finish", whole)
+            });
+        }
+        if page.tab == Tab::Timeline && page.line.is_lit() {
+            let clear = |s: &mut App| s.screens.time.line.clear();
+            out.push(offer("clear", "clear the lit steps", clear));
+        }
+        out.extend([
+            offer("breakdown", "breakdown", breakdown),
             offer("insights", "insights", insights),
-        ];
+        ]);
         if page.order.is_none() {
             let words = match page.filters.compare {
                 true => "stop comparing",
@@ -377,10 +443,12 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
     let page = &mut s.screens.time;
     match heard {
         Heard::Figures(want, answer) => {
-            if page.show.as_ref().is_some_and(|s| s.want == want) {
-                page.waiting = false;
-            }
+            let own = page.show.as_ref().is_some_and(|s| s.want == want);
+            page.waiting &= !own;
             page.figures.entry(want).or_default().take(answer);
+            if own && page.order.is_some() {
+                page.arrange(None);
+            }
         }
         Heard::Findings(want, before, answer) => {
             page.findings
@@ -406,6 +474,14 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
                 around.answer = Some(answer);
             }
         }
+        Heard::Steps(order, answer) if page.line.order.as_ref() == Some(&order) => match answer {
+            Ok(came) => {
+                let line = &mut page.line;
+                let steps = line.take(came.steps, came.coverage, came.read, came.whole);
+                page.arrange(Some(steps));
+            }
+            Err(error) => page.line.error = Some(error),
+        },
         Heard::Order(_) | Heard::Steps(..) => {}
     }
     page.trim();
@@ -471,7 +547,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let back = bar::back(cx, known.flatten(), s);
     let head = top(s, cx, back, title, &about, end.collect());
 
+    let line = page.tab == Tab::Timeline;
     let body = match (&drawn, page.tab, page.error()) {
+        (_, Tab::Timeline, _) => timeline::view(s, cx, wide + 48.0),
         (_, Tab::Findings, _) => findings::view(s, cx, wide),
         (Some(d), Tab::Breakdown, _) => {
             let body = breakdown::view(s, d, t, wide);
@@ -487,19 +565,44 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .child(bar::again(cx)),
         (None, ..) => breakdown::loading(t, wide),
     };
-    let scroll = col()
-        .key(page.scroller())
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(col().w_full().pt(16.0).px(24.0).pb(24.0).child(body));
-    col()
+    // The timeline scrolls its rows alone.
+    let scroll = if line {
+        body
+    } else {
+        col()
+            .key(page.scroller())
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(col().w_full().pt(16.0).px(24.0).pb(24.0).child(body))
+    };
+    let card = if line { timeline::card(s, cx) } else { None };
+    let own = &page.line;
+    let steps_in = line && own.model.is_some();
+    let escapes = line && (own.is_lit() || own.is_zoomed());
+    let whole = col()
         .w_full()
         .h_full()
         .child(head)
         .child(bar::filters(s, cx))
-        .child(bar::tabs(s, cx, drawn.is_some()))
+        .child(bar::tabs(
+            s,
+            cx,
+            if line { steps_in } else { drawn.is_some() },
+        ))
         .child(el().w_full().h(1.0).fill(t.hairline))
         .child(scroll)
+        .children(card);
+    if !escapes {
+        return whole;
+    }
+    whole.on_escape(|s: &mut App, _: &mut Tx| {
+        let line = &mut s.screens.time.line;
+        if line.is_lit() {
+            line.clear()
+        } else {
+            line.unzoom()
+        }
+    })
 }

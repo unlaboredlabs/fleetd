@@ -9,7 +9,7 @@ use rune::{Color, Cursor, El, Shape, Tx, col, el, row, text};
 use super::format::{day_label, dur, plural};
 use super::parts::{self, Part, Total, Under};
 use super::words::{self, Missing, Names, bytes, capital, change, humanize, share, tokens};
-use super::{Drawn, Steps, sheets};
+use super::{Drawn, Steps};
 use crate::State as App;
 use crate::theme::{self, Theme, Weight, radius};
 
@@ -95,7 +95,7 @@ fn opens(t: &Theme, key: String, says: String, steps: Steps, body: El) -> El {
         .radius(radius::SM)
         .cursor(Cursor::Pointer)
         .hover(t.hover)
-        .on_press(move |s: &mut App, _: &mut Tx| sheets::open(s, steps.clone()))
+        .on_press(move |s: &mut App, _: &mut Tx| super::light(s, steps.clone()))
 }
 
 fn section(t: &Theme, name: &str, about: String, wide: f32, body: Vec<El>) -> El {

@@ -176,7 +176,6 @@ impl Part {
     }
 
     /// Whether a legend names it: a review is one part or two, whichever has time.
-    #[allow(dead_code, reason = "the timeline's")]
     pub fn in_legend(self, seen: impl Fn(Part) -> bool) -> bool {
         match self {
             Review => seen(Review),
@@ -381,6 +380,14 @@ fn outline([x, y, w, h]: [f32; 4], r: f32) -> Vec<[f32; 2]> {
 }
 
 impl Look {
+    /// Fainter, all of it.
+    pub fn shaded(mut self, by: f32) -> Look {
+        for c in [&mut self.fill, &mut self.under, &mut self.edge] {
+            *c = c.map(|c| c.alpha(c.a * by));
+        }
+        self
+    }
+
     /// In a box, with its corners rounded by `r`.
     pub fn draw(&self, shape: Shape, at: [f32; 4], r: f32) -> Shape {
         let [x, y, w, h] = at;

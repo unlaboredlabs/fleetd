@@ -107,6 +107,25 @@ pub fn open(s: &mut App, of: Steps) {
     s.send(Ask::List(want, pick).into());
 }
 
+/// Lists steps that are here already.
+pub fn known(s: &mut App, of: Steps, steps: Vec<Step>, until: i64) {
+    let page = &mut s.screens.time;
+    let Some(want) = page.show.as_ref().map(|s| s.want.clone()) else {
+        return;
+    };
+    let mut rows = Rows::of(Arc::new(steps), &of, until);
+    rows.full = false;
+    page.list = Some(List {
+        pick: Pick {
+            rule: None,
+            kinds: Vec::new(),
+        },
+        of,
+        want,
+        answer: Some(Ok(rows)),
+    });
+}
+
 fn quiet(t: &Theme, words: impl Into<String>, room: f32) -> El {
     text(words.into())
         .font(theme::md())

@@ -5,21 +5,51 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use link::calls;
-use link::calls::time::{Ask, At, Figures, Heard, Order, Scope, Step, Total, Want, Window};
+use link::calls::time::{
+    Ask, At, Coverage, Figures, Heard, Order, Scope, Step, Steps, Total, Want, Whole, Window,
+};
 use link::json::Json;
 use link::model::{BotId, Command, Event};
 use link::wire::Wire;
+use rune::{Env, Runtime};
 use ui::State;
 use ui::screens::Screen;
 use ui::screens::time as page;
 
 use crate::fixture;
 
+/// Puts the pointer this far along something, in a window of 1240 by 1000.
+fn point(s: &mut State, key: &str, share: f32) {
+    let env = Env::new(false, 1.0);
+    let mut rt = Runtime::new(std::mem::take(s), ui::view, (1240.0, 1000.0), env);
+    (0..4).for_each(|i| {
+        rt.frame(f64::from(i) * 0.1);
+    });
+    let [x, y, w, h] = rt.presented(key).expect("it is there").0;
+    rt.pointer_move(x + w * share, y + h / 2.0);
+    rt.frame(0.5);
+    *s = std::mem::take(&mut rt.state);
+}
+
 /// A scene's name begins with its part's: "time-…".
 pub const ALL: &[crate::Scene] = &[
     ("time-all", |s| start(s, "{}", |_| {})),
     ("time-compare", |s| start(s, r#"{"compare":true}"#, |_| {})),
     ("time-order", |s| start(s, "{}", order)),
+    ("time-order-breakdown", |s| {
+        start(s, "{}", |s| {
+            order(s);
+            page::breakdown(s);
+        })
+    }),
+    ("time-order-lit", |s| {
+        start(s, "{}", order);
+        page::light_part(s, 1);
+    }),
+    ("time-order-card", |s| {
+        start(s, "{}", order);
+        point(s, "time.track/1", 0.115);
+    }),
     ("time-insights", |s| {
         start(s, r#"{"compare":true}"#, page::insights)
     }),
@@ -60,7 +90,7 @@ fn start(s: &mut State, filters: &str, then: fn(&mut State)) {
     s.turn(Screen::Time);
     then(s);
     let bytes = fixture::read(&name);
-    let hub = Hub(Json::parse(&bytes).expect("JSON"));
+    let hub = Hub(Json::parse(&bytes).expect("JSON"), s.shell.now.unwrap_or(0));
     let asks: Vec<Command> = asked.try_iter().collect();
     for ask in asks {
         let Command::Ask(calls::Ask::Time(ask)) = ask else {
@@ -72,7 +102,8 @@ fn start(s: &mut State, filters: &str, then: fn(&mut State)) {
     }
 }
 
-struct Hub<'a>(Json<'a>);
+/// A file of answers, and the moment it was made.
+struct Hub<'a>(Json<'a>, i64);
 
 impl<'a> Hub<'a> {
     /// What the first call of `tool` with an input like this answers.
@@ -109,6 +140,32 @@ impl<'a> Hub<'a> {
         })
     }
 
+    /// Every step of a piece of work, page by page.
+    fn steps(&self, want: &Want, order: &str) -> Option<Heard> {
+        let mut steps: Vec<Step> = Vec::new();
+        let (mut coverage, mut after) = (None, None);
+        loop {
+            let page = self.of("time_spans", want, false, |i| {
+                let from = i.get("afterId").and_then(Json::u64);
+                i.get("kinds").is_none() && i.get("rule").is_none() && from == after
+            });
+            let Some(page) = page else { break };
+            coverage = page.get("coverage").and_then(Coverage::wire).or(coverage);
+            steps.extend(page.get("spans").and_then(list::<Step>).unwrap_or_default());
+            after = page.get("nextAfterId").and_then(Json::u64);
+            if after.is_none() {
+                break;
+            }
+        }
+        let came = Steps {
+            steps,
+            whole: true,
+            coverage: coverage?,
+            read: self.1,
+        };
+        Some(Heard::Steps(order.into(), Ok(came)))
+    }
+
     fn answer(&self, ask: Ask) -> Vec<Heard> {
         let mut out = Vec::new();
         match ask {
@@ -143,6 +200,14 @@ impl<'a> Hub<'a> {
                     show.before,
                     Ok(Arc::new(found)),
                 ));
+                if let Scope::Order(id) = &want.scope {
+                    out.extend(self.steps(want, id));
+                    let whole = self.find("order_get", |i| {
+                        i.get("workstreamId").and_then(Json::str).as_deref() == Some(id)
+                    });
+                    let whole = whole.and_then(Whole::wire);
+                    out.extend(whole.map(|w| Heard::Order(Arc::new(w))));
+                }
             }
             Ask::List(want, pick) => {
                 let same = |i: Json| {

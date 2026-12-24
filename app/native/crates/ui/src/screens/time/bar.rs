@@ -258,11 +258,20 @@ pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
             .child(words)
             .child(under)
     };
+    let line = one(Tab::Timeline, "Timeline", None);
+    let line = match page.order {
+        Some(_) => line,
+        None => line
+            .opacity(0.5)
+            .disabled(true)
+            .help("Pick one piece of work to see its timeline"),
+    };
     let list = row()
         .role("tablist")
         .label("Ways to look at the time")
         .focus_group()
         .gap(16.0)
+        .child(line)
         .child(one(Tab::Breakdown, "Breakdown", None))
         .child(one(Tab::Findings, "Insights", found));
 
@@ -272,7 +281,11 @@ pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
             .color(t.quiet)
             .nowrap()
     };
-    let status = match page.error() {
+    let error = match page.tab {
+        Tab::Timeline => page.line.error.as_ref(),
+        _ => page.error(),
+    };
+    let status = match error {
         Some(_) if away(s) && drawn => Some(vec![
             text(OFFLINE)
                 .font(theme::xs())
@@ -281,7 +294,11 @@ pub fn tabs(s: &App, cx: &Cx<App>, drawn: bool) -> El {
                 .min_w(0.0),
         ]),
         Some(e) if drawn => {
-            let words = format!("Showing last figures · {}", why(e));
+            let what = match page.tab {
+                Tab::Timeline => "steps",
+                _ => "figures",
+            };
+            let words = format!("Showing last {what} · {}", why(e));
             let again = button(
                 cx,
                 "time.reread",
