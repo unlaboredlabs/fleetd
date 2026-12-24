@@ -658,3 +658,26 @@ fn a_message_is_pinned_from_its_menu() {
     let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
     assert!(sent.try_iter().any(pins));
 }
+
+/// Rune draws a field's further lines over what is below it unless a box that scrolls holds them.
+#[test]
+fn a_long_text_scrolls_in_the_composer() {
+    let (mut rt, _sent) = chat(Vec::new());
+    press(&mut rt, "composer");
+    let lines = |rt: &mut Runtime<State>| {
+        for i in 0..40 {
+            rt.frame(1.2 + f64::from(i) / 60.0);
+        }
+        let lines = rt.presented("composer.lines").expect("the lines").0;
+        (lines, rt.presented("composer").expect("the field").0)
+    };
+    let text = (1..=40).map(|i| format!("line {i}\n")).collect::<String>();
+    rt.paste_content(rune::ClipboardContent::new(text));
+    let (port, field) = lines(&mut rt);
+    assert_eq!((port[3], field[3]), (240.0, 820.0));
+    let end = |[_, y, _, h]: [f32; 4]| y + h;
+    assert_eq!(end(field), end(port), "the caret's line is in view");
+    rt.wheel(port[0] + 9.0, port[1] + 9.0, 5_000.0);
+    let (port, field) = lines(&mut rt);
+    assert_eq!(field[1], port[1], "its first line");
+}
