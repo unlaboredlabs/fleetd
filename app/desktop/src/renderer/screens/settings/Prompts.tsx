@@ -8,7 +8,6 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Button, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
 import { BOT_DEFAULTS, allBotsPath } from "../../../shared/settingsPages";
 import { useToolQuery } from "../../src/data/react";
-import { holdOnReload } from "../../src/held";
 import { describe, listed, type CatalogRow } from "./catalog";
 import { type PromptDetail, type PromptSummary, type PromptWarning, type RetiredPromptOverride } from "./contracts";
 import { DiffBlock } from "./DiffBlock";
@@ -25,7 +24,6 @@ import {
   resetLine,
   savedLine,
   scopeKey,
-  startOn,
   synced,
   token,
   updateTarget,
@@ -34,14 +32,16 @@ import {
   type Scope,
 } from "./editor";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
-import { ConfirmDiscard, GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
+import { NOT_SAVED, useKeptAll, useUnsaved } from "./kept";
+import { GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { orphanAdvice, orphanTitle, targetName, whyLine } from "./orphans";
 import { hashFor, navigate } from "../shell/navigation";
 import { formatRoute, replaceHash, replaceRoute, type SettingsRoute } from "./route";
 import s from "./settings.module.css";
 
 type Switch = { scope: Scope; id: string | null };
-type Echo = { ok: boolean; text: string };
+/** `at`: the prompt it is about (`keptKey`), as another may be open by the time the hub answers. */
+type Echo = { ok: boolean; text: string; at: string };
 type Checked = { text: string; warnings: ReadonlyArray<PromptWarning> };
 
 /** A project's own prompts, or the hub-wide ones. */
@@ -49,9 +49,8 @@ export type PromptsWhere = "project" | "hub";
 
 type Kept = { filled: Filled; text: string };
 
-/** Each place's unsaved draft, kept while the page is closed or another one is open, so leaving does not lose it. */
-const kept: Record<PromptsWhere, Kept | null> = { project: null, hub: null };
-holdOnReload(() => Object.values(kept).some((k) => k !== null && isDirty(k.filled, k.text)));
+/** Where a prompt's unsaved text is kept (kept.ts): one for each prompt and scope, so opening another loses none. */
+const keptKey = (scope: string, id: string): string => `prompt/${scope}/${id}`;
 
 /** Where the page is, in the address bar: a project's built-in prompts, or the hub-wide ones. */
 function placeRoute(where: PromptsWhere, prompt: string | null, project: string | null) {
@@ -67,11 +66,10 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const refetchPrompts = () => refetch(["prompt_get"]);
   const projects = useProjects();
 
-  // A kept draft for another prompt or scope opens first, and the route waits behind the discard confirm.
-  const [start] = useState(() => startOn(kept[where], route));
-  const [scope, setScope] = useState<Scope>(start.scope);
-  const [selected, setSelected] = useState<string | null>(start.id);
-  const [pending, setPending] = useState<Switch | null>(start.ask);
+  const kept = useKeptAll<Kept>();
+  const unsaved = useUnsaved();
+  const [scope, setScope] = useState<Scope>(() => parseScope(route.for));
+  const [selected, setSelected] = useState<string | null>(route.prompt);
   const sk = scopeKey(scope);
   const projectRef = projectRefOf(scope);
 
@@ -79,8 +77,8 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const list = useToolQuery("prompt_get", scoped, { enabled: live });
   const detail = useToolQuery("prompt_get", { id: selected ?? "", ...scoped }, { enabled: live && selected !== null });
 
-  const [editor, setEditor] = useState(() => kept[where]?.text ?? "");
-  const [filled, setFilled] = useState<Filled | null>(() => kept[where]?.filled ?? null);
+  const [editor, setEditor] = useState("");
+  const [filled, setFilled] = useState<Filled | null>(null);
   const [seen, setSeen] = useState<PromptDetail | null>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,8 +94,11 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const d = !raw || where === "hub" || !raw.stale || raw.stale.scope === "project" ? raw : withoutStale(raw, seen);
   if (d && d !== seen) {
     setSeen(d);
-    const next = synced(filled, d, sk, editor);
-    if (next.refill) {
+    // Another prompt than the one in the editor: what was typed in it before, if it was left unsaved.
+    const own = filled?.id === d.id && filled.scope === sk ? { filled, text: editor } : kept.get(keptKey(sk, d.id));
+    const next = synced(own?.filled ?? null, d, sk, own?.text ?? "");
+    if (!next.refill) setEditor(own?.text ?? "");
+    else {
       setEditor(next.filled.text);
       // The hub's warnings are the text in effect's; both changes together get the dry run's.
       setChecked(d.stale ? null : { text: next.filled.text, warnings: d.warnings });
@@ -105,12 +106,10 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     setFilled(next.filled);
   }
   const onScreen = d !== null && filled?.id === d.id && filled.scope === sk;
-  // Known without the hub's answer, so a switch asked for before the prompt loads still asks first.
-  const dirty = filled !== null && filled.id === selected && filled.scope === sk && isDirty(filled, editor);
 
   useEffect(() => {
-    kept[where] = filled ? { filled, text: editor } : null;
-  }, [where, filled, editor]);
+    if (filled) kept.set(keptKey(filled.scope, filled.id), isDirty(filled, editor) ? { filled, text: editor } : null);
+  }, [kept, filled, editor]);
 
   const forKey = scope.kind === "project" ? sk : null;
   useEffect(() => {
@@ -138,19 +137,16 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   }, [d, onScreen, editor, checked?.text, scope, projectRef, hubCall]);
 
   const go = (to: Switch) => {
-    setPending(null);
     setEcho(null);
     setScope(to.scope);
     setSelected(to.id);
   };
   const request = (to: Switch) => {
-    if (scopeKey(to.scope) === sk && to.id === selected) return;
-    if (dirty) setPending(to);
-    else go(to);
+    if (scopeKey(to.scope) !== sk || to.id !== selected) go(to);
   };
 
   // A link from elsewhere (the row on Memory, the palette, an old link to one prompt): open that prompt and
-  // scope, asking first if it would drop a draft. Only a change of the route is a request; the page's own state
+  // scope. Only a change of the route is a request; the page's own state
   // changes are not.
   const routeKey = `${route.prompt ?? ""}|${route.for ?? "hub"}`;
   const [seenRoute, setSeenRoute] = useState(routeKey);
@@ -166,6 +162,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const save = (text: string) => {
     if (!d || !filled || busy) return;
     const to = target(d);
+    const at = keptKey(sk, d.id);
     const [typed, base] = [editor, filled.base];
     setBusy(true);
     setEcho(null);
@@ -174,15 +171,17 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         setBusy(false);
         // The hub keeps an edit whose base is not today's built-in out of date, and answers with both changes to merge.
         const behind = !d.stale && base !== d.default.ref;
-        setEcho({ ok: true, text: behind ? `${savedLine(o)} fleetd changed its built-in text meanwhile: both changes are below.` : savedLine(o) });
+        setEcho({ ok: true, at, text: behind ? `${savedLine(o)} fleetd changed its built-in text meanwhile: both changes are below.` : savedLine(o) });
         setChecked({ text, warnings: o.warnings });
         // What was typed is saved, so the editor takes the hub's answer; anything typed since stays a draft.
-        setFilled((f) => (f === null ? f : { ...f, text: typed }));
+        // Another prompt may be open by now: then only what was kept of this one goes.
+        setFilled((f) => (f !== null && keptKey(f.scope, f.id) === at ? { ...f, text: typed } : f));
+        if (kept.get(at)?.text === typed) kept.set(at, null);
         refetchPrompts();
       },
       (e: unknown) => {
         setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
+        setEcho({ ok: false, at, text: errorText(e) });
       },
     );
   };
@@ -190,19 +189,21 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const reset = () => {
     if (!d || busy) return;
     const to = target(d);
+    const at = keptKey(sk, d.id);
     setBusy(true);
     setEcho(null);
     hubCall("prompt_set", { id: d.id, scope: to.scope, ...(to.scope === "project" && to.projectRef ? { projectRef: to.projectRef } : {}), reset: true }).then(
       () => {
         setBusy(false);
         // The editor takes whatever is in effect now, from the refetch.
-        setFilled(null);
-        setEcho({ ok: true, text: resetLine(to.scope, scopeName(scope, projects)) });
+        setFilled((f) => (f !== null && keptKey(f.scope, f.id) === at ? null : f));
+        kept.set(at, null);
+        setEcho({ ok: true, at, text: resetLine(to.scope, scopeName(scope, projects)) });
         refetchPrompts();
       },
       (e: unknown) => {
         setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
+        setEcho({ ok: false, at, text: errorText(e) });
       },
     );
   };
@@ -241,12 +242,6 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const gone = retired.find((o) => o.id === selected);
   const summary = list.data?.prompts?.find((p) => p.id === selected);
   const name = gone ? orphanTitle(gone) : d ? describe(d).name : summary ? describe(summary).name : "this prompt";
-  const pendingWhy =
-    pending && pending.id === null
-      ? "Going back to the list drops them."
-      : pending && pending.id !== selected
-        ? "Opening another prompt drops them."
-        : `Showing ${pending ? scopeName(pending.scope, projects) : here} drops them.`;
 
   return (
     <div className={s.scroll} data-screen={screen}>
@@ -275,6 +270,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
               retired={retired}
               level={level}
               unfolded={unfolded}
+              unsaved={(id) => unsaved(keptKey(sk, id))}
               onFold={(key) => setUnfolded((was) => new Set(was.has(key) ? [...was].filter((k) => k !== key) : [...was, key]))}
               onOpen={(id) => request({ scope, id })}
             />
@@ -327,23 +323,12 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
             filledText={filled.text}
             checked={checked}
             busy={busy}
-            echo={echo}
+            echo={echo?.at === keptKey(sk, d.id) ? echo : null}
             onSave={save}
             onReset={() => setConfirmReset(true)}
           />
         </div>
       )}
-      <ConfirmDiscard
-        open={pending !== null}
-        what={`${name} (${here})`}
-        why={pendingWhy}
-        onKeep={() => {
-          setPending(null);
-          // The link that asked already moved the hash; put it back on what is on screen, so the sidebar says so too.
-          placeRoute(where, selected, forKey);
-        }}
-        onDiscard={() => pending && go(pending)}
-      />
       <Dialog
         open={confirmReset}
         onOpenChange={(open) => !open && setConfirmReset(false)}
@@ -390,13 +375,15 @@ function PromptList(props: {
   retired: ReadonlyArray<RetiredPromptOverride>;
   level: "project" | "global";
   unfolded: ReadonlySet<string>;
+  /** Whether you left a prompt's text changed and not saved. */
+  unsaved: (id: string) => boolean;
   onFold: (group: string) => void;
   onOpen: (id: string) => void;
 }) {
   const { edited, rest } = listed(props.prompts, props.level);
   const any = edited.length + props.retired.length > 0;
   const row = (r: CatalogRow, state?: { word: string; tone: "warning" }) => (
-    <SettingsListRow key={r.summary.id} name={r.name} label={r.name} state={state} hint={r.description} open={{ onClick: () => props.onOpen(r.summary.id) }} />
+    <SettingsListRow key={r.summary.id} name={r.name} label={r.name} state={props.unsaved(r.summary.id) ? NOT_SAVED : state} hint={r.description} open={{ onClick: () => props.onOpen(r.summary.id) }} />
   );
   return (
     <>
@@ -424,7 +411,7 @@ function PromptList(props: {
               const open = props.unfolded.has(group.key);
               return (
                 <Fragment key={group.key}>
-                  <SettingsListRow name={group.title} label={group.title} meta={String(rows.length)} hint={group.blurb} open={{ onClick: () => props.onFold(group.key) }} expanded={open} />
+                  <SettingsListRow name={group.title} label={group.title} meta={String(rows.length)} state={!open && rows.some((r) => props.unsaved(r.summary.id)) ? NOT_SAVED : undefined} hint={group.blurb} open={{ onClick: () => props.onFold(group.key) }} expanded={open} />
                   {open ? (
                     <SettingsList nested label={group.title}>
                       {rows.map((r) => row(r))}
@@ -620,7 +607,7 @@ function DiffLabel({ children }: { children: string }) {
   );
 }
 
-function EchoLine({ echo }: { echo: Echo | null }) {
+function EchoLine({ echo }: { echo: Omit<Echo, "at"> | null }) {
   if (!echo) return null;
   return (
     <div className={s.echo} role="status">

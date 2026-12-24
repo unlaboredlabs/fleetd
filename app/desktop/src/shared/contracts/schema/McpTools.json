@@ -14307,6 +14307,18 @@
         "push_relay_set.output": {
           "$ref": "#/$defs/PushRelaySetOutput"
         },
+        "replay_answer_get.input": {
+          "$ref": "#/$defs/ReplayAnswerGetInput"
+        },
+        "replay_answer_get.output": {
+          "$ref": "#/$defs/ReplayAnswer"
+        },
+        "replay_answer_set.input": {
+          "$ref": "#/$defs/ReplayAnswerSetInput"
+        },
+        "replay_answer_set.output": {
+          "$ref": "#/$defs/ReplayAnswer"
+        },
         "requests_list.input": {
           "$ref": "#/$defs/RequestsListInput"
         },
@@ -15243,6 +15255,10 @@
         "push_devices_list.output",
         "push_relay_set.input",
         "push_relay_set.output",
+        "replay_answer_get.input",
+        "replay_answer_get.output",
+        "replay_answer_set.input",
+        "replay_answer_set.output",
         "requests_list.input",
         "requests_list.output",
         "pr_priority.input",
@@ -22575,6 +22591,43 @@
         "threadId",
         "n",
         "totalMs"
+      ],
+      "type": "object"
+    },
+    "ReplayAnswer": {
+      "description": "A person's own answer to the apps' question about masked replays. Absent: not answered.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "no",
+            "yes"
+          ],
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ReplayAnswerGetInput": {
+      "type": "object"
+    },
+    "ReplayAnswerSetInput": {
+      "properties": {
+        "answer": {
+          "enum": [
+            "no",
+            "yes"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },

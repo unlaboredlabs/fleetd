@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronRight, CircleAlert, Ellipsis, ExternalLink, Plus, TriangleAlert } from "lucide-react";
 import { createContext, useContext, useId, type ReactElement, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { Button, cx, Dialog, Dot, Menu, MenuContent, MenuItem, MenuTrigger, Text, Toggle, Tooltip, type ButtonProps, type TextTone } from "../../ui";
+import { Button, cx, Dot, Menu, MenuContent, MenuItem, MenuTrigger, Text, Toggle, Tooltip, type ButtonProps, type TextTone } from "../../ui";
 import { selectProjects } from "../../src/data/selectors";
 import { useData } from "../../src/data/react";
 import type { ProjectSummary } from "./contracts";
@@ -19,26 +19,6 @@ export function scopeName(scope: Scope, projects: ReadonlyArray<ProjectSummary> 
   if (scope.kind === "hub") return "Workspace-wide";
   const p = projects?.find((x) => x.machineId === scope.ref.machineId && x.projectId === scope.ref.projectId);
   return p?.title ?? scope.ref.projectId;
-}
-
-/** Asks before a switch drops unsaved edits. */
-export function ConfirmDiscard(props: { open: boolean; what: string; why: string; onKeep: () => void; onDiscard: () => void }) {
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => !open && props.onKeep()}
-      title={`Discard your changes to ${props.what}?`}
-      description={`They aren't saved. ${props.why}`}
-      footer={
-        <>
-          <Button onClick={props.onKeep}>Keep editing</Button>
-          <Button variant="danger" onClick={props.onDiscard}>
-            Discard changes
-          </Button>
-        </>
-      }
-    />
-  );
 }
 
 export const PageFrame = createContext<{ title: string; back?: Back; icon?: ReactNode } | null>(null);

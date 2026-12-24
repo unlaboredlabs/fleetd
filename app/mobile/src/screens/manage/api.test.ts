@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrRow } from "../../desktop";
-import { invalidateAutomations, peekAutomations, readAutomations, readComputer, readForDelete, readInfo, readMergeSettings, readSetup, touchesAutomations } from "./api";
+import { invalidateAutomations, peekAutomations, readAutomations, readComputer, readForDelete, readInfo, readMergeSettings, readSetup, saveRules, touchesAutomations } from "./api";
 import { glanceOf, mergesByDay } from "./model";
 import { invalidateSkills, listSkills, peekSkill, readSkill, readSkillVersionPair, skillsUnavailable } from "./skillsApi";
 
@@ -38,6 +38,38 @@ describe("readInfo", () => {
     expect(info.prs).toHaveLength(140);
     expect(mergesByDay(info.prs ?? [], now)).toEqual(Array.from({ length: 14 }, () => 10));
     expect(glanceOf([], info.prs ?? [], [], now).merged).toBe(70);
+  });
+});
+
+describe("saveRules", () => {
+  const p = { machineId: "devbox", projectId: "shop" };
+  const typed = { from: { itself: ["docs/**"], person: [] }, itself: "docs/**\n*.md", person: "" };
+  /** A hub whose rules are `rules`, changed by a save. */
+  const hubWith = (rules: { itself: string[]; person: string[] }) => {
+    const at = { rules, sets: 0 };
+    const call = async (name: string, input: { mergeRules?: typeof rules }) => {
+      if (name === "project_settings_set" && input.mergeRules) {
+        at.rules = input.mergeRules;
+        at.sets += 1;
+      }
+      return { ok: true, output: { settings: { mergeRules: at.rules } } };
+    };
+    return { at, hub: { call } as never };
+  };
+
+  it("never writes over rules someone else saved meanwhile: both come back, to save again", async () => {
+    const { at, hub } = hubWith({ itself: ["docs/**", "tests"], person: ["infra"] });
+    const first = await saveRules(hub, p, typed);
+    expect(at.sets).toBe(0);
+    expect(first).toEqual({ ok: true, value: { from: { itself: ["docs/**", "tests"], person: ["infra"] }, itself: "docs/**\ntests\n*.md", person: "infra" } });
+    if (first.ok && first.value !== null) expect(await saveRules(hub, p, first.value)).toEqual({ ok: true, value: null });
+    expect(at.rules).toEqual({ itself: ["docs/**", "tests", "*.md"], person: ["infra"] });
+  });
+
+  it("saves at once when nobody else changed them", async () => {
+    const { at, hub } = hubWith({ itself: ["docs/**"], person: [] });
+    expect(await saveRules(hub, p, typed)).toEqual({ ok: true, value: null });
+    expect(at.rules).toEqual({ itself: ["docs/**", "*.md"], person: [] });
   });
 });
 
