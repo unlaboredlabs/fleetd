@@ -1,13 +1,15 @@
 //! The link without an interface, to run and test on its own: commands in, one a line, and what the link says out.
 //!
-//!   fleetd-link <folder>             the folder its files are in; the commands are in `command` below
+//!   fleetd-link <folder> [--json]    the folder its files are in; the commands are in `command` below. With --json
+//!                                    each line out is an object, whole messages in it, for qa/link.ts to read
 //!   fleetd-link keys-check [--leave] a made-up key into this computer's keychain, back, and out of it again
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::Instant;
 
-use link::model::{BotId, Command, Event, Message, Upload};
+use link::json::Obj;
+use link::model::{BotId, Command, Conn, Event, Message, Upload};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -16,7 +18,14 @@ fn main() {
             let leave = args.next().as_deref() == Some("--leave");
             println!("{}", link::keys::check(leave));
         }
-        Some(dir) if !dir.starts_with('-') => talk(dir.into()),
+        Some(dir) if !dir.starts_with('-') => {
+            let print = if args.next().as_deref() == Some("--json") {
+                json
+            } else {
+                say
+            };
+            talk(dir.into(), print);
+        }
         _ => {
             eprintln!("fleetd-link <folder> | fleetd-link keys-check [--leave]");
             std::process::exit(2);
@@ -24,7 +33,7 @@ fn main() {
     }
 }
 
-fn talk(dir: PathBuf) {
+fn talk(dir: PathBuf, say: fn(Instant, &Event)) {
     let from = Instant::now();
     let stored = link::stored(&dir);
     let took = from.elapsed();
@@ -38,7 +47,10 @@ fn talk(dir: PathBuf) {
         match (next().as_str(), next(), next(), next()) {
             ("", ..) => {}
             ("quit", ..) => return,
-            ("bytes", ..) => println!("{:?}", link::bytes()),
+            ("bytes", ..) => {
+                let (down, up) = link::bytes();
+                println!(r#"{{"t":"bytes","down":{down},"up":{up}}}"#);
+            }
             (name, a, b, c) => match command(name, a, b, c) {
                 Some(command) => drop(commands.send(command)),
                 None => println!("? {name}"),
@@ -161,4 +173,51 @@ fn say(from: Instant, event: &Event) {
     };
     let at = from.elapsed().as_secs_f64();
     let _ = writeln!(std::io::stdout().lock(), "{at:9.3} {words}");
+}
+
+/// The same for a program to read: what a message says is in it whole.
+fn json(_: Instant, event: &Event) {
+    let one = |m: &Message| {
+        let mut text = m.text.clone();
+        m.parts.iter().for_each(|p| text += &p.text);
+        Obj::new()
+            .num("seq", m.seq)
+            .str("id", &m.id)
+            .str("text", &text)
+            .bool("whole", m.parts.is_empty())
+            .bool("streaming", m.streaming)
+            .maybe(m.client_id.as_deref(), |o, id| o.str("clientId", id))
+            .maybe(m.failed.as_deref(), |o, why| o.str("failed", why))
+            .end()
+    };
+    let line = |t: &str| Obj::new().str("t", t);
+    let line = match event {
+        Event::Conn(conn) => {
+            let (at, protocol) = match conn {
+                Conn::Live { protocol, .. } => ("live", Some(*protocol)),
+                Conn::Offline { .. } => ("offline", None),
+                Conn::Refused { .. } => ("refused", None),
+                Conn::SignedOut { .. } => ("signedOut", None),
+                _ => ("connecting", None),
+            };
+            let line = line("conn").str("at", at);
+            line.maybe(protocol, |o, p| o.num("protocol", p.into()))
+        }
+        Event::Page { bot, messages, .. } => {
+            let all: Vec<String> = messages.iter().map(one).collect();
+            let line = line("page").str("bot", &bot.to_string());
+            line.raw("messages", &format!("[{}]", all.join(",")))
+        }
+        Event::Message { bot, message } => {
+            let line = line("message").str("bot", &bot.to_string());
+            line.raw("message", &one(message))
+        }
+        Event::Delta { bot, id, append } => {
+            let line = line("delta").str("bot", &bot.to_string());
+            line.str("id", id).str("append", append)
+        }
+        Event::Bots(all) => line("bots").num("count", all.len() as u64),
+        _ => return,
+    };
+    let _ = writeln!(std::io::stdout().lock(), "{}", line.end());
 }

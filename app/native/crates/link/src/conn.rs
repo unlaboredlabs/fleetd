@@ -827,7 +827,8 @@ fn upgrade(
         target.key,
         FEATURES.join(","),
     );
-    let Some((head, rest)) = http::ask(&mut stream, request.as_bytes(), wait, until, stop)? else {
+    let Some((head, rest)) = http::ask(&mut stream, request.as_bytes(), wait, until, None, stop)?
+    else {
         return Ok(None);
     };
     if head.status != 101 {

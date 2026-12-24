@@ -709,7 +709,18 @@ impl Space {
         }
         let open = self.chat.as_ref().is_some_and(|c| c.bot == bot);
         let (mut log, mut gone) = (Vec::new(), Vec::new());
-        if open {
+        // From before the oldest here, and more between: shown, it would hide that something is missing.
+        let far = self.chat.as_ref().filter(|c| c.bot == bot && c.more);
+        let far = far.filter(|c| c.index.first().is_some_and(|h| m.seq < h.seq));
+        if let Some(chat) = far {
+            if m.client().is_some() {
+                // Only to take away the one that stood for it on its way.
+                gone.push(m.seq);
+                let message = Box::new(chat.draw(m, &self.names));
+                let bot = bot.clone();
+                self.say(Event::Message { bot, message });
+            }
+        } else if open {
             self.flush_words();
             for message in self.take(vec![(raw, m)], &mut log, &mut gone) {
                 self.say(Event::Message {
