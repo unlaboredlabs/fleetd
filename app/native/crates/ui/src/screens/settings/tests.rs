@@ -55,6 +55,12 @@ impl Window {
             self.rt.frame(self.at);
         }
     }
+    /// Where everything is drawn, how solid, and whether it is leaving.
+    fn drawn(&self) -> Vec<([f32; 4], f32, u16)> {
+        let mut all = Vec::new();
+        self.rt.motion_elements(&mut all);
+        all.iter().map(|e| (e.rect, e.opacity, e.flags)).collect()
+    }
     fn there(&self, key: &str) -> bool {
         self.rt.presented(key).is_some()
     }
@@ -302,10 +308,10 @@ fn a_press_turns_the_page_in_one_picture() {
         w.rt.pointer_down(x + width / 2.0, y + h / 2.0);
         w.rt.pointer_up(x + width / 2.0, y + h / 2.0);
         w.rt.frame(0.016);
-        let shown = w.rt.elements();
-        let lists = shown.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("settings.page."));
-        assert_eq!(lists.count(), 1, "{to}");
+        // The cards and the title's line stand where they stay, whole, and nothing is on its way out.
+        let turned = w.drawn();
         w.frames();
+        assert_eq!(turned, w.drawn(), "{to}");
     }
 }
 
