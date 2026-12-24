@@ -199,6 +199,14 @@ export function pulls(api: Api): Omit<HostPulls, "pullFiles" | "addedFiles"> {
     async pullEvents() {
       return undefined;
     },
+    async labelActor() {
+      return undefined;
+    },
+    async pullComments(repo, n, sinceMs) {
+      return (await comments(api, repo, n))
+        .map((c) => ({ atMs: Date.parse(date(c.createdAt)), body: nullable(c.body) ?? "" }))
+        .filter((c) => Number.isFinite(c.atMs) && c.atMs >= sinceMs);
+    },
     async recentPulls() {
       return { pulls: [], more: false };
     },

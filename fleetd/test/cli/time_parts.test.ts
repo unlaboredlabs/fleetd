@@ -51,3 +51,21 @@ test("two commands at once aren't called reading and editing", () => {
   expect(text).toMatch(/Other and parallel tools +1m +100%/);
   expect(text).not.toContain("Reading");
 });
+
+test("held changes print as their own row under Waiting, apart from Waiting to merge", () => {
+  const cats = [
+    {
+      cat: "pipeline",
+      ms: 7_200_000,
+      n: 2,
+      kinds: [
+        { kind: "change.held", ms: 5_400_000, n: 1 },
+        { kind: "change.queue", ms: 1_800_000, n: 1 },
+      ],
+    },
+  ];
+  const b = { wallMs: 7_200_000, agentMs: 7_200_000, byCategory: cats, coverage: { complete: true } };
+  const text = render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  expect(text).toMatch(/Checking +30m +25%\n +Waiting to merge +30m +25%/);
+  expect(text).toMatch(/Waiting +1h30m +75%\n +Held changes +1h30m +75%/);
+});

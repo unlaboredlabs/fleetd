@@ -75,7 +75,7 @@ class FakeHub {
 }
 
 /** What every connection opens with: the auth, its opt-ins, and what every hub reads after it. */
-const AUTH = { t: "auth", key: "k1", features: ["deflate", "review_split"] };
+const AUTH = { t: "auth", key: "k1", features: ["deflate", "review_split", "held_time"] };
 
 const setup = (video = false) => {
   const hub = new FakeHub();
@@ -99,7 +99,7 @@ describe("HubClient", () => {
     client.start();
     expect(hub.urls).toEqual(["ws://devbox:4790/app"]);
     // The auth rides the upgrade too, for a hub that answers it a round trip sooner.
-    expect(hub.headers).toEqual([{ authorization: "Bearer k1", "x-fleetd-features": "deflate,review_split" }]);
+    expect(hub.headers).toEqual([{ authorization: "Bearer k1", "x-fleetd-features": "deflate,review_split,held_time" }]);
     hub.open();
     // The snapshot and the live feed go with the auth, not a round trip after ready.
     expect(hub.sent).toEqual([AUTH, { t: "snapshot" }, { t: "live", board: true }]);
@@ -126,7 +126,7 @@ describe("HubClient", () => {
     const reads = setup();
     reads.client.start();
     reads.hub.open();
-    reads.hub.frame({ t: "ready", protocol: 1, features: ["deflate", "review_split"] });
+    reads.hub.frame({ t: "ready", protocol: 1, features: ["deflate", "review_split", "held_time"] });
     void reads.client.call({ tool: "attachment_part", input: piece });
     void reads.client.call({ tool: "hub_info", input: {} });
     expect(reads.hub.compressed).toEqual(["attachment_part"]);

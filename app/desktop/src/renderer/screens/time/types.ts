@@ -75,6 +75,7 @@ export const KIND_CATEGORY = {
   "change.review": "pipeline",
   "change.reviewing": "pipeline",
   "change.fixing": "pipeline",
+  "change.held": "pipeline",
   "change.queue": "pipeline",
   "change.rebase": "pipeline",
   "change.ci": "pipeline",

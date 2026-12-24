@@ -6,6 +6,7 @@
 // even when the others are all taken, so a red base's fix never waits behind PRs merging onto it.
 import type { Change } from "../../shared/contracts.ts";
 import * as batch from "./batch.ts";
+import { heldPass } from "./held.ts";
 import * as next from "./next.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { repoChecks } from "./repo_checks.ts";
@@ -68,6 +69,7 @@ export async function laneNext(t: Train, repo: string): Promise<boolean> {
     repo,
     lineOrder(t, repo, ready).filter((c) => !busy.has(c.changeId)),
   );
+  await heldPass(t, repo);
   next.pruneHeads(t, repo);
   let took = false;
   for (const c of cands) {

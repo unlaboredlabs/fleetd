@@ -34,6 +34,7 @@ import { frozenCandidate } from "../reviews/candidate.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, GitLogin, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
+import { mentionsPr } from "./held_rules.ts";
 import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
@@ -542,6 +543,28 @@ export class HubHost implements TrainHost {
         leadWakes(this.hub).trigger(r, { kind: "line", line: "train", text: line, mainRed, fold: `main-red:${mainRed}` });
       }
     } else leadWakes(this.hub).trigger(r, trainLine(line, workstreamId));
+  }
+
+  leadNoteAfter(r: ProjectRef, prNumber: number, prUrl: string, sinceMs: number): number | undefined {
+    try {
+      const rows = this.hub.db.conn
+        .query<{ created_ms: number; data: string }, [string, string, number]>(
+          `SELECT created_ms, data FROM chat_messages
+             WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 AND created_ms > ?3
+               AND json_extract(data, '$.author') = 'lead'
+             ORDER BY created_ms DESC LIMIT 200`,
+        )
+        .all(r.machineId, r.projectId, sinceMs);
+      for (const row of rows) {
+        const msg = JSON.parse(row.data) as { text?: unknown; state?: unknown };
+        if (msg.state === "streaming" || typeof msg.text !== "string") continue;
+        if (mentionsPr(msg.text, prNumber, prUrl)) return row.created_ms;
+      }
+      return undefined;
+    } catch (error) {
+      console.warn(`train: lead chat notes for ${seams.refKey(r)} not read: ${error}`);
+      return undefined;
+    }
   }
 
   tellPerson(r: ProjectRef, text: string): void {

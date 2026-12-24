@@ -30,6 +30,7 @@ export const PART_LOOK: Record<TimePart, Look> = {
   conflicts: { fill: CHECKING, striped: true, edge: CHECKING },
   merge: { edge: CHECKING },
   you: { fill: WAITING },
+  held: { fill: `color-mix(in srgb, ${WAITING} 50%, var(--bg))`, edge: WAITING },
   start: { fill: WAITING, striped: true, edge: WAITING },
   usage: { edge: WAITING },
 };
