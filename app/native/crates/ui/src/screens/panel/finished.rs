@@ -191,7 +191,7 @@ fn report(s: &App, cx: &mut Cx<App>, look: &Look, page: &Page, task: &Task) -> E
         return page::note(look, "It left no report.");
     }
     let wide = (super::width(s, cx) - 32.0).max(1.0);
-    let l = chat::Look { t: look.t, now: look.now, h24: look.h24, wide, still: look.still, sent: false };
+    let l = chat::Look { t: look.t, now: look.now, h24: look.h24, wide, still: look.still, sent: false, simple: false };
     let ink = Ink::page(look.t, s.screens.chat.flips());
     let parts = m.parts.iter().enumerate().map(|(i, part)| {
         let id = format!("{}.{i}", m.id);

@@ -191,6 +191,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
     let waiting = waiting::pill(s, cx, l);
+    let agents = if bot.simple { None } else { panel::pill(s, cx, l.wide, waiting.is_some()) };
     let band = row()
         .key(panel::BAND)
         .w_full()
@@ -199,7 +200,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .justify_center()
         .gap(8.0)
         .pb(8.0)
-        .children(panel::pill(s, cx, l.wide, waiting.is_some()))
+        .children(agents)
         .children(waiting)
         .children(latest(s, t));
     col()
@@ -284,9 +285,10 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .help_above();
     // Only on a turn that answers me: the bot's own turns (an agent's news) end by themselves, and stop from its menu.
     let stop = chat.own.then(|| {
+        let and = if bot.simple { "" } else { " and its agents" };
         let says = match chat.stopping {
-            true => format!("Stopping {} and its agents…", bot.title),
-            false => format!("Stop {} and its agents", bot.title),
+            true => format!("Stopping {}{and}…", bot.title),
+            false => format!("Stop {}{and}", bot.title),
         };
         icon_button(cx, "stop", &icons::SQUARE, says.clone(), 32.0, |s: &mut State, _: &mut Tx| super::stop(s))
             .border(1.0, t.hairline)

@@ -11,6 +11,7 @@ use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, item};
 use crate::screens::files;
+use crate::screens::panel::pins;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 
@@ -98,7 +99,7 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     } else {
         &m.parts[..]
     };
-    let shown = lines(m);
+    let shown = lines(m, l.simple);
     for (n, (i, folded)) in shown.iter().enumerate() {
         let part = &parts[*i];
         let (top, last) = (n == 0 && first, n + 1 == shown.len());
@@ -191,8 +192,19 @@ fn image(part: &Part) -> Option<&Image> {
     }
 }
 
+/// Work in progress, which a simple bot's chat leaves out.
+fn of_work(part: &Part) -> bool {
+    matches!(part.block, Some(Block::Pr { .. } | Block::Agent { .. } | Block::Checklist { .. } | Block::Diff { .. }))
+}
+
+/// Nothing of it shows in a simple bot's chat.
+pub(super) fn is_bare(m: &Message) -> bool {
+    let more = m.failed.is_some() || m.stopped || !(m.images.is_empty() && m.files.is_empty());
+    !more && m.parts.iter().any(of_work) && lines(m, true).is_empty()
+}
+
 /// The parts of a message that show, by place: the first of a row of pictures stands for all of them, so many.
-pub(super) fn lines(m: &Message) -> Vec<(usize, usize)> {
+pub(super) fn lines(m: &Message, simple: bool) -> Vec<(usize, usize)> {
     if m.parts.is_empty() {
         return if m.text.trim().is_empty() { Vec::new() } else { vec![(0, 0)] };
     }
@@ -201,6 +213,7 @@ pub(super) fn lines(m: &Message) -> Vec<(usize, usize)> {
         let picture = image(part).is_some();
         match out.last_mut() {
             _ if part.block.is_none() && part.text.trim().is_empty() => {}
+            _ if simple && of_work(part) => {}
             // One that answers a message of its own starts anew.
             Some((_, n)) if *n > 0 && picture && part.answers.is_none() => *n += 1,
             _ => out.push((i, usize::from(picture))),
@@ -237,7 +250,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         .focus_ring(2.0, 2.0, t.focus)
         .on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
             let (words, quote) = (words.clone(), menu_quote.clone());
-            s.menu = Some(Menu::at(at, "Message", move |_| menu(&words, quote.as_ref())));
+            s.menu = Some(Menu::at(at, "Message", move |s| menu(s, &words, quote.as_ref())));
         });
     // Beside a wide block there is no room; its menu holds the same.
     if wide {
@@ -265,7 +278,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         aside.children(answer).child(time.a11y_hidden())
     };
     let mark = receipt(m, p, l);
-    let stamp = (!mine && p.last && m.took > 0).then(|| {
+    let stamp = (!mine && p.last && m.took > 0 && !l.simple).then(|| {
         row().h(34.0).items_center().absolute(0.0, 0.0).child(
             text(format!("Worked for {}", span(m.took)))
                 .font(theme::xs())
@@ -356,7 +369,8 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     } else {
         [top, big, big, foot]
     };
-    let mut read = if m.mine { markdown::said(&part.text) } else { markdown::said(&files::marked(&part.text)) };
+    let said = if l.simple { markdown::read } else { markdown::said };
+    let mut read = if m.mine { said(&part.text) } else { said(&files::marked(&part.text)) };
     markdown::named(&mut read, &m.mentions, &s.me.id);
     ids::name(s, &mut read);
     let id = format!("{}.{}", p.key, p.part);
@@ -459,7 +473,7 @@ pub(super) fn about(m: &Message, part: usize) -> (String, Option<Quote>) {
     (words.to_string(), (m.seq != 0).then_some(quote))
 }
 
-pub(super) fn menu(words: &str, quote: Option<&Quote>) -> Vec<Item> {
+pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
     let mut items = Vec::new();
     if !words.is_empty() {
         let (plain, source) = (plain(words), words.to_string());
@@ -474,11 +488,23 @@ pub(super) fn menu(words: &str, quote: Option<&Quote>) -> Vec<Item> {
         if !items.is_empty() {
             items.push(Item::Line);
         }
+        let answer = quote.clone();
         items.push(
-            item("Reply", move |s, tx| reply(s, quote.clone(), tx))
+            item("Reply", move |s, tx| reply(s, answer.clone(), tx))
                 .icon(&icons::REPLY)
                 .into(),
         );
+        let pinned = s.open.as_ref().and_then(|bot| pins::is(s, bot, &quote.id));
+        if let Some(pinned) = pinned {
+            let (says, glyph) = if pinned { ("Unpin", &icons::PIN_OFF) } else { ("Pin", &icons::PIN) };
+            let set = move |s: &mut State, _: &mut Tx| {
+                if let Some(bot) = &s.open {
+                    pins::set(s, bot, &quote.id, !pinned);
+                }
+            };
+            items.push(Item::Line);
+            items.push(item(says, set).icon(glyph).into());
+        }
     }
     items
 }
@@ -640,6 +666,17 @@ mod tests {
         let answer = Part { answers: Some(Quote::default()), ..picture() };
         let parts = vec![says("two"), picture(), says(" "), picture(), says("one"), picture(), answer, picture()];
         let m = Message { parts, ..Message::default() };
-        assert_eq!(lines(&m), [(0, 0), (1, 2), (4, 0), (5, 1), (6, 2)]);
+        assert_eq!(lines(&m, false), [(0, 0), (1, 2), (4, 0), (5, 1), (6, 2)]);
+    }
+
+    #[test]
+    fn a_simple_bots_chat_leaves_out_its_work() {
+        let list = Block::Checklist { title: String::new(), items: Vec::new() };
+        let list = Part { block: Some(list), ..Part::default() };
+        let says = Part { text: "Booked".into(), ..Part::default() };
+        let of = |parts: Vec<Part>| Message { parts, ..Message::default() };
+        let both = of(vec![list.clone(), says]);
+        assert_eq!((lines(&both, false), lines(&both, true)), (vec![(0, 0), (1, 0)], vec![(1, 0)]));
+        assert!(!is_bare(&both) && is_bare(&of(vec![list])) && !is_bare(&of(Vec::new())));
     }
 }
