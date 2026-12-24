@@ -205,6 +205,8 @@ it("creates the invite on the hub it names, saying which, never on another", asy
   await openInvite();
   const create = button("Create invite link to Acme");
   expect(create).toBeDefined();
+  // What the picked role may do is read on the form, not only while the mouse is on its menu.
+  expect(host.querySelector("form")?.textContent).toContain("Works in every bot, but can't change workspace-wide settings.");
   const input = host.querySelector<HTMLInputElement>("form input");
   if (input === null) throw new Error("no name field");
   await act(async () => {
@@ -217,7 +219,7 @@ it("creates the invite on the hub it names, saying which, never on another", asy
     await Promise.resolve();
   });
   await settle();
-  expect(calls("a1b2", "invite_create").map((c) => c.input)).toEqual([{ name: "Eve Park", role: "member" }]);
+  expect(calls("a1b2", "invite_create").map((c) => c.input)).toEqual([{ name: "Eve Park", role: "member", workspace: "Acme" }]);
   expect(calls("hub", "invite_create")).toEqual([]);
   expect(calls("c3d4", "invite_create")).toEqual([]);
 });

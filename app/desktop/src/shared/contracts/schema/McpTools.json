@@ -11203,6 +11203,13 @@
         },
         "role": {
           "$ref": "defs.json#/$defs/HubRole"
+        },
+        "workspace": {
+          "description": "What the inviter's app calls this workspace: the opened invite says it before the person joins.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
         }
       },
       "type": "object"

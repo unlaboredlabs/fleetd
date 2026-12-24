@@ -176,6 +176,11 @@
   margin-bottom: -12px;
   padding: 0 var(--space-3) 0 var(--space-4);
 }
+/* A warning in its place stands as the cards do, at their edge and their distance. */
+.pageIntro:has([role="status"]) {
+  margin-bottom: 0;
+  padding: 0;
+}
 .warnings {
   display: flex;
   flex-direction: column;

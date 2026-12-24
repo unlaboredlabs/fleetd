@@ -24,6 +24,7 @@
 
 .title {
   margin-top: var(--space-4);
+  text-wrap: balance;
 }
 
 .lede {

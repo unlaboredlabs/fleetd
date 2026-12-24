@@ -18,7 +18,7 @@ import { botAtFolder, botHolding, botName, busy, failedWords, needsUpdate, ownRe
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { useHubRole } from "../admin/role";
+import { useEveryone, useHubRole } from "../admin/role";
 import { listWords } from "../github/words";
 import { useHostRepos } from "../gitHosts/useHostApps";
 import { useBotLocked } from "../settings/botAdmin";
@@ -200,6 +200,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const cloud = useCloudTeam();
   const ours = useNoOwnMachine();
   const role = useHubRole();
+  const everyone = useEveryone();
   const hub = useHub();
   // Who merges is asked once there is a repo to merge in, listed or typed.
   const added = ui.adding === null ? null : typedRepo(ui.adding, ours);
@@ -332,7 +333,9 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           </div>
         ) : null}
         <div className={s.actions}>
-          <span className={s.spacer} />
+          <Text size="sm" tone="quiet" className={cx(s.spacer)}>
+            {everyone === undefined ? null : `${everyone} can use this bot.`}
+          </Text>
           <Button onClick={closeAddProject}>Cancel</Button>
           <Button variant="primary" disabled={nothing || looking} onClick={go}>
             Create

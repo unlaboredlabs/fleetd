@@ -1,8 +1,7 @@
 // Pairing with a hub: the pure rules shared by main (which talks to the hub) and the renderer (which shows it).
 // The contract is `POST <hub>/pair {code, deviceName}` → `{key, hubUrl, hubName}` or the hub's `{code, message, fix}`.
 import { PROTOCOL_VERSION } from "./contracts";
-import type { PairTarget } from "./hubs";
-
+import type { HubId, PairTarget } from "./hubs";
 
 /** Where `fleetd init` puts the hub unless told otherwise. */
 export const LOCAL_HUB = "http://127.0.0.1:4790";
@@ -16,8 +15,57 @@ export interface PairFailure {
 }
 
 export type PairOutcome =
-  | { readonly ok: true; readonly hubName: string }
+  /** `hub`: the workspace it paired, as this app lists it. */
+  | { readonly ok: true; readonly hubName: string; readonly hub?: HubId | undefined }
   | { readonly ok: false; readonly failure: PairFailure };
+
+/** An invite as its workspace tells it before anyone joins (`POST <hub>/pair/look`, which burns nothing). */
+export interface InviteLook {
+  readonly state: "open" | "used" | "expired" | "revoked";
+  /** Whom it is for. */
+  readonly person: string;
+  readonly role: string;
+  /** One more device of the person who made it. */
+  readonly own: boolean;
+  /** Absent for one made on the workspace's machine. */
+  readonly invitedBy?: string | undefined;
+  /** What the inviter's app calls the workspace; absent when it had no name for it. */
+  readonly workspace?: string | undefined;
+}
+
+const asRole = (role: string): string => `as ${role === "admin" || role === "owner" ? "an" : "a"} ${role}`;
+
+/** "Ada invited you to Lantern Workshop as a member", or why the invite no longer lets anyone in. */
+export const inviteTitle = (i: InviteLook): string => {
+  if (i.state === "used") return "This invite was already used";
+  if (i.state === "expired") return "This invite has expired";
+  if (i.state === "revoked") return "This invite was taken back";
+  if (i.own) return `Add this device to ${i.workspace ?? "your workspace"}`;
+  return i.invitedBy === undefined
+    ? `You're invited to ${i.workspace ?? "a workspace"} ${asRole(i.role)}`
+    : `${i.invitedBy} invited you to ${i.workspace ?? "their workspace"} ${asRole(i.role)}`;
+};
+
+/** The one line under it. */
+export const inviteLine = (i: InviteLook): string => {
+  if (i.state !== "open") return i.own ? "Make a new one in Settings › People." : `Ask ${i.invitedBy ?? "whoever sent it"} for a new one.`;
+  return i.own ? `It joins as you, ${i.person}.` : `You join as ${i.person}. Join only if you know who sent it.`;
+};
+
+/**
+ * What an invite calls the workspace, from the inviter's own name for it; undefined for one that names nothing to
+ * someone else: the app's stand-in, or an address.
+ */
+export const inviteWorkspace = (label: string): string | undefined =>
+  /^(?:workspace|localhost|\[.*|\d+\.\d+\.\d+\.\d+)$/iu.test(label.trim()) ? undefined : label.trim() || undefined;
+
+/** What an opened link leads to. */
+export type PairLook =
+  | { readonly kind: "invite"; readonly invite: InviteLook; /** This app is in that workspace already. */ readonly here?: { readonly id: HubId; readonly label: string } | undefined }
+  /** A code from `fleetd pair`, or a workspace too old to say: the connect form. */
+  | { readonly kind: "code" }
+  /** `reached`: the workspace answered, and doesn't know the code. */
+  | { readonly kind: "failed"; readonly reached: boolean; readonly failure: PairFailure };
 
 /** A hub's `/healthz`, as found. */
 export type Probe =
@@ -66,6 +114,16 @@ export const keyStoreLine = (store: KeyStore): string =>
     : store.kind === "env"
       ? "The key comes from FLEETD_AGENT_KEY for this run and is saved nowhere."
       : `The key is kept in a file only you can read (${store.path}), not encrypted. ${store.why} ${store.fix}`;
+
+/** A whole `fleetd://pair?hub=…&code=…` link as pasted; null when it isn't one, or is damaged. */
+export const readPairLink = (text: string): { readonly hub: string; readonly code: string } | null => {
+  const query = /^fleetd:\/\/pair\/?\?([^#\s]*)/iu.exec(text.trim())?.[1];
+  if (query === undefined) return null;
+  const params = new URLSearchParams(query);
+  const origin = hubOrigin(params.get("hub") ?? "");
+  const code = normalizeCode(params.get("code") ?? "");
+  return origin.ok && code !== null ? { hub: origin.origin, code } : null;
+};
 
 /** What the renderer sends to redeem a code; shared/ipc.ts validates it in main. */
 export interface PairRequest {

@@ -463,7 +463,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       connect: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),
       forget: () => Promise.resolve(),
     },
-    pair: { start: never, probe: never, redeem: never, auto: never, store: never, setup: never },
+    pair: { start: never, probe: never, redeem: never, look: never, auto: never, store: never, setup: never },
     cloud: {
       state: () => Promise.resolve(cloud),
       signIn: () => Promise.resolve({ ok: false, cancelled: true }),

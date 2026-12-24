@@ -18,12 +18,14 @@ vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 let host: HTMLDivElement;
 let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
+let people: number;
 
 // Radix's dialog loads on use: here, before a test opens one at once.
 beforeAll(preloadDialog);
 
 beforeEach(() => {
   calls = [];
+  people = 1;
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -47,7 +49,7 @@ const settingsWith = (worktrees?: Array<{ path: string; branch?: string; uncommi
 async function open(target: RemoveTarget, settings: unknown = settingsWith([])) {
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const hub: HubApi = {
-    call: (tool, input) => (calls.push({ tool, input }), Promise.resolve({ ok: true, output: tool === "project_settings_get" ? settings : { ok: true } })),
+    call: (tool, input) => (calls.push({ tool, input }), Promise.resolve({ ok: true, output: tool === "project_settings_get" ? settings : tool === "hub_info" ? { version: "0.9.0", protocol: 1, busy: [], people } : { ok: true } })),
     subscribe: (l) => ((send = l), () => undefined),
     resync: () => Promise.resolve(),
     focus: () => Promise.resolve(),
@@ -70,6 +72,16 @@ async function open(target: RemoveTarget, settings: unknown = settingsWith([])) 
 }
 const dialog = () => document.querySelector("[role='dialog']");
 const button = (label: string) => [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === label);
+
+it("says everyone in the workspace loses it, where there is more than one person", async () => {
+  await open(STOREFRONT);
+  expect(dialog()?.textContent).toContain("storefront's chats, agents and settings are deleted");
+  act(() => root.unmount());
+  root = createRoot(host);
+  people = 3;
+  await open(STOREFRONT);
+  expect(dialog()?.textContent).toMatch(/Everyone in [^.]+ loses it: its chats, agents and settings are deleted/u);
+});
 
 it("read from the sidebar, it names a working copy with uncommitted work before Delete", async () => {
   await open(STOREFRONT, settingsWith([{ path: "/w/a", branch: "fleetd/T1-fix", uncommitted: true }, { path: "/w/b", uncommitted: false }]));

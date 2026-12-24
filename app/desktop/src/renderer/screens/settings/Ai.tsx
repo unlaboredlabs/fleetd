@@ -17,7 +17,8 @@ import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, Me
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
-import { useAdministers } from "../admin/role";
+import { useAdministers, usePeopleCount } from "../admin/role";
+import { brokenWay, keyRemoved } from "../../../shared/team";
 import { accountPauses, accountWords, roomWords, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { useGoogle, useMachineName } from "./GoogleSignIn";
@@ -34,6 +35,7 @@ import { Providers } from "./endpoints/Providers";
 import { Setups } from "./Setups";
 import { savedHere, worksHere } from "./ownConnect";
 import { useRowsStay, useSetupsWait } from "./setupsRead";
+import { useYourWork } from "./yourWork";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -62,8 +64,8 @@ function runsOnWhat(runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<Pers
 }
 
 /**
- * Who runs on what, as the row's hint says it: "Your work runs on your subscription.", then "Leads and automations run
- * on the workspace's API key."; one line when both run on the same ("Your work, leads and automations run on …").
+ * Who runs on what, as the row's hint says it: "Your work runs on your subscription.", then "Automations run
+ * on the workspace's API key."; one line when both run on the same ("Your work and automations run on …").
  */
 function runsOnSaid(
   mine: ClaudeRunsOn | undefined,
@@ -74,9 +76,16 @@ function runsOnSaid(
 ): [mine: string | null, leads: string | null] {
   const a = runsOnWhat(mine, people, me, noMachine);
   const b = runsOnWhat(leads, people, me, noMachine);
-  if (a !== null && a === b) return [`Your work, leads and automations run on ${a}.`, null];
-  return [a === null ? null : `Your work runs on ${a}.`, b === null ? null : `Leads and automations run on ${b}.`];
+  if (a !== null && a === b) return [`Your work and automations run on ${a}.`, null];
+  return [a === null ? null : `Your work runs on ${a}.`, b === null ? null : `Automations run on ${b}.`];
 }
+
+/**
+ * Why this person's work on a company can't run now, when they have a way in there: their own sign-in at its limit, a
+ * key no machine holds. With none, nothing of theirs waits on it, unless the bots run on it: the page's top line says.
+ */
+const refusedWay = (me: PersonalAccount | undefined): { message: string; fix: string } | null =>
+  me?.runsOn.kind === "refused" && brokenWay({ runsOn: me.runsOn, mayUseKey: me.mayUseHubApi, signedIn: me.subscription !== undefined }) ? me.runsOn : null;
 
 /** Where a key is held and how its last test went, in the row's hover. */
 const keyLines = (key: Key, nowMs: number): string[] => [
@@ -121,6 +130,7 @@ export function AiPage() {
   const waiting = useSetupsWait();
   const page = useRef<HTMLDivElement>(null);
   useRowsStay(page);
+  const work = useYourWork();
   if (waiting)
     return (
       <div className={s.scroll} data-screen="settings.ai">
@@ -135,7 +145,9 @@ export function AiPage() {
   return (
     <div className={s.scroll} data-screen="settings.ai" ref={page}>
       <div className={s.column}>
-        <PageHead title="AI & models" />
+        <PageHead title="AI & models">
+          {work === undefined || !shown ? null : <span data-your-work="">{work.waits ? <Notice tone="warning">{work.text}</Notice> : work.text}</span>}
+        </PageHead>
         {shown && setups ? <Setups /> : null}
         {endpoints ? (
           <CustomEndpoints value>
@@ -515,7 +527,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
   const hubCall = useHubCall();
   const row = useRowState();
   const [triedTarget, setTriedTarget] = useState<"mine" | "hub_api" | undefined>(undefined);
-  const team = useHub().cloud === true;
+  const solo = usePeopleCount() === 1;
   const setClaudeTried = (target: "mine" | "hub_api" | undefined, t: Tried | undefined) => {
     setTriedTarget(t === undefined ? undefined : target);
     row.setTried(t);
@@ -568,9 +580,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
             onSelect: () =>
               row.setRemoving({
                 title: "Remove the workspace's Claude API key?",
-                description: team
-                  ? "Leads and automations run on the workspace owner's sign-in from their next start. Members who used the key sign in themselves."
-                  : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's sign-in, or else each machine's own. Members who used the key sign in themselves.",
+                description: keyRemoved("claude", { noMachine, solo }),
                 action: "Remove",
                 onRemove: () =>
                   hubCall("claude_hub_api_remove", {}).then(() => {
@@ -766,7 +776,7 @@ export function claudeView(
   ]
     .filter((l) => l !== null)
     .join(" ");
-  const refused = me?.runsOn.kind === "refused" ? me.runsOn : null;
+  const refused = refusedWay(me);
   const leadsRefused = opts.admin && data.leadsRunOn.kind === "refused" ? data.leadsRunOn : null;
   const failed = (t: ClaudeTest | undefined) => (t === undefined || t.ok ? null : testLine(t, opts.nowMs).text);
   const pauses = opts.admin ? accountPauses({ kind: "hub" }, opts.usage, opts.nowMs) : [];
@@ -811,6 +821,7 @@ function usePlan(provider: KnownModelProvider) {
 
 function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { members, setMembers, problem, botNames } = useShared();
+  const solo = usePeopleCount() === 1;
   const admin = useAdministers();
   const google = useGoogle();
   const plan = usePlan("google");
@@ -832,6 +843,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     sub === undefined ? (signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const refused = refusedWay(plan.me);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
   const hint = [
     mine,
@@ -858,7 +870,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
             onSelect: () =>
               row.setRemoving({
                 title: "Remove the workspace's Gemini API key?",
-                description: noMachine ? "From their next start, agents on Google run on a person's Google sign-in." : "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
+                description: keyRemoved("google", { noMachine, solo }),
                 action: "Remove",
                 onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
@@ -885,9 +897,9 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
-          {plan.me?.runsOn.kind === "refused" ? (
+          {refused !== null ? (
             <Notice tone="warning">
-              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+              <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
@@ -924,6 +936,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
   models?: string | undefined;
 }) {
   const { members, setMembers, problem, botNames } = useShared();
+  const solo = usePeopleCount() === 1;
   const admin = useAdministers();
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
@@ -940,8 +953,8 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
     sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const refused = refusedWay(plan.me);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
-  const forgets = noMachine ? "" : "Each machine forgets it. ";
   const hint = [
     mine,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
@@ -967,7 +980,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
             onSelect: () =>
               row.setRemoving({
                 title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
-                description: provider === "xai" ? `${forgets}Grok Build agents will need a Grok subscription or a new key.` : `${forgets}Agents on OpenAI run on their person's ChatGPT sign-in from their next start.`,
+                description: keyRemoved(provider, { noMachine, solo }),
                 action: "Remove",
                 onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
@@ -994,9 +1007,9 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
       onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
-          {plan.me?.runsOn.kind === "refused" && (connected || provider !== "xai") ? (
+          {refused !== null ? (
             <Notice tone="warning">
-              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+              <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />

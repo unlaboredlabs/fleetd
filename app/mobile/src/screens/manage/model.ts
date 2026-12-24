@@ -204,12 +204,12 @@ export interface DeleteWords {
 /**
  * The delete's confirm, the same for every project and in the desktop's own words (`deleteWords`): everything fleetd
  * keeps for it is erased, its folder too when ticked. Uncommitted changes it would lose are named apart (`unsaved`); the
- * confirm always asks for its name.
+ * confirm always asks for its name. `everyone`: who loses it, in a workspace of more than one person.
  */
-export const deleteWords = (p: ProjectSummary, settings: ProjectSettings, machine: string): DeleteWords => {
+export const deleteWords = (p: ProjectSummary, settings: ProjectSettings, machine: string, everyone?: string): DeleteWords => {
   const unsaved = (settings.worktrees?.worktrees ?? []).filter((w) => w.uncommitted).map((w) => w.branch ?? tilde(w.path));
   const path = tilde(settings.workspaceRoot);
-  const words = eraseWords(p.title, machine, path);
+  const words = eraseWords(p.title, machine, path, everyone);
   const label = words.folder.endsWith(`, ${path}`) ? words.folder.slice(0, -(path.length + 2)) : words.folder;
   return { title: `Delete ${p.title}?`, message: words.message, button: "Delete Bot", unsaved, folder: { label, path, note: words.folderNote } };
 };
