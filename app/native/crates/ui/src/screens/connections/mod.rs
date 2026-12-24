@@ -13,7 +13,7 @@ use rune::{Cx, El, TextEdit, Tx, WakeKey};
 
 use super::settings::parts::{Kept, Leaf};
 use super::settings::{self, Page, cloud};
-use super::{Part, part};
+use super::{Part, Screen, part};
 use crate::State as App;
 
 mod dialogs;
@@ -165,6 +165,11 @@ pub fn github(s: &App) -> Option<&GitHub> {
     s.screens.connections.github.last.as_ref()
 }
 
+/// Whether an install page was refused because the person's own GitHub has to be connected before it.
+pub(crate) fn sign_in_first(code: &str) -> bool {
+    matches!(code, "409" | "connect_first" | "github_connect_first")
+}
+
 /// Where an act stands: none is idle, `Some(None)` under way, else why it didn't happen.
 pub fn doing<'a>(s: &'a App, act: &Doing) -> Option<Option<&'a Trouble>> {
     s.screens.connections.doing.get(act).map(Option::as_ref)
@@ -175,7 +180,7 @@ fn busy(s: &App, act: &Doing) -> bool {
 }
 
 /// Begins an act the link answers with `Did`.
-fn begin(s: &mut App, act: Doing, ask: Ask) {
+pub(crate) fn begin(s: &mut App, act: Doing, ask: Ask) {
     mine(s).doing.insert(act, None);
     s.send(ask.into());
 }
@@ -206,6 +211,10 @@ fn wanted(s: &App) -> Vec<What> {
     } else if settings.open && settings.page == Page::Rules {
         out.extend([What::Servers, What::Tailnet]);
     } else if settings.open && settings.page == Page::Account {
+        out.push(What::GitHub);
+    }
+    // Get started asks for it too.
+    if s.screen == Screen::Start && cloud(s) && !out.contains(&What::GitHub) {
         out.push(What::GitHub);
     }
     out
@@ -703,6 +712,6 @@ fn did(s: &mut App, act: Doing, why: Option<Trouble>) {
 }
 
 /// Apps and servers have no page of Settings: `Place::Connections` opens their sheet.
-pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
-    super::settings::parts::to_come(cx)
+pub fn page(_: &App, _: &mut Cx<App>) -> Leaf {
+    super::settings::parts::leaf()
 }

@@ -19,7 +19,7 @@ pub(crate) use self::usage::model::ago;
 
 use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
-use link::model::{BotId, Trouble};
+use link::model::{BotId, Command, Trouble};
 use rune::{Cx, El, TextEdit, Tx, row, text, text_input};
 
 use super::Part;
@@ -273,8 +273,14 @@ fn done(s: &mut App, act: Act, why: Option<Trouble>) {
             type_in(mine, "");
         }
         (Act::Remove(id), Some(Over::Remove(on))) if id == on => mine.over = None,
-        (Act::Limit { .. }, Some(Over::Limit(_))) | (Act::Delete(_), Some(Over::Delete)) => {
+        (Act::Limit { .. }, Some(Over::Limit(_))) => mine.over = None,
+        // Its key opens nothing now: this app forgets it, as leaving it does.
+        (Act::Delete(_), _) => {
             mine.over = None;
+            let id = s.workspace.clone();
+            let name = s.workspaces.iter().find(|w| w.id == id).map_or("The workspace", |w| &w.name);
+            s.toast = Some(Toast::new(format!("{name} deleted"), ""));
+            s.send(Command::Remove(id));
         }
         (Act::Resume(_), _) => {
             s.toast = Some(Toast::new("Work goes on there", "").good());

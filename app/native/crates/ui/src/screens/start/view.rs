@@ -1,20 +1,21 @@
 //! How Get started looks: sign-in's column carried on, with the bot and the title where it left them, and the steps
 //! under them. The open step is the only filled surface.
 
+use link::calls::models::Company as Theirs;
 use link::calls::start::Company;
 use link::model::Bot;
 use rune::{Align, Cx, El, Icon, IntoTextStr, LineCap, Span, Tx, TxHandler, canvas, col, el, row, text, text_input};
 
-use super::model::{self, CompanyIs, Computer, Model, Run};
-use super::{Here, Owner, Pay, RepoIs, STEPS, Shown, StartIs, State, Step};
+use super::model::{self, Computer, Model, Run};
+use super::{Here, Owner, Pay, RepoIs, STEPS, Shown, StartIs, State, Step, Trip};
 use crate::State as App;
 use crate::face::{self, Look, Mood};
 use crate::glyph::{Glyph, glyph};
 use crate::icons::{self, icon};
-use crate::kit::menu::{Item, Menu, item};
 use crate::kit::{self, Kind, Selects};
 use crate::screens::admin::money::money;
 use crate::screens::newbot::merges_switch;
+use crate::screens::{connections, models};
 use crate::screens::settings::{self, Page};
 use crate::screens::{Place, go};
 use crate::shell;
@@ -84,13 +85,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Shown::Unsure => ("Get started".into(), None, unsure(s, cx, t), 1),
         Shown::Owner(o) => {
             let lead = (o.open() == Step::Repo).then_some("Pick a repo for your first bot to work on.");
-            let steps = STEPS.iter().map(|step| part(s, cx, t, &room, o, *step)).collect();
+            let mut steps = Vec::new();
+            for step in STEPS {
+                steps.push(part(s, cx, t, &room, o, step));
+            }
             ("Get started".into(), lead, steps, o.left())
         }
         Shown::Team => {
             let team = s.workspaces.iter().find(|w| w.id == s.workspace).map(|w| &*w.name);
             let title = team.map_or("Welcome".into(), |team| format!("Welcome to {team}"));
-            (title, None, vec![bots(s, cx, t, &room)], 0)
+            let github = github(s, cx, t, &room);
+            let left = usize::from(github.is_some() && super::account(s).is_none());
+            (title, None, [bots(s, cx, t, &room)].into_iter().chain(github).collect(), left)
         }
     };
     let mut big = theme::xl().strong();
@@ -99,7 +105,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let head = col()
         .w_full()
         .items_center()
-        .child(face::bot(cx, &look, mood(&shown), 64.0).a11y_hidden())
+        .child(face::bot(cx, &look, mood(&shown, s.screens.start.trip), 64.0).a11y_hidden())
         .child(text(title).font(big).color(t.text).role("heading").level(1).wrap().align(Align::Center).mt(16.0))
         .children(lead.map(|l| words(l, t.quiet).align(Align::Center).max_w(380.0).mt(8.0)));
     let (label, out): (_, fn(&mut App, &mut Tx)) = match left {
@@ -125,14 +131,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(page)
 }
 
-fn mood(shown: &Shown) -> Mood {
+fn mood(shown: &Shown, trip: Trip) -> Mood {
     let Shown::Owner(o) = shown else {
         return Mood::Idle;
     };
     match o.start {
         StartIs::Adding(..) => Mood::Working,
         StartIs::Pay(_) => Mood::Thinking,
-        _ if o.model.testing() => Mood::Thinking,
+        _ if o.model.testing() || trip != Trip::No => Mood::Thinking,
         _ if o.done(Step::Repo) && o.done(Step::Model) => Mood::Done,
         _ => Mood::Idle,
     }
@@ -202,7 +208,7 @@ fn unsure(s: &App, cx: &Cx<App>, t: &'static Theme) -> Vec<El> {
 }
 
 /// A step: open with its words and controls, else its title and what it ended on.
-fn part(s: &App, cx: &Cx<App>, t: &'static Theme, room: &Room, o: &Owner, step: Step) -> El {
+fn part(s: &App, cx: &mut Cx<App>, t: &'static Theme, room: &Room, o: &Owner, step: Step) -> El {
     let open = o.open() == step;
     let done = o.done(step);
     let (key, title) = match step {
@@ -292,14 +298,31 @@ fn repo(s: &App, cx: &Cx<App>, t: &'static Theme, o: &Owner) -> Vec<El> {
     let mine = &s.screens.start;
     let without = |s: &mut App, _: &mut Tx| super::pick(s, None);
     if o.repo == RepoIs::GitHub {
-        let says = "Choose on GitHub which repositories fleetd may work on.";
-        let connect = |s: &mut App, _: &mut Tx| super::to_settings(s, Page::Hosts);
-        let connect = kit::button(cx, "start.github", "Connect GitHub", Kind::Primary, connect);
-        let none = kit::button(cx, "start.without", "Start without a repo", Kind::Quiet, without);
-        let both = [connect.icon(&GITHUB).tall().build(), none.tall().build()];
-        return vec![words(says, t.quiet), line(both)];
+        let signed = super::account(s).is_some();
+        let says = match signed {
+            true => "Signed in to GitHub. No repositories connected.",
+            false => "Choose on GitHub which repositories fleetd may work on.",
+        };
+        let none = kit::button(cx, "start.without", "Start without a repo", Kind::Quiet, without).tall().build();
+        if mine.trip != Trip::No {
+            return at_github(cx, t, mine.trip, Some(none));
+        }
+        let label = if signed { "Choose repositories" } else { "Connect GitHub" };
+        let connect = |s: &mut App, _: &mut Tx| super::to_github(s, false);
+        let connect = kit::button(cx, "start.github", label, Kind::Primary, connect).icon(&GITHUB).tall();
+        let connect = connect.disabled(!settings::parts::live(s)).build();
+        let wrong = mine.trip_wrong.as_deref().map(|why| problem(t, why).key("start.github.wrong"));
+        return [words(says, t.quiet)].into_iter().chain(wrong).chain([line([connect, none])]).collect();
     }
-    let to_github = |label| link(cx, "start.choose", label, |s, _| super::to_settings(s, Page::Hosts));
+    // Which of them fleetd's app reaches.
+    let to_github = |label| {
+        if mine.trip != Trip::No {
+            return col().w_full().gap(8.0).children(at_github(cx, t, mine.trip, None));
+        }
+        let wrong = mine.trip_wrong.as_deref().map(|why| problem(t, why).key("start.github.wrong"));
+        let more = link(cx, "start.choose", label, |s, _| super::to_github(s, true));
+        col().w_full().gap(8.0).children(wrong).child(more)
+    };
     let mut out = Vec::new();
     let query = &mine.query.text;
     let repos = mine.repos.as_ref();
@@ -363,6 +386,25 @@ fn repo(s: &App, cx: &Cx<App>, t: &'static Theme, o: &Owner) -> Vec<El> {
     out
 }
 
+/// The trip to GitHub, which goes on in the browser.
+fn at_github(cx: &Cx<App>, t: &'static Theme, trip: Trip, or: Option<El>) -> Vec<El> {
+    let (says, label, key, press): (_, _, _, fn(&mut App, &mut Tx)) = match trip {
+        Trip::Repos { .. } => (
+            "Choose the repositories on GitHub, open in your browser, then come back here.",
+            "Open GitHub again",
+            "start.github.again",
+            |s, _| super::to_github(s, true),
+        ),
+        _ => (
+            "Waiting for GitHub. The sign-in is open in your browser.",
+            "Cancel",
+            "start.github.cancel",
+            |s, _| super::not_to_github(s),
+        ),
+    };
+    vec![waits(t, Glyph::Thinking, says), line([link(cx, key, label, press)].into_iter().chain(or))]
+}
+
 fn find(t: &'static Theme, query: &rune::TextEdit) -> El {
     let field = text_input(query, theme::md())
         .key(FIND)
@@ -390,68 +432,33 @@ fn find(t: &'static Theme, query: &rune::TextEdit) -> El {
 
 // The model.
 
-fn model(s: &App, cx: &Cx<App>, t: &'static Theme, m: &Model) -> Vec<El> {
-    let all = Company::ALL.into_iter().map(|c| company(s, cx, t, m, c));
-    let mut out = vec![col().w_full().children(all)];
+fn model(s: &App, cx: &mut Cx<App>, t: &'static Theme, m: &Model) -> Vec<El> {
+    let choose = models::Choose {
+        picked: m.connected().map(theirs),
+        run: |s, c| super::use_model(s, Some(ours(c))),
+        // A sign-in needs a computer to run on, and there is none before the payment; a key doesn't.
+        later: if m.later_ok { Some(|s, c| super::after(s, ours(c))) } else { None },
+    };
+    let mut out = vec![col().w_full().children(models::companies(s, cx, Some(choose)))];
     let connected = m.connected();
     if connected.is_some() || m.endpoint.is_some() {
         let go = move |s: &mut App, _: &mut Tx| super::use_model(s, connected);
         out.push(line([kit::button(cx, "start.model.go", "Continue", Kind::Primary, go).tall().build()]));
+    } else if m.later_ok {
+        let says = "To sign in with your plan, pick the company now: the sign-in comes after checkout. A key works at once.";
+        out.push(small(says, t.quiet));
     }
     out
 }
 
-fn company(s: &App, cx: &Cx<App>, t: &'static Theme, m: &Model, which: Company) -> El {
-    let name = model::name(which);
-    let key = format!("start.model.{}", which as usize);
-    let at = m.at(which);
-    let (says, color) = match at {
-        CompanyIs::Open => (None, t.quiet),
-        CompanyIs::Testing => (Some("Testing its key".to_string()), t.quiet),
-        CompanyIs::Refused(why) => (Some(why.clone()), t.danger),
-        CompanyIs::Done(what) => (Some(what.clone()), t.quiet),
-    };
-    let end = match at {
-        CompanyIs::Done(_) if m.connected() == Some(which) => {
-            let used = text("In use").font(theme::sm()).color(t.quiet);
-            row().items_center().gap(4.0).child(tick(t.success, 12.0)).child(used)
-        }
-        CompanyIs::Done(_) => {
-            let press = move |s: &mut App, _: &mut Tx| super::use_model(s, Some(which));
-            kit::button(cx, format!("{key}.use"), "Use", Kind::Secondary, press).build().label(format!("Use {name}"))
-        }
-        CompanyIs::Testing => glyph(t, Glyph::Thinking, name, 3.0),
-        CompanyIs::Refused(_) => {
-            let press = |s: &mut App, _: &mut Tx| super::to_settings(s, Page::Models);
-            kit::button(cx, format!("{key}.fix"), "Change key", Kind::Secondary, press).build()
-        }
-        CompanyIs::Open if m.later_ok => {
-            // A sign-in needs a computer to run on, and there is none before the payment; a key doesn't.
-            let under = key.clone();
-            let press = move |s: &mut App, _: &mut Tx| {
-                s.menu = Some(Menu::under(&under, name, move |_| later(which)));
-            };
-            let open = s.menu.as_ref().is_some_and(|m| m.is_at(&key));
-            kit::button(cx, key.clone(), "Connect", Kind::Secondary, press).build().expanded(open).label(format!("Connect {name}"))
-        }
-        CompanyIs::Open => {
-            let press = |s: &mut App, _: &mut Tx| super::to_settings(s, Page::Models);
-            let connect = kit::button(cx, key.clone(), "Connect", Kind::Secondary, press);
-            connect.build().label(format!("Connect {name}"))
-        }
-    };
-    let about = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(text(name).font(theme::md()).color(t.text))
-        .children(says.map(|w| small(w, color).wrap_anywhere()));
-    row().key(format!("{key}.row")).w_full().min_h(44.0).py(4.0).gap(12.0).items_center().child(about).child(end)
+/// The company as the page of models has it, and back.
+fn theirs(c: Company) -> Theirs {
+    Theirs::of(c.word()).unwrap_or(Theirs::Claude)
 }
 
-fn later(which: Company) -> Vec<Item> {
-    let plan = item("Sign in with your plan", move |s, _| super::after(s, which)).more("After checkout");
-    let key = item("Add the workspace's key", |s, _| super::to_settings(s, Page::Models)).more("In Settings");
-    vec![plan.into(), key.into()]
+fn ours(c: Theirs) -> Company {
+    let mut all = Company::ALL.into_iter();
+    all.find(|o| o.word() == c.id()).unwrap_or(Company::Claude)
 }
 
 // Start.
@@ -718,6 +725,39 @@ fn bots(s: &App, cx: &Cx<App>, t: &'static Theme, room: &Room) -> El {
         .fill(t.group)
         .child(row().w_full().h(52.0).items_center().child(title))
         .child(rows(all.chain(new)))
+}
+
+/// The person's own account on GitHub, where the bots work on repositories of it.
+fn github(s: &App, cx: &Cx<App>, t: &'static Theme, room: &Room) -> Option<El> {
+    let mine = &s.screens.start;
+    let hosted = mine.facts.fleet.iter().flat_map(|f| &f.bots).flat_map(|b| &b.repos).any(|r| r.key.is_some());
+    let app = connections::github(s).is_some_and(|g| g.app.is_some());
+    if !settings::cloud(s) || !hosted || !app {
+        return None;
+    }
+    let me = super::account(s);
+    let title = text("Connect GitHub").font(theme::md()).color(if me.is_some() { t.text } else { t.quiet });
+    let end = match (me, mine.trip) {
+        (Some(me), _) => {
+            let name = text(me.login.clone()).font(theme::md()).color(t.quiet).truncate();
+            row().min_w(0.0).items_center().gap(8.0).child(tick(t.success, 12.0)).child(name)
+        }
+        (None, Trip::No) => {
+            let press = |s: &mut App, _: &mut Tx| super::to_github(s, false);
+            let connect = kit::button(cx, "start.github", "Connect", Kind::Secondary, press).icon(&GITHUB);
+            connect.disabled(!settings::parts::live(s)).build().label("Connect GitHub")
+        }
+        (None, _) => {
+            let press = |s: &mut App, _: &mut Tx| super::not_to_github(s);
+            let waits = text("In your browser").font(theme::md()).color(t.quiet).role("status");
+            let cancel = kit::button(cx, "start.github.cancel", "Cancel", Kind::Link, press);
+            row().items_center().gap(8.0).child(waits).child(cancel.build())
+        }
+    };
+    let head = row().w_full().min_h(40.0).items_center().gap(12.0);
+    let head = head.child(title.role("heading").level(2).grow(1.0).min_w(0.0)).child(end);
+    let wrong = mine.trip_wrong.as_deref().map(|why| problem(t, why).key("start.github.wrong").pb(12.0));
+    Some(col().key("start.team.github").role("listitem").w_full().px(room.pad).child(head).children(wrong))
 }
 
 fn portrait(s: &App, t: &Theme, b: &Bot) -> El {
