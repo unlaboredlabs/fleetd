@@ -19,6 +19,7 @@ export type MacCheckId =
   | "gui_session"
   | "tools"
   | "keep_awake"
+  | "screen_saver"
   | "screen_lock"
   | "tailscale"
   | "standard_user"

@@ -132,6 +132,8 @@ const SEEDS: ReadonlyArray<readonly [tool: string, input: (mark: string, n: numb
   // relay. Its key is any 32 bytes, as an X25519 public key is.
   ["push_relay_set", () => ({ url: "" })],
   ["push_device_register", (mark, n) => ({ platform: "ios", token: `areas-${n}`, name: `${mark} phone ${n}`, publicKey: randomBytes(32).toString("base64") }), ["push_relay_set"]],
+  // A personal computer of the caller's own: its key is any 32-byte Ed25519 public key.
+  ["personal_computer_enable", (mark, n) => ({ name: `${mark} computer ${n}`, platform: "linux", pubKey: randomBytes(32).toString("base64") })],
 ];
 
 /** The tools whose seed `listed` can't make, with what it lacks: never called with a made-up input in its stead. */
@@ -153,7 +155,7 @@ const unseedable = (listed: ReadonlyArray<Tool>) =>
  * phone, the profile and the person and invite the seeds made, and a spare device of the caller's, made for
  * device_revoke.
  */
-const LAST = ["automation_delete", "push_device_remove", "profile_delete", "project_archive", "project_remove", "person_remove", "invite_revoke", "device_revoke", "machine_remove"];
+const LAST = ["automation_delete", "personal_computer_disable", "push_device_remove", "profile_delete", "project_archive", "project_remove", "person_remove", "invite_revoke", "device_revoke", "machine_remove"];
 
 /**
  * LAST's writes whose id is a number, which no read hands the suite as an id: each takes what a seed made from that

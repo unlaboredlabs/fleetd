@@ -46,6 +46,8 @@ export type DigestInput = {
   facts: Map<string, WorkstreamFacts>;
   /** The bot checks changes on screens before merge: its lead writes user steps into briefs (leads/steps.ts). */
   proofByUse?: boolean;
+  /** Personal computers enabled in this workspace (when at least one is enabled). */
+  personalComputer?: string;
 };
 
 /** The head's line while the bot checks changes on screens; without it a lead writes no steps. The sample bots are the ones
@@ -164,6 +166,7 @@ export function renderLeadDigest(input: DigestInput): string {
   if (input.idle !== undefined) head += `\n${input.idle}`;
   if (input.usage !== undefined) head += `\n${usageLine(input.projectRef.machineId, input.usage)}`;
   if (input.proofByUse === true) head += `\n${PROOF_LINE}`;
+  if (input.personalComputer !== undefined) head += `\n${input.personalComputer}`;
   const sections: Section[] = [
     section("Work", input.workstreams.map((w) => workstreamLines(w, input.facts.get(w.workstreamId))), 20, "older ones not shown", "\n"),
     section("Agents", input.tasks ?? [], 20, "`agents`", "\n"),
