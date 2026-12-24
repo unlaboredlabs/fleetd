@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/link", "crates/ui", "crates/app"]
+members = ["crates/link", "crates/ui", "crates/app", "bench/window", "bench/probe"]
+# `cargo build` and `cargo check` mean the app; the bench is named: -p bench-window.
+default-members = ["crates/link", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"

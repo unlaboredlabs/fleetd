@@ -1,0 +1,153 @@
+/**
+ * Start, memory, rest, keys, scrolling and a streaming answer, of the window under test and of the almost empty windows
+ * that are its floor: `bun bench/run.ts [--electron] [--rounds N] [--only <name>] [--json FILE]`, from app/native,
+ * after `cargo build --release -p bench-window -p probe`. On Linux it needs a display (xvfb-run) and the probe watches
+ * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
+ * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+interface Scene {
+  readonly name: string;
+  readonly program: string[];
+  readonly env: Record<string, string>;
+  /** The run with a reply streaming in: its extra environment, and seconds from its start until it surely streams. */
+  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly click?: string };
+  /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
+  readonly click?: string;
+  /** Folders whose files leave the system's cache for a cold start. */
+  readonly files: string[];
+}
+type Numbers = Record<string, number>;
+
+const root = path.resolve(import.meta.dir, "..");
+const release = path.join(root, "target/release");
+const desktop = path.resolve(root, "../desktop");
+const { values } = parseArgs({ options: { electron: { type: "boolean" }, rounds: { type: "string", default: "5" }, only: { type: "string" }, json: { type: "string" } } });
+const rounds = Number(values.rounds);
+
+const chat = { BENCH_CHAT: path.join(root, "bench/chat.txt") };
+const ours = (name: string, env: Record<string, string>, stream = false): Scene => ({
+  name,
+  program: [path.join(release, "bench-window")],
+  env,
+  files: [path.join(release, "bench-window")],
+  ...(stream ? { stream: { env: { BENCH_STREAM: "1" }, from: 5 } } : {}),
+});
+const scenes: Scene[] = [
+  ours("empty window", { BENCH_STEP: "empty" }),
+  ours("one line of text", { BENCH_STEP: "text" }),
+  ours("chat", chat, true),
+  ours("chat, drawn on the CPU only", { ...chat, RUNE_CPU_FIRST: "only" }, true),
+  ours("chat, drawn on the GPU only", { ...chat, RUNE_CPU_FIRST: "off" }, true),
+];
+const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
+if (values.electron === true) {
+  const dist = path.join(desktop, "node_modules/electron/dist");
+  scenes.push({
+    name: "today's app",
+    program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
+    env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
+    stream: { env: { FLEETD_FIXTURE: "stream-in-long" }, from: 9, click: "click:130,160" },
+    click: "click:130,210",
+    files: [dist, path.join(desktop, "out")],
+  });
+}
+
+/** Only what a window needs, never the caller's own variables. */
+const environment = (extra: Record<string, string>) => {
+  const env: Record<string, string> = { ...extra };
+  for (const key of ["HOME", "PATH", "USER", "TMPDIR", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+};
+
+const sh = async (cmd: string[], env?: Record<string, string>) => {
+  const run = Bun.spawn(cmd, { env: env ?? process.env, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code !== 0) throw new Error(`${path.basename(cmd[0] ?? "")} ended ${String(code)}: ${err.trim().split("\n").at(-1) ?? ""}`);
+  return out;
+};
+
+const probe = async (scene: Scene, parts: string[], env: Record<string, string> = {}): Promise<Numbers> =>
+  JSON.parse(await sh([path.join(release, "probe"), ...parts, "--", ...scene.program], environment({ ...scene.env, ...env })));
+
+/** Asks the system to forget the files' pages, as after a boot. Libraries other programs hold open stay. */
+const forget = (files: string[]) => sh(["sh", "-c", 'find "$@" -type f -exec dd of={} oflag=nocache conv=notrunc,fdatasync count=0 status=none \\;', "sh", ...files]);
+
+const median = (all: number[]) => all.toSorted((a, b) => a - b)[Math.floor(all.length / 2)] ?? Number.NaN;
+const middle = (all: Numbers[]): Numbers => Object.fromEntries(Object.keys(all[0] ?? {}).map((k) => [k, median(all.map((n) => n[k] ?? Number.NaN))]));
+const times = async (n: number, run: () => Promise<Numbers>) => {
+  const all: Numbers[] = [];
+  for (let i = 0; i < n; i++) all.push(await run());
+  return middle(all);
+};
+
+const linux = async (scene: Scene): Promise<Numbers> => {
+  // The first start of all fills caches of the program's own (shaders, fonts), so it isn't counted.
+  await probe(scene, ["start"]);
+  const warm = await times(rounds, () => probe(scene, ["start"]));
+  const cold = await times(3, async () => (await forget(scene.files), await probe(scene, ["start"])));
+  const click = scene.click === undefined ? [] : [scene.click];
+  const rest = await probe(scene, [...click, "rest"]);
+  const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
+  if (scene.stream === undefined) return all;
+  const { env, from, click: other } = scene.stream;
+  const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
+  const stream = await times(3, () => probe(scene, [...(other === undefined ? [] : [other]), `watch:${String(from)}:4`], env));
+  return { ...all, ...hands, ...stream };
+};
+
+const mac = async (scene: Scene): Promise<Numbers> => {
+  const once = async (rest: boolean): Promise<Numbers> => {
+    const app = Bun.spawn(scene.program, { env: environment({ ...scene.env, BENCH_MARKS: "1" }), stdout: "pipe", stderr: "ignore" });
+    try {
+      const marks: Numbers = {};
+      let said = "";
+      for await (const chunk of app.stdout) {
+        said += new TextDecoder().decode(chunk);
+        for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
+        if (Object.keys(marks).length > 0) break;
+      }
+      const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
+      if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
+      if (!rest) return { firstMs: shown };
+      await Bun.sleep(10_000);
+      const top = async () => {
+        const row = (await sh(["top", "-l", "1", "-pid", String(app.pid), "-stats", "pid,mem,time,idlew,csw"])).trim().split("\n").at(-1)?.trim().split(/\s+/u) ?? [];
+        const [, mem = "", time = "", idle = "", switches = ""] = row;
+        const unit = { K: 1 / 1024, M: 1, G: 1024 }[/[KMG]/u.exec(mem)?.[0] ?? "M"] ?? 1;
+        const [s = 0, m = 0, h = 0] = time.split(":").map(Number).reverse();
+        return { mb: Number.parseFloat(mem) * unit, cpu: (h * 3600 + m * 60 + s) * 1000, wakes: Number.parseInt(idle, 10), switches: Number.parseInt(switches, 10) };
+      };
+      const before = await top();
+      await Bun.sleep(10_000);
+      const after = await top();
+      return { firstMs: shown, pssMb: after.mb, restCpuMs: after.cpu - before.cpu, restWakes: after.wakes - before.wakes, restSwitches: after.switches - before.switches };
+    } finally {
+      app.kill();
+      await app.exited;
+    }
+  };
+  await once(false);
+  const start = await times(rounds, () => once(false));
+  return { ...(await once(true)), ...start };
+};
+
+const results: Record<string, Numbers | string> = {};
+for (const scene of scenes.filter((s) => values.only === undefined || s.name === values.only)) {
+  try {
+    results[scene.name] = await (process.platform === "darwin" ? mac(scene) : linux(scene));
+  } catch (e) {
+    results[scene.name] = String(e);
+  }
+  console.log(`${scene.name}: ${JSON.stringify(results[scene.name])}`);
+}
+rmSync(scratch, { recursive: true, force: true });
+if (values.json !== undefined) await Bun.write(values.json, `${JSON.stringify({ system: `${process.platform} ${process.arch}`, ...results }, null, 2)}\n`);
+if (Object.values(results).some((r) => typeof r === "string")) process.exitCode = 1;
