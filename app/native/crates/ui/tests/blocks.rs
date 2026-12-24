@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::blocks::{Ask, Heard, Link, Task, TaskState, Way};
-use link::calls::pulls;
+use link::calls::{agents, pulls};
 use link::json::Json;
 use link::model::{Author, Bot, BotId, Command, Event, Message, Part};
 use link::wire::Wire;
@@ -352,6 +352,68 @@ fn an_agents_card_follows_its_task() {
     }
     hears(&mut rt, Heard::Task("a".into(), Ok(None)));
     shows(&rt, "It’s no longer in this workspace.");
+}
+
+#[test]
+fn an_agent_at_work_shows_its_row_until_it_is_over() {
+    let agents = |state: &str| {
+        let lane = |id: &str, status: &str| {
+            format!(
+                r#"{{"laneId":"{id}","taskId":"{id}","role":"implementer","title":"Agent {id}","status":"{status}",
+                "threadRef":{{"machineId":"devbox","threadId":"t-{id}"}},"projectTitle":"Shop",
+                "projectRef":{{"machineId":"devbox","projectId":"shop"}}}}"#
+            )
+        };
+        let all = format!(
+            r#"{{"agents":[{},{}],"at":"2026-12-11T10:00:00.000Z"}}"#,
+            lane("a", state),
+            lane("b", "done")
+        );
+        let rows = agents::AgentsIn::wire(Json::parse_str(&all).unwrap())
+            .unwrap()
+            .agents;
+        let heard = agents::Heard::Agents {
+            of: None,
+            rows,
+            old: false,
+            ahead: 0,
+        };
+        Event::Heard(link::calls::Heard::Agents(heard))
+    };
+    let (mut rt, sent) = asked(
+        r#"[{"v":1,"kind":"agent","taskId":"a"},{"v":1,"kind":"agent","threadRef":{"machineId":"devbox","threadId":"t-b"}},
+        {"v":1,"kind":"agent","threadRef":{"machineId":"devbox","threadId":"t-c"}}]"#,
+    );
+    wants(&sent);
+    for state in ["queued", "waiting"] {
+        rt.update(|s, _| s.apply(agents(state)));
+        settle(&mut rt);
+        let all = texts(&rt);
+        let there = all.iter().filter(|t| *t == "Agent a").count();
+        assert_eq!(there, 2, "in the chat and in the panel: {all:#?}");
+        shows(
+            &rt,
+            if state == "queued" {
+                "waiting to start"
+            } else {
+                "waiting on you"
+            },
+        );
+        shows(&rt, "Agent b");
+        shows(&rt, "Finished.");
+        shows(&rt, "Not running now.");
+    }
+    assert!(
+        wants(&sent).is_empty(),
+        "nothing to ask while the list has it"
+    );
+    rt.update(|s, _| s.apply(agents("done")));
+    settle(&mut rt);
+    assert!(!texts(&rt).iter().any(|t| t == "Agent a"));
+    assert!(
+        matches!(&wants(&sent)[..], [Ask::Task(id)] if id == "a"),
+        "how it ended is read"
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@ use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 use super::pen::{Pen, long};
 use crate::State;
 use crate::screens::chat::markdown;
+use crate::kit::Selects;
 use crate::theme::{self, Theme, Weight, radius};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,7 +141,7 @@ pub fn draw(p: Pen, label: &str, columns: &[String], rows: &[Vec<Cell>], sortabl
     let header = columns.iter().enumerate().map(|(c, name)| {
         let words = text(name.clone()).font(theme::xs().medium()).color(t.quiet).nowrap();
         if !sortable || name.is_empty() {
-            return place(c, words.selectable(true), false);
+            return place(c, words.selects(t), false);
         }
         let on = sort.filter(|(k, _)| *k == c);
         let arrow = if on.is_some_and(|(_, down)| !down) { "↑" } else { "↓" };
@@ -177,8 +178,7 @@ pub fn draw(p: Pen, label: &str, columns: &[String], rows: &[Vec<Cell>], sortabl
     let lines = order.iter().enumerate().map(|(i, r)| {
         let cells = (0..n).map(|c| {
             let said = rows[*r].get(c).map_or("", |x| &x.said);
-            let words = text(said.to_string()).font(style(numbers[c])).color(t.text).selectable(true);
-            let words = words.selection_color(t.focus.alpha(0.24));
+            let words = text(said.to_string()).font(style(numbers[c])).color(t.text).selects(t);
             place(c, if c == 0 { words.wrap().min_w(0.0).grow(1.0) } else { words.nowrap() }, i == last)
         });
         row().role("row").children(cells.collect::<Vec<_>>())
@@ -215,8 +215,7 @@ pub fn plain(t: &Theme, id: &str, columns: &[String], rows: &[Vec<String>], wide
     let line = |cells: &[String], style: &dyn Fn(bool) -> TextStyle, ink, last: bool| {
         let cell = |c: usize| {
             let said = cells.get(c).map_or("", String::as_str);
-            let words = text(said.to_string()).font(style(numbers[c])).color(ink).selectable(true);
-            let words = words.selection_color(t.focus.alpha(0.24));
+            let words = text(said.to_string()).font(style(numbers[c])).color(ink).selects(t);
             let out = row().w(widths[c]).pt(4.0).pb(if last { 4.0 } else { 5.0 }).pr(PAD).items_start();
             let out = if last { out } else { out.border_sides([0.0, 0.0, 1.0, 0.0], t.hairline) };
             if numbers[c] { out.justify_end().child(words.nowrap()) } else { out.child(words.wrap().min_w(0.0).grow(1.0)) }

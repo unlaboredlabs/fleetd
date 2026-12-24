@@ -5,15 +5,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 
 use link::blocks::Block;
+use link::calls::agents::Agent;
 use link::calls::blocks::{Ask, Heard, Link, Task, TaskState, Way};
 use link::model::{Message, Trouble};
-use rune::{El, Tx, col, el, row, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::cards::card;
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{Button, Kind, Toast};
 use crate::screens::chat::Look;
+use crate::screens::panel;
 use crate::screens::pulls::{self, words};
 use crate::screens::{self, Place};
 use crate::theme::{self, Theme, Weight, radius};
@@ -99,7 +101,10 @@ pub fn seen(s: &App, m: &Message, l: &Look) -> u64 {
     for block in m.parts.iter().filter_map(|p| p.block.as_ref()) {
         match block {
             Block::Pr { repo, number, .. } => pull_says(s, repo, *number).hash(&mut h),
-            Block::Agent { id, thread } => agent_says(s, id, *thread).hash(&mut h),
+            Block::Agent { id, thread } => match at_work(s, id, *thread) {
+                Some(agent) => panel::agent_seen(s, agent, hub_clock(s, l)).hash(&mut h),
+                None => agent_says(s, id, *thread).hash(&mut h),
+            },
             Block::Preview { name, port, label } => {
                 preview_says(s, name, *port, label, l).hash(&mut h)
             }
@@ -277,10 +282,47 @@ pub fn pull(s: &App, id: &str, (repo, number, title, changes): Which, l: &Look) 
         )
 }
 
+fn at_work<'a>(s: &'a App, id: &str, thread: bool) -> Option<&'a Agent> {
+    let of = Some(id);
+    if thread {
+        panel::at_work(s, None, of)
+    } else {
+        panel::at_work(s, of, None)
+    }
+}
+
+/// What the hub's times are by.
+fn hub_clock(s: &App, l: &Look) -> i64 {
+    s.shell.now.unwrap_or(l.now + s.screens.panel.ahead)
+}
+
+/// While an agent on a card waits, how long it does goes on.
+pub fn minutes(s: &App, cx: &mut Cx<App>) {
+    let waits = |b: &Block| match b {
+        Block::Agent { id, thread } => {
+            at_work(s, id, *thread).is_some_and(|a| panel::line(s, &a.lane).since.is_some())
+        }
+        _ => false,
+    };
+    let mut parts = s.messages.iter().flat_map(|m| &m.parts);
+    if s.shell.now.is_none() && parts.any(|p| p.block.as_ref().is_some_and(waits)) {
+        let now = cx.unix_ms();
+        cx.wake_at_unix((now / 60_000 + 1) * 60_000);
+    }
+}
+
 /// Its title, and how it goes; nothing while that is read.
 fn agent_says(s: &App, id: &str, thread: bool) -> (Option<String>, &'static str) {
+    if thread {
+        let title = panel::of_thread(s, id).map(String::from);
+        let says = if title.is_some() {
+            "Finished."
+        } else {
+            "Not running now."
+        };
+        return (title, says);
+    }
     let task = match s.screens.blocks.live.tasks.get(id) {
-        _ if thread => return (None, "Not running now."),
         None => return (None, ""),
         Some(Err(())) => return (None, "Its state can’t be read now."),
         Some(Ok(None)) => return (None, "It’s no longer in this workspace."),
@@ -301,6 +343,18 @@ fn agent_says(s: &App, id: &str, thread: bool) -> (Option<String>, &'static str)
 
 pub fn agent(s: &App, id: &str, task: &str, thread: bool, l: &Look) -> El {
     let t = l.t;
+    if let Some(agent) = at_work(s, task, thread) {
+        let look = panel::Look {
+            t,
+            still: l.still,
+            now: hub_clock(s, l),
+            h24: l.h24,
+        };
+        // The row brings its own room: its words stand where the card's stand once it is over. Its key is its own, so
+        // that the card is new then, and asks.
+        let row = panel::agent_row(s, &look, agent);
+        return card(t).key(format!("{id}.live")).px(5.0).py(8.0).child(row);
+    }
     let (title, says) = agent_says(s, task, thread);
     let title = title.unwrap_or_else(|| "An agent".into());
     // The state's line stands while it is read: the card doesn't grow.

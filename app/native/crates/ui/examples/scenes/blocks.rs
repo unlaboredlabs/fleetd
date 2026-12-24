@@ -469,7 +469,7 @@ fn live(s: &State) -> Vec<Message> {
 /// Those answers come.
 fn answered(s: &mut State) {
     use link::calls::blocks::{Heard as Of, LinksOut, OpenOut, TaskOut, Way};
-    use link::calls::{Heard, pulls};
+    use link::calls::{Heard, agents, pulls};
     let calls = Json::parse_str(LIVE).and_then(|j| j.get("calls")?.items());
     for call in calls.unwrap() {
         let input = |name: &str| call.get("input").and_then(|i| i.get(name));
@@ -502,10 +502,20 @@ fn answered(s: &mut State) {
                 };
                 Heard::Blocks(Of::Task(word("taskId"), got))
             }
+            "agents_list" => {
+                let rows = output.and_then(agents::AgentsIn::wire).unwrap().agents;
+                Heard::Agents(agents::Heard::Agents {
+                    of: None,
+                    rows,
+                    old: false,
+                    ahead: 0,
+                })
+            }
             "share_links_list" => {
                 // Of a page whose card isn't on show yet they don't say that it ended.
                 let links = output.and_then(LinksOut::wire).unwrap().links;
-                fixture::then(Event::Heard(Heard::Blocks(Of::Links(links))));
+                let said = Event::Heard(Heard::Blocks(Of::Links(links)));
+                fixture::answers(vec![(100.0, said)]);
                 continue;
             }
             _ => {
