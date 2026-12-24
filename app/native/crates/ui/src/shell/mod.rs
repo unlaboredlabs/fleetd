@@ -16,6 +16,7 @@ use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 use crate::State;
 use crate::screens::{self, Screen};
 use crate::theme;
+pub(crate) use list::{bot_menu_under, mood};
 
 pub struct Shell {
     /// Put away, by ⌘B.

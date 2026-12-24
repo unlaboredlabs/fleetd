@@ -32,6 +32,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
 pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
+    theme::choose(s.shell.look);
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
@@ -53,7 +54,8 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     face::tick(now, tx);
     glyph::tick(now, tx);
-    kit::toast::tick(s, now, tx)
+    let chat = s.screens.chat.tick(now);
+    kit::toast::tick(s, now, tx) || chat
 }
 
 /// The time now, in ms since 1970.

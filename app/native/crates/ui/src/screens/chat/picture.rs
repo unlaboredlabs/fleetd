@@ -1,0 +1,134 @@
+//! Pictures in a message: their room is kept from the first frame, their bytes are asked for once they are in sight.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use link::model::{Command, Image, Message};
+use rune::{El, ImageCache, SurfaceFit, Tx, row, text};
+
+use super::Look;
+use crate::State;
+use crate::icons::{self, icon};
+use crate::theme::{Weight, radius};
+
+#[derive(Default)]
+pub struct Pictures {
+    cache: RefCell<Option<ImageCache>>,
+    /// Makes the view run once a picture is decoded, on a thread of its own.
+    pub waker: Option<rune::Waker>,
+    ready: HashMap<String, Result<rune::Image, ()>>,
+    asked: HashSet<String>,
+}
+
+impl Pictures {
+    pub(crate) fn came(&mut self, attachment: String, bytes: Vec<u8>) {
+        let waker = self.waker.clone();
+        let mut cache = self.cache.borrow_mut();
+        let cache = cache
+            .get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| std::sync::Arc::new(|| {}))));
+        // Twice the largest it is drawn at: sharp on every screen, and no more memory than that.
+        let image = cache.load_scaled(bytes, 480.0, 2.0);
+        self.ready.insert(attachment, Ok(image));
+    }
+
+    /// What of a message's pictures is here, for its row's memo.
+    pub(super) fn version(&self, m: &Message) -> u32 {
+        let of = |i: &Image| match self.ready.get(&i.attachment) {
+            Some(Ok(image)) => 1 + u32::from(image.is_ready()) + 2 * u32::from(image.error().is_some()),
+            Some(Err(())) => 5,
+            None => 0,
+        };
+        let blocks = m.parts.iter().filter_map(|p| match &p.block {
+            Some(link::model::Block::Image { image, .. }) => Some(image),
+            _ => None,
+        });
+        m.images
+            .iter()
+            .chain(blocks)
+            .fold(0, |sum: u32, i| sum.wrapping_mul(7) + of(i))
+    }
+}
+
+/// A picture alone is itself; several are one strip of even tiles.
+pub(super) fn strip(s: &State, images: &[Image], l: &Look) -> El {
+    if let [one] = images {
+        return alone(s, one, l, (360.0, 280.0), radius::SM);
+    }
+    let wide = l.wide.min(480.0);
+    let shown = images.len().min(4);
+    let each = (wide - 4.0 * (shown as f32 - 1.0)) / shown as f32;
+    let tiles = images[..shown].iter().enumerate().map(|(i, image)| {
+        let r = radius::SM;
+        let left = if i == 0 { r } else { 0.0 };
+        let right = if i + 1 == shown { r } else { 0.0 };
+        let more = images.len() - shown;
+        let tile = drawn(s, image, l, SurfaceFit::Fill)
+            .size(each, 128.0)
+            .corners([left, right, right, left]);
+        if i + 1 == shown && more > 0 {
+            tile.child(
+                row()
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .fill(rune::Color::BLACK.alpha(0.5))
+                    .child(
+                        text(format!("+{more}"))
+                            .font(rune::TextStyle::new(20.0, 400.0).strong())
+                            .color(rune::Color::WHITE),
+                    ),
+            )
+        } else {
+            tile
+        }
+    });
+    row()
+        .gap(4.0)
+        .role("group")
+        .label(format!("{} images", images.len()))
+        .children(tiles.collect::<Vec<_>>())
+}
+
+/// One picture within `most`, its own shape kept before it is here.
+pub(super) fn alone(s: &State, i: &Image, l: &Look, most: (f32, f32), round: f32) -> El {
+    let (w, h) = (i.width as f32, i.height as f32);
+    let (w, h) = if w > 0.0 && h > 0.0 {
+        let k = (most.0.min(l.wide) / w).min(most.1 / h).min(1.0);
+        ((w * k).round().max(48.0), (h * k).round().max(48.0))
+    } else {
+        (240.0, 140.0)
+    };
+    drawn(s, i, l, SurfaceFit::Fit).size(w, h).radius(round)
+}
+
+fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
+    let t = l.t;
+    let name = if i.name.is_empty() { "Image" } else { &i.name };
+    let key = format!("picture.{}", i.attachment);
+    let el = row()
+        .key(key)
+        .center()
+        .fill(t.bubble)
+        .border(1.0, t.border)
+        .clip_rounded(0.0)
+        .role("img")
+        .label(name.to_string());
+    let pictures = &s.screens.chat.pictures;
+    match pictures.ready.get(&i.attachment) {
+        Some(Ok(image)) if image.error().is_none() => el
+            .pixels_fit(image.pixels(), fit)
+            .cursor(rune::Cursor::ZoomIn),
+        Some(_) => el.child(icon(&icons::IMAGE_OFF, 16.0, t.quiet)),
+        None => {
+            let id = i.attachment.clone();
+            el.on_visible(move |s: &mut State, seen: bool, _: &mut Tx| {
+                if seen && s.screens.chat.pictures.asked.insert(id.clone()) {
+                    s.send(Command::Image {
+                        attachment: id.clone(),
+                    });
+                }
+            })
+        }
+    }
+}

@@ -1,0 +1,520 @@
+//! One message: who says it, what it answers, its bubbles and blocks, what stands beside them on hover.
+
+use link::model::{Author, Bot, Message, Part, Quote, Relay};
+use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
+
+use super::markdown;
+use super::prose::{self, Ink};
+use super::{Look, blocks, picture, reply};
+use crate::State;
+use crate::face::{self, Mood};
+use crate::icons::{self, icon};
+use crate::kit::{self, Item, Menu, item};
+use crate::theme::{self, QUICK, Theme, Weight, radius};
+use crate::words;
+
+/// Who a message is from, as its run opens.
+struct Who {
+    name: String,
+    face: El,
+}
+
+pub(super) fn face_of(l: &Look, bot: Option<&Bot>, mood: Mood, size: f32) -> El {
+    let look = bot.map_or_else(
+        || face::Look::new("", "", ""),
+        |b| face::Look::new(&b.id.to_string(), &b.color, &b.shape),
+    );
+    face::worn(l.t, &look, mood, size).a11y_hidden()
+}
+
+fn who(s: &State, m: &Message, l: &Look) -> Who {
+    if let Some(p) = &m.person {
+        return Who {
+            name: p.name.clone(),
+            face: kit::person(l.t, &p.name, 20.0),
+        };
+    }
+    let bot = s.bots.iter().find(|b| s.open.as_ref() == Some(&b.id));
+    let by = m.by.as_deref().filter(|_| m.author != Author::Lead);
+    Who {
+        name: by.map_or_else(|| bot.map_or(String::new(), |b| b.title.clone()), Into::into),
+        face: face_of(l, bot, Mood::Idle, 20.0),
+    }
+}
+
+/// What a screen reader says before a message's words.
+fn heard(s: &State, m: &Message, l: &Look) -> String {
+    let name = if m.mine { "You".into() } else { who(s, m, l).name };
+    format!("{name}, {}", words::clock(m.at, l.h24))
+}
+
+pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
+    let t = l.t;
+    let key = super::rows::key(m).to_string();
+    let mine = m.mine;
+    let mut out = col()
+        .w_full()
+        .gap(3.0)
+        .pt(if first { 16.0 } else { 3.0 })
+        .role("article")
+        .label(heard(s, m, l));
+    out = if mine { out.items_end() } else { out.items_start() };
+    if first && !mine {
+        let who = who(s, m, l);
+        out = out.child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .mb(1.0)
+                .child(who.face)
+                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate())
+                .a11y_hidden(),
+        );
+    }
+    if let Some(q) = &m.reply_to {
+        out = out.child(answers(t, q, mine, l.wide));
+    }
+    let whole;
+    let parts = if m.parts.is_empty() {
+        whole = [Part {
+            text: m.text.clone(),
+            ..Part::default()
+        }];
+        &whole[..]
+    } else {
+        &m.parts[..]
+    };
+    let shown: Vec<(usize, &Part)> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.block.is_some() || !p.text.trim().is_empty())
+        .collect();
+    for (n, (i, part)) in shown.iter().enumerate() {
+        let (top, last) = (n == 0 && first, n + 1 == shown.len());
+        if let Some(q) = &part.answers {
+            out = out.child(answers(t, q, mine, l.wide).mt(if n > 0 { 8.0 } else { 0.0 }));
+        }
+        let place = Place {
+            key: &key,
+            part: *i,
+            top,
+            end: last && end && m.images.is_empty() && m.files.is_empty(),
+            last,
+        };
+        out = out.child(line(s, m, part, &place, l));
+    }
+    if !m.images.is_empty() {
+        out = out.child(picture::strip(s, &m.images, l));
+    }
+    for f in &m.files {
+        out = out.child(blocks::chip(t, f));
+    }
+    if m.stopped {
+        out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
+    }
+    if let Some(why) = &m.failed {
+        out = out.child(unsent(t, &key, why));
+    }
+    out
+}
+
+struct Place<'a> {
+    key: &'a str,
+    part: usize,
+    top: bool,
+    end: bool,
+    last: bool,
+}
+
+/// A bubble or a block with what stands beside it.
+fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
+    let t = l.t;
+    let mine = m.mine;
+    let wide = part.block.as_ref().is_some_and(blocks::is_wide);
+    let most = if l.wide < 480.0 { l.wide } else { (l.wide * 0.86).floor() };
+    let body = match &part.block {
+        Some(block) => {
+            let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), m, l);
+            if wide { drawn.w(l.wide) } else { drawn.max_w(most) }
+        }
+        None => bubble(s, m, part, p, most, l),
+    };
+    let words = part.text.trim().to_string();
+    let quote = Quote {
+        id: m.id.clone(),
+        part: p.part as u32,
+        text: excerpt(&words),
+        by: None,
+    };
+    let key = format!("say.{}.{}", p.key, p.part);
+    let menu_quote = quote.clone();
+    let real = m.seq != 0;
+    let body = body
+        .key(key.clone())
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.focus)
+        .on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
+            let (words, quote) = (words.clone(), menu_quote.clone());
+            s.menu = Some(Menu::at(at, "Message", move |_| menu(&words, real.then_some(&quote))));
+        });
+    // Beside a wide block there is no room; its menu holds the same.
+    if wide || m.streaming {
+        return body;
+    }
+    let time = text(words::clock(m.at, l.h24))
+        .font(theme::xs().features("'tnum' 1"))
+        .color(t.quiet)
+        .nowrap();
+    let mut aside = row()
+        .items_center()
+        .gap(4.0)
+        .h(34.0)
+        .group_opacity(0.0, 1.0)
+        .hover_motion(QUICK, QUICK);
+    let answer = real.then(|| {
+        plain_icon(t, &format!("{key}.reply"), &icons::REPLY, "Reply")
+            .on_press(move |s: &mut State, tx: &mut Tx| reply(s, quote.clone(), tx))
+    });
+    aside = if mine {
+        aside.child(time.a11y_hidden()).children(answer)
+    } else {
+        aside.children(answer).child(time.a11y_hidden())
+    };
+    let mark = receipt(m, p, l);
+    let stamp = (!mine && p.last && m.took > 0).then(|| {
+        row().h(34.0).items_center().absolute(0.0, 0.0).child(
+            text(format!("Worked for {}", span(m.took)))
+                .font(theme::xs())
+                .color(t.faint)
+                .nowrap()
+                .group_opacity(1.0, 0.0)
+                .hover_motion(QUICK, QUICK),
+        )
+    });
+    let beside = row().children(stamp).child(aside);
+    let line = row().items_end().max_w_full().hover_group();
+    if mine {
+        line.child(beside.mr(4.0)).children(mark).child(body)
+    } else {
+        line.child(body).child(beside.ml(8.0))
+    }
+}
+
+/// The small round button of a line's own.
+pub(super) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
+    row()
+        .center()
+        .size(28.0, 28.0)
+        .radius(radius::SM)
+        .hover(t.hover)
+        .hover_motion(QUICK, QUICK)
+        .key(key.to_string())
+        .role("button")
+        .label(label.to_string())
+        .help(label.to_string())
+        .help_above()
+        .focusable(true)
+        .child(icon(glyph, 14.0, t.quiet))
+}
+
+/// Beside the last thing you sent: it goes, or the hub has it.
+fn receipt(m: &Message, p: &Place, l: &Look) -> Option<El> {
+    let t = l.t;
+    if !l.sent || m.failed.is_some() || !p.end {
+        return None;
+    }
+    let (color, says) = if m.seq == 0 {
+        (t.faint, "Sending")
+    } else {
+        (t.quiet, "Sent")
+    };
+    Some(
+        row()
+            .key("receipt")
+            .center()
+            .size(16.0, 16.0)
+            .mr(4.0)
+            .mb(12.0)
+            .help(says)
+            .label(says)
+            .child(icon(&icons::CHECK, 12.0, color)),
+    )
+}
+
+fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -> El {
+    let t = l.t;
+    if let Some(size) = only_emoji(&part.text) {
+        return row().py(2.0).child(
+            text(part.text.trim().to_string())
+                .font(rune::TextStyle::new(size, 400.0).lh(size * 1.25))
+                .color(t.text)
+                .selectable(true),
+        );
+    }
+    let flips = &s.screens.chat.flips;
+    let (ink, fill) = if m.mine {
+        (Ink::mine(t, flips), t.accent_deep)
+    } else {
+        (Ink::page(t, flips), t.bubble)
+    };
+    let (big, small) = (radius::BUBBLE, radius::RUN);
+    let top = if p.top { big } else { small };
+    let foot = if p.end { big } else { small };
+    let corners = if m.mine {
+        [big, top, foot, big]
+    } else {
+        [top, big, big, foot]
+    };
+    let read = markdown::read(&part.text);
+    col()
+        .max_w(most)
+        .px(14.0)
+        .py(9.0)
+        .corners(corners)
+        .fill(fill)
+        .child(prose::blocks(ink, &format!("{}.{}.", p.key, p.part), &read, theme::body()))
+}
+
+/// One to three emoji by themselves are drawn large.
+fn only_emoji(words: &str) -> Option<f32> {
+    let words = words.trim();
+    if words.is_empty() || words.len() > 100 {
+        return None;
+    }
+    let mut count = 0;
+    let mut joined = false;
+    for c in words.chars() {
+        match u32::from(c) {
+            0x200d => joined = true,
+            0xfe0f | 0x20e3 | 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f => {}
+            0x1f1e6..=0x1f1ff => count += 1,
+            0x1f000..=0x1faff | 0x2600..=0x27bf | 0x2b00..=0x2bff | 0x2300..=0x23ff => {
+                count += if joined { 0 } else { 2 };
+                joined = false;
+            }
+            _ if c.is_whitespace() => {}
+            _ => return None,
+        }
+    }
+    (count > 0 && count <= 6).then_some(32.0)
+}
+
+/// What a message answers, over it: a line of its words.
+fn answers(t: &Theme, q: &Quote, mine: bool, wide: f32) -> El {
+    let words = row()
+        .gap(4.0)
+        .children(q.by.as_ref().map(|by| {
+            text(by.clone())
+                .font(rune::TextStyle::new(12.0, 500.0).lh(16.0))
+                .color(t.quiet)
+                .nowrap()
+        }))
+        .child(
+            text(q.text.replace('\n', " "))
+                .font(rune::TextStyle::new(12.0, 400.0).lh(16.0))
+                .color(t.quiet)
+                .truncate()
+                .min_w(0.0),
+        );
+    let id = q.id.clone();
+    let line = words
+        .max_w((wide * 0.76).floor())
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label(format!("In answer to: {}", q.text))
+        .on_press(move |s: &mut State, tx: &mut Tx| super::show(s, &id, tx));
+    if mine {
+        line.pr(8.0).mr(8.0).border_sides([0.0, 2.0, 0.0, 0.0], t.border)
+    } else {
+        line.pl(8.0).border_sides([0.0, 0.0, 0.0, 2.0], t.border)
+    }
+}
+
+fn unsent(t: &'static Theme, key: &str, why: &str) -> El {
+    let act = |label: &'static str, name: &str, run: fn(&mut State, &str, &mut Tx)| {
+        let id = key.to_string();
+        rich(label, vec![Span::new(0, label.len()).underline(t.text)])
+            .font(theme::xs())
+            .color(t.text)
+            .role("button")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .key(format!("{name}.{key}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| run(s, &id, tx))
+    };
+    row()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text(format!("Not sent: {why}"))
+                .font(theme::xs())
+                .color(t.danger),
+        )
+        .child(act("Try again", "again", super::again))
+        .child(act("Edit", "edit", super::take_back))
+}
+
+pub(super) fn menu(words: &str, quote: Option<&Quote>) -> Vec<Item> {
+    let mut items = Vec::new();
+    if !words.is_empty() {
+        let (plain, source) = (plain(words), words.to_string());
+        items.push(
+            item("Copy text", move |_, tx| tx.copy(plain.clone()))
+                .icon(&icons::COPY)
+                .into(),
+        );
+        items.push(item("Copy as Markdown", move |_, tx| tx.copy(source.clone())).into());
+    }
+    if let Some(quote) = quote.cloned() {
+        if !items.is_empty() {
+            items.push(Item::Line);
+        }
+        items.push(
+            item("Reply", move |s, tx| reply(s, quote.clone(), tx))
+                .icon(&icons::REPLY)
+                .into(),
+        );
+    }
+    items
+}
+
+/// The words as they read, without their Markdown.
+fn plain(words: &str) -> String {
+    use markdown::Block;
+    fn put(out: &mut String, blocks: &[Block], lead: &str) {
+        for (i, b) in blocks.iter().enumerate() {
+            if i > 0 && lead.is_empty() {
+                out.push('\n');
+            }
+            match b {
+                Block::Para(w) | Block::Head(w) => *out += &format!("{}\n", w.text),
+                Block::Code { code, .. } => *out += &format!("{code}\n"),
+                Block::Quote(inner) => put(out, inner, lead),
+                Block::Rule => out.push('\n'),
+                Block::List { from, items } => {
+                    for (n, item) in items.iter().enumerate() {
+                        let mark = from.map_or("•".into(), |f| format!("{}.", f + n as u64));
+                        *out += &format!("{lead}{mark} ");
+                        put(out, &item.blocks, &format!("{lead}  "));
+                    }
+                }
+                Block::Table { head, rows, .. } => {
+                    for line in std::iter::once(head).chain(rows) {
+                        let cells: Vec<_> = line.iter().map(|w| w.text.as_str()).collect();
+                        *out += &format!("{}\n", cells.join("\t"));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    put(&mut out, &markdown::read(words), "");
+    out.trim_end().to_string()
+}
+
+/// The first words of a bubble, for the one that answers it.
+fn excerpt(words: &str) -> String {
+    let line = plain(words);
+    let line = line.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut out: String = line.chars().take(140).collect();
+    if out.len() < line.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// "4s", "3m 20s", "1h 5m".
+pub(super) fn span(ms: i64) -> String {
+    let s = (ms + 500) / 1000;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{}s", s.max(1)),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h {m}m"),
+    }
+}
+
+/// Texts between two bots' leads: one quiet line, its words under it once pressed.
+pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
+    let t = l.t;
+    let m = &all[0];
+    let name = m.by.clone().unwrap_or_default();
+    let bot = s.bots.iter().find(|b| b.title == name);
+    let says = match (all.len(), m.relay) {
+        (1, Some(Relay::To)) => "Message to".into(),
+        (1, _) => "Message from".into(),
+        (n, _) => format!("{n} messages with"),
+    };
+    let key = super::rows::key(m).to_string();
+    let open = s.screens.chat.flips.contains(&key);
+    let mut label = row()
+        .items_center()
+        .gap(4.0)
+        .px(10.0)
+        .py(3.0)
+        .radius(radius::SM)
+        .hover(t.hover)
+        .hover_motion(QUICK, QUICK)
+        .role("button")
+        .focusable(true)
+        .expanded(open)
+        .label(format!("{says} {name}"))
+        .key(format!("relay.{key}"));
+    let quiet = |words: String| text(words).font(theme::xs().medium()).color(t.quiet).nowrap();
+    label = label
+        .child(quiet(says))
+        .child(face_of(l, bot, Mood::Idle, 16.0))
+        .child(quiet(name))
+        .on_press(move |s: &mut State, _: &mut Tx| s.screens.chat.flip(&key));
+    let body = open.then(|| {
+        let mut list = col().w_full().max_w(560.0).mt(6.0).gap(6.0);
+        for m in all {
+            let read = markdown::read(&m.text);
+            let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
+            let head = format!("{head} {}", words::clock(m.at, l.h24));
+            list = list.child(
+                col()
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .gap(4.0)
+                    .radius(radius::MD)
+                    .fill(t.hover)
+                    .child(text(head).font(theme::xs()).color(t.faint))
+                    .child(prose::blocks(Ink::page(t, &s.screens.chat.flips), &m.id, &read, theme::md())),
+            );
+        }
+        list
+    });
+    col()
+        .w_full()
+        .items_center()
+        .pt(if first { 16.0 } else { 2.0 })
+        .child(label)
+        .children(body)
+}
+
+/// A line of the hub's own, centred and quiet.
+pub fn event(m: &Message, l: &Look) -> El {
+    let t = l.t;
+    row()
+        .w_full()
+        .pt(16.0)
+        .justify_center()
+        .gap(8.0)
+        .child(
+            text(m.text.clone())
+                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
+                .color(t.quiet)
+                .wrap()
+                .selectable(true)
+                .max_w(480.0),
+        )
+        .child(
+            text(words::clock(m.at, l.h24))
+                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))
+                .color(t.faint)
+                .nowrap(),
+        )
+}

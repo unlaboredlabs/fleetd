@@ -2,6 +2,8 @@
 
 use rune::{Cx, El, col, text};
 
+use crate::theme;
+
 pub mod cards;
 
 macro_rules! screens {
@@ -55,8 +57,9 @@ screens! {
 }
 
 /// A screen that isn't built yet says so.
-fn missing(name: &str) -> El {
-    col().w_full().h_full().center().child(text(format!(
-        "{name} isn't in this app yet. Open it in fleetd."
-    )))
+fn missing(cx: &Cx<crate::State>, name: &str) -> El {
+    let t = theme::of(cx);
+    let says = format!("{name} isn't in this app yet. Open it in fleetd.");
+    let says = text(says).font(theme::md()).color(t.quiet);
+    col().w_full().h_full().center().child(says)
 }

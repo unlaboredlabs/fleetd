@@ -317,6 +317,22 @@ fn you(s: &State) -> Vec<Item> {
         "Report a problem…",
         &icons::MESSAGE_SQUARE_WARNING,
     ));
+    // Where no menu bar shows Help, all of it is here.
+    if !cfg!(target_os = "macos") {
+        out.extend(at(Command::RevealLogs, "Reveal logs", &icons::FILE_TEXT));
+        out.extend(at(
+            Command::CopyDiagnostics,
+            "Copy diagnostics",
+            &icons::COPY,
+        ));
+        out.push(Item::Line);
+        out.extend(at(
+            Command::CheckForUpdates,
+            "Check for updates…",
+            &icons::DOWNLOAD,
+        ));
+        out.extend(at(Command::About, "About fleetd native", &icons::INFO));
+    }
     out
 }
 

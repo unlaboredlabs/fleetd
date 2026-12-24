@@ -4,6 +4,6 @@ use rune::{Cx, El};
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, _: &mut Cx<crate::State>) -> El {
-    super::missing("Find anything")
+pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
+    super::missing(cx, "Find anything")
 }
