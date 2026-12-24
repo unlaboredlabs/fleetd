@@ -19,6 +19,8 @@ pub enum Row {
     Event(usize),
     /// A question to answer, a command to approve: a row of its own, in no run.
     Card(usize),
+    /// A screen that waits for me, by its place in the open chat's asks.
+    Screen(usize),
     Message {
         at: usize,
         /// Opens its run: it names its writer, when that isn't you.
@@ -125,6 +127,32 @@ pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool,
     rows
 }
 
+/// Each screen's card, by when it asked (`times`, the oldest first): before the lines over the first message after it,
+/// or at the end. One from before the oldest message loaded waits for its page, while there is one (`more`).
+pub fn with_screens(rows: &mut Vec<Row>, messages: &[Message], times: &[i64], more: bool) {
+    // Each row's next message: its own, or the one a day or "New" stands over.
+    let mut ahead = None;
+    let mut before = vec![None; rows.len()];
+    for (i, row) in rows.iter().enumerate().rev() {
+        match row {
+            Row::Event(at) | Row::Card(at) | Row::Message { at, .. } | Row::Relays { from: at, .. } => ahead = Some(*at),
+            Row::Top | Row::Wake | Row::New | Row::Stamp(_) | Row::Gap(_) | Row::Screen(_) => {}
+        }
+        if *row != Row::Wake {
+            before[i] = ahead;
+        }
+    }
+    let end = rows.len() - usize::from(rows.last() == Some(&Row::Wake));
+    for (i, time) in times.iter().enumerate().rev() {
+        // Never over what stands at the very top.
+        let at = (1..end).find(|&r| before[r].is_some_and(|m: usize| messages[m].at > *time));
+        let oldest = at.and_then(|r| before[r]) == Some(0);
+        if !(oldest && more) {
+            rows.insert(at.unwrap_or(end), Row::Screen(i));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use link::calls::approvals::Item;
@@ -217,5 +245,29 @@ mod tests {
                 message(5, true, true),
             ]
         );
+    }
+
+    #[test]
+    fn a_screens_card_stands_where_it_asked() {
+        let said = |id: &str, at: i64| Message {
+            id: id.into(),
+            at,
+            ..Message::default()
+        };
+        let all = [said("a", 10_000), said("b", 20_000)];
+        let place = |times: &[i64], more: bool| {
+            let mut rows = derive(&all, None, &[], true, false);
+            with_screens(&mut rows, &all, times, more);
+            rows.iter().map(|r| match r {
+                Row::Screen(i) => format!("screen {i}"),
+                Row::Message { at, .. } => all[*at].id.clone(),
+                Row::Wake => "wake".into(),
+                _ => "-".into(),
+            }).collect::<Vec<_>>().join(" ")
+        };
+        // Before the oldest one's day, between the two, and at the end, over the sign that the bot works.
+        assert_eq!(place(&[5_000, 15_000, 25_000, 26_000], false), "- screen 0 - a screen 1 b screen 2 screen 3 wake");
+        // It may belong further back.
+        assert_eq!(place(&[5_000], true), "- - a b wake");
     }
 }

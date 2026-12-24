@@ -190,6 +190,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .h_full()
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
+    let live = crate::screens::sessions::live(s, cx);
     let waiting = waiting::pill(s, cx, l);
     let agents = if bot.simple { None } else { panel::pill(s, cx, l.wide, waiting.is_some()) };
     let band = row()
@@ -201,6 +202,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .gap(8.0)
         .pb(8.0)
         .children(agents)
+        .children(live)
         .children(waiting)
         .children(latest(s, t));
     col()
