@@ -83,17 +83,47 @@ fi
 
 // Stop even while gh is opening the PR, before the host's listing catches up. The
 // writer's worktree is fixed even for gh -R from elsewhere or with an explicit --head.
-const openingPr = `opening_pr() {
-  [ "\${FLEETD_WRITER:-}" = 1 ] || return 1
-  for command in pr create; do
-    while [ "$#" -gt 0 ]; do
-      case "$1" in -R|--repo) shift 2 ;; --repo=*|-R?*) shift ;; *) break ;; esac
-    done
-    case "$command/$1" in pr/pr|create/create|create/new) ;; *) return 1 ;; esac
+const openingPr = `guard_api() {
+  # Hold every API call. Only a recognizable opening leaves a permanent mark.
+  guard=read
+  pulls= post= method= input= graphql=
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    # Short flags can be grouped after -i (include response headers).
+    case "$arg" in -i?*) arg=-\${arg#-i} ;; esac
+    case "$arg" in
+      *createPullRequest*) guard=open; return 0 ;;
+      */pulls|*/pulls/|*/pulls[?]*) pulls=1 ;;
+      graphql|*/graphql) graphql=1 ;;
+      -X|--method) method=$2; shift ;;
+      -X?*) method=\${arg#-X} ;;
+      --method=*) method=\${arg#--method=} ;;
+      --input|--input=*|*query=@*) input=1; post=1 ;;
+      -f*|-F*|--field|--field=*|--raw-field|--raw-field=*) post=1 ;;
+    esac
     shift
   done
-  for arg do case "$arg" in --help|-h|--dry-run) return 1 ;; esac; done
-  return 0
+  case "\${method#=}" in [Pp][Oo][Ss][Tt]) post=1 ;; "") ;; *) post= ;; esac
+  if [ -n "$pulls" ] && [ -n "$post" ]; then guard=open
+  elif [ -n "$graphql" ] && [ -n "$input" ]; then guard=unknown
+  fi
+}
+opening_pr() {
+  [ "\${FLEETD_WRITER:-}" = 1 ] || return 1
+  # gh accepts flags before and between its command words.
+  pr= api= opening= preview=
+  for arg do
+    case "$arg" in
+      api) api=1 ;;
+      pr) pr=1 ;;
+      create|new) opening=$pr ;;
+      --help|-h|--dry-run) preview=1 ;;
+    esac
+  done
+  if [ -n "$opening" ] && [ -z "$preview" ]; then guard=open
+  elif [ -n "$api" ]; then guard_api "$@"
+  else return 1
+  fi
 }
 if opening_pr "$@"; then
   dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
@@ -107,12 +137,13 @@ if opening_pr "$@"; then
     sleep 1
     tries=$((tries - 1))
   done
-  if [ -n "$busy" ]; then
+  if [ -n "$busy" ] && [ "$guard" != read ]; then
     echo "fleetd: an automatic push is still running. Please try again." >&2
     status=1
   else
-    "$real" "$@" && exit 0
+    "$real" "$@"
     status=$?
+    if [ "$status" = 0 ] && [ "$guard" = open ]; then exit 0; fi
   fi
   rm -f "$mark"
   rmdir "$dir/fleetd-pr" 2>/dev/null || true

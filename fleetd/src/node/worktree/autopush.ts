@@ -83,16 +83,15 @@ export async function pushTaskBranch(cwd: string, taskBranch: string, token?: st
   }
 
   try {
-    if (!await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
-    // Announce the push where gh runs before the last check for an opening PR.
-    // Either it sees our mark and waits, or we see its mark and skip the push.
+    // Include the lookup in the wait. An API call can otherwise open a PR and
+    // remove its temporary mark between an empty lookup and the push.
     const name = `fleetd-pushing-${crypto.randomUUID()}`;
     const mark = join(gitDir, name);
     const inBox = `g=$(git -C ${q(cwd)} rev-parse --absolute-git-dir) || exit 1\n`;
     try {
       if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && [ ! -e "$g/fleetd-pr" ]`, {}, 10);
       else writeFileSync(mark, "");
-      if (inProgressOp(gitDir)) return "skipped";
+      if (inProgressOp(gitDir) || !await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
       await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
       return "pushed";
     } finally {

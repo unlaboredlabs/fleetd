@@ -16,11 +16,14 @@ import { type HostApi, UNSUPPORTED } from "../src/hub/train/host_api.ts";
 import { Locks } from "../src/hub/train/mutex.ts";
 import { agentTools, answerLine, type LeadSocketHooks, keptOut } from "../src/node/lead/channel.ts";
 import { overLimits } from "../src/node/runner/antigravity_spec.ts";
+import { SessionService } from "../src/node/sessions/index.ts";
+import { pushTaskBranch } from "../src/node/worktree/autopush.ts";
 import * as git from "../src/node/worktree/index.ts";
 import type { Change, ProjectRepo, Task } from "../src/shared/contracts.ts";
 import { gitTools } from "../src/shared/git_agent.ts";
 import { hostOf, prUrl, repoKeyOf } from "../src/shared/git_host.ts";
 import { tempHome } from "./helpers.ts";
+import { gitRepo, hubCalls, sessionConfig, until } from "./node/session-kit.ts";
 import { Kit, PROJECT } from "./train_kit.ts";
 import { SPREAD } from "../src/hub/train/budget.ts";
 import { POLL_EVERY_MS } from "../src/hub/tasks/ci_rules.ts";
@@ -117,13 +120,57 @@ test("a real worktree push opens one attributed PR, links it to this writer and 
   } finally { home.done(); }
 });
 
+test("a lost pushed-head reply resumes backups, even if a lost resume needs a fresh launch", async () => {
+  const home = tempHome();
+  const service = await SessionService.start(sessionConfig(home.dir));
+  const { ok } = hubCalls(() => service);
+  try {
+    const root = join(home.dir, "repo"), remote = join(home.dir, "remote");
+    gitRepo(root);
+    await git.git(home.dir, ["init", "--bare", remote]);
+    await git.git(root, ["remote", "add", "origin", remote]);
+    await git.git(root, ["push", "origin", "main"]);
+    await ok("project_upsert", { projectId: "p", title: "shop", workspaceRoot: root });
+    const launch = async (sessionId: string, fromSession?: string) => {
+      const { summary } = await ok("launch", {
+        sessionId, projectId: "p", runtimeMode: "full-access", role: "worker", prompt: "write", runId: "start",
+        workspace: { type: "worktree", baseRef: "main", branch, stopAutoPush: false, fromSession },
+        gitTools: { host: "origin", access: "write" },
+      });
+      await until("first turn", () => service.store.session(sessionId)?.summary.latestRun?.status === "completed");
+      return summary.worktreePath;
+    };
+    const sessionId = "writer", path = await launch(sessionId);
+    const commit = (msg: string) => git.git(path, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", msg]);
+    await commit("checked");
+    await git.git(path, ["push", "origin", branch]);
+    const f = fixture(origin);
+    let checks = 0;
+    f.host.pullsFor = async () => { checks++; return []; };
+    f.ports.pushed = async () => { await ok("changes", { sessionId, pushed: true }); return undefined; };
+    f.ports.resumeAutoPush = async resumeAutoPush => { await ok("changes", { sessionId, resumeAutoPush }); };
+    await expect(f.call(open)).rejects.toThrow("pushed worktree");
+    expect(checks).toBe(1);
+    expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(false);
+    f.ports.resumeAutoPush = async () => {};
+    await expect(f.call(open)).rejects.toThrow("pushed worktree");
+    expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(true);
+    expect(await launch("replacement", sessionId)).toBe(path);
+    const stopAutoPush = service.store.session("replacement")?.local.stopAutoPush;
+    expect(stopAutoPush).toBe(false);
+    await commit("next");
+    expect(await pushTaskBranch(path, branch, undefined, service.gitTools("replacement"), { stopAutoPush })).toBe("pushed");
+  } finally { await service.stopAll(); home.done(); }
+}, 30_000);
+
 for (const repo of [cafe, origin]) {
-  test.each(["none", "wrong part", "closed", "unknown"])(`${hostOf(repo).name} rechecks a refused open before resuming backups (%s)`, async result => {
+  test.each(["none", "wrong part", "timeout", "closed", "unknown"])(`${hostOf(repo).name} rechecks a refused open before resuming backups (%s)`, async result => {
     const f = fixture(repo);
     const resumed: string[] = [];
     const checked: string[] = [];
     f.ports.resumeAutoPush = async b => { resumed.push(b); };
     f.host.openPull = async () => { throw new Error("no such base"); };
+    if (result === "timeout") f.ports.pushed = async () => { throw new Error("timeout"); };
     f.ports.host = () => ({
       ...f.host,
       pullsFor: async (name, b, state) => {
@@ -135,7 +182,7 @@ for (const repo of [cafe, origin]) {
     if (result === "wrong part") await expect(f.call({ ...open, branch: branch + "-1" })).rejects.toThrow("pushed worktree");
     else await expect(f.call({ ...open, base: "missing" })).rejects.toThrow(hostOf(repo).name);
     expect(checked).toEqual([repo, branch, "all"]);
-    expect(resumed).toEqual(result === "none" || result === "wrong part" ? [branch] : []);
+    expect(resumed).toEqual(result === "closed" || result === "unknown" ? [] : [branch]);
   });
 }
 

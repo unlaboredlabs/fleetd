@@ -101,14 +101,15 @@ async function open(task: Task, repo: string, starter: string | undefined, input
   if (!branch || !title?.trim() || !body?.trim() || input.url) throw invalid("Give branch, title and body. Leave out url.");
   if (!task.branch || !(branch === task.branch || (branch.startsWith(task.branch + "-") && /^[1-9]\d*$/.test(branch.slice(task.branch.length + 1))))) throw pushFirst();
   // All parts share a checkout. Asking for a part while on the assigned branch can pause that branch.
-  return ports.locks.of(repo + ":" + task.branch).run(async () => {
+  const assigned = task.branch;
+  return ports.locks.of(repo + ":" + assigned).run(async () => {
     const host = ports.host(repo);
-    const pushed = await ports.pushed();
-    if (!pushed) throw pushFirst();
     const draft = input.draft ?? false;
+    let pushed: Awaited<ReturnType<Ports["pushed"]>>;
     let base: string, number: number | undefined;
     try {
-      if (pushed.branch !== branch || await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
+      pushed = await ports.pushed();
+      if (!pushed || pushed.branch !== branch || await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
       base = input.base ?? await host.defaultBranch(repo);
       number = await host.openPullFor(repo, branch);
       if (number === undefined) {
@@ -116,10 +117,9 @@ async function open(task: Task, repo: string, starter: string | undefined, input
         number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
       }
     } catch (error) {
-      // The node paused pushes before giving us the head. Under this branch's lock,
-      // resume only on positive evidence that even a lost reply left no PR.
-      if (pushed.branch === task.branch && (await host.pullsFor(repo, pushed.branch, "all").catch(() => undefined))?.length === 0)
-        await ports.resumeAutoPush(pushed.branch);
+      // The node may have paused the assigned branch even if its reply never arrived.
+      if ((!pushed || pushed.branch === assigned) && (await host.pullsFor(repo, assigned, "all").catch(() => undefined))?.length === 0)
+        await ports.resumeAutoPush(assigned);
       throw error;
     }
     const url = prUrl(repo, number);

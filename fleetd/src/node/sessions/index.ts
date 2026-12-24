@@ -2120,7 +2120,7 @@ export class SessionService {
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
         ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
-        ...(ws.type === "worktree" && { stopAutoPush: taken?.local.stopAutoPush || ws.stopAutoPush }),
+        ...(ws.type === "worktree" && { stopAutoPush: ws.stopAutoPush }),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",

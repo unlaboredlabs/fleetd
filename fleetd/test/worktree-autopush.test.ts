@@ -75,7 +75,12 @@ ${reply}
     }
   });
 
-  for (const args of [["pr", "create"], ["pr", "new"], ["pr", "--repo", "example/widgets", "create"], ["-Rexample/widgets", "pr", "create"]]) {
+  for (const args of [
+    ["pr", "create"], ["pr", "new"], ["pr", "--repo", "example/widgets", "create"], ["-Rexample/widgets", "pr", "create"],
+    ["pr", "--head", "fleetd/task-opening", "create"], ["-X", "POST", "api", "repos/example/widgets/pulls"],
+    ["api", "-XPOST", "repos/example/widgets/pulls"], ["api", "/repos/example/widgets/pulls", "--field=title=test"],
+    ["api", "graphql", "-f", "query=mutation { createPullRequest(input: $input) { clientMutationId } }"],
+  ]) {
     test(`the first tick after gh ${args.join(" ")} skips the new commit`, async () => {
       const { bare, work } = await initRepoWithBareRemote();
       const branch = "fleetd/task-opening";
@@ -87,7 +92,7 @@ ${reply}
       writeFileSync(join(dir, "gh"), '#!/bin/sh\n[ -d "$(git rev-parse --absolute-git-dir)/fleetd-pr" ] && echo opened\n', { mode: 0o755 });
       const env = { PATH: `${dir}:/usr/bin:/bin`, FLEETD_WRITER: "1" };
       addToPath(dir, env, join(dir, "unused"), []);
-      const result = Bun.spawnSync(["gh", ...args, "--head", branch], { cwd: work, env });
+      const result = Bun.spawnSync(["gh", ...args, ...(args.includes("pr") && !args.includes("--head") ? ["--head", branch] : [])], { cwd: work, env });
       expect(result.stdout.toString()).toBe("opened\n");
       await git(work, ["commit", "--allow-empty", "-m", "unfinished"]);
       await pushTaskBranch(work, branch);
@@ -111,8 +116,13 @@ ${reply}
     // The receive hook holds the push open until gh returns. Speed up the wrapper's bounded wait.
     script(join(dir, "sleep"), `echo waited >>"${dir}/waited"`);
     script(join(bare, "hooks/pre-receive"), `unset $(git rev-parse --local-env-vars)
-PATH="${env.PATH}" FLEETD_WRITER=1 FLEETD_WRITER_CWD="${writer}" gh pr --repo example/widgets create --head ${branch} 2>"${dir}/error"
-echo $? >"${dir}/status"`);
+export PATH="${env.PATH}" FLEETD_WRITER=1 FLEETD_WRITER_CWD="${writer}"
+gh pr --repo example/widgets create --head ${branch} 2>"${dir}/error"
+echo $? >"${dir}/status"
+gh api -X POST repos/example/widgets/pulls -f title=test -f head=${branch} -f base=main 2>>"${dir}/error"
+echo $? >>"${dir}/status"
+gh api graphql -f 'query=mutation { createPullRequest(input: $input) { clientMutationId } }' 2>>"${dir}/error"
+echo $? >>"${dir}/status"`);
     const box: BoxFs = {
       async run({ argv, env }) {
         const result = Bun.spawnSync(argv, { env: { ...env, GIT_DIR: join(writer, ".git"), GIT_WORK_TREE: writer } });
@@ -123,7 +133,7 @@ echo $? >"${dir}/status"`);
     await git(work, ["commit", "--allow-empty", "-m", "unfinished"]);
     expect(await pushTaskBranch(work, branch, undefined, undefined, { box: hosted ? box : undefined })).toBe("pushed");
     expect(existsSync(join(dir, "opened"))).toBe(false);
-    expect(readFileSync(join(dir, "status"), "utf8").trim()).toBe("1");
+    expect(readFileSync(join(dir, "status"), "utf8").trim()).toBe("1\n1\n1");
     expect(readFileSync(join(dir, "error"), "utf8")).toContain("try again");
     expect(readFileSync(join(dir, "waited"), "utf8")).toContain("waited");
     const old = join(writer, ".git/fleetd-pushing-crashed");
@@ -131,6 +141,31 @@ echo $? >"${dir}/status"`);
     utimesSync(old, 1, 1);
     expect(Bun.spawnSync(["gh", "pr", "create"], { cwd: writer, env }).exitCode).toBe(0);
     expect(readFileSync(join(dir, "opened"), "utf8").trim()).toBe("unfinished");
+  });
+
+  test("gh api holds pushes for the call, lets reads through a busy push and clears temporary marks", async () => {
+    const { work } = await initRepoWithBareRemote();
+    const dir = tempDir("gh-");
+    const busy = join(work, ".git/fleetd-pushing-test");
+    const mark = join(work, ".git/fleetd-pr");
+    writeFileSync(busy, "");
+    writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+[ -d "${mark}" ] || exit 5
+[ "$2" != -X ] || exit 4
+`, { mode: 0o755 });
+    const env = { PATH: `${dir}:/usr/bin:/bin`, FLEETD_WRITER: "1", FLEETD_WRITER_CWD: work };
+    addToPath(dir, env, join(dir, "unused"), []);
+    const api = (...args: string[]) => Bun.spawnSync(["gh", "api", ...args], { cwd: dir, env }).exitCode;
+    expect(api("repos/example/widgets/pulls")).toBe(0);
+    expect(api("--method=GET", "repos/example/widgets/pulls", "-f", "state=open")).toBe(0);
+    expect(api("graphql", "-f", "query={viewer{login}}")).toBe(0);
+    expect(api("graphql", "--input", "-")).toBe(1);
+    expect(existsSync(mark)).toBe(false);
+    rmSync(busy);
+    expect(api("-X", "POST", "repos/example/widgets/pulls")).toBe(4);
+    expect(api("repos/example/widgets/pulls/3/comments", "-f", "body=reply")).toBe(0);
+    expect(existsSync(mark)).toBe(false);
   });
 
   test("a failed gh create and help leave automatic pushes enabled", async () => {
