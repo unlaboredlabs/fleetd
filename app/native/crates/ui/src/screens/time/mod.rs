@@ -1,9 +1,21 @@
+//! Where agents' time went, for all work or one piece of it.
+
+use link::calls::time::Heard;
 use rune::{Cx, El};
 
-/// What this screen keeps while it is open.
+use super::Part;
+use crate::State as App;
+
 #[derive(Default)]
 pub struct State {}
 
-pub fn view(_: &crate::State, cx: &mut Cx<crate::State>) -> El {
-    super::missing(cx, "Time")
+impl Part for State {}
+
+/// What the link says.
+pub(crate) fn heard(_: &mut App, heard: Heard) {
+    match heard {}
+}
+
+pub fn view(_: &App, cx: &mut Cx<App>) -> El {
+    super::missing(cx, "Agent time")
 }

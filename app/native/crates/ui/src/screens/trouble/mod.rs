@@ -48,6 +48,10 @@ pub struct State {
     restart: Option<Restart>,
 }
 
+impl super::Part for State {
+    const PER_WORKSPACE: bool = false;
+}
+
 /// What the link says, before `State::apply` changes the rest.
 pub fn heard(s: &mut App, event: &Event) {
     let Event::Conn(conn) = event else { return };

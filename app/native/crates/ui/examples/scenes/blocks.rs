@@ -339,7 +339,116 @@ fn png(seed: u8) -> Vec<u8> {
     out
 }
 
+const FOUND: &str = "Found it. The gift card came off *before* the tax was worked out, so the total and the receipt \
+disagreed by a few cents, and the payment was refused.\n\n```ts\nconst due = total(cart) - giftCard.balance;\n\n\
+// Never below zero: a card may hold more than the cart costs.\nreturn { due: Math.max(0, due), currency };\n```\n\n\
+Two old tests had the wrong total written down. I changed those too.";
+
+/// A morning's work, all of it made up: the picture to show people.
+fn story() -> State {
+    let mut s = chat(|s| {
+        let merged = says(
+            s,
+            2,
+            "Merged, and the live checkout takes gift cards again.",
+        );
+        vec![
+            mine(
+                s,
+                14,
+                "Checkout refuses carts with a gift card. Can you look?",
+            ),
+            says(s, 13, FOUND),
+            sends(
+                s,
+                9,
+                vec![Block::Pr {
+                    repo: "acme/storefront".into(),
+                    number: 42,
+                    title: "Take the gift card off after tax".into(),
+                    state: "merged".into(),
+                }],
+            ),
+            mine(s, 8, "Nice. Ship it once the tests pass"),
+            merged,
+        ]
+    });
+    let now = s.shell.now.unwrap_or(0);
+    let open = s.open.clone().unwrap_or_default();
+    let bot = |i: i64, title: &str, shape: &str, color: &str, says: &str| Bot {
+        id: match title {
+            "Storefront" => open.clone(),
+            _ => BotId {
+                machine: "devbox".into(),
+                project: title.into(),
+            },
+        },
+        title: title.into(),
+        shape: shape.into(),
+        color: color.into(),
+        preview: says.into(),
+        at: now - i * 60_000,
+        ..Bot::default()
+    };
+    let mut bots = vec![
+        bot(
+            2,
+            "Storefront",
+            "ghost",
+            "purple",
+            "Merged, and the live checkout takes gift cards again.",
+        ),
+        bot(6, "Mobile app", "kitty", "teal", "Working…"),
+        bot(
+            21,
+            "Billing",
+            "toast",
+            "amber",
+            "Invoices for March went out",
+        ),
+        bot(
+            48,
+            "Docs",
+            "bunny",
+            "pink",
+            "The setup guide has pictures now",
+        ),
+        bot(
+            95,
+            "Support",
+            "pebble",
+            "green",
+            "Four questions answered, one for you",
+        ),
+        bot(
+            190,
+            "Research",
+            "ghost",
+            "blue",
+            "Three sources read, one still open",
+        ),
+    ];
+    bots[1].working = true;
+    bots[4].unread = 1;
+    s.apply(Event::Workspaces {
+        all: vec![Workspace {
+            id: "acme".into(),
+            name: "Acme".into(),
+            ..Workspace::default()
+        }],
+        current: "acme".into(),
+        me: Person {
+            id: "sam".into(),
+            name: "Sam Reed".into(),
+            picture: None,
+        },
+    });
+    s.apply(Event::Bots(bots));
+    s
+}
+
 pub const ALL: &[crate::Scene] = &[
+    ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
     ("cards", |s| *s = chat(cards)),
     ("charts", |s| {

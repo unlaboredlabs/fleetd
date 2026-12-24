@@ -6,9 +6,15 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
+<meta name="google-site-verification" content="rFNhecAqxm29jLl8GHnYRf-LZvSoNGZ2mdv--oaWvN4" />
+<meta name="msvalidate.01" content="B0CEA38FEF3F45BF825A04C47E42F8F6" />
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#121212">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/hero/back.webp" as="image" media="(min-width:681px)" fetchpriority="high">
+<link rel="preload" href="/hero/fold-wide-closed.webp" as="image" media="(min-width:681px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
+<link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <script>
 // Light or Dark, from the footer's switch; Dark until the reader picks Light. Kept under the docs' own key (Starlight's
 // starlight-theme: "light", "dark", or empty for its Auto), so the choice carries over between this page and /docs;
@@ -32,10 +38,10 @@
   apply();
 })();
 </script>
-<title>fleetd: a software factory on your own machines</title>
-<meta name="description" content="fleetd is a software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
-<meta property="og:title" content="fleetd: a software factory on your own machines">
-<meta property="og:description" content="A software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
+<title>fleetd: an open-source software factory for coding agents</title>
+<meta name="description" content="Tell one lead agent what you want. It runs Claude Code, Codex and Antigravity agents in parallel on your machines, reviews and tests changes, and prepares pull requests.">
+<meta property="og:title" content="fleetd: an open-source software factory for coding agents">
+<meta property="og:description" content="Tell one lead agent what you want. It runs Claude Code, Codex and Antigravity agents in parallel on your machines, reviews and tests changes, and prepares pull requests.">
 <link rel="canonical" href="https://fleetd.sh/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="fleetd">
@@ -47,7 +53,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","legalName":"Unlabored Labs, Inc.","url":"https://fleetd.sh/","logo":"https://fleetd.sh/apple-touch-icon.png","email":"support@fleetd.dev","sameAs":["https://github.com/unlaboredlabs/fleetd"]},
+{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/","logo":"https://fleetd.sh/apple-touch-icon.png","sameAs":["https://github.com/unlaboredlabs/fleetd"]},
+{"@type":"WebSite","name":"fleetd","url":"https://fleetd.sh/","publisher":{"@id":"https://fleetd.sh/#org"}},
 {"@type":"SoftwareApplication","name":"fleetd","url":"https://fleetd.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@id":"https://fleetd.sh/#org"},"image":"https://fleetd.sh/card.jpg","description":"A software factory: one lead agent for the whole team, which runs coding agents on your own machines or fleetd's computers and readies checked pull requests, or merges them."}
 ]}
 </script>
@@ -55,10 +62,6 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/fleetd.txt" title="fleetd.sh as plain text">
-<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/hero/back.webp" as="image" media="(min-width:681px)" fetchpriority="high">
-<link rel="preload" href="/hero/fold-wide-closed.webp" as="image" media="(min-width:681px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
-<link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <style>
 @font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:400 700;font-display:swap}
 @font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
@@ -176,6 +179,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .sec p{margin-top:16px;color:var(--grey);max-width:25em;text-wrap:pretty}
 .sec .more{display:inline-block;margin-top:14px;font-size:14px;color:var(--grey)}
 .sec .more:hover{color:var(--ink)}
+.sec .more+.more{display:block;width:fit-content;margin-top:8px}
 /* the last section has words, not a clip: the two ways to run fleetd side by side, each a name, a price and a sentence */
 .ways{display:grid;grid-template-columns:1fr 1fr;gap:clamp(32px,4vw,56px);margin-top:6px}
 .ways>div{padding-bottom:4px}
@@ -227,7 +231,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
    iPhone), where each change got to under it, and the lead's one answer. As written here it is the end of the story, so
    it reads whole with motion off; the script plays how it got there. Every piece is HTML, so it is sharp at any size. */
 .fac{padding-top:0;padding-bottom:clamp(64px,7.5vw,120px)}
-.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:700px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
+.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:780px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
+.fac .ours{margin-top:.8em;color:var(--grey)}
 /* The app's own colours, as its chat and its panels wear them (app/desktop's ui/tokens.css). */
 .loop{--bub:#1c1d21;--you:#e3e5e8;--on-you:#0b0d10;--tx:#ecedf0;--q:#9a9fa8;--no:#6b7079;--pn:#17181b;--bar:#202126;--edge:rgba(255,255,255,.09);--lnk:#74a6ff;--ok:#5fc487;--warn:#e2a945;--add:#132a1c;--del:#33191a;--gone:#f2847f;--kw:#d7a0d9;--fn:#c4b4f7;--pun:#ababa5;--under:0 20px 40px -24px rgba(0,0,0,.95);--rim:#46474c;
   position:relative;display:grid;grid-template-columns:392px minmax(0,1fr) 254px;grid-template-rows:auto auto auto 1fr;column-gap:24px;margin:clamp(36px,3.6vw,52px) 0 0;color:var(--tx);font-size:15px;line-height:20px;letter-spacing:-.01em}
@@ -619,7 +624,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
      the asking to the answer, in the app's own pieces and the showcase's sample data (site/README.md). -->
 <section class="w fac" aria-labelledby="fac">
   <h2 class="say" id="fac">What is a software factory?</h2>
-  <p>You tell a lead agent what you want, and it hands the work to agents that write the code in parallel. After review and tests, you merge the changes yourself or turn on “Let fleetd merge” to have it merge for you.</p>
+  <p>A software factory is a system of AI coding agents that turns a request into working software. People decide what to build. A lead agent splits up the work, other agents write the code in parallel, and every change is reviewed and tested before it merges.</p>
+  <p class="ours">fleetd is an open source one. It runs Claude Code, Codex and Antigravity on your own machines, and you merge the changes yourself or turn on “Let fleetd merge”.</p>
   <figure class="loop" id="loop" role="img" aria-label="In the fleetd app. You ask: “Let shoppers save their cart and pick it up on the web or the iPhone app.” The lead answers: “On it, in three parts, each with its own writer: carts saved per shopper, the web cart, and the iPhone app’s cart.” Three agents work at the same time. One changes src/cart/api.ts, where the review finds that a stale sign-in showed another shopper’s cart, and it is fixed. One brings the saved cart back on the web and checks it in a browser. One brings it back in the iPhone app and checks it on an iPhone. Each change passes its 6 checks, is approved by 3 reviewers and merges as #231, #232 and #233. Then the lead says: “Saved carts are live. They now follow shoppers between the web and the iPhone app.”">
     <div class="ask msg">Let shoppers save their cart and pick it up on the web or the iPhone app.</div>
     <div class="lead reply"><svg class="kit" viewBox="10 9 80 80"><path fill="#d8622a" d="M50 26C56 26 60 25.5 63.5 24.5C66.5 20 69 13.5 73 13C76.5 12.5 77.5 16 77.8 20C78.2 25 78.3 28 79.5 33C84 45 85.5 64 80 74C75 83 63 85 50 85C37 85 25 83 20 74C14.5 64 16 45 20.5 33C21.7 28 21.8 25 22.2 20C22.5 16 23.5 12.5 27 13C31 13.5 33.5 20 36.5 24.5C40 25.5 44 26 50 26Z"/><g class="eyes" fill="#fffaf6"><ellipse cx="37.2" cy="58.5" rx="5" ry="7.6" transform="rotate(6 37.2 58.5)"/><ellipse cx="62.8" cy="58.5" rx="5" ry="7.6" transform="rotate(-6 62.8 58.5)"/></g></svg><div class="msg">On it, in three parts, each with its own writer: carts saved per shopper, the web cart, and the iPhone app’s cart.</div></div>
@@ -733,7 +739,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
       </div>
       <div class="cmp-who">
         <div class="cmp-only"><span class="m-ic m-ic-fl"><svg width="23.5" height="23.5" aria-hidden="true"><use href="#c-fleetd"/></svg></span><span>Only fleetd</span></div>
-        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin,</span></span><span class="m-app"><span class="m-ic"><svg class="on-light" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy,</span></span><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— merge, no undo</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.3" height="12.9" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor</span></span><span class="cmp-pnote">— reviews only</span></div></div></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin,</span></span><span class="m-app"><span class="m-ic"><svg width="8.6" height="12.9" fill="currentColor" style="color:light-dark(#282423,#fff)" aria-hidden="true"><use href="#c-conductor"/></svg></span><span class="m-name">Conductor,</span></span><span class="m-app"><span class="m-ic"><svg class="on-light" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy,</span></span><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— merge, no undo</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.3" height="12.9" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor</span></span><span class="cmp-pnote">— reviews only</span></div></div></div>
       </div>
     </li>
     <li class="cmp-row">
@@ -792,7 +798,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     </li>
   </ol>
 
-  <p class="cmp-note">Checked against each product’s docs in December 2026.</p>
+  <p class="cmp-note">Checked against each product’s docs in December 2026. Coming from Conductor? See the <a href="/conductor-alternatives">Conductor alternatives</a>.</p>
 </section>
 
 <!-- What fleetd is: one lead for the whole team. -->
@@ -807,8 +813,9 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   <div>
     <div class="who"><span class="pb" data-bot="done"></span></div>
     <h2 id="lead">Ask the lead; it readies or merges the PRs</h2>
-    <p>The lead splits your request between agents, each PR gets its own reviewer, and the merge train keeps them up to date and ready to merge.</p>
+    <p>The lead splits your request between coding agents that work in parallel, each in its own git worktree. Each PR gets its own reviewer, and the merge train keeps them up to date and ready to merge.</p>
     <a class="more" href="/docs/merge-train">Merge train</a>
+    <a class="more" href="/run-multiple-claude-code-agents">Running multiple Claude Code agents</a>
   </div>
   <figure class="shot" data-clip="lead">
     <picture>
@@ -873,7 +880,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w sec" aria-labelledby="models">
   <div>
     <h2 id="models">Bring the models you already pay for</h2>
-    <p>Agents run on your own subscription or API key, and fleetd doesn’t resell model usage.</p>
+    <p>fleetd runs Claude Code, Codex and Antigravity on your own subscription or API key, and doesn’t resell model usage.</p>
   </div>
   <div>
     <table class="models">
@@ -1663,5 +1670,6 @@ var fleetdMedia={};
   else addEventListener("DOMContentLoaded", startBots, { once: true });
 })();
 </script>
+<script src="/visit.js" defer></script>
 </body>
 </html>

@@ -1,21 +1,26 @@
 /**
- * Start, memory, rest, keys, scrolling and a streaming answer, of the window under test and of the almost empty windows
+ * Start, memory, rest, keys, scrolling and a chat with its bot at work, of the window under test and of the almost empty windows
  * that are its floor: `bun bench/run.ts [--electron] [--rounds N] [--only <name>] [--json FILE]`, from app/native,
  * after `cargo build --release -p bench-window -p probe`. On Linux it needs a display (xvfb-run) and the probe watches
  * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
  * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { answers } from "./answers";
 
 interface Scene {
   readonly name: string;
   readonly program: string[];
   readonly env: Record<string, string>;
-  /** The run with a reply streaming in: its extra environment, and seconds from its start until it surely streams. */
-  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly click?: string };
+  /**
+   * The run of a long chat whose bot is at work, then answers: seconds from the start, 3 s each, while only its signs
+   * move (`working`), while a whole answer comes every second (`answers`), and while words grow in one, which only the
+   * bench's own window draws (`stream`).
+   */
+  readonly live?: { readonly env: Record<string, string>; readonly clicks?: string[]; readonly program?: string[]; readonly watch: Record<string, number> };
   /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
   readonly click?: string;
   /** Folders whose files leave the system's cache for a cold start. */
@@ -29,13 +34,16 @@ const desktop = path.resolve(root, "../desktop");
 const { values } = parseArgs({ options: { electron: { type: "boolean" }, rounds: { type: "string", default: "5" }, only: { type: "string" }, json: { type: "string" } } });
 const rounds = Number(values.rounds);
 
+const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
+const fixture = path.join(scratch, "answers.json");
+
 const chat = { BENCH_CHAT: path.join(root, "bench/chat.txt") };
 const ours = (name: string, env: Record<string, string>, stream = false): Scene => ({
   name,
   program: [path.join(release, "bench-window")],
   env,
   files: [path.join(release, "bench-window")],
-  ...(stream ? { stream: { env: { BENCH_STREAM: "1" }, from: 5 } } : {}),
+  ...(stream ? { live: { env: { BENCH_STREAM: "1" }, watch: { stream: 5 } } } : {}),
 });
 const scenes: Scene[] = [
   ours("empty window", { BENCH_STEP: "empty" }),
@@ -44,14 +52,21 @@ const scenes: Scene[] = [
   ours("chat, drawn on the CPU only", { ...chat, RUNE_CPU_FIRST: "only" }, true),
   ours("chat, drawn on the GPU only", { ...chat, RUNE_CPU_FIRST: "off" }, true),
 ];
-const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
+// The interface itself, fed the fixtures by its own scenes: `cargo build --release -p ui --example scenes`.
+const look = path.join(release, "examples/scenes");
+if (existsSync(look)) {
+  const program = (scene: string) => [look, "--scene", scene, "--size", "1400x900"];
+  scenes.push({ name: "fleetd's list and chat", program: program("long"), env: {}, files: [look], live: { program: program("answers"), env: { FLEETD_FIXTURE: fixture }, watch: { working: 4, answers: 10.5 } } });
+}
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");
   scenes.push({
     name: "today's app",
     program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
     env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
-    stream: { env: { FLEETD_FIXTURE: "stream-in-long" }, from: 9, click: "click:130,160" },
+    // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest, and
+    // `end` to what stands under it.
+    live: { env: { FLEETD_FIXTURE: fixture }, clicks: ["click:130,160", "click:666,817", "end"], watch: { working: 12, answers: 20.5 } },
     click: "click:130,210",
     files: [dist, path.join(desktop, "out")],
   });
@@ -74,7 +89,7 @@ const sh = async (cmd: string[], env?: Record<string, string>) => {
   return out;
 };
 
-const probe = async (scene: Scene, parts: string[], env: Record<string, string> = {}): Promise<Numbers> =>
+const probe = async (scene: Pick<Scene, "program" | "env">, parts: string[], env: Record<string, string> = {}): Promise<Numbers> =>
   JSON.parse(await sh([path.join(release, "probe"), ...parts, "--", ...scene.program], environment({ ...scene.env, ...env })));
 
 /** Asks the system to forget the files' pages, as after a boot. Libraries other programs hold open stay. */
@@ -89,6 +104,8 @@ const times = async (n: number, run: () => Promise<Numbers>) => {
 };
 
 const linux = async (scene: Scene): Promise<Numbers> => {
+  // Made from a fixture that today's app writes when it is built, so only for a scene that shows it.
+  if (scene.live?.env["FLEETD_FIXTURE"] === fixture && !existsSync(fixture)) await answers(fixture);
   // The first start of all fills caches of the program's own (shaders, fonts), so it isn't counted.
   await probe(scene, ["start"]);
   const warm = await times(rounds, () => probe(scene, ["start"]));
@@ -96,11 +113,12 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   const click = scene.click === undefined ? [] : [scene.click];
   const rest = await probe(scene, [...click, "rest"]);
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
-  if (scene.stream === undefined) return all;
-  const { env, from, click: other } = scene.stream;
+  if (scene.live === undefined) return all;
+  const { env, watch, clicks = [], program = scene.program } = scene.live;
+  const parts = Object.entries(watch).map(([what, from]) => `watch:${String(from)}:3:${what}`);
   const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
-  const stream = await times(3, () => probe(scene, [...(other === undefined ? [] : [other]), `watch:${String(from)}:4`], env));
-  return { ...all, ...hands, ...stream };
+  const live = await times(3, () => probe({ ...scene, program }, [...clicks, ...parts], env));
+  return { ...all, ...hands, ...live };
 };
 
 const mac = async (scene: Scene): Promise<Numbers> => {

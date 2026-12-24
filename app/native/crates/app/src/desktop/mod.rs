@@ -62,6 +62,19 @@ impl Desk {
             self.look = look;
         }
     }
+
+    /// Whether the system is to be given this menu, as it has another or none.
+    fn new_menu(&mut self, now: menu::Now) -> bool {
+        self.menu.replace(now) != Some(now)
+    }
+
+    /// The Mac has a menu set while the program starts but draws only the program's name, until the person clicks
+    /// there. The same menu set once the window is up is drawn.
+    fn forget_menu(&mut self) {
+        if MAC {
+            self.menu = None;
+        }
+    }
 }
 
 thread_local! {
@@ -185,8 +198,15 @@ fn open() {
 
 /// Once the window is up.
 pub fn ready(window: &WindowHandle) {
-    desk(|d| d.window = Some(window.clone()));
+    let app = desk(|d| {
+        d.window = Some(window.clone());
+        d.forget_menu();
+        d.app.clone()
+    });
     rune_notify::prepare();
+    if let Some(app) = app {
+        app.update(|s, tx| settle(s, tx));
+    }
 }
 
 fn moved(tx: &mut Tx, by: impl FnOnce(&mut place::Place)) -> bool {
@@ -229,10 +249,8 @@ pub fn heard(s: &mut State, event: Event, tx: &mut Tx) {
             desk(|d| d.notices.set_quiet(windows));
             release(s, tx);
         }
-        // Words as they stream: nothing the desktop shows.
-        Event::Delta { .. } => s.apply(event),
         event => {
-            s.apply(event);
+            s.hear(event, tx);
             settle(s, tx);
         }
     }
@@ -286,11 +304,8 @@ fn settle(s: &State, _tx: &mut Tx) {
     }
 
     let items = menu::now(s);
-    if let Some(app) = desk(|d| {
-        let new = d.menu != Some(items);
-        d.menu = Some(items);
-        d.app.clone().filter(|_| new)
-    }) && let Err(e) = app.set_menu(menu::items(&items))
+    if let Some(app) = desk(|d| d.app.clone().filter(|_| d.new_menu(items)))
+        && let Err(e) = app.set_menu(menu::items(&items))
     {
         crash::log::note(&format!("the menu: {e}"));
     }
@@ -384,4 +399,20 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_is_set_again_once_the_window_is_up_on_a_mac() {
+        let mut desk = Desk::default();
+        let now = menu::now(&State::default());
+        assert!(desk.new_menu(now));
+        assert!(!desk.new_menu(now));
+        desk.forget_menu();
+        assert_eq!(desk.new_menu(now), MAC);
+        assert!(!desk.new_menu(now));
+    }
 }

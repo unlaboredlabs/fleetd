@@ -129,6 +129,15 @@ impl Cards {
         self.clones.insert(id, clone_percent(phase, percent, seen));
     }
 
+    /// It still wants an answer, and none is on its way.
+    pub fn waits(&self, item: &Item) -> bool {
+        let sent = self
+            .own
+            .get(&item.request)
+            .is_some_and(|own| own.sent.is_some());
+        !sent && item.now(self.requests.get(&item.request)).state == Stands::Open
+    }
+
     /// A message came or changed: what was typed for a card that is answered in it goes.
     pub fn posted(&mut self, item: &Item) {
         if item.posted.state != Stands::Open {

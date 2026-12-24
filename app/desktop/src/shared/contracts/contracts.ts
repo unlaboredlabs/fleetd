@@ -1459,7 +1459,18 @@ export type AppPresenceData = {
   toMs: number;
 };
 
+/** Only on an eligible fleetd cloud connection. Both IDs are random, issued solely for analytics. */
+export type AppAnalytics = {
+  host: "https://eu.i.posthog.com";
+  token: string;
+  distinctId: string;
+  workspaceId: string;
+  internal?: boolean;
+  test?: boolean;
+};
+
 export type AppServerMessage = {
+  analytics?: AppAnalytics;
   /** The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none. */
   features?: string[];
   protocol: number;
@@ -7573,6 +7584,8 @@ export type MetricsRequestOrder = {
   doneAt?: Timestamp;
   /** Elapsed time from asking to done when closed, or age when still open. */
   durationMs: number;
+  /** The chat message that requested the order, when known. */
+  messageId?: ChatMessageId;
   /** Which bot owns the order, for linking to its chat. */
   projectRef?: ProjectRef;
   /** When the order was asked for (matches `getRequested`). */
@@ -7589,6 +7602,8 @@ export type MetricsRequestOrder = {
 export type MetricsRequests = {
   /** Automation and scheduled-check orders kept apart in the period. */
   automated: number;
+  /** Orders requested by another bot, counted separately from human requests. */
+  betweenBots?: number;
   /** Human orders closed as done in the period. */
   done: number;
   /** Done human orders in the period, newest-done first. */
@@ -7611,7 +7626,7 @@ export type MetricsRequests = {
   previousMedianMs?: number;
   /** Previous period's nearest-rank 90th percentile. */
   previousP90Ms?: number;
-  /** Human orders cancelled or dropped (`stopped`) in the period, excluded from timing. */
+  /** Orders cancelled in the period or left open on archived bots, excluded from timing. */
   stopped: number;
 };
 
@@ -11894,6 +11909,8 @@ export type SpanExtra = {
   /** `run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a
    * person's own account. Absent: not known, on the machine's own sign-in or key, or from a machine that doesn't say. */
   paid?: "key" | "plan";
+  /** `run`: its tokens may be at a long-context price and nothing says which, so without a reported cost it has none. */
+  priceUnknown?: true;
   /** Free text from the source, e.g. a queue reason or a stop reason. */
   reason?: string;
   /** `wait.permission`: the node's request id, joined to the hub's approval request. */
@@ -14093,7 +14110,7 @@ export type WorkspaceUsageTokens = {
   /** Runs' time from start to end. */
   runMs: number;
   runs: number;
-  /** Tokens of a model fleetd knows no published price for, or of a run whose added endpoint left its cost unknown: counted above, no part of `valueUsd`. Absent: none. */
+  /** Tokens of a model fleetd knows no published price for, or of a run whose cost can't be known: counted above, no part of `valueUsd`. Absent: none. */
   unpricedTokens?: number;
   /** Token value: what the tokens are worth at the provider's published API prices, or what the runner itself reported.
    * On a person's own plan nobody is billed it. */
@@ -14241,6 +14258,8 @@ export type WorkspaceUsageOutput = {
   keyFallbacks?: WorkspaceUsageKeyFallback[];
   /** Each person on the workspace, and each removed one with any count in the period; most agent time first. */
   members: WorkspaceUsageMember[];
+  /** fleetd cloud: closed runs in the period whose tokens were never told in full, each once: `total.tokens` leaves out what is missing. Absent: none known. */
+  missingTokenRuns?: number;
   /** Each model that ran in the period, most value first; they add up to `total.tokens`. */
   models?: WorkspaceUsageModel[];
   next?: string;

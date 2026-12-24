@@ -93,6 +93,21 @@ const cases: { name: string; acts: Act[] }[] = [
       { k: "crash", at: 1 },
     ],
   },
+  {
+    // The receipt's write was given up on, and the node's next event moved the cursor past it.
+    name: "a steer's receipts that come while the disk is full are stored once there is room",
+    acts: [{ k: "peer" }, { k: "peer" }, { k: "full" }, { k: "boundary", t: "task-b" }, { k: "end", t: "task-b" }, { k: "wait", ms: 20_000 }],
+  },
+  {
+    // The refused write ended the scheduler, and every wake with it, until the hub was started again.
+    name: "a wake due while the disk is full fires once there is room",
+    acts: [{ k: "wake", t: "lead-1", inSec: 5, every: false }, { k: "full" }, { k: "wait", ms: 20_000 }],
+  },
+  {
+    // The flusher started itself again at once, over and over, and the hub did nothing else.
+    name: "a queued write that can go while the disk is full goes once there is room",
+    acts: [{ k: "drop" }, { k: "say", t: "lead-1" }, { k: "full" }, { k: "relink" }, { k: "wait", ms: 20_000 }],
+  },
 ];
 
 describe("delivery counterexamples", () => {

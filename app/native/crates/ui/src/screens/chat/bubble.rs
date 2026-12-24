@@ -70,11 +70,12 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         let who = who(s, m, l);
         out = out.child(
             row()
+                .max_w(l.wide)
                 .items_center()
                 .gap(4.0)
                 .mb(1.0)
                 .child(who.face)
-                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate())
+                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate().min_w(0.0))
                 .a11y_hidden(),
         );
     }
@@ -149,8 +150,9 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     let (words, quote) = about(m, p.part);
     let key = super::keys::name(p.key, p.part);
     let menu_quote = quote.clone();
-    let body = body
+    let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
+        .label(quote.as_ref().map_or("On its way".into(), |q| q.text.clone()))
         .focusable(true)
         .tab_index(-1)
         .focus_ring(2.0, 2.0, t.focus)
@@ -161,10 +163,6 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     // Beside a wide block there is no room; its menu holds the same.
     if wide {
         return body;
-    }
-    // Still in a line of its own: by itself in the column a growing bubble is measured far too tall.
-    if m.streaming {
-        return row().max_w_full().child(body);
     }
     let time = text(words::clock(m.at, l.h24))
         .font(theme::xs().features("'tnum' 1"))
@@ -199,6 +197,8 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         )
     });
     let beside = row().children(stamp).child(aside);
+    // In a narrow chat the bubble gives way to what stands beside it.
+    let body = body.shrink().min_w(0.0);
     let line = row().key(beside_key).items_end().max_w_full().hover_group();
     if mine {
         line.child(beside.mr(4.0)).children(mark).child(body)
@@ -518,13 +518,17 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 /// A line of the hub's own, centred and quiet.
 pub fn event(m: &Message, l: &Look) -> El {
     let t = l.t;
+    let words = match m.text.trim() {
+        "" => "A request this app can't show yet. Answer it in today's fleetd app.",
+        words => words,
+    };
     row()
         .w_full()
         .pt(16.0)
         .justify_center()
         .gap(8.0)
         .child(
-            text(m.text.clone())
+            text(words.to_string())
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(t.quiet)
                 .wrap()
@@ -532,7 +536,7 @@ pub fn event(m: &Message, l: &Look) -> El {
                 .max_w(480.0),
         )
         .child(
-            text(words::clock(m.at, l.h24))
+            text(crate::words::clock(m.at, l.h24))
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))
                 .color(t.faint)
                 .nowrap(),

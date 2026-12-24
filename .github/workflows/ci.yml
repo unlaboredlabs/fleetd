@@ -237,6 +237,9 @@ jobs:
         # Renders site/home.html and site/pricing.html in the runner's google-chrome at 320 to 1920 px wide and fails
         # when a page scrolls sideways.
         run: node .github/site-layout-check.mjs
+      - name: What a visit sends and stores
+        # Opens fleetd.sh's pages through its Worker in the runner's google-chrome, with a stand-in for PostHog.
+        run: node .github/site-visit-check.mjs
 
   desktop:
     # app/desktop, the Electron app (its own pnpm workspace): typecheck, lint, unit tests, a build and the web app's

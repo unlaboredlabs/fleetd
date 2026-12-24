@@ -53,6 +53,18 @@ type ServerWebSocket<D> = { data: D; send(message: string | Uint8Array): unknown
 /** What the driver is told with no session open, after none was started. */
 export const NO_SESSION = "No browser session is open: start one with session_start.";
 
+/** The answer to the driver's `session.status`, by which it tells a CDP socket from a WebDriver BiDi one: any error of
+ * CDP's. Undefined for any other message. */
+function bidiProbe(raw: string | Buffer): string | undefined {
+  if (raw.length > 200) return;
+  try {
+    const { id, method } = JSON.parse(raw.toString()) as Message;
+    return method === "session.status" ? JSON.stringify(refused(id ?? null, "'session.status' wasn't found")) : undefined;
+  } catch {
+    return;
+  }
+}
+
 type Data =
   | { session: Session; queue?: Promise<void> }
   | { ended: string }
@@ -154,7 +166,12 @@ function handlers(sessions: Sessions, proxy: () => Proxy) {
           ws.close();
           return;
         }
-        if (!("session" in d)) return void d.message?.(raw);
+        if (!("session" in d)) {
+          // agent-browser asks first what a socket speaks and gives up on it 2 s later, long before its relay may be
+          // joined (each end dials the workspace): answered here, as a CDP browser answers a WebDriver BiDi command.
+          const probe = bidiProbe(raw);
+          return probe ? void ws.send(probe) : void d.message?.(raw);
+        }
         let command: Message;
         try {
           command = JSON.parse(raw.toString()) as Message;

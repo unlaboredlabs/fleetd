@@ -67,12 +67,12 @@
   </nav>
   <article class="doc" aria-labelledby="h">
     <h1 id="h">Privacy Policy</h1>
-    <p class="when">Effective December 22, 2026</p>
+    <p class="when">Effective December 24, 2026</p>
     <p>This policy explains what personal data fleetd cloud (app.fleetd.dev), fleetd’s apps and fleetd.sh collect, why, and what you can do about it.</p>
 
     <h2 id="controller">Who is responsible</h2>
     <p>The controller is <b>Unlabored Labs, Inc.</b>, 131 Continental Dr Suite 305, Newark, Delaware 19713, United States, <a href="mailto:support@fleetd.dev">support@fleetd.dev</a>.</p>
-    <p><b>If you run fleetd yourself</b>, your data stays on your own machines, and you are its controller. Two things still pass through us: phone notifications and update downloads. A notification is sealed end to end, so our push relay sees only a device token, the number for your app’s icon and text it can’t read, and keeps none of them. Update downloads come from GitHub.</p>
+    <p><b>If you run fleetd yourself</b>, your data stays on your own machines, and you are its controller. Two things still pass through us: phone notifications and update downloads. A notification is sealed end to end, so our push relay sees only a device token, the number for your app’s icon and text it can’t read, and keeps none of them. Update downloads come from GitHub. Nothing in <a href="#analytics">What we count, and replays</a> applies to a workspace you run yourself: it sends us and PostHog nothing.</p>
 
     <h2 id="collect">What we collect</h2>
     <table>
@@ -87,10 +87,29 @@
         <tr><th scope="row">Billing</th><td>Plan, credits, invoices, billing address and tax ID. Stripe holds your card. We never see the full number.</td></tr>
         <tr><th scope="row">Support</th><td>What you write to support@fleetd.dev.</td></tr>
         <tr><th scope="row">Phone app</th><td>A push token for your device, so notifications reach it.</td></tr>
-        <tr><th scope="row">Error reports</th><td>When fleetd’s phone, desktop or web app hits an error: the error’s first line and where in the app it happened, with keys, tokens and quoted text removed; the screen (never which chat or item); the app’s version; the window size; and the system version (on the desktop) or the phone’s model and iOS version. Never your messages or anything you typed, and no outside crash service. They go to your workspace: on fleetd cloud they’re kept 30 days, and our staff see only counts per app and version.</td></tr>
+        <tr><th scope="row">Error reports</th><td>When fleetd’s phone, desktop or web app hits an error: the error’s first line and where in the app it happened, with keys, tokens and quoted text removed; the screen (never which chat or item); the app’s version; the window size; and the system version (on the desktop) or the phone’s model and iOS version. Never your messages or anything you typed. They go to your workspace: on fleetd cloud they’re kept 30 days, and our staff see only counts per app and version. On fleetd cloud they go to PostHog too, unless you switch that off in the app.</td></tr>
+        <tr><th scope="row">Visits to fleetd.sh</th><td>Which pages are opened, where the visit came from and a few clicks, counted without cookies. See <a href="#analytics">What we count, and replays</a>.</td></tr>
+        <tr><th scope="row">Milestones on fleetd cloud</th><td>That an account or workspace, under a random ID, reached a step such as its first bot or first payment. See <a href="#analytics">What we count, and replays</a>.</td></tr>
+        <tr><th scope="row">Use of the apps, and replays</th><td>On fleetd cloud, which kinds of screens are opened and a few steps, unless you switch it off. Replays only if you say yes. See <a href="#analytics">What we count, and replays</a>.</td></tr>
       </tbody>
     </table>
     <p>We don’t collect the content of your accounts at other providers, such as your model provider or GitHub, beyond what your agents use while they work for you.</p>
+
+    <h2 id="analytics">What we count, and replays</h2>
+    <p>We want to know which posts and pages bring people to fleetd, where they get stuck and what breaks. For that we use <b>PostHog</b>, on its servers in the EU (Frankfurt, Germany). It never gets your messages, code, files, vault items, or the names of your repositories, branches or bots.</p>
+    <h3>For everyone, without cookies</h3>
+    <ul>
+      <li><b>On fleetd.sh:</b> the page you open; the site you came from and the campaign tags in the link; your kind of device, browser and system; whether you click Sign up, Sign in, Download, Pricing or Docs, or copy the install command; and errors in the page’s own code. We store nothing on your device for this. To count a visitor once a day, PostHog turns your IP address and browser into a code with a key it deletes after that day, and doesn’t keep the IP address. If you go on to sign up, the campaign tags and the site you came from go along in the link.</li>
+      <li><b>On fleetd cloud’s servers:</b> milestones of an account or workspace, under random IDs: signed up, workspace created, first bot, first agent, first merged change, first payment, plan ended. With the sign-up go the campaign tags and the site you came from. Never names, email addresses or amounts. Also errors in the service’s own code, with their version.</li>
+      <li><b>In fleetd’s apps, on fleetd cloud:</b> which kinds of screens you open, never which chat or item; a few steps such as connecting an account; and errors, with the app’s version. They go under random IDs of your account and workspace. You can switch this off in Settings › General, for each device.</li>
+    </ul>
+    <h3>Only if you say yes</h3>
+    <ul>
+      <li><b>On fleetd.sh:</b> replays of your visit, which show clicks and scrolling with all text, inputs and pictures masked in your browser before anything is sent; and a random ID in your browser’s local storage that lets us recognize it next time. If you go on to sign up, that ID goes along in the link once, so we can see that the visit led to the sign-up.</li>
+      <li><b>In fleetd’s desktop and web apps, on fleetd cloud:</b> replays, masked the same way, and never of sign-in, payment, vault or secret screens. They’re off until you turn them on in Settings › General. There are no replays on the phone.</li>
+    </ul>
+    <h3>How to refuse</h3>
+    <p>For replays, say no or do nothing. If you said yes, you can take it back at any time. In the apps, the switch in Settings › General stops everything on that device. fleetd works the same either way. A browser that sends <b>Global Privacy Control</b> counts as a no on fleetd.sh, and we then leave out errors too. If you don’t want your visits counted either, block <code>fleetd.sh/visit.js</code> with your browser’s content blocker: the site works the same without it. You can also object to any of this at <a href="mailto:support@fleetd.dev">support@fleetd.dev</a>.</p>
 
     <h2 id="why">Why we use it, and on what legal basis</h2>
     <table>
@@ -100,6 +119,8 @@
         <tr><td>Billing, invoices and tax</td><td>Contract (Art. 6(1)(b)) and legal obligation (Art. 6(1)(c))</td></tr>
         <tr><td>Security, abuse prevention, enforcing limits and our Terms</td><td>Legitimate interests in keeping the Service and its users safe (Art. 6(1)(f))</td></tr>
         <tr><td>Fixing faults and improving the Service from usage data</td><td>Legitimate interests (Art. 6(1)(f))</td></tr>
+        <tr><td>Counting visits, clicks, milestones and use of the apps, and finding errors, without cookies</td><td>Legitimate interests in knowing what brings people to fleetd, what they use and what breaks (Art. 6(1)(f))</td></tr>
+        <tr><td>Replays, and recognizing your browser on fleetd.sh</td><td>Your consent, which you can take back at any time (Art. 6(1)(a))</td></tr>
         <tr><td>Answering support requests</td><td>Contract or legitimate interests (Art. 6(1)(b), (f))</td></tr>
         <tr><td>Service emails such as sign-in codes, receipts and important changes</td><td>Contract (Art. 6(1)(b))</td></tr>
       </tbody>
@@ -120,6 +141,7 @@
         <tr><th scope="row">A cloud computer provider in the EU</th><td>The computers your agents run on</td></tr>
         <tr><th scope="row">GitHub</th><td>The GitHub App your bots reach your repositories with, and running our deploys and backups</td></tr>
         <tr><th scope="row">Composio</th><td>The Google connection, only if your workspace connects a Google account. See <a href="#google">If you connect Google</a>. It gets nothing until the Google connection opens, and our data processing agreement with it is in place before then.</td></tr>
+        <tr><th scope="row">PostHog</th><td>Counting visits, milestones and use of the apps, errors, and replays if you say yes, in the EU. See <a href="#analytics">What we count, and replays</a>. Added December 24, 2026, and used from that day for every workspace, <a href="#changes">without notice in advance</a>.</td></tr>
         <tr><th scope="row">Blacksmith</th><td>The machines our builds and backups run on; a backup passes a copy of the database through them</td></tr>
         <tr><th scope="row">Google</th><td>The mailbox that support emails reach</td></tr>
       </tbody>
@@ -145,6 +167,7 @@
       <li><b>Screen recordings</b> for 30 days by default. A workspace can change this in Settings.</li>
       <li><b>Deleted data.</b> When you delete a bot or a workspace, or we delete your account at your request, we delete its data from the live system. Copies in our <b>backups are kept for 30 days</b> and then deleted. One exception: if you connected Google, Composio keeps the contents of your bots’ requests to Google for longer. See <a href="#google">If you connect Google</a>.</li>
       <li><b>Your messages in other people’s workspaces.</b> When you delete your account, what you wrote in a workspace someone else owns stays there, shown as written by a deleted user, so its chats still make sense. The workspace’s owner can delete it, and so can we if you ask.</li>
+      <li><b>What PostHog holds.</b> Visits, milestones, use of the apps and errors for one year; replays for 30 days.</li>
       <li><b>Billing records</b> for as long as tax and accounting law requires, usually up to 10 years.</li>
       <li><b>Server logs</b> for 30 days.</li>
       <li><b>Support emails</b> for as long as we need them to help you with your request and anything that follows from it. Ask us and we delete them sooner, unless the law requires us to keep them.</li>
@@ -176,18 +199,18 @@
     <p>fleetd isn’t meant for anyone under 18, and we don’t knowingly collect children’s data.</p>
 
     <h2 id="cookies">Cookies</h2>
-    <p>fleetd itself doesn’t use tracking, advertising or analytics cookies. Every cookie fleetd sets is needed for the service to work, so we don’t show a cookie banner.</p>
+    <p>fleetd itself doesn’t use tracking, advertising or analytics cookies. Every cookie fleetd sets is needed for the service to work, so we don’t show a cookie banner. The one thing fleetd.sh may ask is whether we may <a href="#analytics">replay your visit</a>.</p>
     <ul>
       <li><b>app.fleetd.dev</b> sets a cookie that keeps you signed in (<code>__Host-fleetd_web</code>, 7 days). While you sign in, it sets one more for up to 10 minutes (<code>__Host-fleetd_signin</code>), and another while you connect GitHub (<code>__Host-fleetd_github</code>, 10 minutes).</li>
       <li><b>A share link</b> sets its own cookie on its own address once you open it (<code>__Host-fleetd_preview</code>, an hour, renewed while you use it).</li>
       <li><b>The app in your browser</b> keeps your layout and choices, unsent drafts, and a copy of your bot list and recent chats in your browser’s local storage, so it opens quickly and works while offline. The copy is deleted when you sign out.</li>
-      <li><b>fleetd.sh</b> stores only your light or dark theme choice, in your browser’s local storage.</li>
+      <li><b>fleetd.sh</b> stores your light or dark theme choice and, if it asked you about replays, your answer, in your browser’s local storage. Only after a yes does it also store PostHog’s random ID there.</li>
       <li><b>Our status page</b>, <a href="https://status.fleetd.dev">status.fleetd.dev</a>, is hosted by openstatus and sets no cookies. When you visit, your browser also sends a request to Sentry, which openstatus uses to monitor errors on that page.</li>
       <li><b>Stripe’s</b> checkout and <b>WorkOS’s</b> sign-in pages set their own cookies, under their own policies. They use them for security and fraud prevention, and WorkOS’s page also sets a Datadog cookie that it uses to monitor how its page works.</li>
     </ul>
 
     <h2 id="changes">Changes</h2>
-    <p>If we change this policy in a way that matters, we tell you in advance by email or in the app. The date at the top shows the latest version.</p>
+    <p>If we change this policy in a way that matters, we tell you in advance by email or in the app. The date at the top shows the latest version. The change of December 24, 2026, which added PostHog, is an exception: it applies from that day, for existing workspaces too, without notice in advance.</p>
 
     <h2 id="contact">Contact</h2>
     <p>Unlabored Labs, Inc., 131 Continental Dr Suite 305, Newark, Delaware 19713, United States, <a href="mailto:support@fleetd.dev">support@fleetd.dev</a>.</p>
@@ -228,5 +251,6 @@
   show();
 })();
 </script>
+<script src="/visit.js" defer></script>
 </body>
 </html>

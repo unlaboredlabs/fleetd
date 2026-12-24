@@ -36,6 +36,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
+    kit::light::settle(calm);
     // A click leaves the keyboard where it is; Return presses what Space does.
     cx.keyboard_focus_only();
     cx.press_on_return();
@@ -48,6 +49,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .child(page)
         .children(screens::cards::layer(s, cx))
         .children(screens::chat::viewer::layer(s, cx))
+        .children(screens::layers(s, cx))
         .children(kit::menu::layer(s, cx))
         .children(kit::toast::layer(s, cx))
 }
@@ -56,9 +58,11 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     face::tick(now, tx);
     glyph::tick(now, tx);
-    let chat = s.screens.chat.tick(now);
+    kit::light::tick(now, face::held(now), tx);
+    let chat = s.screens.chat.tick(now) | screens::chat::tick(s, now, tx);
     screens::chat::goto(s, tx);
-    kit::toast::tick(s, now, tx) || chat
+    let parts = screens::tick(s, now, tx);
+    kit::toast::tick(s, now, tx) || chat || parts
 }
 
 /// The time now, in ms since 1970.

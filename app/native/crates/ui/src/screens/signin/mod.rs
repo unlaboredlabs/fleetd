@@ -89,6 +89,10 @@ pub struct State {
     pub missed: Vec<(String, Trouble)>,
 }
 
+impl super::Part for State {
+    const PER_WORKSPACE: bool = false;
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -138,7 +142,7 @@ pub fn prefill(s: &mut App, hub: &str, code: &str) {
     if !out(&s.conn) {
         s.screens.signin.adding = true;
     }
-    s.screen = Screen::SignIn;
+    s.turn(Screen::SignIn);
 }
 
 /// No workspace, or one that refuses its key: only this screen helps.
@@ -202,7 +206,7 @@ pub fn heard(s: &mut App, event: &Event) {
         Event::Pair(Ok(name)) => {
             mine.form.paired(name);
             mine.adding = false;
-            s.screen = Screen::Chat;
+            s.turn(Screen::Chat);
         }
         Event::Pair(Err(why)) => mine.form.failed(why.clone()),
         Event::Setup(Ok(terminal)) => mine.setup = Setup::Open(terminal.clone()),
@@ -246,7 +250,7 @@ fn signed(s: &mut App, step: &SignInStep) {
                 .collect();
             mine.step = Step::Start;
             mine.adding = false;
-            s.screen = Screen::Chat;
+            s.turn(Screen::Chat);
         }
         SignInStep::Failed(why) => mine.step = Step::Ended(why.clone()),
         SignInStep::Cancelled => mine.step = Step::Start,
@@ -746,7 +750,7 @@ fn another(s: &App, cx: &Cx<App>) -> El {
 
 fn leave(s: &mut App, _: &mut Tx) {
     s.screens.signin.reopen(Open::FirstRun { note: None });
-    s.screen = Screen::Chat;
+    s.turn(Screen::Chat);
 }
 
 /// The connect form, and where its code or key comes from.

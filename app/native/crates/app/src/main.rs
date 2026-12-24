@@ -61,15 +61,15 @@ fn main() {
         let Some(commands) = commands.take() else {
             return;
         };
-        let events = handle.clone();
-        link::start(dirs::data(), commands, move |event| {
-            events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
-        });
         // A picture is read off the thread; the window then draws once more to show it.
         let drawn = handle.clone();
         handle.update(move |s: &mut State, _| {
             s.screens.chat.pictures.waker =
                 Some(Arc::new(move || drawn.update(|_: &mut State, _| {})));
+        });
+        let events = handle.clone();
+        link::start(dirs::data(), commands, move |event| {
+            events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
         });
         update::start(&handle);
         crash::on_purpose(&handle);

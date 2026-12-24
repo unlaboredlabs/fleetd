@@ -4,7 +4,7 @@
 // (docs/site/src/content/docs/**/*.md and .mdx), and on a `fleetd <command>` written as code that `fleetd help` doesn't list.
 // Capture blocks (home.html's markers, the docs' ```console capture=NAME) are fleetd's own output
 // (tests/lab/site-capture.ts), so the command check skips them; the stale terms still apply there, since a block nobody
-// re-captured goes stale too. Also runs site/media.mjs's check: every clip and poster home.html names is in the R2
+// re-captured goes stale too. Also runs site/media.mjs's check: every clip and poster a page names is in the R2
 // upload set. site/docs/ is built from the sources, so it isn't checked here.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,7 +17,8 @@ const DOCS = fs
   .filter((n) => /\.mdx?$/u.test(n) && !GENERATED.has(n))
   .sort()
   .map((n) => `${CONTENT}/${n}`);
-const FILES = ["site/home.html", "site/pricing.html", "site/terms.html", "site/privacy.html", "site/refunds.html", "site/imprint.html", "site/support.html", "site/security.html", "site/subprocessors.html", "site/dpa.html", "site/fleetd.txt", "site/README.md", ...DOCS];
+const pages = fs.readdirSync("site").filter((name) => name.endsWith(".html")).map((name) => `site/${name}`);
+const FILES = [...pages, "site/fleetd.txt", "site/llms.txt", "site/README.md", ...DOCS];
 const help = fs.readFileSync(process.argv[2], "utf8");
 const errors = [];
 

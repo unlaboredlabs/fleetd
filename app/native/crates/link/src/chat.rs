@@ -131,15 +131,6 @@ impl<'a> Cut<'a> {
     }
 }
 
-/// How long `text` is for the hub.
-pub fn units(text: &str) -> u64 {
-    if text.is_ascii() {
-        text.len() as u64
-    } else {
-        text.chars().map(|c| c.len_utf16() as u64).sum()
-    }
-}
-
 /// A person's name in a line: their first.
 fn person(p: &PersonRef, people: &impl People) -> Person {
     Person {
@@ -161,7 +152,8 @@ pub fn message(
         mine,
         at: m.created.0,
         client_id: m.client().filter(|_| mine).map(Into::into),
-        streaming: m.state == State::Streaming,
+        waits: m.waiting,
+        payer: m.payer,
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
@@ -184,12 +176,6 @@ pub fn message(
     } else {
         out.by = m.by.clone();
     }
-    if out.streaming {
-        out.author = Author::Lead;
-        out.id = m.id;
-        out.text = m.text;
-        return out;
-    }
     out.author = match m.author {
         Who::Lead => Author::Lead,
         Who::Human => Author::Human,
@@ -201,6 +187,10 @@ pub fn message(
         } else {
             out.files.push(file(a));
         }
+    }
+    let quotes = out.author == Author::Human && reply_of(&m.text).is_some();
+    if quotes || m.text.contains("fleetd-block") {
+        out.written = Some(m.text.as_str().into());
     }
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.

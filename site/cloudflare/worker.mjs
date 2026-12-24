@@ -1,6 +1,7 @@
 import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
+const COUNTS = "https://eu.i.posthog.com/i/v0/e/";
 const REVALIDATE = "public, max-age=0, must-revalidate";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const FONT_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
@@ -181,6 +182,34 @@ async function partial(response, headers, range, head) {
   return new Response(head ? null : bytes.subarray(start, end + 1), { status: 206, headers });
 }
 
+/** The most a count may weigh: an error with its twenty frames is some 5 KB. */
+const COUNT_MAX = 32 * 1024;
+
+/**
+ * Passes one of visit.js's counts to PostHog in the EU, with the visitor's address, which PostHog needs for the day's
+ * hash and doesn't keep. No cookie or other header of the visitor's goes along. Answers at once: the page never waits for
+ * PostHog, and a count it can't take is lost.
+ */
+async function count(request, context, fetcher) {
+  const answer = (status) => new Response(null, { status, headers: { ...SECURITY, "cache-control": "no-store" } });
+  if (request.method !== "POST") return answer(405);
+  // Only the site's own pages: not a preview's, nor another site's.
+  if (request.headers.get("origin") !== "https://fleetd.sh") return answer(403);
+  if (Number(request.headers.get("content-length")) > COUNT_MAX) return answer(413);
+  const body = await request.arrayBuffer();
+  if (body.byteLength > COUNT_MAX) return answer(413);
+  const headers = { "content-type": "application/json" };
+  const address = request.headers.get("cf-connecting-ip");
+  if (address) headers["x-forwarded-for"] = address;
+  context.waitUntil(
+    fetcher(COUNTS, { method: "POST", headers, body, signal: AbortSignal.timeout(5000) }).then(
+      (response) => response.body?.cancel(),
+      () => {},
+    ),
+  );
+  return answer(204);
+}
+
 async function asset(request, assets, pathname) {
   const target = new URL(request.url);
   const clean = pathname.replace(/\/$/u, "");
@@ -231,8 +260,10 @@ export async function serve(request, env, context, fetcher = fetch) {
     });
   }
   if (url.hostname === "www.fleetd.sh") return redirect(request, `https://fleetd.sh${pathname}${search}`);
+  if (pathname === "/visit/count") return count(request, context, fetcher);
   const clean = pathname.replace(/\/$/u, "");
   if (clean === "/api/download-mac.mjs") return redirect(request, "/api/download-mac" + redirectQuery(search), 308, SECURITY);
+  if (clean === "/home" || clean === "/home.html") return redirect(request, "/" + search);
   if (clean.endsWith(".html") || clean.endsWith("/index")) {
     const destination = clean.replace(/\.html$/u, "").replace(/\/index$/u, "").replace(/^\/+/u, "/");
     return redirect(request, (destination || "/") + redirectQuery(search));
@@ -258,6 +289,10 @@ export async function serve(request, env, context, fetcher = fetch) {
     response = await fetcher(MEDIA + proxy + search, { method: request.method, headers, redirect: "manual" });
   } else {
     response = await asset(request, env.ASSETS, installer ? "/install.sh" : pathname === "/" ? "/home" : pathname);
+    // Consolidate page aliases only after confirming the file exists. A miss still answers 404 at its own URL.
+    if (response.status === 200 && /^\/(?:[a-z0-9-]+\/)+$/u.test(pathname) && response.headers.get("content-type")?.startsWith("text/html")) {
+      return redirect(request, clean + search);
+    }
   }
 
   const headers = new Headers(response.headers);

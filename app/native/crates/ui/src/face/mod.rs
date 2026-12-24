@@ -124,7 +124,7 @@ fn paint(color: &str, dark: bool) -> (Color, Color, f64) {
 
 /// A face `size` points square, which says what its bot is doing.
 pub fn bot<S>(cx: &Cx<S>, look: &Look, mood: Mood, size: f32) -> El {
-    worn(theme::of(cx), look, mood, size)
+    worn(theme::of(cx), look, mood, size).a11y_hidden()
 }
 
 /// The same, for a closure that builds a row and has only the theme.
@@ -196,6 +196,11 @@ pub fn settle(calm: bool) {
 /// A key was pressed at `now`.
 pub fn hold(now: f64) {
     STAGE.with_borrow_mut(|s| s.held_until = now + HOLD);
+}
+
+/// Someone types.
+pub(crate) fn held(now: f64) -> bool {
+    STAGE.with_borrow(|s| now < s.held_until)
 }
 
 /// Moves the faces that are due, and asks to be called again when the next one is.
