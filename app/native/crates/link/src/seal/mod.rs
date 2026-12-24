@@ -4,6 +4,7 @@
 //!
 //! X25519 is `ring`'s; the box itself is in `sealed_box.rs`, since `ring` has none of its parts.
 
+pub mod open;
 mod sealed_box;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -31,8 +32,8 @@ impl Secret {
         &self.0
     }
 
-    /// The words, for the one place that sends them.
-    pub(crate) fn words(&self) -> &str {
+    /// The words, for the one place that sends them, or shows them once the person has said yes.
+    pub fn words(&self) -> &str {
         std::str::from_utf8(&self.0).unwrap_or_default()
     }
 

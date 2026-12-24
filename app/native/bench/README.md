@@ -19,6 +19,7 @@ What is measured here, on one machine and with the same made-up data as today's 
   the chat. The same probe starts today's app as `run.ts` does.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
+- `vault.ts`: writes a fixture for today's app with the made-up vault of the scene `vault` (or `vault-many`).
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a
 hub.

@@ -17,10 +17,11 @@ ui = { path = "crates/ui" }
 # One commit of Rune's `dev` with our changes on it: ./rune.sh names the commit and puts it there. Run it first.
 # Features are named one by one: each costs size (bench/README.md).
 rune = { path = ".rune/crates/rune", default-features = false, features = [
-  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "gif", "icons", "jpeg", "metal-backend", "png", "retained-paint",
+  "accessibility", "cpu-boot", "css-grid", "dbus", "desktop-shell", "gif", "icons", "jpeg", "macos-media", "media", "metal-backend", "png", "retained-paint",
   "partial-damage", "text-edit", "text-full", "text-selection", "uber-shaders", "virtual-list", "webp", "x11",
 ] }
 rune-notify = { path = ".rune/crates/rune-notify" }
+rune-objc = { path = ".rune/crates/rune-objc" }
 rune-markdown = { path = ".rune/crates/rune-markdown" }
 libc = "0.2"
 

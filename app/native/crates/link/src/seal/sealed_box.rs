@@ -90,7 +90,7 @@ fn rounds(input: &[u32; 16]) -> [u32; 16] {
     x
 }
 
-fn hsalsa20(key: &[u8; 32], input: &[u8; 16]) -> [u8; 32] {
+pub(super) fn hsalsa20(key: &[u8; 32], input: &[u8; 16]) -> [u8; 32] {
     let x = rounds(&block(key, input));
     let mut out = [0; 32];
     for (to, i) in out
@@ -105,7 +105,7 @@ fn hsalsa20(key: &[u8; 32], input: &[u8; 16]) -> [u8; 32] {
 }
 
 /// XORs `data` with the keystream from its byte 32 on. Its first 32 bytes, the Poly1305 key, are the answer.
-fn xsalsa20(key: &[u8; 32], nonce: &[u8; 24], data: &mut [u8]) -> [u8; 32] {
+pub(super) fn xsalsa20(key: &[u8; 32], nonce: &[u8; 24], data: &mut [u8]) -> [u8; 32] {
     let mut head = [0; 16];
     head.copy_from_slice(&nonce[..16]);
     let mut sub = hsalsa20(key, &head);
@@ -140,7 +140,7 @@ fn xsalsa20(key: &[u8; 32], nonce: &[u8; 24], data: &mut [u8]) -> [u8; 32] {
 }
 
 /// Poly1305 on 26-bit limbs.
-fn poly1305(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
+pub(super) fn poly1305(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
     const LIMB: u64 = (1 << 26) - 1;
     let limbs = |b: &[u8], high: u64| {
         let at = |i: usize, shift: u32| u64::from(word(b, i)) >> shift;
@@ -221,7 +221,7 @@ fn poly1305(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
 }
 
 /// BLAKE2b with a 24-byte digest, of the one 64-byte input a sealed box has.
-fn blake2b_24(input: &[u8; 64]) -> [u8; 24] {
+pub(super) fn blake2b_24(input: &[u8; 64]) -> [u8; 24] {
     const IV: [u64; 8] = [
         0x6a09_e667_f3bc_c908,
         0xbb67_ae85_84ca_a73b,
