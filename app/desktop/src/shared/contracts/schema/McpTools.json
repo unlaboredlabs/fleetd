@@ -16986,6 +16986,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "messageId": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "The chat message that requested the order, when known."
+        },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef",
           "description": "Which bot owns the order, for linking to its chat."
@@ -17019,6 +17023,12 @@
       "properties": {
         "automated": {
           "description": "Automation and scheduled-check orders kept apart in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "betweenBots": {
+          "description": "Orders requested by another bot, counted separately from human requests.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
@@ -17094,7 +17104,7 @@
           "type": "integer"
         },
         "stopped": {
-          "description": "Human orders cancelled or dropped (`stopped`) in the period, excluded from timing.",
+          "description": "Orders cancelled in the period or left open on archived bots, excluded from timing.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"

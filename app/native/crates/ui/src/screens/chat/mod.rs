@@ -684,7 +684,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
                 .min_w(0.0),
         )
         .child(icon(&icons::CHEVRON_DOWN, 14.0, t.quiet));
-    let mut bar = row()
+    let mut bar = crate::shell::moves(row())
         .absolute(0.0, 0.0)
         .w_full()
         .h(TOP)

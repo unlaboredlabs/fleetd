@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import type { MetricsRequests, ProjectRef } from "../../../shared/contracts";
 import { UiProvider } from "../../ui";
 import { click, domRoot, settle } from "../dom.test-util";
+import { toHash } from "../shell/routes";
 import { Requests } from "./Requests";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +16,7 @@ const BOT: ProjectRef = { machineId: "devbox", projectId: "p1" };
 
 const busy: MetricsRequests = {
   done: 2,
-  fromOpened: 0,
+  fromOpened: 1,
   medianMs: 2 * 3_600_000,
   p90Ms: 3 * 3_600_000,
   previousDone: 3,
@@ -25,13 +26,14 @@ const busy: MetricsRequests = {
   oldestOpenMs: 3 * 86_400_000,
   stopped: 1,
   automated: 2,
+  betweenBots: 12,
   openOrders: [
     {
       workstreamId: "W31",
       title: "Investigate webhook retries",
       projectRef: BOT,
       requestedAt: "2026-11-12T12:00:00.000Z",
-      requestedBasis: "source",
+      requestedBasis: "opened",
       durationMs: 3 * 86_400_000,
     },
     {
@@ -40,6 +42,7 @@ const busy: MetricsRequests = {
       projectRef: BOT,
       requestedAt: "2026-11-15T07:00:00.000Z",
       requestedBasis: "chat",
+      messageId: "m7",
       durationMs: 5 * 3_600_000,
     },
   ],
@@ -49,7 +52,7 @@ const busy: MetricsRequests = {
       title: "Compare payment providers",
       projectRef: BOT,
       requestedAt: "2026-11-14T10:00:00.000Z",
-      requestedBasis: "source",
+      requestedBasis: "opened",
       doneAt: "2026-11-14T11:00:00.000Z",
       durationMs: 1 * 3_600_000,
     },
@@ -85,7 +88,7 @@ it("shows median, p90, comparison, open orders longest first, expandable complet
           all
           orderTitle={() => undefined}
           projectTitle={() => "Shop"}
-          chatHref={(r) => `#/project/${r.machineId}/${r.projectId}`}
+          chatHref={(project, message) => toHash({ id: "project", project, message: message ?? null })}
         />
       </UiProvider>,
     );
@@ -101,6 +104,7 @@ it("shows median, p90, comparison, open orders longest first, expandable complet
   expect(text).toContain("Oldest open 3d");
   expect(text).toContain("1 cancelled");
   expect(text).toContain("2 automated apart");
+  expect(text).toContain("12 between bots");
   expect(text).toContain("Counts until the lead marked it done.");
 
   // Open orders are visible immediately, longest first, with no internal W-ids.
@@ -108,6 +112,9 @@ it("shows median, p90, comparison, open orders longest first, expandable complet
   expect(openRows).toHaveLength(2);
   expect(openRows[0]?.textContent).toContain("Investigate webhook retries");
   expect(openRows[0]?.textContent).toContain("3d");
+  expect(openRows[0]?.textContent).toContain("From opening");
+  expect(openRows[0]?.querySelector("a")?.hash).toBe("#/project/devbox/p1");
+  expect(openRows[1]?.querySelector("a")?.hash).toBe("#/project/devbox/p1?message=m7");
   expect(openRows[1]?.textContent).toContain("Tighten export CSV spacing");
   expect(openRows[1]?.textContent).toContain("5h");
   expect(text).not.toMatch(/\bW[1-9][0-9]*\b/);
@@ -124,6 +131,7 @@ it("shows median, p90, comparison, open orders longest first, expandable complet
   });
   const afterExpand = dom.host.textContent;
   expect(afterExpand).toContain("Compare payment providers");
+  expect(details?.querySelector("tbody tr")?.textContent).toContain("From opening");
   expect(afterExpand).toContain("Ship checkout redesign");
   expect(afterExpand).not.toMatch(/\bW[1-9][0-9]*\b/);
 
@@ -131,6 +139,7 @@ it("shows median, p90, comparison, open orders longest first, expandable complet
   const howBtn = [...dom.host.querySelectorAll("button")].find((b) => b.textContent.includes("How it’s measured"));
   expect(howBtn).toBeDefined();
   if (howBtn) await click(howBtn);
+  expect(document.body.textContent).toContain("unfinished work on archived bots");
   expect(document.body.textContent).toContain("Stored records do not show when a result was checked in the real product.");
 });
 
