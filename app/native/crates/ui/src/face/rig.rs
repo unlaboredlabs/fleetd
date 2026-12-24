@@ -315,7 +315,7 @@ impl Rig {
         let o = ((SMALL - drawn) / 24.0).clamp(0.0, 1.0);
         let mut rig = Rig {
             mood,
-            solo: drawn >= LARGE,
+            solo: size >= LARGE,
             t: 0.0,
             acc: 0.0,
             phase: 0.0,
@@ -562,6 +562,19 @@ impl Rig {
             if i > 0 && i < n {
                 out[2 * n - i] = [cx + px * c - bottom * s, cy + px * s + bottom * c];
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Get started's bot is 64 points: it takes turns, and stands still between them.
+    #[test]
+    fn a_bot_lives_on_its_own_from_80_points_on() {
+        for (size, solo) in [(20.0, false), (64.0, false), (80.0, true)] {
+            assert_eq!(Rig::new(Mood::Idle, size, 1).solo, solo, "{size}");
         }
     }
 }
