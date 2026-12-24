@@ -703,6 +703,6 @@ fn did(s: &mut App, act: Doing, why: Option<Trouble>) {
 }
 
 /// Apps and servers have no page of Settings: `Place::Connections` opens their sheet.
-pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
-    super::settings::parts::to_come(cx)
+pub fn page(_: &App, _: &mut Cx<App>) -> Leaf {
+    super::settings::parts::leaf()
 }
