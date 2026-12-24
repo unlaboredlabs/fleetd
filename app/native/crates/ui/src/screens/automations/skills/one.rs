@@ -9,7 +9,7 @@ use crate::kit::field::field;
 use crate::kit::menu::{Item, item};
 use crate::kit::{self, Kind};
 use crate::screens::automations::list::now;
-use crate::screens::chat::code;
+use crate::screens::blocks::change;
 use crate::screens::chat::prose::{self, Ink};
 use crate::screens::settings::parts::{
     Leaf, Tone, card, choice, entry, leaf, list as listed, live, loading, more_button, note, notice, plain_card,
@@ -270,7 +270,7 @@ fn version(s: &App, cx: &Cx<App>, one: &One, v: &Version, newest: bool, ours: bo
                 Some(before) => format!("Version {before} to {n}"),
                 None => format!("Version {n}, as first kept"),
             };
-            let lines = code::diff(t, &id, "SKILL.md", patch, whole).label(says);
+            let lines = change::alone(t, &id, "SKILL.md", patch, whole, cx.is_reduced_motion()).label(says);
             let lines = lines.border(1.0, t.hairline).radius(theme::radius::MD);
             lines.clip_rounded(theme::radius::MD)
         }
