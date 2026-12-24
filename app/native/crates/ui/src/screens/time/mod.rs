@@ -517,7 +517,7 @@ fn figures_line(d: &Drawn, order: bool) -> String {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let page = &s.screens.time;
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let wide = (cx.window_size().0 - side - 48.0).max(280.0);
     let drawn = page.drawn();
     let gone = away(s);

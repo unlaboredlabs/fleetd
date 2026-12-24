@@ -104,7 +104,9 @@ pub fn derive(messages: &[Message], new: Option<&str>, gaps: &[u64], wake: bool,
             rows.push(Row::Card(i));
             before = None;
         } else if matches!(m.author, Author::Other(_)) {
-            rows.push(Row::Event(i));
+            if !m.text.trim().is_empty() {
+                rows.push(Row::Event(i));
+            }
             before = None;
         } else {
             let first = before.is_none_or(|b| !same_writer(b, m) || m.at - b.at > RUN);

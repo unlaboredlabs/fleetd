@@ -172,7 +172,7 @@ pub fn ask(s: &App, session: &str, cx: &mut Cx<App>) -> Option<El> {
         }
     });
 
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let wide = cx.window_size().0 - side - crate::screens::panel::width(s, cx) - 2.0 * SIDE;
     let shown = el().w_full().h((wide.min(WIDTH) / 2.6).round());
     let shown = picture(s, cx, x, shown);

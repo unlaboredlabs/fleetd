@@ -82,7 +82,7 @@ fn the_top_of_every_other_screen_moves_it_with_the_sidebar_or_without() {
         for closed in [false, true] {
             let (mut s, _) = with_a_bot();
             s.screen = screen;
-            s.shell.closed = closed;
+            s.shell.close(closed);
             let mut rt = window(s);
             let at = dragged(&mut rt, 800.0, 10.0);
             assert_eq!(at, MOVES, "{screen:?}, sidebar closed: {closed}");
@@ -106,4 +106,63 @@ fn the_top_of_the_pages_before_a_workspace_moves_it_and_a_button_there_stays_one
     assert_eq!(dragged(&mut rt, 500.0, 10.0), MOVES);
     let [x, y, w, _] = rt.presented("updates.back").expect("no Back").0;
     assert_eq!(dragged(&mut rt, x + w / 2.0, y + 2.0), None);
+}
+
+#[test]
+fn a_narrow_window_puts_the_list_away_until_it_is_asked_for() {
+    let (s, _) = with_a_bot();
+    let mut rt = window(s);
+    let mut at = 2.0;
+    let mut shown = |rt: &mut Runtime<State>, wide: f32| {
+        rt.set_viewport((wide, 700.0), 1.0);
+        at += 1.0;
+        rt.frame(at);
+        rt.state.shell.room() > 0.0
+    };
+    assert!(shown(&mut rt, 1000.0));
+    assert!(!shown(&mut rt, 999.0));
+    // Asked for there, it stays; narrowed anew, it is away again.
+    rt.state.shell.close(false);
+    rt.invalidate();
+    assert!(shown(&mut rt, 900.0));
+    assert!(shown(&mut rt, 1200.0));
+    assert!(!shown(&mut rt, 900.0));
+    // A wide window has it as it was left there.
+    assert!(shown(&mut rt, 1200.0));
+    rt.state.shell.close(true);
+    assert!(!shown(&mut rt, 900.0));
+    assert!(!shown(&mut rt, 1200.0));
+}
+
+#[test]
+fn nothing_on_the_page_moves_under_settings() {
+    let (mut s, id) = with_a_bot();
+    s.apply(Event::Bots(vec![Bot {
+        id,
+        title: "Bot a".into(),
+        working: true,
+        ..Bot::default()
+    }]));
+    let mut rt = window(s);
+    rt.window_focus(true);
+    let mut now = 1.0;
+    // How soon it wants to wake again, once all motion is over.
+    let mut rests = |rt: &mut Runtime<State>| {
+        for _ in 0..90 {
+            now += 1.0 / 60.0;
+            rt.update_if(|s, tx| ui::poll(s, now, tx));
+            rt.frame(now);
+        }
+        rt.wake_deadline().map_or(f64::MAX, |due| due - now)
+    };
+    assert!(rests(&mut rt) < 1.0);
+    rt.update(|s, tx| {
+        ui::commands::run(s, ui::commands::Command::Settings, tx);
+    });
+    assert!(rests(&mut rt) > 1.0);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    assert!(rests(&mut rt) < 1.0);
 }

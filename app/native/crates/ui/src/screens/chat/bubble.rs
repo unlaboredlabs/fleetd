@@ -630,11 +630,7 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 /// A line of the hub's own, centred and quiet.
 pub fn event(s: &State, m: &Message, l: &Look) -> El {
     let t = l.t;
-    let words = match m.text.trim() {
-        "" => "A request this app can't show yet. Answer it in today's fleetd app.",
-        words => words,
-    };
-    let mut read = markdown::said(words);
+    let mut read = markdown::said(m.text.trim());
     ids::name(s, &mut read);
     let ink = Ink { text: t.quiet, ..Ink::page(t, &s.screens.chat.flips) };
     let style = rune::TextStyle::new(12.0, 400.0).lh(18.0);
