@@ -10,7 +10,7 @@ import type { PreviewBlock, ShareLink, ShareLinkOpenInput, ShareLinkOpenOutput }
 import { useData, useDataLayer, useToolQuery } from "../../../src/data/react";
 import { selectMachines } from "../../../src/data/selectors";
 import { FLEETD_COMPUTERS, keptRunning, RUNNER_ID } from "../../../../shared/providers";
-import { Button, Text, toast, Truncate } from "../../../ui";
+import { Button, Text, toast } from "../../../ui";
 import b from "./blocks.module.css";
 
 const noInput = {};
@@ -93,9 +93,7 @@ export function PreviewCard({ preview }: { preview: PreviewBlock }) {
           <MonitorPlay />
         </span>
         <span className={b.fileText}>
-          <Truncate size="sm" expand="none">
-            {title}
-          </Truncate>
+          <Text size="sm">{title}</Text>
           <Text size="xs" tone={!ended && stopped !== undefined ? "warning" : "quiet"} tabular>
             {meta}
           </Text>

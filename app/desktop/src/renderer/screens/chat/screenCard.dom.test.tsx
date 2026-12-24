@@ -18,7 +18,7 @@ const root = domRoot({ after: () => { window.location.hash = ""; } });
 const asked = { at: AT, reason: "Press the bank's check" };
 const row = (over: Partial<BrowserSession>): BrowserSession => ({
   sessionId: "s1", projectRef: project, threadId: "lead", purpose: "Pay the invoice", state: "live", control: "agent", startedAt: AT, ...over,
-} as BrowserSession);
+});
 const shown = (over: Partial<BrowserSession>) => chatScreens([row(over)]).length;
 
 it("has a card from the ask until the hand back, taken over or not", () => {

@@ -136,7 +136,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   const sheet = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState("");
-  const [asked, setAsked] = useState(connect);
+  const begun = useRef(false);
   // A page takes the list's place at the list's own height; back from it, the list (or Add's page) is where it was, on
   // what was pressed, its search kept.
   const spots = useRef<{ list?: Spot | undefined; add?: Spot | undefined }>({});
@@ -290,10 +290,10 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   });
   const known = read.data !== undefined;
   useLayoutEffect(() => {
-    if (asked === undefined || !known) return;
-    setAsked(undefined);
-    begin(asked);
-  }, [asked, known]);
+    if (connect === undefined || !known || begun.current) return;
+    begun.current = true;
+    begin(connect);
+  }, [connect, known]);
   const page = pageOf();
   // What it showed is gone (disconnected here or elsewhere): back to the list.
   if (view.kind !== "list" && page === null) setView(LIST);
@@ -381,7 +381,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   const list =
     read.data === undefined ? (
       <Unread error={read.error} live={live} onRetry={() => void read.refetch()} />
-    ) : !whole || asked !== undefined ? (
+    ) : !whole ? (
       <div className={c.body} />
     ) : alone ? (
       <>

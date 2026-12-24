@@ -104,7 +104,7 @@ export function unshownOnly(text: string): boolean {
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 
 /** Blocks that take the column's width rather than a bubble's. */
-export const isWide = (b: Bubble): boolean => b.kind === "block" && (b.block.kind === "chart" || b.block.kind === "table" || b.block.kind === "diff");
+export const isWide = (b: Bubble): boolean => b.kind === "block" && (b.block.kind === "chart" || b.block.kind === "table" || b.block.kind === "diff" || b.block.kind === "ask");
 
 // ---- replies ----
 

@@ -12,7 +12,7 @@ import { closeConnections, useConnectionsOpen } from "../connections/state";
 import { button, click, domRoot, fakeHub } from "../dom.test-util";
 import { BubbleActionsContext } from "./actions";
 import { Ask } from "./blocks/Ask";
-import { askAnswer, bubblesOf } from "./bubbles";
+import { askAnswer, bubblesOf, isWide } from "./bubbles";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
@@ -23,7 +23,7 @@ const replyTo = { messageId: "m1", part: 0 };
 const show = (node: React.ReactNode) =>
   root.render(
     <DataProvider layer={createDataLayer(fakeHub(() => Promise.resolve({ ok: true, output: {} })).hub)}>
-      <BubbleActionsContext.Provider value={{ project, send: () => undefined, reply: () => undefined, show: () => undefined } as never}>
+      <BubbleActionsContext.Provider value={{ project, send: () => undefined, reply: () => undefined, show: () => undefined }}>
         {node}
         <Open />
       </BubbleActionsContext.Provider>
@@ -34,6 +34,9 @@ it("wraps a choice rather than cutting it", async () => {
   const choice = "Send it to the whole team now, with the numbers from last week (Recommended)";
   await show(<Ask ask={{ question: "Who gets it?", options: [choice, "Nobody"] }} answer={undefined} replyTo={replyTo} />);
   expect(button(choice).className).toContain("wrap");
+  // The chat's whole width is the question's: beside a panel, a share of it breaks words in two.
+  const item = { id: "m1", author: "lead", kind: "message", text: "x", state: "sent", message: { parts: [{ start: 0, end: 1, block: { v: 1, kind: "ask", question: "Who gets it?", options: [choice, "Nobody"] } }] } } as never;
+  expect(bubblesOf(item).map(isWide)).toEqual([true]);
 });
 
 it("opens Connections at the service a bot asks for", async () => {
