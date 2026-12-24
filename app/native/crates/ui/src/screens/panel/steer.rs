@@ -7,6 +7,7 @@ use link::conn::CallError;
 use rune::{El, Key, KeyEvent, Shortcut, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
 
 use super::look::Look;
+use crate::kit::Selects as _;
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::theme::{self, QUICK, radius};
@@ -259,7 +260,7 @@ fn line(look: &Look, st: &Steer, one: &agents::Steer) -> El {
                 .help_when_truncated(one.text.clone()),
         )
         .child(stage)
-        .children(reason.filter(|_| open).map(|why| says(why.clone(), t.quiet).wrap().selectable(true)))
+        .children(reason.filter(|_| open).map(|why| says(why.clone(), t.quiet).wrap().selects(t)))
         .children(lost.then(|| says("Couldn’t take it back; it may be delivered already.".into(), t.danger).wrap()))
 }
 

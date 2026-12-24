@@ -10,6 +10,7 @@ use rune::{Cx, El, Tx, col, row, text};
 use super::look::Look;
 use crate::State as App;
 use crate::icons::{self, icon};
+use crate::kit::Selects as _;
 use crate::kit::{self, Button, Dialog, Kind};
 use crate::screens::chat::markdown::{self, Block};
 use crate::screens::chat::prose::{self, Ink};
@@ -309,7 +310,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             let line = row().items_center().gap(4.0).child(quiet("Couldn’t load what it was sent.").mr(8.0));
             let mut out = vec![line.role("alert").child(again.build()).child(why.build())];
             if open.why {
-                out.push(quiet(&e.message).selectable(true));
+                out.push(quiet(&e.message).selects(t));
             }
             out
         }

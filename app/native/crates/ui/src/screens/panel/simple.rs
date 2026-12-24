@@ -17,6 +17,7 @@ use super::look::Look;
 use super::{Tab, frame, page, pins};
 use crate::State as App;
 use crate::icons::{self, icon};
+use crate::kit::Selects as _;
 use crate::kit::{self, Kind, Toast, dot};
 use crate::screens::chat::{blocks, bubble, waiting};
 use crate::screens::settings::{self, Page};
@@ -455,7 +456,7 @@ fn task(s: &App, look: &Look, a: &Automation, at: i64, wide: f32) -> El {
                 .children(repeats.then(|| icon(&icons::REPEAT_2, 15.0, t.quiet).mt(3.5))),
         );
     let more = open.then(|| {
-        let words = (a.prompt != a.name).then(|| quiet(look, bubble::plain(&a.prompt)).mt(6.0).mb(6.0).selectable(true));
+        let words = (a.prompt != a.name).then(|| quiet(look, bubble::plain(&a.prompt)).mt(6.0).mb(6.0).selects(t));
         let key = format!("simple.{}.set", a.id);
         let manage = kit::Button::new(t, look.still, key, "Manage schedule", Kind::Link, |s: &mut App, _: &mut Tx| {
             if let Some(bot) = s.open.clone() {

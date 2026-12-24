@@ -13,6 +13,7 @@ use super::{finished, list, order, steer, told};
 use crate::State as App;
 use crate::glyph::glyph;
 use crate::icons;
+use crate::kit::Selects as _;
 use crate::kit::{Button, Kind, Toast, empty};
 use crate::screens::chat::markdown::{self, Block};
 use crate::screens::{Place, go, plan, sessions};
@@ -358,7 +359,7 @@ pub fn title(look: &Look, words: &str) -> El {
         .wrap()
         .wrap_anywhere()
         .role("heading")
-        .selectable(true)
+        .selects(look.t)
 }
 
 /// "PR #41 · in review", which opens it.
@@ -415,7 +416,7 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
                 .min_w(0.0)
                 .shrink()
                 .help(branch.clone())
-                .selectable(true),
+                .selects(t),
         ),
         _ => None,
     };

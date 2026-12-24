@@ -273,7 +273,7 @@ fn an_agents_page_reads_only_what_is_about_it() {
 fn a_retry_that_finds_the_same_as_before_says_so() {
     let mut t = showing();
     let same = list(&[agent("a", "working"), agent("b", "queued")]);
-    let order = r#"{"order":{"workstreamId":"W-1","projectRef":{"machineId":"m","projectId":"p"},"title":"One","phase":"running",
+    let order = r#"{"order":{"workstreamId":"W-1","projectRef":{"machineId":"m","projectId":"p"},"title":"One","state":"open","phase":"running",
         "lanes":[],"prs":[],"settled":0,"total":1,"needsYou":0},"doneLanes":[],"steers":[]}"#;
     t.ask(Ask::Open(Some(Page::Order("W-1".into()))));
     t.answer("order_get", order);
