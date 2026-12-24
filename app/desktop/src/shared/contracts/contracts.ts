@@ -14932,6 +14932,7 @@ export type PersonalComputerActive = {
   summary: string;
   startedAt: Timestamp;
   count?: number;
+  inputMode?: "command" | "screen" | "pointer_keys";
 };
 
 /** A person's own computer enabled in the desktop app, separate from machines and the agents' Mac. */

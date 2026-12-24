@@ -161,6 +161,16 @@ export function toolResult(answer: Record<string, unknown>): ToolResult {
       const { prompt: _, ...rest } = task;
       result = { ...result, task: rest };
     }
+    if (isObject(result) && typeof result.jpegB64 === "string") {
+      const { jpegB64, ...meta } = result;
+      return {
+        content: [
+          { type: "image", data: jpegB64, mimeType: "image/jpeg" },
+          { type: "text", text: rustJson(meta) },
+        ],
+        isError: false,
+      };
+    }
     return text(rustJson(result), false);
   }
   const error = answer.error;

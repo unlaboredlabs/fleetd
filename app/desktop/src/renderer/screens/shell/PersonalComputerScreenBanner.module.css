@@ -1,0 +1,53 @@
+/* Quiet 40px window banner while a bot uses this computer, with a clear, non-flashing distinction when the bot
+   falls back to pointer and keyboard input on a Mac. */
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg);
+}
+
+.line[data-input-mode="pointer_keys"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--warning) 24%, var(--hairline));
+}
+
+.indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--quiet);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.line[data-input-mode="pointer_keys"] .indicator {
+  color: var(--warning);
+}
+
+.line[data-input-mode="pointer_keys"] .dot {
+  background: var(--warning);
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stop {
+  flex: none;
+}

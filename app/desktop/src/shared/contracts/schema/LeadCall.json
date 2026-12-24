@@ -5274,8 +5274,18 @@
       "type": "object"
     },
     "PersonalComputerCall": {
-      "description": "`personal_computer`: a lead runs commands or uses files on the asking person's own computer.",
+      "description": "`personal_computer`: a lead runs commands, uses files, or (on macOS) sees the screen and uses apps on the asking person's own computer.",
       "properties": {
+        "act": {
+          "enum": [
+            "press",
+            "type",
+            "choose",
+            "scroll",
+            "focus"
+          ],
+          "type": "string"
+        },
         "action": {
           "enum": [
             "list",
@@ -5284,8 +5294,23 @@
             "write_file",
             "fetch_file",
             "result",
-            "stop"
+            "stop",
+            "screenshot",
+            "screen_tree",
+            "screen_act",
+            "screen_input"
           ],
+          "type": "string"
+        },
+        "amount": {
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "app": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
         "append": {
@@ -5293,6 +5318,14 @@
         },
         "background": {
           "type": "boolean"
+        },
+        "button": {
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "type": "string"
         },
         "command": {
           "maxLength": 16000,
@@ -5315,9 +5348,54 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "deltaX": {
+          "maximum": 200,
+          "minimum": -200,
+          "type": "integer"
+        },
+        "deltaY": {
+          "maximum": 200,
+          "minimum": -200,
+          "type": "integer"
+        },
+        "direction": {
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
         "handle": {
           "maxLength": 128,
           "minLength": 1,
+          "type": "string"
+        },
+        "inputKind": {
+          "enum": [
+            "click",
+            "double_click",
+            "right_click",
+            "move",
+            "drag",
+            "scroll",
+            "key",
+            "type",
+            "mouse_down",
+            "mouse_up",
+            "key_down",
+            "key_up"
+          ],
+          "type": "string"
+        },
+        "interactiveOnly": {
+          "type": "boolean"
+        },
+        "key": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
         "length": {
@@ -5330,9 +5408,30 @@
           "minimum": 1,
           "type": "integer"
         },
+        "maxDepth": {
+          "maximum": 24,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxNodes": {
+          "maximum": 800,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "maximum": 2560,
+          "minimum": 320,
+          "type": "integer"
+        },
         "offset": {
           "minimum": 0,
           "type": "integer"
+        },
+        "option": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
         },
         "path": {
           "maxLength": 1000,
@@ -5340,15 +5439,60 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "root": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "type": "string"
+        },
         "timeoutSec": {
           "maximum": 1800,
           "minimum": 1,
           "type": "integer"
         },
+        "toX": {
+          "maximum": 32768,
+          "minimum": -16384,
+          "type": "number"
+        },
+        "toY": {
+          "maximum": 32768,
+          "minimum": -16384,
+          "type": "number"
+        },
         "transferId": {
           "maxLength": 128,
           "minLength": 1,
           "type": "string"
+        },
+        "windowTitle": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 32768,
+          "minimum": -16384,
+          "type": "number"
+        },
+        "y": {
+          "maximum": 32768,
+          "minimum": -16384,
+          "type": "number"
         }
       },
       "required": [

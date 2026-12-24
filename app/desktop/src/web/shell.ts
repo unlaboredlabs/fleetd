@@ -616,6 +616,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       onJoinHere: () => () => undefined,
     },
     macSetup: { open: never, redeem: never, join: never, onJoin: () => () => undefined, health: never, openPane: never, restart: never, status: never, cancel: never, updateHub: never, leave: never, exit: never },
+    macPersonal: {
+      permissions: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
+      request: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
+      openPane: () => Promise.resolve(),
+    },
     menuBar: { read: () => Promise.resolve(null), fit: never, hide: never, menu: never },
     projects: { pickFolder: () => Promise.resolve(null), readDrop: () => Promise.resolve({ kind: "other" }) },
     updates: {

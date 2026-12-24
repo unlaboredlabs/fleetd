@@ -2,7 +2,14 @@
 // for a person's own computer. Kept completely separate from `/node/link` and machine tables so a personal computer
 // never touches machine placement, counts, updates, limits or health.
 import { verifyEd25519 } from "./upgrade_proof.ts";
-import type { PcActiveWork, PersonalComputerPlatform } from "./personal_computer.ts";
+import type {
+  PcActiveWork,
+  PcMacPermission,
+  PcScreenActOp,
+  PcScreenInputKind,
+  PersonalComputerPlatform,
+  PersonalComputerScreenAction,
+} from "./personal_computer.ts";
 
 /** Dedicated WebSocket route for personal computers (separate from `/node/link`). */
 export const PC_LINK_PATH = "/personal/link";
@@ -122,7 +129,51 @@ export type PcHubFrame =
   | { t: "pc_read_file"; id: string; botTitle: string; path: string; offset?: number; limit?: number }
   | { t: "pc_write_file"; id: string; botTitle: string; path: string; content: string; append?: boolean }
   | { t: "pc_fetch_file"; id: string; botTitle: string; botKey?: string; transferId?: string; path: string; offset: number; length: number }
-  | { t: "pc_stop"; id: string; runId?: string; byPerson?: boolean };
+  | { t: "pc_stop"; id: string; runId?: string; byPerson?: boolean }
+  | { t: "pc_screenshot"; id: string; runId: string; botTitle: string; app?: string; windowTitle?: string; maxWidth?: number }
+  | {
+      t: "pc_screen_tree";
+      id: string;
+      runId: string;
+      botTitle: string;
+      app?: string;
+      windowTitle?: string;
+      root?: string;
+      interactiveOnly?: boolean;
+      maxDepth?: number;
+      maxNodes?: number;
+    }
+  | {
+      t: "pc_screen_act";
+      id: string;
+      runId: string;
+      botTitle: string;
+      ref: string;
+      act: PcScreenActOp;
+      text?: string;
+      replace?: boolean;
+      option?: string;
+      direction?: "up" | "down" | "left" | "right";
+      amount?: number;
+    }
+  | {
+      t: "pc_screen_input";
+      id: string;
+      runId: string;
+      botTitle: string;
+      inputKind: PcScreenInputKind;
+      app?: string;
+      windowTitle?: string;
+      x?: number;
+      y?: number;
+      toX?: number;
+      toY?: number;
+      button?: "left" | "right" | "middle";
+      deltaX?: number;
+      deltaY?: number;
+      key?: string;
+      text?: string;
+    };
 
 /** Personal computer -> hub / cloud frames over `/personal/link`. */
 export type PcClientFrame =
@@ -184,6 +235,69 @@ export type PcClientFrame =
       t: "pc_stop_result";
       id: string;
       stopped: boolean;
+    }
+  | {
+      t: "pc_screenshot_result";
+      id: string;
+      runId: string;
+      jpegB64?: string;
+      width?: number;
+      height?: number;
+      imageWidth?: number;
+      imageHeight?: number;
+      app?: string;
+      bundleId?: string;
+      windowTitle?: string;
+      windowBounds?: { x: number; y: number; width: number; height: number };
+      coordinateSpace?: "logical_points";
+      missingPermissions?: PcMacPermission[];
+      stoppedByPerson?: boolean;
+      error?: string;
+    }
+  | {
+      t: "pc_screen_tree_result";
+      id: string;
+      runId: string;
+      snapshotId?: string;
+      app?: string;
+      bundleId?: string;
+      pid?: number;
+      windowTitle?: string;
+      nodeCount?: number;
+      truncated?: boolean;
+      tree?: Record<string, unknown>;
+      apps?: Record<string, unknown>[];
+      missingPermissions?: PcMacPermission[];
+      stoppedByPerson?: boolean;
+      error?: string;
+    }
+  | {
+      t: "pc_screen_act_result";
+      id: string;
+      runId: string;
+      ok?: boolean;
+      ref?: string;
+      act?: PcScreenActOp;
+      action?: string;
+      role?: string;
+      label?: string;
+      app?: string;
+      background?: boolean;
+      option?: string;
+      missingPermissions?: PcMacPermission[];
+      stoppedByPerson?: boolean;
+      error?: string;
+    }
+  | {
+      t: "pc_screen_input_result";
+      id: string;
+      runId: string;
+      ok?: boolean;
+      inputKind?: PcScreenInputKind;
+      held?: boolean;
+      missingPermissions?: PcMacPermission[];
+      stoppedByPerson?: boolean;
+      error?: string;
     };
 
 /** Desktop app -> child process configuration, delivered only over IPC (never argv or env). */
@@ -201,6 +315,8 @@ export type PcChildConfig = {
   pubKey: string;
   /** Parent (desktop app) PID for belt-and-suspenders exit detection alongside IPC close. */
   parentPid: number;
+  /** Optional path to the macOS screen helper binary (`Contents/Helpers/fleetd-mac-screen`). */
+  macScreenHelperPath?: string;
 };
 
 /** Messages sent from the desktop app main process to the personal-computer child process. */
@@ -213,7 +329,8 @@ export type PcAppToChild =
 export type PcChildToApp =
   | { t: "ready" }
   | { t: "state"; connected: boolean; active: PcActiveWork | null; error?: string }
-  | { t: "revoked"; reason: string };
+  | { t: "revoked"; reason: string }
+  | { t: "permission_needed"; missing: PcMacPermission[]; botTitle: string; action: PersonalComputerScreenAction };
 
 /** Builds the `/personal/link` WebSocket URL from a workspace's HTTP(S) or WS(S) base URL. */
 export function personalLinkUrl(hubUrl: string): string {
