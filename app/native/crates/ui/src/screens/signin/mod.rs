@@ -1,3 +1,5 @@
+mod form;
+
 use rune::{Cx, El};
 
 /// What this screen keeps while it is open.
