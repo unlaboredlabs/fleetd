@@ -45,6 +45,7 @@ To a small program with the shipped profile, stripped, Linux x86-64, in bytes. M
     bun app/native/qa/bench.ts --rig rig.json --bin <fleetd-link>            # its costs beside today's client
     bun app/native/qa/accounts.ts 4801                                       # a stand-in for the cloud's sign-in
 
+`bench.ts` runs on Linux and on a Mac; their memory numbers count different things, so compare within one system only.
 On a Linux with a keyring, set `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` for a run that must not ask it.
 `cargo test -p link` needs no hub; `tests/schema.rs` holds every shape and call against the hub's schemas.
 
