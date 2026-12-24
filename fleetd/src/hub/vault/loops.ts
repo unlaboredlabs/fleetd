@@ -21,7 +21,7 @@ import { type ItemRow, vault } from "./index.ts";
 import { isAnswer } from "./item.ts";
 import { moveSecret, reuseSecret } from "./items.ts";
 import { ordersOf } from "./share.ts";
-import { adopt, copyTeamVars, migrateCards, migratePlain, SYSTEM_ORDER_VARS } from "./migrate.ts";
+import { adopt, copyTeamVars, dropCopies, migrateCards, migratePlain, SYSTEM_ORDER_VARS } from "./migrate.ts";
 
 /** How long a machine that came online waits for its link to go live before the sweep takes its move-in over. */
 const LIVE_WAIT_MS = 60_000;
@@ -206,6 +206,11 @@ export function start(hub: Hub): void {
       console.warn(`vault: plain variables not moved in yet: ${(e as Error).message}`);
     }
     copyTeamVars(hub);
+    try {
+      dropCopies(hub);
+    } catch (e) {
+      console.warn(`vault: copies of other bots' variables not cleared yet: ${(e as Error).message}`);
+    }
     // Machines that came online while the key was still loading.
     await moveInOwed(hub);
     await deliveries(hub)

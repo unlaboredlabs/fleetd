@@ -83,9 +83,19 @@ export const sharedVars = (v: Vault) =>
  * shared to its holders (a bot's agents in its other repos get what is shared to the bot).
  */
 export function reaching(hub: Hub, r: ProjectRef, shared: ItemRow[] = sharedVars(vault(hub))): Map<string, ItemRow> {
+  return layered(projectVars(vault(hub), r), ...fromOthers(hub, r, shared));
+}
+
+/** The layers under a project's own variables: its repo holders', those shared to it, those shared to its holders. */
+function fromOthers(hub: Hub, r: ProjectRef, shared: ItemRow[]): ItemRow[][] {
   const v = vault(hub);
   const holders = holdersOf(hub, r);
-  return layered(projectVars(v, r), ...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h)));
+  return [...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h))];
+}
+
+/** The variables other bots give a project, by name, whatever its own are. */
+export function given(hub: Hub, r: ProjectRef): Map<string, ItemRow> {
+  return layered(...fromOthers(hub, r, sharedVars(vault(hub))));
 }
 
 /** Each project's variables as every session of it gets them: those that reach it, but for the ones kept for named orders. */
