@@ -294,6 +294,9 @@ export function checkApi(api: Api) {
       const next = row(response.run);
       ensure(next.rerunOf === raw && run(next).id > id);
     },
+    async cancelRun() {
+      return UNSUPPORTED;
+    },
     async postTrainStatus(repo, sha, description) {
       ensure(api.call.installation, "missing installation identity");
       const key = "fleetd-train";

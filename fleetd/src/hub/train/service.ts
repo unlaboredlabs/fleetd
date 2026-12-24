@@ -13,6 +13,7 @@ import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
+import { stopRuns } from "./batch_runs.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
 import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
@@ -2263,7 +2264,7 @@ export class Train {
             : outcome.kind === "held"
               ? GOT_HOLD
               : "was pushed to during its CI";
-    if (failed) batch.dropBehind(this, chain, failed, base);
+    if (failed) await batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);
     if (outcome.kind === "moved") return this.leftCi(inCi, outcome);
@@ -2273,22 +2274,22 @@ export class Train {
     if (current && !batch.reviewed(current)) {
       const waits = await this.awaitReviews([current]);
       if ("held" in waits) {
-        batch.dropBehind(this, chain, GOT_HOLD, base);
+        await batch.dropBehind(this, chain, GOT_HOLD, base);
         return this.stepAside(current);
       }
       const wait = waits[0]!;
-      if (wait.kind !== "clean") batch.dropBehind(this, chain, "was sent back to review", base);
+      if (wait.kind !== "clean") await batch.dropBehind(this, chain, "was sent back to review", base);
       if (wait.kind === "clean") this.addReviews(current, wait.reviews);
       else if (wait.kind === "blocked") return this.toReview(current);
       else return this.toReview(current, this.reviewOverdue(current));
       if (gone && !(gone = await this.goneChecks(current, base, true))) {
-        batch.dropBehind(this, chain, "goes again", base);
+        await batch.dropBehind(this, chain, "goes again", base);
         this.update(current.changeId, ["ci"], (c) => ({ ...c, state: "ready", lastError: GAINED_CI }));
         return;
       }
     }
     // With none to wait for it never waits for a batch's CI: what this look found would be old by then.
-    if (gone) batch.dropBehind(this, chain, "merges alone, as no CI runs on it", base);
+    if (gone) await batch.dropBehind(this, chain, "merges alone, as no CI runs on it", base);
     else if (chain.length > 1) return batch.landChain(this, repo, base, chain, started);
     await this.mergeAlone(this.records.get(inCi.changeId) ?? inCi, rebased, base, gone);
   }
@@ -3115,6 +3116,7 @@ export class Train {
       await scheduledPass(this, repo, train.projectRef);
       await this.checkMergedOutside(repo, train.watchSinceMs, train.projectRef);
       await batch.sweepScratch(this, repo);
+      await stopRuns(this, repo);
       await next.afterPass(this, repo);
       return await (verifying(this, this.trainProject(repo, train.projectRef)) ? lanes.laneNext(this, repo) : batch.next(this, repo));
     } finally {

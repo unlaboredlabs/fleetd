@@ -80,6 +80,9 @@ jobs:
 The train reads this. A PR joins a batch only once that job passed on the PR itself. The job still runs on main after
 each merge, where a failure opens a fix request.
 
+When the train gives up a batch, it cancels that batch's GitHub Actions runs still queued or running, so the next batch
+gets the computers at once. A batch that merges keeps its runs.
+
 To skip the job when a change doesn't touch it, decide first in a cheap job:
 
 ```yaml
