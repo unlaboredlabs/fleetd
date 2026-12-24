@@ -45,7 +45,7 @@ pub(super) fn of_mine(s: &App, cx: &Cx<App>) -> Option<El> {
     let t = theme::of(cx);
     let (words, stopped) = mine(s)?;
     let color = if stopped { t.warning } else { t.quiet };
-    Some(text(words).font(theme::sm()).color(color).wrap().into())
+    Some(text(words).font(theme::sm()).color(color).wrap())
 }
 
 /// What was just set, in what was read before.

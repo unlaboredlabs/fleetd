@@ -64,7 +64,7 @@ fn any_other_machine_joins_with_one_command() {
     w.types("top");
     w.press(Key::Enter);
     let act = makes("labtop", false, false);
-    assert_eq!(w.acts(), [act.clone()]);
+    assert_eq!(w.acts(), std::slice::from_ref(&act));
     assert!(w.off("add.name") && w.off("add.make"));
     w.hears(line("labtop", 10, "http://127.0.0.1:4680"));
     w.done(act, None);
@@ -107,7 +107,7 @@ fn one_that_ssh_doesnt_reach_is_repaired_by_a_command() {
     let mut w = at("rack");
     w.click("machine.repair");
     let act = makes("rack", true, false);
-    assert_eq!(w.acts(), [act.clone()]);
+    assert_eq!(w.acts(), std::slice::from_ref(&act));
     assert!(w.shown().contains("Repair Rack") && w.shown().contains("Making the command…") && !w.there("add.name"));
     w.hears(line("rack", 10, "https://hub.example"));
     w.done(act, None);
@@ -144,7 +144,7 @@ fn a_mac_joins_with_six_digits_or_in_its_terminal() {
     w.hears(Heard::CodeIs(Some(CodeState::Closed)));
     assert!(w.shown().contains("Ten wrong codes") && !w.shown().contains("123 456"));
     w.click("add.code.new");
-    assert_eq!(w.acts(), [act.clone()]);
+    assert_eq!(w.acts(), std::slice::from_ref(&act));
     w.hears(code(-16));
     w.done(act, None);
     assert!(w.shown().contains("This code expired"));
@@ -157,7 +157,7 @@ fn a_mac_joins_with_six_digits_or_in_its_terminal() {
     assert!(words.contains("Xcode, once") && words.contains("brew made-up") && !words.contains("Allow remote control"));
     w.click("add.make");
     let act = makes("mac", false, true);
-    assert_eq!(w.acts(), [act.clone()]);
+    assert_eq!(w.acts(), std::slice::from_ref(&act));
     w.hears(line("mac", 10, "https://hub.example"));
     w.done(act, None);
     let words = w.shown();
@@ -203,7 +203,7 @@ fn a_joined_machine_is_offered_the_agents_that_run_on_fleetds_computers() {
     w.asked();
     w.click("add.offer");
     let act = Act::Where("ours_first".into());
-    assert_eq!(w.acts(), [act.clone()]);
+    assert_eq!(w.acts(), std::slice::from_ref(&act));
     w.done(act.clone(), Some("Not now."));
     assert!(w.shown().contains("Not changed: Not now."));
     w.click("add.offer");

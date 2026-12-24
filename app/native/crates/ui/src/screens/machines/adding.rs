@@ -14,7 +14,7 @@ use crate::glyph::{Glyph, glyph};
 use crate::icons;
 use crate::kit::{self, Kind, Selects};
 use crate::screens::settings::parts::{Tone, card, list, live, loading, note, notice, said, setting};
-use crate::screens::settings::{about, cloud};
+use crate::screens::settings::about;
 use crate::theme::{self, radius};
 
 #[derive(Default)]
