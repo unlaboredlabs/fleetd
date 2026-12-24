@@ -178,3 +178,20 @@ fn a_broken_block_says_why_over_what_it_held() {
     assert!(has("412"));
     assert!(has("Couldn't draw these checks: items is empty."));
 }
+
+/// A table of words wraps them and stays in the page; one of many columns keeps them whole and scrolls to its last.
+#[test]
+fn a_table_too_wide_for_the_page_scrolls_and_one_of_words_wraps() {
+    fn view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        let row = |cell: &str, n| format!("|{}\n", format!(" {cell} |").repeat(n));
+        let table = |cell: &str, n| row("Memory", n) + &row("---", n) + &row(cell, n);
+        let long =
+            "A sentence that alone is longer than half of this page is wide, twice over and more.";
+        let words = table(long, 2) + "\n" + &table("1,024.5 MB", 12);
+        blocks::document(s, cx, "t", &words.into(), 500.0)
+    }
+    let mut rt = Runtime::new(State::default(), view, (500.0, 600.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    let most = ["t.0.", "t.1."].map(|key| rt.scroll_max_f64(key).expect(key).0);
+    assert!(most[0] == 0.0 && most[1] > 100.0, "{most:?}");
+}
