@@ -381,7 +381,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask the human for a secret: a masked field in the chat; the value is sealed to the sink's machine, written there, and never enters a transcript. Its fingerprint arrives in a later wake. For a variable an agent asked for, sink order:<machine>:<its order>.",
+   "description": "Ask the human for a secret via a masked chat field; sealed to the sink's machine, never in transcripts. Fingerprint arrives later. For an agent variable, use sink order:machine:order.",
    "inputSchema": {
     "properties": {
      "anyway": {
@@ -398,7 +398,7 @@
       "type": "string"
      },
      "sink": {
-      "description": "env:<machine>:<file> (a NAME=value line), file:<machine>:<path>, or order:<machine>:<order id> (a variable of that order's agents, until it closes).",
+      "description": "env:machine:file (NAME=value), file:machine:path, or order:machine:W12 (order variable).",
       "type": "string"
      },
      "text": {
@@ -541,45 +541,45 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Run commands, use files, or (on a Mac) see the screen and use apps on the asking person's own computer (real home, login shell). Available only while answering that owner directly (not orders, automations, background news, or relayed messages). Actions: list, run (16000 chars, 30s default / 60s max fg; use background: true for work that outlives a call — leftover child processes end when a command finishes), read_file, write_file, fetch_file (copies into your temp folder; secret masking is pattern-based on output only, not fetched files), result (read a validly started background handle within 30m), stop (ends what is running now; a command can still leave something behind on purpose); macOS screen/apps: screenshot (optional app, windowTitle, maxWidth), screen_tree (list apps or inspect an app's accessibility tree with refs), screen_act (ref + act press|type|choose|scroll|focus without moving the pointer or taking focus where the app allows it), screen_input (pointer/keys fallback: click|double_click|right_click|move|drag|scroll|key|type|mouse_down|mouse_up|key_down|key_up). Password fields and the lock screen are left alone. Omit computer if the owner has one.",
+   "description": "Use the asking owner's computer (real home, login shell) only in a direct reply to them. Shell/files: list, run (16000 chars, 30s/60s fg, background:true persists), read_file, write_file, fetch_file (to temp; output-only masking), result (30m), stop. Mac: screenshot, screen_tree (apps/refs), screen_act (ref+act headless when allowed), screen_input (pointer/keys fallback). Skips password fields and lock screen. Omit computer if only one.",
    "inputSchema": {
     "properties": {
      "action": { "type": "string", "enum": ["list", "run", "read_file", "write_file", "fetch_file", "result", "stop", "screenshot", "screen_tree", "screen_act", "screen_input"] },
-     "computer": { "type": "string", "minLength": 1, "maxLength": 80 },
-     "command": { "type": "string", "minLength": 1, "maxLength": 16000 },
-     "cwd": { "type": "string", "minLength": 1, "maxLength": 1000 },
-     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 1800 },
+     "computer": { "type": "string" },
+     "command": { "type": "string" },
+     "cwd": { "type": "string" },
+     "timeoutSec": { "type": "integer" },
      "background": { "type": "boolean" },
-     "path": { "type": "string", "minLength": 1, "maxLength": 1000 },
-     "content": { "type": "string", "maxLength": 1048576 },
+     "path": { "type": "string" },
+     "content": { "type": "string" },
      "append": { "type": "boolean" },
-     "offset": { "type": "integer", "minimum": 0 },
-     "limit": { "type": "integer", "minimum": 1, "maximum": 262144 },
-     "length": { "type": "integer", "minimum": 1, "maximum": 524288 },
-     "handle": { "type": "string", "minLength": 1, "maxLength": 128 },
-     "app": { "type": "string", "minLength": 1, "maxLength": 120 },
-     "windowTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
-     "maxWidth": { "type": "integer", "minimum": 320, "maximum": 2560 },
-     "root": { "type": "string", "minLength": 1, "maxLength": 64 },
+     "offset": { "type": "integer" },
+     "limit": { "type": "integer" },
+     "length": { "type": "integer" },
+     "handle": { "type": "string" },
+     "app": { "type": "string" },
+     "windowTitle": { "type": "string" },
+     "maxWidth": { "type": "integer" },
+     "root": { "type": "string" },
      "interactiveOnly": { "type": "boolean" },
-     "maxDepth": { "type": "integer", "minimum": 1, "maximum": 24 },
-     "maxNodes": { "type": "integer", "minimum": 1, "maximum": 800 },
-     "ref": { "type": "string", "minLength": 1, "maxLength": 64 },
+     "maxDepth": { "type": "integer" },
+     "maxNodes": { "type": "integer" },
+     "ref": { "type": "string" },
      "act": { "type": "string", "enum": ["press", "type", "choose", "scroll", "focus"] },
-     "text": { "type": "string", "maxLength": 8000 },
+     "text": { "type": "string" },
      "replace": { "type": "boolean" },
-     "option": { "type": "string", "minLength": 1, "maxLength": 200 },
+     "option": { "type": "string" },
      "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
-     "amount": { "type": "integer", "minimum": 1, "maximum": 20 },
+     "amount": { "type": "integer" },
      "inputKind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "key", "type", "mouse_down", "mouse_up", "key_down", "key_up"] },
-     "x": { "type": "number", "minimum": -16384, "maximum": 32768 },
-     "y": { "type": "number", "minimum": -16384, "maximum": 32768 },
-     "toX": { "type": "number", "minimum": -16384, "maximum": 32768 },
-     "toY": { "type": "number", "minimum": -16384, "maximum": 32768 },
+     "x": { "type": "number" },
+     "y": { "type": "number" },
+     "toX": { "type": "number" },
+     "toY": { "type": "number" },
      "button": { "type": "string", "enum": ["left", "right", "middle"] },
-     "deltaX": { "type": "integer", "minimum": -200, "maximum": 200 },
-     "deltaY": { "type": "integer", "minimum": -200, "maximum": 200 },
-     "key": { "type": "string", "minLength": 1, "maxLength": 64 }
+     "deltaX": { "type": "integer" },
+     "deltaY": { "type": "integer" },
+     "key": { "type": "string" }
     },
     "required": ["action"],
     "type": "object"
@@ -591,7 +591,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name (default stripe.key → STRIPE_KEY). On hosted, order variables only: request_secret, then workstreamId. A local sink keyed vault.env wins regardless of envName. Order variables override the bot's unless you omit workstreamId. Exit and output follow.",
+   "description": "Ask approval for exact argv on the bot's computer (prod writes, spend, deletion, keys); cwd can't switch computers. Vault on linked machine: secretEnv [{\"name\":\"HF_TOKEN\",\"secretKey\":\"vault.env\",\"envName\":\"HF_TOKEN\"}] (envName defaults stripe.key→STRIPE_KEY; local vault.env sink wins). On hosted, order vars only: request_secret, then workstreamId. Order vars override bot's unless workstreamId omitted.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -669,7 +669,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv in a running or finished writer's linked folder in this open order. IDs from agents. No cwd, secretEnv or Vault variables. For Vault, use gated_run from a separate checkout. Never switch computers on failure.",
+   "description": "Ask approval for exact argv in an open order writer's linked folder (IDs from agents). No cwd, secretEnv or Vault; for Vault use gated_run on a separate checkout. Never switch computers on failure.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -876,7 +876,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Answer the person now and keep working: their messages that reached you this turn and still wait on you. When more than one waits, open with the [m12] of each it answers. Your final text then adds only what's new, or (quiet). If this is refused, answer in your final text.",
+   "description": "Reply now while keeping working on human messages waiting this turn. With several waiting, open with each [m12]. Final text adds only what's new, or (quiet); if refused, answer there.",
    "inputSchema": {
     "properties": {
      "text": {
@@ -897,7 +897,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Make an automation for this bot: name, prompt (each run gives it to you as a new order), optional schedule: cron to recur (0 9 * * 1-5) or at for once (2026-11-03T18:00). tz: absent, the last writer's zone. Only a person adds a webhook. For runs that send or change something, call automation_confirm after. watch makes a watcher.",
+   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1182,7 +1182,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask the person to let one of your automations run on its own: a card with its name, prompt and schedule. Once they approve, its runs count as their go-ahead for what the prompt names. Changing its prompt or schedule unmarks it. Returns whether it is marked.",
+   "description": "Ask the person to approve an automation running on its own (name, prompt, schedule). Editing prompt or schedule unmarks it. Returns whether it is marked.",
    "inputSchema": {
     "properties": {
      "automationId": {
@@ -1309,7 +1309,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Save one of your own skills, new or changed, as its whole SKILL.md (frontmatter with name and description, then the steps), with why in one line. The person can edit or revert it. Your next session lists it as fleetd:<name>.",
+   "description": "Save a skill (new/updated) as full SKILL.md (frontmatter name+description, then steps) with one-line why. Person can edit/revert; next session lists fleetd:name.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1344,7 +1344,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks: add a repo to your bot, by url (a GitHub URL or owner/repo, cloned for it) or path (a checkout already on its machine; none on fleetd's computers). You are woken when the clone ends, or fails, with the fix. A folder that is already another bot is the person's to add.",
+   "description": "On request, add a repo by url (GitHub URL or owner/repo) or existing path on its machine (none on fleetd's computers). Wakes you when cloned or failed. Existing bot folders are for the person.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -1373,7 +1373,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Only on the person's yes: make a GitHub repo for your bot and add it as repo_add does: name, private as the person said (ask if they didn't), owner only for an organisation. You are woken when its clone is ready or fails. A refusal names the one step the connection lacks: pass it on.",
+   "description": "Only on the person's yes: create a GitHub repo and add it (name, private as asked, owner only for an org). Wakes when cloned or failed; pass on any refusal's missing connection step.",
    "inputSchema": {
     "properties": {
      "description": {
@@ -1758,7 +1758,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Right before the final Confirm or Submit click on a site that doesn't pay or order (a booking, a cancellation, a form, a return, a post): site, the button's label, what clicking it does, the page's details and a chat_file screenshot. It goes through your approval mode like a send: once it returns, click that button, once; denied, don't. A payment, order or trade goes to the person with request_takeover.",
+   "description": "Before a final Confirm/Submit click that doesn't pay or order (booking, cancel, form, return, post): site, button, does, page details and chat_file screenshot. Uses approval mode: click once if allowed, don't if denied. Payments/orders/trades use request_takeover.",
    "inputSchema": {
     "properties": {
      "button": {
@@ -1805,7 +1805,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Lift the usage pause on a machine of your workspace and send every agent parked there \"continue\": only once its login has capacity again (the human says so, or a turn on it just went through). At most once per 10 minutes per machine; a still-limited agent parks again.",
+   "description": "Lift a machine's usage pause and send parked agents \"continue\" once capacity returns (human says so or a turn succeeded). Max once/10m per machine; still-limited agents re-park.",
    "inputSchema": {
     "properties": {
      "machineId": {
@@ -2422,7 +2422,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Attach a file to chat (image/PDF/CSV/doc/zip, <=25 MiB, in workdir or $TMPDIR). Returns attachmentId and its chat block: {\"v\":1,\"kind\":\"image\",\"attachmentId\":\"F12\",\"caption\":\"…\"} for images, else {\"v\":1,\"kind\":\"file\",\"attachmentId\":\"F12\"}. Unshown files expire after 24 h.",
+   "description": "Attach a file to chat (image/PDF/CSV/doc/zip, max 25 MiB, in workdir or $TMPDIR). Returns attachmentId and block: {\"v\":1,\"kind\":\"image\",\"attachmentId\":\"F12\",\"caption\":\"…\"} or kind \"file\". Unshown expire in 24 h.",
    "inputSchema": {
     "properties": {
      "path": {
@@ -2444,7 +2444,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Publish Markdown or offline HTML (format html or .html path; inline all). Link `[Title](artifact:name)` or `artifact:name@2` for a chat card. If a newer version blocks publication, read, merge and retry. Markdown JSON fences: ```chart {\"x\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"PRs\",\"values\":[3,5]}]} (line, area, bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\",\"17\"],\"values\":[[3,9]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}]. A bad one shows as a table and warns.",
+   "description": "Publish Markdown or offline HTML (format html or .html path; inline all). Link [Title](artifact:name) or artifact:name@2 for a chat card. On version conflict, read, merge, retry. JSON fences: ```chart {\"x\":[\"Mon\"],\"series\":[{\"name\":\"PRs\",\"values\":[3]}]} (line/area/bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\"],\"values\":[[3]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}].",
    "inputSchema": {
     "properties": {
      "content": {
@@ -2603,7 +2603,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Open recorded Chrome with your bot's sealed sign-ins. Use agent-browser in Bash (no --cdp or own browser). If Chrome closes while idle, call session_start again. Give a one-line purpose. android: Android 15 emulator, agent-device (no --serial or --platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop and agent-desktop, ends after 5 idle minutes. On Mac: `mac sim start` (ios explains setup), `mac phone start` for an approved attached iPhone, one agent at a time.",
+   "description": "Open recorded Chrome with sealed sign-ins; drive via agent-browser in Bash (no --cdp/own browser), restart if idle-closed. Give one-line purpose. android: Android 15 via agent-device (no --serial/--platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop/agent-desktop (5m idle); `mac sim start`, `mac phone start`.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -2637,7 +2637,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Check the newest browser tab after a click, submit or navigation. Give the main heading, exact URL, visible field id/name (never its value), or link text or rel:next. Omit expected to read the heading or URL. A human check offers takeover; stop there.",
+   "description": "Check newest browser tab after click, submit or navigation: main heading, exact URL, visible field id/name (never value), or link text/rel:next. Omit expected to read. Takeover on human check.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -2660,7 +2660,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Act on your Linux desktop session (session_start kind linux_desktop) or the agents' Mac's screen (kind mac). screenshot; the clicks and mouse_move at coordinate [x, y] (screenshot pixels); left_click_drag from start_coordinate to coordinate; type text; key: xdotool names in text (Return, ctrl+s; cmd, option on the Mac); scroll by scroll_direction, scroll_amount; wait duration s; cursor_position; launch: text is a shell command run on the desktop in your working directory (the Mac: a session's folder). Mac only: agent_desktop runs one agent-desktop command, text its arguments (`snapshot --app Finder -i`; `skills get platform` first), via apps' accessibility refs, not the pointer; headless commands claim their app (one agent per app). Pointer, keys, launch and --headed take the Mac's lease (one agent at once). Screenshot after acting.",
+   "description": "Act on linux_desktop or shared Mac (kind mac). screenshot; clicks/mouse_move at [x,y] screenshot pixels; left_click_drag start_coordinate to coordinate; type text; key (xdotool names in text; cmd/option on Mac); scroll (scroll_direction/amount); wait duration s; cursor_position; launch (shell command in cwd/session folder). Mac agent_desktop: one command in text (`snapshot --app Finder -i`; `skills get platform` first), accessibility refs; headless claims app; pointer/keys/launch/--headed take Mac lease. Screenshot after.",
    "inputSchema": {
     "properties": {
      "action": {
@@ -2783,7 +2783,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Fill a vault login on its own site: item label or id, field, target CSS selector. Submits unless submit:false. No readback after filling. Legacy ref replaces item and field. For missing logins use request_sign_in, never ask for passwords.",
+   "description": "Fill a vault login on its site: item label/id, field, target CSS selector. Submits unless submit:false; no readback. Legacy ref replaces item/field. Missing logins: request_sign_in, never ask.",
    "inputSchema": {
     "properties": {
      "field": {
@@ -2853,7 +2853,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Fill an address by label or id (default: only address or Home). Only at a purchase_request checkout, its own sites or sites with a vault login. Choose shipping or billing and target form by CSS if needed. No readback.",
+   "description": "Fill address by label/id (default: sole address or Home) on purchase_request checkouts, its sites or vault-login sites. Optional part (shipping/billing) and target form CSS. No readback.",
    "inputSchema": {
     "properties": {
      "item": {
@@ -3032,7 +3032,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Save a secret you hold as your bot's variable, out of the transcript: write it to a 0600 file in your worktree or TMPDIR, name it; it's sealed and stored, the file shredded; you get its fingerprint. Logged; no tool reads it back.",
+   "description": "Save a secret as a bot variable out of transcripts: write to a 0600 file in worktree/TMPDIR, name it; sealed, stored, file shredded, fingerprint returned. Logged; no readback.",
    "inputSchema": {
     "properties": {
      "file": {
@@ -3146,7 +3146,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Propose importing 1Password items into fleetd's vault: refs from vault_import_search, why one line. The person picks on a card and fleetd reads the items sealed. Once imported, any bot's agents can fill them.",
+   "description": "Propose importing 1Password items (refs from vault_import_search, one-line why). Person picks on a card; fleetd reads sealed and any bot's agents can fill them.",
    "inputSchema": {
     "properties": {
      "refs": {
@@ -3179,7 +3179,7 @@
    "lead": true,
    "worker": false,
    "browser": true,
-   "description": "Record a payment at the checkout open in your browser session, with the person's card, once basket and total are final: shop, total (`129.90`), currency (`EUR`) and items. Nobody is asked: it goes in the person's purchases log; then call purchase_fill. Never type card details. Trading, transfers and crypto are refused.",
+   "description": "Log a checkout payment with the person's card once basket and total are final: shop, total (`129.90`), currency (`EUR`), items. Unasked (logged in purchases); call purchase_fill next. No card typing, trading, transfers or crypto.",
    "inputSchema": {
     "properties": {
      "items": {
@@ -3266,7 +3266,7 @@
    "lead": true,
    "worker": false,
    "browser": true,
-   "description": "Fill a purchase's card into the checkout's card fields (the shop's page and its payment provider's frames) without seeing it: requestId from purchase_request, on that checkout with its card form showing, within 15 minutes. It fills once and the chat says what was paid; then check the total and click Pay yourself. A bank's confirmation (3-D Secure, a code) goes to the person with request_takeover. From then on the session refuses reading values back.",
+   "description": "Fill the card from purchase_request (requestId) into checkout/payment-frame card fields within 15m, without seeing it. Fills once and logs to chat; verify total and click Pay yourself. Bank checks (3-D Secure, code) use request_takeover. Disables session readback after.",
    "inputSchema": {
     "properties": {
      "requestId": {
@@ -3286,7 +3286,7 @@
    "lead": true,
    "worker": false,
    "browser": true,
-   "description": "For something only the person may give that isn't a login (an ID or passport number): site, target (the field's CSS selector, in the page or a frame), label in their words (\"Passport number\"), why. They type it in a sealed field and fleetd fills it; you are woken once it is in. With ref nobody is asked: call secure_input_fill. Never ask for it in chat.",
+   "description": "Ask for non-login sensitive data (ID/passport): site, target CSS selector (page/frame), label, why. Person types in a sealed field; fleetd fills and wakes you. With ref nobody is asked: call secure_input_fill. Never ask in chat.",
    "inputSchema": {
     "properties": {
      "label": {
@@ -3368,7 +3368,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Sign in on a login page: site, why, each field's CSS selector (username, password, otp); one shown is enough, later pages' fill as they show. A vault login fills at once; else the person fills a secure form in chat, saved to the vault; you're woken. A code by mail: read it with a connected mail server if you have one, else call with otp.",
+   "description": "Sign in on a login page: site, why, CSS selectors (username, password, otp); shown fields suffice, later pages fill on sight. Vault fills immediately; else person fills a secure chat form (saved to vault) and wakes you. Read mailed codes via mail server first, else otp.",
    "inputSchema": {
     "properties": {
      "otp": {
