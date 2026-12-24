@@ -88,6 +88,15 @@ impl Keys {
         }
     }
 
+    /// Where the key of `id` is kept.
+    pub fn kept(&self, id: &str) -> KeyStore {
+        if self.dir.join(id).exists() {
+            KeyStore::File
+        } else {
+            KeyStore::Keychain
+        }
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<Secret>, String> {
         self.get_of(&self.system(), id)
     }

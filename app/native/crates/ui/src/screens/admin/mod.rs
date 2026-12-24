@@ -15,8 +15,6 @@ mod signin;
 mod tests;
 mod usage;
 
-use std::cell::Cell;
-
 use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
 use link::model::{BotId, Trouble};
@@ -66,9 +64,6 @@ pub struct State {
     asked: Option<String>,
     /// For the browser, which only a frame can open.
     opens: Option<Once>,
-    /// The window was behind another when the page was last drawn, and has come back since.
-    away: Cell<bool>,
-    back: Cell<bool>,
 }
 
 /// The dialog over Settings.
@@ -159,11 +154,17 @@ impl Part for State {
                 audit::opens(s);
             }
             s.send(Ask::Show(now).into());
-        } else if mine.back.take() {
-            again(s);
         }
         let other = now.contains(&What::Audit) && audit::tick(s);
         turned || other
+    }
+
+    /// Reads it again when the window is back in front: what these two show is also changed in the browser.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        let settings = &s.screens.settings;
+        if on && settings.open && matches!(settings.page, Page::SignIn | Page::Billing) {
+            again(s);
+        }
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
@@ -359,18 +360,6 @@ fn copy_button(s: &App, cx: &Cx<App>, key: &'static str, label: &str, words: &st
     };
     let label = if copied { "Copied" } else { label };
     kit::button(cx, key, label, Kind::Secondary, press).build()
-}
-
-/// Reads the page again when the window is back in front: what it shows is also changed in the browser.
-/// Rune tells the window's root alone, so the view itself sees it, and the next tick asks.
-fn in_front(s: &App, cx: &Cx<App>, card: impl Into<El>) -> El {
-    let (mine, on) = (&s.screens.admin, cx.window_focused());
-    if !mine.away.replace(!on) || !on {
-        return card.into();
-    }
-    mine.back.set(true);
-    cx.wake_at_unix(cx.unix_ms());
-    card.into()
 }
 
 /// One of several in a setting's own box, as a page's rows have it.

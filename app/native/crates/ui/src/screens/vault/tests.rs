@@ -362,6 +362,24 @@ fn a_paste_saves_one_by_one_and_goes_on_from_the_one_that_failed() {
 }
 
 #[test]
+fn a_long_paste_scrolls_in_its_field() {
+    let mut w = listed(Page::BotVault, true);
+    w.click("vault.add");
+    w.click("menu-1");
+    let place = |w: &Window, key: &str| w.rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    let start = place(&w, "vault.paste.box");
+    let words: Vec<_> = (0..40).map(|i| format!("NAME_{i}=made-up-{i}")).collect();
+    w.types("vault.paste", &words.join("\n"));
+    let [_, top, _, high] = place(&w, "vault.paste.box");
+    assert!(high > start[3] && high < 320.0, "it grows to its limit alone: {high}");
+    let clip = w.rt.presented("vault.paste.box/scroll").expect("the part that scrolls").0;
+    assert!(clip[1] >= top && clip[1] + clip[3] <= top + high, "{clip:?}");
+    let [_, y, _, h] = place(&w, "vault.paste");
+    assert!(h > 40.0 * 20.0, "all its lines are there: {h}");
+    assert!((y + h - clip[1] - clip[3]).abs() < 24.0, "with the last one, where the caret is, on show");
+}
+
+#[test]
 fn an_import_keeps_what_did_not_come_in() {
     let mut w = listed(Page::Vault, true);
     w.click("vault.add");

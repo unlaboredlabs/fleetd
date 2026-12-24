@@ -3,7 +3,7 @@
 use link::calls::admin::{Act, SignIn};
 use rune::{Cx, El, Tx};
 
-use super::{act, again, busy, fail_line, failed, in_front, boxed};
+use super::{act, again, busy, fail_line, failed, boxed};
 use crate::State as App;
 use crate::kit::menu::item;
 use crate::kit::{self, Kind};
@@ -18,7 +18,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         return leaf().child(card(cx, "Sign-in").children(rows));
     }
     let rows = mine.signin.view(s, cx, "how people sign in", again, |it| vec![with(s, cx, it)]);
-    let mut page = leaf().child(in_front(s, cx, card(cx, "Sign-in").children(rows)));
+    let mut page = leaf().child(card(cx, "Sign-in").children(rows));
     if let Some(it) = &mine.signin.last {
         page = page.child(domains(s, cx, it));
     }
