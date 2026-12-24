@@ -211,17 +211,9 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
     let look = *look;
     memo(format!("a.{}", lane.id), (state, level, look.env()), || {
         let t = look.t;
-        let bold = lane.status == Status::Waiting;
-        let back = matches!(lane.status, Status::Queued | Status::Parked);
-        let style = theme::md().lh(18.0);
-        let style = match (bold, back) {
-            (true, _) => style.strong(),
-            (_, true) => style,
-            _ => style.medium(),
-        };
         let title = text(lane.title.clone())
-            .font(style)
-            .color(if back { t.quiet } else { t.text })
+            .font(theme::md().medium().lh(18.0))
+            .color(t.text)
             .truncate()
             .min_w(0.0)
             .grow(1.0);
