@@ -60,8 +60,8 @@
   color: var(--quiet);
   font-size: var(--text-md);
 }
-.page summary, button.request { cursor: pointer; }
-.page summary:hover, button.request:hover { background: var(--hover); }
+.page summary { cursor: pointer; }
+.page summary:hover { background: var(--hover); }
 .scheduled { padding-block: var(--space-3); }
 .scheduled > span:first-child { flex: 0 0 34%; font-size: var(--text-md); font-variant-numeric: tabular-nums; }
 .scheduled > span:last-child { font-weight: 500; }
@@ -96,12 +96,8 @@
 }
 .choices button {
   min-height: 34px;
-  height: auto;
-  padding-block: var(--space-2);
   border-radius: var(--radius-bubble);
   letter-spacing: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .request svg { width: 15px; height: 15px; }
 @media (max-width: 700px) {

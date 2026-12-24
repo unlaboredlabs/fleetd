@@ -1218,10 +1218,10 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
-/** A lead's reply is final: the blocks in it that didn't show, in one line with its next wake. */
+/** A lead's reply is final: a block in it that didn't show wakes the lead to fix it; one that showed otherwise than written, with its next wake. */
 function unshown(hub: Hub, r: ProjectRef, text: string): void {
-  const line = unshownBlocks(text);
-  if (line !== undefined) leads(hub).wakes.trigger(r, { kind: "line", line: "quiet", text: line });
+  const told = unshownBlocks(text);
+  if (told !== undefined) leads(hub).wakes.trigger(r, { kind: "line", line: told.failed ? "event" : "quiet", text: told.line });
 }
 
 /** The thread's run ended: not running, and not paused on a request it resumes from. */

@@ -2,8 +2,8 @@
 // as it separates paragraphs, so a reply reads the same in a client that shows `text` whole. A code fence is a bubble
 // of its own and never split; a list or table stays one bubble across the blank lines of a loose list. A
 // ```fleetd-block fence becomes a block when it passes `block`, and otherwise shows as the fence it is; a ```json or
-// untagged fence becomes one only when its whole body is a block that passes every check. The lead hears of either
-// case with its next wake (`unshown`).
+// untagged fence becomes one only when its whole body is a block that passes every check. The lead hears of a
+// block that didn't show at once, and of the rest with its next wake (`unshown`).
 import chatBlockText from "../../../../app/desktop/src/shared/contracts/schema/ChatBlock.json" with { type: "text" };
 import { contractSchema } from "../../shared/contract_schema.ts";
 import type { ChatBlock, ChatMessage, ChatPart } from "../../shared/contracts.ts";
@@ -255,8 +255,8 @@ export function parts(text: string): ChatPart[] | undefined {
   return out;
 }
 
-/** What the lead should hear of its message's blocks, as one line; undefined when every block showed as written. */
-export function unshown(text: string): string | undefined {
+/** What the lead should hear of its message's blocks, as one line, and whether one didn't show; undefined when every block showed as written. */
+export function unshown(text: string): { line: string; failed: boolean } | undefined {
   const { notes } = split(text);
   if (notes.length === 0) return undefined;
   const all = notes
@@ -269,11 +269,8 @@ export function unshown(text: string): string | undefined {
     )
     .join("; ");
   const failed = notes.some((n) => n.kind === "failed");
-  return `- in your last message, ${all}${
-    failed
-      ? "; the person sees each block that didn't show as plain text lines (a chip when its JSON doesn't parse): fix and send again if it matters"
-      : ""
-  }`;
+  const line = `- in your last message, ${all}${failed ? `. The person sees "Couldn't show this" there, or its plain words: send it again now, fixed, or say it in words` : ""}`;
+  return { line, failed };
 }
 
 /** One bubble's text, trimmed: `part` of the message's parts, or the whole text for a message of one bubble. */

@@ -31,7 +31,7 @@ export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | 
       ) : (
         <div className={b.actions}>
           {options.map((o, i) => (
-            <Button key={o} variant={ask.options === undefined ? (i === 0 ? "primary" : "secondary") : "secondary"} disabled={!actions || !replyTo} onClick={() => replyTo && actions?.send(o, replyTo)}>
+            <Button key={o} wrap variant={ask.options === undefined ? (i === 0 ? "primary" : "secondary") : "secondary"} disabled={!actions || !replyTo} onClick={() => replyTo && actions?.send(o, replyTo)}>
               {o}
             </Button>
           ))}

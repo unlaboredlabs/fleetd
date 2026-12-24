@@ -2280,6 +2280,7 @@ function BubbleView({
                 <Button
                   key={o}
                   label={o}
+                  wrap
                   kind="tinted"
                   size="small"
                   onPress={() => {

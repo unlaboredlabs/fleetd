@@ -9,6 +9,7 @@ import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { leads } from "../src/hub/leads/index.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
@@ -351,4 +352,19 @@ test("a same-words resend that lands while the failed turn's runs are still bein
   await marking;
   expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
   expect([...open()]).toEqual([f1.message.messageId]);
+});
+
+test("a card that didn't show: a reply answers it to the bot in the same turn, and a final message wakes the bot at once", async () => {
+  const { hub, say, reply, finish } = setup();
+  const wakes: { line?: string; text?: string }[] = [];
+  leads(hub).wakes.trigger = (_, trigger) => void wakes.push(trigger as never);
+  const card = '```fleetd-block\n{"v":1,"kind":"preview","name":"team-page","port":3122,"label":"Team page"}\n```';
+  const a = await say("Can I see the team page?");
+  steered(hub, [a.run]);
+  const posted = await reply(`Here it is.\n\n${card}`);
+  expect(posted).toMatchObject({ result: { next: expect.stringMatching(/^Posted in the chat, but in your last message, block 1 didn't show: .*fixed/) } });
+  expect(wakes).toEqual([]);
+
+  await finish([a.run], `The page is up:\n\n${card}`);
+  expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("block 1 didn't show") } as never]);
 });
