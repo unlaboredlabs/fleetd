@@ -124,7 +124,10 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     } else {
         page(s, cx, &format!("artifact.{name}"), &r.words)
     };
-    let trouble = got.trouble.as_ref().map(|e| failed(cx, "that version", e));
+    // What was read last stands while the link is down.
+    let stands = version.is_none_or(|v| v == this.version);
+    let trouble = got.trouble.as_ref().filter(|e| !(stands && **e == Trouble::Offline));
+    let trouble = trouble.map(|e| failed(cx, "that version", e));
     col().w_full().grow(1.0).min_h(0.0).child(head).children(trouble).child(words)
 }
 

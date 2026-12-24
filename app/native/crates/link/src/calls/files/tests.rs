@@ -121,6 +121,45 @@ fn the_artifact_asked_for_last_is_the_one_shown() {
 }
 
 #[test]
+fn what_was_read_last_shows_while_the_link_is_down() {
+    let ask = |version| Ask::Artifact {
+        bot: bot(),
+        name: "pebble".into(),
+        version,
+    };
+    let v = version(2);
+    let one = format!(r##"{{"name":"pebble","artifact":{v},"content":"# Pebble","versions":[{v}]}}"##);
+    let list = format!(r#"{{"artifacts":[{{"name":"pebble","newest":{v}}}],"files":[]}}"#);
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::List(bot()));
+    t.answer("artifacts_list", &list);
+    t.ask(ask(None));
+    t.answer("artifact_get", &one);
+
+    // The next start, without the link.
+    let mut next = Trial::<Area>::default();
+    next.table.kept = t.table.kept;
+    next.ask(Ask::List(bot()));
+    next.ask(ask(None));
+    assert!(matches!(&next.table.said[..], [Heard::Listed { all: Ok(all), .. }, Heard::Artifact { got: Ok(a), .. }]
+        if all.artifacts.len() == 1 && a.content == "# Pebble"));
+    next.ask(ask(Some(1)));
+    assert_eq!(next.table.said.len(), 2, "another version isn't what was read");
+    next.refuse("artifacts_list", CallError::offline());
+    assert_eq!(next.table.kept.len(), 2);
+    let gone = |code: &str| CallError {
+        code: code.into(),
+        ..CallError::offline()
+    };
+    next.ask(ask(None));
+    next.refuse("artifact_get", gone("offline"));
+    next.refuse("artifact_get", gone("not_found"));
+    next.connected(false);
+    next.refuse("artifacts_list", gone("forbidden"));
+    assert!(next.table.kept.is_empty(), "nothing stays of what is gone");
+}
+
+#[test]
 fn a_long_table_is_read_no_further_than_it_shows() {
     let mut file = b"place,tide\n".to_vec();
     while file.len() < 9 << 20 {
