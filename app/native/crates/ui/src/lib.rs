@@ -56,6 +56,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
 
 /// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    wake::frame(now);
     face::tick(now, tx);
     glyph::tick(now, tx);
     kit::light::tick(now, face::held(now), tx);
