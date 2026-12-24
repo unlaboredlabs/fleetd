@@ -252,6 +252,7 @@ export type PcClientFrame =
       coordinateSpace?: "logical_points";
       missingPermissions?: PcMacPermission[];
       stoppedByPerson?: boolean;
+      stoppedByLead?: boolean;
       error?: string;
     }
   | {
@@ -269,6 +270,7 @@ export type PcClientFrame =
       apps?: Record<string, unknown>[];
       missingPermissions?: PcMacPermission[];
       stoppedByPerson?: boolean;
+      stoppedByLead?: boolean;
       error?: string;
     }
   | {
@@ -286,6 +288,7 @@ export type PcClientFrame =
       option?: string;
       missingPermissions?: PcMacPermission[];
       stoppedByPerson?: boolean;
+      stoppedByLead?: boolean;
       error?: string;
     }
   | {
@@ -297,6 +300,7 @@ export type PcClientFrame =
       held?: boolean;
       missingPermissions?: PcMacPermission[];
       stoppedByPerson?: boolean;
+      stoppedByLead?: boolean;
       error?: string;
     };
 

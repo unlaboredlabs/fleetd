@@ -439,4 +439,63 @@ describe("macOS personal computer screen and app control", () => {
     expect(cmdRes.result?.stdout).toContain("ok");
     expect(transport.requests.length).toBe(prevReqs);
   });
+
+  test("shutdown never dispatches a queued click behind a slow tree read (M3) and lead stop reports stoppedByLead instead of stoppedByPerson (M9)", async () => {
+    const rig = setupRig();
+    const aliceMac = await rig.enableComputer(ALICE, "Alice Mac", "macos");
+    const transport = new StubMacTransport();
+    const { client } = await rig.connectComputer(aliceMac, transport);
+
+    const aliceMsg = chat(rig.hub).add(BOT, {
+      author: "human",
+      person: ALICE,
+      text: "Inspect and stop if slow",
+      delivery: "turn",
+    }).message;
+    answering(rig.hub, BOT, aliceMsg);
+
+    // Part A (M9): Lead calls `action: "stop"` while a screen call is in flight -> stoppedByLead, NOT stoppedByPerson.
+    transport.handler = () => new Promise<MacScreenHelperResponse>(() => {});
+    const slowTree = rig.callAsLead({ action: "screen_tree", computer: aliceMac.computerId, app: "TextEdit" });
+    await waitFor(() => transport.requests.at(-1)?.cmd === "tree");
+
+    const leadStop = await rig.callAsLead({ action: "stop", computer: aliceMac.computerId });
+    expect(leadStop.error).toBeUndefined();
+    expect(leadStop.result?.stopped).toBe(true);
+
+    const treeRes = await slowTree;
+    expect(treeRes.error).toBeUndefined();
+    expect(treeRes.result?.stoppedByLead).toBe(true);
+    expect(treeRes.result?.stoppedByPerson).toBeUndefined();
+    expect(treeRes.result?.notice).toBe(PC_REFUSE.stoppedByLead);
+
+    const activityAfterLeadStop = events(rig.hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId);
+    expect(JSON.stringify(activityAfterLeadStop)).toContain("stopped by lead");
+    expect(JSON.stringify(activityAfterLeadStop)).not.toContain("stopped by person");
+
+    // Part B (M3): Queued click behind a slow tree read must never dispatch during shutdown / switch-off.
+    const sentCmds: string[] = [];
+    transport.handler = (req) => {
+      sentCmds.push(req.cmd);
+      if (req.cmd === "tree") return new Promise<MacScreenHelperResponse>(() => {});
+      return { id: req.id, ok: true };
+    };
+    const blockedTree = rig.callAsLead({ action: "screen_tree", computer: aliceMac.computerId, app: "TextEdit" });
+    await waitFor(() => sentCmds.length === 1);
+    const queuedClick = rig.callAsLead({
+      action: "screen_input",
+      computer: aliceMac.computerId,
+      inputKind: "click",
+      x: 12,
+      y: 14,
+    });
+    await waitFor(() => personalComputerLinkArea(rig.hub).liveState(aliceMac.computerId).active !== undefined);
+    await Bun.sleep(30);
+
+    await client.shutdown(false);
+    await Promise.allSettled([blockedTree, queuedClick]);
+    expect(sentCmds).toEqual(["tree"]);
+  });
 });

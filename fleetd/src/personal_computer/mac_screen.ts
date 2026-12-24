@@ -132,7 +132,9 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(req.id);
-        reject(new Error("Timed out waiting for the Mac screen helper."));
+        void this.terminateChild(child).finally(() => {
+          reject(new Error("Timed out waiting for the Mac screen helper."));
+        });
       }, timeoutMs);
       this.pending.set(req.id, { resolve, reject, timer });
       child.stdin!.write(`${JSON.stringify(req)}\n`, "utf8", (err) => {
@@ -226,9 +228,37 @@ export interface MacScreenControllerOptions {
 type InFlightEntry = {
   runId: string;
   stopped: boolean;
+  stoppedByPerson: boolean;
   isInput: boolean;
   cancel: () => void;
 };
+
+type QueuedEntry = {
+  runId: string;
+  cancelled: boolean;
+  stoppedByPerson: boolean;
+};
+
+function normalizeHeldKey(key: string): string {
+  const lower = key.trim().toLowerCase();
+  switch (lower) {
+    case "command":
+    case "super":
+    case "meta":
+      return "cmd";
+    case "alt":
+    case "opt":
+      return "option";
+    case "control":
+      return "ctrl";
+    case "enter":
+      return "return";
+    case "esc":
+      return "escape";
+    default:
+      return lower;
+  }
+}
 
 function parseMissingPermissions(raw: unknown): PcMacPermission[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -285,8 +315,14 @@ export class MacScreenController {
   private transport: MacScreenTransport | null;
   private seq = 0;
   private queue: Promise<unknown> = Promise.resolve();
+  private queued = new Set<QueuedEntry>();
   private inFlight: InFlightEntry | null = null;
-  private heldInput = false;
+  private stopAllSeq = 0;
+  private stopAllByPerson = true;
+  private closed = false;
+  private heldButtons = new Set<string>();
+  private heldKeys = new Set<string>();
+  private helperReportedHeld = false;
 
   constructor(options: MacScreenControllerOptions) {
     this.platform = options.platform;
@@ -297,9 +333,28 @@ export class MacScreenController {
     this.transport = options.transport ?? null;
   }
 
-  /** True while the lead has a mouse button or key held down across calls. */
+  /** True while the lead has any mouse button or key held down across calls. */
   hasHeldInput(): boolean {
-    return this.heldInput;
+    return this.heldButtons.size > 0 || this.heldKeys.size > 0 || this.helperReportedHeld;
+  }
+
+  private clearHeldInput(): void {
+    this.heldButtons.clear();
+    this.heldKeys.clear();
+    this.helperReportedHeld = false;
+  }
+
+  private stoppedFrame(
+    resType: PcScreenClientFrame["t"],
+    id: string,
+    runId: string,
+    byPerson: boolean,
+  ): PcScreenClientFrame {
+    return (
+      byPerson
+        ? { t: resType, id, runId, stoppedByPerson: true, error: PC_REFUSE.stoppedByPerson }
+        : { t: resType, id, runId, stoppedByLead: true, error: PC_REFUSE.stoppedByLead }
+    ) as PcScreenClientFrame;
   }
 
   private getTransport(): MacScreenTransport | { error: string } {
@@ -318,14 +373,26 @@ export class MacScreenController {
 
   /** Executes a screen/app frame sequentially against the helper. */
   handle(frame: PcScreenHubFrame): Promise<PcScreenClientFrame> {
-    const task = this.queue.then(() => this.runFrame(frame));
+    const enqueuedSeq = this.stopAllSeq;
+    const qEntry: QueuedEntry = { runId: frame.runId, cancelled: false, stoppedByPerson: true };
+    this.queued.add(qEntry);
+    const task = this.queue.then(() => this.runFrame(frame, qEntry, enqueuedSeq));
     // Keep the queue advancing even if a call rejects internally.
     this.queue = task.catch(() => undefined);
     return task;
   }
 
-  private async runFrame(frame: PcScreenHubFrame): Promise<PcScreenClientFrame> {
+  private async runFrame(
+    frame: PcScreenHubFrame,
+    qEntry: QueuedEntry,
+    enqueuedSeq: number,
+  ): Promise<PcScreenClientFrame> {
+    this.queued.delete(qEntry);
     const resType = resultTypeForFrame(frame);
+    if (this.closed || qEntry.cancelled || enqueuedSeq < this.stopAllSeq) {
+      const byPerson = qEntry.cancelled ? qEntry.stoppedByPerson : this.stopAllByPerson;
+      return this.stoppedFrame(resType, frame.id, frame.runId, byPerson);
+    }
     if (this.platform !== "macos") {
       return { t: resType, id: frame.id, runId: frame.runId, error: PC_REFUSE.macOnlyScreen } as PcScreenClientFrame;
     }
@@ -343,6 +410,7 @@ export class MacScreenController {
     const entry: InFlightEntry = {
       runId: frame.runId,
       stopped: false,
+      stoppedByPerson: true,
       isInput: frame.t === "pc_screen_input",
       cancel: cancelWait,
     };
@@ -356,16 +424,11 @@ export class MacScreenController {
       sendPromise.catch(() => {});
       raw = await Promise.race([sendPromise, stopPromise]);
     } catch (err) {
-      this.inFlight = null;
+      if (this.inFlight === entry) this.inFlight = null;
       if (entry.stopped) {
-        return {
-          t: resType,
-          id: frame.id,
-          runId: frame.runId,
-          stoppedByPerson: true,
-          error: PC_REFUSE.stoppedByPerson,
-        } as PcScreenClientFrame;
+        return this.stoppedFrame(resType, frame.id, frame.runId, entry.stoppedByPerson);
       }
+      this.clearHeldInput();
       const message = err instanceof Error ? err.message : String(err);
       return { t: resType, id: frame.id, runId: frame.runId, error: message } as PcScreenClientFrame;
     } finally {
@@ -373,13 +436,7 @@ export class MacScreenController {
     }
 
     if (entry.stopped || raw.code === "stopped") {
-      return {
-        t: resType,
-        id: frame.id,
-        runId: frame.runId,
-        stoppedByPerson: true,
-        error: PC_REFUSE.stoppedByPerson,
-      } as PcScreenClientFrame;
+      return this.stoppedFrame(resType, frame.id, frame.runId, entry.stopped ? entry.stoppedByPerson : true);
     }
 
     if (raw.ok !== true) {
@@ -398,12 +455,25 @@ export class MacScreenController {
       return { t: resType, id: frame.id, runId: frame.runId, error: errMsg } as PcScreenClientFrame;
     }
 
-    // Track held input state across mouse_down / key_down / mouse_up / key_up.
+    // Track held input state across multiple concurrent mouse_down / key_down / mouse_up / key_up calls.
     if (frame.t === "pc_screen_input") {
-      if (raw.held === true || frame.inputKind === "mouse_down" || frame.inputKind === "key_down") {
-        this.heldInput = true;
+      if (frame.inputKind === "mouse_down") {
+        this.heldButtons.add(frame.button ?? "left");
+      } else if (frame.inputKind === "mouse_up") {
+        this.heldButtons.delete(frame.button ?? "left");
+      } else if (frame.inputKind === "key_down" && frame.key) {
+        this.heldKeys.add(normalizeHeldKey(frame.key));
+      } else if (frame.inputKind === "key_up" && frame.key) {
+        this.heldKeys.delete(normalizeHeldKey(frame.key));
+      }
+      if (typeof raw.held === "boolean") {
+        if (raw.held) {
+          this.helperReportedHeld = this.heldButtons.size === 0 && this.heldKeys.size === 0;
+        } else {
+          this.clearHeldInput();
+        }
       } else if (frame.inputKind === "mouse_up" || frame.inputKind === "key_up") {
-        this.heldInput = false;
+        this.helperReportedHeld = false;
       }
     }
 
@@ -411,35 +481,78 @@ export class MacScreenController {
   }
 
   /**
-   * Stops any running screen call and unconditionally releases every held mouse button and keyboard key.
+   * Stops any running or queued screen call(s) and unconditionally releases every held mouse button and keyboard key.
    * Returns true if a screen call was stopped or any held input was released.
    */
-  async stop(runId?: string): Promise<boolean> {
-    const active = this.inFlight;
-    const matchesRun = active !== null && (runId === undefined || active.runId === runId);
-    const shouldRelease = matchesRun || (runId === undefined && this.heldInput);
-    if (!shouldRelease) return false;
-
-    if (matchesRun && active) {
+  async stop(runId?: string, byPerson = true): Promise<boolean> {
+    if (runId !== undefined) {
+      let stoppedQueued = false;
+      for (const q of this.queued) {
+        if (q.runId === runId && !q.cancelled) {
+          q.cancelled = true;
+          q.stoppedByPerson = byPerson;
+          stoppedQueued = true;
+        }
+      }
+      const active = this.inFlight;
+      const matchesRun = active !== null && active.runId === runId;
+      if (!matchesRun) {
+        return stoppedQueued;
+      }
       active.stopped = true;
+      active.stoppedByPerson = byPerson;
+      active.cancel();
+      this.clearHeldInput();
+      if (this.transport) {
+        await this.transport.releaseAndReset(true);
+      }
+      return true;
+    }
+
+    this.stopAllSeq += 1;
+    this.stopAllByPerson = byPerson;
+    let hadQueued = false;
+    for (const q of this.queued) {
+      if (!q.cancelled) {
+        q.cancelled = true;
+        q.stoppedByPerson = byPerson;
+        hadQueued = true;
+      }
+    }
+
+    const active = this.inFlight;
+    const hadActive = active !== null;
+    const wasHeld = this.hasHeldInput();
+    if (!hadActive && !hadQueued && !wasHeld) return false;
+
+    if (active) {
+      active.stopped = true;
+      active.stoppedByPerson = byPerson;
       active.cancel();
     }
-    const wasHeld = this.heldInput;
-    this.heldInput = false;
+    this.clearHeldInput();
 
-    if (this.transport) {
-      const res = await this.transport.releaseAndReset(matchesRun);
-      return matchesRun || wasHeld || res.releasedButtons > 0 || res.releasedKeys > 0;
+    if (this.transport && (hadActive || wasHeld)) {
+      const res = await this.transport.releaseAndReset(hadActive);
+      return hadActive || hadQueued || wasHeld || res.releasedButtons > 0 || res.releasedKeys > 0;
     }
-    return matchesRun || wasHeld;
+    return hadActive || hadQueued || wasHeld;
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
+    this.stopAllSeq += 1;
+    this.stopAllByPerson = true;
+    for (const q of this.queued) {
+      q.cancelled = true;
+      q.stoppedByPerson = true;
+    }
     if (this.inFlight) {
       this.inFlight.stopped = true;
+      this.inFlight.stoppedByPerson = true;
       this.inFlight.cancel();
     }
-    this.heldInput = false;
+    this.clearHeldInput();
     if (this.transport) {
       await this.transport.close();
     }
@@ -489,6 +602,8 @@ export class MacScreenController {
           id,
           cmd: "input",
           inputKind: frame.inputKind,
+          ...(frame.app ? { app: frame.app } : {}),
+          ...(frame.windowTitle ? { windowTitle: frame.windowTitle } : {}),
           ...(frame.x !== undefined ? { x: frame.x } : {}),
           ...(frame.y !== undefined ? { y: frame.y } : {}),
           ...(frame.toX !== undefined ? { toX: frame.toX } : {}),
@@ -557,7 +672,7 @@ export class MacScreenController {
           runId: frame.runId,
           ok: true,
           inputKind: frame.inputKind,
-          ...(raw.held === true ? { held: true } : {}),
+          ...(this.hasHeldInput() ? { held: true } : {}),
         };
     }
   }

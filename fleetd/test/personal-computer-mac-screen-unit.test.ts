@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { toolResult } from "../src/cli/agent_mcp/results.ts";
 import {
   PC_REFUSE,
@@ -11,6 +14,7 @@ import {
 } from "../src/shared/personal_computer.ts";
 import {
   MacScreenController,
+  ProcessMacScreenTransport,
   type MacScreenHelperRequest,
   type MacScreenHelperResponse,
   type MacScreenTransport,
@@ -291,5 +295,161 @@ describe("MacScreenController", () => {
 
     await ctrl.shutdown();
     expect(transport.closed).toBe(true);
+  });
+
+  test("Stop cancels queued screen frames before they dispatch to the helper (M3/M11)", async () => {
+    const sent: string[] = [];
+    const transport = new StubTransport(async (req) => {
+      sent.push(req.cmd);
+      if (req.cmd === "tree") {
+        return new Promise<MacScreenHelperResponse>(() => {});
+      }
+      return { ok: true };
+    });
+
+    const ctrl = new MacScreenController({ platform: "macos", computerName: "My Mac", transport });
+    const first = ctrl.handle({ t: "pc_screen_tree", id: "a", runId: "a", botTitle: "Docs" });
+    await Promise.resolve();
+    const second = ctrl.handle({
+      t: "pc_screen_input",
+      id: "b",
+      runId: "b",
+      botTitle: "Docs",
+      inputKind: "click",
+      x: 12,
+      y: 14,
+    });
+
+    const stopped = await ctrl.stop();
+    expect(stopped).toBe(true);
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.stoppedByPerson).toBe(true);
+    expect(r2.stoppedByPerson).toBe(true);
+    expect(sent).toEqual(["tree"]);
+    expect(transport.releasedCalls).toBe(1);
+  });
+
+  test("keeps held state and releases on Stop when one of multiple held keys or mouse buttons is released (M4/M12)", async () => {
+    // Reproduces both omitting `held` on key_up/mouse_up and returning `held: true` while another stays down.
+    const transport = new StubTransport(async (req) => ({
+      ok: true,
+      ...(typeof req.inputKind === "string" && req.inputKind.endsWith("down") ? { held: true } : {}),
+    }));
+    const ctrl = new MacScreenController({ platform: "macos", computerName: "My Mac", transport });
+
+    await ctrl.handle({ t: "pc_screen_input", id: "1", runId: "1", botTitle: "Docs", inputKind: "key_down", key: "a" });
+    await ctrl.handle({ t: "pc_screen_input", id: "2", runId: "2", botTitle: "Docs", inputKind: "key_down", key: "b" });
+    const upB = await ctrl.handle({
+      t: "pc_screen_input",
+      id: "3",
+      runId: "3",
+      botTitle: "Docs",
+      inputKind: "key_up",
+      key: "b",
+    });
+    expect(upB.t).toBe("pc_screen_input_result");
+    if (upB.t === "pc_screen_input_result") expect(upB.held).toBe(true);
+    expect(ctrl.hasHeldInput()).toBe(true);
+
+    const stopped = await ctrl.stop();
+    expect(stopped).toBe(true);
+    expect(ctrl.hasHeldInput()).toBe(false);
+    expect(transport.releasedCalls).toBe(1);
+
+    // Also test mouse button + key held together, releasing only the mouse button.
+    await ctrl.handle({
+      t: "pc_screen_input",
+      id: "4",
+      runId: "4",
+      botTitle: "Docs",
+      inputKind: "mouse_down",
+      button: "left",
+      x: 10,
+      y: 10,
+    });
+    await ctrl.handle({ t: "pc_screen_input", id: "5", runId: "5", botTitle: "Docs", inputKind: "key_down", key: "shift" });
+    await ctrl.handle({
+      t: "pc_screen_input",
+      id: "6",
+      runId: "6",
+      botTitle: "Docs",
+      inputKind: "mouse_up",
+      button: "left",
+      x: 10,
+      y: 10,
+    });
+    expect(ctrl.hasHeldInput()).toBe(true);
+    await ctrl.handle({ t: "pc_screen_input", id: "7", runId: "7", botTitle: "Docs", inputKind: "key_up", key: "shift" });
+    expect(ctrl.hasHeldInput()).toBe(false);
+  });
+
+  test("forwards app and windowTitle on screen_input so the helper can verify target focus (M5)", async () => {
+    const transport = new StubTransport(async () => ({ ok: true }));
+    const ctrl = new MacScreenController({ platform: "macos", computerName: "My Mac", transport });
+    await ctrl.handle({
+      t: "pc_screen_input",
+      id: "a",
+      runId: "a",
+      botTitle: "Docs",
+      inputKind: "type",
+      app: "TextEdit",
+      windowTitle: "Draft",
+      text: "hello",
+    });
+    expect(transport.sent[0]).toMatchObject({
+      cmd: "input",
+      inputKind: "type",
+      app: "TextEdit",
+      windowTitle: "Draft",
+      text: "hello",
+    });
+  });
+
+  test("terminates a hung helper process on request timeout before rejecting (M8)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-helper-timeout-"));
+    try {
+      const bin = join(dir, "hang-helper.sh");
+      writeFileSync(bin, "#!/bin/sh\nwhile read -r line; do sleep 30; done\n", "utf8");
+      chmodSync(bin, 0o755);
+
+      const transport = new ProcessMacScreenTransport(bin);
+      const ctrl = new MacScreenController({
+        platform: "macos",
+        computerName: "My Mac",
+        transport,
+        timeoutMs: 120,
+      });
+
+      const res = await ctrl.handle({
+        t: "pc_screen_tree",
+        id: "t1",
+        runId: "t1",
+        botTitle: "Docs",
+        app: "Finder",
+      });
+      expect(res.error).toContain("Timed out");
+      const proc = (transport as unknown as { proc: { pid?: number; exitCode: number | null } | null }).proc;
+      expect(proc).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("distinguishes lead stop from person stop on in-flight and queued screen frames (M9)", async () => {
+    const transport = new StubTransport(async () => new Promise<MacScreenHelperResponse>(() => {}));
+    const ctrl = new MacScreenController({ platform: "macos", computerName: "My Mac", transport });
+    const first = ctrl.handle({ t: "pc_screen_tree", id: "1", runId: "r1", botTitle: "Docs" });
+    await Promise.resolve();
+    const second = ctrl.handle({ t: "pc_screenshot", id: "2", runId: "r2", botTitle: "Docs" });
+
+    const stopped = await ctrl.stop(undefined, false);
+    expect(stopped).toBe(true);
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.stoppedByLead).toBe(true);
+    expect(r1.stoppedByPerson).toBeUndefined();
+    expect(r1.error).toBe(PC_REFUSE.stoppedByLead);
+    expect(r2.stoppedByLead).toBe(true);
+    expect(r2.stoppedByPerson).toBeUndefined();
+    expect(r2.error).toBe(PC_REFUSE.stoppedByLead);
   });
 });

@@ -453,6 +453,17 @@ export async function personalComputerCall(
           notice: PC_REFUSE.stoppedByPerson,
         };
       }
+      if (reply.stoppedByLead) {
+        logActivity("stopped by lead");
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          stoppedByLead: true,
+          notice: PC_REFUSE.stoppedByLead,
+        };
+      }
       if (reply.error) {
         if (reply.missingPermissions && reply.missingPermissions.length > 0) {
           logActivity("permission needed");
@@ -474,6 +485,7 @@ export async function personalComputerCall(
         logActivity(
           reply.width !== undefined && reply.height !== undefined ? `${reply.width}x${reply.height}` : "captured",
         );
+        loggedEnd = true;
         return {
           computerId: target.computerId,
           computerName: target.name,
@@ -497,6 +509,7 @@ export async function personalComputerCall(
             ? `${reply.app ?? "app"} (${reply.nodeCount ?? 0} nodes)`
             : `${reply.apps?.length ?? 0} apps`,
         );
+        loggedEnd = true;
         return {
           computerId: target.computerId,
           computerName: target.name,
@@ -515,6 +528,7 @@ export async function personalComputerCall(
 
       if (parsed.action === "screen_act" && reply.t === "pc_screen_act_result") {
         logActivity(reply.background === true ? `${parsed.act} (background)` : parsed.act);
+        loggedEnd = true;
         return {
           computerId: target.computerId,
           computerName: target.name,
@@ -533,6 +547,7 @@ export async function personalComputerCall(
 
       if (parsed.action === "screen_input" && reply.t === "pc_screen_input_result") {
         logActivity(reply.held === true ? `${parsed.inputKind} (held)` : parsed.inputKind);
+        loggedEnd = true;
         return {
           computerId: target.computerId,
           computerName: target.name,

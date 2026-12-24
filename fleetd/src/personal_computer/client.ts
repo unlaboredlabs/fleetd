@@ -241,7 +241,7 @@ export class PersonalComputerClient {
     let releasedScreen = false;
     if (this.macScreen && (runId === undefined || runId === "held_input" || targets.length === 0)) {
       releasedScreen = await this.macScreen
-        .stop(runId === "held_input" ? undefined : runId)
+        .stop(runId === "held_input" ? undefined : runId, byPerson)
         .catch(() => false);
     }
     if (!this.macScreen?.hasHeldInput()) {
@@ -779,8 +779,8 @@ export class PersonalComputerClient {
       summary,
       startedAt,
       inputMode,
-      stop: async () => {
-        await controller.stop(frame.runId);
+      stop: async (byPerson = true) => {
+        await controller.stop(frame.runId, byPerson);
       },
       done: Promise.resolve(),
       stoppedByPerson: false,
@@ -808,7 +808,8 @@ export class PersonalComputerClient {
       } else {
         this.heldInputMeta = undefined;
       }
-      const stoppedByPerson = reply.stoppedByPerson === true || entry.stoppedByPerson;
+      const stoppedByPerson = entry.stoppedByPerson || (!entry.stoppedByLead && reply.stoppedByPerson === true);
+      const stoppedByLead = !stoppedByPerson && (entry.stoppedByLead || reply.stoppedByLead === true);
       this.publishState();
 
       if (this.stopped || this.revoked) return;
@@ -818,6 +819,15 @@ export class PersonalComputerClient {
           id: frame.id,
           runId: frame.runId,
           stoppedByPerson: true,
+        } as PcClientFrame);
+        return;
+      }
+      if (stoppedByLead) {
+        this.send({
+          t: reply.t,
+          id: frame.id,
+          runId: frame.runId,
+          stoppedByLead: true,
         } as PcClientFrame);
         return;
       }

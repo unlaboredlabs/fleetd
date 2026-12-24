@@ -209,6 +209,41 @@ static void initHeldState(void) {
   if (!gHeldKeyCodes) gHeldKeyCodes = [NSMutableSet set];
 }
 
+static CGEventFlags modifierMaskForKeyCode(CGKeyCode kc) {
+  switch (kc) {
+    case 55: return kCGEventFlagMaskCommand;
+    case 56: return kCGEventFlagMaskShift;
+    case 58: return kCGEventFlagMaskAlternate;
+    case 59: return kCGEventFlagMaskControl;
+    default: return 0;
+  }
+}
+
+static CGEventFlags heldModifierFlags(void) {
+  initHeldState();
+  CGEventFlags flags = 0;
+  for (NSNumber *num in gHeldKeyCodes) {
+    flags |= modifierMaskForKeyCode((CGKeyCode)num.unsignedShortValue);
+  }
+  return flags;
+}
+
+static BOOL hasAnyHeldInput(void) {
+  initHeldState();
+  for (int b = 0; b < 3; b++) {
+    if (gHeldButtons[b].held) return YES;
+  }
+  return gHeldKeyCodes.count > 0 || gHeldModifiers != 0;
+}
+
+static void applyHeldEventFlags(CGEventRef ev, CGEventFlags extra) {
+  if (!ev) return;
+  CGEventFlags flags = gHeldModifiers | heldModifierFlags() | extra;
+  if (flags != 0) {
+    CGEventSetFlags(ev, flags);
+  }
+}
+
 static CGEventType mouseDownTypeForButton(int btn) {
   if (btn == 1) return kCGEventRightMouseDown;
   if (btn == 2) return kCGEventOtherMouseDown;
@@ -257,9 +292,11 @@ static NSDictionary *releaseAllHeldInput(void) {
     }
   }
 
+  CGEventFlags releasedModMask = 0;
   NSArray<NSNumber *> *codes = [gHeldKeyCodes allObjects];
   for (NSNumber *num in codes) {
     CGKeyCode kc = (CGKeyCode)num.unsignedShortValue;
+    releasedModMask |= modifierMaskForKeyCode(kc);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
     if (up) {
       CGEventSetFlags(up, 0);
@@ -271,15 +308,16 @@ static NSDictionary *releaseAllHeldInput(void) {
   [gHeldKeyCodes removeAllObjects];
 
   if (gHeldModifiers != 0) {
-    // Post keyUp for any held modifier keys (Command=55, Shift=56, Option=58, Control=59).
+    // Post keyUp for any held modifier flags not already released above (Command=55, Shift=56, Option=58, Control=59).
     const struct { CGEventFlags flag; CGKeyCode code; } mods[] = {
       { kCGEventFlagMaskCommand, 55 },
       { kCGEventFlagMaskShift, 56 },
       { kCGEventFlagMaskAlternate, 58 },
       { kCGEventFlagMaskControl, 59 },
     };
+    CGEventFlags remainingMods = gHeldModifiers & ~releasedModMask;
     for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
-      if (gHeldModifiers & mods[i].flag) {
+      if (remainingMods & mods[i].flag) {
         CGEventRef up = CGEventCreateKeyboardEvent(NULL, mods[i].code, false);
         if (up) {
           CGEventSetFlags(up, 0);
@@ -321,11 +359,15 @@ static NSDictionary *releaseAllHeldInput(void) {
 
 static NSMutableArray<RefSnapshot *> *gSnapshots = nil;
 static NSInteger gSnapshotSeq = 0;
+static NSString *gProcessPrefix = nil;
 
 static RefSnapshot *createSnapshot(void) {
   if (!gSnapshots) gSnapshots = [NSMutableArray array];
+  if (!gProcessPrefix) {
+    gProcessPrefix = [NSString stringWithFormat:@"%06x", (unsigned int)(arc4random() & 0xFFFFFF)];
+  }
   gSnapshotSeq++;
-  NSString *sid = [NSString stringWithFormat:@"s%ld", (long)gSnapshotSeq];
+  NSString *sid = [NSString stringWithFormat:@"s%@_%ld", gProcessPrefix, (long)gSnapshotSeq];
   RefSnapshot *snap = [[RefSnapshot alloc] initWithId:sid];
   [gSnapshots addObject:snap];
   while (gSnapshots.count > 4) {
@@ -398,6 +440,33 @@ static NSArray<NSRunningApplication *> *liveRunningApps(void) {
   }
 
   return byPid.allValues;
+}
+
+static BOOL appMatchesQuery(NSRunningApplication *app, NSString *query) {
+  if (!app || !query) return NO;
+  NSString *needle = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (needle.length == 0) return YES;
+  if (app.bundleIdentifier && [app.bundleIdentifier caseInsensitiveCompare:needle] == NSOrderedSame) return YES;
+  if (app.localizedName && [app.localizedName caseInsensitiveCompare:needle] == NSOrderedSame) return YES;
+  if (app.localizedName && [app.localizedName rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+  if (app.bundleIdentifier && [app.bundleIdentifier rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+  return NO;
+}
+
+static NSString *focusedWindowTitleForApp(NSRunningApplication *app) {
+  if (!app || app.processIdentifier <= 0) return nil;
+  AXUIElementRef appEl = AXUIElementCreateApplication(app.processIdentifier);
+  if (!appEl) return nil;
+  NSString *title = nil;
+  CFTypeRef focusedWin = NULL;
+  if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &focusedWin) == kAXErrorSuccess && focusedWin) {
+    if (CFGetTypeID(focusedWin) == AXUIElementGetTypeID()) {
+      title = axCopyString((AXUIElementRef)focusedWin, kAXTitleAttribute);
+    }
+    CFRelease(focusedWin);
+  }
+  CFRelease(appEl);
+  return title;
 }
 
 static NSRunningApplication *findRunningApp(NSString *query) {
@@ -491,6 +560,33 @@ static NSArray<NSString *> *axCopyActions(AXUIElementRef el) {
     if ([item isKindOfClass:[NSString class]]) [out addObject:(NSString *)item];
   }
   return out;
+}
+
+static NSString *axCopyFullStringValue(AXUIElementRef el, BOOL *outOk) {
+  // Caller MUST have already verified !axIsSecureElement(el), and we re-verify here as defense-in-depth.
+  if (outOk) *outOk = NO;
+  if (axIsSecureElement(el)) return nil;
+  CFTypeRef val = NULL;
+  AXError err = AXUIElementCopyAttributeValue(el, kAXValueAttribute, &val);
+  if (err == kAXErrorNoValue) {
+    if (outOk) *outOk = YES;
+    return @"";
+  }
+  if (err != kAXErrorSuccess) return nil;
+  if (!val) {
+    if (outOk) *outOk = YES;
+    return @"";
+  }
+  id obj = CFBridgingRelease(val);
+  if ([obj isKindOfClass:[NSString class]]) {
+    if (outOk) *outOk = YES;
+    return (NSString *)obj;
+  }
+  if ([obj isKindOfClass:[NSNumber class]]) {
+    if (outOk) *outOk = YES;
+    return [(NSNumber *)obj stringValue];
+  }
+  return nil;
 }
 
 static NSString *axCopySafeValue(AXUIElementRef el) {
@@ -872,10 +968,14 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
 
       if (content) {
         SCContentFilter *filter = nil;
-        if (targetApp) {
+        if (targetApp || winQuery.length > 0) {
           SCWindow *chosen = nil;
           for (SCWindow *w in content.windows) {
-            if (w.owningApplication.processID != targetApp.processIdentifier) continue;
+            if (targetApp && w.owningApplication.processID != targetApp.processIdentifier) continue;
+            if (!targetApp) {
+              if (w.windowLayer != 0) continue;
+              if (isProtectedBundleId(w.owningApplication.bundleIdentifier)) continue;
+            }
             if (w.frame.size.width < 20 || w.frame.size.height < 20) continue;
             if (winQuery.length > 0) {
               if (w.title && [w.title rangeOfString:winQuery options:NSCaseInsensitiveSearch].location != NSNotFound) {
@@ -888,15 +988,26 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
             }
           }
           if (!chosen) {
+            NSString *errMsg = targetApp
+              ? (winQuery.length > 0
+                  ? [NSString stringWithFormat:@"%@ has no visible window matching \"%@\".", targetApp.localizedName ?: appQuery, winQuery]
+                  : [NSString stringWithFormat:@"%@ has no visible window to capture.", targetApp.localizedName ?: appQuery])
+              : [NSString stringWithFormat:@"No visible window matches \"%@\".", winQuery];
             return @{
               @"ok": @NO,
               @"code": @"not_found",
-              @"error": [NSString stringWithFormat:@"%@ has no visible window to capture.", targetApp.localizedName ?: appQuery],
+              @"error": errMsg,
             };
           }
           filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:chosen];
           logicalBounds = chosen.frame;
           resolvedWindowTitle = chosen.title;
+          if (!resolvedAppName && chosen.owningApplication.applicationName.length > 0) {
+            resolvedAppName = chosen.owningApplication.applicationName;
+          }
+          if (!resolvedBundleId && chosen.owningApplication.bundleIdentifier.length > 0) {
+            resolvedBundleId = chosen.owningApplication.bundleIdentifier;
+          }
         } else {
           CGDirectDisplayID mainId = CGMainDisplayID();
           SCDisplay *chosenDisp = nil;
@@ -962,13 +1073,19 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
   // Fallback for macOS 12-13 or if ScreenCaptureKit wasn't available.
   if (!captured) {
     CGWindowID winId = kCGNullWindowID;
-    if (targetApp) {
+    if (targetApp || winQuery.length > 0) {
       CFArrayRef infoRef = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
       if (infoRef) {
         NSArray *infos = CFBridgingRelease(infoRef);
         for (NSDictionary *info in infos) {
           NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
-          if (!pidNum || pidNum.intValue != targetApp.processIdentifier) continue;
+          if (targetApp) {
+            if (!pidNum || pidNum.intValue != targetApp.processIdentifier) continue;
+          } else {
+            NSNumber *layerNum = info[(id)kCGWindowLayer];
+            if (layerNum && layerNum.intValue != 0) continue;
+            if (pidNum && isProtectedPid((pid_t)pidNum.intValue)) continue;
+          }
           CGRect b = CGRectZero;
           CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &b);
           if (b.size.width < 20 || b.size.height < 20) continue;
@@ -977,14 +1094,26 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
           winId = [info[(id)kCGWindowNumber] unsignedIntValue];
           logicalBounds = b;
           resolvedWindowTitle = name;
+          if (!targetApp && pidNum && pidNum.intValue > 0) {
+            NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pidNum.intValue];
+            if (owner) {
+              resolvedAppName = owner.localizedName;
+              resolvedBundleId = owner.bundleIdentifier;
+            }
+          }
           break;
         }
       }
       if (winId == kCGNullWindowID) {
+        NSString *errMsg = targetApp
+          ? (winQuery.length > 0
+              ? [NSString stringWithFormat:@"%@ has no visible window matching \"%@\".", targetApp.localizedName ?: appQuery, winQuery]
+              : [NSString stringWithFormat:@"%@ has no visible window to capture.", targetApp.localizedName ?: appQuery])
+          : [NSString stringWithFormat:@"No visible window matches \"%@\".", winQuery];
         return @{
           @"ok": @NO,
           @"code": @"not_found",
-          @"error": [NSString stringWithFormat:@"%@ has no visible window to capture.", targetApp.localizedName ?: appQuery],
+          @"error": errMsg,
         };
       }
     }
@@ -1021,7 +1150,7 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
   if (resolvedAppName.length > 0) res[@"app"] = resolvedAppName;
   if (resolvedBundleId.length > 0) res[@"bundleId"] = resolvedBundleId;
   if (resolvedWindowTitle.length > 0) res[@"windowTitle"] = resolvedWindowTitle;
-  if (targetApp) {
+  if (targetApp || winQuery.length > 0) {
     res[@"windowBounds"] = @{
       @"x": @(llround(logicalBounds.origin.x)),
       @"y": @(llround(logicalBounds.origin.y)),
@@ -1111,6 +1240,14 @@ static NSDictionary *cmdTree(NSDictionary *req) {
           chosenWin = wEl;
           break;
         }
+      }
+      if (!chosenWin) {
+        CFRelease(appEl);
+        return @{
+          @"ok": @NO,
+          @"code": @"not_found",
+          @"error": [NSString stringWithFormat:@"%@ has no open window matching \"%@\".", resolvedAppName ?: appQuery, winQuery],
+        };
       }
     }
     if (!chosenWin) {
@@ -1279,18 +1416,24 @@ static NSDictionary *cmdAct(NSDictionary *req) {
     if (!text) return @{ @"ok": @NO, @"code": @"invalid", @"error": @"type requires text." };
     BOOL replace = [req[@"replace"] isKindOfClass:[NSNumber class]] ? [req[@"replace"] boolValue] : YES;
 
-    NSString *nextValue = text;
-    if (!replace) {
-      NSString *existing = axCopySafeValue(el) ?: @"";
-      nextValue = [existing stringByAppendingString:text];
-    }
-
     Boolean settable = false;
     AXUIElementIsAttributeSettable(el, kAXValueAttribute, &settable);
-    AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)nextValue);
-    if (err != kAXErrorSuccess && !replace) {
-      // Try setting selected text (inserts at caret without replacing whole field).
-      err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)text);
+    AXError err = kAXErrorFailure;
+
+    if (replace) {
+      err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)text);
+    } else {
+      BOOL readOk = NO;
+      NSString *existing = axCopyFullStringValue(el, &readOk);
+      if (readOk && existing != nil) {
+        NSString *nextValue = [existing stringByAppendingString:text];
+        err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)nextValue);
+      }
+      if (err != kAXErrorSuccess) {
+        // Either reading the full value failed or setting kAXValueAttribute failed:
+        // insert at caret without overwriting existing text, and refuse otherwise.
+        err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)text);
+      }
     }
     if (err != kAXErrorSuccess) {
       return @{
@@ -1428,7 +1571,9 @@ static BOOL keyNameToCode(NSString *name, CGKeyCode *outCode, CGEventFlags *outE
 
   NSNumber *found = map[lower];
   if (found) {
-    *outCode = (CGKeyCode)found.unsignedShortValue;
+    CGKeyCode kc = (CGKeyCode)found.unsignedShortValue;
+    *outCode = kc;
+    if (outExtraFlags) *outExtraFlags = modifierMaskForKeyCode(kc);
     return YES;
   }
   return NO;
@@ -1490,6 +1635,35 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     return @{ @"ok": @NO, @"code": @"invalid", @"error": @"screen_input requires inputKind." };
   }
 
+  // Enforce explicit app / windowTitle targets before posting global input events (never block release events).
+  NSString *appQuery = [req[@"app"] isKindOfClass:[NSString class]]
+    ? [req[@"app"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+    : nil;
+  NSString *winQuery = [req[@"windowTitle"] isKindOfClass:[NSString class]]
+    ? [req[@"windowTitle"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+    : nil;
+  if (![kind isEqualToString:@"mouse_up"] && ![kind isEqualToString:@"key_up"] &&
+      (appQuery.length > 0 || winQuery.length > 0)) {
+    NSRunningApplication *front = liveFrontmostApp();
+    if (appQuery.length > 0 && (!front || !appMatchesQuery(front, appQuery))) {
+      return @{
+        @"ok": @NO,
+        @"code": @"target_mismatch",
+        @"error": [NSString stringWithFormat:@"Cannot send input to \"%@\" because \"%@\" is currently in front. Focus the target app first or use screen_act.", appQuery, front.localizedName ?: @"another app"],
+      };
+    }
+    if (winQuery.length > 0) {
+      NSString *focusedTitle = focusedWindowTitleForApp(front);
+      if (!focusedTitle || [focusedTitle rangeOfString:winQuery options:NSCaseInsensitiveSearch].location == NSNotFound) {
+        return @{
+          @"ok": @NO,
+          @"code": @"target_mismatch",
+          @"error": [NSString stringWithFormat:@"Cannot send input to window \"%@\" because \"%@\" is currently focused.", winQuery, focusedTitle ?: @"another window"],
+        };
+      }
+    }
+  }
+
   BOOL hasX = [req[@"x"] isKindOfClass:[NSNumber class]];
   BOOL hasY = [req[@"y"] isKindOfClass:[NSNumber class]];
   CGPoint pt = CGPointMake(hasX ? [req[@"x"] doubleValue] : 0.0, hasY ? [req[@"y"] doubleValue] : 0.0);
@@ -1518,8 +1692,12 @@ static NSDictionary *cmdInput(NSDictionary *req) {
 
   if ([kind isEqualToString:@"move"]) {
     CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
-    if (ev) { CGEventPost(kCGHIDEventTap, ev); CFRelease(ev); }
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y) };
+    if (ev) {
+      applyHeldEventFlags(ev, 0);
+      CGEventPost(kCGHIDEventTap, ev);
+      CFRelease(ev);
+    }
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"click"] || [kind isEqualToString:@"double_click"] || [kind isEqualToString:@"right_click"]) {
@@ -1533,6 +1711,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(useBtn), pt, cgMouseButton(useBtn));
       if (down) {
         CGEventSetIntegerValueField(down, kCGMouseEventClickState, c);
+        applyHeldEventFlags(down, 0);
         gHeldButtons[useBtn].held = YES;
         gHeldButtons[useBtn].pos = pt;
         CGEventPost(kCGHIDEventTap, down);
@@ -1542,34 +1721,37 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(useBtn), pt, cgMouseButton(useBtn));
       if (up) {
         CGEventSetIntegerValueField(up, kCGMouseEventClickState, c);
+        applyHeldEventFlags(up, 0);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
       gHeldButtons[useBtn].held = NO;
       if (c < clicks) usleep(40 * 1000);
     }
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y) };
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"mouse_down"]) {
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
+      applyHeldEventFlags(down, 0);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @YES };
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"mouse_up"]) {
     CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(btn), pt, cgMouseButton(btn));
     if (up) {
+      applyHeldEventFlags(up, 0);
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
     gHeldButtons[btn].held = NO;
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y) };
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"drag"]) {
@@ -1588,6 +1770,7 @@ static NSDictionary *cmdInput(NSDictionary *req) {
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, mouseDownTypeForButton(btn), pt, cgMouseButton(btn));
     if (down) {
+      applyHeldEventFlags(down, 0);
       gHeldButtons[btn].held = YES;
       gHeldButtons[btn].pos = pt;
       CGEventPost(kCGHIDEventTap, down);
@@ -1603,25 +1786,41 @@ static NSDictionary *cmdInput(NSDictionary *req) {
       CGPoint cur = CGPointMake(pt.x + (endPt.x - pt.x) * t, pt.y + (endPt.y - pt.y) * t);
       gHeldButtons[btn].pos = cur;
       CGEventRef dragEv = CGEventCreateMouseEvent(NULL, mouseDragTypeForButton(btn), cur, cgMouseButton(btn));
-      if (dragEv) { CGEventPost(kCGHIDEventTap, dragEv); CFRelease(dragEv); }
+      if (dragEv) {
+        applyHeldEventFlags(dragEv, 0);
+        CGEventPost(kCGHIDEventTap, dragEv);
+        CFRelease(dragEv);
+      }
       usleep(12 * 1000);
     }
     CGEventRef up = CGEventCreateMouseEvent(NULL, mouseUpTypeForButton(btn), endPt, cgMouseButton(btn));
-    if (up) { CGEventPost(kCGHIDEventTap, up); CFRelease(up); }
+    if (up) {
+      applyHeldEventFlags(up, 0);
+      CGEventPost(kCGHIDEventTap, up);
+      CFRelease(up);
+    }
     gHeldButtons[btn].held = NO;
-    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"toX": @(endPt.x), @"toY": @(endPt.y) };
+    return @{ @"ok": @YES, @"inputKind": kind, @"x": @(pt.x), @"y": @(pt.y), @"toX": @(endPt.x), @"toY": @(endPt.y), @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"scroll"]) {
     if (hasX && hasY) {
       CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
-      if (mv) { CGEventPost(kCGHIDEventTap, mv); CFRelease(mv); }
+      if (mv) {
+        applyHeldEventFlags(mv, 0);
+        CGEventPost(kCGHIDEventTap, mv);
+        CFRelease(mv);
+      }
     }
     int dy = [req[@"deltaY"] isKindOfClass:[NSNumber class]] ? [req[@"deltaY"] intValue] : 0;
     int dx = [req[@"deltaX"] isKindOfClass:[NSNumber class]] ? [req[@"deltaX"] intValue] : 0;
     CGEventRef sc = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, dy, dx);
-    if (sc) { CGEventPost(kCGHIDEventTap, sc); CFRelease(sc); }
-    return @{ @"ok": @YES, @"inputKind": kind, @"deltaX": @(dx), @"deltaY": @(dy) };
+    if (sc) {
+      applyHeldEventFlags(sc, 0);
+      CGEventPost(kCGHIDEventTap, sc);
+      CFRelease(sc);
+    }
+    return @{ @"ok": @YES, @"inputKind": kind, @"deltaX": @(dx), @"deltaY": @(dy), @"held": @(hasAnyHeldInput()) };
   }
 
   // Keyboard actions: refuse if focused element is a secure text field or protected auth process.
@@ -1642,45 +1841,50 @@ static NSDictionary *cmdInput(NSDictionary *req) {
     if ([kind isEqualToString:@"key_down"]) {
       CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
       if (down) {
-        gHeldModifiers |= flags;
-        CGEventSetFlags(down, gHeldModifiers);
         [gHeldKeyCodes addObject:@(kc)];
+        gHeldModifiers = gHeldModifiers | heldModifierFlags() | flags;
+        CGEventSetFlags(down, gHeldModifiers);
         CGEventPost(kCGHIDEventTap, down);
         CFRelease(down);
       }
-      return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @YES };
+      return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
     }
     if ([kind isEqualToString:@"key_up"]) {
       CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
       if (up) {
-        gHeldModifiers &= ~flags;
-        CGEventSetFlags(up, gHeldModifiers);
         [gHeldKeyCodes removeObject:@(kc)];
+        gHeldModifiers = (gHeldModifiers & ~flags) | heldModifierFlags();
+        CGEventSetFlags(up, gHeldModifiers);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
       }
-      return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec };
+      return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
     }
 
-    // key press (down + up)
+    // key press (down + up): attach any currently held modifiers and restore them afterward.
+    BOOL wasAlreadyHeld = [gHeldKeyCodes containsObject:@(kc)];
+    CGEventFlags baseHeld = gHeldModifiers | heldModifierFlags();
+    CGEventFlags combined = baseHeld | flags;
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
     if (down) {
-      CGEventSetFlags(down, flags | gHeldModifiers);
+      CGEventSetFlags(down, combined);
       [gHeldKeyCodes addObject:@(kc)];
-      gHeldModifiers |= flags;
+      gHeldModifiers = combined;
       CGEventPost(kCGHIDEventTap, down);
       CFRelease(down);
     }
     usleep(20 * 1000);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
     if (up) {
-      CGEventSetFlags(up, gHeldModifiers & ~flags);
+      CGEventSetFlags(up, baseHeld);
       CGEventPost(kCGHIDEventTap, up);
       CFRelease(up);
     }
-    [gHeldKeyCodes removeObject:@(kc)];
-    gHeldModifiers &= ~flags;
-    return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec };
+    if (!wasAlreadyHeld) {
+      [gHeldKeyCodes removeObject:@(kc)];
+    }
+    gHeldModifiers = baseHeld;
+    return @{ @"ok": @YES, @"inputKind": kind, @"key": keySpec, @"held": @(hasAnyHeldInput()) };
   }
 
   if ([kind isEqualToString:@"type"]) {
