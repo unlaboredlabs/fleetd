@@ -63,7 +63,22 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
       }
     }
   };
+  /** Turns the wheel over the window's middle until `key` is in sight, a third down what scrolls; the refusal says how far. */
+  const into = async (key: string) => {
+    await at(key);
+    for (let left = 60; ; left--) {
+      try {
+        return await call("input", { type: "move", key });
+      } catch (error) {
+        const [, y, , , , top, , height] = String(error).match(/-?[\d.]+(?=[,\]])/g)?.slice(-8).map(Number) ?? [];
+        if (left === 0 || y === undefined || top === undefined || height === undefined) throw error;
+        await call("input", { type: "wheel", x: size.width * 0.6, y: size.height * 0.5, dy: top + height / 3 - y });
+        await nap(50);
+      }
+    }
+  };
   return {
+    into,
     see: (text: string, timeout = 8) => call("wait", { text, timeout }),
     at,
     tap: (key: string) => press("tap", key),
@@ -71,6 +86,8 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
     menu: (key: string) => press("secondary-click", key),
     type: (text: string) => call("input", { type: "type", text }),
     key: (name: string) => call("input", { type: "key", name }),
+    /** The first key of the computer with one more, `code` where that one sits. */
+    chord: (name: string, code: string) => call("input", { type: "key", name, cmd: true, code }),
     snap: async (path: string) => {
       await nap(400);
       rmSync(path, { force: true });

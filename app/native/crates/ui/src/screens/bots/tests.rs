@@ -173,6 +173,14 @@ fn the_list_finds_a_bot_by_a_repository_and_enter_opens_it() {
 }
 
 #[test]
+fn the_bots_stand_by_name_whatever_order_they_come_in() {
+    let mut w = window(Page::Bots);
+    w.click("bots.search");
+    w.press(Key::Enter);
+    assert_eq!(whose(&w.rt.state), Some(id("docs")), "Enter opens the first");
+}
+
+#[test]
 fn an_archived_bot_opens_and_comes_back() {
     let mut w = window(Page::Bots);
     w.click(&format!("bot.{}", id("old")));
@@ -327,10 +335,12 @@ fn sign_ins_are_forgotten_only_after_it_was_asked() {
 #[test]
 fn a_member_reads_it_all_and_changes_what_is_theirs() {
     let mut w = of(Page::Rules, false);
-    for key in ["merges.fleetd", "projects.proof.switch", "approvals.Never"] {
+    for key in ["merges.fleetd", "approvals.Never"] {
         w.click(key);
         assert!(w.acts().is_empty(), "{key}");
     }
+    w.click("projects.proof.switch");
+    assert_eq!(w.acts().len(), 1, "the checks on screens are everyone's");
     assert!(!w.there("pay.pick") && !w.there("merges.rules"));
     let mut w = of(Page::Bot, false);
     assert!(!w.there("projects.delete") && w.there("projects.archive"));

@@ -54,8 +54,9 @@ fn repos(bot: &Bot) -> String {
 fn found(s: &App) -> (Vec<&Bot>, Vec<&Bot>) {
     let typed = s.screens.bots.list.typed.text.trim().to_lowercase();
     let all = fleet(s).map(|f| f.bots.as_slice()).unwrap_or_default();
-    let all = all.iter().filter(|b| matches(b, &typed));
-    all.partition(|b| b.archived.is_none())
+    let mut all: Vec<&Bot> = all.iter().filter(|b| matches(b, &typed)).collect();
+    all.sort_by_cached_key(|b| b.title.to_lowercase());
+    all.into_iter().partition(|b| b.archived.is_none())
 }
 
 fn open(s: &mut App, id: BotId) {
@@ -113,7 +114,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         }
     });
     let searching = !typed.text.trim().is_empty();
-    let count = super::words::count((active.len() + archived.len()) as u64, "bot");
+    let count = super::words::count(active.len() as u64, "bot");
     let row = |bot: &&Bot| {
         let id = bot.id();
         let about = std::iter::once(bot.title.clone()).chain(bot.repos.iter().map(|r| r.name.clone()));

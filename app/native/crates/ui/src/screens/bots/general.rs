@@ -93,7 +93,8 @@ fn look_row(s: &App, cx: &mut Cx<App>, bot: &Bot) -> Row {
     let shape = shape.unwrap_or(&look.shape).to_string();
     let enabled = live(s);
     let shapes = face::SHAPES.iter().map(|name| {
-        let look = Look::new("", color, name);
+        // Faces are kept by their id and size: one id for all would draw them all alike.
+        let look = Look::new(&format!("look.{name}"), color, name);
         (*name, face::bot(cx, &look, Default::default(), 20.0))
     });
     let shapes: Vec<_> = shapes.collect();
@@ -162,7 +163,7 @@ fn profile(s: &App, cx: &mut Cx<App>, bot: &Bot) -> El {
     let row = switch(s, cx, "projects.simple", "Simple", on, known && simple.is_none(), move |s, on| {
         set(s, &id, Set::Simple(on));
     });
-    let row = row.hint("Show requests, tasks and reminders on one page for everyone using this bot.");
+    let row = row.line("Show requests, tasks and reminders on one page for everyone using this bot.");
     out.child(with(row, unset(s, cx, |set| matches!(set, Set::Simple(_))))).into()
 }
 

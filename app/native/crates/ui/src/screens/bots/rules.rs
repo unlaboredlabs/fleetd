@@ -156,7 +156,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>, id: &BotId) -> Leaf {
         });
         let (of, on) = (id.clone(), now.or(bot.proof).unwrap_or(false));
         let title = "Check changes on screens before merge";
-        let free = may && bot.proof.is_some() && now.is_none();
+        let free = bot.proof.is_some() && now.is_none();
         let row = switch(s, cx, "projects.proof", title, on, free, move |s, on| set(s, &of, Set::Proof(on)));
         let row = row.hint("An agent tries each change a person can see, on the pull request's own build, before it merges.");
         rules = rules.child(with(row, unset(s, cx, |set| matches!(set, Set::Proof(_)))));
