@@ -17,6 +17,7 @@ pub mod row;
 pub mod shapes;
 pub mod store;
 pub mod terminal;
+pub mod seal;
 pub mod wire;
 pub mod words;
 pub mod ws;
