@@ -64,6 +64,9 @@ uQsG
 CERTS
 }
 
+# signs: the script lists a certificate. One that lists none (a fork that signs nothing) reads a release's plain files.
+signs() { release_certs | grep -q '^-----BEGIN '; }
+
 # Output. On a terminal (stdout and stderr both one, and no NO_COLOR, TERM=dumb or CI) each step shows as it runs, with
 # a spinner, or a progress bar while it downloads, and turns into a ✓ line when done, as `fleetd init`'s checklist
 # does; green is the one accent, details are dim. Anywhere else each step is one plain line, with no escape codes.
@@ -576,16 +579,22 @@ reached_everyone() {
 
 # pick_build: edge's newest build is still going out in stages, so the CLI is the newest one that has reached everyone:
 # cli_base, cli_sha and version name it. A machine whose fleetd is newer already keeps the release's newest, never an
-# older one than it has. A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build.
+# older one than it has. A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build,
+# and so may the release of a script that lists no certificate (signs), which reads the plain rollout.json.
 pick_build() {
+  pb_file=rollout.signed
+  signs || pb_file=rollout.json
   pb_rc=0
-  spin Release "looking for the newest build that has reached everyone" get -o "$tmp/rollout.signed" "$base/rollout.signed" 2>/dev/null || pb_rc=$?
-  ! offline "$pb_rc" || fetch_failed "$pb_rc" "$base/rollout.signed" "$tmp/rollout.signed"
+  spin Release "looking for the newest build that has reached everyone" get -o "$tmp/$pb_file" "$base/$pb_file" 2>/dev/null || pb_rc=$?
+  ! offline "$pb_rc" || fetch_failed "$pb_rc" "$base/$pb_file" "$tmp/$pb_file"
   if [ "$pb_rc" != 0 ]; then
-    [ -z "${FLEETD_BASE_URL:-}" ] || return 0
-    fetch_failed "$pb_rc" "$base/rollout.signed" "$tmp/rollout.signed"
+    rm -f "$tmp/$pb_file"
+    if [ -n "${FLEETD_BASE_URL:-}" ] || ! signs; then return 0; fi
+    # A rollout's step replaces edge's rollout.signed, which isn't there for that moment: the second look is 10 s on.
+    sleep 10
+    get -o "$tmp/$pb_file" "$base/$pb_file" 2>/dev/null || fetch_failed "$?" "$base/$pb_file" "$tmp/$pb_file"
   fi
-  signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
+  ! signs || signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
   pb_pick="$(reached_everyone)"
   [ -n "$pb_pick" ] || die "no build of fleetd for $os $arch has reached everyone yet; nothing was changed
@@ -614,7 +623,7 @@ offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; e
 # the first: each further try waited up to 90 s on one that never answers.
 lists() {
   rc=0
-  if release_certs | grep -q '^-----BEGIN '; then
+  if signs; then
     get -o "$tmp/release.signed" "$base/release.signed" 2>/dev/null || rc=$?
     [ "${rc}" != 0 ] || return 0
     rm -f "$tmp/release.signed"
