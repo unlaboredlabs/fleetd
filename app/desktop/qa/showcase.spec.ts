@@ -744,6 +744,73 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+// The answer pages' pictures (site/README.md, "A page that answers a search"), the whole window as on a Mac:
+// site/showcase-<still>-<theme>.jpg at 2x, with a -small twin at 1x. The first two are on the clips' fixture.
+// - ask: storefront's lead has split your request between three writers.
+// - phone: the iPhone simulator's sign-in, taken over, its code typed in.
+// - answers: a morning of short asks and the lead's answers, on the "showcase simple" fixture.
+const stills: Record<"ask" | "phone" | "answers", (page: Page, app: ElectronApplication) => Promise<void>> = {
+  ask: async (page) => {
+    const { sent } = await ask(page, REQUEST, []);
+    await page.getByRole("link", { name: /Bring the saved cart back in the iPhone app/u }).first().waitFor({ state: "visible", timeout: 20_000 });
+    await sleepUntil(sent + 4700);
+  },
+  phone: async (page, app) => {
+    // The story stops with the phone asking, however slow this machine is.
+    await app.evaluate((_, stop) => {
+      const set = globalThis.setTimeout;
+      globalThis.setTimeout = ((run: () => void, ms = 0, ...rest: []) => set(run, ms >= stop ? 2 ** 30 : ms, ...rest)) as typeof setTimeout;
+    }, STEPS.phoneBack);
+    const { sent } = await ask(page, REQUEST, []);
+    await sleepUntil(sent + 10_200);
+    await press(page, page.getByRole("link", { name: /Tap through the saved cart/u }));
+    await sleepUntil(sent + STEPS.phoneAsks + 800);
+    // The one beside its screen in the panel: the chat has one too.
+    const takeOver = page.getByRole("complementary", { name: "Bot panel" }).getByRole("button", { name: "Take over", exact: true }).filter({ visible: true });
+    await takeOver.first().click({ timeout: 20_000 });
+    await page.mouse.move(2, 2);
+    await page.getByLabel(/: your clicks and keys go to it/u).first().waitFor({ state: "visible", timeout: 10_000 });
+    await sleepUntil(Date.now() + DIGIT_MS.first);
+    await page.keyboard.type(CODE, { delay: DIGIT_MS.every });
+    // The chat back to your request, whole; the wait is also for the last digit to be drawn.
+    await page.mouse.move(440, 400);
+    await page.mouse.wheel(0, -346);
+    await page.mouse.move(2, 2);
+    await sleepUntil(Date.now() + 1200);
+  },
+  answers: async (page) => {
+    await page.mouse.move(2, 2);
+    await settle(page);
+  },
+};
+for (const still of ["ask", "phone", "answers"] as const) {
+  const fixture = still === "answers" ? "showcase-simple" : "showcase-order";
+  for (const theme of ["light", "dark"] as const) {
+    test(`showcase still ${still} ${theme}`, async () => {
+      test.setTimeout(180_000);
+      const { app, page, settled, close } = await launch(fixture, appMain, { realClock: true });
+      try {
+        const { now } = fixtureMeta(path.join(fixturesDir, `${fixture}.json`));
+        await page.clock.install({ time: new Date(now ?? Date.now()) });
+        await page.reload();
+        await setView(app, page, "medium", theme);
+        await show(page, "chat", `${CHAT}/agents`);
+        await settled();
+        await asOnAMac(page);
+        await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
+        await settle(page);
+        await stills[still](page, app);
+        const shot = await page.screenshot({ type: "jpeg", quality: 95, caret: "hide" });
+        const out = path.join(repo, "site", `showcase-${still}-${theme}`);
+        await poster(page, shot, 2800, 0.78, `${out}.jpg`);
+        await poster(page, shot, 1400, 0.8, `${out}-small.jpg`);
+      } finally {
+        await close();
+      }
+    });
+  }
+}
+
 // The landing page's hero film (site/home.html): the app's window as on a Mac, filling a 14-inch laptop's screen under
 // its menu bar (1344x840 points: the laptop's next larger text size, so it reads on the page), on the showcase-story
 // fixture: you type a request and send it, the lead answers, its agents start and work in the panel, their PRs open and
