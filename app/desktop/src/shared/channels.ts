@@ -158,6 +158,8 @@ export const IPC = {
   macPersonalRequest: "mac-personal:request",
   /** invoke(MacPersonalPermissionKind) → void. Opens that pane in System Settings › Privacy & Security. */
   macPersonalOpenPane: "mac-personal:open-pane",
+  /** main → renderer: MacPersonalPermissionPrompt, when a bot first asks to see the screen or use an app without permission. */
+  macPersonalPermissionNeeded: "mac-personal:permission-needed",
   /** invoke() → MacMenuBarRead | null. The menu bar popover's read of this Mac (src/main/menuBar.ts); null until joined. */
   menuBarRead: "menu-bar:read",
   /** invoke(height) → void. The popover's page laid out at this height: the popover takes it. */
@@ -326,6 +328,7 @@ type PushChannel =
   | typeof IPC.updatesChanged
   | typeof IPC.machinesJoinHereChanged
   | typeof IPC.macSetupJoinChanged
+  | typeof IPC.macPersonalPermissionNeeded
   | typeof IPC.personalComputerChanged
   | typeof IPC.personalComputerActiveChanged;
 export type InvokeChannel = Exclude<(typeof IPC)[keyof typeof IPC], PushChannel>;

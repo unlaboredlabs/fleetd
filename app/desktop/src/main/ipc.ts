@@ -288,6 +288,10 @@ export const registerIpc = (
   frame.personalComputer.onActiveChange((active) => {
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerActiveChanged, active);
   });
+  frame.personalComputer.onPermissionNeeded((prompt) => {
+    const target = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
+    if (target && !target.isDestroyed()) target.webContents.send(IPC.macPersonalPermissionNeeded, prompt);
+  });
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
   handle(IPC.softwareCompositing, compositesInSoftware);

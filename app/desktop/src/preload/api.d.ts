@@ -11,7 +11,7 @@ import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, ReportRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, ToolOptionsRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
-import type { MacPersonalPermissionKind, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
+import type { MacPersonalPermissionKind, MacPersonalPermissionPrompt, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { KeyStore, PairLook, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
@@ -365,6 +365,8 @@ export interface FleetdApi {
     request(kind: MacPersonalPermissionKind): Promise<MacPersonalPermissionsStatus>;
     /** Opens System Settings › Privacy & Security at `kind`. */
     openPane(kind: MacPersonalPermissionKind): Promise<void>;
+    /** Fires when a bot first asks to see the screen or use an app and macOS hasn't granted permission yet. */
+    onPermissionNeeded(listener: (prompt: MacPersonalPermissionPrompt) => void): () => void;
   };
   /** The agents' Mac's menu bar popover (src/main/menuBar.ts). */
   readonly menuBar: {

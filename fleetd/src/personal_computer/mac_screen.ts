@@ -35,6 +35,7 @@ export interface MacScreenTransport {
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_HELD_IDLE_MS = 30_000;
 
 /**
  * The `fleetd-mac-screen` the desktop app names (`macScreenHelperPath`), or the environment does. Never looked for in the
@@ -50,9 +51,16 @@ export function resolveMacScreenHelperPath(configured?: string): string | undefi
   return undefined;
 }
 
+export interface ProcessMacScreenTransportOptions {
+  selfPid?: number;
+  selfBundleId?: string;
+}
+
 /** Real NDJSON stdio transport wrapping the universal `fleetd-mac-screen` executable. */
 export class ProcessMacScreenTransport implements MacScreenTransport {
   private readonly helperPath: string;
+  private readonly selfPid: number | undefined;
+  private readonly selfBundleId: string | undefined;
   private proc: ChildProcess | null = null;
   private pendingByProc = new WeakMap<
     ChildProcess,
@@ -66,15 +74,25 @@ export class ProcessMacScreenTransport implements MacScreenTransport {
     >
   >();
 
-  constructor(helperPath: string) {
+  constructor(helperPath: string, opts: ProcessMacScreenTransportOptions = {}) {
     this.helperPath = helperPath;
+    this.selfPid = opts.selfPid;
+    this.selfBundleId = opts.selfBundleId;
   }
 
   private ensureProc(): ChildProcess {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.proc;
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (this.selfPid !== undefined && Number.isInteger(this.selfPid) && this.selfPid > 1) {
+      env.FLEETD_SELF_PID = String(this.selfPid);
+    }
+    if (this.selfBundleId) {
+      env.FLEETD_SELF_BUNDLE_ID = this.selfBundleId;
+    }
     const child = spawn(this.helperPath, [], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      env,
     });
     const pending = new Map<
       string,
@@ -238,9 +256,14 @@ export interface MacScreenControllerOptions {
   platform: PersonalComputerPlatform;
   computerName: string;
   helperPath?: string;
+  selfPid?: number;
+  selfBundleId?: string;
   transport?: MacScreenTransport;
   timeoutMs?: number;
+  /** Release held mouse buttons and keys automatically after this much idle time (ms). Default 30_000. */
+  heldIdleMs?: number;
   onPermissionNeeded?: (missing: PcMacPermission[], botTitle: string, action: PersonalComputerScreenAction) => void;
+  onHeldReleased?: () => void;
 }
 
 type InFlightEntry = {
@@ -322,7 +345,10 @@ export class MacScreenController {
   private readonly platform: PersonalComputerPlatform;
   private readonly computerName: string;
   private readonly helperPath: string | undefined;
+  private readonly selfPid: number | undefined;
+  private readonly selfBundleId: string | undefined;
   private readonly timeoutMs: number;
+  private readonly heldIdleMs: number;
   private readonly onPermissionNeeded:
     | ((
         missing: PcMacPermission[],
@@ -330,6 +356,7 @@ export class MacScreenController {
         action: PersonalComputerScreenAction,
       ) => void)
     | undefined;
+  private readonly onHeldReleased: (() => void) | undefined;
   private transport: MacScreenTransport | null;
   private seq = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -341,13 +368,18 @@ export class MacScreenController {
   private heldButtons = new Set<string>();
   private heldKeys = new Set<string>();
   private helperReportedHeld = false;
+  private heldIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: MacScreenControllerOptions) {
     this.platform = options.platform;
     this.computerName = options.computerName;
     this.helperPath = options.helperPath;
+    this.selfPid = options.selfPid;
+    this.selfBundleId = options.selfBundleId;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.heldIdleMs = options.heldIdleMs ?? DEFAULT_HELD_IDLE_MS;
     this.onPermissionNeeded = options.onPermissionNeeded;
+    this.onHeldReleased = options.onHeldReleased;
     this.transport = options.transport ?? null;
   }
 
@@ -356,7 +388,32 @@ export class MacScreenController {
     return this.heldButtons.size > 0 || this.heldKeys.size > 0 || this.helperReportedHeld;
   }
 
+  private clearHeldIdleTimer(): void {
+    if (this.heldIdleTimer) {
+      clearTimeout(this.heldIdleTimer);
+      this.heldIdleTimer = undefined;
+    }
+  }
+
+  private scheduleHeldIdleRelease(): void {
+    this.clearHeldIdleTimer();
+    if (this.closed || this.heldIdleMs <= 0 || !this.hasHeldInput() || this.inFlight !== null || this.queued.size > 0) {
+      return;
+    }
+    this.heldIdleTimer = setTimeout(() => {
+      this.heldIdleTimer = undefined;
+      if (this.closed || this.inFlight !== null || !this.hasHeldInput()) return;
+      void this.releaseHeld()
+        .then((released) => {
+          if (released) this.onHeldReleased?.();
+        })
+        .catch(() => {});
+    }, this.heldIdleMs);
+    this.heldIdleTimer.unref?.();
+  }
+
   private clearHeldInput(): void {
+    this.clearHeldIdleTimer();
     this.heldButtons.clear();
     this.heldKeys.clear();
     this.helperReportedHeld = false;
@@ -385,7 +442,10 @@ export class MacScreenController {
           "Commands and files work there.",
       };
     }
-    this.transport = new ProcessMacScreenTransport(bin);
+    this.transport = new ProcessMacScreenTransport(bin, {
+      ...(this.selfPid !== undefined ? { selfPid: this.selfPid } : {}),
+      ...(this.selfBundleId !== undefined ? { selfBundleId: this.selfBundleId } : {}),
+    });
     return this.transport;
   }
 
@@ -432,6 +492,7 @@ export class MacScreenController {
       isInput: frame.t === "pc_screen_input",
       cancel: cancelWait,
     };
+    this.clearHeldIdleTimer();
     this.inFlight = entry;
 
     const req = this.toHelperRequest(frame);
@@ -458,6 +519,7 @@ export class MacScreenController {
     }
 
     if (raw.ok !== true) {
+      this.scheduleHeldIdleRelease();
       const missing = parseMissingPermissions(raw.missing);
       if (raw.code === "missing_permission" && missing) {
         this.onPermissionNeeded?.(missing, frame.botTitle, actionForFrame(frame));
@@ -494,6 +556,7 @@ export class MacScreenController {
         this.helperReportedHeld = false;
       }
     }
+    this.scheduleHeldIdleRelease();
 
     return this.toClientFrame(frame, raw);
   }
@@ -557,11 +620,34 @@ export class MacScreenController {
     return hadActive || hadQueued || wasHeld;
   }
 
-  /** Lets go of what is held down between actions, and stops no action. */
+  /**
+   * Lets go of held mouse buttons and keyboard keys. When the helper is blocked in a slow call, uses
+   * `releaseAndReset(true)` (SIGTERM) so held input releases right away instead of queuing behind it.
+   */
   async releaseHeld(): Promise<boolean> {
     if (!this.hasHeldInput()) return false;
-    await this.transport?.releaseAndReset(false);
+    const busy = this.inFlight?.isInput === true;
     this.clearHeldInput();
+    await this.transport?.releaseAndReset(busy);
+    return true;
+  }
+
+  /**
+   * Called when the workspace link drops: cancels any in-flight pointer/keyboard action and releases
+   * held mouse buttons and keyboard keys so nothing stays stuck while offline.
+   */
+  async releaseOnDisconnect(): Promise<boolean> {
+    const activeInput = this.inFlight?.isInput ? this.inFlight : null;
+    const wasHeld = this.hasHeldInput();
+    if (!activeInput && !wasHeld) return false;
+    if (activeInput) {
+      activeInput.stopped = true;
+      activeInput.stoppedByPerson = false;
+      activeInput.cancel();
+    }
+    const busy = this.inFlight !== null;
+    this.clearHeldInput();
+    await this.transport?.releaseAndReset(busy);
     return true;
   }
 

@@ -34,6 +34,7 @@ import { MenuBar, menuTemplate, POPOVER_WIDTH } from "./menuBar";
 import {
   createFixturePersonalComputer,
   PersonalComputerManager,
+  resolvePackagedMacScreenHelperPath,
   spawnUtilityPersonalComputerChild,
   type PersonalComputerController,
 } from "./personalComputer";
@@ -518,6 +519,8 @@ void app.whenReady().then(() => {
           now: () => Date.now(),
           seal: mode.credentials.crypto,
           workspace: (id) => hub.get(id),
+          macScreenHelperPath: () => resolvePackagedMacScreenHelperPath(process.resourcesPath),
+          selfBundleId: "sh.fleetd.app",
           spawnChild: (config) =>
             spawnUtilityPersonalComputerChild(
               () =>
