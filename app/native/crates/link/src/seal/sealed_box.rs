@@ -93,7 +93,12 @@ fn rounds(input: &[u32; 16]) -> [u32; 16] {
 fn hsalsa20(key: &[u8; 32], input: &[u8; 16]) -> [u8; 32] {
     let x = rounds(&block(key, input));
     let mut out = [0; 32];
-    for (to, i) in out.chunks_exact_mut(4).zip([0, 5, 10, 15, 6, 7, 8, 9]) {
+    for (to, i) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([0, 5, 10, 15, 6, 7, 8, 9])
+    {
         to.copy_from_slice(&x[i].to_le_bytes());
     }
     out
@@ -115,7 +120,7 @@ fn xsalsa20(key: &[u8; 32], nonce: &[u8; 24], data: &mut [u8]) -> [u8; 32] {
         s[8] = counter as u32;
         s[9] = (counter >> 32) as u32;
         let x = rounds(&s);
-        for ((to, x), s) in stream.chunks_exact_mut(4).zip(x).zip(s) {
+        for ((to, x), s) in stream.as_chunks_mut::<4>().0.iter_mut().zip(x).zip(s) {
             to.copy_from_slice(&x.wrapping_add(s).to_le_bytes());
         }
     };
@@ -270,7 +275,7 @@ fn blake2b_24(input: &[u8; 64]) -> [u8; 24] {
         }
     }
     let mut out = [0; 24];
-    for (i, to) in out.chunks_exact_mut(8).enumerate() {
+    for (i, to) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         to.copy_from_slice(&(h[i] ^ v[i] ^ v[i + 8]).to_le_bytes());
     }
     out
