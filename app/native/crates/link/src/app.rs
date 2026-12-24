@@ -51,6 +51,8 @@ enum Did {
     /// `None`: cancelled.
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
     Finished(Result<Account, Trouble>),
+    /// The keyring asks the person for its password, or is done asking.
+    Asks(bool),
 }
 
 struct Queue {
@@ -190,8 +192,12 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
             }
         });
     let heard = emit.clone();
+    let asks = handle.clone();
     let mut app = App {
-        keys: Keys::new(&dir),
+        keys: Keys::new(
+            &dir,
+            Arc::new(move |now| asks.push(Job::Did(Did::Asks(now)))),
+        ),
         book: Book::read(&dir),
         config: Config::built(),
         cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
@@ -410,8 +416,9 @@ impl App {
                 self.handle
                     .aside("look", move || Did::Look(pair::look(&keys)));
             }
-            Command::Pair { address, code } => self.pair(move || {
+            Command::Pair { address, code } => self.pair(move |ready| {
                 let (hub, code) = pair::typed(&address, &code)?;
+                ready()?;
                 let (key, name) = pair::redeem(&hub, &code, &pair::device_name())?;
                 Ok((hub, key, name))
             }),
@@ -423,7 +430,7 @@ impl App {
                     self.say(Event::Pair(Err(trouble("", message, ""))));
                 }
             }
-            Command::PairKey { address, key } => self.pair(move || {
+            Command::PairKey { address, key } => self.pair(move |_| {
                 let hub = pair::address(&address)?;
                 let key = Secret::from(key.trim().to_owned());
                 if key.is_empty() {
@@ -459,11 +466,13 @@ impl App {
 
     fn pair(
         &self,
-        get: impl FnOnce() -> Result<(crate::address::Origin, Secret, String), Trouble> + Send + 'static,
+        get: impl FnOnce(pair::Ready<'_>) -> Result<(crate::address::Origin, Secret, String), Trouble>
+        + Send
+        + 'static,
     ) {
         let (book, keys) = (self.book.clone(), self.keys.clone());
         self.handle.aside("pair", move || {
-            let joined = get().and_then(|(hub, key, name)| {
+            let joined = get(&|| keys.ready()).and_then(|(hub, key, name)| {
                 let name = label(&name).unwrap_or_else(|| named_after(&hub));
                 cloud::keep(&book, &keys, &hub, &name, key, false).map_err(|why| {
                     trouble(
@@ -501,7 +510,11 @@ impl App {
             url: String::new(),
         });
         let handle = self.handle.clone();
+        let keys = self.keys.clone();
         self.handle.aside("sign-in", move || {
+            if let Err(why) = keys.ready() {
+                return Did::Arrived(run, Err(Some(why)));
+            }
             let page = |url| handle.push(Job::Did(Did::Page(run, url)));
             Did::Arrived(run, cloud::sign_in(&config, &wait, &cancel, page))
         });
@@ -605,6 +618,7 @@ impl App {
                     None => SignInStep::Cancelled,
                 }));
             }
+            Did::Asks(now) => self.say(Event::KeyringAsks(now)),
             Did::Finished(result) => {
                 self.signing = None;
                 match result {

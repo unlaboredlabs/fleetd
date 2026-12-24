@@ -239,10 +239,11 @@ fn receive(from: &mut impl Read) -> Result<Got, Fail> {
 
 // ---- The keyring ----
 
-pub struct Keyring {
+pub struct Keyring<'a> {
     bus: BufReader<UnixStream>,
     serial: u32,
     session: String,
+    asks: &'a dyn Fn(bool),
 }
 
 /// The session's bus, where the desktop says it is, else where systemd puts it.
@@ -267,8 +268,9 @@ fn bus() -> Option<UnixStream> {
     })
 }
 
-impl Keyring {
-    pub fn open() -> Result<Self, Fail> {
+impl<'a> Keyring<'a> {
+    /// `asks` hears when the desktop asks the person for the keyring's password, and when that is over.
+    pub fn open(asks: &'a dyn Fn(bool)) -> Result<Self, Fail> {
         let bus = bus().ok_or(Fail::None)?;
         bus.set_read_timeout(Some(WITHIN))?;
         bus.set_write_timeout(Some(WITHIN))?;
@@ -276,6 +278,7 @@ impl Keyring {
             bus: BufReader::new(bus),
             serial: 0,
             session: String::new(),
+            asks,
         };
         let mut hello = "\0AUTH EXTERNAL ".to_owned();
         for digit in rustix::process::getuid().as_raw().to_string().bytes() {
@@ -349,6 +352,13 @@ impl Keyring {
 
     /// Has the desktop ask the person, and gives the prompt's own answer.
     fn prompt(&mut self, prompt: &str) -> Result<String, Fail> {
+        (self.asks)(true);
+        let answer = self.prompted(prompt);
+        (self.asks)(false);
+        answer
+    }
+
+    fn prompted(&mut self, prompt: &str) -> Result<String, Fail> {
         let mut rule = Enc::default();
         rule.str(&format!(
             "type='signal',sender='{NAME}',interface='{PROMPT}',member='Completed',path='{prompt}'"
@@ -426,12 +436,8 @@ impl Keyring {
         Ok(Some(Secret::new(value)))
     }
 
-    pub fn set(
-        &mut self,
-        label: &str,
-        attributes: &[(&str, &str)],
-        key: &Secret,
-    ) -> Result<(), Fail> {
+    /// Where new items go, made and unlocked if it has to be.
+    pub fn ready(&mut self) -> Result<String, Fail> {
         let mut alias = Enc::default();
         alias.str("default");
         let got = self.ask(ROOT, SERVICE, "ReadAlias", "s", &alias.0)?;
@@ -455,6 +461,16 @@ impl Keyring {
             };
         }
         self.unlock(&collection)?;
+        Ok(collection)
+    }
+
+    pub fn set(
+        &mut self,
+        label: &str,
+        attributes: &[(&str, &str)],
+        key: &Secret,
+    ) -> Result<(), Fail> {
+        let collection = self.ready()?;
         // Room from the start: no half of the key left behind by a buffer that grew.
         let mut body = Enc(Vec::with_capacity(1024 + label.len() + key.bytes().len()));
         body.array(8, |e| {

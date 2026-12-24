@@ -260,8 +260,11 @@ pub fn look(keys: &Keys) -> PairStart {
     }
 }
 
+/// Asked before a code is spent: whether its key can be kept.
+pub type Ready<'a> = &'a dyn Fn() -> Result<(), Trouble>;
+
 /// Pairs with the code left on this computer, read again here: nothing outside names its code or its address.
-pub fn auto() -> Result<(Origin, Secret, String), Trouble> {
+pub fn auto(ready: Ready<'_>) -> Result<(Origin, Secret, String), Trouble> {
     let none = || {
         trouble(
             "",
@@ -277,6 +280,7 @@ pub fn auto() -> Result<(Origin, Secret, String), Trouble> {
         return Err(trouble("", message, RUN_PAIR));
     }
     let (hub, code) = typed(&left.hub.to_string(), &left.code)?;
+    ready()?;
     let paired = redeem(&hub, &code, &device_name());
     // The workspace has used the code up, or refused it: the file is spent either way.
     if match &paired {
