@@ -111,9 +111,9 @@ const mac = async (scene: Scene): Promise<Numbers> => {
       let said = "";
       for await (const chunk of app.stdout) {
         said += new TextDecoder().decode(chunk);
-        for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
-        if (Object.keys(marks).length > 0) break;
+        if (said.includes("marks done\n")) break;
       }
+      for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
       const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
       if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
       if (!rest) return { firstMs: shown };

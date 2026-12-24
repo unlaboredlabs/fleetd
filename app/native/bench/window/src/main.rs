@@ -51,6 +51,7 @@ fn main() {
                     let ms = (age + at.saturating_duration_since(main_at)).as_secs_f64() * 1000.0;
                     println!("mark {name} {ms:.1}");
                 }
+                println!("marks done");
             });
         }
         if stream {
