@@ -32,7 +32,7 @@ const nap = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** The page of the fixture's browser, scrolled: 60 pictures as a person sees them go by. */
 const page = "B68722f97b065412024c7cda6c636fd9a";
-const jpegs = async (): Promise<string[]> => {
+const jpegs = async (): Promise<Record<"large" | "small", string[]>> => {
   const { frames } = JSON.parse(readFileSync(path.join(desktop, "fixtures/sessions-preview.json"), "utf8")) as { frames: Any[] };
   const all = frames.filter((f) => f["t"] === "browser_frame" && f["frame"].sessionId === page);
   writeFileSync(path.join(scratch, "page.jpg"), Buffer.from(all.at(-1)?.["frame"].jpegB64, "base64"));
@@ -41,11 +41,14 @@ const jpegs = async (): Promise<string[]> => {
     if ((await made.exited) !== 0) throw new Error(await new Response(made.stderr).text());
   };
   await run("-loop", "1", "-i", path.join(scratch, "page.jpg"), "-vf", "scale=1280:800,scroll=vertical=0.0166", "-frames:v", "60", "-q:v", "3", path.join(scratch, "p%02d.jpg"));
+  // As a hub makes the small ones.
+  await run("-i", path.join(scratch, "p%02d.jpg"), "-vf", "scale=640:400", "-q:v", "4", path.join(scratch, "small%02d.jpg"));
   for (const [name, color] of [["dark", "0x203040"], ["light", "0xe0d0c0"]] as const) await run("-f", "lavfi", "-i", `color=${color}:s=1280x800`, "-frames:v", "1", "-q:v", "3", path.join(scratch, `${name}.jpg`));
   const read = (name: string) => readFileSync(path.join(scratch, name)).toString("base64");
-  return [...readdirSync(scratch).filter((f) => /^p\d\d\.jpg$/u.test(f)).toSorted().map(read), read("dark.jpg"), read("light.jpg")];
+  const all60 = (kind: string) => Array.from({ length: 60 }, (_, i) => read(`${kind}${String(i + 1).padStart(2, "0")}.jpg`));
+  return { large: [...all60("p"), read("dark.jpg"), read("light.jpg")], small: all60("small") };
 };
-const pictures = await jpegs();
+const { large: pictures, small } = await jpegs();
 const [dark, light] = [pictures.length - 2, pictures.length - 1];
 
 /** The X server: presses and a look at one point, over its own two libraries. */
@@ -162,7 +165,7 @@ const workspace = () => {
     // One after another over the second, as a hub's rounds come in.
     if (!thumbs || ids.length === 0) return;
     const id = ids[turn++ % ids.length] ?? "";
-    send?.(`{"t":"screen_thumb","sessionId":"${id}","jpegB64":"${pictures[(turn * 7) % 60] ?? ""}","width":1280,"height":800,"at":"${new Date().toISOString()}"}`);
+    send?.(`{"t":"screen_thumb","sessionId":"${id}","jpegB64":"${small[(turn * 7) % 60] ?? ""}","width":640,"height":400,"at":"${new Date().toISOString()}"}`);
   }, 1000 / 12);
   return {
     url: hub.url,
@@ -299,7 +302,8 @@ const once = async (who: Who, part: Part): Promise<Numbers> => {
     }
     const [text, wrong] = await said;
     if ((await probe.exited) !== 0) throw new Error(wrong.trim());
-    const { width: _w, height: _h, windowMs: _ms, ...seen } = JSON.parse(text) as Numbers;
+    // The longest wait while steering is left out: the pictures stop on purpose before the first key.
+    const { width: _w, height: _h, windowMs: _ms, handsWorstMs: _wait, ...seen } = JSON.parse(text) as Numbers;
     return { ...seen, ...mine };
   } finally {
     // The probe ends its program with itself; one that failed here leaves it to us.
