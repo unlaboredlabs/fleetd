@@ -41,32 +41,45 @@ fn load(s: &mut State, filters: &str) {
     *s = fixture::load(&name, "storefront");
     s.shell.keep("factory.filters", filters);
     s.turn(Screen::Factory);
-    for (want, figures) in answers(&name) {
-        let heard = Heard::Figures(want, Ok(Arc::new(figures)));
+    let bytes = fixture::read(&name);
+    let hub = Hub::new(&bytes);
+    for (want, _) in &hub.0 {
+        let heard = hub.answer(want).expect("figures");
         s.apply(Event::Heard(Any::Factory(heard)));
     }
 }
 
-fn answers(name: &str) -> Vec<(Want, Figures)> {
-    let bytes = fixture::read(name);
-    let calls = Json::parse(&bytes).and_then(|j| j.get("calls")?.items());
-    let one = |call: Json| {
-        let input = call.get("input")?;
-        let ms = |name: &str| Some(Time::parse(&input.get(name)?.str()?)?.0);
-        let want = Want {
-            since: ms("since")?,
-            until: ms("until"),
-            compare: input.get("compare")?.bool()?,
-            bot: input.get("projectRef").and_then(BotId::wire),
+/// The figures a file holds, by what they are of.
+pub struct Hub<'a>(Vec<(Want, Json<'a>)>);
+
+impl<'a> Hub<'a> {
+    pub fn new(bytes: &'a [u8]) -> Hub<'a> {
+        let calls = Json::parse(bytes).and_then(|j| j.get("calls")?.items());
+        let one = |call: Json<'a>| {
+            let input = call.get("input")?;
+            let ms = |name: &str| Some(Time::parse(&input.get(name)?.str()?)?.0);
+            let want = Want {
+                since: ms("since")?,
+                until: ms("until"),
+                compare: input.get("compare")?.bool()?,
+                bot: input.get("projectRef").and_then(BotId::wire),
+            };
+            Some((want, call.get("outcome")?.get("output")?))
         };
-        let figures = Figures::wire(call.get("outcome")?.get("output")?)?;
-        Some((want, figures))
-    };
-    let metrics =
-        |call: &Json| call.get("tool").and_then(Json::str).as_deref() == Some("metrics_get");
-    calls
-        .expect("calls")
-        .filter(metrics)
-        .filter_map(one)
-        .collect()
+        let metrics = |call: &Json| {
+            let tool = call.get("tool").and_then(Json::str);
+            tool.as_deref() == Some("metrics_get")
+        };
+        Hub(calls
+            .expect("calls")
+            .filter(metrics)
+            .filter_map(one)
+            .collect())
+    }
+
+    pub fn answer(&self, want: &Want) -> Option<Heard> {
+        let (_, json) = self.0.iter().find(|(w, _)| w == want)?;
+        let figures = Figures::wire(*json)?;
+        Some(Heard::Figures(want.clone(), Ok(Arc::new(figures))))
+    }
 }

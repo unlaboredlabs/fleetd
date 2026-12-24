@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Spring, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
@@ -203,6 +203,8 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         Tone::Good => t.success,
         Tone::Bad => t.danger,
     };
+    let mut leaves = theme::pop(cx.is_reduced_motion());
+    leaves.springs.exit = Spring::from_response(0.1, 1.0);
     let card = row()
         .key(format!("toast.{}", toast.id))
         .role(if toast.tone == Tone::Bad {
@@ -218,6 +220,8 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .radius(radius::ROW)
         .fill(t.raised)
         .hit()
+        // An open dialog, or Settings, takes the pointer from all around it, but not from this.
+        .modal_exempt(true)
         .on_hover_change(|s: &mut State, on, tx: &mut Tx| {
             if let Some(toast) = &mut s.toast {
                 toast.pointed = on;
@@ -240,7 +244,7 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .child(row().h(20.0).items_center().child(dot(color, 6.0)))
         .child(words)
         .child(buttons.child(cross))
-        .transition(theme::pop(cx.is_reduced_motion()));
+        .transition(leaves);
     // Over the composer, never on its Send and Stop.
     let chat = s.open.is_some() && screens::shown(s) == Screen::Chat;
     Some(
@@ -255,4 +259,51 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .justify_end()
             .child(t.menu_lift(card)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+    use crate::kit::{Dialog, dialog};
+
+    /// A dialog over the page; closed, the bots go by name.
+    fn view(s: &State, cx: &mut Cx<State>) -> El {
+        crate::over(s, cx, |_, cx| {
+            let d = Dialog {
+                title: "Rename".into(),
+                words: None,
+                body: Vec::new(),
+                foot: Vec::new(),
+                width: 360.0,
+            };
+            dialog(cx, "rename", d, |s: &mut State| s.shell.by_name = true)
+        })
+    }
+
+    #[test]
+    fn it_can_be_held_and_pressed_over_an_open_dialog_which_stays() {
+        let s = State {
+            toast: Some(Toast::new("Deleted", "").action("Undo", |s, _| s.open = None)),
+            ..State::default()
+        };
+        let mut rt = Runtime::new(s, view, (900.0, 600.0), Env::new(false, 1.0));
+        let frames = |rt: &mut Runtime<State>, from: f64| {
+            for i in 1..5 {
+                rt.frame(from + f64::from(i) * 0.1);
+            }
+        };
+        frames(&mut rt, 0.0);
+        let [x, y, w, h] = rt.presented("toast.act").unwrap().0;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        frames(&mut rt, 1.0);
+        assert!(rt.state.toast.as_ref().unwrap().pointed);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt, 2.0);
+        assert!(rt.state.toast.is_none() && !rt.state.shell.by_name);
+        assert!(rt.presented("rename").is_some());
+    }
 }

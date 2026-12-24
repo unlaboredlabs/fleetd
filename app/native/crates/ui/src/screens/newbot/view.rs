@@ -49,14 +49,16 @@ pub fn dialog(s: &App, cx: &Cx<App>) -> El {
         .children(parts)
         .modal(true, |s: &mut App| super::close(s));
     let card = super::drops(t.sheet_lift(card).transition(theme::pop(cx.is_reduced_motion())));
-    el().key("newbot-over")
+    let over = el()
+        .key("newbot-over")
         .absolute(0.0, 0.0)
         .w(w)
         .h(h)
         .fill(t.settings_scrim)
         .on_press(|s: &mut App, _: &mut Tx| super::close(s))
         .transition(theme::fade())
-        .child(col().w_full().pt(top).items_center().child(card))
+        .child(col().w_full().pt(top).items_center().child(card));
+    crate::kit::covers(over)
 }
 
 /// The whole window, while something it can use is held over it.
@@ -219,14 +221,26 @@ fn merges(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
         let words = format!("You merge its pull requests{on} once they're reviewed and their tests pass.");
         return small(words, t.quiet).pb(8.0);
     }
-    let label = "Let fleetd merge";
-    let what = format!(
-        "fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them{on}."
-    );
     let toggle = |s: &mut App, _: &mut Tx| {
         let merges = &mut s.screens.newbot.form.merges;
         *merges = !*merges;
     };
+    merges_switch(cx, "newbot.merges", &on, form.merges, toggle).pb(8.0)
+}
+
+/// The switch of an admin, here and in Get started. `on`: " on GitHub", when that is known.
+pub(in crate::screens) fn merges_switch(
+    cx: &Cx<App>,
+    key: &str,
+    on: &str,
+    is: bool,
+    toggle: fn(&mut App, &mut Tx),
+) -> El {
+    let t = theme::of(cx);
+    let label = "Let fleetd merge";
+    let what = format!(
+        "fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them{on}."
+    );
     let words = col()
         .grow(1.0)
         .min_w(0.0)
@@ -234,8 +248,8 @@ fn merges(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
         .role("none")
         .child(text(label).font(theme::md()).color(t.text))
         .child(text(what).font(theme::sm()).color(t.quiet).wrap());
-    let switch = kit::switch(cx, "newbot.merges", label, form.merges, false, toggle);
-    row().w_full().gap(8.0).pb(8.0).items_start().child(switch.mt(1.0)).child(words)
+    let switch = kit::switch(cx, key, label, is, false, toggle);
+    row().w_full().gap(8.0).items_start().child(switch.mt(1.0)).child(words)
 }
 
 fn link(cx: &Cx<App>, key: &str, words: &str, page: Page) -> El {
@@ -339,7 +353,7 @@ fn adding(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let mut over = None;
     if s.screens.newbot.this_one().is_some() {
         field = field.pr(88.0);
-        let browse = kit::button(cx, "newbot.browse", "Browse…", Kind::Quiet, super::browse).build();
+        let browse = kit::button(cx, "newbot.browse", "Browse…", Kind::Ghost, super::browse).build();
         over = Some(row().absolute(0.0, 4.0).w_full().pr(4.0).justify_end().child(browse));
     }
     let field = el().w_full().h(36.0).child(field).children(over);

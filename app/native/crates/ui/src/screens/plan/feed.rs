@@ -221,7 +221,7 @@ pub fn head(s: &App, cx: &Cx<App>, look: &Look) -> El {
         .radius(radius::MD)
         .hover(t.hover)
         .focus_ring(2.0, -2.0, t.focus)
-        .on_press(|s: &mut App, _: &mut Tx| s.screens.plan.settled = true)
+        .on_press(|s: &mut App, _: &mut Tx| super::decisions(s))
         .child(text("Decisions").font(theme::sm()).color(t.text))
         .children((count > 0).then(|| {
             text(count.to_string())

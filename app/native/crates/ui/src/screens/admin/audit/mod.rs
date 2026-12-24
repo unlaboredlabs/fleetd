@@ -181,12 +181,12 @@ fn pager(s: &App, cx: &Cx<App>, it: &Audit) -> El {
     let t = theme::of(cx);
     let mine = &s.screens.admin.audit;
     let able = live(s) && !mine.behind;
-    let newer = kit::button(cx, "audit.newer", "Newer", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
+    let newer = kit::button(cx, "audit.newer", "Newer", Kind::Ghost, |s: &mut App, tx: &mut Tx| {
         s.screens.admin.audit.pages.pop();
         turned(s, tx);
     });
     let last = it.events.last().map(|e| e.n);
-    let older = kit::button(cx, "audit.older", "Older", Kind::Quiet, move |s: &mut App, tx: &mut Tx| {
+    let older = kit::button(cx, "audit.older", "Older", Kind::Ghost, move |s: &mut App, tx: &mut Tx| {
         s.screens.admin.audit.pages.extend(last);
         turned(s, tx);
     });

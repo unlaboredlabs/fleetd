@@ -5,11 +5,11 @@ use rune::{Align, Cursor, El, Shape, Tx, col, el, row, text};
 
 use super::model;
 use super::parts::{Paper, dot, linkish, quiet, say, title, xs};
-use super::plot::{self, Plot};
 use super::requests::took;
 use super::{Dialog, bot_title, of_bot};
 use crate::State as App;
 use crate::kit;
+use crate::screens::blocks::plot::{self, Plot};
 use crate::screens::time::format::{Delta, Unit, about, count, delta, ms, plural};
 use crate::theme::{self, Theme, Weight};
 
@@ -291,7 +291,7 @@ pub fn repos(p: &Paper, s: &App) -> Option<El> {
     p.page.want.bot.is_none().then_some(())?;
     let narrow = p.wide < 720.0;
     let shares: [f32; 5] = if narrow {
-        [0.20, 0.20, 0.0, 0.20, 0.0]
+        [0.17, 0.16, 0.18, 0.16, 0.0]
     } else {
         [0.14, 0.13, 0.16, 0.13, 0.14]
     };

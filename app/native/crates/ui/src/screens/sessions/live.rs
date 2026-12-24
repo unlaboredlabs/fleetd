@@ -1,16 +1,19 @@
 //! One screen, large: whose it is and where it stands, what it asks for, its picture, and the page or the phone itself
 //! once it is in a person's hands.
 
+use std::cell::Cell;
 use std::time::Duration;
 
-use link::calls::screens::{Act, Ask, Input, Session};
+use link::calls::screens::{Act, Ask, FrameBox, Input, Session};
 use rune::{
-    Align, Cx, El, Key, KeyEvent, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
+    Align, Color, Cx, El, Key, KeyEvent, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
 };
 
+use super::gauge;
 use super::hands::{self, Hands, PAGE};
 use super::model::{self, Stands};
 use super::phone::{self, Zoom};
+use super::replay;
 use super::wall::{self, digits, kind_icon, said, state};
 use super::{act, now};
 use crate::State as App;
@@ -28,6 +31,8 @@ const PAD: f32 = 16.0;
 const BAR: f32 = 32.0;
 /// The line under a picture and the space above it.
 const BELOW: f32 = 26.0;
+/// What a browser's page is measured in, whatever size its video has.
+const FRAME: (f32, f32) = (1280.0, 800.0);
 const ADDRESS: &str = "screen.address";
 
 const MAC_WARNING: &str = "This is the agents’ shared Mac, not your account. Agents can read and draw anything on it, a \
@@ -40,6 +45,8 @@ pub(super) struct Here {
     pub look: Zoom,
     /// What of the window the picture's place doesn't get, as last laid out.
     chrome: Option<(f32, f32)>,
+    /// How wide its picture was drawn.
+    wide: Cell<f32>,
     /// The page's address, or what is being typed over it.
     pub address: TextEdit,
     pub typing: bool,
@@ -52,6 +59,13 @@ pub(super) struct Here {
     had: bool,
     /// Where the arrow leads: the chat it was opened from, or all screens.
     pub back: Screen,
+}
+
+impl Here {
+    /// The picture's place is another: measured when it is next laid out.
+    pub(super) fn refit(&mut self) {
+        self.chrome = None;
+    }
 }
 
 /// At each wake: the keys go to a screen as it becomes the person's, and none stays down once it isn't. Says whether
@@ -124,7 +138,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
             None => page,
         };
     };
-    let words = title(s, cx, x);
+    let words = title(s, cx, x, beside);
     let page = page.child(head(s, cx, beside, words));
     let stands = Stands::of(x);
     let mut body = col().w_full().grow(1.0).min_h(0.0).padding(PAD).gap(12.0);
@@ -137,9 +151,13 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
         over = 64.0;
     }
     // Known once it was laid out; until then as large as it will nearly be.
-    let (w, h) = (wall::wide(s, cx), cx.window_size().1);
+    let (w, h) = (place(s, cx, beside), cx.window_size().1);
     let top = if beside { HEAD } else { TOP };
-    let less = me.here.chrome.unwrap_or((2.0 * PAD, top + 2.0 * PAD + over));
+    let counts = gauge::on(s) && gauge::can(s);
+    let under = (counts && w <= gauge::NARROW).then(|| ((h - top) * 0.38).floor());
+    let side = if counts && under.is_none() { gauge::WIDE } else { 0.0 };
+    let less = (2.0 * PAD + side, top + 2.0 * PAD + over + under.unwrap_or_default());
+    let less = me.here.chrome.unwrap_or(less);
     let room = ((w - less.0).max(160.0), (h - less.1).max(120.0));
     let stage = col()
         .key("screen.stage")
@@ -154,13 +172,22 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
                 tx.live_only();
             }
         })
-        .child(if model::is_phone(model::kind(x)) {
+        .child(if let Some(replay) = &me.replay {
+            replay::view(s, replay, cx, x, room)
+        } else if model::is_phone(model::kind(x)) {
             phone::view(s, cx, x, room)
         } else {
-            page_window(s, cx, x, room)
+            page_window(s, cx, x, room).0
         });
     let place = me.here.placing.then(|| phone::location(s, cx, x)).into_iter().flatten();
-    page.child(body.child(stage)).children(place)
+    let body = body.child(stage);
+    if !counts {
+        return page.child(body).children(place);
+    }
+    let gauge = gauge::view(s, cx, x, me.here.wide.get() * cx.env().scale, under);
+    let whole = if under.is_some() { col() } else { row() };
+    let body = if under.is_some() { body } else { body.w(0.0).min_w(0.0).h_full() };
+    page.child(whole.w_full().grow(1.0).min_h(0.0).child(body).child(gauge)).children(place)
 }
 
 fn missing(cx: &mut Cx<App>) -> El {
@@ -177,19 +204,23 @@ fn missing(cx: &mut Cx<App>) -> El {
 /// The bar over it: back, then what `title` made.
 fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
     let t = theme::of(cx);
-    let shut = (s.shell.closed && !beside).then(|| {
-        let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
+    let shut = (s.shell.closed() && !beside).then(|| {
+        let open = |s: &mut App, _: &mut Tx| s.shell.close(false);
         icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open).help("Show the sidebar")
     });
     let chat = !beside && s.screens.sessions.here.back == Screen::Chat;
-    let label = if chat { "Back to the chat" } else { "All screens" };
+    let label = match beside {
+        true => "Back to the list",
+        false if chat => "Back to the chat",
+        false => "All screens",
+    };
     let back = move |s: &mut App, _: &mut Tx| {
         s.screens.sessions.open = None;
         if chat {
             s.turn(Screen::Chat);
         }
     };
-    let left = if s.shell.closed && !beside { cx.chrome_insets().leading.max(8.0) } else { 8.0 };
+    let left = if s.shell.closed() && !beside { cx.chrome_insets().leading.max(8.0) } else { 8.0 };
     let line = row()
         .w_full()
         .h(if beside { HEAD } else { TOP })
@@ -204,7 +235,12 @@ fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
     if beside { line } else { crate::shell::moves(line) }
 }
 
-fn title(s: &App, cx: &mut Cx<App>, x: &Session) -> Vec<El> {
+/// How wide the place of an open one is: the panel beside its chat, or the page.
+fn place(s: &App, cx: &mut Cx<App>, beside: bool) -> f32 {
+    if beside { crate::screens::panel::width(s, cx) } else { wall::wide(s, cx) }
+}
+
+fn title(s: &App, cx: &mut Cx<App>, x: &Session, beside: bool) -> Vec<El> {
     let t = theme::of(cx);
     let name = if x.purpose.is_empty() { model::kind_word(model::kind(x)) } else { &x.purpose };
     let started = crate::words::clock(x.started.0, cx.uses_24_hour_time());
@@ -229,9 +265,12 @@ fn title(s: &App, cx: &mut Cx<App>, x: &Session) -> Vec<El> {
             .role("heading"),
         state(t, x).ml(4.0),
     ];
-    all.extend(wall::whose(s, t, x).map(|w| w.min_w(124.0).max_w(196.0).shrink()));
+    // The buttons go before whose it is, which its row in the list says too.
+    let room = place(s, cx, beside) >= 520.0;
+    all.extend(wall::whose(s, t, x).filter(|_| room).map(|w| w.min_w(124.0).max_w(196.0).shrink()));
     all.push(time);
     all.push(el().grow(1.0).min_w(8.0));
+    all.extend(gauge::toggle(s, cx));
     all.extend(controls(s, cx, x));
     all
 }
@@ -317,7 +356,7 @@ fn asked(cx: &Cx<App>, s: &App, x: &Session) -> El {
         None => "Ask its agent to open a new one and ask you again.".into(),
     };
     let words = col()
-        .child(text("This browser session ended before you took over").font(theme::xs().strong()).color(color))
+        .child(text(model::ended_asking(x)).font(theme::xs().strong()).color(color))
         .child(text(more).font(theme::sm()).color(t.text).wrap().max_lines(3));
     let ask = Act::AskAgain(x.id.clone());
     let busy = does(s, &ask);
@@ -329,6 +368,9 @@ fn asked(cx: &Cx<App>, s: &App, x: &Session) -> El {
 /// The size of its pictures, once one is here.
 pub(super) fn size(s: &App, x: &Session) -> Option<(u32, u32)> {
     let me = &s.screens.sessions;
+    if let Some(film) = me.replay.as_ref().and_then(replay::Replay::film) {
+        return film.size();
+    }
     let live = me.live.as_ref().filter(|l| l.session == x.id && l.width > 0 && l.height > 0);
     me.feed.large(&x.id).map(|p| p.size()).or_else(|| live.map(|l| (l.width, l.height)))
 }
@@ -352,10 +394,14 @@ pub(super) fn below(t: &Theme, x: &Session) -> Option<El> {
 pub(super) fn caption(s: &App, x: &Session) -> Option<String> {
     let me = &s.screens.sessions;
     if !Stands::of(x).is_live() {
-        return Some(match Stands::of(x) {
-            Stands::Ended => "It has ended. This app can’t play its recording yet; today’s app can.".into(),
-            _ => model::no_recording(x),
-        });
+        return match &me.replay {
+            Some(replay) if replay.film().is_some() => None,
+            Some(replay) => {
+                let none = || x.note.clone().unwrap_or_else(|| "This recording has no video.".into());
+                Some(replay.broken.map_or_else(none, String::from))
+            }
+            None => Some(model::no_recording(x)),
+        };
     }
     if let Some(away) = &me.away {
         return Some(format!("Waiting for {}…", model::machine(&s.machines, away)));
@@ -365,6 +411,20 @@ pub(super) fn caption(s: &App, x: &Session) -> Option<String> {
 
 /// Its last picture, faded once it is over, with why there is no newer one.
 pub(super) fn picture(s: &App, t: &'static Theme, x: &Session, (w, h): (f32, f32)) -> El {
+    if let Some(film) = s.screens.sessions.replay.as_ref().and_then(replay::Replay::film) {
+        let mark = s.screens.sessions.replay.as_ref().and_then(replay::Replay::mark);
+        let place = |b: &FrameBox| {
+            let (by, up) = (w / FRAME.0, h / FRAME.1);
+            el().absolute(b.x as f32 * by - 4.0, b.y as f32 * up - 4.0)
+                .size(b.width as f32 * by + 8.0, b.height as f32 * up + 8.0)
+                .radius(radius::XS)
+                .border(2.0, Color::WHITE)
+                .box_shadow(theme::ring(Color::BLACK.alpha(0.6)))
+        };
+        let mark = mark.filter(|_| x.kind.is_none()).map(place);
+        return el().size(w, h).fill(t.hover).clip_corners([0.0; 4]).children(film.view((w, h))).children(mark);
+    }
+    s.screens.sessions.here.wide.set(w);
     let live = Stands::of(x).is_live();
     let pixels: Option<Pixels> = s.screens.sessions.feed.large(&x.id);
     let frame = el().size(w, h);
@@ -401,8 +461,8 @@ pub(super) fn picture(s: &App, t: &'static Theme, x: &Session, (w, h): (f32, f32
     el().size(w, h).child(shown.absolute(0.0, 0.0)).child(words.absolute(0.0, 0.0))
 }
 
-/// A browser's or a computer's picture under a bar with its address or its name.
-fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> El {
+/// A browser's or a computer's picture under a bar with its address or its name, and how wide it is.
+pub(super) fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> (El, f32) {
     let t = theme::of(cx);
     let (pw, ph) = size(s, x).unwrap_or((16, 10));
     let aspect = pw as f32 / ph.max(1) as f32;
@@ -421,7 +481,7 @@ fn page_window(s: &App, cx: &mut Cx<App>, x: &Session, room: (f32, f32)) -> El {
         .box_shadow(theme::drop(16.0, 36.0, -18.0, t.shadow))
         .child(bar(s, cx, x))
         .child(el().size(size.0, size.1).clip_corners([0.0, 0.0, radius::MD, radius::MD]).child(shown));
-    col().w_full().items_center().child(window).children(under)
+    (col().w_full().items_center().child(window).children(under), w)
 }
 
 fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
@@ -458,12 +518,19 @@ fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
             if hands::takes(s) && x.kind.is_none() && super::has(s, "browser_navigate") {
                 return address(line, s, cx, x);
             }
-            let url = me.live.as_ref().filter(|l| l.session == x.id).and_then(|l| l.url.clone());
-            let url = url.filter(|u| u != "about:blank" && !u.is_empty());
+            let url = me.live.as_ref().filter(|l| l.session == x.id).and_then(|l| l.url.as_deref());
+            let url = match &me.replay {
+                Some(replay) => replay.url(),
+                None => url.filter(|u| *u != "about:blank" && !u.is_empty()),
+            };
+            let url = url.map(String::from);
+            let note = me.replay.as_ref().map(replay::Replay::note);
+            let note = note.map(|n| text(n).font(digits(theme::xs())).color(t.faint).nowrap().pr(4.0));
             line.child(match url {
-                Some(url) => row().grow(1.0).min_w(0.0).center().child(quiet(url).elide_middle().max_w(560.0)),
+                Some(url) => row().grow(1.0).min_w(0.0).center().child(quiet(url).truncate_middle().shrink().min_w(0.0).max_w(560.0)),
                 None => row().grow(1.0).center().child(icon(kind_icon(kind), 12.0, t.faint)),
             })
+            .children(note)
         }
     }
 }

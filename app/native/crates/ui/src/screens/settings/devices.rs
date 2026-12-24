@@ -10,7 +10,7 @@ use super::parts::{
 use super::qr;
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{self, Dialog, Kind, dialog};
+use crate::kit::{self, Dialog, Kind, Selects, dialog};
 use crate::theme::{self, Weight, radius};
 use crate::words;
 
@@ -224,7 +224,7 @@ fn shown(cx: &Cx<App>, code: &Code, picture: Option<&Pixels>, minutes: i64) -> E
     let t = theme::of(cx);
     let words = |words: &str| text(words).font(theme::sm()).color(t.text).wrap();
     let small = |words: &str| text(words).font(theme::xs()).color(t.quiet).wrap();
-    let value = |words: &str, style| text(words).font(style).color(t.text).selectable(true).wrap_anywhere();
+    let value = |words: &str, style| text(words).font(style).color(t.text).selects(t).wrap_anywhere();
     let field = |name: &str, value: El| {
         let name = small(name).w(62.0).shrink_by(0.0);
         row().w_full().items_baseline().gap(12.0).child(name).child(value.min_w(0.0).shrink())

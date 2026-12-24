@@ -111,7 +111,7 @@ pub fn view(p: &Paper) -> El {
             p.still,
             "factory.list.all",
             "Show all",
-            Kind::Quiet,
+            Kind::Ghost,
             press,
         )
         .build()
@@ -121,7 +121,7 @@ pub fn view(p: &Paper) -> El {
         p.still,
         "factory.list.copy",
         "Copy as table",
-        Kind::Quiet,
+        Kind::Ghost,
         copy,
     );
     if n == 0 {

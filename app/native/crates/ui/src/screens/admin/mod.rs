@@ -4,7 +4,7 @@
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
 mod audit;
-mod billing;
+pub(crate) mod billing;
 mod browser;
 mod limits;
 pub(crate) mod money;
@@ -489,7 +489,6 @@ pub(crate) fn sells(s: &App) -> bool {
 }
 
 /// A bot's own spend limit, a row for its Rules & access; nothing where there are none to set.
-#[allow(dead_code)] // the bot's own pages take it next
 pub(crate) fn limit_of_bot(s: &App, cx: &mut Cx<App>, bot: &BotId) -> Vec<El> {
     limits::of_bot(s, cx, bot)
 }

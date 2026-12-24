@@ -33,6 +33,12 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
   const waiting = new Map<number, (answer: { result?: unknown; error?: { message: string } }) => void>();
   let rest = "";
   line.on("error", () => undefined);
+  // An app that ended answers nothing more.
+  let ended = false;
+  line.on("close", () => {
+    ended = true;
+    for (const answer of waiting.values()) answer({ error: { message: `the app ended, see ${home}/out` } });
+  });
   line.on("data", (bytes) => {
     const lines = (rest + String(bytes)).split("\n");
     rest = lines.pop() ?? "";
@@ -45,6 +51,7 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
   // An error names the step, never what was typed.
   const call = (method: string, params: Record<string, unknown>) =>
     new Promise((done, fail) => {
+      if (ended) return fail(new Error(`${method}: the app ended, see ${home}/out`));
       const at = params.key ?? (method === "wait" ? params.text : (params.type ?? ""));
       waiting.set(++id, ({ result, error }) => (error ? fail(new Error(`${method} ${String(at)}: ${error.message}`)) : done(result)));
       line.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
@@ -63,14 +70,33 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
       }
     }
   };
+  /** Turns the wheel over the window's middle, or `across` where a field there scrolls by itself, until `key` is in sight, a third down what scrolls; the refusal says how far. */
+  const into = async (key: string, across = 0.6) => {
+    await at(key);
+    for (let left = 60; ; left--) {
+      try {
+        return await call("input", { type: "move", key });
+      } catch (error) {
+        const [, y, , , , top, , height] = String(error).match(/-?[\d.]+(?=[,\]])/g)?.slice(-8).map(Number) ?? [];
+        if (left === 0 || y === undefined || top === undefined || height === undefined) throw error;
+        await call("input", { type: "wheel", x: size.width * across, y: size.height * 0.5, dy: top + height / 3 - y });
+        await nap(50);
+      }
+    }
+  };
   return {
+    into,
     see: (text: string, timeout = 8) => call("wait", { text, timeout }),
     at,
     tap: (key: string) => press("tap", key),
     twice: (key: string) => press("double-click", key),
     menu: (key: string) => press("secondary-click", key),
     type: (text: string) => call("input", { type: "type", text }),
-    key: (name: string) => call("input", { type: "key", name }),
+    key: (name: string, more: { cmd?: boolean; shift?: boolean } = {}) => call("input", { type: "key", name, ...more }),
+    /** Turns the wheel over it: up is above zero. */
+    wheel: (key: string, dy: number) => call("input", { type: "wheel", key, dy }),
+    /** The first key of the computer with one more, `code` where that one sits. */
+    chord: (name: string, code: string) => call("input", { type: "key", name, cmd: true, code }),
     snap: async (path: string) => {
       await nap(400);
       rmSync(path, { force: true });

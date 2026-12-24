@@ -33,6 +33,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
 pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
     theme::choose(s.shell.look);
+    s.shell.sized(cx.window_size().0);
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
@@ -44,13 +45,14 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     let page = page(s, cx);
     // Every element may name its own; one root holds the screen and the open menu over it.
     let root = rune::col().w_full().h_full();
-    screens::newbot::drops(root)
-        .child(page)
-        .children(screens::cards::layer(s, cx))
-        .children(screens::chat::viewer::layer(s, cx))
-        .children(screens::layers(s, cx))
-        .children(kit::menu::layer(s, cx))
-        .children(kit::toast::layer(s, cx))
+    let root = screens::newbot::drops(root).child(page);
+    kit::cover::front(|| {
+        root.children(screens::cards::layer(s, cx))
+            .children(screens::chat::viewer::layer(s, cx))
+            .children(screens::layers(s, cx))
+            .children(kit::menu::layer(s, cx))
+            .children(kit::toast::layer(s, cx))
+    })
 }
 
 /// What moves by itself. It asks for its own next wake and makes the view run again only when a toast has gone.

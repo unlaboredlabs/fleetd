@@ -447,7 +447,7 @@ fn by_hand_button(cx: &Cx<State>, off: bool) -> El {
         s.cards.form.picker = None;
         s.cards.form.token = TextEdit::new("").secure();
     };
-    kit::button(cx, "card-ways-hand", "Enter by hand", Kind::Quiet, back)
+    kit::button(cx, "card-ways-hand", "Enter by hand", Kind::Ghost, back)
         .disabled(off)
         .build()
 }

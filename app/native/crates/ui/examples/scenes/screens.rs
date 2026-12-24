@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use link::calls::Heard as Any;
-use link::calls::screens::{Control, Heard, Kept, List, Live, Picture, Session, agents, listed};
+use link::calls::screens::{
+    Control, Count, Heard, Host, Kept, Kind, LinkPerf, List, Live, Perf, Picture, Session, agents,
+    listed,
+};
 use link::json::Json;
 use link::model::{Bot, BotId, Event, Machine};
 use link::wire::Wire;
@@ -23,6 +26,7 @@ fn picture(j: Json<'_>, watched: bool) -> Option<Picture> {
         session: word(j, "sessionId"),
         watched,
         jpeg: link::b64::decode(&word(j, "jpegB64"))?,
+        count: Count::default(),
     })
 }
 
@@ -62,6 +66,10 @@ fn load(name: &str) -> State {
                 hear(&mut s, Heard::Listed(bot, Ok(list)));
             }
             "agents_list" => hear(&mut s, Heard::Agents(agents(out))),
+            "machine_roles" => {
+                let hosts = out.get("machines").and_then(Vec::<Host>::wire);
+                hear(&mut s, Heard::Hosts(Ok(hosts.expect("the computers"))));
+            }
             _ => {}
         }
     }
@@ -153,6 +161,67 @@ fn open(s: &mut State, id: &str, nth: usize) {
     }
 }
 
+/// One that is over, its recording read as the workspace has it, at its `step`th page if any.
+fn recorded(s: &mut State, id: &str, step: Option<usize>) {
+    open(s, id, 0);
+    let bytes = super::fixture::read("sessions-preview");
+    let all = Json::parse(&bytes).expect("JSON");
+    let calls = || all.get("calls").and_then(Json::items).into_iter().flatten();
+    let file = |of: &str| {
+        let call = calls()
+            .filter(|c| word(*c, "tool") == "browser_recording_get")
+            .find(|c| {
+                let input = c.get("input").expect("an input");
+                word(input, "sessionId").starts_with(id) && word(input, "file") == of
+            })?;
+        link::b64::decode(&word(call.get("outcome")?.get("output")?, "dataB64"))
+    };
+    sessions::recorded(s, file, step);
+}
+
+/// New screen over the wall, at a kind.
+fn new(s: &mut State, kind: Kind) {
+    *s = load("sessions-preview");
+    sessions::choosing(s, kind);
+}
+
+/// A live one and its performance: `lost` of its 28 frames a second go missing over the last twenty seconds.
+fn performance(s: &mut State, lost: u64) {
+    open(s, "B68722", 0);
+    let perf = Perf {
+        sent: 0,
+        seq: 0,
+        fps: 28,
+        kbps: 1_100,
+        encoder: "jpeg".into(),
+        encode_ms: None,
+        cap_fps: None,
+        cap_by: None,
+        cores: Some(8),
+        cpu: Some(34),
+        memory: Some(61),
+        link: Some(LinkPerf {
+            rtt_ms: 24,
+            queue_ms: 0,
+            kbps: None,
+            budget: Some(4_200),
+            skipped: 0,
+        }),
+    };
+    let seconds = (0..60u64).map(|i| {
+        let made = 26 + i * 7 % 5;
+        (made, if i < 40 { made } else { made - lost })
+    });
+    sessions::measured(s, &perf, seconds);
+}
+
+/// A chat with two screens that wait and one that ended before anybody came, its strip open or not.
+fn asked(s: &mut State, strip: bool) {
+    *s = load("inline-asks");
+    s.screen = Screen::Chat;
+    sessions::met(s, strip);
+}
+
 /// A scene's name begins with its part's: "screens-…".
 pub const ALL: &[crate::Scene] = &[
     ("screens-wall", |s| *s = load("sessions-page")),
@@ -174,5 +243,18 @@ pub const ALL: &[crate::Scene] = &[
         sessions::place(s);
     }),
     ("screens-saving", |s| open(s, "Bf9fa4", 0)),
+    ("screens-replay", |s| recorded(s, "Bda813", None)),
+    ("screens-replay-page", |s| recorded(s, "Bda813", Some(5))),
+    ("screens-replay-login", |s| recorded(s, "B15686", Some(2))),
+    ("screens-replay-steps", |s| recorded(s, "B15686", None)),
+    ("screens-replay-phone", |s| recorded(s, "B6e8a0", None)),
+    ("screens-new", |s| new(s, Kind::Browser)),
+    ("screens-new-android", |s| new(s, Kind::Android)),
+    ("screens-new-iphone", |s| new(s, Kind::Ios)),
+    ("screens-new-mac", |s| new(s, Kind::Mac)),
+    ("screens-performance", |s| performance(s, 0)),
+    ("screens-performance-slow", |s| performance(s, 9)),
+    ("screens-chat", |s| asked(s, false)),
+    ("screens-strip", |s| asked(s, true)),
     ("screens-lost", |s| open(s, "B4e364", 0)),
 ];

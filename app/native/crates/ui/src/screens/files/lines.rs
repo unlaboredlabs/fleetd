@@ -8,6 +8,7 @@ use std::sync::Arc;
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Span, TextStyle, col, rich, row, text};
 
 use crate::State as App;
+use crate::kit::Selects;
 use crate::screens::chat::code;
 use crate::theme::{self, Theme};
 
@@ -151,8 +152,7 @@ fn one(t: &'static Theme, l: &Lines, i: usize, gutter: f32, wrap: bool) -> El {
     let words = rich(l.text[of].to_string(), spans)
         .font(code::style())
         .color(t.text)
-        .selectable(true)
-        .selection_color(t.focus.alpha(0.24));
+        .selects(t);
     row().w_full().items_start().child(if wrap {
         number
     } else {
@@ -224,7 +224,7 @@ mod tests {
         let t = theme::named(false);
         let of = |i: usize| l.spans(t, l.rows[i].from as usize..l.rows[i].to as usize);
         let has = |i: usize| -> Vec<_> { of(i).iter().map(|s| (s.start, s.end)).collect() };
-        assert_eq!(has(0), [(0, 3), (8, 9)]);
+        assert_eq!(has(0), [(0, 3), (6, 7), (8, 9)]);
         assert_eq!(has(1), [(0, 6)]);
         assert_eq!(has(2), [(0, 6), (7, 10)]);
     }

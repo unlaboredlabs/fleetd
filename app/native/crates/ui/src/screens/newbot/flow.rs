@@ -85,13 +85,6 @@ pub fn own(repos: &[Repo]) -> Option<&Repo> {
     repos.iter().find(|r| matches!(r, Repo::Folder { .. }))
 }
 
-/// What its lead is asked to do at first, and on what: Get started's.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct First {
-    pub intro: bool,
-    pub profile: Option<String>,
-}
-
 impl Flow {
     /// Something is still being made or added: closing the dialog leaves it to it.
     pub fn busy(&self) -> bool {
@@ -118,7 +111,8 @@ impl Flow {
     }
 
     /// `machine`: where its own folder is, when the repo doesn't say.
-    pub fn start(&mut self, title: String, machine: Option<String>, repos: &[Repo], first: First) -> Ask {
+    /// `intro`: its lead is asked to say what it found in them.
+    pub fn start(&mut self, title: String, machine: Option<String>, repos: &[Repo], intro: bool) -> Ask {
         let mut jobs: Vec<Job> = Vec::new();
         for repo in repos {
             let key = repo.key();
@@ -140,8 +134,7 @@ impl Flow {
             machine: folder.as_ref().and(at.or(machine)),
             folder,
             repos: !jobs.is_empty(),
-            intro: first.intro,
-            profile: first.profile,
+            intro,
         };
         *self = Flow {
             phase: Phase::Creating { title },
@@ -344,7 +337,7 @@ mod tests {
 
     fn started(repos: &[Repo]) -> (Flow, New) {
         let mut flow = Flow::default();
-        let ask = flow.start(name("", repos), Some("spare".into()), repos, First::default());
+        let ask = flow.start(name("", repos), Some("spare".into()), repos, false);
         let Ask::Create(new) = ask else { panic!() };
         (flow, new)
     }

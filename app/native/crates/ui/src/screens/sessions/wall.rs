@@ -21,7 +21,7 @@ const MOST: f32 = 920.0;
 
 /// How wide the page beside the sidebar is.
 pub(super) fn wide(s: &App, cx: &Cx<App>) -> f32 {
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     cx.window_size().0 - side
 }
 
@@ -101,9 +101,9 @@ pub(super) fn digits(style: rune::TextStyle) -> rune::TextStyle {
 
 fn top(s: &App, cx: &mut Cx<App>, detail: Option<String>) -> El {
     let t = theme::of(cx);
-    let left = if s.shell.closed { cx.chrome_insets().leading.max(12.0) } else { SIDE };
-    let shut = s.shell.closed.then(|| {
-        let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
+    let left = if s.shell.closed() { cx.chrome_insets().leading.max(12.0) } else { SIDE };
+    let shut = s.shell.closed().then(|| {
+        let open = |s: &mut App, _: &mut Tx| s.shell.close(false);
         kit::icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open)
             .help("Show the sidebar")
     });
@@ -122,6 +122,11 @@ fn top(s: &App, cx: &mut Cx<App>, detail: Option<String>) -> El {
                 .role("heading"),
         )
         .children(detail.map(|d| text(d).font(digits(theme::xs())).color(t.quiet)))
+        .child(el().grow(1.0))
+        .children(super::new::can(s).then(|| {
+            let new = |s: &mut App, _: &mut Tx| super::new::open(s);
+            button(cx, "screens.new", "New screen", kit::Kind::Secondary, new).icon(&icons::PLUS).build()
+        }))
 }
 
 fn heading(t: &'static Theme, title: &str, count: usize, color: Color, first: bool) -> El {
@@ -404,7 +409,7 @@ impl Look<'_> {
             );
         };
         let edge = if stands == Stands::Asking && !small { t.warning.alpha(0.5) } else { t.hairline };
-        let frame = frame.fill(t.inset).border(1.0, edge).group_border(t.border);
+        let frame = frame.fill(t.inset);
         let shown = if model::is_phone(kind) {
             let (pw, ph) = pixels.size();
             let tall = if small { h - 6.0 } else { h - 16.0 };
@@ -414,19 +419,25 @@ impl Look<'_> {
                 el().size(across, tall)
                     .radius(round)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
-                    .border(1.0, t.border),
+                    .child(rim(round, t.border)),
             )
         } else {
             frame
                 .pixels_fit(&pixels, SurfaceFit::Fill)
                 .surface_anchor(Align::Center, Align::Start)
         };
+        let shown = shown.child(rim(round, edge).group_border(t.border));
         if stands.is_live() {
             shown
         } else {
             shown.grayscale(0.6).opacity(if t.dark { 0.55 } else { 0.72 })
         }
     }
+}
+
+/// The edge of a picture, over it: a border of the picture's own is drawn under it.
+pub(super) fn rim(round: f32, edge: Color) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().radius(round).border(1.0, edge)
 }
 
 pub(super) fn kind_icon(kind: &Kind) -> &'static rune::Icon {
