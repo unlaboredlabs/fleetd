@@ -30,6 +30,15 @@ export function personRef(db: HubDb, person: PersonId): PersonRef | undefined {
   return p ? refOf(p) : undefined;
 }
 
+/** The person who taught the line `text` of the project's file `topic`, removed ones too; undefined for the lead's own. */
+export function taughtBy(db: HubDb, r: ProjectRef, topic: string | undefined, text: string): PersonRef | undefined {
+  const row = db.all<{ person_id: string | null }>(
+    "SELECT person_id FROM memory_lines WHERE machine_id = ?1 AND project_id = ?2 AND topic = ?3 AND text = ?4",
+    [r.machineId, r.projectId, topicKey(topic), text],
+  )[0];
+  return row?.person_id ? personRef(db, row.person_id) : undefined;
+}
+
 /** Who taught each line of the project's file `topic` that `text` (the file) still has, in the file's order. */
 export function authors(db: HubDb, r: ProjectRef, topic: string | undefined, text: string): MemoryAuthor[] {
   const rows = db.all<{ text: string; person_id: string | null; at_ms: number }>(

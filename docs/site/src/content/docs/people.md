@@ -54,7 +54,9 @@ has no limit.
 
 In **Settings › Workspace › People**, each person's row has their role, devices and Claude account. Change a role or remove someone from there.
 
-Removing someone signs out every device of theirs at once. What they did keeps their name, and their bots stay.
+Removing someone signs out every device of theirs at once, and ends the open invites they made: someone they invited
+who hasn't joined yet needs a new invite. Changing a role ends no invite. What they did keeps their name, and their
+bots stay.
 
 From a terminal on the workspace machine, or on any computer after `fleetd login`:
 

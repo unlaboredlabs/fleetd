@@ -4,7 +4,8 @@
 // Permissions:
 // - Hub MCP tool: any person with `operate` on the bot's machine may choose "round" or "merge".
 //   Non-human keys are refused "merge".
-// - Lead call: leads may choose "round"; "merge" is ALWAYS refused ("Only a person may choose Merge as is.").
+// - Lead call: leads may choose "round"; "merge" is ALWAYS refused ("Only a person may choose Merge as is."),
+//   whoever the caller is. A lead call from no session answers no review at all (lead_calls/policy.ts).
 // - Person override: if the lead already chose "round" on a limit, a person may still override while the PR
 //   is open.
 import type { PrCouncil, ReviewChoice, ReviewChooseOutput } from "../../shared/contracts.ts";
@@ -54,12 +55,12 @@ export async function leadReviewChoose(hub: Hub, caller: LeadCaller, call: LeadC
   const repo = repoInput(call as Record<string, unknown>, "repo");
   const number = positive(call as Record<string, unknown>, "number");
   const choice = parseChoice(call.choice);
-  const isPerson = caller.agent.kind === "person";
-  if (choice === "merge" && !isPerson) {
+  // A lead call names no person, so it never records a person's choice.
+  if (choice === "merge") {
     throw new ToolError("forbidden", MERGE_PERSON_ONLY, MERGE_PERSON_ONLY_FIX);
   }
   const council = await trainArea(hub).reviews.choose(repo, number, choice, {
-    by: caller.by, isPerson,
+    by: caller.by, isPerson: false,
     authorize: (project, change) => {
       if (project.machineId !== caller.projectRef.machineId || project.projectId !== caller.projectRef.projectId) {
         throw new ToolError("forbidden", `${repo}#${number} is not one of this bot's PRs.`, "Only choose on PRs of your own bot.");

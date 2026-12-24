@@ -155,6 +155,7 @@ Otherwise the train records them as notes and sends them to the lead for separat
 After **3 rounds**, the train grants one more round whenever there are fewer blockers than in the previous round.
 If the count stays flat or grows at the limit, the PR pauses and wakes the bot's lead. The lead can
 grant **One more round** (`review_choose`); **Merge as is** is a person-only action on the PR page, never prompted.
+You choose it in the app, on your phone or with your own key, never through a lead's tools.
 
 ### People's reviews on GitHub {#people}
 

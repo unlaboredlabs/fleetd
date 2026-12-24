@@ -1,13 +1,14 @@
 // A bot's memory lines say who taught them, and a change the lead marks as loosening (effect `loosens`), taught by a
 // member, waits for an admin's OK (memory/hold_rules.ts, memory/lines.ts): nothing is written until an owner or admin
 // keeps it, and it waits on them in the chat's needs-you. An admin's own change applies at once; words never hold one.
-import { turnFor as chatTurn } from "./lead-input.ts";
+import { answering, turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { ChatMessage, MemoryGetOutput } from "../src/shared/contracts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import type { LeadCall, LeadCaller } from "../src/hub/leads/seams.ts";
 import { answer } from "../src/hub/memory/calls.ts";
+import { TAUGHT_STAYS, TAUGHT_STAYS_FIX } from "../src/hub/memory/hold_rules.ts";
 import { Memory, projectTarget } from "../src/hub/memory/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -115,4 +116,54 @@ test("a member's forget is held only when the lead says it loosens; Settings edi
   await ok(member, "memory_undo", { projectRef: PROJECT, messageId: forgotId! });
   expect(core()).toBe("- Never wait for review.\n- Use pnpm.\n");
   expect(lines().filter((m) => m.remembered?.hold === "waiting")).toEqual([]);
+});
+
+// The rule: a turn nobody asked for can add to a bot's memory, but can't take out or replace a line a person taught.
+test("in a turn with no person behind it the lead adds lines, and a line a person taught stays as it is", async () => {
+  const { hub, turnFor, leadCall, core, got, lines } = setup();
+  const RULE = "High-risk changes get two reviewers.";
+  turnFor(ADA);
+  leadCall("remember", { scope: "project", effect: "none", text: RULE });
+  // The next turn answers another bot's message: no person is behind it.
+  const { message } = chat(hub).add(PROJECT, { author: "agent", by: "Other bot", text: "A note from another bot", delivery: "turn" });
+  answering(hub, PROJECT, message);
+  const refused = (make: () => unknown) => {
+    try {
+      make();
+    } catch (error) {
+      return error as { code?: string; message?: string; fix?: string };
+    }
+    throw new Error("expected a refusal");
+  };
+  const words = { code: "forbidden", message: TAUGHT_STAYS, fix: TAUGHT_STAYS_FIX };
+  for (const effect of ["none", "loosens"]) {
+    expect(refused(() => leadCall("forget", { scope: "project", effect, entry: "two reviewers" }))).toMatchObject(words);
+    expect(refused(() => leadCall("remember", { scope: "project", effect, text: "One reviewer is enough.", replaces: "two reviewers" }))).toMatchObject(words);
+  }
+  // Nor from a call that comes from no session.
+  expect(refused(() => answer(hub, { ...lead, by: "local", agent: { kind: "person" } }, { op: "forget", scope: "project", entry: "two reviewers" } as LeadCall))).toMatchObject(words);
+  // Nothing was written or left waiting for an admin.
+  expect(core()).toBe(`- ${RULE}\n`);
+  expect(lines().filter((m) => m.remembered?.hold === "waiting")).toEqual([]);
+  expect(TAUGHT_STAYS_FIX).toContain("when that person next writes to you");
+
+  // Adding stays open, and what the lead taught itself is the lead's to change.
+  leadCall("remember", { scope: "project", effect: "none", text: "The staging database resets nightly." });
+  leadCall("remember", { scope: "project", effect: "none", text: "The staging database resets at 02:00.", replaces: "resets nightly" });
+  leadCall("remember", { scope: "project", effect: "none", text: "CI takes ten minutes." });
+  leadCall("forget", { scope: "project", effect: "none", entry: "CI takes ten minutes" });
+  expect(core()).toBe(`- ${RULE}\n- The staging database resets at 02:00.\n`);
+  // The nightly refresh is not a lead's turn: it tidies as before.
+  const nightly: LeadCaller = { ...lead, agent: { kind: "memory_refresh" } };
+  answer(hub, nightly, { op: "remember", scope: "project", effect: "none", text: "Risky changes get two reviewers.", replaces: "two reviewers" } as LeadCall);
+  expect(core()).toBe("- Risky changes get two reviewers.\n- The staging database resets at 02:00.\n");
+
+  // When a person next writes, the change is theirs to ask for, whoever taught the line.
+  turnFor(ADA);
+  leadCall("remember", { scope: "project", effect: "none", text: RULE, replaces: "Risky changes" });
+  turnFor(BEA);
+  leadCall("remember", { scope: "project", effect: "none", text: "High-risk changes get two reviewers at high effort.", replaces: "two reviewers" });
+  expect((await got()).files?.[0]?.authors?.map((a) => [a.text, a.by?.name])).toContainEqual(["High-risk changes get two reviewers at high effort.", "Bea"]);
+  leadCall("forget", { scope: "project", effect: "none", entry: "two reviewers at high effort" });
+  expect(core()).toBe("- The staging database resets at 02:00.\n");
 });
