@@ -336,6 +336,7 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
       format: FORMAT,
       header: headerPart,
       machines,
+      ...(o.part ? { part: o.part.kind } : {}),
       // In the order fleetd runs them.
       schema: MIGRATIONS.filter((m) => ran.has(m.name)).map((m) => ({ name: m.name, sha256: ran.get(m.name)! })),
       ...(sealing ? {} : { secretsLeftOut: true }),

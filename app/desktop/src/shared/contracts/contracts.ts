@@ -5548,6 +5548,8 @@ export type HubExportManifest = {
   header: HubExportPart;
   /** The machines to join again. */
   machines: HubExportMachine[];
+  /** One of a move's two files: `core`, which its `history` follows into the open team. Absent: the whole workspace. */
+  part?: "core" | "history";
   /**
    * The hub migrations the rows are at, in the order fleetd runs them. A reader that lacks one refuses the file and
    * says to update fleetd; it runs the ones it has after them.
@@ -11856,11 +11858,20 @@ export type SpanExtra = {
   inputTokens?: number;
   /** `wait.request`: the secret's key. */
   key?: string;
+  /** `run`: the part of the run's tokens that went in requests long enough for the model's long-context price, each
+   * counted as its whole is (`cacheReadTokens`, …). Absent: none, or the runner doesn't tell its requests apart. */
+  longCacheReadTokens?: number;
+  longCacheWriteTokens?: number;
+  longInputTokens?: number;
+  longOutputTokens?: number;
   /** `run`: the model id that ran the turn, when known. */
   model?: string;
   /** The node's own start stamp, kept when the clock offset was above 100 ms. */
   nodeStartMs?: number;
   outputTokens?: number;
+  /** `run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a
+   * person's own account. Absent: not known, on the machine's own sign-in or key, or from a machine that doesn't say. */
+  paid?: "key" | "plan";
   /** Free text from the source, e.g. a queue reason or a stop reason. */
   reason?: string;
   /** `wait.permission`: the node's request id, joined to the hub's approval request. */
@@ -14035,6 +14046,66 @@ export type WorkspaceUsageCounts = {
   orders: number;
   /** fleetd cloud: what that time cost, in `currency`'s cents. Absent on a self-hosted workspace. */
   spendCents?: number;
+  /** What its model runs took. Absent from an older workspace; in `previous`, also when the period before began before
+   * `tokensSince`, so the two wouldn't compare. */
+  tokens?: WorkspaceUsageTokens;
+};
+
+/**
+ * What model runs took: leads', agents' and reviews'. The four kinds of token never overlap, whatever way the model's
+ * provider counts cached ones. A person's or a bot's are those of the runs they are answerable for: an agent's, its
+ * order's starter's; a lead's turn, the starters of the orders it was about (shared evenly), else who last wrote to it.
+ */
+export type WorkspaceUsageTokens = {
+  /** The part of `valueUsd` that ran on the workspace's own keys, which their providers bill. Absent: none known. */
+  billedUsd?: number;
+  /** Input tokens a cache served. */
+  cacheReadTokens: number;
+  /** Input tokens written to a cache. */
+  cacheWriteTokens: number;
+  /** Some of `valueUsd` is the tokens at published prices, as their runner reported no value. */
+  estimated?: true;
+  /** Input tokens no cache served. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Runs' time from start to end. */
+  runMs: number;
+  runs: number;
+  /** Tokens of a model fleetd knows no published price for, or of a run whose added endpoint left its cost unknown: counted above, no part of `valueUsd`. Absent: none. */
+  unpricedTokens?: number;
+  /** Token value: what the tokens are worth at the provider's published API prices, or what the runner itself reported.
+   * On a person's own plan nobody is billed it. */
+  valueUsd: number;
+};
+
+/** One model's part of a period, or of one kind of work in it. */
+export type WorkspaceUsageModel = {
+  /** An added endpoint is its own: `@<connection id>`. Absent for a model of none fleetd knows. */
+  company?: AiCompany;
+  companyName?: string;
+  /** Its id as its provider lists it, `@<connection id>/<id>` on an added endpoint; empty for runs whose model wasn't recorded. */
+  model: string;
+  /** Plain model name (e.g. `Opus 5.6`). */
+  modelName: string;
+  tokens: WorkspaceUsageTokens;
+};
+
+/** One model's part of a day. */
+export type WorkspaceUsageDayModel = {
+  /** As in the period's `models`. */
+  model: string;
+  /** All four kinds together. */
+  tokens: number;
+  valueUsd: number;
+};
+
+/** One kind of work's part of a period. */
+export type WorkspaceUsageWork = {
+  /** `lead`: leads' turns; `agent`: agents that write or read; `review`: reviews and screen checks; `other`: the rest. */
+  kind: "lead" | "agent" | "review" | "other";
+  /** Its models, most value first. */
+  models: WorkspaceUsageModel[];
+  tokens: WorkspaceUsageTokens;
 };
 
 /** One calendar day in `tz`. */
@@ -14045,9 +14116,12 @@ export type WorkspaceUsageDay = {
   date: LocalDate;
   failed: number;
   merged: number;
+  /** The day's tokens by model, most value first. */
+  models?: WorkspaceUsageDayModel[];
   orders: number;
   /** fleetd cloud only. */
   spendCents?: number;
+  tokens?: WorkspaceUsageTokens;
 };
 
 export type WorkspaceUsageInput = {
@@ -14106,7 +14180,7 @@ export type WorkspaceUsageReviewLane = {
   model: string;
   /** Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`). */
   modelName: string;
-  /** Runs on an added endpoint that publishes no price, or left what they cost unknown: `costUsd` leaves them out. */
+  /** Runs on an added endpoint that publishes no price or left what they cost unknown, or on a model with no published price: `costUsd` leaves them out. */
   noPrice?: true;
   /** Output tokens across the lane's runs. */
   outputTokens: number;
@@ -14120,6 +14194,8 @@ export type WorkspaceUsageReview = {
   agentMs: number;
   /** Total review cost in USD across all lanes. */
   costUsd: number;
+  /** How many of `runs` the token totals don't have, so `work` doesn't either. Absent: none. */
+  earlierRuns?: number;
   /** True when any lane's cost includes token-based estimates. */
   estimated?: boolean;
   /** One row per `(company, model)` lane with runs in the period, highest cost first. */
@@ -14130,6 +14206,8 @@ export type WorkspaceUsageReview = {
 
 /** Settings › Workspace › Usage: for the workspace's owners and admins only. */
 export type WorkspaceUsageOutput = {
+  /** From when machines say what a run ran on: the first one known. Earlier ones are in no `billedUsd`. Absent: none yet. */
+  billedSince?: Timestamp;
   /** Each bot with any count in the period, most agent time first. */
   bots: WorkspaceUsageBot[];
   /** fleetd cloud: the currency of every `spendCents`. */
@@ -14141,6 +14219,8 @@ export type WorkspaceUsageOutput = {
   keyFallbacks?: WorkspaceUsageKeyFallback[];
   /** Each person on the workspace, and each removed one with any count in the period; most agent time first. */
   members: WorkspaceUsageMember[];
+  /** Each model that ran in the period, most value first; they add up to `total.tokens`. */
+  models?: WorkspaceUsageModel[];
   next?: string;
   now: WorkspaceUsageNow;
   /** The period of the same length just before, for the whole workspace. */
@@ -14148,12 +14228,18 @@ export type WorkspaceUsageOutput = {
   /** Review runs and cost per model lane over the period; absent when no review ran. */
   review?: WorkspaceUsageReview;
   since: Timestamp;
+  /** Runs recorded earlier are still being added up, so this answer has no tokens at all yet, never a part of them. */
+  tokensPending?: boolean;
+  /** From when runs' tokens are recorded: the first run counted. Absent: none yet. */
+  tokensSince?: Timestamp;
   /** The whole workspace over the period. */
   total: WorkspaceUsageCounts;
   truncated?: boolean;
   /** Work no person started (automations, the merge train's fixes, agents' own): in `total`, not in any member's. */
   unattributed: WorkspaceUsageCounts;
   until: Timestamp;
+  /** Each kind of work with a run in the period; they add up to `total.tokens`. */
+  work?: WorkspaceUsageWork[];
 };
 
 export type Workstream = {

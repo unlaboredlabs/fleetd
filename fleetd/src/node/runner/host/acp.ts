@@ -974,6 +974,10 @@ export class AcpDriver {
       if (total !== undefined) this.#lastSessionCostUsd = Math.max(this.#lastSessionCostUsd ?? 0, total);
       return u.costUsd;
     }
+    // Grok Build's: what xAI says the prompt cost, long requests at their price, in ten-billionths of a dollar. One it
+    // knows only a part of isn't it.
+    const grok = rec(result?._meta?.usage);
+    if (typeof grok?.costUsdTicks === "number" && grok.costUsdTicks > 0 && grok.costIsPartial !== true && grok.usageIsIncomplete !== true) return grok.costUsdTicks / 1e10;
     if (total === undefined) return undefined;
     if (this.#resumed && this.#lastSessionCostUsd === undefined) {
       this.#lastSessionCostUsd = total;

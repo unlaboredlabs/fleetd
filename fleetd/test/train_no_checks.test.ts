@@ -4,6 +4,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownCi } from "../src/hub/train/batch.ts";
+import type { GhOut } from "../src/hub/train/gh.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
 import { type History, type Known, lastSeen, otherCi, remember, seenText } from "../src/hub/train/other_ci.ts";
@@ -1096,6 +1097,94 @@ test("a report the train has read stays read once its push has left the list, an
   expect(notes(k)).toContain(`The last check seen was Vercel (ci.example.invalid), on ${other.slice(0, 12)}.`);
 });
 
+test("a hundred removed branches hide every push: a PR on its first silent head waits, by a report the train read before and with none known", async () => {
+  const k = vercel();
+  const other = pushOf(k, 7, 60);
+  const at = k.clock.ms - 55 * MINUTE;
+  k.gh.provider = (sha) => (sha === other ? [["Vercel", "success", at]] : []);
+  const change = await k.enqueue(6);
+  expect(await k.train.withoutCi(change, "main", true)).toBe(false);
+  k.gh.pulls.delete(7);
+  k.clock.ms += 20 * MINUTE;
+  burstOf(k, 100, 1, 100);
+  expect(await k.train.github.pushes(REPO)).toEqual({ pushes: [], more: true });
+  expect(await k.train.withoutCi(change, "main", true)).toBe(false);
+  k.train.github.reported.clear();
+  expect(await k.train.withoutCi(change, "main", true)).toBe(false);
+  // Pushes are told again, at the next read.
+  k.clock.ms += 11 * MINUTE;
+  burstOf(k, 100, 1, 99);
+  expect(await k.train.withoutCi(change, "main", true)).toBe(true);
+});
+
+/** GitHub's reads that show whether CI is still to come, by what is asked for. */
+const READS: [string, RegExp][] = [
+  ["the pushes", /\/activity\?per_page/],
+  ["the pushes to the PR's branch", /\/activity\?ref=/],
+  ["the PRs", /\/pulls\?state=all/],
+  ["the default branch", /^repos\/[^/]+\/[^/]+$/],
+  ["the default branch's commits", /\/commits\?sha=/],
+  ["a commit's check runs", /\/check-runs\?per_page/],
+  ["a commit's statuses", /\/status\?per_page/],
+  ["what happened to a PR", /\/issues\/\d+\/events\?/],
+];
+for (const [what, read] of READS) {
+  test(`a PR waits while GitHub doesn't tell ${what}: refused, not found, moved, down, or an answer of another shape`, async () => {
+    const k = vercel(60);
+    const change = await k.enqueue(6);
+    k.clock.ms += 16 * MINUTE;
+    const answer = k.gh.answer.bind(k.gh);
+    let [asked, wrong]: [number, GhOut | undefined] = [0, undefined];
+    k.gh.answer = (args) => (wrong && args.some((a) => read.test(a)) ? (asked++, wrong) : answer(args));
+    const goes = async () => {
+      k.train.ciHistory.clear();
+      k.train.silentHeads.clear();
+      return await k.train.withoutCi(change, "main", true).catch(() => false);
+    };
+    for (const reported of [true, false]) {
+      if (!reported) {
+        k.gh.provider = () => [];
+        k.train.github.reported.clear();
+      }
+      expect(await goes()).toBe(true);
+      // Nothing that happened to a PR matters where nothing ever reported.
+      if (!reported && what === "what happened to a PR") break;
+      // A repo may have no push to tell, in years; nothing says then that a provider is gone.
+      const none = ["the PRs", "the default branch's commits"].includes(what) || (reported && what.startsWith("the pushes")) ? ["[]"] : [];
+      for (const w of [httpError(403, "Resource not accessible by integration"), httpError(404, "Not Found"), httpError(301, "Moved Permanently"), httpError(502, "Bad Gateway"), ...["{}", "null", "", ...none].map((stdout) => ({ exitCode: 0, stdout, stderr: "" }))]) {
+        [asked, wrong] = [0, w];
+        expect([w.stdout, await goes(), asked > 0]).toEqual([w.stdout, false, true]);
+        wrong = undefined;
+      }
+    }
+  });
+}
+
+for (const [what, names] of [["a hundred jobs", 100], ["a hundred jobs, two of one name", 99]] as const) test(`a commit whose list of checks is full at ${what} may have more: the PR waits at each look, also when that commit is a day old`, async () => {
+  for (const age of [60, 25 * 60]) {
+    const k = vercel(60);
+    const other = pushOf(k, 7, age, { updatedAt: new Date(k.clock.ms - age * MINUTE).toISOString() });
+    k.gh.provider = () => [];
+    k.gh.runs = (sha) => (sha === other ? Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `job ${i % names}`, status: "completed", conclusion: "success", app: { slug: "github-actions" } })) : []);
+    const change = await k.enqueue(6);
+    k.clock.ms += 16 * MINUTE;
+    const looks = [await k.train.withoutCi(change, "main", true), await k.train.withoutCi(change, "main", true)];
+    await k.settle();
+    expect([age, looks, merges(k)]).toEqual([age, [false, false], []]);
+  }
+});
+
+test("the note names a required check by where an open PR's head has it, not by another check on main", async () => {
+  const k = vercel();
+  const [other, last, at] = [pushOf(k, 7, 300), k.gh.headOf("main")!, k.clock.ms - 290 * MINUTE];
+  burstOf(k, 100, 1);
+  Object.defineProperty(k.gh, "required", { get: () => ["Vercel"] });
+  k.gh.provider = (sha) => (sha === other ? [["Vercel", "success", at]] : sha === last ? [["deploy", "success", at + 60 * MINUTE]] : []);
+  expect(await run6(k)).toEqual([]);
+  expect(notes(k)).toContain(`The last check seen was Vercel (ci.example.invalid), on ${other.slice(0, 12)}.`);
+  expect(notes(k)).not.toContain("which no recent commit shows");
+});
+
 test("a PR just marked ready gets its 15 minutes again: a provider may skip drafts", async () => {
   const k = vercel(100);
   k.gh.pushedAt.set(k.gh.headOf("fleetd/T6-x")!, k.clock.ms - 60 * MINUTE);
@@ -1176,21 +1265,26 @@ function repo({ build, mine = { on: { now: 12 } }, prs = [], onMain = { tip: 0 }
   const pushes = [...rows.flatMap((r) => r.pushes), ...on("main", onMain), ...on("spare", branches)].sort((a, b) => b.at - a.at);
   return {
     repo: "acme/app", heads: ["now"], pr: async () => rows[0]!, acts: async () => [["labeled", NOW * HOUR]], main: async () => Object.keys(onMain).reverse().slice(0, 10),
-    pulls: async () => ({ pulls: rows.map((r) => r.pull), more: false }), pushes: async () => ({ pushes, more }), known: () => known,
+    pulls: async () => ({ pulls: rows.map((r) => r.pull), more: false }), open: async () => rows.filter((r) => !r.pull.closed_at).map((r) => r.pull.head.sha), pushes: async () => ({ pushes, more }), known: () => known,
     checks: async (sha) => ({ runs: [], statuses: build[sha] === undefined ? [] : [{ context: "build", state: "success", target_url: "https://ci.example.com/x", updated_at: iso(build[sha]) }] }),
     ...over,
   };
 }
 /** What happened to each PR, by its place in the row, at an hour. */
 const acts = (of: Record<number, [string, number][]>): History["acts"] => async (n) => (of[n] ?? []).map(([act, hour]) => [act, hour * HOUR]);
-/** The commit whose check a PR waits for, or that nothing is waited for. */
-const waited = async (r: Repo) => (await otherCi(repo(r), (r.now ?? NOW) * HOUR)).waits?.sha ?? "gone";
+/** The commit whose check a PR waits for, that it waits with no check known, or that nothing is waited for. */
+const waited = async (r: Repo) => {
+  const { waits, gone } = await otherCi(repo(r), (r.now ?? NOW) * HOUR);
+  return waits?.sha ?? (gone ? "gone" : "unknown");
+};
 /** What the train has read: `build` of each provider, at that hour on that commit. */
 const readOf = (...seen: [provider: string, sha: string, hour: number][]): Known => {
   const known: Known = new Map();
   for (const [provider, sha, hour] of seen) remember(known, sha, { runs: [], statuses: [{ context: "build", state: "success", target_url: `https://${provider}/x`, updated_at: iso(hour) }], sha });
   return known;
 };
+/** Vercel reported on main at hour 1, and `sha` has as many of GitHub Actions' runs as a host lists. */
+const full = (on: string): History["checks"] => async (sha) => ({ runs: sha === on ? Array.from({ length: 100 }, (_, i) => check({ name: `job ${i}` })) : [], statuses: sha === "tip" && on !== "now" ? [{ context: "build", state: "success", updated_at: iso(1) }] : [] });
 const burst = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`main${i}`, 11.9 + i / 10_000]));
 
 for (const [what, got, r] of [
@@ -1255,7 +1349,21 @@ for (const [what, got, r] of [
   ["a hundred pushes to main hide the rest", "tip", { build: { tip: 1 }, onMain: burst, more: true, known: readOf(["ci.example.com", "tip", 1]), prs: [{ on: { a: 11.95 } }] }],
   // What the host doesn't tell.
   ["no push is told", "tip", { build: { tip: 1 }, prs: [{ on: { a: 10 } }], pushes: async () => ({ pushes: [], more: false }) }],
+  ["a report read before, and no push is told", "left", { build: {}, known: readOf(["ci.example.com", "left", 1]), pushes: async () => ({ pushes: [], more: false }) }],
+  ["a report on another PR's head, and no push is told", "a", { build: { a: 10.5 }, prs: [{ on: { a: 10 } }], pushes: async () => ({ pushes: [], more: false }) }],
   ["nothing ever reported", "gone", { build: {} }],
+  ["nothing ever reported, and no push is told", "gone", { build: {}, pulls: async () => ({ pulls: [], more: false }), pushes: async () => ({ pushes: [], more: false }) }],
+  ["nothing ever reported, and the lists of pushes and PRs are full", "gone", { build: {}, more: true, pulls: async () => ({ pulls: [], more: true }) }],
+  // A list that can't be whole. A hundred removed branches fill the list of pushes, and none is told.
+  ["a hundred removed branches, and a report read before", "left", { build: {}, prs: [{ on: { a: 10 } }], known: readOf(["ci.example.com", "left", 1]), pushes: async () => ({ pushes: [], more: true }) }],
+  ["a hundred removed branches, and a report on another PR's head", "a", { build: { a: 10.5 }, prs: [{ on: { a: 10 } }], pushes: async () => ({ pushes: [], more: true }) }],
+  ["a hundred removed branches, and no report known", "unknown", { build: {}, pushes: async () => ({ pushes: [], more: true }) }],
+  ["the list of PRs hasn't this one", "unknown", { build: {}, pulls: async () => ({ pulls: [], more: false }) }],
+  ["the default branch has no commit", "unknown", { build: {}, main: async () => [] }],
+  ["another head has a hundred check runs, so its report may not be listed", "tip", { build: { tip: 1 }, prs: [{ on: { a: 10 } }], checks: full("a") }],
+  ["this head has a hundred check runs", "unknown", { build: {}, checks: full("now") }],
+  ["main's commit has a hundred check runs, and no other report is known", "unknown", { build: {}, checks: async (sha) => ({ ...(await full("tip")(sha)), statuses: [] }) }],
+  ["the repo was renamed, so each PR's own repo has another name", "tip", { build: { tip: 1 }, mine: { on: { now: 12 }, fork: true }, prs: [{ on: { a: 10 }, fork: true }] }],
 ] as [string, string, Repo][]) test(`a provider is ${got === "gone" ? "not waited for" : "waited for"}: ${what}`, async () => {
   expect(await waited(r)).toBe(got);
 });
@@ -1417,4 +1525,13 @@ test("a note names a check asked for by name, or says that none is known", async
   expect(seenText(await lastSeen(h, 0, []), [])).toBe("The last check seen was test (github-actions), on a");
   expect(seenText(await lastSeen(h, 0, ["build"]), ["build"])).toBe("It waits for build, which no recent commit shows. The last check seen was test (github-actions), on a");
   expect(seenText(await lastSeen(repo({ build: {} }), 0, []), [])).toBe("No earlier check is known on this repo");
+  // It ran on an open fork's PR alone, and main has a newer check of another name.
+  const fork = repo({ build: { f: 2 }, prs: [{ on: { f: 1 }, fork: true }] });
+  const wide = { ...fork, checks: async (sha: string) => (sha === "tip" ? { runs: [check({ name: "deploy", completed_at: iso(3) })], statuses: [] } : fork.checks(sha)) };
+  expect(seenText(await lastSeen(wide, NOW * HOUR, ["build"]), ["build"])).toBe("The last check seen was build (ci.example.com), on f");
+  // It ran on main too: the newer of the two is named.
+  for (const [tip, sha] of [[1.5, "f"], [2.5, "tip"]] as const) {
+    const both = repo({ build: { f: 2, tip }, prs: [{ on: { f: 1 }, fork: true }] });
+    expect(seenText(await lastSeen(both, NOW * HOUR, ["build"]), ["build"])).toBe(`The last check seen was build (ci.example.com), on ${sha}`);
+  }
 });
