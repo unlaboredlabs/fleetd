@@ -166,3 +166,50 @@ it("restores structured mentions and inline chips when clicking Edit on a refuse
   await vi.waitFor(() => expect(sentInputs.length).toBe(2));
   expect(sentInputs[1]?.mentions).toEqual([{ kind: "bot", machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId }]);
 });
+
+it("reads who @ can name as the box gets the focus, so the first @ lists them without a call", async () => {
+  let frame: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const asked: string[] = [];
+  const page = { messages: [], moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 0 } };
+  const hub: HubApi = {
+    call: (tool) => {
+      asked.push(tool);
+      const output = tool === "chat_history" ? page : tool === "hub_info" ? { busy: [], me: { ...SAM, role: "member", createdAt: AT } } : tool === "chat_mentions" ? { bots: [{ ...BILLING_REF, title: "Billing" }], people: [SAM] } : {};
+      return Promise.resolve({ ok: true, output } as never);
+    },
+    subscribe: (fn) => {
+      frame = fn;
+      return () => undefined;
+    },
+    resync: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    retryNow: () => Promise.resolve(),
+  };
+  const layer = createDataLayer(hub);
+  const settled = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  root = createRoot(host);
+  act(() => root?.render(<DataProvider layer={layer}><TooltipProvider><ChatScreen project={project} /></TooltipProvider></DataProvider>));
+  await settled();
+  const box = host.querySelector("textarea");
+  if (box === null) throw new Error("no box");
+  // Focused as the chat opened, before the connection was up: nothing to ask yet.
+  act(() => box.focus());
+  expect(asked).not.toContain("chat_mentions");
+  act(() => {
+    frame(live(["chat_mentions"]));
+    frame(snapshot(1));
+  });
+  await settled();
+  const reads = () => asked.filter((tool) => tool === "chat_mentions").length;
+  expect(reads()).toBe(1);
+  act(() => box.blur());
+  act(() => box.focus());
+  await settled();
+  expect(reads()).toBe(1);
+  act(() => setBoxValue(box, "@"));
+  // In the frame after the key, with no answer to wait for.
+  await act(() => Promise.resolve());
+  expect(document.body.textContent).toContain("Billing");
+  expect(reads()).toBe(1);
+});

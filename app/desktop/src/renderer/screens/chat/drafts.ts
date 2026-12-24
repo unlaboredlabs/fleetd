@@ -12,7 +12,7 @@ import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
-import { sendFile, type Wait } from "../../../shared/transfer";
+import { sendFile, UP_LAST_PIECE_BYTES, type Wait } from "../../../shared/transfer";
 import { TAKES } from "../../../shared/files";
 import { fmtBytes, looksText, MAX_ATTACHMENTS, mimeFor, TEXT_HEAD, thumbnail, toBase64 } from "./attachments";
 
@@ -105,8 +105,8 @@ const mergedMentions = (existing: Draft, restored: readonly DraftMention[] | und
 };
 
 /**
- * A call carries at most a piece's worth, so a larger file goes as attachment_part pieces, in order, then its last; a
- * piece a dropped link cut off goes again once it is back (shared/transfer.ts).
+ * A file too large for one quick call goes as attachment_part pieces, in order, until the link is known to move the rest
+ * in one; a piece a dropped link cut off goes again once it is back (shared/transfer.ts).
  */
 export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: AttachmentMime, wait?: Wait): Promise<Upload> {
   const sent = await sendFile(
@@ -117,6 +117,8 @@ export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: A
     mime,
     undefined,
     wait,
+    undefined,
+    UP_LAST_PIECE_BYTES.desktop,
   );
   return sent.ok ? { ok: true, ref: { attachmentId: sent.attachmentId, name: file.name, mime, bytes: sent.bytes } } : sent;
 }

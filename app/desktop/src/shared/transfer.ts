@@ -6,8 +6,10 @@
 // whole file, which reads as the answer. Pieces are sized to the link (pace): a few seconds each, so on a slow link no
 // frame holds up the socket's others (a probe's answer, an event) for long enough that the link reads as dead, and a
 // drop costs less. Up, a file within ONE_CALL_BYTES is one put; a larger one's rest goes with the put as soon as it
-// fits a piece's time, so a phone photo on a good link is two calls (a small piece that measures the link, then the
-// put), not four: each call costs the cloud a store write and a transaction, and its put reads every piece back. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
+// fits a piece's time, so a photo on a good link is two or three calls (a small piece or two that measure the link, then
+// the put), not seven: each call costs the cloud a store write and a transaction, and its put reads every piece back.
+// A put that carried more than a piece and was cut off goes on in pieces from where it began, so a link that turned slow
+// or flaky never sends the same megabytes over and over. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
 import { ATTACHMENT_PART_BYTES } from "./contracts";
 import type { AttachmentGetOutput, AttachmentMime } from "./contracts";
 
@@ -45,12 +47,12 @@ export const PIECE_TARGET_MS = 3000;
  */
 export const UP_PIECE_TARGET_MS = 2 * PIECE_TARGET_MS;
 /**
- * The most the phone's put carries with it, as the last piece, when the link moves it within UP_PIECE_TARGET_MS: a
- * fitted photo (0.3 to 1 MB) whole after the first piece. The hub and the cloud take a put's last piece of any size,
- * the whole file counted against ATTACHMENT_MAX_BYTES. The desktop's calls go through its main process, at most
- * MAX_CALL_INPUT_BYTES (shared/hub.ts) each, so its put carries a piece's worth, as its pieces do.
+ * The most a put carries with it, as the last piece, when the link moves it within UP_PIECE_TARGET_MS. The phone's is a
+ * fitted photo (0.3 to 1 MB) whole after the first piece; the desktop's and the web app's a full-size photo or a PDF,
+ * which as base64 is within a call's MAX_CALL_INPUT_BYTES (shared/hub.ts). The hub and the cloud take a put's last piece
+ * of any size, the whole file counted against ATTACHMENT_MAX_BYTES.
  */
-export const UP_LAST_PIECE_BYTES = 4 * ATTACHMENT_PART_BYTES;
+export const UP_LAST_PIECE_BYTES = { phone: 4 * ATTACHMENT_PART_BYTES, desktop: 16 * ATTACHMENT_PART_BYTES } as const;
 
 /**
  * The size of each next piece, from how fast the last ones went: the bytes the link moved in `target` ms, from
@@ -69,6 +71,11 @@ const pace = (max: number, target: number, now: () => number) => {
       const ms = Math.max(1, now() - asked);
       perMs = bytes / ms;
       size = Math.min(max, Math.max(FIRST_PIECE_BYTES, Math.floor((perMs * target) / 3) * 3));
+    },
+    /** The link went slow or away: small again, until a piece says how fast it is now. */
+    slow: (): void => {
+      size = FIRST_PIECE_BYTES;
+      perMs = 0;
     },
   };
 };
@@ -109,12 +116,19 @@ const answered = async (
   }
 };
 
+/** `tool` called one time, whatever the link does. */
+const once: typeof answered = async (call, tool, input, _wait, now = Date.now) => {
+  const asked = now();
+  return { outcome: await call(tool, input, PIECE_TIMEOUT_MS), again: false, asked };
+};
+
 export type Sent = { readonly ok: true; readonly attachmentId: string; readonly bytes: number } | { readonly ok: false; readonly message: string };
 
 /**
  * Sends a file of `size` bytes as `name`: `piece(start, end)` gives its bytes in that range as base64, and `progress`
  * hears the share sent so far, 0 to 1. Its pieces are sized to the link (pace), and the put carries the rest once the
- * link moves it within UP_PIECE_TARGET_MS, at most `lastMost` bytes.
+ * link moves it within UP_PIECE_TARGET_MS, at most `lastMost` bytes. Cut off with more than a piece in it, the put isn't
+ * sent whole again: its rest goes on in pieces.
  */
 export const sendFile = async (
   call: TransferCall,
@@ -134,29 +148,49 @@ export const sendFile = async (
     let uploadId: string | undefined;
     let at = 0;
     let restart = false;
+    let most = lastMost;
+    /** A put of more than a piece was cut off: whether the workspace stored it isn't known. */
+    let cut = false;
+    const put = async (send: typeof answered) => {
+      // Bytes given at once go at once: a one-piece file's put leaves before sendFile returns.
+      const last = piece(at, size);
+      const dataB64 = typeof last === "string" ? last : await last;
+      return send(call, "attachment_put", { name, mime, dataB64, ...(uploadId === undefined ? {} : { uploadId }) }, wait, now);
+    };
+    let stored: Awaited<ReturnType<typeof answered>> | undefined;
     // Pieces until the rest fits a piece's time: it then goes with the put.
-    for (let step = paced.size(); !paced.fits(size - at, lastMost); at += step, step = paced.size()) {
+    for (let step = paced.size(); ; at += step, step = paced.size()) {
+      if (paced.fits(size - at, most)) {
+        if (size - at <= ATTACHMENT_PART_BYTES) break;
+        stored = await put(once);
+        if (stored.outcome.ok || !LINK_DOWN.has(stored.outcome.error.code)) break;
+        stored = undefined;
+        most = ATTACHMENT_PART_BYTES;
+        paced.slow();
+        cut = true;
+        step = paced.size();
+      }
       const read = piece(at, at + step);
       const dataB64 = typeof read === "string" ? read : await read;
       const { outcome, again, asked } = await answered(call, "attachment_part", { ...(uploadId === undefined ? {} : { uploadId, offset: at }), dataB64 }, wait, now);
       if (!outcome.ok) {
+        // The put cut off had stored the file: the same put again names it.
+        if (cut && !LINK_DOWN.has(outcome.error.code)) break;
         // A hub older than resuming refuses the piece it already had: the file goes again, from its start.
         restart = again && fresh === 0 && !LINK_DOWN.has(outcome.error.code);
         if (restart) break;
         return failed(outcome);
       }
       uploadId = (outcome.output as { uploadId: string }).uploadId;
+      cut = false;
       paced.took(step, asked);
       progress((at + step) / size);
     }
     if (restart) continue;
-    // Bytes given at once go at once: a one-piece file's put leaves before sendFile returns.
-    const last = piece(at, size);
-    const dataB64 = typeof last === "string" ? last : await last;
-    const { outcome, again } = await answered(call, "attachment_put", { name, mime, dataB64, ...(uploadId === undefined ? {} : { uploadId }) }, wait, now);
+    const { outcome, again } = stored ?? (await put(answered));
     if (!outcome.ok) {
       // An older hub forgot the upload once the put that reached it stored it.
-      if (again && fresh === 0 && uploadId !== undefined && !LINK_DOWN.has(outcome.error.code)) continue;
+      if ((again || cut) && fresh === 0 && uploadId !== undefined && !LINK_DOWN.has(outcome.error.code)) continue;
       return failed(outcome);
     }
     const out = outcome.output as { attachmentId: string; bytes: number };
