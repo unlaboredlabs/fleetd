@@ -94,7 +94,7 @@ impl Part for State {
     }
 }
 
-pub(crate) use live::heard;
+pub(crate) use live::{heard, minutes};
 
 /// Changes with whatever changes how the blocks of a message are drawn.
 pub(crate) fn seen(s: &App, m: &Message, key: &str, l: &Look) -> u64 {

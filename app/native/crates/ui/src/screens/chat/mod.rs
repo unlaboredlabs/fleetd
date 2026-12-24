@@ -492,6 +492,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
+    super::blocks::minutes(s, cx);
     let day = words::day(look.now);
     let env = (look.t.dark, look.h24, look.wide.to_bits(), day, chat.pictures.portraits());
     let build = move |s: &App, i: usize| {

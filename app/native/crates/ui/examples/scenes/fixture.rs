@@ -218,9 +218,9 @@ pub fn load(name: &str, open: &str) -> State {
     s
 }
 
-/// Says this once the scene shows, a moment after what it asks as it does.
-pub fn then(event: Event) {
-    LATER.with_borrow_mut(|(_, later)| later.insert(0, (100.0, event)));
+/// The hub's answers to what the window asks for once it is up, each at its time in milliseconds.
+pub fn answers(events: Vec<(f64, Event)>) {
+    LATER.set((None, events));
 }
 
 /// Gives the window what has come due. The clock starts with the first call.
