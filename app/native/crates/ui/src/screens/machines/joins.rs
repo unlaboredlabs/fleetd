@@ -233,7 +233,7 @@ fn says(cx: &Cx<App>, how: Stands, words: String) -> El {
         _ => Glyph::Queued,
     };
     let color = if how.over() { t.danger } else { t.text };
-    let mark = row().size(14.0, 20.0).center().shrink_by(0.0).child(glyph(t, mark, "add.stands", 3.0));
+    let mark = row().size(8.0, 20.0).center().shrink_by(0.0).child(glyph(t, mark, "add.stands", 2.0));
     let words = text(words).font(theme::md()).color(color).wrap().min_w(0.0).shrink();
     row().w_full().gap(8.0).items_start().py(6.0).role("status").child(mark).child(words)
 }

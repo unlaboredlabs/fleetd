@@ -468,8 +468,8 @@ fn step(cx: &Cx<App>, it: &Step, command: bool) -> El {
     });
     let title = text(capital(&it.title)).font(theme::sm()).color(color).wrap();
     let words = col().grow(1.0).min_w(0.0).items_start().gap(2.0).child(title).children(line).children(output);
-    let mark = row().size(14.0, theme::sm().line_height).center().shrink_by(0.0).child(glyph(t, mark, &it.title, 3.0));
-    row().w_full().gap(8.0).items_start().role("listitem").child(mark).child(words)
+    let mark = row().size(10.0, theme::sm().line_height).items_center().shrink_by(0.0).child(glyph(t, mark, &it.title, 2.0));
+    row().w_full().gap(12.0).items_start().role("listitem").child(mark).child(words)
 }
 
 fn notes(cx: &Cx<App>, notes: &[String]) -> Option<El> {
