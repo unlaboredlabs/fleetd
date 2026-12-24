@@ -310,4 +310,5 @@ areas! {
     time: Time,
     screens: Screens,
     names: Names,
+    blocks: Blocks,
 }

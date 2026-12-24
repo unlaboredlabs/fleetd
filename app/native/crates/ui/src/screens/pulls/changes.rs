@@ -75,7 +75,7 @@ fn pairs(lines: &[Line]) -> Vec<[u16; 2]> {
     all
 }
 
-fn colours(t: &Theme, lang: &str, page: &Page) -> Vec<Vec<Span>> {
+pub(crate) fn colours(t: &Theme, lang: &str, page: &Page) -> Vec<Vec<Span>> {
     let mut all = vec![Vec::new(); page.lines.len()];
     for of in [Kind::Removed, Kind::Added] {
         let (mut words, mut lines) = (String::new(), Vec::new());

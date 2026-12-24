@@ -19,7 +19,7 @@ use link::model::BotId;
 use rune::{Cx, El, Tx};
 
 use self::changes::Changes;
-#[allow(unused_imports)] // the diffs of a chat take them next
+pub(crate) use self::changes::colours;
 pub(crate) use self::diff::{code_line, hunk_line};
 pub use self::diff::{diff, want_diff};
 use self::diff::Of;
@@ -369,7 +369,6 @@ pub fn changes(s: &mut App, on: bool, side: bool) {
 }
 
 /// What was read last of a pull request, or why it couldn't be; none before its first answer.
-#[allow(dead_code)] // the cards of a chat take these two next
 pub(crate) fn known<'a>(s: &'a App, repo: &str, number: u32) -> Option<Result<&'a One, &'a str>> {
     let mut all = s.screens.pulls.kept.iter();
     let kept = &all.find(|k| k.0.number == number && k.0.repo == repo)?.1;
@@ -378,7 +377,6 @@ pub(crate) fn known<'a>(s: &'a App, repo: &str, number: u32) -> Option<Result<&'
 }
 
 /// Shows as a card in the open chat: read now, and again when it moved, until another chat opens.
-#[allow(dead_code)]
 pub(crate) fn want(s: &mut App, repo: &str, number: u32) {
     let pull = Pull {
         repo: repo.into(),

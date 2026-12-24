@@ -1,6 +1,7 @@
 //! Charts, tables, diffs and the other blocks in chats and reports.
 
 pub(crate) mod cards;
+mod change;
 mod chart;
 mod checks;
 pub(crate) mod code;
@@ -9,6 +10,7 @@ mod document;
 pub mod format;
 mod heat;
 mod layout;
+mod live;
 mod paint;
 mod pen;
 pub mod plot;
@@ -19,10 +21,13 @@ mod table;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-use rune::{El, row, text};
+use link::model::Message;
+use rune::{El, Tx, row, text};
 
 use super::Part;
+use super::chat::Look;
 use super::chat::prose::Ink;
+use crate::State as App;
 use crate::theme;
 pub use document::document;
 use pen::Pen;
@@ -36,6 +41,7 @@ pub struct State {
     at: Option<(String, usize, usize)>,
     views: BTreeMap<String, View>,
     read: document::Read,
+    live: live::State,
 }
 
 #[derive(Clone, Debug, Default, Hash)]
@@ -78,7 +84,22 @@ impl State {
     }
 }
 
-impl Part for State {}
+impl Part for State {
+    fn bot(s: &mut App) {
+        live::leave(s);
+    }
+
+    fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+        live::tick(s, tx)
+    }
+}
+
+pub(crate) use live::heard;
+
+/// Changes with whatever changes how the blocks of a message are drawn.
+pub(crate) fn seen(s: &App, m: &Message, key: &str, l: &Look) -> u64 {
+    s.screens.blocks.version(key).rotate_left(1) ^ live::seen(s, m, l)
+}
 
 /// A block's fence, drawn. None if `lang` names no block. What can't be drawn says why, over the data it came with.
 pub fn fence(ink: Ink, s: &State, id: &str, lang: &str, source: &str, wide: f32, still: bool) -> Option<El> {

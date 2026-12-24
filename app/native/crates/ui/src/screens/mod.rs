@@ -184,6 +184,7 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
         Heard::Time(heard) => time::heard(s, heard),
         Heard::Screens(heard) => sessions::heard(s, heard),
         Heard::Names(heard) => chat::named(s, heard),
+        Heard::Blocks(heard) => blocks::heard(s, heard),
     }
 }
 
