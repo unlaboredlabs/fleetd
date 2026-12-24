@@ -14,6 +14,7 @@ use rune::{Align, Cx, El, Tx, col, row, text};
 use self::form::{Field, Form, Open};
 use crate::State as App;
 use crate::face;
+use crate::icons;
 use crate::kit::field::field;
 use crate::kit::{self, Kind};
 use crate::screens::Screen;
@@ -445,8 +446,8 @@ fn waiting(s: &App, cx: &Cx<App>, url: &str) -> El {
             s.send(Command::SignInReopen)
         })
         .disabled(!ready)
-        .build(),
-        kit::button(cx, "signin.cancel", "Cancel", Kind::Quiet, |s: &mut App| stop(s)).build(),
+        .tall().build(),
+        kit::button(cx, "signin.cancel", "Cancel", Kind::Quiet, |s: &mut App| stop(s)).tall().build(),
     ]);
     let address = row()
         .center()
@@ -498,8 +499,8 @@ fn invited(cx: &Cx<App>, invitation: &Invitation) -> El {
         vec![
             lede(cx, &format!("You'd join as {article} {role}. Join only if you know who sent it.")),
             choices(vec![
-                kit::button(cx, "signin.join", "Join", Kind::Primary, |s: &mut App| answer(s, true)).build(),
-                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| answer(s, false)).build(),
+                kit::button(cx, "signin.join", "Join", Kind::Primary, |s: &mut App| answer(s, true)).tall().build(),
+                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| answer(s, false)).tall().build(),
             ]),
         ],
     )
@@ -517,11 +518,11 @@ fn no_team(cx: &Cx<App>, email: &str) -> El {
                 kit::button(cx, "signin.make", "Make a workspace", Kind::Primary, |s: &mut App| {
                     finish(s, Vec::new(), true)
                 })
-                .build(),
+                .tall().build(),
                 kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| {
                     finish(s, Vec::new(), false)
                 })
-                .build(),
+                .tall().build(),
             ]),
         ],
     )
@@ -538,7 +539,7 @@ fn welcome(s: &App, cx: &Cx<App>, cloud: bool) -> El {
                 kit::button(cx, "signin.back", "Back", Kind::Quiet, |s: &mut App| {
                     s.screens.signin.way = Some(Way::Both)
                 })
-                .build(),
+                .icon(&icons::ARROW_LEFT).build(),
             ),
         );
     }
@@ -617,7 +618,7 @@ fn set_up(s: &App, cx: &Cx<App>) -> El {
                 s.send(Command::Setup);
             })
             .disabled(opening)
-            .build(),
+            .tall().build(),
         ),
     ];
     children.extend(after);
@@ -702,7 +703,7 @@ fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
     let kind = if form.setup_here { Kind::Secondary } else { Kind::Primary };
     fields = fields
         .child(second.build())
-        .child(row().child(kit::button(cx, "signin.connect", label, kind, submit).busy(form.busy).build()));
+        .child(row().child(kit::button(cx, "signin.connect", label, kind, submit).busy(form.busy).tall().build()));
     out.push(fields);
     out.extend(form.error.as_ref().map(|why| parts::failure(cx, why)));
 
