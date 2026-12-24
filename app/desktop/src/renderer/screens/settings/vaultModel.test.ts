@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VaultItemSummary } from "../../../shared/contracts";
-import { check, draftOf, emptyDraft } from "./vaultModel";
+import { check, draftOf, emptyDraft, givenTo, hasReach, reachOf, reachSent, reachWords } from "./vaultModel";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
 
@@ -48,6 +48,40 @@ describe("logins, addresses and variables", () => {
     expect(check({ ...draftOf(plain), fields: { value: "" } }, true, NOW)).toEqual({ ok: true, value: { fields: { value: "" }, label: "REGION", sites: [], secret: false } });
     // A new plain variable may be empty.
     expect(check({ ...emptyDraft("env"), envName: "EMPTY", secret: false }, false, NOW)).toEqual({ ok: true, value: { fields: { value: "" }, label: "EMPTY", sites: [], envName: "EMPTY", secret: false } });
+  });
+});
+
+describe("given to", () => {
+  const variable = (meta: Omit<VaultItemSummary["meta"], "source">, over: Partial<VaultItemSummary> = {}) =>
+    item({ kind: "env", scope: "project", machineId: "devbox", projectId: "p1", label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: { ...meta, source: { kind: "typed" } }, ...over });
+
+  it("only a bot's own secret variable has one, and it reads in two words", () => {
+    const every = variable({ secret: true });
+    const named = variable({ secret: true, orders: ["W7"] });
+    expect([hasReach(every), reachOf(every), reachWords(reachOf(every))]).toEqual([true, "all", "Every agent"]);
+    expect([hasReach(named), reachOf(named), reachWords(reachOf(named))]).toEqual([true, "orders", "Named orders only"]);
+    expect(reachOf(variable({ secret: true, orders: [] }))).toBe("orders");
+    expect(hasReach(variable({ secret: false }))).toBe(false);
+    expect(hasReach(variable({ secret: true }, { scope: "order", workstreamId: "W7" }))).toBe(false);
+    expect(hasReach(variable({ secret: true, sink: { kind: "env", machineId: "devbox", path: "/srv/app.env" } }))).toBe(false);
+    expect(givenTo(every)).toBe("Every agent of the bots that use it.");
+    expect(givenTo(variable({ secret: true, orders: [] }))).toBe("Only the agents of orders that name it: none open now.");
+    expect(givenTo(named)).toBe("Only the agents of orders that name it: 1 open now.");
+  });
+
+  it("a new variable is every agent's unless said, an edit keeps what it had, and a plain one is every agent's", () => {
+    const typed = emptyDraft("env");
+    expect(reachSent(typed, undefined)).toBeUndefined();
+    expect(reachSent({ ...typed, reach: "orders" }, undefined)).toBe("orders");
+    expect(reachSent({ ...typed, reach: "orders", secret: false }, undefined)).toBeUndefined();
+    const named = variable({ secret: true, orders: ["W7"] });
+    expect(draftOf(named).reach).toBe("orders");
+    expect(reachSent(draftOf(named), named)).toBeUndefined();
+    expect(reachSent({ ...draftOf(named), reach: "all" }, named)).toBe("all");
+    expect(reachSent({ ...draftOf(named), secret: false }, named)).toBe("all");
+    const every = variable({ secret: true });
+    expect(reachSent(draftOf(every), every)).toBeUndefined();
+    expect(reachSent({ ...draftOf(every), reach: "orders" }, every)).toBe("orders");
   });
 });
 

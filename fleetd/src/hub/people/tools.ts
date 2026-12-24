@@ -146,8 +146,8 @@ export function register(tools: Registry): void {
         throw new ToolError("forbidden", "Only an owner changes an owner's role.", "Ask an owner.");
       }
       mayGrant(by, role);
-      if (person.role === "owner" && all.owners() <= 1) {
-        throw new ToolError("invalid", `${person.name} is the workspace's only owner.`, "Make someone else an owner first.");
+      if (person.role === "owner" && all.otherOwners(id) === 0) {
+        throw new ToolError("invalid", `${person.name} is the workspace's only owner.`, "Make someone who has joined an owner first.");
       }
     }
     const after = all.set(id, name, role);
@@ -171,8 +171,8 @@ export function register(tools: Registry): void {
     const all = people(hub);
     const me = all.get(caller.person.personId);
     if (!me || me.removedAt !== undefined) throw unknownPerson(caller.person.personId);
-    if (me.role === "owner" && all.owners() <= 1) {
-      throw new ToolError("invalid", "You're the workspace's only owner.", "Make someone else an owner first, or delete the workspace.");
+    if (me.role === "owner" && all.otherOwners(me.personId) === 0) {
+      throw new ToolError("invalid", "You're the workspace's only owner.", "Make someone who has joined an owner first, or delete the workspace.");
     }
     return removeFromWorkspace(hub, me.personId, me);
   });

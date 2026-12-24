@@ -47,7 +47,7 @@ function Runs({ request: r }: { request: HumanRequest }) {
       {r.gated?.secretEnv?.map((e, i) => (
         <Fragment key={e.name}>
           {i === 0 ? " with the secret " : " and "}
-          <Mono text={e.secretKey} /> as <Mono text={e.name} />
+          <Mono text={e.secretKey === "vault.env" && e.envName !== undefined ? e.envName : e.secretKey} /> as <Mono text={e.name} />
         </Fragment>
       ))}
     </>

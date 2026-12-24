@@ -34,6 +34,9 @@ const teamCard: VaultItemSummary = { ...base, canEdit: false, canReveal: false, 
 const oldCard: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000004", kind: "card", scope: "person", label: "Sam's Amex", meta: { source: { kind: "typed" }, brand: "amex", last4: "0005" } };
 const oldEnv: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000005", kind: "env", scope: "person", label: "OPENAI_KEY", envName: "OPENAI_KEY", meta: { source: { kind: "typed" }, secret: true } };
 const stripe: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000003", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: { source: { kind: "typed" }, secret: true, fingerprint: "ab12cd34", bytes: 20 } };
+/** Kept for the orders that name it: one open order does. */
+const deploy: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000006", label: "DEPLOY_KEY", envName: "DEPLOY_KEY", meta: { source: { kind: "typed" }, secret: true, orders: ["W7"] } };
+const region: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000007", label: "REGION", envName: "REGION", value: "eu-west", meta: { source: { kind: "typed" }, secret: false } };
 
 let calls: Array<{ tool: string; input: unknown }>;
 let saves: VaultSaveRequest[];
@@ -42,6 +45,8 @@ let copies: VaultCopyRequest[];
 let card: { ref: string; label?: string; brand?: string; last4?: string } | undefined;
 /** What vault_list {} gives: the team's items, and those set aside for the caller. */
 let team: VaultItemSummary[];
+/** What vault_list gives for the bot: its variables. */
+let bot: VaultItemSummary[];
 const TEAM = ["vault", "vault_team"];
 
 beforeEach(() => {
@@ -51,6 +56,7 @@ beforeEach(() => {
   copies = [];
   card = undefined;
   team = [amazon, teamCard];
+  bot = [stripe];
   vi.stubGlobal("fleetd", {
     platform: "linux",
     fixture: null,
@@ -87,12 +93,12 @@ const render = async (hash: string, features: string[] = TEAM, page?: ReactNode,
       calls.push({ tool, input });
       const i = input as { machineId?: string; kind?: string };
       if (tool === "vault_list") {
-        const all = i.machineId === undefined ? team : (i as { usable?: boolean }).usable === true ? [stripe, teamCard] : [stripe];
+        const all = i.machineId === undefined ? team : (i as { usable?: boolean }).usable === true ? [stripe, teamCard] : bot;
         return Promise.resolve({ ok: true, output: { items: all.filter((x) => i.kind === undefined || x.kind === i.kind) } });
       }
       if (tool === "vault_get") {
         const id = (input as { itemId: string }).itemId;
-        const item = [amazon, teamCard, stripe, oldCard, oldEnv].find((x) => x.itemId === id);
+        const item = [amazon, teamCard, stripe, oldCard, oldEnv, deploy, region].find((x) => x.itemId === id);
         return Promise.resolve({ ok: true, output: { item, activity: [{ n: 4, atMs: Date.parse(AT), action: "fill", outcome: "ok", data: { site: "amazon.com", fields: ["password"] } }] } });
       }
       if (tool === "vault_status") return Promise.resolve({ ok: true, output: { hubBoxKey: "k", keyMode: "file", locked: false, keyMissing: false, recoverySaved: true, migration: { done: true, machines: [] } } });
@@ -232,6 +238,42 @@ it("adds a login by handing its typed fields to main to seal, never to the hub, 
   await click(button("Add"));
   expect(saves).toEqual([{ kind: "login", label: "github.com", sites: ["github.com"], fields: { username: "sam", password: CANARY } }]);
   expect(JSON.stringify(calls)).not.toContain(CANARY);
+});
+
+it("says on each secret's row who gets it, and sets it with one switch where a variable is added or edited", async () => {
+  bot = [stripe, deploy, region];
+  await render("#/settings/project-vault?for=devbox/shop");
+  const line = (name: string) => dom.host.querySelector<HTMLElement>(`[data-vault-row][aria-label='${name}']`)?.textContent;
+  expect(line("STRIPE_KEY")).toContain("Secret · Every agent");
+  expect(line("DEPLOY_KEY")).toContain("Secret · Named orders only");
+  expect(line("REGION")).not.toMatch(/Every agent|Named orders/u);
+
+  // A new variable is every agent's until the switch says otherwise; a plain one has no such switch.
+  const variable = (await openPlus()).find((m) => m.textContent === "Variable");
+  if (variable === undefined) throw new Error("no Variable item");
+  await click(variable);
+  const reach = () => {
+    const el = document.querySelector<HTMLElement>("[data-vault-reach-switch]");
+    if (el === null) throw new Error("no switch for who gets it");
+    return el;
+  };
+  expect(reach().getAttribute("aria-checked")).toBe("false");
+  expect(document.body.textContent).toContain("Every agent of this bot gets it.");
+  await type(fieldByLabel("Name"), "PROD_KEY");
+  await type(fieldByLabel("Value"), CANARY);
+  await click(reach());
+  expect(document.body.textContent).toContain("Only the agents of orders the bot's lead names it for get it.");
+  await click(button("Add"));
+  expect(saves).toEqual([{ kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "PROD_KEY", envName: "PROD_KEY", secret: true, reach: "orders", fields: { value: CANARY } }]);
+
+  // Its own page says who gets it; Edit shows the switch as it is, and turning it off gives it to every agent again.
+  await openRow("DEPLOY_KEY");
+  expect(panel()?.querySelector("[data-vault-reach='orders']")?.textContent).toContain("Only the agents of orders that name it: 1 open now.");
+  await click(button("Edit", head() ?? dom.host));
+  expect(reach().getAttribute("aria-checked")).toBe("true");
+  await click(reach());
+  await click(button("Save"));
+  expect(saves[1]).toEqual({ itemId: deploy.itemId, label: "DEPLOY_KEY", secret: true, reach: "all" });
 });
 
 it("starts every pasted variable as a secret, keeps Plain for the value it was chosen for only, and saves them so", async () => {

@@ -78,7 +78,7 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
     async shaRunEvents() { return []; },
     async checkAttempts() { throw GhError.failed("Origin only lists current check attempts"); },
     scheduledRuns: unsupported, workflowRun: unsupported, runJobs: unsupported, jobLog: unsupported,
-    rerunRun: unsupported, rerunFailedJobs: unsupported, turnOffStrict: unsupported,
+    rerunRun: unsupported, cancelRun: unsupported, rerunFailedJobs: unsupported, turnOffStrict: unsupported,
     async ciConfig(repo, branch, keep) {
       const { config } = await policy(api, repo, branch, call.appId);
       config.workflows = (await code.workflowFiles(repo, branch)).map(([path]) => path);

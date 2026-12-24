@@ -899,10 +899,23 @@ export class Approvals {
       const input: Record<string, unknown> = { argv: spec.argv, cwd, timeoutSec: spec.timeoutSec, requestId: id, projectId: nodeProjectId };
       // An order's command may read that order's variables on the node (an order: sink), each by the name its request gave.
       if (r.workstreamId) input.orderId = r.workstreamId;
-      if (spec.secretEnv !== undefined) input.secretEnv = this.orderNames(r, spec.secretEnv);
+      // A Vault variable no file on the node holds goes with this run, sealed for it: in `input` only, never stored.
+      const env =
+        spec.secretEnv === undefined
+          ? undefined
+          : this.deps.hooks.sentWithRun(
+              { project, machineId: machine, requestId: id, argv: spec.argv, cwd, ...(r.workstreamId ? { order: r.workstreamId } : {}), ...(r.answeredByPerson ? { person: r.answeredByPerson } : {}) },
+              this.orderNames(r, spec.secretEnv),
+            );
+      if (env !== undefined && typeof env !== "string") input.secretEnv = env;
       try {
-        ran = await this.runOnceLinked(machine, id, input);
-        if (ran.error !== undefined && spec.secretEnv !== undefined) ran = await this.undelivered(machine, spec.secretEnv, ran);
+        if (typeof env === "string") ran = { outputTail: "", timedOut: false, error: env };
+        else {
+          ran = await this.runOnceLinked(machine, id, input);
+          if (ran.error !== undefined && spec.secretEnv !== undefined) ran = await this.undelivered(machine, spec.secretEnv, ran);
+          const hint = ran.error !== undefined && spec.secretEnv !== undefined ? this.deps.hooks.sentHint(project, spec.secretEnv, ran.error) : undefined;
+          if (hint !== undefined) ran = { ...ran, error: hint };
+        }
       } catch (e) {
         const err = e instanceof NodeCommandError ? e : new NodeCommandError("failed", String(e));
         if (err.reason === "offline") {

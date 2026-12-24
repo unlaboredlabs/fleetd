@@ -12,7 +12,9 @@ import { check } from "../../src/hub/lead_calls/policy.ts";
 import { decodeInput } from "../../src/pkg/tools.ts";
 import type { BenchCheckpoint, BenchManifest, BenchReceipt, JobOutput, JobRunInput } from "../../src/shared/contracts.ts";
 import { decodeJobAck, MAX_INPUT_BYTES, sha256, validateJob } from "../../src/shared/jobs.ts";
+import { nameOrder } from "../../src/hub/vault/items.ts";
 import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
+import { workstream } from "../work-kit.ts";
 
 const setup = "echo preparing\n";
 const spec = { size: "8/16", setup, setupSha256: sha256(setup), command: "echo done" };
@@ -296,6 +298,26 @@ test("a bot variable reaches only the requesting job; not another bot or a later
   await service.run(PROJECT, spec);
   expect(received).toEqual([sha256(value), undefined]);
   expect(JSON.stringify(kit.hub.db.all("SELECT * FROM model_free_jobs"))).not.toContain(value);
+});
+
+test("a variable kept for the orders that name it reaches only a job of such an order's agent", async () => {
+  await kit.v.load();
+  const service = jobs(kit.hub);
+  service.install(port);
+  const value = "job-named-canary";
+  const saved = await kit.call<{ item: { itemId: string } }>(kit.ownerDevice, "vault_save", {
+    kind: "env", scope: "project", ...PROJECT, envName: "NAMED_ONLY", sealed: kit.sealToHub({ value }), reach: "orders",
+  });
+  const named = workstream(kit.hub, PROJECT, "Train the model").workstreamId;
+  const other = workstream(kit.hub, PROJECT, "Write the docs").workstreamId;
+  nameOrder(kit.hub, kit.v.store.get(saved.item.itemId)!, named, { by: "lead:devbox/p1" });
+  const request = { ...spec, secretName: "NAMED_ONLY" };
+  await expect(service.run(PROJECT, request)).rejects.toThrow("NAMED_ONLY is kept for the orders that name it.");
+  await expect(service.run(PROJECT, request, other)).rejects.toThrow("and this one doesn't");
+  await expect(service.run(OTHER, request, named)).rejects.toThrow("no such vault");
+  expect(received).toEqual([]);
+  await service.run(PROJECT, request, named);
+  expect(received).toEqual([sha256(value)]);
 });
 
 test("a shared setup variable reaches only the setup buffer, which is cleared after launch", async () => {

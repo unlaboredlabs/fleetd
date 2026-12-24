@@ -48,6 +48,8 @@ export const fixtures = [
   "usage-one-model",
   "usage-empty",
   "usage-pending",
+  // A bot's Vault: secrets every agent gets beside secrets kept for the orders that name them (fixtures/vault).
+  "vault-bot",
   // Settings' Hub group (fixtures/admin) as a member.
   "admin-member",
   // F2: the lead chat's island with 3 agents at work (fixtures/live).
@@ -197,6 +199,8 @@ export interface Screen {
 // The fixtures' storefront project, a real hub project from the sanitized recording, so its id is a UUID; it shows
 // only in the route, never as text.
 const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+/** The storefront bot's Vault. */
+const BOT_VAULT = "#/settings/project-vault?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
 /** A bot of another workspace (the person's screenshot, W890): no fixture's hub lists it. */
 const STRAY_BOT = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
 
@@ -493,6 +497,19 @@ export const screens: readonly Screen[] = [
   },
   { id: "settings.hub.denied", route: "#/settings/hub/usage", fixtures: ["admin-member", "cloud-people-member"] },
   { id: "settings.hub.members", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+  // A bot's Vault: each secret's row says who gets it, and the switch that sets it where a variable is added.
+  { id: "settings.project-vault", route: BOT_VAULT, fixtures: ["vault-bot"] },
+  {
+    id: "settings.project-vault",
+    route: BOT_VAULT,
+    fixtures: ["vault-bot"],
+    variant: "add",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Add to the vault" }).click();
+      await page.getByRole("menuitem", { name: "Variable" }).click();
+      await page.getByRole("switch", { name: "Only for orders that name it" }).click();
+    },
+  },
   { id: "settings.hub.usage", route: "#/settings/hub/usage", fixtures: ["usage-busy", "usage-self", "usage-quiet", "usage-one-model", "usage-empty", "usage-pending"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },

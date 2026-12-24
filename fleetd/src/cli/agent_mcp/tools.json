@@ -3068,7 +3068,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn; nobody sees it.",
+   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn; nobody sees it. Or narrow a secret one: ordersOnly true keeps it for the orders that name it, workstreamId names it for one open order until that closes. Only a person widens it again.",
    "inputSchema": {
     "properties": {
      "all": {
@@ -3084,8 +3084,15 @@
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
       "type": "string"
      },
+     "ordersOnly": {
+      "type": "boolean"
+     },
      "unshare": {
       "type": "boolean"
+     },
+     "workstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
      }
     },
     "required": [
@@ -4551,8 +4558,15 @@
     "expected": "a string",
     "pattern": "expected a string matching ^[A-Za-z_][A-Za-z0-9_]{0,127}$, got {got}"
    },
+   "/ordersOnly": {
+    "expected": "a boolean"
+   },
    "/unshare": {
     "expected": "a boolean"
+   },
+   "/workstreamId": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
    }
   },
   "vault_import_search": {
