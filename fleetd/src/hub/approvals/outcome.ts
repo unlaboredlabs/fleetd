@@ -3,7 +3,7 @@
 import type { Attention, ChatItem, HumanRequest } from "../../shared/contracts.ts";
 import { secretSkippedLine, signInDismissedLine, signInFilledLine, signInHeldLine } from "./sign_in_rules.ts";
 import { NO_ASK } from "./rules.ts";
-import { parseSecretSink } from "./sink.ts";
+import { parseSecretSink, secretEnvName } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
 
 /** A purchase's and a secure input's fill window (fleetd-contracts purchase.rs `FILL_WINDOW_MINUTES`). */
@@ -88,7 +88,8 @@ export function chatItem(r: HumanRequest): ChatItem {
       name: clip(r.secret.key, 120),
       text: line(r.text, 300) ?? "a secret",
       sink: r.secret.sink,
-      envName: r.secret.envName,
+      // A variable takes its key's name when the lead gave none.
+      envName: r.secret.envName ?? (/^(?:env|order):/u.test(r.secret.sink) ? secretEnvName(r.secret.key) : undefined),
       sealTo: r.secret.sealTo,
       secureInput: r.secureInput,
       state: r.state === "stored" ? "stored" : r.state === "withdrawn" ? "withdrawn" : "open",

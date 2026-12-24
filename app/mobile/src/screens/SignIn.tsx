@@ -136,7 +136,6 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   const machine = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
   // Kept with one order's variables: its agents get it, and it goes when the order closes.
   const orderTitle = useHubSelect((s) => (sinkKind === "order" ? s.orders.find((o) => o.workstreamId === order)?.title : undefined));
-  const name = item.envName ?? (sinkKind === "order" ? item.name : undefined);
   const send = async () => {
     const sealed = sealTo === undefined ? undefined : sealEach(value, [{ machineId: "workspace", boxPubKey: sealTo }], getRandomBytes)[0]?.sealed;
     if (sealed === undefined || value === "" || busy !== undefined) return;
@@ -189,9 +188,9 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
               <Fact>Enter it in the desktop app</Fact>
             ) : (
               <View style={styles.entry}>
-                {input !== undefined || name === undefined ? null : (
+                {input !== undefined || item.envName === undefined ? null : (
                   <Text style={[ask.mono, { color: t.label }]}>
-                    <Exact text={`${name}=`} ltr />
+                    <Exact text={`${item.envName}=`} ltr />
                   </Text>
                 )}
                 <TextInput

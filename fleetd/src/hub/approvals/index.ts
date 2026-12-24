@@ -108,6 +108,9 @@ export class Approvals {
   /** Called whenever a checker's verdict landed. */
   readonly idle = new Set<() => void>();
 
+  /** Secret requests whose value is on its way: not skipped, withdrawn or entered again until it lands or fails. */
+  private readonly sending = new Set<string>();
+
   constructor(readonly deps: ApprovalsDeps) {}
 
   sleep(ms: number): Promise<void> {
@@ -434,6 +437,24 @@ export class Approvals {
     }
     const id = r.requestId;
     if (r.state !== "open") throw refuse("invalid", `${settled(id, r.state)}.`, "Nothing to enter: it is settled.");
+    if (this.sending.has(id)) throw refuse("invalid", `${id} is being entered right now.`, "Enter it again if that fails.");
+    this.sending.add(id);
+    try {
+      return await this.sendSecret(caller, r, secret, sink, sealed, save);
+    } finally {
+      this.sending.delete(id);
+    }
+  }
+
+  private async sendSecret(
+    caller: ApprovalCaller,
+    r: HumanRequest,
+    secret: NonNullable<HumanRequest["secret"]>,
+    sink: NonNullable<ReturnType<typeof parseSecretSink>>,
+    sealed: string,
+    save: boolean,
+  ): Promise<Record<string, unknown>> {
+    const id = r.requestId;
     // The order may have closed since the lead asked: its variable would outlive it.
     if (sink.order !== undefined) {
       const why = await this.deps.hooks.orderRefusal(projectOf(r), sink.order);
@@ -723,6 +744,7 @@ export class Approvals {
       );
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to withdraw.");
+    if (this.sending.has(r.requestId)) throw refuse("invalid", `${r.requestId} is being entered right now.`, "Withdraw it if that fails.");
     const at = this.now();
     const done = this.changeFrom(r.requestId, "open", (r) => {
       r.state = r.kind === "secret" ? "withdrawn" : "denied";
@@ -748,6 +770,7 @@ export class Approvals {
       throw refuse("forbidden", `This device's key can't act on ${machine}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to skip: it is settled.");
+    if (this.sending.has(r.requestId)) throw refuse("invalid", `${r.requestId} is being entered right now.`, "Skip it if that fails.");
     const at = this.now();
     const done = this.changeFrom(r.requestId, "open", (r) => {
       r.state = "withdrawn";

@@ -252,4 +252,4 @@ export const secretSkipped = (name: string) => `skipped by ${name}`;
 
 /** What the lead hears once the person skipped it (`evidence` "skipped by <name>"). */
 export const secretSkippedLine = (evidence: string) =>
-  `${evidence}: they chose not to give it, and nothing was sent. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`;
+  `${evidence}: they chose not to give it. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`;

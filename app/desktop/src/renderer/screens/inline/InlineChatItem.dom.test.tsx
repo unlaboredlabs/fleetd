@@ -711,9 +711,10 @@ describe("what a card shows and keeps", () => {
   });
 
   it("names the order a secret is kept for, and its variable", async () => {
-    await shown({ ...ask("Q116"), name: "STRIPE_KEY", sink: "order:devbox:W7" });
+    await shown({ ...ask("Q116"), name: "stripe.test-key", envName: "STRIPE_TEST_KEY", sink: "order:devbox:W7" });
     expect(host.textContent).toContain("For the agents of one order, until it closes");
-    expect(host.textContent).toContain("STRIPE_KEY=");
+    expect(host.textContent).toContain("STRIPE_TEST_KEY=");
+    expect(host.textContent).not.toContain("stripe.test-key");
   });
 
   it.each(["Q115", "Q121"])("forgets what was typed once it ends elsewhere: %s", async (id) => {

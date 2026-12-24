@@ -314,7 +314,7 @@ test("a person skips a secret for good: nothing is delivered, and the lead hears
     const skipped = await a.dismissSecret(person, id);
     expect(skipped).toMatchObject({ state: "withdrawn", evidence: "skipped by desk", answeredBy: "human:desk", answeredByPerson: { personId: "P1" } });
     expect(wakeLine(skipped)).toBe(
-      `- ${id} ${what}: skipped by desk: they chose not to give it, and nothing was sent. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`,
+      `- ${id} ${what}: skipped by desk: they chose not to give it. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`,
     );
     // Settled: neither a second skip nor a value entered on another device goes through.
     expect((await refused(a.dismissSecret(person, id))).message).toBe(`${id} is already withdrawn.`);
@@ -327,6 +327,48 @@ test("a person skips a secret for good: nothing is delivered, and the lead hears
   // One its lead took back is no person's no.
   await a.requestSecret(p1, ask);
   expect(requestOutcome(await a.withdraw(p1, "lead", "Q4")).outcome).toBe("withdrawn");
+});
+
+test("a value on its way can't be skipped, withdrawn or entered again: it lands, or fails and can be skipped", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  const input = { site: { name: "Gov", domain: "gov.example" }, target: "#pass", label: "Passport number", why: "the form asks" };
+  for (const [id, reply] of [["Q1", { error: "the field is gone" }], ["Q2", { fingerprint: "ab12cd34" }]] as const) {
+    openSecureInput(a, p1, { sessionId: `B${"a".repeat(32)}`, input }, true);
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<SecretOutcome>();
+    fake.secretReply = () => {
+      sent.resolve();
+      return answer.promise;
+    };
+    const save = a.submitSecret(person, id, SEALED).then(() => "saved", () => "failed");
+    // From the first moment, and while the node has it.
+    expect((await refused(a.dismissSecret(person, id))).message).toBe(`${id} is being entered right now.`);
+    await sent.promise;
+    expect((await refused(a.dismissSecret(person, id))).message).toBe(`${id} is being entered right now.`);
+    expect((await refused(a.submitSecret(person, id, SEALED))).message).toBe(`${id} is being entered right now.`);
+    expect((await refused(a.withdraw(p1, "lead", id))).message).toBe(`${id} is being entered right now.`);
+    answer.resolve(reply);
+    expect(await save).toBe("error" in reply ? "failed" : "saved");
+  }
+  expect(fake.delivered.length).toBe(2);
+  expect((await a.dismissSecret(person, "Q1")).state).toBe("withdrawn");
+  expect((await refused(a.dismissSecret(person, "Q2"))).message).toBe("Q2 is already stored.");
+  expect(fake.woken).toEqual(["Q2 stored", "Q1 withdrawn"]);
+});
+
+test("a secret's card names the variable it is kept as", async () => {
+  const fake = new Fake();
+  fake.hooks.orderRefusal = async () => undefined;
+  const r = await fake.approvals().requestSecret(p1, { key: "stripe.test-key", sink: "order:lab-a:W7", text: "The Stripe test key" });
+  expect(chatItem(r)).toMatchObject({ name: "stripe.test-key", envName: "STRIPE_TEST_KEY" });
+  const named = (sink: string, envName?: string) => {
+    const item = chatItem({ ...r, secret: { key: "stripe.test-key", sink, ...(envName ? { envName } : {}) } });
+    return item.kind === "secret_request" ? item.envName : "";
+  };
+  expect(named("env:lab-a:/srv/app/.env")).toBe("STRIPE_TEST_KEY");
+  expect(named("env:lab-a:/srv/app/.env", "STRIPE_KEY")).toBe("STRIPE_KEY");
+  expect(named("file:lab-a:/srv/app/key")).toBeUndefined();
 });
 
 test("a lead withdraws its own bot's requests only, and a removed bot's close", async () => {

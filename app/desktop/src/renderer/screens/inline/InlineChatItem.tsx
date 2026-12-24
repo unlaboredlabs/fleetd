@@ -390,7 +390,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
               </p>
             )}
             <Line
-              name={input !== undefined ? undefined : item.envName ?? (order === undefined ? undefined : item.name)}
+              name={input !== undefined ? undefined : item.envName}
               type="password"
               aria-label={input === undefined ? "Secret value" : input.label}
               placeholder={outcome !== undefined ? (shown.state === "stored" ? GIVEN : "") : input === undefined ? "Paste it here" : "Type it here"}

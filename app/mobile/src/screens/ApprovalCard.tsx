@@ -161,7 +161,9 @@ export function ApprovalCard({
   const checker = request.permission?.checker;
   const blocked = checker?.verdict === "block";
   const what = google === undefined ? about(request) : undefined;
-  const words = blocked ? blockedWords : (google ?? { yes: what?.yes ?? "Approve", no: what?.no ?? "Deny" });
+  // Why it is open again: approved before, and it didn't run, or may have.
+  const again = request.state === "open" ? request.evidence?.split("\n", 1)[0] || undefined : undefined;
+  const words = blocked ? blockedWords : (google ?? { yes: what?.yes ?? (again === undefined ? "Approve" : "Approve again"), no: what?.no ?? "Deny" });
   const at = listTime(request.createdAt, now);
   // What went wrong and what to do: "Not connected to the workspace. Wait for the connection to come back."
   const failed = error === undefined ? undefined : `${error.message} ${error.fix ?? ""}`.trim();
@@ -183,6 +185,7 @@ export function ApprovalCard({
     });
   };
   const checked = checker === undefined ? null : <Fact {...(blocked && outcome === undefined ? { tone: "danger" as const } : {})}>{`${blocked ? "The safety check refused it" : "The safety check asks you"}: ${checker.reason}`}</Fact>;
+  const reopened = again === undefined ? null : <Fact tone="warning">{`${again.charAt(0).toUpperCase()}${again.slice(1)}`}</Fact>;
   const warning = view.hidden ? <Warning icon="hidden">{HIDDEN_WARNING}</Warning> : null;
   return (
     <View style={ask.ask}>
@@ -191,6 +194,7 @@ export function ApprovalCard({
           <GoogleAskHead ask={google} who={view.who} picture={picture} at={at} />
           {warning}
           {checked}
+          {reopened}
           <GoogleAskSheet key={request.requestId} ask={google} />
         </>
       ) : (
@@ -202,6 +206,7 @@ export function ApprovalCard({
           <AskSheet sign={blocked ? "blocked" : what?.sign} quiet={outcome !== undefined}>
             {what?.sheet}
             {checked}
+            {reopened}
           </AskSheet>
         </>
       )}

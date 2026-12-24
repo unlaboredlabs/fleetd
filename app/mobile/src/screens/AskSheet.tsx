@@ -183,9 +183,9 @@ export function Title({ children, code = false, sum = false }: { children: React
 }
 
 /** What fleetd knows of it. */
-export function Fact({ children, tone }: { children: ReactNode; tone?: "danger" }) {
+export function Fact({ children, tone }: { children: ReactNode; tone?: "danger" | "warning" }) {
   const t = useTheme();
-  return <Text style={[type.subhead, { color: tone === "danger" && !useContext(Quiet) ? t.danger : t.secondary }]}>{children}</Text>;
+  return <Text style={[type.subhead, { color: tone !== undefined && !useContext(Quiet) ? t[tone] : t.secondary }]}>{children}</Text>;
 }
 
 function Long({ text, lines = false }: { text: string; lines?: boolean }) {
