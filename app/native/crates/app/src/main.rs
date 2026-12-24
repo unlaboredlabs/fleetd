@@ -1,6 +1,7 @@
 //! The program: windows, menus, wiring. Each other concern is a file of its own, with one line in `main`.
 
-#![forbid(unsafe_code)]
+// One file may: the handler that writes down a crash in a driver or a system library (crash/signal.rs).
+#![deny(unsafe_code)]
 
 mod crash;
 mod desktop;
@@ -16,31 +17,50 @@ use ui::State;
 /// Not today's app's (`sh.fleetd.app`): both can be installed and run side by side.
 pub const APP_ID: &str = "sh.fleetd.native";
 
+/// The release's, set by its build.
+pub const VERSION: &str = match option_env!("FLEETD_NATIVE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 fn main() {
     crash::start(&dirs::data());
     rune::set_app_id(APP_ID);
+    if !desktop::only_one() {
+        return;
+    }
     // Made before the first frame, so a screen can already ask; the link takes what waits once it runs.
     let (tell, commands) = channel();
     let mut commands = Some(commands);
     let app = AppSpec {
         min_size: Some((900.0, 560.0)),
+        on_key: Some(desktop::on_key),
+        poll: Some(desktop::poll),
         fonts: ui::FONTS,
         families: ui::FAMILIES,
-        poll: Some(ui::poll),
         ..AppSpec::new("fleetd native", (1180.0, 780.0), State::default, ui::view)
     }
-    .with_init(move || first(tell));
+    .with_init(move || first(tell))
+    // Buttons too, whatever macOS's keyboard navigation setting says, as in today's app.
+    .tab_visits_controls(true)
+    .on_modifiers(ui::shell::modifiers);
+    // A Mac's window draws under its title bar, the lights where today's app has them (its shared/frame.ts).
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(20.0, 16.0));
     let app = desktop::add(app);
     let handle = app.handle();
-    app.on_ready(move |_| {
+    app.on_ready(move |window| {
+        desktop::ready(window);
+        // Once for the program: a Mac's window can close and come back.
         let Some(commands) = commands.take() else {
             return;
         };
         let events = handle.clone();
         link::start(dirs::data(), commands, move |event| {
-            events.update(move |s: &mut State, _| s.apply(event))
+            events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
         });
         update::start(&handle);
+        crash::on_purpose(&handle);
     })
     .run();
 }
@@ -49,6 +69,7 @@ fn main() {
 fn first(tell: Sender<Command>) -> State {
     let mut s = State {
         link: Some(tell),
+        drafts: desktop::drafts(),
         ..State::default()
     };
     link::stored(&dirs::data())

@@ -74,7 +74,7 @@ fn offline(hub: &str, cloud: bool, why: Why, open: bool) -> Event {
     })
 }
 
-pub const ALL: &[super::Scene] = &[
+pub const ALL: &[crate::Scene] = &[
     ("ways", |s| {
         *s = with(vec![out(), cloud(true), start(None, KeyStore::Keychain)])
     }),

@@ -8,7 +8,7 @@ macro_rules! lucide {
             name: $title,
             view: 24.0,
             body: concat!(
-                r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
                 $body,
                 "</g>",
             ),
