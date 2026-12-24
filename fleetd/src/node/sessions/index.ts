@@ -2342,13 +2342,9 @@ export class SessionService {
       return recorded;
     }
     const row = this.store.session(id);
-    // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
-    // stop in their place: claude reads a note that it was fleetd's. Antigravity's and Codex's turns skip nothing.
-    const handed = mode === "boundary" && recorded.queued && !offClaudeModel(row?.summary.model ?? "");
-    const sent = handed ? claude.handedOver(text) : text;
     const send = async () => {
       try {
-        await this.#dispatch(id, { Send: { run_id: runId, text: sent, mode } });
+        await this.#dispatch(id, { Send: { run_id: runId, text, mode } });
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
