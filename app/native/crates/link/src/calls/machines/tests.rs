@@ -204,3 +204,15 @@ fn a_macs_code_is_asked_after_while_it_shows() {
     assert!(matches!(&t.table.said[..], [.., Heard::Line(it), _] if it.line.0.starts_with("curl")));
     assert!(!format!("{:?}", t.table.said).contains("curl"));
 }
+
+#[test]
+fn a_machine_that_started_again_without_being_missed_is_back() {
+    let mut t = Desk::<Area>::default();
+    let live = |at: &str| format!(r#"{{"t":"live","lanes":[],"machines":[{{"machineId":"devbox","linkedSince":"{at}"}},{{"machineId":"lab"}}]}}"#);
+    t.frame(&live("2026-01-01T00:00:00Z"));
+    t.ask(Ask::Show(vec![What::Status]));
+    t.frame(&live("2026-01-01T00:00:00Z"));
+    assert!(t.table.said.is_empty(), "as it was");
+    t.frame(&live("2026-01-01T00:05:00Z"));
+    assert_eq!(t.table.said, [Heard::Back("devbox".into())]);
+}

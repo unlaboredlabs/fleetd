@@ -33,6 +33,8 @@ const HOSTS: &str = r#"{"hosts":[{"machineId":"lab","joined":true,"source":"set_
 const BOXES: &str = r#"{"boxPubKey":"hlLeW6mod+bgBTbWuOfMEw==","placing":true,"linux":"ours_first","providers":[{"provider":"acme","connected":false,"limit":0}]}"#;
 const UPDATE: &str = r#"{"ready":"0.9.1","settings":{"auto":false,"drainMinutes":60,"speed":"steady"}}"#;
 
+mod adding;
+
 struct Window {
     rt: Runtime<App>,
     sent: Receiver<Command>,
@@ -195,14 +197,15 @@ fn the_list_says_how_each_stands_and_reads_only_what_the_workspace_has() {
     for says in ["The disk is full", "Claude isn't logged in", "Agents' Mac", "Offline since", "Update available"] {
         assert!(words.contains(says), "{says} in {words}");
     }
-    let of = |asked: Vec<Ask>| match &asked[..] {
-        [Ask::Show(what)] => what.clone(),
+    // Machines being added are followed wherever they can be.
+    let of = |w: &mut Window| match &w.asked()[..] {
+        [Ask::Show(what)] => what.iter().copied().filter(|w| *w != What::Runs).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
-    let all = [What::Status, What::Roles, What::Checks, What::Setup, What::Boxes, What::Update];
-    assert_eq!(of(w.asked()), all);
+    let all = [What::Status, What::Roles, What::Checks, What::Hosts, What::Setup, What::Boxes, What::Update];
+    assert_eq!(of(&mut w), all);
     let mut w = window(true, true);
-    assert_eq!(of(w.asked()), [What::Status, What::Roles, What::Boxes]);
+    assert_eq!(of(&mut w), [What::Status, What::Roles, What::Boxes]);
     assert!(w.shown().contains("4 agents · 2 screens"), "no checks there, so no sign-in to say");
     assert!(!w.there("updates.status") && !w.shown().contains("Where the workspace listens"), "fleetd runs those itself");
 }

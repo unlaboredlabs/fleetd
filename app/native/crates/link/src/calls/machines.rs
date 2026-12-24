@@ -10,6 +10,7 @@ mod now;
 mod tests;
 mod update;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub use add::{Found, From, How, Plan, Run, Standing as StepState, Step};
@@ -105,7 +106,7 @@ fn works(kind: &str) -> bool {
 
 #[derive(Debug)]
 pub enum Ask {
-    /// The page on show has these; again after a failure, to read them once more. None: no page of these is up.
+    /// The page on show has these; the same again reads them all once more. None: no page of these is up.
     Show(Vec<What>),
     /// Just this, once more.
     Read(What),
@@ -303,7 +304,7 @@ pub enum Heard {
     /// None: the workspace has no such code any more.
     CodeIs(Option<CodeState>),
     SignIn(SignIn),
-    /// This machine is back, which an online one is only after it started anew.
+    /// This machine's fleetd linked up anew: it came back, or started again without being missed.
     Back(String),
     /// It is done, with what the workspace has to add; or why it isn't.
     Done(Act, Result<Option<String>, Trouble>),
@@ -329,6 +330,8 @@ pub struct Area {
     follows: bool,
     /// The Mac's code that is on show, to ask how it stands.
     code: Option<Once>,
+    /// When each machine's link came up, as last said: a quick restart moves only this, its status stays online.
+    since: BTreeMap<String, String>,
 }
 
 impl Area {
@@ -406,12 +409,16 @@ impl super::Area for Area {
     fn ask(&mut self, desk: &mut dyn Desk<Self>, ask: Ask) {
         match ask {
             Ask::Show(what) => {
-                self.shown = what;
+                let before = std::mem::replace(&mut self.shown, what);
                 if !self.shown.contains(&What::Code) {
                     self.code = None;
                 }
+                // What stays on show is told of its changes; the same once more is asked for to be read again.
+                let again = before == self.shown;
                 for what in self.shown.clone() {
-                    self.read(desk, what);
+                    if again || !before.contains(&what) {
+                        self.read(desk, what);
+                    }
                 }
             }
             Ask::Read(what) => self.read(desk, what),
@@ -490,6 +497,15 @@ impl super::Area for Area {
     }
 
     fn frame(&mut self, desk: &mut dyn Desk<Self>, kind: &str, frame: Json<'_>) {
+        let all = frame.get("machines").filter(|_| kind == "live").and_then(Json::items);
+        for m in all.into_iter().flatten() {
+            let word = |key| m.get(key).and_then(Json::str);
+            let (Some(machine), Some(since)) = (word("machineId"), word("linkedSince")) else { continue };
+            let before = self.since.insert(machine.clone().into(), since.clone().into());
+            if before.is_some_and(|before| before != since) && self.shown.contains(&What::Status) {
+                desk.say(Heard::Back(machine.into()));
+            }
+        }
         // What each machine runs, for whoever follows it: it is newer than what was read.
         if kind == "live"
             && self.shown.contains(&What::Status)
