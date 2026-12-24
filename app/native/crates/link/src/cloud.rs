@@ -248,10 +248,14 @@ const NOT_HERE: (&str, &str) = (
     "This address is fleetd's, for the sign-in's answer only.",
 );
 
-fn page(to: &mut TcpStream, status: &str, (title, line): (&str, &str)) {
-    let html = include_str!("landing.html")
-        .replace("{title}", &html(title))
-        .replace("{line}", &html(line));
+/// A page of fleetd's own in the browser, with a few words on it.
+pub(crate) fn landing((title, line): (&str, &str)) -> String {
+    let words = include_str!("landing.html").replace("{title}", &html(title));
+    words.replace("{line}", &html(line))
+}
+
+fn page(to: &mut TcpStream, status: &str, words: (&str, &str)) {
+    let html = landing(words);
     let _ = write!(
         to,
         "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
@@ -263,7 +267,7 @@ fn page(to: &mut TcpStream, status: &str, (title, line): (&str, &str)) {
     let _ = to.read(&mut [0; 1024]);
 }
 
-fn html(text: &str) -> String {
+pub(crate) fn html(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '&' | '<' | '>' | '"' | '\'' => format!("&#{};", c as u32),
@@ -317,7 +321,7 @@ impl Door {
 }
 
 /// `None` when the system has no random numbers to give: then there is no sign-in either.
-fn random<const N: usize>() -> Option<String> {
+pub(crate) fn random<const N: usize>() -> Option<String> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; N];
     ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
