@@ -87,7 +87,7 @@ pub struct State {
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
-    own: bool,
+    pub own: bool,
     stopping: bool,
     pub beside: beside::Beside,
     pub pictures: picture::Pictures,
@@ -818,7 +818,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
 
 /// What floats over the conversation: today's glass as it is with less transparency, for a blur would draw all under it
 /// again in each frame that scrolls.
-pub(super) fn capsule(t: &'static Theme, el: El) -> El {
+pub(crate) fn capsule(t: &'static Theme, el: El) -> El {
     t.glass_lift(
         el.items_center()
             .radius(radius::PILL)

@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use link::model::{Author, Bot, Command, Message, Quote, Upload};
 use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, capsule, latest, waiting};
+use super::{Look, PAD, With, blocks, latest, waiting};
 use crate::State;
-use crate::glyph::{Glyph, glyph_in};
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
+use crate::screens::panel;
 use crate::theme::{self, QUICK, radius};
 
 pub const FIELD: &str = "composer";
@@ -188,17 +188,17 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .h_full()
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
-    let lanes = crate::screens::panel::lanes(s, cx);
-    let fleet = lanes.is_none().then(|| fleet(bot, l)).flatten();
+    let waiting = waiting::pill(s, cx, l);
     let band = row()
+        .key(panel::BAND)
         .w_full()
         .h(36.0)
         .items_center()
         .justify_center()
         .gap(8.0)
         .pb(8.0)
-        .children(fleet)
-        .children(waiting::pill(s, cx, l))
+        .children(panel::pill(s, cx, l.wide, waiting.is_some()))
+        .children(waiting)
         .children(latest(s, t));
     col()
         .key(super::DOCK)
@@ -210,34 +210,8 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             col()
                 .w(l.wide)
                 .child(band)
-                .children(lanes)
                 .child(field(s, cx, bot, l)),
         )
-}
-
-/// "2 agents", over the box while the bot's agents work.
-fn fleet(bot: &Bot, l: &Look) -> Option<El> {
-    let t = l.t;
-    if bot.agents == 0 {
-        return None;
-    }
-    let quiet = if bot.agents == 1 { "agent" } else { "agents" };
-    Some(
-        capsule(t, row())
-            .key("fleet")
-            .h(28.0)
-            .px(12.0)
-            .gap(3.0)
-            .role("status")
-            .label(format!("{} {quiet} at work", bot.agents))
-            .child(glyph_in(t.text, Glyph::Working, "fleet", 3.0).mr(3.0))
-            .child(
-                text(bot.agents.to_string())
-                    .font(theme::xs().features("'tnum' 1"))
-                    .color(t.text),
-            )
-            .child(text(quiet).font(theme::xs()).color(t.quiet)),
-    )
 }
 
 fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {

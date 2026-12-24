@@ -441,3 +441,79 @@ fn a_name_in_words_opens_what_it_names() {
     let page = rt.state.screens.panel.page.as_ref().unwrap();
     assert_eq!((&*page.id, page.order), ("W1", true));
 }
+
+fn escape(rt: &mut Runtime<App>, now: f64) {
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    pass(rt, now, now + 0.5);
+}
+
+#[test]
+fn escape_after_a_press_in_the_panel_is_the_panels() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    press(&mut rt, "panel.Shipping", 1.0);
+    escape(&mut rt, 2.0);
+    assert!(frame::on_show(&rt.state).is_none());
+}
+
+#[test]
+fn the_capsule_counts_the_agents_and_opens_their_card() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    assert!(rt.presented(lanes::BAND).is_some());
+    assert!(rt.presented(lanes::PILL).is_none(), "nothing to say, nothing drawn");
+    let rows = vec![
+        agent("shop", "A", "Waits its turn", "queued", 1),
+        agent("shop", "B", "Works", "working", 2),
+        agent("shop", "C", "Needs me", "waiting", 3),
+        agent("shop", "D", "Over", "done", 4),
+        agent("other", "E", "Elsewhere", "working", 5),
+    ];
+    hear(&mut rt, list(None, rows));
+    pass(&mut rt, 1.0, 1.5);
+    let said = "who wants attention first, the finished and others' not at all";
+    assert_eq!(lanes::ids(&rt.state), ["C", "B", "A"], "{said}");
+    press(&mut rt, lanes::PILL, 2.0);
+    let y = |rt: &Runtime<App>, id: &str| rt.presented(&format!("l.{id}")).unwrap().0[1];
+    assert!(y(&rt, "C") < y(&rt, "B") && y(&rt, "B") < y(&rt, "A"));
+    // Escape closes the card and not the panel, and a choice opens the agent there.
+    escape(&mut rt, 3.0);
+    assert!(rt.presented("l.B").is_none() && frame::on_show(&rt.state).is_some());
+    press(&mut rt, lanes::PILL, 4.0);
+    press(&mut rt, "l.B", 5.0);
+    assert!(rt.presented("l.B").is_none());
+    assert_eq!(super::agent(&rt.state), Some("B"));
+    // The last of them is over: the card goes, and so does the capsule.
+    press(&mut rt, lanes::PILL, 6.0);
+    hear(&mut rt, list(None, Vec::new()));
+    pass(&mut rt, 7.0, 8.0);
+    assert!(!rt.state.screens.panel.card && rt.presented(lanes::PILL).is_none());
+    drop(sent);
+}
+
+#[test]
+fn messages_between_agents_are_counted_where_the_hub_can() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    told(&sent);
+    rt.update(|s, _| s.features = vec!["agent_messages".into()]);
+    pass(&mut rt, 1.0, 1.5);
+    assert_eq!(told(&sent), ["Letters(true)"]);
+    hear(&mut rt, Heard::Letters(bot(), 1204));
+    pass(&mut rt, 2.0, 2.5);
+    assert!(rt.presented(lanes::PILL).is_none(), "they alone are nothing to act on");
+    hear(&mut rt, list(None, vec![agent("shop", "B", "Works", "working", 2)]));
+    pass(&mut rt, 3.0, 3.5);
+    press(&mut rt, lanes::PILL, 4.0);
+    press(&mut rt, "lanes.dms", 5.0);
+    assert_eq!(frame::on_show(&rt.state), Some(Tab::History));
+}
+
+#[test]
+fn a_red_main_is_said_with_no_agents_too() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    rt.update(|s, _| s.turns.entry(bot()).or_default().warning = Some("`e2e` is red on main".into()));
+    pass(&mut rt, 1.0, 1.5);
+    press(&mut rt, lanes::PILL, 2.0);
+    assert!(rt.presented("lanes.card").is_some());
+}

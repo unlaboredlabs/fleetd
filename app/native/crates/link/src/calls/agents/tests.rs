@@ -102,6 +102,19 @@ fn a_burst_is_one_read_and_another_bot_none() {
 }
 
 #[test]
+fn what_agents_wrote_is_counted_while_the_count_shows() {
+    let mut t = showing();
+    t.event(r#"{"type":"agent.messaged","machineId":"m","projectId":"p","data":{}}"#);
+    assert!(t.table.later.is_empty(), "nobody looks");
+    t.ask(Ask::Letters(true));
+    let asked = t.answer("agent_messages", r#"{"messages":[],"total":8}"#);
+    assert_eq!(asked, r#"{"projectRef":{"machineId":"m","projectId":"p"},"limit":1}"#);
+    assert_eq!(t.table.said.pop(), Some(Heard::Letters(bot(), 8)));
+    t.event(r#"{"type":"agent.messaged","machineId":"m","projectId":"p","data":{}}"#);
+    assert_eq!(t.table.later.len(), 1);
+}
+
+#[test]
 fn an_agents_page_reads_only_what_is_about_it() {
     let mut t = showing();
     let thread = Thread {

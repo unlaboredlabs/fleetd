@@ -30,6 +30,8 @@ pub enum Ask {
     Show(Option<(BotId, bool)>),
     /// Whether what else is under way on the bot's repository is on show.
     Also(bool),
+    /// Whether the count of what its agents wrote to each other is on show.
+    Letters(bool),
     /// The page on show; asked again as its agent gets a thread.
     Open(Option<Page>),
     /// The steps before those that were read.
@@ -75,6 +77,8 @@ pub enum Heard {
     /// A bot's open orders, their agents left out.
     Orders(BotId, Vec<Order>),
     Also(BotId, Got<Vec<Item>>),
+    /// How many messages the bot's agents wrote to each other.
+    Letters(BotId, u64),
     Order(String, Got<Box<OrderPage>>),
     Task(String, Got<Box<Task>>),
     /// `before`: which older steps these are; the newest without it.
@@ -95,16 +99,18 @@ pub enum Key {
     List,
     Board,
     Also,
+    Letters,
     Order,
     Task,
     Work,
 }
 
 impl Key {
-    const ALL: [Key; 6] = [
+    const ALL: [Key; 7] = [
         Key::List,
         Key::Board,
         Key::Also,
+        Key::Letters,
         Key::Order,
         Key::Task,
         Key::Work,
@@ -114,7 +120,7 @@ impl Key {
     fn pause(self) -> Duration {
         Duration::from_millis(match self {
             Key::Also => 2000,
-            Key::List | Key::Board => 1000,
+            Key::List | Key::Board | Key::Letters => 1000,
             _ => 400,
         })
     }
@@ -124,6 +130,7 @@ pub enum Tag {
     List(Option<BotId>),
     Board(BotId),
     Also(BotId),
+    Letters(BotId),
     Order(String),
     Task(String),
     Work { thread: String, before: Option<String> },
@@ -153,8 +160,9 @@ struct Read {
 pub struct Area {
     show: Option<(BotId, bool)>,
     also: bool,
+    letters: bool,
     page: Option<Page>,
-    reads: [Read; 6],
+    reads: [Read; 7],
     /// The list as the hub read it, without the live feed.
     rows: Option<Vec<Agent>>,
     /// The rows are from before this start.
@@ -266,6 +274,14 @@ impl Area {
                 };
                 let input = Obj::new().raw("projectRef", &bot(&b)).bool("paths", false);
                 ("work_list", input.end(), Tag::Also(b))
+            }
+            Key::Letters => {
+                let Some(b) = of.filter(|_| self.letters) else {
+                    return;
+                };
+                // The answer has the count of them all.
+                let input = Obj::new().raw("projectRef", &bot(&b)).num("limit", 1);
+                ("agent_messages", input.end(), Tag::Letters(b))
             }
             Key::Order => {
                 let Some(id) = self.order_id().cloned() else {
@@ -538,6 +554,7 @@ impl super::Area for Area {
                 if was.map(|w| w.0) != self.show.as_ref().map(|s| s.0.clone()) {
                     self.anew(desk, Key::Board);
                     self.anew(desk, Key::Also);
+                    self.anew(desk, Key::Letters);
                 }
             }
             Ask::Also(on) => {
@@ -545,6 +562,12 @@ impl super::Area for Area {
                     self.soon(desk, Key::Also);
                 }
                 self.also = on;
+            }
+            Ask::Letters(on) => {
+                if on && !std::mem::replace(&mut self.letters, on) {
+                    self.soon(desk, Key::Letters);
+                }
+                self.letters = on;
             }
             Ask::Open(page) => self.open(desk, page),
             Ask::Older { thread, before } => {
@@ -619,6 +642,15 @@ impl super::Area for Area {
             Tag::Also(b) => {
                 if shown == Some(&b) && self.came(desk, Key::Also, &got) {
                     desk.say(Heard::Also(b, read::<WorkIn>(got).map(|w| w.items)));
+                }
+            }
+            Tag::Letters(b) => {
+                if shown != Some(&b) || !self.came(desk, Key::Letters, &got) {
+                    return;
+                }
+                // An older hub has none, and says that it doesn't know the call.
+                if let Ok(count) = read::<LettersIn>(got) {
+                    desk.say(Heard::Letters(b, count.total));
                 }
             }
             Tag::Order(id) => {
@@ -721,6 +753,9 @@ impl super::Area for Area {
         if landed || of(&["work.", "task.", "change."]) {
             self.soon(desk, Key::Also);
         }
+        if ours && (kind.starts_with("agent.message") || kind.starts_with("steer.")) {
+            self.soon(desk, Key::Letters);
+        }
         if kind.starts_with("task.") && names(self.task()) {
             self.soon(desk, Key::Task);
         }
@@ -787,6 +822,7 @@ pub const CALLS: &[&str] = &[
     "agents_list",
     "orders_board",
     "work_list",
+    "agent_messages",
     "order_get",
     "task_get",
     "agent_work",

@@ -28,6 +28,12 @@ mod todo;
 
 use parts::Look;
 
+/// Shows only what agents wrote to each other in the open bot's history.
+pub fn messages(s: &mut App) {
+    s.screens.plan.settled = false;
+    feed::pick(s, Some(Kind::Messages));
+}
+
 #[derive(Default)]
 pub struct State {
     bots: HashMap<BotId, Held>,
@@ -151,7 +157,7 @@ fn can(s: &App, feature: &str) -> bool {
 }
 
 /// Whether this hub keeps what agents write each other.
-fn has_letters(s: &App) -> bool {
+pub fn has_letters(s: &App) -> bool {
     can(s, "agent_messages")
 }
 
