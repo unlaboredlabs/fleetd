@@ -372,7 +372,7 @@ jobs:
 
   hosted-template:
     # The hosted sandbox template built from scratch at boat.dev, as a runner builds it the first time, then deleted
-    # (fleetd/scripts/hosted-template-check.ts): its recipe runs on boat's current base image and fetches from outside
+    # (fleetd/scripts/hosted-template-check.ts), once the Android phone in a box from it reached the internet: its recipe runs on boat's current base image and fetches from outside
     # (apt, Claude Code's installer, pinned downloads), so it can break with no commit here, and a runner builds it only
     # when its account has none. Needs the BOAT_API_KEY secret (a boat.dev key of fleetd's own); without it, a warning.
     # Like the link check: nightly and on its own manual run, never in release.yml's call, not in the issue below. On
