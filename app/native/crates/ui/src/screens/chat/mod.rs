@@ -13,6 +13,8 @@ pub(crate) mod prose;
 pub(crate) mod rows;
 pub mod turn;
 pub(crate) mod viewer;
+#[cfg(test)]
+mod tests;
 mod waiting;
 
 use std::cell::RefCell;
@@ -195,9 +197,12 @@ impl State {
         {
             self.outbox.remove(id);
         }
-        if self.away && !message.mine {
-            self.missed += 1;
-        }
+    }
+
+    /// One that wasn't here yet came after all others.
+    pub(crate) fn came(&mut self, mine: bool) {
+        self.arrived = true;
+        self.missed += u32::from(self.away && !mine);
     }
 
     /// The key of the row of that name.
@@ -237,9 +242,10 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
+    /// `first`: none was here before it.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32, first: bool) {
         self.asked = false;
-        if self.heard {
+        if self.heard && !first {
             return;
         }
         self.heard = true;
@@ -544,7 +550,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         sent: false,
     };
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
-    let empty = s.screens.chat.heard && s.messages.is_empty();
+    let empty = blank(s);
     let body = if empty {
         nothing_yet(s, bot, &look, cx)
     } else {
@@ -569,6 +575,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             composer::read(s, paths);
             tx.focus(composer::FIELD, false);
         })
+}
+
+/// Nothing was ever said here: not only that this computer holds none of it yet.
+fn blank(s: &App) -> bool {
+    s.screens.chat.heard && s.messages.is_empty() && !s.more
 }
 
 fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {

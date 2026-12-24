@@ -139,7 +139,8 @@ impl State {
                 }
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
-                self.screens.chat.page(&messages, unread);
+                let first = self.messages.is_empty();
+                self.screens.chat.page(&messages, unread, first);
                 let came = !messages.is_empty();
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
@@ -236,7 +237,9 @@ impl State {
         match self.messages[..sent].binary_search_by_key(&message.seq, |m| m.seq) {
             Ok(i) => self.messages[i] = message,
             Err(i) => {
-                self.screens.chat.arrived |= i == sent;
+                if i == sent {
+                    self.screens.chat.came(message.mine);
+                }
                 self.messages.insert(i, message);
             }
         }
