@@ -51,7 +51,7 @@ export type BoxOptions = {
   relays?: Relay[];
   /** Answers one connection to the box's node.sock as a call of `session`, the box's (the node's: ../lead/index.ts
    * leadChannel over its serveLeadSocket hooks). */
-  lead: (session: string) => Duplex;
+  lead: (session: string, toolServer?: true) => Duplex;
   /** Where the guest listens for its builds' slots, and what answers one connection to it (the node's:
    * ../build_slots.ts slotChannel of its home). */
   slots?: { sock: string; channel: () => Duplex };
@@ -323,7 +323,7 @@ export class Box {
   #open(channel: number, target: Target): Duplex | undefined {
     if (channel <= HOST || channel >= NODE_CHANNELS) return undefined;
     // The target alone says what a channel is; nothing in it names a session.
-    if ("unix" in target && target.unix === this.o.nodeSock) return this.o.lead(this.o.session);
+    if ("unix" in target && target.unix === this.o.nodeSock) return this.o.lead(this.o.session, target.toolServer === true ? true : undefined);
     if ("unix" in target && this.o.slots && target.unix === this.o.slots.sock) return this.o.slots.channel();
     if ("tailnet" in target) return this.#tailnetDial(channel, target.tailnet);
     if ("tailnetDns" in target) return this.#tailnetDns(target.tailnetDns);

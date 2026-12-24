@@ -615,6 +615,9 @@
         "people.changed": {
           "$ref": "#/$defs/PeopleChangedData"
         },
+        "personal_computer.changed": {
+          "$ref": "#/$defs/PersonalComputerChangedData"
+        },
         "pr.merged": {
           "$ref": "#/$defs/TrainEventData"
         },
@@ -781,6 +784,7 @@
         "machine.slept",
         "machine_add.step",
         "people.changed",
+        "personal_computer.changed",
         "pr.merged",
         "pr.merged_outside",
         "project.add_failed",
@@ -1699,6 +1703,33 @@
       },
       "required": [
         "workstreamId"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerChangedData": {
+      "description": "`personal_computer.changed`: a person's own computer was turned on, turned off, came online, went offline or changed busy state.",
+      "properties": {
+        "change": {
+          "enum": [
+            "enabled",
+            "disabled",
+            "online",
+            "offline",
+            "busy",
+            "idle"
+          ],
+          "type": "string"
+        },
+        "computerId": {
+          "$ref": "defs.json#/$defs/PersonalComputerId"
+        },
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "change"
       ],
       "type": "object"
     }

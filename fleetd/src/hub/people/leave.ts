@@ -12,6 +12,7 @@ import { forgetPerson as forgetGitHub } from "../github_app/sessions.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { forgetPerson as forgetModels } from "../model_accounts/tools.ts";
 import { forgetPerson as forgetOnePassword } from "../onepassword/index.ts";
+import { forgetPersonPersonalComputers } from "../personal_computers/index.ts";
 import { announce, change, forgetPerson } from "./events.ts";
 import { ownerOn, people, refOf } from "./store.ts";
 
@@ -62,6 +63,7 @@ export async function leave(hub: Hub, person: PersonRef): Promise<void> {
     ["Google sign-in", () => forgetModels(hub, person.personId, PROVIDERS)],
     ["1Password token", () => forgetOnePassword(hub, person.personId)],
     ["GitHub connection", () => forgetGitHub(hub, person.personId)],
+    ["personal computers", () => forgetPersonPersonalComputers(hub, person.personId)],
     ["waiting cards and questions", () => handOn(hub, person)],
   ];
   for (const [what, step] of steps) {

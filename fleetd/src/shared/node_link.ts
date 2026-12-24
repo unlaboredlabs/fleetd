@@ -279,6 +279,8 @@ export type HubWelcome = {
   machineId?: string;
   /** In the welcome of a link that carried an enroll code: what the joining machine sets up. */
   uses?: JoinUses;
+  /** True when the workspace has at least one enabled personal computer, so leads see `personal_computer`. */
+  personalComputers?: boolean;
 };
 
 /** Both directions every 15 s; `load`, `steps` and `busy` are node -> hub only, `bulk` hub -> node only, right before
@@ -482,7 +484,8 @@ export type NodeActionKind =
   | "mac_ended"
   | "mac_sims"
   | "mac_phone"
-  | "git_identity";
+  | "git_identity"
+  | "personal_computers";
 
 /** The build a node updates to. With `build` and `sha256`, the build's own release and its checksums (the rollout's
  * pick, D701), which a node from before rollouts ignores, taking the channel's newest. Edge goes out as `nightly`, its name before D203. `flavour` is the hub's own: a node on
@@ -540,6 +543,8 @@ export type NodeAction = {
   /** `git_identity`: the commit author for the node's agents, from the workspace's linked GitHub account
    * (`login <id+login@users.noreply.github.com>`), as it links and when it changes. */
   identity?: { name: string; email: string };
+  /** `personal_computers`: whether this workspace currently has at least one enabled personal computer. */
+  enabled?: boolean;
 };
 
 /** How long a `hold` lasts unless the hub asks again. */

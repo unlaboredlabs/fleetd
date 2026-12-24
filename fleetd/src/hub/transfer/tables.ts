@@ -231,6 +231,7 @@ export const LEFT_OUT: Record<string, string> = {
   model_free_jobs: "jobs, their billing records and pending computer releases belong to the workspace that launched them",
   node_keys: "the machines' keys: each machine joins again",
   pair_codes: "open pairing and invite codes",
+  personal_computers: "personal computers and their keys belong only to this workspace: people turn the switch on again in the new workspace",
   project_checkouts: "local checkout paths on the old workspace's machines; rebuilt as machines link or leads move",
   push_devices: "the phones' push tokens, which belong to their sign-ins",
   removed_node_keys: "the keys of machines the old workspace removed: none of them links to the new one",

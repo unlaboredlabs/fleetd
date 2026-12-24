@@ -12,6 +12,7 @@ import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { OFFER_SOURCE, offerText } from "../src/hub/watchers/checkin.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -132,6 +133,21 @@ test("only the first tap replies to the newest check-in, not another lead messag
   }
 });
 
+test.each(["@0nyel08c/openai/gpt-oss-20b", "gemini-4-neon", "gpt-6.3-astra", "claude-opus-5-5"])("ordinary chat steers a busy %s lead once, without interrupting", async (model) => {
+  const { hub, call, sends, done } = withFlow();
+  try {
+    const say = (text: string) => call(human, "chat_send", { projectRef: PROJECT, text, clientRequestId: text });
+    await say("Start the checks");
+    store(hub).threadUpsert({ thread: { ...PROJECT, threadId: "lead-1", status: "running", model, lastProgressAt: new Date(hub.clock.now()).toISOString() } as never });
+    await say("Skip the next step");
+    await say("Skip the next step");
+    expect(sends).toHaveLength(1);
+    expect(sends).toMatchObject([{ text: expect.stringContaining("Skip the next step"), mode: "boundary" }]);
+  } finally {
+    done();
+  }
+});
+
 test("chat_send starts the lead with the message, then sends the next into its session, once per clientRequestId", async () => {
   const { call, launches, sends, done } = withFlow();
   const first = await call(human, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1", tz: "Europe/Berlin" });
@@ -141,7 +157,7 @@ test("chat_send starts the lead with the message, then sends the next into its s
   expect(launches[0]).toContain("add dark mode");
   expect(sends.length).toBe(0);
   const second = await call(human, "chat_send", { projectRef: PROJECT, text: "and a toggle", clientRequestId: "c2" });
-  expect(sends).toEqual([{ text: expect.stringContaining("and a toggle"), crid: `chat:${second.message.messageId}` }]);
+  expect(sends).toEqual([{ mode: "boundary", text: expect.stringContaining("and a toggle"), crid: `chat:${second.message.messageId}` }]);
   // A lead whose thread hasn't reported yet is starting: its session takes the message when its turn begins.
   expect(second.message.delivery).toBe("queued");
   const again = await call(human, "chat_send", { projectRef: PROJECT, text: "and a toggle", clientRequestId: "c2" });
@@ -171,7 +187,7 @@ test("a resend after the lead's turn failed keeps one message, and the lead is a
   const resent = await call(human, "chat_send", { projectRef: PROJECT, text: "write hello.txt", clientRequestId: "c2" });
   expect(resent.message.messageId).toBe(first.message.messageId);
   expect(launches.filter((p) => p.includes("write hello.txt")).length).toBe(1);
-  expect(sends).toEqual([{ text: againLine(first.message), crid: `chat:${first.message.messageId}:again:${human.keyId}:c2` }]);
+  expect(sends).toEqual([{ mode: "boundary", text: againLine(first.message), crid: `chat:${first.message.messageId}:again:${human.keyId}:c2` }]);
   // Something else is a message of its own.
   await call(human, "chat_send", { projectRef: PROJECT, text: "and a README", clientRequestId: "c3" });
   const history = await call(caller("read"), "chat_history", { projectRef: PROJECT });

@@ -1896,6 +1896,14 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/PersonalComputerCall",
+          "properties": {
+            "op": { "const": "personal_computer", "type": "string" }
+          },
+          "required": ["op"],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AskLeadCall",
           "properties": {
             "op": {
@@ -4025,10 +4033,8 @@
           "type": "array"
         },
         "model": {
-          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted.",
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string"
+          "$ref": "defs.json#/$defs/ModelName",
+          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted."
         },
         "nonBlocking": {
           "maximum": 9007199254740991,
@@ -4525,8 +4531,7 @@
           "default": "write"
         },
         "model": {
-          "pattern": "^[a-z0-9][a-z0-9./_-]{0,63}$",
-          "type": "string"
+          "$ref": "defs.json#/$defs/ModelName"
         },
         "notDuplicateOf": {
           "description": "A writer refused as a possible duplicate: the ids it was refused for (`T12`, `C7`), when this is different\nwork. Needs `notDuplicateWhy`.",
@@ -4609,9 +4614,7 @@
             "type": "object",
             "properties": {
               "model": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+                "$ref": "defs.json#/$defs/ModelName"
               },
               "effort": {
                 "enum": [
@@ -5208,9 +5211,7 @@
             "type": "object",
             "properties": {
               "model": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+                "$ref": "defs.json#/$defs/ModelName"
               },
               "effort": {
                 "enum": [
@@ -5268,6 +5269,89 @@
         "number",
         "headSha",
         "request",
+        "action"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerCall": {
+      "description": "`personal_computer`: a lead runs commands or uses files on the asking person's own computer.",
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "run",
+            "read_file",
+            "write_file",
+            "fetch_file",
+            "result",
+            "stop"
+          ],
+          "type": "string"
+        },
+        "append": {
+          "type": "boolean"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "command": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "computer": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 1048576,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "handle": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "length": {
+          "maximum": 524288,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "limit": {
+          "maximum": 262144,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "timeoutSec": {
+          "maximum": 1800,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "transferId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
         "action"
       ],
       "type": "object"

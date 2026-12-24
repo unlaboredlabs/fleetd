@@ -1428,7 +1428,7 @@
     "ChatChip": {
       "type": "object",
       "properties": {
-        "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "model": { "$ref": "#/$defs/ModelName" },
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
         "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "start": { "type": "integer", "minimum": 0 },
@@ -3197,6 +3197,11 @@
           "const": "vault.used",
           "description": "A vault item was used (an audit row); `data` is `vault::VaultUsedData`. vault_audit reads it.",
           "type": "string"
+        },
+        {
+          "const": "personal_computer.changed",
+          "description": "A person's own computer was turned on, turned off, came online, went offline, or changed busy state; `data` is `PersonalComputerChangedData`. Only that person's own devices see it.",
+          "type": "string"
         }
       ],
       "x-open": true
@@ -3889,6 +3894,10 @@
         "people",
         "fleetd"
       ],
+      "type": "string"
+    },
+    "ModelName": {
+      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
       "type": "string"
     },
     "NotifyPolicy": {
@@ -7176,6 +7185,88 @@
       },
       "required": [
         "items"
+      ],
+      "type": "object"
+    },
+    "PersonalComputerId": {
+      "description": "A personal computer's id: `pc_` plus 10 base32 characters.",
+      "pattern": "^pc_[a-z2-7]{10}$",
+      "type": "string"
+    },
+    "PersonalComputerPlatform": {
+      "description": "Which OS a person's own computer runs.",
+      "enum": [
+        "macos",
+        "linux"
+      ],
+      "type": "string"
+    },
+    "PersonalComputerActive": {
+      "description": "What a bot's lead is currently running on a person's own computer.",
+      "properties": {
+        "botTitle": {
+          "type": "string"
+        },
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "botTitle",
+        "summary",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "PersonalComputer": {
+      "description": "A person's own computer enabled in the desktop app, separate from machines and the agents' Mac.",
+      "properties": {
+        "active": {
+          "$ref": "#/$defs/PersonalComputerActive"
+        },
+        "computerId": {
+          "$ref": "#/$defs/PersonalComputerId"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastSeenAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "personId": {
+          "$ref": "#/$defs/PersonId"
+        },
+        "platform": {
+          "$ref": "#/$defs/PersonalComputerPlatform"
+        }
+      },
+      "required": [
+        "computerId",
+        "personId",
+        "name",
+        "platform",
+        "online",
+        "createdAt"
       ],
       "type": "object"
     }

@@ -58,7 +58,7 @@ export const hash = (canon: string) => sha256(canon);
 export type MintedCode = { code: string; expiresAt: string };
 
 /** What a burned code was minted with. */
-export type Redeemed = { name?: string; role: Role; personId?: PersonId; inviteId?: string };
+export type Redeemed = { name?: string; role: Role; personId?: PersonId; inviteId?: string; createdBy?: PersonId };
 
 export class RedeemError extends Error {
   constructor(readonly kind: "invalid" | "expired") {
@@ -212,9 +212,12 @@ export class PairCodes {
     const h = hash(canon);
     // One statement, so two devices racing on one code cannot both win.
     const burned = this.db.conn
-      .query<{ name: string | null; role: string; person_id: string | null; invite_id: string | null }, [{ now: number; hash: string }]>(
+      .query<
+        { name: string | null; role: string; person_id: string | null; invite_id: string | null; created_by: string | null },
+        [{ now: number; hash: string }]
+      >(
         `UPDATE pair_codes SET used_ms = $now WHERE hash = $hash AND used_ms IS NULL AND revoked_ms IS NULL
-         AND expires_ms > $now RETURNING name, role, person_id, invite_id`,
+         AND expires_ms > $now RETURNING name, role, person_id, invite_id, created_by`,
       )
       .get({ now, hash: h });
     if (burned) {
@@ -224,6 +227,7 @@ export class PairCodes {
         role: parseRole(burned.role) ?? "read",
         ...(burned.person_id === null ? {} : { personId: burned.person_id }),
         ...(burned.invite_id === null ? {} : { inviteId: burned.invite_id }),
+        ...(burned.created_by === null ? {} : { createdBy: burned.created_by }),
       };
     }
     const row = this.db.conn
