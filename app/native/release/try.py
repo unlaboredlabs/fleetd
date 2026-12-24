@@ -330,7 +330,7 @@ def bad_build(how, folder):
     """An update as ours are, with a program that doesn't work."""
     folder.mkdir()
     env = {**os.environ, "BAD_VERSION": NEW_VERSION, "BAD_HOW": how}
-    run("rustc", "-O", "--edition=2024", HERE / "bad.rs", "-o", folder / "fleetd-native", env=env)
+    run("rustc", "-O", "--edition=2024", HERE / "bad.rs", "-o", folder / "fleetd-native", env=env, cwd=HERE)
     (folder / "machine").write_text(MACHINE)
     (folder / "licences.txt").write_text("none\n")
     if MAC:
