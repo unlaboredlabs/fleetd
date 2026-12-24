@@ -15,6 +15,7 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { killClientRuns } from "../../../../fleetd/src/personal_computer/exec.ts";
+import { addPendingRevoke, readPendingRevokes } from "../../../../fleetd/src/personal_computer/key.ts";
 import type { PcActiveWork, PersonalComputerPlatform as PcWirePlatform } from "../../../../fleetd/src/shared/personal_computer.ts";
 import type { PcAppToChild, PcChildConfig, PcChildToApp } from "../../../../fleetd/src/shared/personal_computer_link.ts";
 import type { CallOutcome } from "../shared/hub";
@@ -190,7 +191,8 @@ const loadSealedKey = (dir: string, hub: HubId, seal: KeySeal | null): string | 
   const bin = path.join(dir, `key-${safeHubFile(hub)}.bin`);
   if (seal !== null && fs.existsSync(bin)) {
     try {
-      return seal.decrypt(fs.readFileSync(bin));
+      // The OS store turns an emptied file into an empty key, without an error: that is no key.
+      return seal.decrypt(fs.readFileSync(bin)) || null;
     } catch {
       return null;
     }
@@ -218,6 +220,16 @@ const deleteSealedKey = (dir: string, hub: HubId): boolean => {
     }
   }
   return gone;
+};
+
+/** Notes an Off in the workspace's own folder, beside what its helper notes there; `start` reads it. Whether it was saved. */
+const recordOff = (dir: string, hub: HubId, computerId: string): boolean => {
+  try {
+    addPendingRevoke(workspaceDataDir(dir, hub), computerId);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /** Parses and validates a child IPC message (`PcChildToApp`). */
@@ -380,12 +392,13 @@ export class PersonalComputerManager {
     writeJsonPrivate(path.join(this.#ports.dir, STATE_FILE), { version: 1, workspaces });
   }
 
-  /** For what ended: without its key it can't start again, saved or not. */
-  #saveStateQuietly(): void {
+  /** For what ended: whether it was saved. */
+  #saveStateQuietly(): boolean {
     try {
       this.#saveState();
+      return true;
     } catch {
-      // As above.
+      return false;
     }
   }
 
@@ -454,7 +467,8 @@ export class PersonalComputerManager {
       const { origin, computerId, pubKey } = saved;
       const workspace = this.#ports.workspace(hub);
       const privateKeyB64 = loadSealedKey(this.#ports.dir, hub, this.#ports.seal);
-      if (workspace === undefined || originOf(workspace) !== origin || pairingOf(workspace) !== saved.pairing || privateKeyB64 === null) {
+      const turnedOff = readPendingRevokes(workspaceDataDir(this.#ports.dir, hub)).includes(computerId);
+      if (turnedOff || workspace === undefined || originOf(workspace) !== origin || pairingOf(workspace) !== saved.pairing || privateKeyB64 === null) {
         deleteSealedKey(this.#ports.dir, hub);
         this.#revoke({ origin, computerId }, workspace);
         continue;
@@ -513,11 +527,13 @@ export class PersonalComputerManager {
     if (opts.why !== undefined) this.#failed.set(reg.hub, opts.why);
     const told = opts.told === true;
     void this.#endHelper(reg, { revoke: !told });
-    if (!deleteSealedKey(this.#ports.dir, reg.hub) && !told) {
+    // Any one of these keeps it off after a restart.
+    const keyGone = deleteSealedKey(this.#ports.dir, reg.hub);
+    const saved = this.#saveStateQuietly() || keyGone || reg.computerId === undefined || recordOff(this.#ports.dir, reg.hub, reg.computerId);
+    if (!saved && !told) {
       const message = "This is off now, but fleetd couldn't save that on this computer. If fleetd restarts before it reaches your workspace, this turns on again.";
       this.#failed.set(reg.hub, { kind: "error", on: false, message });
     }
-    this.#saveStateQuietly();
     this.#emit(reg.hub);
     if (reg.computerId !== undefined && !told) this.#revoke({ origin: reg.origin, computerId: reg.computerId }, reg.workspace);
   }

@@ -110,6 +110,8 @@ const fakeSeal: KeySeal = {
   encrypt: (plain) => Buffer.from(`sealed:${plain}`, "utf8"),
   decrypt: (blob) => {
     const text = blob.toString("utf8");
+    // Like Electron's safeStorage: nothing in, nothing out, and no error.
+    if (text === "") return "";
     if (!text.startsWith("sealed:")) throw new Error("bad seal");
     return text.slice("sealed:".length);
   },
@@ -1095,10 +1097,11 @@ describe("the switch, in every order of events", () => {
     expect(workspace.disabled()).toEqual(["pc_1"]);
   });
 
-  it("a folder that turned read-only never brings a switch turned off offline back on", async () => {
+  it.each(["its folder", "its folder and its key"])("a switch turned off offline stays off after a restart when %s turned read-only", async (what) => {
     const { root, dir, manager, workspace } = setup();
     await manager.enable("h1");
     workspace.live = false;
+    if (what === "its folder and its key") fs.chmodSync(path.join(dir, "key-h1.bin"), 0o400);
     fs.chmodSync(dir, 0o500);
     try {
       expect((await manager.disable("h1")).snapshot.status).toEqual({ kind: "off" });
@@ -1118,9 +1121,13 @@ describe("the switch, in every order of events", () => {
     const { dir, manager, workspace } = setup();
     await manager.enable("h1");
     workspace.live = false;
-    // Neither deleted nor emptied, whoever runs this: a folder in the key's place.
-    fs.rmSync(path.join(dir, "key-h1.bin"));
-    fs.mkdirSync(path.join(dir, "key-h1.bin", "x"), { recursive: true });
+    // None can be written or deleted, whoever runs this: folders where files belong, and a file where a folder does.
+    for (const file of ["key-h1.bin", "state.json"]) {
+      fs.rmSync(path.join(dir, file));
+      fs.mkdirSync(path.join(dir, file, "x"), { recursive: true });
+    }
+    fs.rmSync(path.join(dir, "ws-h1"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "ws-h1"), "");
     const { status } = (await manager.disable("h1")).snapshot;
     expect(status).toMatchObject({ kind: "error", on: false });
     expect(status.kind === "error" ? status.message : "").toContain("couldn't save that on this computer");
