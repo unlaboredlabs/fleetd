@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { entry } from "../src/hub/prompts/entry.ts";
 import { merge } from "../src/hub/prompts/render.ts";
+import { PromptSet } from "../src/hub/prompts/set.ts";
 import { projectKey, prompts, promptsDir } from "../src/hub/prompts/store.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
 
@@ -87,4 +89,24 @@ test("external prompt file edits and stale/orphan detection stay exact", () => {
   expect(p.stale().some((s) => s.entry.id === "lead.start" && s.project?.projectId === "shop")).toBe(true);
   db.close();
   home.done();
+});
+
+test("assembled lead standing instructions stay within their size budget", () => {
+  const set = PromptSet.defaults();
+  const r = { machineId: "devbox", projectId: "shop" };
+  // Minimal placeholder for {{models}} includes lead.models alongside lead.start, lead.voice, and AUTOMATIONS.
+  const assembled = Buffer.byteLength(renderLeadStart(set, r, "Shop", "-", "", "", "", undefined, false).system, "utf8");
+  const maxBytes = 17_702; // 16,093 bytes + 10%
+  if (assembled > maxBytes) {
+    throw new Error(
+      `Assembled lead standing instructions are ${assembled} bytes, over the ${maxBytes}-byte budget. Cut something else first.`,
+    );
+  }
+  const withSplit = Buffer.byteLength(renderLeadStart(set, r, "Shop", "-", "", "", "", undefined, true).system, "utf8");
+  const maxWithSplit = 18_159; // 16,509 bytes + 10%
+  if (withSplit > maxWithSplit) {
+    throw new Error(
+      `Assembled lead standing instructions with split dispatch are ${withSplit} bytes, over the ${maxWithSplit}-byte budget. Cut something else first.`,
+    );
+  }
 });
