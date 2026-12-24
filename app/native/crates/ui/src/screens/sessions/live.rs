@@ -185,7 +185,11 @@ fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
         icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open).help("Show the sidebar")
     });
     let chat = !beside && s.screens.sessions.here.back == Screen::Chat;
-    let label = if chat { "Back to the chat" } else { "All screens" };
+    let label = match beside {
+        true => "Back to the list",
+        false if chat => "Back to the chat",
+        false => "All screens",
+    };
     let back = move |s: &mut App, _: &mut Tx| {
         s.screens.sessions.open = None;
         if chat {
@@ -473,7 +477,7 @@ fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
             let note = me.replay.as_ref().map(replay::Replay::note);
             let note = note.map(|n| text(n).font(digits(theme::xs())).color(t.faint).nowrap().pr(4.0));
             line.child(match url {
-                Some(url) => row().grow(1.0).min_w(0.0).center().child(quiet(url).elide_middle().max_w(560.0)),
+                Some(url) => row().grow(1.0).min_w(0.0).center().child(quiet(url).truncate_middle().shrink().min_w(0.0).max_w(560.0)),
                 None => row().grow(1.0).center().child(icon(kind_icon(kind), 12.0, t.faint)),
             })
             .children(note)

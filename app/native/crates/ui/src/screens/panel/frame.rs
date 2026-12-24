@@ -17,6 +17,8 @@ const NARROW: f32 = 1000.0;
 const CHAT: f32 = 360.0;
 const LEAST: f32 = 320.0;
 const MOST: f32 = 800.0;
+/// The least a page needs that is read in it.
+const PAGE: f32 = 480.0;
 /// Of the window, until the person sets a width, and no more than this.
 const SHARE: f32 = 0.3;
 const FIRST: f32 = 520.0;
@@ -106,13 +108,20 @@ fn wide(s: &App) -> bool {
     s.screens.panel.page.is_none() && screens::wide(s, Frame::of(s).tab)
 }
 
+/// Whether a page read in it leaves the chat its room.
+pub fn holds_page(s: &App) -> bool {
+    let window = s.screens.panel.window.get();
+    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    window - side - CHAT >= PAGE
+}
+
 /// The least and the most it can be now, and how wide it is until the person says.
 fn room(s: &App) -> (f32, f32, f32) {
     let window = s.screens.panel.window.get();
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
     let room = window - side - CHAT;
     let (least, most, first) = if wide(s) {
-        (480.0, 1400.0, (window * 0.55).min(1040.0))
+        (PAGE, 1400.0, (window * 0.55).min(1040.0))
     } else {
         (LEAST, MOST, (window * SHARE).min(FIRST))
     };

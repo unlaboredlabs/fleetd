@@ -56,6 +56,8 @@ pub(super) struct Told {
 pub(super) struct Page {
     pub url: String,
     pub title: String,
+    /// When it was read, in ms.
+    pub at: u64,
     seq: u64,
     /// Its line in the file.
     line: Range<usize>,
@@ -167,6 +169,7 @@ impl Files {
             self.pages.push(Page {
                 url: word("url"),
                 title: word("title"),
+                at: json.get("offsetMs").and_then(Json::u64).unwrap_or_default(),
                 seq,
                 line,
             });

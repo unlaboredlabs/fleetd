@@ -347,3 +347,29 @@ impl Did {
 pub fn doing(step: &Step) -> String {
     Did::of(step).map_or_else(|| "Working in the page".into(), |d| d.line(None, None).words)
 }
+
+#[cfg(test)]
+mod tests {
+    use link::json::Json;
+    use link::wire::Wire;
+
+    use super::*;
+
+    fn said(tool: &str, args: &str) -> String {
+        let step = format!(r#"{{"seq":1,"offsetMs":0,"durationMs":0,"tool":"{tool}","args":{args},"ok":true}}"#);
+        let step = Json::parse_str(&step).and_then(Step::wire).expect("a step");
+        Did::of(&step).expect("something done").line(None, None).words
+    }
+
+    #[test]
+    fn what_was_done_to_a_screen_itself_is_in_words_too() {
+        assert_eq!(said("session_start", "{}"), "Started a fresh browser");
+        assert_eq!(said("session_start", r#"{"kind":"android"}"#), "Started an Android phone");
+        assert_eq!(said("session_start", r#"{"kind":"linux_desktop"}"#), "Started a Linux desktop");
+        assert_eq!(said("session_start", r#"{"kind":"mac"}"#), "Started on the agents’ Mac");
+        assert_eq!(said("sim_start", r#"{"device":"iPhone Duo on iOS 27.2"}"#), "Started iPhone Duo on iOS 27.2");
+        assert_eq!(said("device", r#"{"orientation":"landscape_left","fold":"open"}"#), "On its side and open");
+        assert_eq!(said("sim_end", "{}"), "Ended the screen");
+        assert_eq!(said("app_started", r#"{"command":"xterm"}"#), "Started xterm");
+    }
+}

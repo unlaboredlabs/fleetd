@@ -160,10 +160,12 @@ fn recorded(s: &mut State, id: &str, step: Option<usize>) {
     let all = Json::parse(&bytes).expect("JSON");
     let calls = || all.get("calls").and_then(Json::items).into_iter().flatten();
     let file = |of: &str| {
-        let call = calls().filter(|c| word(*c, "tool") == "browser_recording_get").find(|c| {
-            let input = c.get("input").expect("an input");
-            word(input, "sessionId").starts_with(id) && word(input, "file") == of
-        })?;
+        let call = calls()
+            .filter(|c| word(*c, "tool") == "browser_recording_get")
+            .find(|c| {
+                let input = c.get("input").expect("an input");
+                word(input, "sessionId").starts_with(id) && word(input, "file") == of
+            })?;
         link::b64::decode(&word(call.get("outcome")?.get("output")?, "dataB64"))
     };
     sessions::recorded(s, file, step);

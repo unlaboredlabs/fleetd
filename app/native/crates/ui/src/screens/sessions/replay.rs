@@ -112,10 +112,12 @@ impl Replay {
         all
     }
 
-    /// The page's address by now.
+    /// The page's address by now: of the step's page, or of a later one that was read before the next step.
     pub fn url(&self) -> Option<&str> {
-        let page = self.known.steps[..self.step()? + 1].iter().rev().find_map(|s| s.page)?;
-        Some(self.known.pages[page].url.as_str()).filter(|u| !u.is_empty() && *u != "about:blank")
+        let of = self.known.steps[..self.step()? + 1].iter().rev().find_map(|s| s.page);
+        let read = self.known.pages.iter().rposition(|p| p.at as f64 <= self.at);
+        let page = if self.page.is_some() { of } else { of.max(read) };
+        Some(self.known.pages[page?].url.as_str()).filter(|u| !u.is_empty() && *u != "about:blank")
     }
 
     /// What is seen, in a few words.
@@ -263,7 +265,7 @@ pub(super) fn back(s: &mut App, tx: &mut Tx) -> bool {
 
 fn open(s: &mut App, step: usize, tx: &mut Tx) {
     show(s, step);
-    tx.focus(BACK, false);
+    tx.focus_when_shown(BACK, false);
     tx.scroll_into_view_in(PAGE, "target");
 }
 
@@ -544,7 +546,7 @@ fn steps(cx: &Cx<App>, r: &Replay) -> El {
         .w_full()
         .role("list")
         .growth(GrowthSpec::default())
-        .virtual_rows(count, 24.0, |_: &App, i| row_key(i).into(), build)
+        .virtual_rows(count, 28.0, |_: &App, i| row_key(i).into(), build)
         .virtual_rows_version((u64::from(rev) << 32) | now.map_or(0, |n| n as u64 + 1));
     side.child(
         col()
@@ -585,7 +587,7 @@ fn one(t: &'static Theme, i: usize, step: &Told, now: bool) -> El {
         let label = format!("The page at {}", model::elapsed(at as i64));
         row()
             .key(format!("page.{i}"))
-            .size(20.0, 18.0)
+            .size(22.0, 22.0)
             .center()
             .radius(radius::XS)
             .hover_fill(t.text.alpha(0.1))
@@ -686,7 +688,7 @@ fn tree(t: &'static Theme, page: &Outline, step: &Told) -> El {
 fn item(t: &Theme, line: &Row, step: &Told, hit: bool) -> El {
     let style = theme::xs().mono();
     let style = if hit { style.medium() } else { style };
-    let quiet = |words: String, color| text(words).font(style.clone()).color(color).nowrap();
+    let quiet = |words: String, color| text(words).font(style).color(color).nowrap();
     let hidden = line.secret.then(|| {
         let vault = hit && step.does == Does::Login;
         let words = if vault { "filled from the vault, hidden" } else { "hidden" };
@@ -696,8 +698,8 @@ fn item(t: &Theme, line: &Row, step: &Told, hit: bool) -> El {
             .child(icon(&icons::KEY_ROUND, 11.0, t.faint))
             .child(text(words).font(theme::xs()).color(t.faint).nowrap())
     });
-    let name = line.name.as_ref().map(|n| text(format!("“{n}”")).font(style.clone()).color(t.text).wrap().shrink().min_w(0.0));
-    let value = line.value.as_ref().map(|v| text(v.clone()).font(style.clone()).color(t.faint).truncate().shrink().min_w(24.0));
+    let name = line.name.as_ref().map(|n| text(format!("“{n}”")).font(style).color(t.text).wrap().shrink().min_w(0.0));
+    let value = line.value.as_ref().map(|v| text(v.clone()).font(style).color(t.faint).truncate().shrink().min_w(24.0));
     let did = did(step).filter(|_| hit && !line.secret).map(|did| {
         let word = text(did).font(theme::xs().medium()).color(t.text).nowrap();
         el().grow(1.0).min_w(0.0).child(row().w_full().justify_end().child(word))

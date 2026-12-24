@@ -19,7 +19,7 @@ use crate::State as App;
 use crate::commands::{Command, On};
 use crate::wake::PANEL;
 use look::Look;
-pub use frame::door;
+pub use frame::{door, holds_page};
 pub use words::activity;
 
 #[derive(Default)]

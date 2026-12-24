@@ -295,8 +295,13 @@ impl Part for State {
         matches!(place, Place::Live(..) | Place::Screens)
     }
 
-    fn go(s: &mut App, place: Place, _: &mut Tx) {
+    fn go(s: &mut App, place: Place, tx: &mut Tx) {
         match place {
+            // From a chat it opens beside it, where there is room.
+            Place::Live(bot, session) if super::shown(s) == Screen::Chat && super::panel::holds_page(s) => {
+                super::go(s, Place::Tab(bot.clone(), Tab::Agents), tx);
+                s.screens.sessions.open(&bot, &session, true);
+            }
             Place::Live(bot, session) => show(s, &bot, &session),
             _ => {
                 s.screens.sessions.open = None;
