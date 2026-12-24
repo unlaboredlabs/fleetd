@@ -160,8 +160,8 @@ impl Filters {
             .and_then(|c| Some((ms(c, "since")?, ms(c, "until"))));
         let bot = j.get("project").and_then(|b| {
             Some(BotId {
-                machine: word(b, "machineId")?.into(),
-                project: word(b, "projectId")?.into(),
+                machine: word(b, "machineId")?,
+                project: word(b, "projectId")?,
             })
         });
         let (range, role) = (word(j, "range"), word(j, "role"));

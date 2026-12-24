@@ -373,7 +373,7 @@ fn by_cat(f: &Figures) -> Vec<Total> {
 fn headings(now: Vec<Total>, before: &Before) -> Vec<Under> {
     let mut all = now;
     if let Before::Was(was) = before {
-        for (&part, _) in was {
+        for &part in was.keys() {
             if !all.iter().any(|p| p.part == part) {
                 let kinds = Vec::new();
                 all.push(Total { part, ms: 0, kinds });

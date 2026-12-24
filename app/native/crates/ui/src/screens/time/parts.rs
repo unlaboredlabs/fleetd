@@ -176,7 +176,7 @@ impl Part {
     }
 
     /// Whether a legend names it: a review is one part or two, whichever has time.
-    #[expect(dead_code, reason = "the timeline's")]
+    #[allow(dead_code, reason = "the timeline's")]
     pub fn in_legend(self, seen: impl Fn(Part) -> bool) -> bool {
         match self {
             Review => seen(Review),

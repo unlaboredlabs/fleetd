@@ -66,7 +66,7 @@ impl Rows {
         let ends = [at.first(), at.last()].map(|i| i.map(|i| day(steps[*i].start)));
         Rows {
             days: ends[0] != ends[1],
-            full: steps.len() >= PAGE as usize,
+            full: steps.len() >= PAGE,
             steps,
             at,
             until,

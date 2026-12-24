@@ -151,7 +151,7 @@ pub fn capital(s: &str) -> String {
 }
 
 /// "claude-opus-5-6" is "opus".
-#[expect(dead_code, reason = "the timeline's")]
+#[allow(dead_code, reason = "the timeline's")]
 pub fn model(id: &str) -> &str {
     let family = |f: &&&str| id.split(['-', '_', '.']).any(|w| w == **f);
     ["haiku", "sonnet", "opus", "fable"]
@@ -191,7 +191,7 @@ pub struct Agent {
 
 impl Agent {
     /// What it ran on: its task profile, or its model in a workspace that has none.
-    #[expect(dead_code, reason = "the timeline's")]
+    #[allow(dead_code, reason = "the timeline's")]
     pub fn ran_on(&self) -> Option<&str> {
         self.profile.as_deref().or(self.model.as_deref().map(model))
     }
@@ -411,7 +411,7 @@ fn gap(g: &Gap) -> String {
 }
 
 /// A gap in the word beside its mark.
-#[expect(dead_code, reason = "the timeline's")]
+#[allow(dead_code, reason = "the timeline's")]
 pub fn gap_word(why: &GapWhy) -> &'static str {
     match why {
         GapWhy::Older | GapWhy::NoSteps => "no tool timeline",
@@ -452,7 +452,7 @@ impl Missing {
         (!all.is_empty()).then(|| all.join(" · "))
     }
 
-    #[expect(dead_code, reason = "the timeline's")]
+    #[allow(dead_code, reason = "the timeline's")]
     pub fn whole(&self) -> Option<String> {
         let mut all = self.gaps.clone();
         if self.capped {
