@@ -61,11 +61,11 @@ pub fn row_key(m: &Merge) -> String {
 
 fn copy(s: &mut App, tx: &mut Tx) {
     let page = &s.screens.factory;
-    let (Some(on), Listed::Rows(rows)) = (&page.page, &page.listed) else {
+    let Listed::Rows(rows) = &page.listed else {
         return;
     };
     let all = rows.all.iter().map(|i| &rows.from.merges[*i]);
-    tx.copy(model::csv(all, &|id| on.order(id)));
+    tx.copy(model::csv(all, &|id| rows.orders.get(id).cloned()));
     let n = rows.all.len() as u32;
     s.toast = Some(Toast::new(format!("{} copied as CSV", plural(n, "row")), "").good());
 }
@@ -322,7 +322,10 @@ fn one(p: &Paper, m: &Merge, key: String) -> El {
     let order = match &m.order {
         None => text("No order").font(style()).color(t.quiet).nowrap(),
         Some(id) => {
-            let known = p.page.order(id);
+            let known = match &p.s.listed {
+                Listed::Rows(rows) => rows.orders.get(id).cloned(),
+                _ => None,
+            };
             let label = known.clone().unwrap_or_else(|| "An order".into());
             let said = text(label.clone())
                 .font(style())
