@@ -435,10 +435,15 @@ fn card(s: &App, m: &Moving, named: bool, look: Look) -> El {
         .child(glyph(t, Glyph::Working, &m.key(), 2.0))
         .child(text(m.word()).font(theme::xs().medium()).color(t.text));
     let n = m.members.len();
+    let since = format!("since {}", super::words::when(m.since, look.now, look.h24));
+    let since = words(since, t.faint);
+    // At the panel's narrowest the time goes on a line of its own.
     let top = row()
+        .w_full()
         .min_h(20.0)
+        .flex_wrap()
         .items_center()
-        .gap(12.0)
+        .gaps(0.0, 12.0)
         .px(8.0)
         .child(stage)
         .children((n > 1).then(|| words(format!("{n} merging together"), t.quiet)))
@@ -447,13 +452,7 @@ fn card(s: &App, m: &Moving, named: bool, look: Look) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .child(el().grow(1.0))
-        .child(
-            words(
-                format!("since {}", super::words::when(m.since, look.now, look.h24)),
-                t.faint,
-            ),
-        );
+        .child(row().key(format!("{}.since", m.key())).grow(1.0).justify_end().child(since));
     let member = |x: &model::Member| {
         let title = text(x.title.clone())
             .font(theme::md())

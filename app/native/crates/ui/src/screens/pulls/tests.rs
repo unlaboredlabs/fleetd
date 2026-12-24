@@ -291,6 +291,29 @@ fn arrows_go_from_row_to_row_and_enter_opens_the_one_they_are_on() {
 }
 
 #[test]
+fn what_merges_now_keeps_its_time_inside_the_narrowest_panel() {
+    let (mut rt, _sent) = window(&[row_json(""), row_json(r#""number":234"#)]);
+    let change = |n: u32| {
+        format!(
+            r#"{{"changeId":"X{n}","repo":"acme/storefront","prNumber":{n},"branch":"b","state":"ci","createdAt":"2026-12-11T10:00:00Z","updatedAt":"2026-12-11T10:00:00Z"}}"#
+        )
+    };
+    let train = format!(r#"{{"changes":[{},{}]}}"#, change(233), change(234));
+    hear(&mut rt.state, Heard::Train(bot(), Ok(of::<Changes>(&train).changes)));
+    let mut since = |width: f32| {
+        rt.set_viewport((width, 844.0), 1.0);
+        draw(&mut rt);
+        let name = |part: &str| format!("moving.acme/storefront#233.{part}");
+        let at = |part: &str| rt.presented(&name(part)).expect("its part").0;
+        let ([_, stage, ..], [x, y, w, _]) = (at("stage"), at("since"));
+        assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        y - stage
+    };
+    assert!(since(420.0) < 8.0, "on the stage's own line where it has the room");
+    assert!(since(290.0) > 8.0, "else below it");
+}
+
+#[test]
 fn a_person_marks_it_urgent_and_a_refusal_says_why() {
     let queued = queue("queued");
     let (mut rt, sent) = window(&[row_json(&queued)]);
