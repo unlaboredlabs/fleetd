@@ -108,6 +108,10 @@
 .items p > :last-child:not(:first-child) {
   flex: none;
 }
+/* The page's picture: as high on its way, failed or there. It opens large. */
+.shot :is(img, [aria-busy]) {
+  height: 140px;
+}
 /* What it would bring: a tick, its name, and what it is. */
 .picks {
   display: flex;

@@ -5,7 +5,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Path, Svg } from "react-native-svg";
-import { readCall, textStart } from "../desktop";
+import { readCall, textStart, unquoted } from "../desktop";
 import { FSI, markRuns, PDI } from "../exact";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
@@ -77,6 +77,16 @@ export function Name({ text }: { text: string }) {
   );
 }
 
+/** A name the bot gave a thing, inside fleetd's own sentence: in quotation marks, as all it wrote. */
+export function Quote({ text }: { text: string }) {
+  const t = useTheme();
+  return (
+    <Text style={[styles.medium, { color: t.label }]}>
+      “<Exact text={unquoted(text)} />”
+    </Text>
+  );
+}
+
 export function Mono({ text }: { text: string }) {
   return (
     <Text style={styles.mono}>
@@ -128,7 +138,7 @@ const TITLE_MAX = 150;
 
 /** The bot's own words, in quotation marks; of a long one the first sentence is the title. `code` spans in monospace. */
 export function Said({ text }: { text: string }) {
-  const all = text.trim();
+  const all = unquoted(text.trim());
   const end = all.length <= TITLE_MAX ? -1 : all.search(/[.!?]\s/u) + 1;
   const ink = { color: useInk() };
   return (

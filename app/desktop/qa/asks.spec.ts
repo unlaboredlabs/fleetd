@@ -70,3 +70,25 @@ for (const [where, size] of Object.entries(views))
         await close();
       }
     });
+
+// The page's picture stands as high on its way and failed as it does there, so nothing under it moves when it comes.
+test("a final click's card is as high before its picture loads, with it and without", async () => {
+  const heights: number[] = [];
+  for (const fixture of ["inline-asks", "inline-asks-failed"] as const satisfies readonly FixtureName[]) {
+    const { app, page, settled, close } = await launch(fixture);
+    try {
+      await settled();
+      (sizes as Record<string, { width: number; height: number }>)["asks"] = views["a wide window"];
+      await setView(app, page, "asks" as SizeName, "light");
+      await page.evaluate(() => (window.location.hash = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22"));
+      const card = page.locator('[data-request="Q107"]');
+      if (fixture === "inline-asks") await expect(card.locator("img")).toBeVisible();
+      else await expect(card.locator('[aria-busy="false"]')).toBeVisible();
+      heights.push(await card.evaluate((el) => el.getBoundingClientRect().height));
+    } finally {
+      await close();
+    }
+  }
+  expect(heights[0]).toBeGreaterThan(140);
+  expect(heights[1]).toBe(heights[0]);
+});

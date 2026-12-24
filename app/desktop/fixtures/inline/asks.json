@@ -120,13 +120,14 @@
         "threadId": "t-writer",
         "requestId": "perm-Q107",
         "toolName": "mcp__fleetd__confirm_step",
-        "summary": "Click Book on the restaurant's site",
+        "summary": "Click Confirm booking on the restaurant's site",
+        "screenshot": "F907",
         "preview": {
           "server": "fleetd",
           "tool": "confirm_step",
           "action": "confirm",
-          "title": "Click “Book the table”",
-          "input": "{\n  \"site\": \"dishoom.example\",\n  \"button\": \"Book the table\"\n}"
+          "title": "Click “Confirm booking”",
+          "input": "{\n  \"site\": \"casalina.example\",\n  \"button\": \"Confirm booking\",\n  \"does\": \"Books lunch for two on Tuesday 3 November at 12:30, in Sam's name\"\n}"
         }
       }
     },

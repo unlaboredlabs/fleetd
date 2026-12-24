@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
-import { answerWords, blockedWords, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest } from "../desktop";
+import { answerWords, blockedWords, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest, unquoted } from "../desktop";
 import { answerProblem, approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField } from "../lists";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
@@ -18,7 +18,7 @@ import { Button } from "../ui/Button";
 import { Exact, useCopy } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
-import { Answers, AskHead, AskSheet, CallSheet, Fact, Mono, More, Name, Said, styles as ask, Title, WithCode, type Sign } from "./AskSheet";
+import { Answers, AskHead, AskSheet, CallSheet, Fact, Mono, More, Name, Quote, Said, styles as ask, Title, WithCode, type Sign } from "./AskSheet";
 import { GoogleAskHead, GoogleAskSheet } from "./GoogleAsk";
 import { useNow } from "./time";
 
@@ -74,7 +74,17 @@ const about = (r: HumanRequest): { readonly wants: ReactNode; readonly sign?: Si
   const preview = permission?.preview;
   if (preview?.action === "confirm") {
     const step = confirmStep(preview);
-    return { wants: <>wants to click a button on <Name text={step.site} /></>, sign: "click", sheet: <Title><Exact text={step.button} /></Title>, ...answerWords(preview.action) };
+    return {
+      wants: <>wants to click a button on <Quote text={step.site} /></>,
+      sign: "click",
+      sheet: (
+        <>
+          <Title>“<Exact text={unquoted(step.button)} />”</Title>
+          {step.does.trim() === "" ? null : <Fact>“<WithCode text={unquoted(step.does.trim())} />”</Fact>}
+        </>
+      ),
+      ...answerWords(preview.action),
+    };
   }
   if (preview !== undefined) {
     const signs = { send: "send", write: "write", delete: "undo", share: "access", spend: "money" } as const;
@@ -88,7 +98,7 @@ const about = (r: HumanRequest): { readonly wants: ReactNode; readonly sign?: Si
   if (purchase !== undefined) {
     const total = money(purchase.total);
     return {
-      wants: <>wants to pay <Name text={purchase.shop.name} /> on <Name text={purchase.shop.domain} /></>,
+      wants: <>wants to pay <Quote text={purchase.shop.name} /> on <Name text={purchase.shop.domain} /></>,
       sign: "money",
       sheet: (
         <>
@@ -109,7 +119,7 @@ const about = (r: HumanRequest): { readonly wants: ReactNode; readonly sign?: Si
   }
   if (r.secureInput !== undefined)
     return {
-      wants: <>wants to fill in your <Exact text={r.secureInput.label} /> on <Name text={r.secureInput.site.domain} /></>,
+      wants: <>wants to fill in your <Quote text={r.secureInput.label} /> on <Name text={r.secureInput.site.domain} /></>,
       sign: "secret",
       sheet: <><Said text={r.secureInput.why} /><Fact>Comes from 1Password and stays out of the chat</Fact></>,
     };
@@ -172,6 +182,7 @@ export function ApprovalCard({
       else haptics.firm();
     });
   };
+  const checked = checker === undefined ? null : <Fact {...(blocked && outcome === undefined ? { tone: "danger" as const } : {})}>{`${blocked ? "The safety check refused it" : "The safety check asks you"}: ${checker.reason}`}</Fact>;
   const warning = view.hidden ? <Warning icon="hidden">{HIDDEN_WARNING}</Warning> : null;
   return (
     <View style={ask.ask}>
@@ -179,6 +190,7 @@ export function ApprovalCard({
         <>
           <GoogleAskHead ask={google} who={view.who} picture={picture} at={at} />
           {warning}
+          {checked}
           <GoogleAskSheet key={request.requestId} ask={google} />
         </>
       ) : (
@@ -189,7 +201,7 @@ export function ApprovalCard({
           {warning}
           <AskSheet sign={blocked ? "blocked" : what?.sign} quiet={outcome !== undefined}>
             {what?.sheet}
-            {checker === undefined ? null : <Fact {...(blocked ? { tone: "danger" as const } : {})}>{`${blocked ? "The safety check refused it" : "The safety check asks you"}: ${checker.reason}`}</Fact>}
+            {checked}
           </AskSheet>
         </>
       )}

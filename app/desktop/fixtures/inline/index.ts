@@ -238,6 +238,9 @@ export default defineGroup({
       .map((i) => ({ ...i, permission: { ...i.permission, checker: { verdict: "block", reason: "You didn't ask for anything to go to this address." } } }));
     const blocked = inlineItems(base("typical"), "inline-google-blocked", "Google sends the safety check refused: a mail, a reply, an invitation, a shared file and a changed event.", refused, ["Sort out Tuesday's lunch with Ana.", "The safety check stopped these. Each waits for you."]);
     const every = notRun(withTakeovers(inlineItems(base("typical"), "inline-asks", asks.note, asks.items, asks.opening)), "Q103");
+    // The page a final click is on; the failed one's doesn't load.
+    const table = fs.readFileSync(new URL("../sessions/media/tableBooking.jpg", import.meta.url));
+    every.answer("attachment_get", { attachmentId: "F907" }, { attachmentId: "F907", name: "table.jpg", mime: "image/jpeg", bytes: table.length, dataB64: table.toString("base64") });
     // The same, and no answer gets through.
     const everyFails = withTakeovers(inlineItems(base("typical"), "inline-asks-failed", "Every other card that asks for something, and no answer gets through.", asks.items, asks.opening));
     for (const tool of ["approval_answer", "secret_submit", "sign_in_dismiss", "vault_import", "browser_control", "browser_ask_again"]) {

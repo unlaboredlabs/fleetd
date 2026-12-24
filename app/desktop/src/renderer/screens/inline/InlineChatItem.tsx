@@ -16,9 +16,10 @@ import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
 import { answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
 import { googleAsk, textStart } from "../../../shared/googleAsk";
+import { unquoted } from "../../../shared/hidden";
 import { proposal } from "../../../shared/proposal";
 import { GoogleAskDetail, GoogleAskHead } from "./GoogleAskDetail";
-import { Ask, Decide, Said, Title, Toggle, type Sign } from "./Ask";
+import { Ask, Decide, Quote, Said, Title, Toggle, type Sign } from "./Ask";
 import { readCall, type CallView } from "../../../shared/toolCall";
 import a from "./Ask.module.css";
 import g from "./GoogleAsk.module.css";
@@ -353,18 +354,21 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
   };
 
   const [, , , path] = /^(env|file):([^:]+):(\/.*)$/u.exec(item.sink) ?? [];
+  // Kept with one order's variables: its agents get it, and it goes when the order closes.
+  const order = /^order:[^:]+:(W\d+)$/u.exec(item.sink)?.[1];
+  const orderTitle = useData((d) => (order === undefined ? undefined : d.orders?.[order]?.title));
   const can = target.ok && live && !busy;
-  const retry = failed?.failure.retry === true && failed.action !== "skip";
+  const retry = failed?.failure.retry === true && failed.action !== "skip" && draft !== "";
   const cannot = useWhileOpen(target.ok || "offline" in target ? undefined : `${target.message} ${target.fix}`, outcome);
   return (
     <Shell ref={section} stay={stay} label={input === undefined ? "Secret for the lead" : "Secure input"} requestId={item.requestId} outcome={outcome} about={secretTitle(item)} site={input?.site.domain} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })}>
       <Ask
         who={asker ?? "The lead"}
         face={face}
-        wants={input === undefined ? <>needs a secret{target.ok ? <> on <Name text={target.machine} /></> : null}</> : <>needs your {marks(input.label)} for <Name text={input.site.name} /></>}
+        wants={input === undefined ? <>needs a secret{target.ok ? <> on <Name text={target.machine} /></> : null}</> : <>needs your <Quote text={input.label} /> for <Quote text={input.site.name} /></>}
         notes={
           <>
-            <HiddenWarning fields={[item.name, target.ok ? target.where : undefined, input?.site.name, input?.site.domain, input?.label]} lines={[item.text, note, input?.why]} />
+            <HiddenWarning fields={[item.name, target.ok ? target.where : undefined, orderTitle, input?.site.name, input?.site.domain, input?.label]} lines={[item.text, note, input?.why]} />
             {note === undefined ? null : <p className={a.note}>{prose(note)}</p>}
             {cannot === undefined ? null : <p className={a.note} data-tone="warning">{cannot}</p>}
           </>
@@ -372,7 +376,13 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
         bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
         fields={
           <div className={a.fields}>
-            {input !== undefined ? null : (
+            {input !== undefined ? null : order !== undefined ? (
+              <p className={a.file}>
+                <span>
+                  For the agents of {orderTitle === undefined ? "one order" : <Quote text={orderTitle} />}, until it closes
+                </span>
+              </p>
+            ) : (
               <p className={a.file}>
                 <code>
                   <Exact text={path ?? item.name} ltr />
@@ -380,12 +390,12 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
               </p>
             )}
             <Line
-              name={input === undefined ? item.envName : undefined}
+              name={input !== undefined ? undefined : item.envName ?? (order === undefined ? undefined : item.name)}
               type="password"
               aria-label={input === undefined ? "Secret value" : input.label}
-              placeholder={outcome !== undefined ? (shown.state === "stored" ? GIVEN : "") : input === undefined ? "Paste it here" : input.label}
+              placeholder={outcome !== undefined ? (shown.state === "stored" ? GIVEN : "") : input === undefined ? "Paste it here" : "Type it here"}
               disabled={!can || outcome !== undefined}
-              value={draft}
+              value={outcome === undefined ? draft : ""}
               onChange={(e) => patchLocal(key, { draft: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -469,14 +479,19 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
   const [opened, setOpen] = useState(false);
   const [values, setValues] = useState<SignInDraft>({});
   const [keep, setKeep] = useState(true);
-  // Answered here or elsewhere: the form closes.
+  // What failed was sent from the form of other ways, so the card's own fields hold nothing to send again.
+  const [fromForm, setFromForm] = useState(false);
+  // Answered here or elsewhere: the form closes, and what was typed goes.
   const open = opened && outcome === undefined;
+  const done = outcome !== undefined;
+  if (done && Object.keys(values).length > 0) setValues({});
   const code = codeOnly(signIn.fields);
   const asks = signInAsks(signIn.fields);
   const sealTo = item.sealTo;
 
-  const submit = (values: SignInDraft | PickedSignIn, save: boolean): void => {
+  const submit = (values: SignInDraft | PickedSignIn, save: boolean, form = false): void => {
     if (sealTo === undefined || !live || busy) return;
+    setFromForm(form);
     run("fill", async () => {
       const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: sealTo, value: JSON.stringify(values), save });
       if (!out.ok) return out;
@@ -510,7 +525,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
       <Ask
         who={asker ?? "The lead"}
         face={face}
-        wants={code ? <>needs the code <Name text={input.site.name} /> sent you</> : <>needs you to sign in to <Name text={input.site.name} /></>}
+        wants={code ? <>needs the code <Quote text={input.site.name} /> sent you</> : <>needs you to sign in to <Quote text={input.site.name} /></>}
         notes={
           <>
             <HiddenWarning fields={[input.site.name, input.site.domain, input.label]} lines={[input.why, note]} />
@@ -529,7 +544,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
                   inputMode={f === "otp" ? "numeric" : undefined}
                   autoComplete={f === "otp" ? "one-time-code" : "off"}
                   disabled={!can || outcome !== undefined}
-                  value={values[f] ?? ""}
+                  value={done ? "" : values[f] ?? ""}
                   onChange={(e) => setValues((was) => ({ ...was, [f]: e.target.value }))}
                   onKeyDown={(e) => {
                     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -549,7 +564,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
             <Decide said="This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine." tone="warning" />
           ) : (
             <Decide said={busy ? (local.acting === "dismiss" ? "Dismissing…" : "Signing in…") : open ? undefined : sayFailed(failed)} tone={failed === null ? "quiet" : "danger"}>
-              {failed !== null && failed.action !== "dismiss" && !open ? (
+              {failed !== null && failed.action !== "dismiss" && !open && ready && !fromForm ? (
                 <Retry focus={refocus} onFocused={focused} disabled={!can} onClick={send} />
               ) : (
                 <Button variant="primary" disabled={!can || !ready} onClick={send}>
@@ -587,7 +602,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
       {open ? (
         <Suspense fallback={null}>
           <SignInForm
-            title={input.label}
+            title={`${code ? "Code for" : "Sign in to"} “${unquoted(input.site.name)}”`}
             domain={input.site.domain}
             why={input.why}
             asks={asks}
@@ -595,7 +610,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
             busy={busy}
             failed={failed?.failure.text}
             onClose={() => setOpen(false)}
-            onSubmit={submit}
+            onSubmit={(values, save) => submit(values, save, true)}
           />
         </Suspense>
       ) : null}
@@ -818,6 +833,9 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
     }
   };
 
+  // What runs, whole: a prompt's summary is a command's first line, or a file whose change is in the input.
+  const input = permission?.input;
+  const whole = permission === undefined ? "" : permission.toolName === "Bash" ? field(input, "command") ?? permission.summary : input === undefined ? permission.summary : `${permission.summary}\n${JSON.stringify(input, null, 2)}`;
   const who = asker ?? "The lead";
   const verb = outcome === undefined ? "wants" : "asked";
   const on = (
@@ -859,12 +877,17 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
       if (preview.action === "confirm") {
         const step = confirmStep(preview);
         return {
-          wants: <>{verb} to click a button on <Name text={step.site} /></>,
+          wants: <>{verb} to click a button on <Quote text={step.site} /></>,
           sign: "click",
           sheet: (
             <>
-              {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}
-              <Title>{marks(step.button)}</Title>
+              {permission?.screenshot === undefined ? null : (
+                <div className={a.shot}>
+                  <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />
+                </div>
+              )}
+              <Title>“{marks(unquoted(step.button))}”</Title>
+              {step.does.trim() === "" ? null : <p className={g.large}>“{prose(unquoted(step.does.trim()))}”</p>}
             </>
           ),
           show: "details",
@@ -882,7 +905,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
     }
     if (purchase !== undefined)
       return {
-        wants: <>{verb} to pay <Name text={purchase.shop.name} /> on <Name text={purchase.shop.domain} /></>,
+        wants: <>{verb} to pay <Quote text={purchase.shop.name} /> on <Name text={purchase.shop.domain} /></>,
         sign: "money",
         sheet: (
           <>
@@ -904,7 +927,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
       };
     if (item.secureInput !== undefined)
       return {
-        wants: <>{verb} to fill in your {marks(item.secureInput.label)} on <Name text={item.secureInput.site.domain} /></>,
+        wants: <>{verb} to fill in your <Quote text={item.secureInput.label} /> on <Name text={item.secureInput.site.domain} /></>,
         sign: "secret",
         sheet: <Said text={item.secureInput.why} draw={marks} />,
         facts: "Comes from 1Password and stays out of the chat",
@@ -913,7 +936,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
     const command = permission.toolName === "Bash";
     const detail = {
       show: command ? "command" : "details",
-      opened: <Code code={permission.summary} bare>{marks(permission.summary, true)}</Code>,
+      opened: <Code code={whole} bare>{marks(whole, true)}</Code>,
     };
     if (site !== undefined)
       return {
@@ -994,7 +1017,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
           item.secureInput?.label,
           field(permission?.input, "file_path"),
         ]}
-        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, field(permission?.input, "description"), preview?.input, ask?.text?.value, item.secureInput?.why]}
+        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, whole, field(permission?.input, "description"), preview?.input, ask?.text?.value, item.secureInput?.why]}
       />
       {checker === undefined ? null : (
         <p className={a.note} data-tone={blocked && outcome === undefined ? "danger" : "quiet"} data-checker={checker.verdict}>

@@ -224,7 +224,7 @@ export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop
 export { versionLabel, type UpdatesState } from "../../desktop/src/shared/updates";
 export { askSheet, firstOf, googleAsk, person, textStart, type AskLine, type AskPiece, type AskSheet, type GoogleAsk } from "../../desktop/src/shared/googleAsk";
 export { answerWords, blockedWords, confirmStep, readCall } from "../../desktop/src/shared/toolCall";
-export { HIDDEN_WARNING, hasHidden, marked, pieces, shellWord } from "../../desktop/src/shared/hidden";
+export { HIDDEN_WARNING, hasHidden, marked, pieces, shellWord, unquoted } from "../../desktop/src/shared/hidden";
 export { botCardWords, botDetails, botLine, botStage, botStageWords, clonePercent, proposal, type BotStage, type Proposal } from "../../desktop/src/shared/proposal";
 export { clockAt, updateStatus, type Row as UpdateRow, type Status } from "../../desktop/src/renderer/screens/updates/model";
 export { loadRun, resetFlow, startUpdate, useAuto, useFlow, useReady, useRun, type Auto, type Flow, type FlowDeps } from "../../desktop/src/renderer/screens/updates/flow";

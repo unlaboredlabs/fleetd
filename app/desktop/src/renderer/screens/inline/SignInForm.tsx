@@ -4,6 +4,7 @@ import { Eye, EyeOff, KeyRound, Lock } from "lucide-react";
 import { useRef, useState } from "react";
 import type { SignInField } from "../../../shared/contracts";
 import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../../shared/signInPicker";
+import { unquoted } from "../../../shared/hidden";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Checkbox, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
 import { boxesOf } from "../settings/claudeModel";
@@ -82,7 +83,7 @@ export function SignInForm(props: {
               <Exact text={props.domain} ltr />
             </InlineCode>
           </span>
-          “{marks(props.why)}”
+          “{marks(unquoted(props.why.trim()))}”
         </>
       }
       footer={picker && picker.step !== "code" ? (

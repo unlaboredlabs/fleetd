@@ -16,15 +16,32 @@ const TO: Readonly<Record<string, string>> = { to: "To", cc: "Cc", bcc: "Bcc", c
 const TITLES = ["subject", "title", "name"];
 const TEXTS = ["body", "text", "message", "content", "description", "comment"];
 const REST = 4;
+/** The most recipients shown by address; the rest are counted. */
+const PEOPLE = 10;
 
 const plain = (v: unknown): string | undefined => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
 
+/** A person or a list given as `{name, email}`: always with the address it goes to, never a name alone. */
+const person = (v: unknown): string | undefined => {
+  if (typeof v !== "object" || v === null) return undefined;
+  const { name, email, address } = v as Record<string, unknown>;
+  const at = plain(email) ?? plain(address);
+  return at === undefined ? undefined : typeof name === "string" && name.trim() !== "" ? `${name} <${at}>` : at;
+};
+
 /** A value in a few words: itself, a list's items, or the names of the things in it. */
 const words = (v: unknown): string | undefined => {
-  if (!Array.isArray(v)) return plain(v);
-  const items = v.map((x: unknown) => plain(x) ?? (typeof x === "object" && x !== null ? plain((x as Record<string, unknown>)["name"]) ?? plain((x as Record<string, unknown>)["path"]) : undefined));
+  if (!Array.isArray(v)) return plain(v) ?? person(v);
+  const named = (x: unknown) => (typeof x !== "object" || x === null || "email" in x || "address" in x ? undefined : plain((x as Record<string, unknown>)["name"]) ?? plain((x as Record<string, unknown>)["path"]));
+  const items = v.map((x: unknown) => plain(x) ?? person(x) ?? named(x));
   return items.length > 0 && items.every((x) => x !== undefined) ? items.join(", ") : undefined;
 };
+
+/** Short enough to stand on a line of the card. */
+const fits = (said: string | undefined): said is string => said !== undefined && said.length <= 120 && !said.includes("\n");
+
+/** A field's name as a tool has it: a sentence in its place is the bot's own words, and is counted instead. */
+const isName = (key: string): boolean => key.length <= 30 && /^[\p{L}\d]+(?:[ _-][\p{L}\d]+){0,2}$/u.test(key);
 
 export const readCall = (input: string): CallView => {
   let sent: unknown;
@@ -44,11 +61,16 @@ export const readCall = (input: string): CallView => {
   let more = 0;
   for (const [key, value] of fields) {
     if (key === title || key === text) continue;
-    const said = words(value);
     const word = Object.hasOwn(TO, key) ? TO[key] : undefined;
-    if (said === undefined || said.length > 120 || said.includes("\n")) more += 1;
-    else if (word !== undefined) to.push({ word, values: Array.isArray(value) ? value.map((x) => String(x)) : [said] });
-    else if (rest.length < REST) rest.push({ name: key, value: said });
+    if (word !== undefined) {
+      const all: readonly unknown[] = Array.isArray(value) ? value : [value];
+      const values = all.map((x) => plain(x) ?? person(x)).filter(fits).slice(0, PEOPLE);
+      if (values.length > 0) to.push({ word, values });
+      more += values.length === 0 ? 1 : all.length - values.length;
+      continue;
+    }
+    const said = words(value);
+    if (fits(said) && isName(key) && rest.length < REST) rest.push({ name: key, value: said });
     else more += 1;
   }
   const at = (name: string | undefined) => (name === undefined ? undefined : ((sent as Record<string, unknown>)[name] as string));
@@ -70,13 +92,14 @@ export const answerWords = (action: ToolAction): { readonly yes: string; readonl
             ? { yes: "Click it", no: "Don't click", not: "Not clicked" }
             : { yes: "Do it", no: "Don't", not: "Not done" };
 
-/** A final click on a site (`confirm_step`): the site and the button, read from what it runs with. */
-export const confirmStep = (p: ToolPreview): { readonly site: string; readonly button: string } => {
+/** A final click on a site (`confirm_step`), read from what it runs with: the site, the button, and what the bot says it does. */
+export const confirmStep = (p: ToolPreview): { readonly site: string; readonly button: string; readonly does: string } => {
   try {
-    const input = JSON.parse(p.input) as { site?: unknown; button?: unknown };
-    return { site: typeof input.site === "string" ? input.site : "", button: typeof input.button === "string" ? input.button : "" };
+    const input = JSON.parse(p.input) as Record<string, unknown>;
+    const said = (name: string) => (typeof input[name] === "string" ? input[name] : "");
+    return { site: said("site"), button: said("button"), does: said("does") };
   } catch {
-    return { site: "", button: p.title };
+    return { site: "", button: p.title, does: "" };
   }
 };
 

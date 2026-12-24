@@ -4,6 +4,7 @@
 // your reply. An archived project is in neither, unless a card of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
+import { sealKey } from "./claude";
 import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
@@ -100,16 +101,16 @@ const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: st
   return map;
 };
 
-/** Whether some secret has no field on the phone: a hub older than those gives no key to seal it with. */
-const onDesktop = (secrets: readonly HumanRequest[]): boolean => secrets.some((r) => r.secret?.sealTo === undefined);
+/** Whether some secret has no field on the phone: neither the workspace nor its machine gives a key to seal it with. */
+const onDesktop = (secrets: readonly HumanRequest[], machines: State["machines"] = []): boolean => secrets.some((r) => r.secret === undefined || sealKey(r.secret, machines) === undefined);
 
-const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): string | undefined => {
+const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, machines: State["machines"] | undefined): string | undefined => {
   const approvals = bucket?.approvals.length ?? 0;
   if (approvals > 0) return `${plural(approvals, "approval", "approvals")} waiting`;
   const signIns = bucket?.signIns.length ?? 0;
   if (signIns > 0) return `${plural(signIns, "sign-in", "sign-ins")} to fill in`;
   const secrets = bucket?.secrets ?? [];
-  if (secrets.length > 0) return `${plural(secrets.length, "secret", "secrets")} to enter${onDesktop(secrets) ? " on the desktop" : ""}`;
+  if (secrets.length > 0) return `${plural(secrets.length, "secret", "secrets")} to enter${onDesktop(secrets, machines) ? " on the desktop" : ""}`;
   return needsYou ? "Waiting for your reply" : undefined;
 };
 
@@ -127,13 +128,13 @@ const waitingAs = (w: Waiting): Waiting => {
 };
 
 /** What waits on you in a chat, as its row's line says it: the same order as wantFromBucket. */
-const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): Waiting | undefined => {
+const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, machines: State["machines"] | undefined): Waiting | undefined => {
   const first = (rs: readonly HumanRequest[], kind: Waiting["kind"], elsewhere = false): Waiting =>
     waitingAs({ kind, count: rs.length, what: rs[0] === undefined ? undefined : requestWhat(rs[0]), ...(elsewhere ? { elsewhere } : {}) });
   if (bucket !== undefined) {
     if (bucket.approvals.length > 0) return first(bucket.approvals, "approve");
     if (bucket.signIns.length > 0) return first(bucket.signIns, "signIn");
-    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", onDesktop(bucket.secrets));
+    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", onDesktop(bucket.secrets, machines));
   }
   return needsYou ? waitingAs({ kind: "reply", count: 1 }) : undefined;
 };
@@ -236,7 +237,7 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
-export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running">>): Lists | undefined => {
+export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running" | "machines">>): Lists | undefined => {
   if (s.projects === undefined) return undefined;
   const openByKey = indexOpenRequests(s.requests, s.me);
   const rows = Object.entries(s.projects)
@@ -249,8 +250,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         key,
         project,
         archived: isArchived(project),
-        want: wantFromBucket(bucket, needsMe),
-        waiting: waitingFromBucket(bucket, needsMe),
+        want: wantFromBucket(bucket, needsMe, s.machines),
+        waiting: waitingFromBucket(bucket, needsMe, s.machines),
         status: blocked ? "Blocked" : chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
         approvals: bucket?.approvals.length ?? 0,

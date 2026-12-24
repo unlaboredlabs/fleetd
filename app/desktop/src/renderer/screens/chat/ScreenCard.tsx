@@ -10,8 +10,8 @@ import { useState } from "react";
 import { Button, cx } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { Ask, Decide, Said } from "../inline/Ask";
-import { Exact, marks } from "../inline/Exact";
+import { Ask, Decide, Quote, Said } from "../inline/Ask";
+import { marks } from "../inline/Exact";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { setControl, useAskAgain } from "../sessions/live";
 import { isLive, type BrowserSession } from "../sessions/model";
@@ -73,7 +73,7 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
             isLeads(x) ? (
               <>{need} you in its {kind}</>
             ) : (
-              <>{need} you in the {kind} of <span className={g.account}><Exact text={x.agent.title} /></span></>
+              <>{need} you in the {kind} of <Quote text={x.agent.title} /></>
             )
           }
           bar={

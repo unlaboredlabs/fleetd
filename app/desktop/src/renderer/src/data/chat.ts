@@ -91,6 +91,15 @@ const without = <T>(map: Readonly<Record<string, T>>, key: string): Readonly<Rec
  */
 const endedHere = new WeakSet<ChatMessage>();
 
+/** The hub sends an ended request bare, without what it asked for: a card that stays keeps what it showed. */
+const asShown = (sent: ChatMessage, was: ChatMessage): ChatMessage => {
+  const m = sent.text === "" ? { ...sent, text: was.text } : sent;
+  if (m.vaultImport !== undefined && was.vaultImport !== undefined) return { ...m, vaultImport: { ...was.vaultImport, ...m.vaultImport, why: was.vaultImport.why, items: was.vaultImport.items } };
+  if (m.item === undefined || was.item === undefined) return m;
+  const { note: _, ...asked } = was.item;
+  return { ...m, item: { ...asked, ...m.item, ...("text" in was.item ? { text: was.item.text } : {}) } };
+};
+
 /**
  * Messages folded into a chat. A final message ends its stream. Past CHAT_KEEP (or what paging back has grown it to)
  * the oldest go; an older page is kept whole.
@@ -99,10 +108,12 @@ export const mergeMessages = (chat: Chat, incoming: readonly ChatMessage[], olde
   if (incoming.length === 0) return chat;
   const byId = new Map(chat.messages.map((m) => [m.messageId, m]));
   let streams = chat.streams;
-  for (const m of incoming) {
-    const current = byId.get(m.messageId);
+  for (const sent of incoming) {
+    const current = byId.get(sent.messageId);
+    const here = current !== undefined && (sent.item ?? sent.vaultImport) !== undefined && ((current.item ?? current.vaultImport)?.state === "open" || endedHere.has(current));
+    const m = here && (sent.item ?? sent.vaultImport)?.state !== "open" ? asShown(sent, current) : sent;
     if (current === undefined || newer(m, current)) byId.set(m.messageId, m);
-    if (current !== undefined && (m.item ?? m.vaultImport) !== undefined && ((current.item ?? current.vaultImport)?.state === "open" || endedHere.has(current))) endedHere.add(m);
+    if (here) endedHere.add(m);
     const kept = byId.get(m.messageId);
     const streamed = streams[m.messageId];
     // A final message ends its stream; a streaming copy with more text than streamed so far replaces it.

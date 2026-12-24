@@ -333,6 +333,13 @@ describe("chatList indexing and preview cache", () => {
       }, noPrefs, "all", [])?.[0];
     expect(row()?.want).toBe("1 secret to enter on the desktop");
     expect(row("hub-box-key")?.want).toBe("1 secret to enter");
+    const keyed = chatList({
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: "2026-12-01T10:00:00.000Z", tags: [], boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" }],
+      projects: { "m1/shop": proj("shop", "Shop") },
+      requests: [{ ...asked("s1"), kind: "secret", secret: { key: "cdn.token", sink: "env:devbox:/srv/.env" } }],
+    }, noPrefs, "all", [])?.[0];
+    expect(keyed?.want).toBe("1 secret to enter");
   });
 });
 

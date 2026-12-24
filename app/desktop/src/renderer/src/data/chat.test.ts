@@ -55,6 +55,29 @@ describe("chat messages", () => {
     expect(chatItems(applyHistory(emptyChat, page([ask(2, "denied", later), msg(3)]), "latest"), []).map((i) => i.id)).toEqual(["m3"]);
   });
 
+  it("keeps what a request asked for when the hub sends its answer bare, as it does for a long one", () => {
+    const later = { updatedAt: "2026-10-19T10:05:00.000Z", text: "" };
+    const base = { kind: "command_approval", requestId: "Q1", machineId: "devbox" };
+    const permission = { toolName: "Bash", summary: "make deploy", input: { command: "make deploy\nmake check" } };
+    const items = [{ ref: "op://Work/Stripe", kind: "login", title: "Stripe" }];
+    const open = [
+      msg(1, { text: "", item: { ...base, state: "open", note: "not run: the node was offline", permission } as unknown as NonNullable<ChatMessage["item"]> }),
+      msg(2, { text: "", item: { kind: "secret_request", requestId: "Q2", name: "KEY", sink: "env:shop", text: "To publish the release", state: "open" } as unknown as NonNullable<ChatMessage["item"]> }),
+      msg(3, { text: "", vaultImport: { proposalId: "V1", scope: "hub", state: "open", why: "For the shop", items } as unknown as NonNullable<ChatMessage["vaultImport"]> }),
+    ];
+    const chat = mergeMessages(applyHistory(emptyChat, page(open), "latest"), [
+      msg(1, { ...later, item: { ...base, state: "denied" } as unknown as NonNullable<ChatMessage["item"]> }),
+      msg(2, { ...later, item: { kind: "secret_request", requestId: "Q2", name: "KEY", sink: "env:shop", text: "", state: "withdrawn" } as unknown as NonNullable<ChatMessage["item"]> }),
+      msg(3, { ...later, vaultImport: { proposalId: "V1", scope: "hub", state: "dismissed", why: "", items: [] } as unknown as NonNullable<ChatMessage["vaultImport"]> }),
+    ]);
+    expect(chatItems(chat, []).map((i) => i.id)).toEqual(["m1", "m2", "m3"]);
+    expect(chat.messages.map((m) => m.item ?? m.vaultImport)).toEqual([
+      { ...base, state: "denied", permission },
+      { kind: "secret_request", requestId: "Q2", name: "KEY", sink: "env:shop", text: "To publish the release", state: "withdrawn" },
+      { proposalId: "V1", scope: "hub", state: "dismissed", why: "For the shop", items },
+    ]);
+  });
+
   it("streams by offset: a repeat or overlap adds only what's new, a jump past the end is a gap, the final ends it", () => {
     let chat = applyHistory(emptyChat, page([msg(1, { state: "streaming", text: "" })]), "latest");
     chat = applyDelta(chat, delta("m1", 0, "Hel"), NOW);

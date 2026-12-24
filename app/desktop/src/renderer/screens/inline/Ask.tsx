@@ -4,7 +4,8 @@
 import { ChevronRight, CreditCard, Globe, KeyRound, MousePointerClick, PenLine, Send, ShieldAlert, Terminal, UserPlus, Vault, type LucideIcon } from "lucide-react";
 import type { ReactNode, Ref } from "react";
 import { cx } from "../../ui";
-import { marks } from "./Exact";
+import { unquoted } from "../../../shared/hidden";
+import { Exact, marks } from "./Exact";
 import s from "./Ask.module.css";
 import g from "./GoogleAsk.module.css";
 
@@ -47,7 +48,7 @@ const TITLE_MAX = 150;
  * its first sentence over the rest.
  */
 export function Said({ text, draw }: { text: string; draw: (text: string) => ReactNode }) {
-  const all = text.trim();
+  const all = unquoted(text.trim());
   const end = all.length <= TITLE_MAX ? -1 : all.search(/[.!?]\s/u) + 1;
   if (end <= 0) return <h4 className={cx(s.title, all.length > TITLE_MAX * 2 && s.long)}>“{draw(all)}”</h4>;
   return (
@@ -55,6 +56,15 @@ export function Said({ text, draw }: { text: string; draw: (text: string) => Rea
       <h4 className={s.title}>“{draw(all.slice(0, end))}</h4>
       <p className={g.large}>{draw(all.slice(end).trim())}”</p>
     </>
+  );
+}
+
+/** A name the bot gave a thing, inside fleetd's own sentence: in quotation marks too. */
+export function Quote({ text }: { text: string }) {
+  return (
+    <span className={g.account} data-sent="">
+      “<Exact text={unquoted(text)} />”
+    </span>
   );
 }
 

@@ -6,17 +6,17 @@
 // fills it into the agent's page and, saved, keeps the login in the team vault for that site. It never enters the chat.
 // Dismiss ends it for good with nothing filled (sign_in_dismiss), and the agent that asked carries on without it.
 import { getRandomBytes } from "expo-crypto";
-import { type ComponentRef, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { Alert, Keyboard, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
-import { boxesOf, sealEach } from "../claude";
-import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInField, type SignInPicker } from "../desktop";
+import { boxesOf, sealEach, sealKey } from "../claude";
+import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInField, type SignInPicker, unquoted } from "../desktop";
 import { shallowEqual, useHubSelect, useSession } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { Button } from "../ui/Button";
 import type { Pictured } from "../ui/Avatar";
 import { Exact } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
-import { Address, Answers, AskHead, AskSheet, Fact, Name, Said, styles as ask } from "./AskSheet";
+import { Address, Answers, AskHead, AskSheet, Fact, Name, Quote, Said, styles as ask } from "./AskSheet";
 import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
 import { ListRow, ListSection } from "../ui/List";
@@ -97,7 +97,7 @@ export function SignInCard({ item, who, picture, at }: { item: SecretRequestItem
   return (
     <View style={ask.ask}>
       <AskHead who={who} picture={picture} at={at}>
-        {code ? <>needs the code <Name text={input.site.name} /> sent you</> : <>needs you to sign in to <Name text={input.site.name} /></>}
+        {code ? <>needs the code <Quote text={input.site.name} /> sent you</> : <>needs you to sign in to <Quote text={input.site.name} /></>}
       </AskHead>
       <AskSheet quiet={settled !== undefined} bar={<Address domain={input.site.domain} />}>
         <Said text={input.why} />
@@ -107,14 +107,14 @@ export function SignInCard({ item, who, picture, at }: { item: SecretRequestItem
         <Button label="Dismiss" kind="tinted" size="large" grow busy={dismissing} onPress={() => void dismiss()} />
         <Button label={code ? "Enter code" : "Sign in"} size="large" grow disabled={sealTo === undefined || dismissing} onPress={openForm} />
       </Answers>
-      <SignInSheet visible={open} title={input.label} domain={input.site.domain} why={input.why} asks={signInAsks(signIn.fields)} code={code} onClose={() => setOpen(false)} onDismissed={() => filled.current !== undefined && setDone(filled.current)} onSubmit={submit} />
+      <SignInSheet visible={open} settled={settled !== undefined} title={`${code ? "Code for" : "Sign in to"} “${unquoted(input.site.name)}”`} domain={input.site.domain} why={input.why} asks={signInAsks(signIn.fields)} code={code} onClose={() => setOpen(false)} onDismissed={() => filled.current !== undefined && setDone(filled.current)} onSubmit={submit} />
     </View>
   );
 }
 
 /**
  * A secret an agent needs, or one field of a site's (request_secure_input). What is typed is sealed here to the
- * workspace's own key and goes with secret_submit; the field is emptied once it is sent, or as the card goes.
+ * workspace's own key (or its machine's, where the request names none) and goes with secret_submit; the field is emptied once it is sent, or as the card goes.
  */
 export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem } & Asker) {
   const t = useTheme();
@@ -126,7 +126,17 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   const [busy, setBusy] = useState<"save" | "skip">();
   const [done, setDone] = useState<string>();
   const settled = done ?? (item.state === "stored" ? (input === undefined ? "Saved" : "Filled in") : (withdrawnOutcome(item.state, item.by, "Skipped") ?? (open === true ? undefined : "Answered")));
-  const { sealTo } = item;
+  // Answered here or elsewhere, or withdrawn: what was typed goes.
+  const over = settled !== undefined;
+  useEffect(() => {
+    if (over) setValue("");
+  }, [over]);
+  const sealTo = useHubSelect((s) => sealKey(item, s.machines));
+  const [, sinkKind, machineId, order] = /^(\w+):([^:]+):(.*)$/u.exec(item.sink) ?? [];
+  const machine = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
+  // Kept with one order's variables: its agents get it, and it goes when the order closes.
+  const orderTitle = useHubSelect((s) => (sinkKind === "order" ? s.orders.find((o) => o.workstreamId === order)?.title : undefined));
+  const name = item.envName ?? (sinkKind === "order" ? item.name : undefined);
   const send = async () => {
     const sealed = sealTo === undefined ? undefined : sealEach(value, [{ machineId: "workspace", boxPubKey: sealTo }], getRandomBytes)[0]?.sealed;
     if (sealed === undefined || value === "" || busy !== undefined) return;
@@ -161,14 +171,16 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   return (
     <View style={ask.ask}>
       <AskHead who={who} picture={picture} at={at}>
-        {input === undefined ? "needs a secret" : <>needs your {input.label} for <Name text={input.site.name} /></>}
+        {input === undefined ? <>needs a secret{machine === undefined ? null : <> on <Name text={machine} /></>}</> : <>needs your <Quote text={input.label} /> for <Quote text={input.site.name} /></>}
       </AskHead>
       <AskSheet
         quiet={settled !== undefined}
         bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
         foot={
           <View style={[styles.foot, { backgroundColor: t.fillQuiet }]}>
-            {input !== undefined ? null : (
+            {input !== undefined ? null : sinkKind === "order" ? (
+              <Fact>For the agents of {orderTitle === undefined ? "one order" : <Quote text={orderTitle} />}, until it closes</Fact>
+            ) : (
               <Text style={[ask.mono, { color: t.secondary }]}>
                 <Exact text={path ?? item.name} ltr />
               </Text>
@@ -177,17 +189,17 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
               <Fact>Enter it in the desktop app</Fact>
             ) : (
               <View style={styles.entry}>
-                {input !== undefined || item.envName === undefined ? null : (
+                {input !== undefined || name === undefined ? null : (
                   <Text style={[ask.mono, { color: t.label }]}>
-                    <Exact text={`${item.envName}=`} ltr />
+                    <Exact text={`${name}=`} ltr />
                   </Text>
                 )}
                 <TextInput
                   style={[type.body, styles.secret, { color: t.label }]}
-                  value={value}
+                  value={over ? "" : value}
                   onChangeText={setValue}
-                  editable={settled === undefined && busy === undefined}
-                  placeholder={settled === undefined ? (input === undefined ? "Paste it here" : input.label) : item.state === "withdrawn" || settled === "Skipped" ? "" : GIVEN}
+                  editable={!over && busy === undefined}
+                  placeholder={!over ? (input === undefined ? "Paste it here" : "Type it here") : item.state === "stored" || (done !== undefined && done !== "Skipped") ? GIVEN : ""}
                   placeholderTextColor={t.secondary}
                   accessibilityLabel={input === undefined ? "Secret value" : input.label}
                   secureTextEntry
@@ -217,6 +229,8 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
 /** The form, as an iOS sheet: the fields, the vault switch, Submit. Closed, what was typed goes with it. */
 function SignInSheet(props: {
   visible: boolean;
+  /** Answered or withdrawn elsewhere: it closes, and what was typed goes. */
+  settled: boolean;
   title: string;
   domain: string;
   why: string;
@@ -254,6 +268,9 @@ function SignInSheet(props: {
     setProblem(undefined);
     setTimeout(props.onClose, CLEAR_MS);
   };
+  useEffect(() => {
+    if (props.settled && props.visible && !busy) close();
+  }, [props.settled, props.visible, busy]);
   const send = async (picked?: PickedSignIn) => {
     if ((!picked && !ready) || busy) return;
     haptics.tap();

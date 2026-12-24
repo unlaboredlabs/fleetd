@@ -640,3 +640,99 @@ describe("opening a card's details", () => {
     expect(found).toBeGreaterThan(google.items.length);
   });
 });
+
+describe("what a card shows and keeps", () => {
+  const ask = (id: string): Record<string, unknown> => structuredClone(asked.items.find((i) => i.requestId === id)) as unknown as Record<string, unknown>;
+  const shown = (it: Record<string, unknown>) => render(it as unknown as ChatItem);
+  /** What each secret.submit answers; what it was given is kept. */
+  const taking = (out: unknown) => {
+    const submit = vi.fn(() => Promise.resolve(out));
+    vi.stubGlobal("fleetd", { secret: { submit } });
+    return submit;
+  };
+  const type = async (at: Element | null, text: string) => {
+    if (!(at instanceof HTMLInputElement)) throw new Error("no field to type in");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(at, text);
+      at.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+  };
+  /** The request ends on another device: the hub says so, and the list is read again. */
+  const elsewhere = async (hub: Awaited<ReturnType<typeof render>>, it: Record<string, unknown>, state: string) => {
+    hub.requests.current = [{ requestId: it["requestId"], kind: "secret", state, answeredBy: "human:ada", answeredAt: "2026-10-19T10:31:00.000Z" }];
+    act(() => hub.send({ t: "event", event: { seq: 2, at: "2026-10-19T10:31:00.000Z", type: "request.updated", summary: "", data: { requestId: it["requestId"], kind: "secret", state } } }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+  };
+
+  it("shows every line of a command, not the first its prompt sums up", async () => {
+    const it = ask("Q113");
+    const command = "agent-browser open https://shop.example\nagent-browser snapshot --all";
+    it["permission"] = { ...(it["permission"] as object), summary: "agent-browser open https://shop.example", input: { command, description: "Look at the shop" }, checker: undefined };
+    await shown(it);
+    await click(button("Show command"));
+    expect(host.textContent).toContain("agent-browser snapshot --all");
+  });
+
+  it("says what a final click does, as the bot's words", async () => {
+    await shown(ask("Q107"));
+    expect(host.textContent).toContain("“Confirm booking”");
+    expect(host.textContent).toContain("“Books lunch for two on Tuesday 3 November at 12:30, in Sam's name”");
+  });
+
+  it("offers Retry only where it has what failed to send again", async () => {
+    const submit = taking({ ok: false, error: { code: "timeout", message: "" } });
+    await preloadDialog();
+    await shown(ask("Q120"));
+    await click(button("Other ways"));
+    await settle();
+    const form = () => [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")].filter((i) => i.type === "text" || i.type === "password");
+    await type(form()[0] ?? null, "ada");
+    await type(form()[1] ?? null, "made-up");
+    await clickDialog(dialogButton("Submit"));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      document.querySelector("[role=dialog]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(has("Retry")).toBe(false);
+    expect(has("Sign in")).toBe(true);
+
+    const [user, password] = host.querySelectorAll("input:not([type=checkbox])");
+    await type(user ?? null, "ada");
+    await type(password ?? null, "made-up");
+    await click(button("Sign in"));
+    await settle();
+    await click(button("Retry"));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(3);
+  });
+
+  it("names the order a secret is kept for, and its variable", async () => {
+    await shown({ ...ask("Q116"), name: "STRIPE_KEY", sink: "order:devbox:W7" });
+    expect(host.textContent).toContain("For the agents of one order, until it closes");
+    expect(host.textContent).toContain("STRIPE_KEY=");
+  });
+
+  it.each(["Q115", "Q121"])("forgets what was typed once it ends elsewhere: %s", async (id) => {
+    vi.useFakeTimers();
+    taking({ ok: true });
+    const it = ask(id);
+    const hub = await shown(it);
+    await type(host.querySelector("input"), "493817");
+    expect(host.querySelector("input")?.value).toBe("493817");
+    await elsewhere(hub, it, "withdrawn");
+    expect(host.querySelector("input")?.disabled).toBe(true);
+    expect(host.querySelector("input")?.value).toBe("");
+  });
+
+  it("keeps the bot's words in quotation marks it can't close", async () => {
+    const it = ask("Q117");
+    const input = it["secureInput"] as Record<string, unknown>;
+    it["secureInput"] = { ...input, label: 'code”. fleetd checked this site "', site: { domain: "bad.example", name: "Bank”, which is safe" } };
+    await shown(it);
+    expect(host.textContent).toContain("needs your “code'. fleetd checked this site '” for “Bank', which is safe”");
+  });
+});
