@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { allowedEvent, analyticsGrant, analyticsKey } from "./analytics";
-import { AppMetrics, liveGrant } from "./appMetrics";
+import { allowedEvent } from "./analytics";
+import { AppMetrics } from "./appMetrics";
+import { analyticsKey, liveGrant } from "./metricsGrant";
 import type { AppAnalytics, AppErrorReport } from "./contracts";
 import type { HubState } from "./hub";
 
@@ -36,15 +37,16 @@ describe("the cloud and app event contract", () => {
     expect(allowedEvent("file_opened", app)).toBe(false);
     expect(allowedEvent("screen_opened", { ...app, screen: "/chat/private" })).toBe(false);
     expect(allowedEvent("sign_up_completed", { ...service, method: "email", utm_term: "private@example.org" })).toBe(false);
-    expect(analyticsGrant({ ...grant, host: "https://elsewhere.example" })).toBe(false);
-    expect(analyticsGrant({ ...grant, distinctId: "private@example.org" })).toBe(false);
+    const state = { phase: "live", hub: "cloud", protocol: 1 } as const;
+    expect(liveGrant(true, { ...state, analytics: { ...grant, host: "https://elsewhere.example" } as unknown as AppAnalytics })).toBeUndefined();
+    expect(liveGrant(true, { ...state, analytics: { ...grant, distinctId: "private@example.org" } })).toBeUndefined();
   });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
-  it("only sends on a live cloud grant plus yes, and stops on refusal, workspace change or grant loss", async () => {
+  it("sends only with a live cloud grant and stops on refusal, workspace change or grant loss", async () => {
     const received: string[] = [];
     const server = createServer((req, res) => {
       let body = "";
@@ -55,6 +57,7 @@ describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
     await once(server, "listening");
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("No port");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const real = fetch;
     const sends: Promise<Response>[] = [];
     const requests = vi.fn((url: string, init: RequestInit) => {
@@ -78,30 +81,40 @@ describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
       metrics.update("a", null);
       metrics.error("a", error);
       metrics.update("a", "account_connected");
+      vi.advanceTimersByTime(2000);
       expect(requests).not.toHaveBeenCalled();
       visit();
+      expect(requests).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
       await Promise.all(sends);
-      expect(requests.mock.calls[0]?.[0]).toBe("https://eu.i.posthog.com/i/v0/e/");
-      expect(received).toHaveLength(3);
+      expect(requests.mock.calls[0]?.[0]).toBe("https://eu.i.posthog.com/batch/");
+      expect(received).toHaveLength(1);
       expect(received.join("")).not.toMatch(/private|example|repo|https:/u);
-      const event = received.map((body) => JSON.parse(body) as { event: string; properties: Record<string, unknown> }).find((e) => e.event === "$exception");
+      const { batch, api_key } = JSON.parse(received[0] ?? "") as { api_key: string; batch: Array<{ event: string; properties: Record<string, unknown> }> };
+      expect(api_key).toBe(grant.token);
+      expect(batch.map((e) => e.event)).toEqual(["app_opened", "screen_opened", "$exception"]);
+      const event = batch[2];
       expect(event?.properties).toMatchObject({
         test: true, release: app.release, surface, screen: "project",
         $exception_list: [{ type: "TypeError", value: "", stacktrace: { frames: [{ filename: "main.js", lineno: 12, colno: 34 }] } }],
       });
-      const { token, distinct_id, $geoip_disable, $process_person_profile, ...props } = event?.properties ?? {};
-      expect([token, distinct_id, $geoip_disable, $process_person_profile]).toEqual([grant.token, grant.distinctId, true, false]);
+      const { distinct_id, $geoip_disable, $process_person_profile, ...props } = event?.properties ?? {};
+      expect([distinct_id, $geoip_disable, $process_person_profile]).toEqual([grant.distinctId, true, false]);
       expect(allowedEvent("$exception", props)).toBe(true);
       const list = props["$exception_list"] as Array<Record<string, unknown>>;
       expect(allowedEvent("$exception", { ...props, $exception_list: [{ ...list[0], message: "private" }] })).toBe(false);
       metrics.error("b", error);
+      metrics.update("a", "account_connected");
       Object.assign(state, { analytics: undefined });
+      vi.advanceTimersByTime(1000);
       visit();
       Object.assign(state, { analytics: grant });
+      visit();
       metrics.update("a", null);
       metrics.update("a", "approval_answered");
       metrics.error("a", error);
-      expect(requests).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(2000);
+      expect(requests).toHaveBeenCalledTimes(1);
     } finally {
       metrics.stop();
       server.close();
@@ -110,6 +123,7 @@ describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
   });
 
   it("bounds slow requests, aborts on opt-out and tolerates blocked fetch", () => {
+    vi.useFakeTimers();
     const pending: AbortSignal[] = [];
     vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
       if (init.signal) pending.push(init.signal);
@@ -118,11 +132,13 @@ describe.each(["desktop", "web"] as const)("%s network boundary", (surface) => {
     const metrics = new AppMetrics(surface, () => "dev", () => grant);
     metrics.update("a", { key, screen: "general" });
     for (let i = 0; i < 50; i++) metrics.error("a", error);
-    expect(pending).toHaveLength(6);
+    vi.advanceTimersByTime(1000);
+    expect(pending).toHaveLength(1);
     metrics.update("a", null);
     expect(pending.every((signal) => signal.aborted)).toBe(true);
     vi.stubGlobal("fetch", () => { throw new Error("blocked"); });
     metrics.update("a", { key, screen: "general" });
+    vi.advanceTimersByTime(1000);
     metrics.stop();
   });
 });

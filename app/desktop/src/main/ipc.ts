@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
-import { AppMetrics, liveGrant } from "../shared/appMetrics";
+import { AppMetrics } from "../shared/appMetrics";
+import { liveGrant } from "../shared/metricsGrant";
 import { IPC, type InvokeChannel } from "../shared/channels";
 import type { AppLog } from "./applog";
 import { artifactFrames } from "./artifactFrames";

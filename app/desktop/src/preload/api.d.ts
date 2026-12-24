@@ -1,4 +1,4 @@
-import type { MetricsAction } from "../shared/appMetrics";
+import type { MetricsAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";

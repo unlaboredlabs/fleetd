@@ -1,6 +1,5 @@
 // Also exported as fleetd/apps/analytics. Check the entire JSON event before adding PostHog's
 // transport fields (token, distinct_id, session and timestamp). No arbitrary property bags.
-import type { AppAnalytics } from "./contracts/contracts";
 
 type Rule = (value: unknown) => boolean;
 type Fields = Readonly<Record<string, Rule>>;
@@ -18,14 +17,6 @@ const object = (fields: Fields): Rule => (v) => {
 
 const uuid = pattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
 const flags = { test: optional(flag), internal: optional(flag) };
-const grant = object({
-  ...flags, host: oneOf("https://eu.i.posthog.com"), token: pattern(/^phc_[a-zA-Z0-9]{16,100}$/u),
-  distinctId: uuid, workspaceId: uuid,
-});
-
-export const analyticsGrant = (v: unknown): v is AppAnalytics => grant(v);
-export const analyticsKey = (a: AppAnalytics): string => `fleetd.analytics.${a.distinctId}.${a.workspaceId}`;
-
 const tag = optional(pattern(/^[a-z0-9._-]{1,64}$/u));
 const source = { utm_source: tag, utm_medium: tag, utm_campaign: tag, utm_content: tag, utm_term: tag, $referring_domain: tag };
 const plan = oneOf("solo", "team", "scale");

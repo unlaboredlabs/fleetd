@@ -12,7 +12,8 @@
 //   desktop-only         pairing, Set up this Mac, This computer, the tray, the app's update, folder pickers, GitHub's
 //                        sign-in through 127.0.0.1: answered as needing the desktop app, and hidden by the screens
 //                        (renderer/src/web.ts)
-import { AppMetrics, liveGrant } from "../shared/appMetrics";
+import type { AppMetrics } from "../shared/appMetrics";
+import { liveGrant } from "../shared/metricsGrant";
 import type { FleetdApi } from "../preload/api";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
 import { fromBase64 } from "../shared/base64";
@@ -203,10 +204,12 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
 
   // The page's errors, for the person's own workspace as the desktop's go to theirs (shared/errorReport.ts): the one the
   // screen names, else the first.
-  const metrics = new AppMetrics("web", () => deps.version, (id) => liveGrant(teams.has(id), hubs.get(id)?.state));
+  // Only an eligible screen after first paint needs the sender. A late import cannot undo an opt-out.
+  let metrics: AppMetrics | undefined;
+  let generation = 0;
   const reports = new ErrorReports((id, errors) => {
     const to = id !== null && hubs.has(id) ? id : hubs.keys().next().value;
-    if (to !== undefined) for (const error of errors) metrics.error(to, error);
+    if (to !== undefined) for (const error of errors) metrics?.error(to, error);
     return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
   });
 
@@ -646,7 +649,17 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       },
       setTheme: () => Promise.resolve(),
       linkHandler: () => Promise.resolve(linkHandler),
-      metrics: (hub, action) => metrics.update(hub, action),
+      metrics: (hub, action) => {
+        if (action === null) generation++;
+        if (metrics) return metrics.update(hub, action);
+        if (!action || typeof action === "string") return;
+        const started = generation;
+        void import("../shared/appMetrics").then(({ AppMetrics }) => {
+          if (started !== generation) return;
+          metrics ??= new AppMetrics("web", () => deps.version, (id) => liveGrant(teams.has(id), hubs.get(id)?.state));
+          metrics.update(hub, action);
+        }).catch(() => undefined);
+      },
       presence: () => Promise.resolve(false),
       setMenuState: () => Promise.resolve(),
       logError: (report) => {
