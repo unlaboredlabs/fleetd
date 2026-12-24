@@ -30,11 +30,9 @@ To a small program with the shipped profile, stripped, Linux x86-64, in bytes. M
 | --- | ---: | --- |
 | `rustls`, `ring`, `rustls-platform-verifier` | 928,000 | TLS 1.3, held against the system's certificates; `ring` also does the hashes, random bytes and update signatures |
 | `rustls`'s `tls12` | 45,000 | a self-hosted hub behind a proxy that has only TLS 1.2 |
-| `miniz_oxide` | 41,000 | the hub's compression, both ways |
+| `miniz_oxide` | 44,000 | the hub's compression, both ways |
 | `rustix` | 7,600 | `poll`, and reads into memory that needs no zeroing; Rune has it already |
 | `security-framework` | macOS only | the keychain; already there through the verifier |
-
-`miniz_oxide` alone is built at `opt-level = 3`: that halves the time a streamed piece takes and adds no size.
 
 ## Run it
 
