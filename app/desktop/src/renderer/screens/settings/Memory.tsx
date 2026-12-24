@@ -13,6 +13,7 @@ import { Button, ContextMenu, ContextMenuItem, cx, Field, Input, Text, Textarea,
 import { useActable, useToolQuery } from "../../src/data/react";
 import { projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
+import { NOT_SAVED, useKept, useKeptText, useUnsaved } from "./kept";
 import {
   authorWord,
   capState,
@@ -45,6 +46,9 @@ interface ProjectFiles {
 /** Which file a write goes to: memory_set's input without the text. */
 type Target = Omit<MemorySetInput, "text">;
 
+/** Where what you typed over a file is kept (kept.ts). */
+const keptKey = (t: Target): string => `memory/${t.projectRef ? scopeKey({ kind: "project", ref: t.projectRef }) : "user"}/${fileName(t)}`;
+
 /** Memory, on a project's Memory: the project's own files. Yours is on You › Your memory. */
 export function Memory({ project }: { project: Scope | null }) {
   const live = useLive();
@@ -56,6 +60,7 @@ export function Memory({ project }: { project: Scope | null }) {
   const read = useToolQuery("memory_get", ref ? { projectRef: ref } : {}, { enabled: live });
   const hubCall = useHubCall();
   const refetch = useRefetch();
+  const unsaved = useUnsaved();
 
   const save = (input: MemorySetInput) => hubCall("memory_set", input).then(() => refetch(["memory_get"]));
   // A file's text as the hub has it now, not as last shown: what an undo puts its entry back into.
@@ -82,12 +87,14 @@ export function Memory({ project }: { project: Scope | null }) {
   const total = ref && d?.files ? projectCapState(files, null, d.projectCap ?? 0) : null;
   const group = (f: MemoryFile, target: Target, project: ProjectFiles, bare: boolean) => (
     <MemoryGroup
-      key={`${target.projectRef ? scopeKey({ kind: "project", ref: target.projectRef }) : "user"}/${fileName(target)}`}
+      key={keptKey(target)}
+      kept={keptKey(target)}
       label={f.topic ?? "Always on"}
       help={f.topic ? "Read when needed." : "Always read."}
       name={fileName(target)}
       file={f}
-      query={query}
+      // A topic's own page shows all of it: the search that led there is not on it.
+      query={bare ? "" : query}
       project={project}
       onSave={(text) => save({ ...target, text })}
       reread={() => reread(target)}
@@ -136,6 +143,7 @@ export function Memory({ project }: { project: Scope | null }) {
                   name={topic}
                   label={topic}
                   meta={searching ? plural(found, "match", "matches") : plural(count, "line")}
+                  state={unsaved(keptKey(projectTarget(ref, f))) ? NOT_SAVED : undefined}
                   open={{ onClick: () => setOpened(topic) }}
                   data={{ "data-memory-topic": topic }}
                 />
@@ -183,6 +191,7 @@ export function YourMemory() {
   const read = useToolQuery("memory_get", {}, { enabled: live });
   const hubCall = useHubCall();
   const refetch = useRefetch();
+  const unsaved = useUnsaved();
   const [query, setQuery] = useState("");
   // The topic open as its own page in this one's place (ListDetail.tsx).
   const [opened, setOpened] = useState<string | null>(null);
@@ -222,6 +231,7 @@ export function YourMemory() {
         </SettingsSection>
       ) : null}
       <MemoryGroup
+        kept={keptKey({ scope: "user" })}
         bare
         label="Your memory"
         help=""
@@ -245,6 +255,7 @@ export function YourMemory() {
                   name={topic}
                   label={topic}
                   {...(searching ? { meta: plural(found, "match", "matches") } : {})}
+                  state={unsaved(keptKey({ scope: "user", topic })) ? NOT_SAVED : undefined}
                   open={{ onClick: () => setOpened(topic) }}
                   data={{ "data-memory-topic": topic }}
                 />
@@ -268,12 +279,14 @@ export function YourMemory() {
                 screen: "settings.your-memory.topic",
                 children: (
                   <MemoryGroup
+                    key={opened}
+                    kept={keptKey({ scope: "user", topic: opened })}
                     bare
                     label={opened}
                     help=""
                     name={`${opened}.md`}
                     file={openedFile}
-                    query={query}
+                    query=""
                     onSave={(text) => hubCall("memory_set", { scope: "user", topic: opened, text }).then(() => refetch(["memory_get"]))}
                     reread={() => hubCall("memory_get", {}).then((now) => now.userFiles?.find((u) => u.topic === opened)?.text ?? "")}
                     deletable
@@ -345,6 +358,8 @@ function firstEntries(lines: ReadonlyArray<MemoryLine>, n: number): MemoryLine[]
 
 /** One file: its entries as cards under a search, or the whole text to edit. */
 function MemoryGroup(props: {
+  /** The key what you typed here is kept under until it is saved. */
+  kept: string;
   label: string;
   help: string;
   name: string;
@@ -365,7 +380,15 @@ function MemoryGroup(props: {
   search?: ReactNode;
 }) {
   const { file, name } = props;
-  const [asText, setAsText] = useState(false);
+  // What you typed and haven't saved: over the whole file, and over each line.
+  const [whole] = useKept<Draft>(props.kept);
+  const [typed, setTyped] = useKept<ReadonlyArray<TypedLine>>(`${props.kept}#lines`);
+  const typeLine = (line: MemoryLine, text: string | null) =>
+    setTyped((was) => {
+      const next = [...(was ?? []).filter((x) => x.line.raw !== line.raw), ...(text === null ? [] : [{ line, text }])];
+      return next.length === 0 ? null : next;
+    });
+  const [asText, setAsText] = useState(whole !== null);
   // Lines deleted from this text, hidden until the hub's newer text arrives.
   const [gone, setGone] = useState<{ text: string; raws: ReadonlyArray<string> }>({ text: "", raws: [] });
   const text = file?.text ?? "";
@@ -373,12 +396,15 @@ function MemoryGroup(props: {
     (l) => !(gone.text === text && gone.raws.includes(l.raw)),
   );
   const searching = props.query.trim() !== "";
-  const [all, setAll] = useState(false);
+  // A line you left half edited may be past the fold.
+  const [all, setAll] = useState(typed !== null);
   const matched = searching ? lines.filter((l) => l.kind === "entry" && lineMatches(l, props.query)) : lines;
   // A long file shows its first entries and how many more there are; a search shows every match.
   const entries = matched.filter((l) => l.kind === "entry").length;
   const folds = !searching && entries > FOLD + 2;
   const shown = folds && !all ? firstEntries(matched, FOLD) : matched;
+  // Lines you were editing that are no longer in the file: what you typed stays, to copy or cancel.
+  const strays = file === undefined ? [] : (typed ?? []).filter((x) => !lines.some((l) => l.raw === x.line.raw)).map((x) => x.line);
 
   // The project's cap is checked with this file's new text in place of its old.
   // A person's own memory is never refused for size (a tidy trims it), so its cap never blocks a save.
@@ -392,14 +418,26 @@ function MemoryGroup(props: {
   // the lead added since the last read stays.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const write = (change: (now: string) => string): Promise<void> => {
-    const run = queue.current.then(async () => {
+    return inTurn(async () => {
       const now = await props.reread();
       const next = change(now);
       if (next !== now) await props.onSave(next);
     });
+  };
+  const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(work);
     queue.current = run.catch(() => undefined);
     return run;
   };
+  // The whole file as typed, in turn with the cards' writes, but never over a change made since it was opened: that
+  // answers the file as it is now, with nothing written.
+  const writeWhole = (draft: Draft): Promise<string | null> =>
+    inTurn(async () => {
+      const now = await props.reread();
+      if (now !== draft.from && now !== draft.text) return now;
+      await props.onSave(draft.text);
+      return null;
+    });
 
   const undo = (line: MemoryLine, key: string) =>
     write((now) => restoreLine(now, line)).then(
@@ -442,24 +480,24 @@ function MemoryGroup(props: {
     >
       {asText ? (
         <FileEditor
+          kept={props.kept}
           label={`All of ${name}`}
           file={file}
           {...(props.project ? { project: props.project } : {})}
-          // The whole file as typed, in turn with the cards' writes.
-          onSave={(whole) => write(() => whole)}
+          onSave={writeWhole}
           {...(props.deletable ? { onDelete: () => write(() => "") } : {})}
         />
       ) : (
         <>
           {file === undefined ? (
             <GroupNote>Loading…</GroupNote>
-          ) : lines.length === 0 ? (
+          ) : lines.length + strays.length === 0 ? (
             <GroupNote>Nothing remembered yet.</GroupNote>
-          ) : shown.length === 0 ? (
+          ) : shown.length + strays.length === 0 ? (
             <GroupNote>No entry here matches.</GroupNote>
           ) : (
             <ul className={m.entries} aria-label={`Entries of ${name}`}>
-              {shown.map((line) =>
+              {[...strays, ...shown].map((line) =>
                 line.kind === "heading" ? (
                   <li key={`${String(line.at)}:${line.raw}`} className={m.heading}>
                     <Text size="xs" strong tone="quiet">
@@ -467,7 +505,16 @@ function MemoryGroup(props: {
                     </Text>
                   </li>
                 ) : (
-                  <EntryCard key={`${String(line.at)}:${line.raw}`} line={line} name={name} capOf={(next) => capOf(withLine(text, name, line, next))} onSave={(next) => write((now) => withLine(now, name, line, next))} onDelete={() => remove(line)} />
+                  <EntryCard
+                    key={`${String(line.at)}:${line.raw}`}
+                    line={line}
+                    name={name}
+                    typed={typed?.find((x) => x.line.raw === line.raw)?.text ?? null}
+                    onType={(next) => typeLine(line, next)}
+                    capOf={(next) => capOf(withLine(text, name, line, next))}
+                    onSave={(next) => write((now) => withLine(now, name, line, next))}
+                    onDelete={() => remove(line)}
+                  />
                 ),
               )}
               {folds ? (
@@ -485,17 +532,31 @@ function MemoryGroup(props: {
   );
 }
 
+/** What you typed over a line and haven't saved. */
+interface TypedLine {
+  readonly line: MemoryLine;
+  readonly text: string;
+}
+
 /** One remembered line: what it says, where it came from, and its edit and delete. */
 function EntryCard(props: {
   line: MemoryLine;
   name: string;
+  /** What you typed over it and haven't saved, null while it reads as kept. */
+  typed: string | null;
+  onType: (next: string | null) => void;
   /** The caps with this entry reading `next`; throws when the entry is no longer in the file. */
   capOf: (next: string) => CapState[];
   onSave: (next: string) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
   const { line } = props;
-  const [draft, setDraft] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const draft = props.typed ?? (editing ? line.text : null);
+  const close = () => {
+    setEditing(false);
+    props.onType(null);
+  };
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<"saving" | "deleting" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -529,7 +590,7 @@ function EntryCard(props: {
   const unchanged = draft !== null && draft.trim() === line.text;
   const canSave = draft !== null && !blank && !unchanged && !over && !gone && busy === null;
   const save = () => {
-    if (canSave) run("saving", () => props.onSave(draft), () => setDraft(null));
+    if (canSave) run("saving", () => props.onSave(draft), close);
   };
 
   return (
@@ -540,7 +601,7 @@ function EntryCard(props: {
             disabled={busy !== null}
             menu={() => (
               <>
-                <ContextMenuItem icon={<Pencil />} onSelect={() => setDraft(line.text)}>
+                <ContextMenuItem icon={<Pencil />} onSelect={() => setEditing(true)}>
                   Edit
                 </ContextMenuItem>
                 <ContextMenuItem icon={<Trash2 />} danger onSelect={() => run("deleting", props.onDelete)}>
@@ -568,7 +629,7 @@ function EntryCard(props: {
               <div className={m.cardActions}>
                 {line.note ? <Source note={line.note} /> : null}
                 <Tooltip content="Edit">
-                  <Button variant="quiet" size="sm" iconOnly aria-label={`Edit “${line.text}”`} disabled={busy !== null} onClick={() => setDraft(line.text)}>
+                  <Button variant="quiet" size="sm" iconOnly aria-label={`Edit “${line.text}”`} disabled={busy !== null} onClick={() => setEditing(true)}>
                     <Pencil aria-hidden />
                   </Button>
                 </Tooltip>
@@ -589,14 +650,17 @@ function EntryCard(props: {
             minRows={1}
             maxRows={8}
             autoFocus
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setEditing(true);
+              props.onType(e.target.value === line.text ? null : e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 save();
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                setDraft(null);
+                close();
                 setError(null);
               }
             }}
@@ -614,7 +678,7 @@ function EntryCard(props: {
               variant="ghost"
               size="sm"
               onClick={() => {
-                setDraft(null);
+                close();
                 setError(null);
               }}
             >
@@ -849,41 +913,62 @@ function Source({ note }: { note: MemoryNote }) {
   );
 }
 
+/** What a save or delete of a file came to. */
+interface Said {
+  readonly tone: "quiet" | "warning" | "danger";
+  readonly text: string;
+}
+const SAVED: Said = { tone: "quiet", text: "Saved. New sessions get it." };
+
 /** One file as text: the whole of it to edit, its length against its cap, and Save; a cap refusal shows here. */
 function FileEditor(props: {
+  kept: string;
   label: string;
   /** Undefined while loading. */
   file: MemoryFile | undefined;
   project?: ProjectFiles;
-  onSave: (text: string) => Promise<void>;
+  /** Answers null once saved, or the file as it is now when it changed since `draft` was opened: then nothing is. */
+  onSave: (draft: Draft) => Promise<string | null>;
   onDelete?: () => Promise<void>;
 }) {
   const { file } = props;
-  const saved = file?.text ?? "";
-  const [draft, setDraft] = useState<Draft>({ from: saved, text: saved });
+  const { draft, dirty, type, discard, settle, join } = useKeptText(props.kept, file?.text ?? "");
   const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<{ ok: boolean; text: string } | null>(null);
-  // The hub's newer text replaces an untouched draft; an edit in progress stays.
-  if (draft.from !== saved && draft.text === draft.from) setDraft({ from: saved, text: saved });
-  const dirty = draft.text !== draft.from;
+  const [echo, setEcho] = useState<Said | null>(null);
   const cap = capState(draft.text, file?.cap ?? 0);
   const total = props.project && file ? projectCapState(props.project.files, { name: fileName(file), text: draft.text }, props.project.cap) : null;
   const over = file?.scope !== "user" && (cap.over || (total?.over ?? false));
   const name = file ? fileName(file) : "";
 
-  const run = (work: () => Promise<void>, done: string) => {
+  const run = (work: () => Promise<Said>) => {
     setBusy(true);
     setEcho(null);
     work().then(
-      () => {
+      (said) => {
         setBusy(false);
-        setEcho({ ok: true, text: done });
+        setEcho(said);
       },
       (e: unknown) => {
         setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
+        setEcho({ tone: "danger", text: errorText(e) });
       },
     );
+  };
+
+  const save = async () => {
+    const now = await props.onSave(draft);
+    if (now === null) {
+      settle(draft.text);
+      return SAVED;
+    }
+    if (!join(now)) return SAVED;
+    return { tone: "warning", text: "Not saved yet: this file changed since you opened it. Those changes are now in the text with yours. Check it, then save again." } as const;
+  };
+  const remove = async () => {
+    await props.onDelete?.();
+    settle("");
+    discard();
+    return { tone: "quiet", text: "Deleted." } as const;
   };
 
   return (
@@ -897,7 +982,7 @@ function FileEditor(props: {
             minRows={4}
             maxRows={20}
             placeholder={file === undefined ? "Loading…" : "Nothing remembered yet."}
-            onChange={(e) => setDraft({ from: draft.from, text: e.target.value })}
+            onChange={(e) => type(e.target.value)}
           />
         </Field>
       </div>
@@ -910,16 +995,16 @@ function FileEditor(props: {
         <div className={s.actions}>
           {dirty || busy ? (
             <>
-              <Button variant="primary" disabled={file === undefined || !dirty || over || busy} onClick={() => run(() => props.onSave(draft.text), "Saved. New sessions get it.")}>
+              <Button variant="primary" disabled={file === undefined || !dirty || over || busy} onClick={() => run(save)}>
                 {busy ? "Saving…" : "Save"}
               </Button>
-              <Button variant="ghost" disabled={!dirty} onClick={() => setDraft({ ...draft, text: draft.from })}>
+              <Button variant="ghost" disabled={!dirty} onClick={discard}>
                 Discard changes
               </Button>
             </>
           ) : null}
           {props.onDelete ? (
-            <DangerButton disabled={busy || file === undefined} onClick={() => run(props.onDelete ?? (() => Promise.resolve()), "Deleted.")}>
+            <DangerButton disabled={busy || file === undefined} onClick={() => run(remove)}>
               Delete {name}
             </DangerButton>
           ) : null}
@@ -927,7 +1012,7 @@ function FileEditor(props: {
       ) : null}
       <div role="status">
         {echo ? (
-          <Text size="xs" tone={echo.ok ? "quiet" : "danger"}>
+          <Text size="xs" tone={echo.tone}>
             {echo.text}
           </Text>
         ) : null}

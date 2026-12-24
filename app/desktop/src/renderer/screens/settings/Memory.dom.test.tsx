@@ -10,6 +10,7 @@ import type { HubError } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, project, snapshot } from "../../src/data/fixtures.test-util";
+import { heldOnReload } from "../../src/held";
 import { UiProvider } from "../../ui";
 import { DetailHost } from "./ListDetail";
 import { YourMemory } from "./Memory";
@@ -24,7 +25,16 @@ const AT = "2026-10-19T10:21:00.000Z";
 
 /** A hub with user.md as `text`, a note for the line the lead wrote, and every memory_set kept. */
 async function mount(text: string, refuse?: HubError, extra: Partial<MemoryGetOutput> = {}) {
-  const hub = { text, sets: [] as MemorySetInput[], calls: [] as { tool: string; input: unknown }[] };
+  const hub = {
+    text,
+    sets: [] as MemorySetInput[],
+    calls: [] as { tool: string; input: unknown }[],
+    /** Leaves the page, or opens it again, in the same window. */
+    show: async (open: boolean) => {
+      act(() => dom.root.render(page(open)));
+      await settle();
+    },
+  };
   const user = (): MemoryFile => ({
     scope: "user",
     text: hub.text,
@@ -56,16 +66,16 @@ async function mount(text: string, refuse?: HubError, extra: Partial<MemoryGetOu
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  const layer = createDataLayer(api);
+  const page = (open: boolean) => (
+    <UiProvider>
+      <DataProvider layer={layer}>
+        <DetailHost>{open ? <YourMemory /> : null}</DetailHost>
+      </DataProvider>
+    </UiProvider>
+  );
   await act(async () => {
-    dom.root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(api)}>
-          <DetailHost>
-            <YourMemory />
-          </DetailHost>
-        </DataProvider>
-      </UiProvider>,
-    );
+    dom.root.render(page(true));
     await Promise.resolve();
   });
   act(() => {
@@ -150,4 +160,71 @@ it("builds an edit from the file as the hub has it now, keeping what the lead wr
   type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
   await click("Save");
   expect(hub.text).toBe("- Plain words.\n# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n");
+});
+
+it("keeps what the bot added while the whole file was edited as text: nothing is written until both are seen", async () => {
+  const hub = await mount(FILE);
+  await click("Edit as text");
+  type(textarea("All of your memory"), FILE.replace("- No npm.", "- No npm: use pnpm."));
+  hub.text = `${FILE}- Plain words.\n`;
+  await click("Save");
+  expect(hub.sets).toEqual([]);
+  expect(textarea("All of your memory").value).toBe("# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n- Plain words.\n");
+  expect(document.body.textContent).toContain("this file changed since you opened it");
+  await click("Save");
+  expect(hub.text).toBe("# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n- Plain words.\n");
+  // Saved: nothing left to save.
+  expect(document.body.textContent).toContain("Saved. New sessions get it.");
+  expect(Array.from(document.querySelectorAll("button")).some((b) => b.textContent === "Save")).toBe(false);
+});
+
+it("keeps an unsaved line and an unsaved file when the page is left, until they are saved or cancelled", async () => {
+  const hub = await mount(FILE);
+  await click("Edit “No npm.”");
+  type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
+  await hub.show(false);
+  expect(heldOnReload()).toBe(true);
+  // The bot adds a line above it meanwhile.
+  hub.text = `- Plain words.\n${FILE}`;
+  await hub.show(true);
+  expect(textarea("Edit the entry in your memory").value).toBe("No npm: use pnpm.");
+  await click("Save");
+  expect(hub.text).toContain("- No npm: use pnpm.");
+  await click("Edit as text");
+  type(textarea("All of your memory"), "- Only this.\n");
+  await hub.show(false);
+  await hub.show(true);
+  expect(textarea("All of your memory").value).toBe("- Only this.\n");
+  await click("Discard changes");
+  await hub.show(false);
+  expect(heldOnReload()).toBe(false);
+});
+
+it("keeps what you typed over a line the bot took out meanwhile, saying so", async () => {
+  const hub = await mount(FILE);
+  await click("Edit “No npm.”");
+  type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
+  await hub.show(false);
+  hub.text = FILE.replace("- No npm.\n", "");
+  await hub.show(true);
+  // A write reads the file again.
+  await click("Delete “Never estimate time.”");
+  expect(textarea("Edit the entry in your memory").value).toBe("No npm: use pnpm.");
+  expect(document.body.textContent).toContain("no longer in it");
+  await click("Cancel");
+  expect(document.querySelector("textarea")).toBeNull();
+});
+
+it("shows a topic whole, not filtered by the search that led to it, and marks one with unsaved text", async () => {
+  const topic: MemoryFile = { scope: "user", topic: "style", text: "- Plain words.\n- No emoji.\n", chars: 27, cap: 4000, notes: [] };
+  await mount(FILE, undefined, { userFiles: [topic] });
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]');
+  if (!search) throw new Error("no search");
+  type(search, "emoji");
+  await click("style");
+  expect(button("Edit “Plain words.”")).toBeDefined();
+  await click("Edit “Plain words.”");
+  type(textarea("Edit the entry in style.md"), "Plain words, short ones.");
+  await click("Back to Memory");
+  expect(document.querySelector('[data-memory-topic="style"]')?.textContent).toContain("not saved");
 });
