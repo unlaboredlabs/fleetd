@@ -7,6 +7,7 @@ use link::{Command, Event, PROTOCOL};
 use rune::time::LocalTime;
 use rune::{Cx, El, col, row, text};
 
+use crate::State as App;
 use crate::kit::{self, Kind};
 use crate::screens::Screen;
 use crate::screens::signin::{self, parts};
@@ -48,7 +49,7 @@ pub struct State {
 }
 
 /// What the link says, before `State::apply` changes the rest.
-pub fn heard(s: &mut crate::State, event: &Event) {
+pub fn heard(s: &mut App, event: &Event) {
     let Event::Conn(conn) = event else { return };
     let mine = &mut s.screens.trouble;
     let hub = match conn {
@@ -97,7 +98,7 @@ pub fn heard(s: &mut crate::State, event: &Event) {
 
 /// The screen that has to show whatever is open: the way in without a workspace, the trouble with one that shows
 /// nothing yet.
-pub fn gate(s: &crate::State) -> Option<Screen> {
+pub fn gate(s: &App) -> Option<Screen> {
     let empty = s.bots.is_empty();
     match &s.conn {
         // Until the store is read there is nothing to say; a scene without a link shows its own screen.
@@ -111,7 +112,7 @@ pub fn gate(s: &crate::State) -> Option<Screen> {
     }
 }
 
-pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let blank = || col().w_full().h_full().fill(t.bg);
     let mine = &s.screens.trouble;
@@ -170,7 +171,7 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
     parts::page(cx, "trouble", children)
 }
 
-fn mismatch(s: &crate::State, cx: &Cx<crate::State>, hub: &str, protocol: u32) -> El {
+fn mismatch(s: &App, cx: &Cx<App>, hub: &str, protocol: u32) -> El {
     let mut children = vec![
         parts::title(
             cx,
@@ -187,18 +188,18 @@ fn mismatch(s: &crate::State, cx: &Cx<crate::State>, hub: &str, protocol: u32) -
     parts::page(cx, "trouble.mismatch", children)
 }
 
-fn retry(s: &mut crate::State, _: &mut rune::Tx) {
+fn retry(s: &mut App, _: &mut rune::Tx) {
     s.send(Command::Retry)
 }
 
 /// Drops the saved key; the connect form follows.
-fn another(cx: &Cx<crate::State>) -> El {
-    let on = |s: &mut crate::State, _: &mut rune::Tx| s.send(Command::Forget);
+fn another(cx: &Cx<App>) -> El {
+    let on = |s: &mut App, _: &mut rune::Tx| s.send(Command::Forget);
     kit::button(cx, "trouble.another", "Connect to another workspace", Kind::Secondary, on).build()
 }
 
 /// The person's other workspaces: with no list of bots on screen, the only way to them.
-pub fn elsewhere(s: &crate::State, cx: &Cx<crate::State>) -> Option<El> {
+pub fn elsewhere(s: &App, cx: &Cx<App>) -> Option<El> {
     let others: Vec<El> = s
         .workspaces
         .iter()
@@ -206,7 +207,7 @@ pub fn elsewhere(s: &crate::State, cx: &Cx<crate::State>) -> Option<El> {
         .map(|w| {
             let id = w.id.clone();
             let label = format!("Open {}", w.name);
-            kit::button(cx, format!("trouble.open.{id}"), &label, Kind::Secondary, move |s, _| {
+            kit::button(cx, format!("trouble.open.{id}"), &label, Kind::Secondary, move |s: &mut App| {
                 s.send(Command::Switch(id.clone()))
             })
             .build()
@@ -221,7 +222,7 @@ pub fn elsewhere(s: &crate::State, cx: &Cx<crate::State>) -> Option<El> {
 }
 
 /// Seconds until `at`, asking to be drawn again when the number changes. None while an attempt runs.
-fn seconds(cx: &Cx<crate::State>, at: Option<i64>) -> Option<i64> {
+fn seconds(cx: &Cx<App>, at: Option<i64>) -> Option<i64> {
     let left = (at? - cx.unix_ms()).max(0);
     let n = (left + 999) / 1000;
     if n > 0 {
@@ -232,7 +233,7 @@ fn seconds(cx: &Cx<crate::State>, at: Option<i64>) -> Option<i64> {
 
 /// The line above the bots while the workspace is out of reach: what they show is from before. None says nothing,
 /// a planned restart or a short drop included.
-pub fn banner(s: &crate::State, cx: &Cx<crate::State>) -> Option<El> {
+pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
     let mine = &s.screens.trouble;
     let retry_at = match &s.conn {
         Conn::Connecting { .. } => None,

@@ -10,6 +10,8 @@ use link::{Command, Event};
 use rune::{Align, Cx, El, Tx, col, row, text};
 
 use self::form::{Field, Form, Open};
+use crate::State as App;
+use crate::face;
 use crate::kit::field::field;
 use crate::kit::{self, Kind};
 use crate::screens::Screen;
@@ -115,7 +117,7 @@ impl State {
 }
 
 /// A pairing link from outside. It only fills the form in: nothing is sent until the person presses Connect.
-pub fn prefill(s: &mut crate::State, hub: &str, code: &str) {
+pub fn prefill(s: &mut App, hub: &str, code: &str) {
     stop(s);
     s.screens.signin.form.linked(hub, code);
     if !out(&s.conn) {
@@ -130,7 +132,7 @@ fn out(conn: &Conn) -> bool {
 }
 
 /// Ends a sign-in that is under way.
-fn stop(s: &mut crate::State) {
+fn stop(s: &mut App) {
     match std::mem::take(&mut s.screens.signin.step) {
         Step::Waiting(_) => s.send(Command::SignInCancel),
         Step::Invited { .. } | Step::NoTeam(_) => s.send(Command::SignInDrop),
@@ -138,13 +140,13 @@ fn stop(s: &mut crate::State) {
     }
 }
 
-fn finish(s: &mut crate::State, join: Vec<usize>, make: bool) {
+fn finish(s: &mut App, join: Vec<usize>, make: bool) {
     s.screens.signin.step = Step::Finishing;
     s.send(Command::SignInFinish { join, make });
 }
 
 /// What the link says, before `State::apply` changes the rest.
-pub fn heard(s: &mut crate::State, event: &Event) {
+pub fn heard(s: &mut App, event: &Event) {
     let mine = &mut s.screens.signin;
     match event {
         Event::Conn(Conn::SignedOut { note }) if !matches!(s.conn, Conn::SignedOut { .. }) => {
@@ -185,7 +187,7 @@ pub fn heard(s: &mut crate::State, event: &Event) {
     }
 }
 
-fn signed(s: &mut crate::State, step: &SignInStep) {
+fn signed(s: &mut App, step: &SignInStep) {
     let mine = &mut s.screens.signin;
     match step {
         SignInStep::Waiting { url } => mine.step = Step::Waiting(url.clone()),
@@ -227,7 +229,7 @@ fn signed(s: &mut crate::State, step: &SignInStep) {
 }
 
 /// The answer to the invitation on screen; then the next one, or on.
-fn answer(s: &mut crate::State, yes: bool) {
+fn answer(s: &mut App, yes: bool) {
     let Step::Invited {
         email,
         invitations,
@@ -253,7 +255,7 @@ fn answer(s: &mut crate::State, yes: bool) {
     }
 }
 
-fn submit(s: &mut crate::State, tx: &mut Tx) {
+fn submit(s: &mut App, tx: &mut Tx) {
     let form = &mut s.screens.signin.form;
     if form.busy {
         return;
@@ -279,13 +281,13 @@ fn submit(s: &mut crate::State, tx: &mut Tx) {
     s.send(command);
 }
 
-fn copy(s: &mut crate::State, tx: &mut Tx, key: &'static str, words: &str) {
+fn copy(s: &mut App, tx: &mut Tx, key: &'static str, words: &str) {
     tx.copy(words);
     s.screens.signin.copied = Some((key, crate::now()));
 }
 
 /// Whether that Copy button was pressed a moment ago; asks to be drawn again when the moment is over.
-fn copied(s: &crate::State, cx: &Cx<crate::State>, key: &str) -> bool {
+fn copied(s: &App, cx: &Cx<App>, key: &str) -> bool {
     let Some((at, when)) = s.screens.signin.copied else {
         return false;
     };
@@ -297,8 +299,8 @@ fn copied(s: &crate::State, cx: &Cx<crate::State>, key: &str) -> bool {
     true
 }
 
-pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
-    let look = |s: &mut crate::State, _: &mut Tx| s.send(Command::PairLook);
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let look = |s: &mut App, _: &mut Tx| s.send(Command::PairLook);
     // Asked again each time the window comes to the front: on a first run that is usually from the terminal where
     // `fleetd init` just finished, and the code it left connects with nothing to type.
     screen(s, cx).on_mount(look).on_window_focus(move |s, on, tx| {
@@ -308,7 +310,7 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
     })
 }
 
-fn screen(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
+fn screen(s: &App, cx: &mut Cx<App>) -> El {
     let mine = &s.screens.signin;
     if mine.adding {
         return another(s, cx);
@@ -345,19 +347,19 @@ fn screen(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
 
 /// A step of the way in: the face, what is going on, and what to do about it.
 fn staged(
-    cx: &Cx<crate::State>,
+    cx: &Cx<App>,
     key: &str,
     busy: bool,
     title: &str,
     children: Vec<El>,
 ) -> El {
-    let face = crate::face::bot(
+    let face = face::bot(
         cx,
-        &crate::face::Look::default(),
+        &face::Look::new("fleetd", "", ""),
         if busy {
-            crate::face::Mood::Thinking
+            face::Mood::Thinking
         } else {
-            crate::face::Mood::Idle
+            face::Mood::Idle
         },
         64.0,
     );
@@ -369,7 +371,7 @@ fn staged(
     parts::stage(cx, key, all)
 }
 
-fn lede(cx: &Cx<crate::State>, words: &str) -> El {
+fn lede(cx: &Cx<App>, words: &str) -> El {
     let t = theme::of(cx);
     parts::centered(&t, words, t.quiet).mt(4.0)
 }
@@ -378,7 +380,7 @@ fn choices(children: Vec<El>) -> El {
     row().gap(8.0).mt(24.0).center().children(children)
 }
 
-fn ways(mine: &State, cx: &Cx<crate::State>) -> El {
+fn ways(mine: &State, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     // A page left to run out, or every invitation passed on, is no error.
     let ended = match &mine.step {
@@ -403,7 +405,7 @@ fn ways(mine: &State, cx: &Cx<crate::State>) -> El {
         .mt(24.0)
         .children(note)
         .child(
-            kit::button(cx, "signin.cloud", again, Kind::Primary, |s, _| {
+            kit::button(cx, "signin.cloud", again, Kind::Primary, |s: &mut App| {
                 let mine = &mut s.screens.signin;
                 mine.step = Step::Waiting(String::new());
                 mine.way = Some(Way::Both);
@@ -425,24 +427,24 @@ fn ways(mine: &State, cx: &Cx<crate::State>) -> El {
         "signin.own",
         "Use your own workspace",
         "A workspace you run yourself. No fleetd account.",
-        |s, _| s.screens.signin.way = Some(Way::Own),
+        |s: &mut App, _: &mut Tx| s.screens.signin.way = Some(Way::Own),
     )
     .mt(24.0);
     staged(cx, "signin.ways", false, "Welcome to fleetd", vec![main, own])
 }
 
 /// The browser has the page: say so, and offer it again, its address, or the way back.
-fn waiting(s: &crate::State, cx: &Cx<crate::State>, url: &str) -> El {
+fn waiting(s: &App, cx: &Cx<App>, url: &str) -> El {
     let t = theme::of(cx);
     let ready = !url.is_empty();
     let copied = copied(s, cx, "signin.copy-url");
     let buttons = choices(vec![
-        kit::button(cx, "signin.reopen", "Open the page again", Kind::Secondary, |s, _| {
+        kit::button(cx, "signin.reopen", "Open the page again", Kind::Secondary, |s: &mut App| {
             s.send(Command::SignInReopen)
         })
         .disabled(!ready)
         .build(),
-        kit::button(cx, "signin.cancel", "Cancel", Kind::Quiet, |s, _| stop(s)).build(),
+        kit::button(cx, "signin.cancel", "Cancel", Kind::Quiet, |s: &mut App| stop(s)).build(),
     ]);
     let address = row()
         .center()
@@ -455,7 +457,7 @@ fn waiting(s: &crate::State, cx: &Cx<crate::State>, url: &str) -> El {
                 "signin.copy-url",
                 if copied { "Copied" } else { "Copy the sign-in link" },
                 Kind::Link,
-                |s, tx| {
+                |s: &mut App, tx: &mut Tx| {
                     if let Step::Waiting(url) = &s.screens.signin.step {
                         let url = url.clone();
                         copy(s, tx, "signin.copy-url", &url);
@@ -479,7 +481,7 @@ fn waiting(s: &crate::State, cx: &Cx<crate::State>, url: &str) -> El {
     .on_escape(|s, _| stop(s))
 }
 
-fn invited(cx: &Cx<crate::State>, invitation: &Invitation) -> El {
+fn invited(cx: &Cx<App>, invitation: &Invitation) -> El {
     let title = match &invitation.invited_by {
         Some(by) => format!("{by} invited you to {}", invitation.name),
         None => format!("You're invited to {}", invitation.name),
@@ -494,14 +496,14 @@ fn invited(cx: &Cx<crate::State>, invitation: &Invitation) -> El {
         vec![
             lede(cx, &format!("You'd join as {article} {role}. Join only if you know who sent it.")),
             choices(vec![
-                kit::button(cx, "signin.join", "Join", Kind::Primary, |s, _| answer(s, true)).build(),
-                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s, _| answer(s, false)).build(),
+                kit::button(cx, "signin.join", "Join", Kind::Primary, |s: &mut App| answer(s, true)).build(),
+                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| answer(s, false)).build(),
             ]),
         ],
     )
 }
 
-fn no_team(cx: &Cx<crate::State>, email: &str) -> El {
+fn no_team(cx: &Cx<App>, email: &str) -> El {
     staged(
         cx,
         "signin.no-team",
@@ -510,11 +512,11 @@ fn no_team(cx: &Cx<crate::State>, email: &str) -> El {
         vec![
             lede(cx, &format!("Make one of your own for {email}, or ask a teammate to invite this email.")),
             choices(vec![
-                kit::button(cx, "signin.make", "Make a workspace", Kind::Primary, |s, _| {
+                kit::button(cx, "signin.make", "Make a workspace", Kind::Primary, |s: &mut App| {
                     finish(s, Vec::new(), true)
                 })
                 .build(),
-                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s, _| {
+                kit::button(cx, "signin.later", "Not now", Kind::Quiet, |s: &mut App| {
                     finish(s, Vec::new(), false)
                 })
                 .build(),
@@ -524,14 +526,14 @@ fn no_team(cx: &Cx<crate::State>, email: &str) -> El {
 }
 
 /// First run without fleetd cloud, or past it: what fleetd is, set it up here, or connect to one that runs already.
-fn welcome(s: &crate::State, cx: &Cx<crate::State>, cloud: bool) -> El {
+fn welcome(s: &App, cx: &Cx<App>, cloud: bool) -> El {
     let t = theme::of(cx);
     let mine = &s.screens.signin;
     let mut children = Vec::new();
     if cloud {
         children.push(
             row().ml(-10.0).child(
-                kit::button(cx, "signin.back", "Back", Kind::Quiet, |s, _| {
+                kit::button(cx, "signin.back", "Back", Kind::Quiet, |s: &mut App| {
                     s.screens.signin.way = Some(Way::Both)
                 })
                 .build(),
@@ -569,7 +571,7 @@ fn welcome(s: &crate::State, cx: &Cx<crate::State>, cloud: bool) -> El {
 
 /// `fleetd init` asks for logins and installs a service, so it runs in a terminal, where the person can answer it. The
 /// code it leaves for this app is found the next time the window comes to the front.
-fn set_up(s: &crate::State, cx: &Cx<crate::State>) -> El {
+fn set_up(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let setup = &s.screens.signin.setup;
     let opening = matches!(setup, Setup::Opening);
@@ -608,7 +610,7 @@ fn set_up(s: &crate::State, cx: &Cx<crate::State>) -> El {
             t.quiet,
         ),
         row().child(
-            kit::button(cx, "signin.setup", label, Kind::Primary, |s, _| {
+            kit::button(cx, "signin.setup", label, Kind::Primary, |s: &mut App| {
                 s.screens.signin.setup = Setup::Opening;
                 s.send(Command::Setup);
             })
@@ -621,7 +623,7 @@ fn set_up(s: &crate::State, cx: &Cx<crate::State>) -> El {
 }
 
 /// A pairing link that came while a workspace is in use.
-fn another(s: &crate::State, cx: &Cx<crate::State>) -> El {
+fn another(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let mut children = vec![
         parts::title(cx, "Add a workspace"),
@@ -640,13 +642,13 @@ fn another(s: &crate::State, cx: &Cx<crate::State>) -> El {
     parts::page(cx, "signin.another", children).on_escape(leave)
 }
 
-fn leave(s: &mut crate::State, _: &mut Tx) {
+fn leave(s: &mut App, _: &mut Tx) {
     s.screens.signin.reopen(Open::FirstRun { note: None });
     s.screen = Screen::Chat;
 }
 
 /// The connect form, and where its code or key comes from.
-fn connect(s: &crate::State, cx: &Cx<crate::State>) -> Vec<El> {
+fn connect(s: &App, cx: &Cx<App>) -> Vec<El> {
     let t = theme::of(cx);
     let mine = &s.screens.signin;
     let form = &mine.form;
@@ -717,7 +719,7 @@ fn connect(s: &crate::State, cx: &Cx<crate::State>) -> Vec<El> {
     let other = if form.use_key { "Use a pairing code instead" } else { "Use a key instead" };
     out.push(
         row().ml(-10.0).child(
-            kit::button(cx, "signin.toggle", other, Kind::Quiet, |s, _| {
+            kit::button(cx, "signin.toggle", other, Kind::Quiet, |s: &mut App| {
                 s.screens.signin.form.toggle_key()
             })
             .build(),

@@ -14,7 +14,7 @@ use crate::State;
 use crate::theme::{self, Theme, Weight};
 
 pub struct Field {
-    t: Theme,
+    t: &'static Theme,
     key: &'static str,
     label: String,
     input: El,

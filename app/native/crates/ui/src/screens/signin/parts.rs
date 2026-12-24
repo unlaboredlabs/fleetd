@@ -4,6 +4,7 @@ use link::model::Trouble;
 use rune::{Align, Color, Cx, El, ScrollSpec, Shape, Span, Tx, canvas, col, hairline, rich, row, text};
 
 use crate::State;
+use crate::icons::{self, icon};
 use crate::kit::{self, Kind};
 use crate::theme::{self, Theme, Weight};
 
@@ -141,7 +142,7 @@ pub fn command(s: &State, cx: &Cx<State>, key: &'static str, line: &str) -> El {
                 key,
                 if copied { "Copied" } else { "Copy" },
                 Kind::Quiet,
-                move |s, tx| super::copy(s, tx, key, &words),
+                move |s: &mut State, tx: &mut Tx| super::copy(s, tx, key, &words),
             )
             .build(),
         )
@@ -185,12 +186,6 @@ pub fn way(
     on: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let t = theme::of(cx);
-    let chevron = Shape::new().view_box(24.0, 24.0).stroke_svg(
-        "m9 18 6-6-6-6",
-        2.0,
-        rune::LineCap::Round,
-        t.faint,
-    );
     col()
         .key(key)
         .role("button")
@@ -209,7 +204,7 @@ pub fn way(
                 .center_y()
                 .gap(2.0)
                 .child(text(name).font(theme::md().medium()).color(t.text))
-                .child(canvas(chevron).w(14.0).h(14.0)),
+                .child(icon(&icons::CHEVRON_RIGHT, 14.0, t.faint)),
         )
         .child(
             text(line)
