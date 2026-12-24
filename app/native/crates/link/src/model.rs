@@ -90,6 +90,8 @@ pub enum Event {
     Conn(Conn),
     /// The whole list, in the order to show it.
     Bots(Vec<Bot>),
+    /// The chat to show at start: the one that was open. Its `Page` follows.
+    Opened(BotId),
     /// Messages of `bot`, oldest first, to merge by `seq`. `more`: older ones exist before the first.
     Page {
         bot: BotId,
@@ -99,7 +101,7 @@ pub enum Event {
     /// One message, new or changed.
     Message {
         bot: BotId,
-        message: Message,
+        message: Box<Message>,
     },
     /// Words to append to a streaming message, already checked against its length.
     Delta {

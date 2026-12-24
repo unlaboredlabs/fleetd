@@ -2,9 +2,13 @@ use std::sync::mpsc::Sender;
 
 use link::model::{Bot, BotId, Command, Conn, Event, Message};
 
+use crate::screens::{Screen, Screens};
+
 /// Everything the window shows. `apply` is the only way the link changes it.
 #[derive(Default)]
 pub struct State {
+    pub screen: Screen,
+    pub screens: Screens,
     pub conn: Conn,
     pub bots: Vec<Bot>,
     pub open: Option<BotId>,
@@ -26,6 +30,7 @@ impl State {
         match event {
             Event::Conn(conn) => self.conn = conn,
             Event::Bots(bots) => self.bots = bots,
+            Event::Opened(bot) => self.open = Some(bot),
             Event::Page {
                 bot,
                 messages,
@@ -42,7 +47,7 @@ impl State {
                 messages.into_iter().for_each(|m| self.put(m));
             }
             Event::Message { bot, message } if self.open.as_ref() == Some(&bot) => {
-                self.put(message)
+                self.put(*message)
             }
             Event::Delta { bot, id, append } if self.open.as_ref() == Some(&bot) => {
                 if let Some(m) = self.messages.iter_mut().rev().find(|m| m.id == id) {
