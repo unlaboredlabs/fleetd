@@ -19,6 +19,7 @@ mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod skills;
 mod start;
 mod time;
 mod vault;
@@ -93,6 +94,7 @@ fn main() {
             find::ALL,
             newbot::ALL,
             automations::ALL,
+            skills::ALL,
             settings::ALL,
             start::ALL,
             models::ALL,
