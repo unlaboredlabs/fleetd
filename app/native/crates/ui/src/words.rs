@@ -3,7 +3,7 @@
 use rune::LocalTime;
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
@@ -48,6 +48,21 @@ pub fn short(at: i64, now: i64, h24: bool) -> String {
         1 => "Yesterday".into(),
         2..=6 => weekday(at).into(),
         _ => date(at, now),
+    }
+}
+
+/// As a search says it: the clock today, "3 Nov" this year, else "3 Nov 2025".
+pub fn when(at: i64, now: i64, h24: bool) -> String {
+    let (t, n) = (LocalTime::at(at), LocalTime::at(now));
+    match (day(at) == day(now), t.year == n.year) {
+        (true, _) => clock(at, h24),
+        (_, true) => date(at, now),
+        _ => format!(
+            "{} {} {}",
+            t.day,
+            MONTHS[usize::from(t.month as u8 - 1) % 12],
+            t.year
+        ),
     }
 }
 

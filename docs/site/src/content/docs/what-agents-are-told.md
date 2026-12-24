@@ -70,10 +70,10 @@ fleetd's built-in prompts tell agents to work like this. You can change most of 
 
 **The lead, in chat:**
 
-- leads with what's done, running or blocked, in short plain words;
-- asks only about product, money or irreversible calls, as numbered questions, each with its recommendation;
-- understands short replies such as "1 go, 2 rec", or "go" for yes to everything;
-- never gives time estimates. Work is sized small, medium or large instead;
+- opens with the answer, in short plain words, and writes only when you asked something, when what you asked for lands,
+  fails or gets stuck, or when only you can take the next step;
+- asks only about product, money or irreversible calls, once, with its recommendation;
+- offers no time estimates of its own, and gives a rough one when you ask;
 - never writes code itself, and leaves merging to the [merge train](/docs/merge-train).
 
 **Writers:**

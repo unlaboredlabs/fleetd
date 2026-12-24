@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { entry } from "../src/hub/prompts/entry.ts";
 import { merge } from "../src/hub/prompts/render.ts";
+import { ENTRIES } from "../src/hub/prompts/registry.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
 import { projectKey, prompts, promptsDir } from "../src/hub/prompts/store.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
@@ -91,22 +92,26 @@ test("external prompt file edits and stale/orphan detection stay exact", () => {
   home.done();
 });
 
-test("assembled lead standing instructions stay within their size budget", () => {
+/** Bytes each standing text may take: its size when it was last written afresh, plus 10%. A rule a model can work out,
+ * or that code enforces, costs more attention than it gives, so a new one pays for its place. */
+const BUDGETS = {
+  "task.brief.write": 3_800,
+  "task.brief.read": 1_710,
+  "task.brief.review": 1_620,
+  "review.reviewer": 1_945,
+};
+
+test("standing instructions stay within their size budgets", () => {
   const set = PromptSet.defaults();
   const r = { machineId: "devbox", projectId: "shop" };
   // Minimal placeholder for {{models}} includes lead.models alongside lead.start, lead.voice, and AUTOMATIONS.
-  const assembled = Buffer.byteLength(renderLeadStart(set, r, "Shop", "-", "", "", "", undefined, false).system, "utf8");
-  const maxBytes = 17_702; // 16,093 bytes + 10%
-  if (assembled > maxBytes) {
-    throw new Error(
-      `Assembled lead standing instructions are ${assembled} bytes, over the ${maxBytes}-byte budget. Cut something else first.`,
-    );
-  }
-  const withSplit = Buffer.byteLength(renderLeadStart(set, r, "Shop", "-", "", "", "", undefined, true).system, "utf8");
-  const maxWithSplit = 18_159; // 16,509 bytes + 10%
-  if (withSplit > maxWithSplit) {
-    throw new Error(
-      `Assembled lead standing instructions with split dispatch are ${withSplit} bytes, over the ${maxWithSplit}-byte budget. Cut something else first.`,
-    );
-  }
+  const lead = (folder: string | undefined, split: boolean) => renderLeadStart(set, r, "Shop", "-", "", "", "", folder, split).system;
+  const sizes: [string, string, number][] = [
+    ["lead", lead(undefined, false), 8_390],
+    ["lead with split dispatch", lead(undefined, true), 8_845],
+    ["assistant", lead("/x", false), 7_385],
+    ...Object.entries(BUDGETS).map(([id, max]): [string, string, number] => [id, ENTRIES.find((e) => e.id === id)!.default, max]),
+  ];
+  const over = sizes.map(([name, text, max]) => [name, Buffer.byteLength(text), max] as const).filter(([, size, max]) => size > max);
+  expect(over.map(([name, size, max]) => `${name} is ${size} bytes, over ${max}: cut something else first`)).toEqual([]);
 });

@@ -1,0 +1,23 @@
+# fleetd
+
+> fleetd is an open-source software factory. You chat with one lead. It coordinates parallel coding agents, reviews their pull requests and runs checks before merging. You choose whether to merge yourself.
+
+## Start here
+
+- [Overview in plain text](https://fleetd.sh/fleetd.txt): What fleetd does, how it compares and where it runs.
+- [How fleetd works](https://fleetd.sh/docs/how-fleetd-works): From a request to a merged pull request.
+- [Install](https://fleetd.sh/docs/install): macOS, Linux and self-hosted servers.
+- [Quick start](https://fleetd.sh/docs/quick-start): Set up a workspace and give a bot its first task.
+- [Pricing](https://fleetd.sh/pricing): Self-hosting, cloud plans and computer time.
+
+## Run coding agents
+
+- [Run multiple Claude Code agents in parallel](https://fleetd.sh/run-multiple-claude-code-agents): Commands, worktrees and ways to coordinate the work.
+- [Conductor alternatives](https://fleetd.sh/conductor-alternatives): Compare tools for Mac, Windows and Linux.
+
+- [Models and limits](https://fleetd.sh/docs/models): Choose models and set how many agents can work at once.
+- [Machines](https://fleetd.sh/docs/machines): Run agents on your own hardware.
+- [Merge train](https://fleetd.sh/docs/merge-train): How reviews, CI and merging work.
+- [Security](https://fleetd.sh/docs/security): Permissions, secrets and protecting your machines.
+- [CLI reference](https://fleetd.sh/docs/reference/cli): Commands and options.
+- [Documentation](https://fleetd.sh/docs): All guides and troubleshooting.

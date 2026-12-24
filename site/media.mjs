@@ -3,10 +3,10 @@
 // new recording gets new names, so the immutable cache never serves a stale clip.
 //
 //   node site/media.mjs upload     CI on main (.github/workflows/site-cloudflare.yml): uploads missing files before building.
-//   node site/media.mjs check      CI's `site` job (.github/site-check.mjs): every media file home.html names is in the
+//   node site/media.mjs check      CI's `site` job (.github/site-check.mjs): every media file a page names is in the
 //                                  upload set, and a build with all of them uploaded leaves none in the static assets.
 //
-// Without a build (a local preview, docs-serve.mjs, CI's layout check) home.html loads the repo's files.
+// Without a build (a local preview, docs-serve.mjs, CI's layout check) a page loads the repo's files.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,7 +17,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const BASE = "https://media.unlabored.net";
 export const BUCKET = "fleetd-media";
 const SITE = path.dirname(fileURLToPath(import.meta.url));
-const PAGE = path.join(SITE, "home.html");
 const TYPES = { jpg: "image/jpeg", mp4: "video/mp4", webm: "video/webm" };
 export const MEDIA = /^showcase-[a-z0-9-]+\.(jpg|mp4|webm)$/u;
 // A path to a media file in an attribute (src, srcset): "/showcase-x.jpg" or "..., /showcase-x.jpg 2800w".
@@ -39,13 +38,13 @@ export function files() {
     });
 }
 
-/** home.html with each media file in `urls` (name -> URL) loaded from there, and the rest from site/. */
+/** HTML with each media file in `urls` (name -> URL) loaded from there, and the rest from site/. */
 export function rewrite(html, urls) {
   const clips = Object.fromEntries([...urls].filter(([name]) => !name.endsWith(".jpg")).sort());
   return html.replace(LITERAL, (whole, name) => urls.get(name) ?? whole).replace(MAP, `var fleetdMedia=${JSON.stringify(clips)};`);
 }
 
-/** The media file names home.html loads: its attribute paths (and og:image), and each clip's in both themes and sizes. */
+/** The media file names a page loads: its attribute paths (and og:image), and each clip's in both themes and sizes. */
 function referenced(html) {
   const names = new Set([...html.matchAll(/showcase-[a-z0-9-]+\.(?:jpg|mp4|webm)/gu)].map((m) => m[0]));
   for (const [, clip] of html.matchAll(/data-clip="([a-z0-9-]+)"/gu))
@@ -106,18 +105,21 @@ async function upload() {
 }
 
 function check() {
-  const html = fs.readFileSync(PAGE, "utf8");
-  const all = files();
-  const set = new Set(all.map(({ name }) => name));
-  const errors = [...referenced(html)].filter((name) => !set.has(name)).map((name) => `${name} isn't in site/, so it isn't uploaded`);
-  if (!html.includes(MAP)) errors.push(`no \`${MAP}\` for the build to fill: the clips would stay in the static assets`);
-  const built = rewrite(html, new Map(all.map(({ name, key }) => [name, `${BASE}/${key}`])));
-  for (const [, name] of built.matchAll(LITERAL)) errors.push(`/${name} stays in the static assets after a build`);
+  const urls = new Map(files().map(({ name, key }) => [name, `${BASE}/${key}`]));
+  const errors = [];
+  for (const page of fs.readdirSync(SITE).filter((name) => name.endsWith(".html"))) {
+    const html = fs.readFileSync(path.join(SITE, page), "utf8");
+    for (const name of referenced(html)) {
+      if (!urls.has(name)) errors.push(`${page}: ${name} isn't in site/, so it isn't uploaded`);
+    }
+    if (html.includes("data-clip=") && !html.includes(MAP)) errors.push(`${page}: no \`${MAP}\` for the build to fill`);
+    for (const [, name] of rewrite(html, urls).matchAll(LITERAL)) errors.push(`${page}: /${name} stays local after a build`);
+  }
   if (errors.length > 0) {
-    console.error(`site/home.html's media:\n${errors.map((e) => `  ${e}`).join("\n")}`);
+    console.error(errors.join("\n"));
     process.exit(1);
   }
-  console.log(`site/home.html names ${referenced(html).size} media files, all in the upload set of ${all.length}`);
+  console.log(`site media: all pages use files in the upload set of ${urls.size}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

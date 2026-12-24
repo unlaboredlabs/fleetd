@@ -56,7 +56,7 @@ test("only curl, Wget and fetch at / get the installer, with separate browser ca
     assert.equal(await response.text(), "/install.sh");
     checkHeaders(response, { ...security, ...installer, vary: "User-Agent" });
   }
-  for (const agent of ["Mozilla/5.0", "curl", "bot curl/8", ""]) {
+  for (const agent of ["Mozilla/5.0", "Googlebot/2.1", "bingbot/2.0", "OAI-SearchBot/1.0", "ClaudeBot/1.0", "curl", "bot curl/8", ""]) {
     const response = await get("/", { "user-agent": agent });
     assert.equal(await response.text(), "/home.html");
     checkHeaders(response, security);
@@ -65,6 +65,17 @@ test("only curl, Wget and fetch at / get the installer, with separate browser ca
   }
   checkHeaders(await get("/install.sh"), installer);
   assert.equal(await (await get("/pricing", { "user-agent": "curl/8" })).text(), "/pricing.html");
+});
+
+test("page aliases redirect to the canonical path, preserving queries and missing-page status", async () => {
+  for (const [alias, canonical] of [["/docs/", "/docs"], ["/docs/install/", "/docs/install"], ["/pricing/", "/pricing"], ["/home/", "/"]]) {
+    const response = await get(alias + "?ref=a%2Fb");
+    assert.equal(response.status, 308, alias);
+    assert.equal(response.headers.get("location"), canonical + "?ref=a%2Fb");
+  }
+  const missing = { ASSETS: { fetch: () => new Response("missing", { status: 404 }) } };
+  assert.equal((await serve(new Request("https://fleetd.sh/docs/unknown/"), missing, {})).status, 404);
+  assert.equal((await get("/docs")).status, 200);
 });
 
 test("redirects encode query components for Location and the URL again for the HTML link", async () => {
