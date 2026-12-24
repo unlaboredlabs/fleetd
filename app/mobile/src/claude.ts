@@ -4,6 +4,7 @@
 // In words the screen shows; pure, so it is tested on its own (the random one-time key comes from the screen).
 import type { ClaudeHubApi, GeminiKey, Machine } from "../../desktop/src/shared/contracts";
 import { fromBase64, toBase64, utf8Encode } from "./bytes";
+import { machineLabel } from "./desktop";
 import { keyPairOf, seal } from "./seal";
 
 export { ANTHROPIC_ENDPOINT, endpointShown, endpointToSave, tailnetLine } from "../../desktop/src/shared/claudeEndpoint";
@@ -31,18 +32,24 @@ export const endpointOk = (typed: string): boolean => typed.trim() === "" || /^h
 export const sealEach = (key: string, boxes: ReadonlyArray<{ machineId: string; boxPubKey: string }>, random: (n: number) => Uint8Array): { machineId: string; sealed: string }[] =>
   boxes.map((b) => ({ machineId: b.machineId, sealed: toBase64(seal(utf8Encode(key), fromBase64(b.boxPubKey) as Uint8Array, keyPairOf(random(32)))) }));
 
+/** A key pasted while fleetd's computers can't take it, on a team with no machine of its own. */
+export const KEY_LATER = "fleetd's computers can't take the key right now. Try again in a few minutes.";
+
+const sealedWords = (sealedOn: readonly { readonly machineId: string }[], ours: boolean): string => {
+  const on = sealedOn.map((s) => machineLabel({}, s.machineId));
+  return on.length === 0 ? (ours ? "Not stored yet." : "Not on any machine yet.") : `Stored encrypted on ${on.join(", ")}.`;
+};
+
 /** The row's value on Settings, and the section's footer here: where the key is, through what. */
-export const keyWords = (api: ClaudeHubApi | undefined): { value: string; footer?: string } => {
+export const keyWords = (api: ClaudeHubApi | undefined, ours = false): { value: string; footer?: string } => {
   if (api === undefined) return { value: "Not Set" };
-  const on = api.sealedOn.map((s) => (s.machineId === "hosted" ? "fleetd's computers" : s.machineId));
-  const sealed = on.length === 0 ? "Not on any machine yet." : `Stored encrypted on ${on.join(", ")}.`;
+  const sealed = sealedWords(api.sealedOn, ours);
   return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Sent through ${api.endpoint}.` };
 };
 
 /** The team's Gemini key's value and footer on Google's page, as keyWords: where it is sealed, through what. */
-export const geminiKeyWords = (key: GeminiKey | undefined): { value: string; footer?: string } => {
+export const geminiKeyWords = (key: GeminiKey | undefined, ours = false): { value: string; footer?: string } => {
   if (key === undefined) return { value: "Not Set" };
-  const on = key.sealedOn.map((s) => (s.machineId === "hosted" ? "fleetd's computers" : s.machineId));
-  const sealed = on.length === 0 ? "Not on any machine yet." : `Stored encrypted on ${on.join(", ")}.`;
+  const sealed = sealedWords(key.sealedOn, ours);
   return { value: "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.` };
 };

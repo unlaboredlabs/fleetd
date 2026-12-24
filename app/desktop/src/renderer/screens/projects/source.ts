@@ -16,14 +16,22 @@ export const addSource = (text: string): AddSource | null => {
   return repo === null ? null : { kind: "github", repo };
 };
 
-/** A URL fleetd can't clone, with what to do instead. Null: it isn't a URL, or the host is supported. */
-export const otherHost = (text: string): string | null => {
+/** A folder's path typed where the team has no machine of its own to hold it. */
+export const NO_FOLDERS = "Add a repo by owner/repo or its URL: a folder's path needs a machine of your own.";
+
+/**
+ * A URL fleetd can't clone, with what to do instead (`ours`: the team has no machine of its own to clone it on).
+ * Null: it isn't a URL, or the host is supported.
+ */
+export const otherHost = (text: string, ours = false): string | null => {
   const t = text.trim();
   const prefix = ["https://", "http://", "ssh://", "git@"].find((p) => t.startsWith(p));
   if (prefix === undefined || pastedRepo(t) !== undefined) return null;
   const host = (t.slice(prefix.length).split(/[/:]/u)[0] ?? "").replace(/^git@/u, "").toLowerCase();
   if (host === HOSTS.github.key || host === `www.${HOSTS.github.key}`) return null;
-  return `fleetd clones from ${Object.values(HOSTS).map((h) => h.name).join(", ")}. For a repo on ${host}, clone it yourself on a computer that runs agents, then type the folder's path here.`;
+  const clones = `fleetd clones from ${Object.values(HOSTS).map((h) => h.name).join(", ")}.`;
+  if (ours) return clones;
+  return `${clones} For a repo on ${host}, clone it yourself on a computer that runs agents, then type the folder's path here.`;
 };
 
 /** The repo address in dropped text or a link file (.webloc, .url, .desktop). */

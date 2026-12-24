@@ -32,6 +32,37 @@ set -eu
 
 REPO="unlaboredlabs/fleetd"
 
+# The oldest build this script installs (at_least): a release or a rollout that offers an older one is not installed.
+# Raise it only to a build everyone has had for 3 hours or more, never halted or pulled (docs: releases, Rings): while
+# the build a release offers is older than this, the script installs nothing.
+min_build=0.9.795
+
+# Who signs fleetd's releases (signed): fleetd/src/update/release-certs.pem, line for line, one or more certificates
+# or public keys. A file signed by any of them is taken, so a new key is listed here before it starts to sign. Only a
+# certificate's key is read, never its dates.
+release_certs() {
+  cat <<'CERTS'
+-----BEGIN CERTIFICATE-----
+MIICzzCCAbegAwIBAgIJUCiNhBB6+n6pMA0GCSqGSIb3DQEBCwUAMBExDzANBgNV
+BAMTBmZsZWV0ZDAeFw0yNjEwMjkwOTU2NDFaFw0zNjEwMjkwOTU2NDFaMBExDzAN
+BgNVBAMTBmZsZWV0ZDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANN+
+TCCfD15QEOpJ5uLx+hLHCH7wOOWcr+6Um6UAnxRJdMAU1AcsL8864zgf73rzGeDt
+IpAqKzFXPJuYg+ggerW4SQJiFfTPctT65u0Og+eek38QNEDARID/dXLFzin66Fv7
+eKCbtv2rCHyW4sIF5lu9mqguFQ33dp3Ph9KEThmBj8wi066+9zzO0PWo5PYDkUrL
+FYIN/2V7XvnnFTmODrahLMo3BPm4zzzPMgX9teqaRYdUUgKOFf9632DxIRuzDfiy
+ft4YOUguLBspEzHDv/9ZSVqOSITrFKb89t1MDgQTKpKWURM4Zg6ZXqpG6hS+N8xW
+3/KXQv8+rjvWre5znhcCAwEAAaMqMCgwDgYDVR0PAQH/BAQDAgeAMBYGA1UdJQEB
+/wQMMAoGCCsGAQUFBwMDMA0GCSqGSIb3DQEBCwUAA4IBAQCYMGn6PDVMPyLA/ff8
+LzHqcf12jS8Z4cW7mBx3BzRQQ7+Q4EOjUICXks3EcYMoluBM6+1Mt1XrfxlWVE7l
+3T59icRGOC+mEjljEDZ/eH1zV4RgpL+kRIYxylBYeGTYkVLqTG5iGOT5RGPifBxY
+P7xeTVYLKmoO1HMD0D1gbJJTKm7Cn6KM9Tb0BJOhfJsc7CcwPIdfyJGQFBBp/hUP
+z5OYj2SvBSmrnHKosL5H7jtYqgPs4labTTIQqzYZQFg1lbPRvyy3dGiTAL7/do4c
+G7W+XG+dmb/lxLWnYwiUlQ5JwaefpgeL/O13V4R4w0lmrI9ynAeP3aot5cBa1pqE
+uQsG
+-----END CERTIFICATE-----
+CERTS
+}
+
 # Output. On a terminal (stdout and stderr both one, and no NO_COLOR, TERM=dumb or CI) each step shows as it runs, with
 # a spinner, or a progress bar while it downloads, and turns into a ✓ line when done, as `fleetd init`'s checklist
 # does; green is the one accent, details are dim. Anywhere else each step is one plain line, with no escape codes.
@@ -449,6 +480,73 @@ pin() {
   [ -f "$tmp/release.json" ] || return 0
   name="$(printf '%s' "$1" | sed 's/[.]/\\./g')"
   tr -d ' \t\r\n' < "$tmp/release.json" | sed -n "s/.*\"sha256\":{[^}]*\"$name\":\"\([0-9a-f]\{64\}\)\".*/\1/p"
+}
+
+# signed <kind> <file> <json>: <file> is a release's signed file of <kind> (release or rollout: release.signed,
+# rollout.signed), and one of release_certs signed it: the JSON it holds goes to <json>, byte for byte. Else 1, with
+# $why saying what is wrong with it, and no <json>. The file is its kind's first line, the signature (RSA with
+# SHA-256 over that line and the JSON) in base64 on the second, then the JSON to the end:
+# .github/release/sign.sh writes it, and fleetd's programs read it the same way (fleetd/src/update/signed.ts).
+signed() {
+  command -v openssl >/dev/null 2>&1 || die "need openssl to check fleetd's release
+Install it with this machine's package manager (sudo apt install openssl, say), then run the installer again."
+  why=""
+  sig_dir="$tmp/signed"
+  rm -rf "$sig_dir" "$3"
+  mkdir -p "$sig_dir"
+  if [ "$(head -n 1 "$2" 2>/dev/null)" != "fleetd $1 v1" ]; then
+    why="${2##*/} isn't a signed $1 file (its first line isn't \`fleetd $1 v1\`)"
+    return 1
+  fi
+  sed -n 2p "$2" | openssl base64 -d -A >"$sig_dir/signature" 2>/dev/null || :
+  { printf 'fleetd %s v1\n' "$1" && tail -n +3 "$2"; } >"$sig_dir/signed"
+  release_certs | awk -v dir="$sig_dir" '
+    /^-----BEGIN (CERTIFICATE|PUBLIC KEY)-----/ { n++; on = 1 }
+    on { print > (dir "/cert-" n ".pem") }
+    /^-----END / { on = 0 }'
+  for sig_pem in "$sig_dir"/cert-*.pem; do
+    [ -f "$sig_pem" ] || continue
+    if grep -q 'BEGIN CERTIFICATE' "$sig_pem"; then
+      openssl x509 -in "$sig_pem" -pubkey -noout >"$sig_pem.pub" 2>/dev/null || continue
+    else
+      cp "$sig_pem" "$sig_pem.pub"
+    fi
+    if openssl dgst -sha256 -verify "$sig_pem.pub" -signature "$sig_dir/signature" "$sig_dir/signed" >/dev/null 2>&1; then
+      tail -n +3 "$2" >"$3"
+      return 0
+    fi
+  done
+  why="${2##*/} isn't signed by fleetd's release key"
+  return 1
+}
+
+# at_least <build>: <build> is min_build or a newer one: three numbers (0.9.805), compared one by one. A build numbered
+# any other way (the day-numbered ones from before 0.9, as 2026.11.23.11) is older than any of those.
+at_least() {
+  case "$1" in
+    *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  al_build="$1"
+  al_floor="$min_build"
+  while [ -n "$al_build$al_floor" ]; do
+    al_a="${al_build%%.*}"
+    al_b="${al_floor%%.*}"
+    case "$al_build" in *.*) al_build="${al_build#*.}" ;; *) al_build="" ;; esac
+    case "$al_floor" in *.*) al_floor="${al_floor#*.}" ;; *) al_floor="" ;; esac
+    case "${al_a:-0}" in *[!0-9]* | ??????????*) return 1 ;; esac
+    [ "${al_a:-0}" -eq "${al_b:-0}" ] && continue
+    [ "${al_a:-0}" -gt "${al_b:-0}" ] && return 0
+    return 1
+  done
+  return 0
+}
+
+# too_old <build>: stop, a release that offers <build> is older than this script installs.
+too_old() {
+  die "the release offers fleetd $1, older than this installer installs ($min_build); nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
 }
 
 # offline <curl's exit status>: curl got no answer at all (no DNS, no connection, a timeout, TLS cut off): this machine's
