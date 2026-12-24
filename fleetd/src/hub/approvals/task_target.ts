@@ -9,6 +9,7 @@ import { executors } from "../executor/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { requireOrderAccount } from "../leads/order_account.ts";
 import { leadOrigin } from "../leads/inputs.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { NodeCommandError } from "../link/commands.ts";
 import { nodePort } from "../link/node_port.ts";
@@ -79,7 +80,7 @@ export async function resolveTask(hub: Hub, caller: LeadCaller, order: string, t
     if (caller.agent.kind !== "lead" || !caller.threadId || !(origin.kind === "person" ||
         (origin.kind === "order" && origin.workstreamId === order) ||
         (origin.kind === "background" && origin.continuations?.includes(order)))) {
-      throw new ToolError("forbidden", "Only the lead working on this order can request a command on its writer's computer.");
+      throw (caller.agent.kind === "lead" && caller.threadId && ownTurn(hub, bot, caller.threadId)) || new ToolError("forbidden", "Only the lead working on this order can request a command on its writer's computer.");
     }
     requireOrderAccount(hub, bot, order);
     const route = taskTarget(hub, bot, order, taskId);

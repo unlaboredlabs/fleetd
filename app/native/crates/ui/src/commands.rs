@@ -240,7 +240,7 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     // Their place is in the chat under Settings.
     if matches!(
         command,
-        Command::Find | Command::FocusComposer | Command::Attach
+        Command::Find | Command::FocusComposer | Command::Attach | Command::TogglePanel
     ) {
         crate::screens::settings::close(s);
     }

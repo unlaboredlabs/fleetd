@@ -11,6 +11,7 @@ import { CodexUsage, codexFailure, codexLimits, diagnostic } from "./codex_usage
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
+import { joinsTurn, personGroup } from "../../../shared/lead_groups.ts";
 import { isCompact, MAX_PASSES } from "./lead_inputs.ts";
 import { SpanBuilder } from "./spans.ts";
 import type { WriterRecord } from "./writer_record.ts";
@@ -170,7 +171,7 @@ export class CodexDriver {
       next = this.#waiting.findIndex((w) => w.compact || w.mode === "now");
       for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
     } else if (this.#started && this.#passed < MAX_PASSES) {
-      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.leadGroup || w.compact);
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || personGroup(w.leadGroup) || w.compact);
       if (first > 0) next = first;
     }
     if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
@@ -193,13 +194,14 @@ export class CodexDriver {
     const turn = this.#turn;
     if (turn) {
       if (!turn.id || turn.cancelled || turn.awaitingCompact || turn.fairWake) return;
-      let passes = this.#passed;
-      let bypass = false;
       for (const w of this.#waiting) {
-        if (w.mode === "plain" && !w.leadGroup) bypass = true;
-        else if (!w.steer || w.leadGroup !== turn.leadGroup || (bypass && ++passes > MAX_PASSES)) break;
+        if (w.mode !== "plain" || personGroup(w.leadGroup) || w.compact) {
+          if (!w.steer || !joinsTurn(w.leadGroup, [turn.leadGroup])) break;
+        }
         if (w.steer && !w.sent) {
           w.sent = true;
+          // The turn is theirs from now on: nobody else's message follows it in.
+          turn.leadGroup = personGroup(w.leadGroup) ?? turn.leadGroup;
           this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
         }
         // Bypass routine wakes, never an update (even a steer awaiting delivery).
@@ -213,8 +215,8 @@ export class CodexDriver {
     this.#started = true;
     this.#turn = this.#begin(w, now, out);
     this.#turn.awaitingCompact = w.compact;
-    // Give a wake that has already yielded three times a complete turn, not an immediate steer.
-    this.#turn.fairWake = waited && w.mode === "plain";
+    // A wake of nobody known that has already yielded three times gets a complete turn, not an immediate steer.
+    this.#turn.fairWake = waited && w.mode === "plain" && !w.leadGroup;
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
     // application context is emitted as a developer update when changed, including on resume.
     // Use the launch verified against the thread, after all saved memory. A new approved

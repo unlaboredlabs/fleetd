@@ -20,3 +20,8 @@ pub(crate) fn heard(_: &mut App, heard: Heard) {
 pub fn tab(_: &App, cx: &mut Cx<App>) -> El {
     super::missing(cx, "Shipping")
 }
+
+/// For the panel's tab: how many are open, once known.
+pub fn count(_: &App) -> Option<usize> {
+    None
+}
