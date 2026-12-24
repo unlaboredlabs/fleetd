@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { openAskParts, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
+import { cardOf, openAskParts, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
@@ -39,12 +39,18 @@ it.each(["10:01", "10:03"])("updates the streaming reply without losing a change
 it("keeps a card's field and its answers between the bar and the composer while the keyboard is up", () => {
   const room = { top: 100, end: 400 };
   // Moved off the top by the keyboard and iOS both: back down, the field under the bar.
-  expect(typedOffset(0, -300, { field: -60, end: 40 }, room)).toBe(160);
+  expect(typedOffset(0, -300, { start: -60, end: 40 }, room)).toBe(160);
   // Its answers under the composer: up by what they are covered.
-  expect(typedOffset(200, -300, { field: 350, end: 460 }, room)).toBe(140);
+  expect(typedOffset(200, -300, { start: 350, end: 460 }, room)).toBe(140);
   // In view already, or as far as the thread goes.
-  expect(typedOffset(200, -300, { field: 250, end: 390 }, room)).toBeUndefined();
-  expect(typedOffset(-300, -300, { field: 350, end: 460 }, room)).toBeUndefined();
+  expect(typedOffset(200, -300, { start: 250, end: 390 }, room)).toBeUndefined();
+  expect(typedOffset(-300, -300, { start: 350, end: 460 }, room)).toBeUndefined();
   // Too tall for the room: the field, over its answers.
-  expect(typedOffset(500, -300, { field: 150, end: 700 }, room)).toBe(450);
+  expect(typedOffset(500, -300, { start: 150, end: 700 }, room)).toBe(450);
+});
+
+it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {
+  const items = [{ message: { messageId: "m1" } }, { message: { messageId: "m2", item: { kind, requestId: "Q2" } } }, { message: { messageId: "m3" } }] as unknown as ChatItem[];
+  expect(cardOf(items, "Q2")).toBe("m2");
+  expect(cardOf(items, "Q3")).toBeUndefined();
 });

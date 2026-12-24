@@ -5,7 +5,7 @@
 import { requireOptionalNativeModule } from "expo";
 import { getRandomBytes } from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
-import { Platform, Share } from "react-native";
+import { Platform, Share, ToastAndroid } from "react-native";
 import type { AttachmentGetOutput } from "./desktop";
 
 /** Quick Look (modules/quick-look); null in a build from before it, which shares instead. */
@@ -32,6 +32,9 @@ export const openFile = async (a: AttachmentGetOutput): Promise<void> => {
   await Share.share({ url: uri });
 };
 
+/** Where Android's picker opens: Documents. Its own start, the whole storage, is a folder it refuses. */
+const DOCUMENTS = "content://com.android.externalstorage.documents/document/primary%3ADocuments";
+
 /**
  * Hands a report on as a file: iOS's share sheet, to print, save or send it. Android's (React Native's) takes no file, so
  * the person picks a folder there and it is saved in it; backing out of the picker is no failure.
@@ -43,9 +46,10 @@ export const sharePage = async (page: { readonly name: string; readonly mime: st
   }
   let folder: Directory;
   try {
-    folder = await Directory.pickDirectoryAsync();
+    folder = await Directory.pickDirectoryAsync(DOCUMENTS);
   } catch {
     return;
   }
   await folder.createFile(page.name, page.mime).write(page.text);
+  ToastAndroid.show("Saved", ToastAndroid.SHORT);
 };

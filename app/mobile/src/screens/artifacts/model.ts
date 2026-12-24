@@ -285,7 +285,8 @@ export const linkOf = (data: string, key: string): string | undefined => {
 };
 
 /** The only address the WebView loads: the page itself. A link, form, script or redirect elsewhere is refused. */
-export const loadsOnly = (url: string): boolean => url === "about:blank" || url.startsWith("about:blank#");
+export const loadsOnly = (url: string, still = false): boolean =>
+  url === "about:blank" || url.startsWith("about:blank#") || (still && url === "about:srcdoc");
 
 /** The WebView's settings: scripts on; no storage, cookies, files, camera, microphone, popups or links out. */
 export const FENCE = {

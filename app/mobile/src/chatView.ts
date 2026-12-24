@@ -353,9 +353,9 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
   return item.author === "human" && line !== "" ? `You: ${line}` : line;
 };
 
-/** The message whose card answers an approval: where a tapped approval opens its chat. Undefined: not in what's read. */
+/** The message whose card answers a request (an approval, a secret, a sign-in): where a tapped one opens its chat. Undefined: not in what's read. */
 export const cardOf = (items: readonly Pick<ChatItem, "message">[], requestId: string): string | undefined =>
-  items.find((i) => i.message?.item?.kind === "command_approval" && i.message.item.requestId === requestId)?.message?.messageId;
+  items.find((i) => i.message?.item !== undefined && "requestId" in i.message.item && i.message.item.requestId === requestId)?.message?.messageId;
 
 /**
  * Where a chat opened at a message (a search hit) or an approval (its notification) lands: the message, once it is
@@ -818,11 +818,11 @@ export const olderOffset = (y: number, length: number, room: number, height: num
 
 /**
  * Where to scroll the upside-down thread from `y` so a card typed in shows between its bar and its composer (`room`, on
- * the screen as the card is): the card's end, its answers, over the composer, but never the field above the bar.
+ * the screen as the card is): the card's end, its answers, over the composer, but never its `start` (the field, or all of it) above the bar.
  * Undefined where it shows already; never past `newest`, the thread's newest end.
  */
-export const typedOffset = (y: number, newest: number, card: { readonly field: number; readonly end: number }, room: { readonly top: number; readonly end: number }): number | undefined => {
-  const over = card.field - room.top;
+export const typedOffset = (y: number, newest: number, card: { readonly start: number; readonly end: number }, room: { readonly top: number; readonly end: number }): number | undefined => {
+  const over = card.start - room.top;
   const up = over < 0 ? over : Math.max(0, Math.min(card.end - room.end, over));
   const to = Math.max(newest, y - up);
   return Math.abs(to - y) < 1 ? undefined : to;

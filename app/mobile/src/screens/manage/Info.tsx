@@ -19,7 +19,7 @@ import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
-import { approvals, mine } from "../../lists";
+import { mine, needsMe } from "../../lists";
 import { keyOf } from "../../projectKey";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
@@ -221,10 +221,10 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   // Memory lines waiting for this person's OK, as an owner or admin.
   const heldCount = useMemo(() => heldForMe(openItems, me), [openItems, me]);
   const pending = useMemo(
-    () => approvals(requests).filter((request) => keyOf(request.projectRef) === key && mine(request, me)),
+    () => (requests ?? []).filter((request) => request.state === "open" && keyOf(request.projectRef) === key && mine(request, me)),
     [requests, key, me],
   );
-  const first = pending[0];
+  const waits = useHubSelect((s) => needsMe(s, key));
   const memory = (
     <ListRow
       title="Memory"
@@ -267,7 +267,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         },
       },
     });
-  }, [navigation, searchable, t.accent]);
+  }, [navigation, searchable, t]);
   // The filters, in the bar's own menu while searching, each ticked while it's on (iOS 26).
   const filtered = query.from !== undefined || query.when !== undefined || query.has.length > 0;
   useLayoutEffect(() => {
@@ -369,14 +369,15 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     >
       <Hero project={p} state={botState} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
-      {first !== undefined || heldCount > 0 || attention.length > 0 ? (
+      {waits || heldCount > 0 || attention.length > 0 ? (
         <ListSection header="Needs attention" plain>
-          {first === undefined ? null : (
+          {waits ? (
             <ListRow
-              title={pending.length === 1 ? "1 approval waiting" : `${pending.length} approvals waiting`}
-              onPress={() => navigation.navigate(...returnToChat(key, { requestId: first.requestId }))}
+              title="Waiting for you"
+              {...(pending.length > 1 ? { value: String(pending.length) } : {})}
+              onPress={() => navigation.navigate(...returnToChat(key, pending[0] === undefined ? {} : { requestId: pending[0].requestId }))}
             />
-          )}
+          ) : null}
           {heldCount > 0 ? memory : null}
           {attention.map(agentRow)}
         </ListSection>
@@ -411,7 +412,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           {idle.length > 0 ? <ListRow title={`${idle.length} idle`} onPress={() => navigation.push("AgentGroup", { key, group: "Idle", agents: idle })} /> : null}
           {finished.length > 0 ? <ListRow title={`${finished.length} finished`} onPress={() => navigation.push("AgentGroup", { key, group: "Finished", agents: finished })} /> : null}
           {v?.agents?.length === 0 ? <ListRow title="Nothing running" /> : null}
-          {dms && (v?.dms ?? 0) > 0 ? <ListRow title="Messages between agents" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
+          {dms && (v?.dms ?? 0) > 0 ? <ListRow title="Agent messages" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
         </ListSection>
       ) : null}
 

@@ -9,14 +9,17 @@ import { Linking, Platform, StyleSheet } from "react-native";
 import { WebView } from "react-native-webview";
 import { artifactPage, FENCE, linkOf, loadsOnly, stillPage } from "./model";
 
+/** Android has no proxy to nowhere, so there the page stands still, in stillPage's own frame. */
+const STILL = Platform.OS === "android";
+
 export function ArtifactFrame({ html, title }: { html: string; title: string }) {
   const key = useMemo(() => Array.from(getRandomBytes(16), (b) => b.toString(16).padStart(2, "0")).join(""), []);
-  const page = useMemo(() => (Platform.OS === "android" ? stillPage(html, key) : artifactPage(html, key)), [html, key]);
+  const page = useMemo(() => (STILL ? stillPage(html, key) : artifactPage(html, key)), [html, key]);
   return (
     <WebView
       {...FENCE}
       source={{ html: page, baseUrl: "about:blank" }}
-      onShouldStartLoadWithRequest={(request) => loadsOnly(request.url)}
+      onShouldStartLoadWithRequest={(request) => loadsOnly(request.url, STILL)}
       onMessage={(e) => {
         const href = linkOf(e.nativeEvent.data, key);
         if (href !== undefined) void Linking.openURL(href);

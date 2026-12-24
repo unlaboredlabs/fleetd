@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const written: string[] = [];
 const shared: string[] = [];
 const saved: string[][] = [];
+const told: string[] = [];
 /** The folder the person picks on Android; null for backing out. */
 let picked: string | null = null;
 const join = (parts: readonly unknown[]): string => parts.map((p) => (typeof p === "string" ? p : (p as { uri: string }).uri)).join("/");
@@ -17,7 +18,8 @@ vi.mock("expo-file-system", () => ({
       this.uri = join(parts);
     }
     create = () => undefined;
-    static pickDirectoryAsync = async () => {
+    static pickDirectoryAsync = async (from?: string) => {
+      expect(from).toMatch(/Documents$/u);
       if (picked === null) throw new Error("cancelled");
       return { createFile: (name: string, mime: string) => ({ write: async (text: string) => void saved.push([`${picked ?? ""}/${name}`, mime, text]) }) };
     };
@@ -32,7 +34,7 @@ vi.mock("expo-file-system", () => ({
 }));
 vi.mock("expo-crypto", () => ({ getRandomBytes: (n: number) => new Uint8Array(n).fill(0xab) }));
 const platform = { OS: "ios" };
-vi.mock("react-native", () => ({ Platform: platform, Share: { share: async ({ url }: { url: string }) => void shared.push(url) } }));
+vi.mock("react-native", () => ({ Platform: platform, Share: { share: async ({ url }: { url: string }) => void shared.push(url) }, ToastAndroid: { show: (text: string) => void told.push(text), SHORT: 0 } }));
 const previewed: string[] = [];
 /** What Quick Look says it shows: a file named here it can't. */
 let unshowable = "";
@@ -60,9 +62,11 @@ it("shares a report as a file on iPhone, and saves it in the picked folder on An
   picked = null;
   await sharePage(page);
   expect(saved).toEqual([]);
+  expect(told).toEqual([]);
   picked = "content://Download";
   await sharePage(page);
   expect(saved).toEqual([["content://Download/Week 52.html", "text/html", "<p>42"]]);
+  expect(told).toEqual(["Saved"]);
   expect(shared).toHaveLength(1);
 });
 

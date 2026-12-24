@@ -421,8 +421,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // sits a step above it, and the thread's newest end is that much less than the keyboard above where it was.
   const lift = Math.max(insets.bottom - space.sm, 0);
   const keyboard = useReanimatedKeyboardAnimation();
-  // The list is upside down, its newest end at 0, or under the keyboard's padding (before 0) while it's up.
-  const newestEnd = () => -Math.max(0, -keyboard.height.value - lift);
+  // The list is upside down, its newest end at 0, or under the keyboard's padding (before 0) while it's up. Android's
+  // padding moves the rows itself: its newest end stays 0.
+  const newestEnd = () => (Platform.OS === "android" ? 0 : -Math.max(0, -keyboard.height.value - lift));
   const toNewest = () => list.current?.scrollToOffset({ offset: newestEnd(), animated: !reduce });
   // Back to the newest from anywhere: from a window far back, the chat's own newest end comes in its place, at once.
   const backToNewest = () => {
@@ -502,8 +503,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     const card = at?.card.current?.getBoundingClientRect();
     const thread = frame.current?.getBoundingClientRect();
     if (field === undefined || card === undefined || thread === undefined) return;
-    const over = { top: thread.top + threadRoom.current.top + space.sm, end: thread.top + threadRoom.current.end + dockShift(keyboard.height.value, lift) };
-    const to = typedOffset(scrolled.current.y, newestEnd(), { field: field.top, end: card.bottom }, over);
+    const up = dockShift(keyboard.height.value, lift);
+    // Android measures the rows without the keyboard's padding, which is drawn over their layout.
+    const unseen = Platform.OS === "android" ? up : 0;
+    const over = { top: thread.top + threadRoom.current.top + space.sm, end: thread.top + threadRoom.current.end + up };
+    // The whole card where it fits, its question too.
+    const start = card.bottom - card.top <= over.end - over.top ? card.top : field.top;
+    const to = typedOffset(scrolled.current.y, newestEnd(), { start: start + unseen, end: card.bottom + unseen }, over);
     if (to !== undefined) list.current?.scrollToOffset({ offset: to, animated: !reduce });
   }, [keyboard, lift, reduce]);
   const onTyping = useCallback((card: TypedCard | null) => {
@@ -1137,15 +1143,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             tail={BOTTOM_EDGE_TAIL}
             bleedLeft={stripLeft}
             bleedRight={stripRight}
-            fallback={
-              Platform.OS === "ios" ? (
-                <LinearGradient pointerEvents="none" colors={bottomFade.colors} locations={bottomFade.locations} style={[styles.bottomFade, { height: bottomFade.height }]} />
-              ) : null
-            }
+            fallback={<LinearGradient pointerEvents="none" colors={bottomFade.colors} locations={bottomFade.locations} style={[styles.bottomFade, { height: bottomFade.height }]} />}
           >
             <Composer
               chatKey={chatKey}
-              placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
+              placeholder={messagePlaceholder(project?.title)}
               onSend={onComposerSend}
               upload={onComposerUpload}
               bottomInset={insets.bottom}

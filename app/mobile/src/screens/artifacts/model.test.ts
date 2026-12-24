@@ -22,6 +22,9 @@ describe("an HTML artifact on the phone", () => {
     expect(loadsOnly("about:blank")).toBe(true);
     expect(loadsOnly("about:blank#totals")).toBe(true);
     for (const url of ["https://example.com/", "http://127.0.0.1:4790/", "file:///etc/hosts", "fleetd://pair?x", "data:text/html,x", "javascript:alert(1)", "about:srcdoc"]) expect(loadsOnly(url), url).toBe(false);
+    // Android asks about the still page's own frame too: refused, the report was a blank page. Nothing else gets in.
+    expect(loadsOnly("about:srcdoc", true)).toBe(true);
+    for (const url of ["https://example.com/", "file:///etc/hosts", "fleetd://pair?x"]) expect(loadsOnly(url, true), url).toBe(false);
   });
 
   it("takes WebRTC away, which no CSP stops, and hides its key from the page", () => {

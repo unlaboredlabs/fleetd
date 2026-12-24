@@ -119,7 +119,7 @@ export function Vault() {
           }),
     });
     // `add` and `importFrom` read only `key` and `navigation`.
-  }, [navigation, t.accent, live, key, swipes.close]);
+  }, [navigation, t, live, key, swipes.close]);
 
   const setAsideOf = (item: VaultItemSummary) => list.value?.ok === true && list.value.value.setAside.some((i) => i.itemId === item.itemId);
   const remove = (item: VaultItemSummary) =>
