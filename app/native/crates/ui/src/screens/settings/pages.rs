@@ -112,7 +112,13 @@ pub struct Find {
     pub choice: bool,
 }
 
-const fn page(page: Page, name: &'static str, at: At, shows: fn(&App) -> bool, view: View) -> Entry {
+const fn page(
+    page: Page,
+    name: &'static str,
+    at: At,
+    shows: fn(&App) -> bool,
+    view: View,
+) -> Entry {
     Entry {
         page,
         name,
@@ -236,6 +242,7 @@ pub static PAGES: [Entry; 25] = [
             find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
             find("hubs.account.signin", "fleetd account", &["sign in", "sign out", "log in", "login", "logout", "fleetd cloud", "account", "email"]).only(fleetd::offered),
             find("hubs.account.delete", "Delete account", &["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"]).only(fleetd::deletable),
+            find("accounts.plans", "Your AI accounts", &["claude account", "google account", "antigravity account", "openai account", "chatgpt", "grok", "plan", "subscription", "sign in"]).only(models::with_plans),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
@@ -259,15 +266,14 @@ pub static PAGES: [Entry; 25] = [
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
         .finds(&[
-            find("ai.setup", "Recommended setup", &["models", "reviews", "reviewer", "rules", "opus", "astra", "neon"]),
+            find("ai.setup", "Recommended setup", &["models", "reviews", "reviewer", "rules", "opus", "astra", "neon"]).only(models::with_setups),
             find("ai.providers", "Providers", &["models to pick from", "switch on", "switch off", "enable", "disable", "add an endpoint", "address", "api key", "custom model"]),
             find("hub.profiles", "Default models", &["auto", "reasoning", "effort", "fast mode", "profile", "task profiles"]),
             find("ai.leads", "Leads' model", &["lead model", "lead runs on", "reasoning"]),
             find("ai.agents", "Agents' model", &["agent model", "default profile", "which profile for what", "reasoning"]),
-            find("ai.models", "Available models", &["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model"]),
-            find("ai.presets", "Presets", &["slash", "composer", "effort", "speed"]),
-        ])
-        .unwritten(),
+            find("ai.models", "Available models", &["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model"]).only(models::with_own_list),
+            find("ai.presets", "Presets", &["slash", "composer", "effort", "speed"]).only(models::with_presets),
+        ]),
     page(Page::People, "People", At::Index(Section::Workspace), admin, admin::people)
         .about("Who is in the workspace, their roles, invites and spend limits")
         .also(&["team", "roles", "admin", "owner", "member", "members", "remove", "everyone's account"])
@@ -403,7 +409,10 @@ pub fn entry(page: Page) -> &'static Entry {
 /// The page of `page` that the sidebar has.
 pub fn row_of(page: Page) -> &'static Entry {
     match entry(page) {
-        Entry { at: At::Under(over), .. } => entry(*over),
+        Entry {
+            at: At::Under(over),
+            ..
+        } => entry(*over),
         entry => entry,
     }
 }
@@ -450,7 +459,10 @@ pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
     let has = crate::screens::has(&crate::screens::Place::Connections);
     let pages = pages.filter(move |e| has || e.page != Page::Connections);
     pages.flat_map(move |entry| {
-        let finds = entry.finds.iter().filter(move |f| !entry.to_come && (f.shows)(s));
+        let finds = entry
+            .finds
+            .iter()
+            .filter(move |f| !entry.to_come && (f.shows)(s));
         let page = Hit { entry, find: None };
         let of = move |find| Hit {
             entry,
