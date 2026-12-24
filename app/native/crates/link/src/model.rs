@@ -168,6 +168,8 @@ pub struct Message {
     pub text: String,
     /// The lead's bubbles, in order, each with its own words; empty is one bubble of `text`.
     pub parts: Vec<Part>,
+    /// As it was written, where `text` and `parts` leave some of it out: a block's source, the quote of a reply.
+    pub written: Option<Box<str>>,
     pub at: i64,
     /// How long the lead worked on it, for its stamp ("Worked for 4s"); 0 shows none.
     pub took: i64,

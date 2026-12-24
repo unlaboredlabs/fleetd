@@ -6,7 +6,7 @@
 
 use link::calls::find::{Hit, Query};
 use link::model::{Author, BotId, Message};
-use link::words;
+use link::said;
 use rune::LocalTime;
 
 /// A hit's line, in characters, and how much of it may stand before the first word found.
@@ -403,7 +403,12 @@ fn holds(m: &Message, raw: &str, what: &str) -> bool {
             .any(|(at, _)| digit(&raw[at + mark.len()..]))
     };
     match what {
-        "link" => raw.contains("https://") || raw.contains("http://"),
+        "link" => raw.match_indices("://").any(|(at, _)| {
+            let ends = |s: &str| {
+                at >= s.len() && raw.as_bytes()[at - s.len()..at].eq_ignore_ascii_case(s.as_bytes())
+            };
+            ends("http") || ends("https")
+        }),
         "image" => !m.images.is_empty(),
         "file" => !m.files.is_empty(),
         "pr" => after("/pull/") || after("#"),
@@ -417,6 +422,11 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
         return Vec::new();
     }
     let terms = terms(&q.words);
+    // Marks alone ask for nothing, there as here.
+    let filtered = q.lead || q.person.is_some() || q.since.is_some() || q.until.is_some();
+    if terms.is_empty() && !filtered && q.has.is_empty() {
+        return Vec::new();
+    }
     let mut folded = Folded::default();
     let mut out = Vec::new();
     // The hub's own, whole.
@@ -430,9 +440,10 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
             continue;
         }
         let parts: String;
-        let raw = match &m.parts[..] {
-            [] => &m.text,
-            all => {
+        let raw = match (&m.written, &m.parts[..]) {
+            (Some(written), _) => written,
+            (None, []) => &*m.text,
+            (None, all) => {
                 parts = all
                     .iter()
                     .map(|p| &*p.text)
@@ -444,17 +455,14 @@ pub fn here(messages: &[Message], q: &Query) -> Vec<Hit> {
         if !q.has.iter().all(|what| holds(m, raw, what)) {
             continue;
         }
-        // Its Markdown first: most messages end here.
-        folded.read(raw);
-        if !terms.iter().all(|t| folded.has(t)) {
-            continue;
-        }
-        let shown = words::plain(raw);
-        let mut shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        let shown = said::shown(raw);
         folded.read(&shown);
         if !terms.iter().all(|t| folded.has(t)) {
             continue;
         }
+        let plain = said::plain(&shown);
+        let mut shown = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        folded.read(&shown);
         let marks = folded.marks(&terms);
         if shown.is_empty() {
             let image = m.images.first().map(|i| &i.name);
@@ -580,6 +588,10 @@ mod tests {
             message(2, "[Déployed](https://a.b/pull/7) to `staging`"),
             message(3, &long),
             message(4, "A build-and-deploy step"),
+            Message {
+                written: Some("> Which one?\n\nThis one".into()),
+                ..message(5, "This one")
+            },
         ];
         let found = |words: &str, has: &[&'static str]| -> Vec<Hit> {
             let words = words.into();
@@ -598,6 +610,15 @@ mod tests {
         assert_eq!(ids(&found("\"deploy\"", &[])), [4, 3]);
         assert_eq!(ids(&found("and-dep build", &[])), [4]);
         assert_eq!(ids(&found("", &["pr"])), [2]);
+        // Marks alone are no words, and ask for nothing.
+        for marks in ["\"", "#", "- ?"] {
+            assert!(found(marks, &[]).is_empty(), "{marks}");
+        }
+        assert_eq!(ids(&found("\"", &["pr"])), [2]);
+        // Words read across the marks among them, and a reply by its quote too.
+        assert_eq!(ids(&found("\"deployed to staging\"", &[])), [2]);
+        assert_eq!(ids(&found("\"which one\"", &[])), [5]);
+        assert_eq!(found("this", &[])[0].text, "Which one? This one");
         let hits = found("deploy", &[]);
         let marked = |h: &Hit| {
             h.marks
