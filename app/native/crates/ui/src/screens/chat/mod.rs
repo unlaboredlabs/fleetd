@@ -12,7 +12,7 @@ pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
 pub mod turn;
-pub(crate) mod viewer;
+pub mod viewer;
 mod waiting;
 
 use std::cell::RefCell;
@@ -85,7 +85,7 @@ pub struct State {
     sight: std::ops::Range<usize>,
     inside: bool,
     /// The picture seen large.
-    viewing: Option<String>,
+    viewing: Option<viewer::Viewing>,
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
