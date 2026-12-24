@@ -218,7 +218,7 @@ pub(crate) fn heard(s: &mut State, heard: Heard) {
                 jump(s, i);
             }
         }
-        Heard::Agents(_) | Heard::Pulls(..) | Heard::Files(..) => {}
+        reach => super::items::reached(s, reach),
     }
 }
 

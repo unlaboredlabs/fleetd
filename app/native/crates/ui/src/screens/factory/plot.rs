@@ -31,10 +31,18 @@ pub struct Slots {
 
 impl Slots {
     pub fn columns(from: f32, long: f32, n: usize) -> Self {
-        Slots { from, long: long.max(0.0), n, edges: false }
+        Slots {
+            from,
+            long: long.max(0.0),
+            n,
+            edges: false,
+        }
     }
     pub fn points(from: f32, long: f32, n: usize) -> Self {
-        Slots { edges: n > 1, ..Self::columns(from, long, n) }
+        Slots {
+            edges: n > 1,
+            ..Self::columns(from, long, n)
+        }
     }
     /// From one value to the next.
     pub fn step(&self) -> f32 {
@@ -57,7 +65,9 @@ impl Slots {
     /// The values that get a label when each needs `room`: every so many from the first, and always the last when
     /// `last` is set, with none so near before it that the two would touch.
     pub fn labelled(&self, room: f32, last: bool) -> Vec<usize> {
-        let Some(end) = self.n.checked_sub(1) else { return Vec::new() };
+        let Some(end) = self.n.checked_sub(1) else {
+            return Vec::new();
+        };
         let step = self.step();
         let every = ((room / step.max(1.0)).ceil() as usize).max(1);
         let far = |i: usize| !last || i == end || (end - i) as f32 * step >= room * 0.85;
@@ -82,10 +92,20 @@ pub struct Axis {
 impl Axis {
     /// Up a plot; sideways, use `along`.
     pub fn up(plot: Plot, ticks: Vec<f64>) -> Self {
-        Axis { ticks, zero: plot.foot(), end: plot.y, root: false }
+        Axis {
+            ticks,
+            zero: plot.foot(),
+            end: plot.y,
+            root: false,
+        }
     }
     pub fn along(plot: Plot, ticks: Vec<f64>) -> Self {
-        Axis { ticks, zero: plot.x, end: plot.right(), root: false }
+        Axis {
+            ticks,
+            zero: plot.x,
+            end: plot.right(),
+            root: false,
+        }
     }
     pub fn lo(&self) -> f64 {
         self.ticks.first().copied().unwrap_or(0.0)
@@ -96,7 +116,11 @@ impl Axis {
     /// Where a value sits. One past an end is left past it: clamp first if it must stay inside.
     pub fn at(&self, v: f64) -> f32 {
         let part = (v - self.lo()) / (self.hi() - self.lo()).max(f64::MIN_POSITIVE);
-        let part = if self.root { part.max(0.0).sqrt() } else { part };
+        let part = if self.root {
+            part.max(0.0).sqrt()
+        } else {
+            part
+        };
         self.zero + (self.end - self.zero) * part as f32
     }
 }
@@ -107,7 +131,10 @@ pub fn ticks(lo: f64, hi: f64, about: usize) -> Vec<f64> {
     let hi = if hi > lo { hi } else { lo + 1.0 };
     let raw = (hi - lo) / about.max(1) as f64;
     let ten = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].map(|k| k * ten).into_iter().find(|s| *s >= raw * (1.0 - 1e-9));
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .map(|k| k * ten)
+        .into_iter()
+        .find(|s| *s >= raw * (1.0 - 1e-9));
     let step = step.unwrap_or(raw);
     // A step short of a whole one is rounding: 0.3 / 0.1 is 2.9999999999999996.
     let from = (lo / step + 1e-9).floor() as i64;
@@ -117,7 +144,11 @@ pub fn ticks(lo: f64, hi: f64, about: usize) -> Vec<f64> {
 
 /// The stretches of a line: a missing value ends one, so no line is ever drawn across a gap. A stretch of one point is
 /// a point.
-pub fn runs(values: &[Option<f64>], x: impl Fn(usize) -> f32, y: impl Fn(f64) -> f32) -> Vec<Vec<[f32; 2]>> {
+pub fn runs(
+    values: &[Option<f64>],
+    x: impl Fn(usize) -> f32,
+    y: impl Fn(f64) -> f32,
+) -> Vec<Vec<[f32; 2]>> {
     let mut out: Vec<Vec<[f32; 2]>> = Vec::new();
     let mut open = false;
     for (i, v) in values.iter().enumerate() {
@@ -220,7 +251,14 @@ pub fn bars(series: &[&[Option<f64>]], slots: Slots, axis: &Axis, look: &Bars) -
     let away = if axis.end < axis.zero { -1.0 } else { 1.0 };
     for (k, values) in series.iter().enumerate() {
         for (i, end) in ends.iter_mut().enumerate() {
-            let Some(v) = values.get(i).copied().flatten().filter(|v| v.is_finite() && *v != 0.0) else { continue };
+            let Some(v) = values
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|v| v.is_finite() && *v != 0.0)
+            else {
+                continue;
+            };
             let side = if v < 0.0 { -away } else { away };
             let long = (axis.at(v) - axis.at(0.0)).abs();
             let edge = if v < 0.0 { &mut end.0 } else { &mut end.1 };
@@ -233,15 +271,38 @@ pub fn bars(series: &[&[Option<f64>]], slots: Slots, axis: &Axis, look: &Bars) -
             };
             let to = from + side * long;
             *edge = to;
-            let across = slots.at(i) - wide / 2.0 + if look.stacked { 0.0 } else { (each + look.gap) * k as f32 };
+            let across = slots.at(i) - wide / 2.0
+                + if look.stacked {
+                    0.0
+                } else {
+                    (each + look.gap) * k as f32
+                };
             let r = look.round.min(each / 2.0).min(long);
             let (at, end) = (from.min(to), from.max(to));
             let bar = if look.sideways {
-                let corners = if to > from { [0.0, r, r, 0.0] } else { [r, 0.0, 0.0, r] };
-                Bar { series: k, i, rect: [at, across, end - at, each], corners }
+                let corners = if to > from {
+                    [0.0, r, r, 0.0]
+                } else {
+                    [r, 0.0, 0.0, r]
+                };
+                Bar {
+                    series: k,
+                    i,
+                    rect: [at, across, end - at, each],
+                    corners,
+                }
             } else {
-                let corners = if to < from { [r, r, 0.0, 0.0] } else { [0.0, 0.0, r, r] };
-                Bar { series: k, i, rect: [across, at, each, end - at], corners }
+                let corners = if to < from {
+                    [r, r, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, r, r]
+                };
+                Bar {
+                    series: k,
+                    i,
+                    rect: [across, at, each, end - at],
+                    corners,
+                }
             };
             out.push(bar);
         }
@@ -281,7 +342,12 @@ pub fn nearest(points: &[[f32; 2]], [x, y]: [f32; 2], reach: f32) -> Option<usiz
 /// A small line without axes that fills its rectangle, half its stroke kept inside.
 pub fn spark(values: &[Option<f64>], plot: Plot) -> Vec<Vec<[f32; 2]>> {
     let hi = values.iter().flatten().fold(0f64, |m, v| m.max(*v));
-    let axis = Axis { ticks: vec![0.0, if hi > 0.0 { hi } else { 1.0 }], zero: plot.foot(), end: plot.y, root: false };
+    let axis = Axis {
+        ticks: vec![0.0, if hi > 0.0 { hi } else { 1.0 }],
+        zero: plot.foot(),
+        end: plot.y,
+        root: false,
+    };
     let slots = Slots::points(plot.x, plot.w, values.len());
     runs(values, |i| slots.at(i), |v| axis.at(v))
 }
@@ -290,22 +356,47 @@ pub fn spark(values: &[Option<f64>], plot: Plot) -> Vec<Vec<[f32; 2]>> {
 mod tests {
     use super::*;
 
-    const PLOT: Plot = Plot { x: 40.0, y: 10.0, w: 100.0, h: 100.0 };
+    const PLOT: Plot = Plot {
+        x: 40.0,
+        y: 10.0,
+        w: 100.0,
+        h: 100.0,
+    };
 
     fn look(stacked: bool) -> Bars {
-        Bars { most: 24.0, air: 2.0, gap: 2.0, round: 4.0, stacked, sideways: false }
+        Bars {
+            most: 24.0,
+            air: 2.0,
+            gap: 2.0,
+            round: 4.0,
+            stacked,
+            sideways: false,
+        }
     }
 
     #[test]
     fn a_pointer_finds_the_value_drawn_under_it() {
-        for slots in [Slots::columns(40.0, 100.0, 7), Slots::points(40.0, 100.0, 7), Slots::points(40.0, 100.0, 1)] {
+        for slots in [
+            Slots::columns(40.0, 100.0, 7),
+            Slots::points(40.0, 100.0, 7),
+            Slots::points(40.0, 100.0, 1),
+        ] {
             for i in 0..slots.n {
                 assert_eq!(slots.under(slots.at(i)), Some(i));
             }
-            assert_eq!((slots.under(-99.0), slots.under(999.0)), (Some(0), Some(slots.n - 1)));
+            assert_eq!(
+                (slots.under(-99.0), slots.under(999.0)),
+                (Some(0), Some(slots.n - 1))
+            );
         }
         assert_eq!(Slots::columns(0.0, 100.0, 0).under(5.0), None);
-        assert_eq!((Slots::points(40.0, 100.0, 3).at(0), Slots::points(40.0, 100.0, 3).at(2)), (40.0, 140.0));
+        assert_eq!(
+            (
+                Slots::points(40.0, 100.0, 3).at(0),
+                Slots::points(40.0, 100.0, 3).at(2)
+            ),
+            (40.0, 140.0)
+        );
     }
 
     #[test]
@@ -313,7 +404,10 @@ mod tests {
         let slots = Slots::columns(0.0, 300.0, 30);
         assert_eq!(slots.labelled(76.0, false), [0, 8, 16, 24]);
         assert_eq!(slots.labelled(76.0, true), [0, 8, 16, 29]);
-        assert_eq!(Slots::columns(0.0, 0.0, 0).labelled(76.0, true), [0usize; 0]);
+        assert_eq!(
+            Slots::columns(0.0, 0.0, 0).labelled(76.0, true),
+            [0usize; 0]
+        );
         assert_eq!(apart(&[90.0, 88.0, 40.0], 14.0, 10.0), [90.0, 76.0, 40.0]);
         assert_eq!(apart(&[20.0, 18.0, 5.0], 14.0, 12.0), [20.0]);
     }
@@ -329,7 +423,11 @@ mod tests {
 
     #[test]
     fn a_gap_lifts_the_pen_and_dashes_turn_corners() {
-        let line = runs(&[Some(1.0), Some(2.0), None, Some(3.0), Some(f64::NAN)], |i| i as f32, |v| v as f32);
+        let line = runs(
+            &[Some(1.0), Some(2.0), None, Some(3.0), Some(f64::NAN)],
+            |i| i as f32,
+            |v| v as f32,
+        );
         assert_eq!(line, [vec![[0.0, 1.0], [1.0, 2.0]], vec![[3.0, 3.0]]]);
         let cut = dashes(&[[0.0, 0.0], [7.0, 0.0], [7.0, 20.0]], 5.0, 4.0);
         assert_eq!(cut[0], [[0.0, 0.0], [5.0, 0.0]]);
@@ -349,7 +447,10 @@ mod tests {
         // A sliver is still seen, and round at its end.
         assert_eq!((all[1].rect[3], all[1].corners[0]), (1.0, 1.0));
         // The air between two parts is taken out of the upper one, so the stack ends at 50.
-        assert_eq!((all[2].rect[1], all[2].rect[3], all[2].corners[0]), (60.0, 28.0, 4.0));
+        assert_eq!(
+            (all[2].rect[1], all[2].rect[3], all[2].corners[0]),
+            (60.0, 28.0, 4.0)
+        );
         assert_eq!(spans(&[&a, &b], 2, true)[1], [Some((20.0, 50.0)), None]);
     }
 
@@ -362,15 +463,29 @@ mod tests {
         assert_eq!(all[1].rect, [91.0, 60.0, 11.0, 25.0]);
         assert_eq!(all[1].corners, [0.0, 0.0, 4.0, 4.0]);
         let down = Slots::columns(PLOT.y, PLOT.h, 1);
-        let lying = Bars { sideways: true, ..look(false) };
-        let all = bars(&[&[Some(-50.0)]], down, &Axis::along(PLOT, vec![-100.0, 0.0, 100.0]), &lying);
+        let lying = Bars {
+            sideways: true,
+            ..look(false)
+        };
+        let all = bars(
+            &[&[Some(-50.0)]],
+            down,
+            &Axis::along(PLOT, vec![-100.0, 0.0, 100.0]),
+            &lying,
+        );
         assert_eq!(all[0].rect, [65.0, 48.0, 25.0, 24.0]);
         assert_eq!(all[0].corners, [4.0, 0.0, 0.0, 4.0]);
     }
 
     #[test]
     fn a_root_scale_keeps_a_real_zero() {
-        let axis = Axis { root: true, ..Axis::up(PLOT, vec![0.0, 25.0, 100.0]) };
-        assert_eq!((axis.at(0.0), axis.at(25.0), axis.at(100.0)), (110.0, 60.0, 10.0));
+        let axis = Axis {
+            root: true,
+            ..Axis::up(PLOT, vec![0.0, 25.0, 100.0])
+        };
+        assert_eq!(
+            (axis.at(0.0), axis.at(25.0), axis.at(100.0)),
+            (110.0, 60.0, 10.0)
+        );
     }
 }

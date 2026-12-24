@@ -29,6 +29,7 @@ use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
+use super::files;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -54,7 +55,7 @@ pub struct State {
     /// The message the "New" line stands over.
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
-    flips: BTreeSet<String>,
+    pub(super) flips: BTreeSet<String>,
     /// The chart under the pointer and which of its values.
     reading: Option<(String, usize)>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
@@ -78,8 +79,6 @@ pub struct State {
     sent: u32,
     /// The files of what is on its way or didn't go, by its own id, to send them again.
     outbox: HashMap<String, Vec<Upload>>,
-    /// The names of the files being saved, by attachment.
-    saving: HashMap<String, String>,
     /// The rows in sight, with a good margin: only their cards are made.
     near: std::ops::Range<usize>,
     /// The rows in sight now, and whether the keyboard is in one of them.
@@ -98,6 +97,9 @@ pub struct State {
 
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
+    fn offers(s: &crate::State) -> Vec<super::Offer> {
+        waiting::offer(s).into_iter().collect()
+    }
 }
 
 /// What goes with the words of a draft.
@@ -133,6 +135,10 @@ pub(crate) const ROWS: &str = "rows";
 const GLIDE: Spring = Spring::new(0.281, 0.0);
 
 impl State {
+    pub(crate) fn flips(&self) -> &BTreeSet<String> {
+        &self.flips
+    }
+
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.heard = false;
@@ -233,7 +239,7 @@ impl State {
 }
 
 /// What is flipped under this name, for a memo's version.
-pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
+pub(crate) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     let under = flips.range(name.to_string()..);
@@ -264,6 +270,7 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+    files::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -402,35 +409,16 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// Asks where a file goes, and has it saved there.
-pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
-    let Some(bot) = s.open.clone() else { return };
-    let (attachment, name) = (file.attachment.clone(), file.name.clone());
-    let options = rune::FileDialogOptions {
-        file_name: name.rsplit(['/', '\\']).next().map(str::to_string),
-        ..Default::default()
-    };
-    tx.save_file(options, move |s: &mut App, to, _| match to {
-        Ok(Some(to)) => {
-            s.screens.chat.saving.insert(attachment.clone(), name);
-            s.send(Command::Save { bot, attachment, to });
-        }
-        Ok(None) => {}
-        Err(e) => s.toast = Some(crate::kit::Toast::new(format!("Couldn’t save {name}"), e.to_string())),
-    });
-}
-
-pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
-    let name = s.screens.chat.saving.remove(attachment);
-    let name = name.as_deref().unwrap_or("the file");
+/// The link's own way to save, which no press takes any more: `files::save_as` does.
+pub(crate) fn saved(s: &mut App, _: &str, result: Result<(), String>) {
     s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new(format!("Saved {name}"), ""),
-        Err(why) => crate::kit::Toast::new(format!("Couldn’t save {name}"), why),
+        Ok(()) => crate::kit::Toast::new("Saved the file", ""),
+        Err(why) => crate::kit::Toast::new("Couldn’t save the file", why),
     });
 }
 
-/// The message a search, a notification or a link named, once its page is here; the pages before are asked for until
-/// it is.
+/// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
+/// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -438,7 +426,8 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.screens.chat.goto.take() else {
         return;
     };
-    if s.messages.iter().any(|m| m.id == id) {
+    let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
+    if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
         show(s, &id, tx);
     } else if s.more {
         older(s);
@@ -525,7 +514,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let reading = chat.reading.as_ref().filter(|(k, _)| k.starts_with(key));
                 let reading = reading.map(|(_, i)| *i);
-                let state = (version(m), first, end, (marked, sent), pictures, folds, reading);
+                let files = (files::moves(s, m), files::seen(s, m));
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, reading);
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })

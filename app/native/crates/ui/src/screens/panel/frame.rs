@@ -8,7 +8,7 @@ use crate::State as App;
 use crate::icons::{self, icon};
 use crate::screens::chat::composer;
 use crate::screens::settings::{self, Page};
-use crate::screens::plan;
+use crate::screens::{self, files, plan, pulls};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A window under this has no room for the panel: it goes by itself there, and comes when asked for.
@@ -28,8 +28,9 @@ const STEP: f32 = 16.0;
 pub struct Frame {
     pub open: bool,
     pub tab: Tab,
-    /// As the person set it.
+    /// As the person set it, for lists and for a page read in it.
     pub width: Option<f32>,
+    pub wide: Option<f32>,
 }
 
 const TABS: [(Tab, &str); 6] = [
@@ -51,6 +52,7 @@ impl Frame {
             open: get("open").and_then(Json::bool).unwrap_or(true),
             tab: tab.map_or(Tab::Agents, |(tab, _)| *tab),
             width: get("width").and_then(Json::f64).map(|w| w as f32),
+            wide: get("wide").and_then(Json::f64).map(|w| w as f32),
         }
     }
 
@@ -59,8 +61,10 @@ impl Frame {
         let mut out = Obj::new()
             .bool("open", self.open)
             .str("tab", tab.map_or("agents", |(_, name)| name));
-        if let Some(width) = self.width {
-            out = out.num("width", width as u64);
+        for (name, width) in [("width", self.width), ("wide", self.wide)] {
+            if let Some(width) = width {
+                out = out.num(name, width as u64);
+            }
         }
         s.shell.keep("panel", out.end());
     }
@@ -97,13 +101,23 @@ pub fn show(s: &mut App, tab: Tab) {
     set_open(s, true);
 }
 
+/// Whether what is open in it is read at a page's measure.
+fn wide(s: &App) -> bool {
+    s.screens.panel.page.is_none() && screens::wide(s, Frame::of(s).tab)
+}
+
 /// The least and the most it can be now, and how wide it is until the person says.
 fn room(s: &App) -> (f32, f32, f32) {
     let window = s.screens.panel.window.get();
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
-    let most = (window - side - CHAT).clamp(LEAST, MOST);
-    let first = (window * SHARE).round().min(FIRST).clamp(LEAST, most);
-    (LEAST, most, first)
+    let room = window - side - CHAT;
+    let (least, most, first) = if wide(s) {
+        (480.0, 1400.0, (window * 0.55).min(1040.0))
+    } else {
+        (LEAST, MOST, (window * SHARE).min(FIRST))
+    };
+    let most = room.clamp(least, most);
+    (least, most, first.round().clamp(least, most))
 }
 
 /// How wide it stands; 0 while it is closed.
@@ -123,7 +137,9 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
         return 0.0;
     }
     let (least, most, first) = room(s);
-    Frame::of(s).width.unwrap_or(first).clamp(least, most)
+    let frame = Frame::of(s);
+    let set = if wide(s) { frame.wide } else { frame.width };
+    set.unwrap_or(first).clamp(least, most)
 }
 
 /// The tab that is seen now.
@@ -151,7 +167,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
             if e.key != Key::Escape {
                 return false;
             }
-            if s.screens.panel.page.take().is_none() {
+            let tab = Frame::of(s).tab;
+            let closed = s.screens.panel.page.take().is_some() || screens::back(s, tab, tx);
+            if !closed {
                 set_open(s, false);
                 tx.focus(composer::FIELD, false);
             }
@@ -190,7 +208,7 @@ fn heads(s: &App) -> Vec<Head> {
             "Shipping",
             &icons::SHIP,
             "Changes on their way into main: what merges now, the line behind it, and the other pull requests.",
-            0,
+            pulls::count(s).unwrap_or(0),
         ),
         head(
             Tab::Plan,
@@ -201,13 +219,14 @@ fn heads(s: &App) -> Vec<Head> {
         ),
     ];
     // What a bot may never have shows once it is there, or is asked for.
-    if Frame::of(s).tab == Tab::Artifacts {
+    let files = files::count(s).unwrap_or(0);
+    if files > 0 || Frame::of(s).tab == Tab::Artifacts {
         out.push(head(
             Tab::Artifacts,
             "Artifacts",
             &icons::FILE_TEXT,
             "Reports the lead and its agents published here, every version kept, and the files sent in the chat.",
-            0,
+            files,
         ));
     }
     out.push(head(
@@ -342,7 +361,8 @@ fn edge(s: &App, look: Look, width: f32) -> El {
     let set = |s: &mut App, to: Option<f32>| {
         let (least, most, _) = room(s);
         let width = to.map(|w| w.round().clamp(least, most));
-        Frame { width, ..Frame::of(s) }.keep(s);
+        let was = Frame::of(s);
+        if wide(s) { Frame { wide: width, ..was } } else { Frame { width, ..was } }.keep(s);
     };
     row()
         .key("panel.edge")
