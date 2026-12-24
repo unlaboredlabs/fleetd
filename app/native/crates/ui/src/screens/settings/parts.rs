@@ -37,7 +37,7 @@ pub enum Tone {
 }
 
 impl Tone {
-    pub(super) fn color(self, t: &Theme) -> Color {
+    pub(crate) fn color(self, t: &Theme) -> Color {
         match self {
             Tone::Quiet => t.quiet,
             Tone::Accent => t.accent,

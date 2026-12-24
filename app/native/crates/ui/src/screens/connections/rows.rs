@@ -62,12 +62,7 @@ pub fn plain(words: &str) -> String {
 }
 
 pub fn ink(t: &Theme, tone: Tone) -> rune::Color {
-    match tone {
-        Tone::Quiet => t.quiet,
-        Tone::Success => t.success,
-        Tone::Warning => t.warning,
-        Tone::Danger => t.danger,
-    }
+    tone.color(t)
 }
 
 fn sign(t: &Theme, tone: Tone) -> El {
