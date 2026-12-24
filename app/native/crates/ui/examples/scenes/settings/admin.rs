@@ -23,6 +23,8 @@ const HUB: &[(What, &str)] = &[
     (What::Shares, "share_links_list"),
     (What::Usage, "workspace_usage"),
     (What::Slow, "timings_get"),
+    (What::Audit, "audit_list"),
+    (What::Ran, "project_approvals"),
 ];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
 
@@ -51,12 +53,17 @@ pub fn over(s: &mut State, page: Page, days: u64) {
         .and_then(Json::items)
         .expect("calls")
         .collect();
+    // Whose actions without asking are shown until another is picked.
+    let first = s.bots.iter().min_by_key(|b| b.title.to_lowercase());
+    let first = first.map(|b| b.id.project.clone());
     let answer = |tool: &str| {
         let mut all = calls.iter();
         let period = |c: &Json| c.get("input").and_then(|i| i.get("days")?.u64());
         let call = all.find(|c| {
             let tool_is = c.get("tool").and_then(Json::str).as_deref() == Some(tool);
-            tool_is && period(c).is_none_or(|d| d == days)
+            let of = c.get("input").and_then(|i| i.get("projectId")?.str());
+            let first = of.is_none_or(|id| Some(&*id) == first.as_deref());
+            tool_is && first && period(c).is_none_or(|d| d == days)
         });
         call.and_then(|c| c.get("outcome")?.get("output"))
     };

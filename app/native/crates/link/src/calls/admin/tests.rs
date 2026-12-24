@@ -337,3 +337,89 @@ fn usage_asks_again_while_the_workspace_adds_up() {
     super::super::Area::back(area, table, tag);
     assert!(t.table.calls.is_empty(), "not once its page is left");
 }
+
+fn event(n: u64, summary: &str) -> String {
+    format!(
+        r#"{{"n":{n},"at":"2026-12-24T09:30:00.500Z","kind":"bot.settings","actor":{{"kind":"person","personId":"p1","name":"Rivera, Sam"}},
+        "bot":{{"projectId":"shop","name":"=Shop"}},"target":"-1","outcome":"refused","summary":{summary}}}"#
+    )
+}
+
+fn page_of(events: &[String], more: bool) -> String {
+    format!(r#"{{"events":[{}],"more":{more}}}"#, events.join(","))
+}
+
+#[test]
+fn the_audit_log_is_of_the_filters_picked_last() {
+    use audit::{Filter, Rows};
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(&[What::Audit, What::Ran]));
+    assert_eq!(t.table.calls.len(), 1, "no bot is picked yet");
+    assert_eq!((&*t.table.calls[0].0, &*t.table.calls[0].1), ("audit_list", r#"{"limit":100}"#));
+    let of = Filter {
+        person: Some("p\"1".into()),
+        bot: Some("shop".into()),
+        kind: Some("vault"),
+        since: Some(1_798_104_600_500),
+    };
+    t.ask(Ask::Audit(Rows { of: of.clone(), before: Some(9001) }));
+    let asked = r#"{"personId":"p\"1","projectId":"shop","kind":"vault","since":"2026-12-24T09:30:00.500Z","limit":100,"before":9001}"#;
+    assert_eq!(t.table.calls[1].1, asked);
+    t.answer("audit_list", &page_of(&[event(1, "\"every\"")], false));
+    assert!(t.table.said.is_empty(), "nobody wants the page before any more");
+    t.answer("audit_list", &page_of(&[event(2, "\"these\"")], true));
+    let Some(Heard::Audit(Ok(got))) = t.table.said.pop() else { panic!() };
+    assert!(got.more && got.events[0].summary == "these");
+    t.event(r#"{"type":"vault.used"}"#);
+    t.event(r#"{"type":"chat.message"}"#);
+    assert_eq!(t.table.calls.len(), 1);
+}
+
+#[test]
+fn what_ran_without_asking_is_of_one_bot_and_goes_back_in_pages() {
+    let shop = |id: &str| BotId { machine: "devbox".into(), project: id.into() };
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(&[What::Ran]));
+    t.ask(Ask::Bot(Some(shop("a"))));
+    t.ask(Ask::Bot(Some(shop("b"))));
+    let ran = |what| format!(r#"{{"log":[{{"at":"2026-12-24T09:30:00Z","by":"yolo","what":"{what}"}}],"older":7}}"#);
+    t.answer("project_approvals", &ran("of a"));
+    assert!(t.table.said.is_empty());
+    t.answer("project_approvals", &ran("of b"));
+    let Some(Heard::Ran(Ok(got))) = t.table.said.pop() else { panic!() };
+    assert_eq!((&*got.log[0].what, got.older), ("of b", Some(7)));
+    t.ask(Ask::Older(7));
+    assert_eq!(t.table.calls[0].1, r#"{"machineId":"devbox","projectId":"b","limit":50,"before":7}"#);
+    t.refuse("project_approvals", CallError::offline());
+    assert!(matches!(t.table.said.pop(), Some(Heard::Older(Err(_)))));
+}
+
+#[test]
+fn the_file_has_every_row_and_no_formula() {
+    use audit::{Export, Filter};
+    let mut t = Trial::<Area>::default();
+    let ask = || Ask::Export { of: Filter::default(), workspace: "Acme & Co.".into(), now: 1_798_104_600_500 };
+    t.ask(ask());
+    t.ask(ask());
+    assert_eq!(t.table.calls.len(), 1, "one file at a time");
+    t.answer("audit_list", &page_of(&[event(12, "\"a\""), event(11, "\"b\"")], true));
+    assert_eq!(t.table.calls[0].1, r#"{"limit":500,"before":11}"#);
+    t.refuse("audit_list", CallError::offline());
+    assert!(matches!(t.table.said.pop(), Some(Heard::Exported(Err(_)))));
+    t.ask(ask());
+    assert_eq!(t.table.calls.len(), 1, "it can be tried again");
+
+    let page = page_of(&[event(12, r#""said \"no\"""#)], false);
+    let page = Json::parse_str(&page).and_then(audit::Audit::wire).unwrap();
+    let mut export = Export::new(Filter::default(), "Acme & Co.", 1_798_104_600_500);
+    assert_eq!(export.add(&page), None);
+    let dir = std::env::temp_dir().join(format!("fleetd-export-{}", std::process::id()));
+    let path = export.save(&dir).unwrap();
+    assert_eq!(path.file_name().unwrap(), "fleetd-audit-acme-co-2026-12-24.csv");
+    let wrote = std::fs::read_to_string(&path).unwrap();
+    let row = "2026-12-24T09:30:00.500Z,\"Rivera, Sam\",person,bot.settings,'=Shop,'-1,refused,\"said \"\"no\"\"\"";
+    assert_eq!(wrote, format!("time,person,actor,kind,bot,target,outcome,summary\r\n{row}\r\n"));
+    let next = Export::new(Filter::default(), "Acme & Co.", 1_798_104_600_500).save(&dir).unwrap();
+    assert_ne!(next, path, "the one before stays");
+    std::fs::remove_dir_all(dir).unwrap();
+}

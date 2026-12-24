@@ -198,6 +198,7 @@ pub const ALL: &[crate::Scene] = &[
     ("settings-billing", |s| admin::on(s, Page::Billing)),
     ("settings-browser", |s| admin::on(s, Page::Browser)),
     ("settings-share", |s| admin::on(s, Page::Share)),
+    ("settings-audit", |s| admin::on(s, Page::Audit)),
     ("settings-usage", |s| admin::on(s, Page::Usage)),
     ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
     ("settings-account", devices),

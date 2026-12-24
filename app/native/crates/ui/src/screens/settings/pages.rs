@@ -327,8 +327,7 @@ pub static PAGES: [Entry; 24] = [
         .also(&["history", "who did", "security", "compliance", "export", "csv", "activity"])
         .finds(&[
             find("audit.approved", "Ran without asking", &["checker", "log", "auto-approved", "yolo", "never ask", "history"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Bot, "General", At::Bot, has_bot, bots::bot)
         .also(&["bot settings"])
         .finds(&[

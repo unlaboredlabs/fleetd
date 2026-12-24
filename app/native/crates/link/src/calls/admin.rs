@@ -4,6 +4,7 @@
 //! changed. Billing, sign-in and the invites by email are fleetd cloud's, not the hub's: requests to the workspace's own
 //! address (`cloud::team`), on a thread of their own.
 
+pub mod audit;
 mod net;
 mod proxy;
 pub mod usage;
@@ -12,13 +13,15 @@ pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
 pub use proxy::proxy_problem;
 use net::Opening;
 
+use super::files::downloads;
 use super::{Desk, Reading};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::cloud;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
-use crate::model::Trouble;
+use crate::model::{BotId, Trouble};
 use crate::seal::Secret;
 use crate::wire::{Raw, Shape, Time, Wire};
 use crate::{names, wire};
@@ -54,8 +57,12 @@ pub enum What {
     Usage,
     /// What took longest since the workspace started.
     Slow,
+    /// The rows of [`Ask::Audit`].
+    Audit,
+    /// What the bot of [`Ask::Bot`] did without asking.
+    Ran,
 }
-const WHATS: usize = What::Slow as usize + 1;
+const WHATS: usize = What::Ran as usize + 1;
 
 impl What {
     /// The hub's call, or the path at fleetd cloud.
@@ -72,6 +79,8 @@ impl What {
             What::Shares => "share_links_list",
             What::Usage => "workspace_usage",
             What::Slow => "timings_get",
+            What::Audit => "audit_list",
+            What::Ran => "project_approvals",
         }
     }
 
@@ -85,7 +94,23 @@ impl What {
             // No event names these: a change made here reads them anew.
             What::Billing | What::SignIn | What::Browser | What::Shares => false,
             // They change all the time: read when opened.
-            What::Usage | What::Slow => false,
+            What::Usage | What::Slow | What::Ran => false,
+            What::Audit => matches!(
+                kind,
+                "people.changed"
+                    | "key.paired"
+                    | "project.settings"
+                    | "project.settings_refused"
+                    | "project.removed"
+                    | "automation.changed"
+                    | "agents.cap"
+                    | "pr.merged"
+                    | "pr.merged_outside"
+                    | "vault.used"
+                    | "vault.changed"
+                    | "request.updated"
+                    | "hub.update"
+            ),
         }
     }
 }
@@ -102,6 +127,14 @@ pub enum Ask {
     Read(What),
     /// Usage is of the last so many days, today with them, by this computer's calendar.
     Period(u64),
+    /// The audit log's rows are these.
+    Audit(audit::Rows),
+    /// All of its rows that the filter picks, as a file in Downloads; `workspace` is in its name.
+    Export { of: audit::Filter, workspace: String, now: i64 },
+    /// What ran without asking is this bot's; none: nobody's.
+    Bot(Option<BotId>),
+    /// More of it: what is older.
+    Older(u64),
     Do(Act),
     /// Browsers go out through this proxy. Its URL goes straight from its field into the seal, for the workspace alone
     /// (`key`: [`Browser::key`]); how it went is of [`Act::Proxy`].
@@ -269,6 +302,11 @@ pub enum Heard {
     /// Of as many days as it has.
     Usage(Box<Result<usage::Used, Trouble>>),
     Slow(usage::Slow),
+    Audit(Result<audit::Audit, Trouble>),
+    /// Where the file is, or why there is none.
+    Exported(Result<PathBuf, Trouble>),
+    Ran(Result<audit::Ran, Trouble>),
+    Older(Result<audit::Ran, Trouble>),
     /// To open in the browser: a preview's is good once.
     Page(Once),
     /// Nothing answers on the shared link's port; whether its card in the chat can start it again.
@@ -284,6 +322,11 @@ pub enum Tag {
     Used(u64),
     /// The runs from before may be added up by now.
     Pending,
+    Rows(audit::Rows),
+    Bot(BotId, Option<u64>),
+    /// The next rows for the file.
+    Part,
+    Saved(Result<PathBuf, Trouble>),
     Did(Act),
     CloudDid(Act, Result<Vec<u8>, Trouble>),
 }
@@ -443,6 +486,9 @@ pub struct Area {
     days: Period,
     /// It asks again by itself soon.
     waits: bool,
+    rows: audit::Rows,
+    export: Option<audit::Export>,
+    bot: Option<BotId>,
 }
 
 struct Period(u64);
@@ -455,8 +501,21 @@ impl Default for Period {
 
 impl Area {
     fn read(&mut self, desk: &mut dyn Desk<Self>, what: What) {
-        if self.shown.contains(&what) && self.reads[what as usize].want() {
+        let whose = what != What::Ran || self.bot.is_some();
+        if whose && self.shown.contains(&what) && self.reads[what as usize].want() {
             self.fetch(desk, what);
+        }
+    }
+
+    /// It is of something else from now on: what is on its way is nobody's.
+    fn anew(&mut self, desk: &mut dyn Desk<Self>, what: What) {
+        self.reads[what as usize] = Reading::default();
+        self.read(desk, what);
+    }
+
+    fn part(&self, desk: &mut dyn Desk<Self>, before: Option<u64>) {
+        if let Some(export) = &self.export {
+            desk.call(What::Audit.from(), &export.asks(before), CALL_TIMEOUT, Tag::Part);
         }
     }
 
@@ -466,6 +525,16 @@ impl Area {
                 let zone = crate::outbox::time_zone().unwrap_or_else(|| "UTC".into());
                 let input = Obj::new().num("days", self.days.0).str("tz", &zone).end();
                 desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Used(self.days.0));
+            }
+            What::Audit => {
+                let tag = Tag::Rows(self.rows.clone());
+                desk.call(what.from(), &self.rows.asks(), CALL_TIMEOUT, tag);
+            }
+            What::Ran => {
+                if let Some(bot) = &self.bot {
+                    let tag = Tag::Bot(bot.clone(), None);
+                    desk.call(what.from(), &audit::asks_ran(bot, None), CALL_TIMEOUT, tag);
+                }
             }
             What::Invites | What::Billing | What::SignIn => {
                 let run = ask_team(desk, what.from().into(), None);
@@ -525,9 +594,29 @@ impl super::Area for Area {
             Ask::Period(days) if days == self.days.0 => {}
             Ask::Period(days) => {
                 self.days = Period(days);
-                // What is on its way is of another period: nobody waits for it.
-                self.reads[What::Usage as usize] = Reading::default();
-                self.read(desk, What::Usage);
+                self.anew(desk, What::Usage);
+            }
+            Ask::Audit(rows) if rows == self.rows => {}
+            Ask::Audit(rows) => {
+                self.rows = rows;
+                self.anew(desk, What::Audit);
+            }
+            Ask::Export { of, workspace, now } if self.export.is_none() => {
+                self.export = Some(audit::Export::new(of, &workspace, now));
+                self.part(desk, None);
+            }
+            Ask::Export { .. } => {}
+            Ask::Bot(bot) if bot == self.bot => {}
+            Ask::Bot(bot) => {
+                self.bot = bot;
+                self.anew(desk, What::Ran);
+            }
+            Ask::Older(before) => {
+                if let Some(bot) = &self.bot {
+                    let input = audit::asks_ran(bot, Some(before));
+                    let tag = Tag::Bot(bot.clone(), Some(before));
+                    desk.call(What::Ran.from(), &input, CALL_TIMEOUT, tag);
+                }
             }
             Ask::Proxy { key, url } => match proxy::sealed(&key, &url) {
                 Ok(input) => {
@@ -573,6 +662,36 @@ impl super::Area for Area {
                 heard.into_iter().for_each(|it| desk.say(it));
                 self.came(desk, What::Usage);
             }
+            Tag::Rows(rows) if rows != self.rows => {}
+            Tag::Rows(_) => {
+                told(What::Audit, got.map_err(trouble)).into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Audit);
+            }
+            Tag::Bot(bot, _) if self.bot.as_ref() != Some(&bot) => {}
+            Tag::Bot(_, None) => {
+                told(What::Ran, got.map_err(trouble)).into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Ran);
+            }
+            Tag::Bot(_, Some(_)) => {
+                desk.say(Heard::Older(read(got.map_err(trouble), audit::Ran::wire)));
+            }
+            Tag::Part => {
+                let Some(export) = &mut self.export else { return };
+                match read(got.map_err(trouble), audit::Audit::wire) {
+                    Err(why) => {
+                        self.export = None;
+                        desk.say(Heard::Exported(Err(why)));
+                    }
+                    Ok(page) => match export.add(&page) {
+                        Some(before) => self.part(desk, Some(before)),
+                        None => {
+                            let Some(export) = self.export.take() else { return };
+                            let save = move || export.save(&downloads()).map_err(unsaved);
+                            desk.aside("export", Box::new(move || Tag::Saved(save())));
+                        }
+                    },
+                }
+            }
             Tag::Did(act) => {
                 let why = match (&act, got) {
                     (Act::Open(_), got) => match read(got.map_err(trouble), opening) {
@@ -593,7 +712,7 @@ impl super::Area for Area {
                 };
                 self.did(desk, act, why);
             }
-            Tag::Cloud(..) | Tag::CloudDid(..) | Tag::Pending => {}
+            Tag::Cloud(..) | Tag::CloudDid(..) | Tag::Pending | Tag::Saved(_) => {}
         }
     }
 
@@ -640,7 +759,8 @@ impl super::Area for Area {
                 self.waits = false;
                 self.read(desk, What::Usage);
             }
-            Tag::Got(_) | Tag::Used(_) | Tag::Did(_) => {}
+            Tag::Saved(got) => desk.say(Heard::Exported(got)),
+            Tag::Got(_) | Tag::Used(_) | Tag::Did(_) | Tag::Rows(_) | Tag::Bot(..) | Tag::Part => {}
         }
     }
 }
@@ -672,6 +792,8 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Usage => Heard::Usage(Box::new(read(got, usage::Used::wire))),
         // A workspace that doesn't time its calls says nothing of them.
         What::Slow => Heard::Slow(got.ok().and_then(usage::Slow::wire)?),
+        What::Audit => Heard::Audit(read(got, audit::Audit::wire)),
+        What::Ran => Heard::Ran(read(got, audit::Ran::wire)),
     })
 }
 
@@ -755,6 +877,13 @@ fn body<T>(got: Got, wire: impl Fn(Json<'_>) -> Option<T>) -> Result<T, Trouble>
     got.and_then(|bytes| Json::parse(&bytes).and_then(wire).ok_or_else(odd))
 }
 
+fn unsaved(e: std::io::Error) -> Trouble {
+    Trouble {
+        message: format!("The file couldn’t be saved in Downloads: {e}"),
+        ..Trouble::default()
+    }
+}
+
 fn trouble(e: CallError) -> Trouble {
     Trouble {
         code: e.code,
@@ -784,6 +913,8 @@ pub const CALLS: &[&str] = &[
     "share_port",
     "workspace_usage",
     "timings_get",
+    "audit_list",
+    "project_approvals",
 ];
 
 /// Every `wire!` type here that the hub sends.
@@ -798,6 +929,7 @@ pub fn shapes() -> Vec<Shape> {
     ];
     out.extend(net::shapes());
     out.extend(usage::shapes());
+    out.extend(audit::shapes());
     out
 }
 
