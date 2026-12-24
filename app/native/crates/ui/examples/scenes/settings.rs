@@ -207,6 +207,8 @@ pub const ALL: &[crate::Scene] = &[
     ("settings-audit", |s| admin::on(s, Page::Audit)),
     ("settings-usage", |s| admin::on(s, Page::Usage)),
     ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
+    // Answers what each page asks, as it is opened.
+    ("settings-live", admin::live),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {
