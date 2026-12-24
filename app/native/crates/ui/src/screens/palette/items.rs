@@ -363,7 +363,12 @@ fn places(s: &State, out: &mut Vec<Item>) {
         for (id, tab, title, detail, _, also) in tabs {
             let place = Place::Tab(bot.clone(), *tab);
             if has(&place) {
-                let run = act(move |s, tx| go(s, place.clone(), tx));
+                let run = act(move |s, tx| {
+                    go(s, place.clone(), tx);
+                    if *id == "decisions" {
+                        crate::screens::plan::decisions(s);
+                    }
+                });
                 let item = Item::new(format!("go:{id}"), GoTo, *title, run);
                 out.push(item.detail(*detail).also(also));
             }

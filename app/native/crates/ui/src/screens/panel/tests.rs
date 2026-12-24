@@ -3,11 +3,12 @@ use std::sync::mpsc::{Receiver, channel};
 use link::calls::Ask as Any;
 use link::calls::agents::{Activity, Agent, AgentsIn, Item, LiveIn, Now, Status, WorkIn};
 use link::json::Json;
-use link::model::{Bot, Command as Told, Conn, Machine};
+use link::model::{Bot, Command as Told, Conn, Event, Machine};
 use link::wire::{Time, Wire};
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 
 use super::*;
+use crate::screens::go;
 
 fn bot() -> BotId {
     BotId {
@@ -204,16 +205,32 @@ fn a_line_doesnt_flicker() {
 #[test]
 fn an_agent_on_a_dead_machine_says_so() {
     let (mut rt, _sent) = window((1400.0, 900.0));
-    rt.update(|s, _| {
-        s.machines = vec![Machine {
+    let den = |rt: &mut Runtime<App>, status: &str| {
+        let den = Machine {
             id: "den".into(),
             name: "den".into(),
-            status: "offline".into(),
+            status: status.into(),
             ..Machine::default()
-        }]
-    });
+        };
+        rt.update(|s, _| s.apply(Event::Machines(vec![den])));
+    };
+    let says = |rt: &Runtime<App>| {
+        let lane = &rt.state.screens.panel.agents.find(&bot(), "A").unwrap().lane;
+        list::line(&rt.state, lane).words
+    };
+    den(&mut rt, "online");
     hear(&mut rt, list(None, vec![agent("shop", "A", "One", "working", 1)]));
     pass(&mut rt, 1.0, 1.2);
+    let before = says(&rt);
+    // The machine goes and comes back with no other word from the hub.
+    den(&mut rt, "offline");
+    pass(&mut rt, 10.0, 10.2);
+    assert_eq!(says(&rt), "its machine is offline");
+    den(&mut rt, "online");
+    pass(&mut rt, 20.0, 23.0);
+    assert_eq!(says(&rt), before);
+    den(&mut rt, "offline");
+    pass(&mut rt, 30.0, 30.2);
     let s = &rt.state;
     let lane = &s.screens.panel.agents.find(&bot(), "A").unwrap().lane;
     assert!(list::offline(s, lane));
@@ -294,4 +311,274 @@ fn nothing_is_drawn_while_nothing_happens() {
             drawn
         });
     }
+}
+
+const FORBIDDEN: &str = "forbidden";
+
+fn refused(code: &str) -> link::conn::CallError {
+    link::conn::CallError { code: code.into(), message: "no".into(), fix: None, reason: None }
+}
+
+/// An agent of an order at work, its page open.
+fn at_its_page() -> (Runtime<App>, Receiver<Told>) {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    let mut one = agent("shop", "T1", "Receipts", "working", 1);
+    one.of.order = Some("W1".into());
+    hear(&mut rt, list(None, vec![one, agent("shop", "T2", "Other", "working", 2)]));
+    rt.update(|s, tx| go(s, Place::Agent(bot(), "T1".into()), tx));
+    pass(&mut rt, 1.0, 1.5);
+    told(&sent);
+    (rt, sent)
+}
+
+fn key(rt: &mut Runtime<App>, key: Key, cmd: bool, now: f64) {
+    let mods = rune::Mods { cmd, ctrl: cmd, ..rune::Mods::default() };
+    rt.key(KeyEvent { key, mods });
+    pass(rt, now, now + 0.3);
+}
+
+/// What was asked of the hub, for a steer: its words, whether at once, and its request.
+fn steered(sent: &Receiver<Told>) -> Vec<(String, bool, String)> {
+    let one = |c: Told| match c {
+        Told::Ask(Any::Agents(Ask::Steer { task, text, now, request })) => {
+            assert_eq!(task, "T1");
+            Some((text, now, request))
+        }
+        _ => None,
+    };
+    sent.try_iter().filter_map(one).collect()
+}
+
+fn steer(id: &str, stage: &str, text: &str) -> Box<agents::Steer> {
+    let raw = format!(
+        r#"{{"id":"{id}","stage":"{stage}","text":"{text}","mode":"queue","by":{{"kind":"human"}},
+        "queuedAt":"2026-10-19T09:05:00.000Z","target":{{"taskId":"T1"}}}}"#
+    );
+    Box::new(agents::Steer::wire(Json::parse_str(&raw).unwrap()).unwrap())
+}
+
+#[test]
+fn an_agent_is_steered_and_the_words_taken_back() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Use the store's zone");
+    pass(&mut rt, 2.5, 2.8);
+    press(&mut rt, "steer.send", 3.0);
+    let asked = steered(&sent);
+    assert_eq!((asked.len(), &*asked[0].0, asked[0].1), (1, "Use the store's zone", false));
+    // On its way: a second press sends nothing.
+    key(&mut rt, Key::Enter, false, 3.6);
+    assert!(steered(&sent).is_empty());
+    hear(&mut rt, Heard::Steered(asked[0].2.clone(), Ok(steer("S4", "queued", &asked[0].0))));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(rt.state.screens.panel.steers["T1"].edit.text.is_empty());
+    press(&mut rt, "steer.back.S4", 5.0);
+    assert_eq!(told(&sent), [r#"TakeBack("S4")"#]);
+    assert!(rt.presented("steer.back.S4").is_none(), "asked once");
+    hear(&mut rt, Heard::TookBack("S4".into(), Ok(steer("S4", "withdrawn", "Use the store's zone"))));
+    pass(&mut rt, 6.0, 6.5);
+    assert!(rt.presented("steer.S4").is_some(), "it says that it was withdrawn");
+    assert!(rt.presented("steer.back.S4").is_none());
+}
+
+#[test]
+fn a_steer_that_may_have_arrived_is_sent_again_as_the_same_one() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Stop and wait");
+    key(&mut rt, Key::Enter, true, 2.5);
+    let first = steered(&sent).remove(0);
+    assert!(first.1, "with the key held it stops the step");
+    hear(&mut rt, Heard::Steered(first.2.clone(), Err(refused("timeout"))));
+    pass(&mut rt, 3.0, 3.3);
+    assert_eq!(rt.state.screens.panel.steers["T1"].edit.text, "Stop and wait");
+    key(&mut rt, Key::Enter, true, 3.5);
+    assert_eq!(steered(&sent), std::slice::from_ref(&first));
+    // Refused, it never arrived: the next is another.
+    hear(&mut rt, Heard::Steered(first.2.clone(), Err(refused(FORBIDDEN))));
+    pass(&mut rt, 4.0, 4.3);
+    key(&mut rt, Key::Enter, true, 4.5);
+    assert_ne!(steered(&sent)[0].2, first.2);
+}
+
+#[test]
+fn words_not_sent_yet_outlive_the_page() {
+    let (mut rt, _sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    rt.paste("Half a thought");
+    pass(&mut rt, 2.5, 2.8);
+    for (at, id) in [(3.0, "T2"), (4.0, "T1")] {
+        rt.update(|s, tx| go(s, Place::Agent(bot(), id.into()), tx));
+        pass(&mut rt, at, at + 0.5);
+    }
+    assert_eq!(rt.state.screens.panel.steers["T1"].edit.text, "Half a thought");
+}
+
+#[test]
+fn an_agent_is_stopped_and_its_page_reads_how_it_ended() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, "page.stop", 2.0);
+    press(&mut rt, "page.stop", 3.0);
+    assert_eq!(told(&sent), [r#"Stop("T1")"#], "once, and with no question before it");
+    hear(&mut rt, Heard::Stopped("T1".into(), Some(refused(FORBIDDEN))));
+    pass(&mut rt, 3.6, 3.9);
+    assert!(rt.state.toast.is_some(), "it says that it couldn't");
+    press(&mut rt, "page.stop", 4.0);
+    assert_eq!(told(&sent), [r#"Stop("T1")"#]);
+    hear(&mut rt, Heard::Stopped("T1".into(), None));
+    pass(&mut rt, 5.0, 5.5);
+    // It isn't at work whatever the list still says: how it ended is read.
+    let reads = told(&sent);
+    assert!(reads.len() == 1 && reads[0].contains(r#"task: Some("T1")"#), "{reads:?}");
+    assert!(rt.presented("page.stop").is_none());
+    assert!(rt.presented(steer::DOCK).is_none());
+}
+
+#[test]
+fn escape_leaves_the_page_then_the_panel() {
+    let (mut rt, sent) = at_its_page();
+    press(&mut rt, steer::FIELD, 2.0);
+    key(&mut rt, Key::Escape, false, 3.0);
+    assert!(rt.state.screens.panel.page.is_none());
+    assert!(rt.presented("panel").is_some());
+    assert_eq!(told(&sent), ["Open(None)"]);
+    key(&mut rt, Key::Escape, false, 4.0);
+    assert!(rt.presented("panel").is_none());
+}
+
+#[test]
+fn a_name_in_words_opens_what_it_names() {
+    let (mut rt, _sent) = at_its_page();
+    let mut went = Vec::new();
+    for to in ["T2", "W1", "https://x.dev", "Tea"] {
+        rt.update(|s, tx| went.push(follow(s, to, tx)));
+    }
+    assert_eq!(went, [true, true, false, false]);
+    let page = rt.state.screens.panel.page.as_ref().unwrap();
+    assert_eq!((&*page.id, page.order), ("W1", true));
+}
+
+fn escape(rt: &mut Runtime<App>, now: f64) {
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    pass(rt, now, now + 0.5);
+}
+
+#[test]
+fn escape_after_a_press_in_the_panel_is_the_panels() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    press(&mut rt, "panel.Shipping", 1.0);
+    escape(&mut rt, 2.0);
+    assert!(frame::on_show(&rt.state).is_none());
+}
+
+#[test]
+fn the_capsule_counts_the_agents_and_opens_their_card() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    assert!(rt.presented(lanes::BAND).is_some());
+    assert!(rt.presented(lanes::PILL).is_none(), "nothing to say, nothing drawn");
+    let rows = vec![
+        agent("shop", "A", "Waits its turn", "queued", 1),
+        agent("shop", "B", "Works", "working", 2),
+        agent("shop", "C", "Needs me", "waiting", 3),
+        agent("shop", "D", "Over", "done", 4),
+        agent("other", "E", "Elsewhere", "working", 5),
+    ];
+    hear(&mut rt, list(None, rows));
+    pass(&mut rt, 1.0, 1.5);
+    let said = "who wants attention first, the finished and others' not at all";
+    assert_eq!(lanes::ids(&rt.state), ["C", "B", "A"], "{said}");
+    press(&mut rt, lanes::PILL, 2.0);
+    let y = |rt: &Runtime<App>, id: &str| rt.presented(&format!("l.{id}")).unwrap().0[1];
+    assert!(y(&rt, "C") < y(&rt, "B") && y(&rt, "B") < y(&rt, "A"));
+    // Escape closes the card and not the panel, and a choice opens the agent there.
+    escape(&mut rt, 3.0);
+    assert!(rt.presented("l.B").is_none() && frame::on_show(&rt.state).is_some());
+    press(&mut rt, lanes::PILL, 4.0);
+    press(&mut rt, "l.B", 5.0);
+    assert!(rt.presented("l.B").is_none());
+    assert_eq!(super::agent(&rt.state), Some("B"));
+    // The last of them is over: the card goes, and so does the capsule.
+    press(&mut rt, lanes::PILL, 6.0);
+    hear(&mut rt, list(None, Vec::new()));
+    pass(&mut rt, 7.0, 8.0);
+    assert!(!rt.state.screens.panel.card && rt.presented(lanes::PILL).is_none());
+    drop(sent);
+}
+
+#[test]
+fn messages_between_agents_are_counted_where_the_hub_can() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    told(&sent);
+    rt.update(|s, _| s.features = vec!["agent_messages".into()]);
+    pass(&mut rt, 1.0, 1.5);
+    assert_eq!(told(&sent), ["Letters(true)"]);
+    hear(&mut rt, Heard::Letters(bot(), 1204));
+    pass(&mut rt, 2.0, 2.5);
+    assert!(rt.presented(lanes::PILL).is_none(), "they alone are nothing to act on");
+    hear(&mut rt, list(None, vec![agent("shop", "B", "Works", "working", 2)]));
+    pass(&mut rt, 3.0, 3.5);
+    press(&mut rt, lanes::PILL, 4.0);
+    press(&mut rt, "lanes.dms", 5.0);
+    assert_eq!(frame::on_show(&rt.state), Some(Tab::History));
+}
+
+#[test]
+fn a_red_main_is_said_with_no_agents_too() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    rt.update(|s, _| s.turns.entry(bot()).or_default().warning = Some("`e2e` is red on main".into()));
+    pass(&mut rt, 1.0, 1.5);
+    press(&mut rt, lanes::PILL, 2.0);
+    assert!(rt.presented("lanes.card").is_some());
+}
+
+fn pin(id: &str, words: &str) -> agents::Pin {
+    let raw = format!(
+        r#"{{"messageId":"{id}","author":"lead","text":"{words}","createdAt":"2026-10-19T08:00:00Z",
+        "pinnedAt":"2026-10-19T09:00:00Z","pinnedBy":{{"personId":"ada","name":"Ada"}}}}"#
+    );
+    Wire::wire(Json::parse_str(&raw).unwrap()).unwrap()
+}
+
+#[test]
+fn a_pin_opens_the_chat_at_it_and_comes_off_in_the_list() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), None);
+    told(&sent);
+    // Only a hub that keeps them is asked.
+    rt.update(|s, _| s.features = vec!["chat_find_pins".into(), "names".into()]);
+    pass(&mut rt, 1.0, 1.5);
+    assert_eq!(told(&sent), ["Pins(true)"]);
+    assert!(rt.presented("panel.Pinned").is_none(), "no tab until it is asked for");
+    hear(&mut rt, Heard::Pins(bot(), Ok(vec![pin("m2", "Ask T4 first"), pin("m1", "Ship on Friday")])));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), Some(true));
+    assert_eq!(pins::is(&rt.state, &bot(), "m3"), Some(false));
+    let named = sent.try_iter().any(|c| format!("{c:?}").contains(r#"Name(["T4"])"#));
+    assert!(named, "what a pin names is asked for");
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::Pinned), tx));
+    pass(&mut rt, 2.0, 2.5);
+    told(&sent);
+    // Unpin stands where the time was, at the row's end.
+    let at = |key: &str| rt.presented(key).unwrap().0;
+    let ([x, _, w, _], [off, _, wide, _]) = (at("pin.m1"), at("pin.m1/off"));
+    assert_eq!(off + wide, x + w - 6.0);
+    press(&mut rt, "pin.m1/off", 3.0);
+    assert_eq!(told(&sent), [format!("{:?}", Ask::Pin { bot: bot(), message: "m1".into(), pinned: false })]);
+    assert_eq!(rt.state.screens.chat.goto, None, "taking it off opens nothing");
+    press(&mut rt, "pin.m1", 4.0);
+    assert_eq!(rt.state.screens.chat.goto.as_deref(), Some("m1"));
+    let why = link::conn::CallError {
+        code: "conflict".into(),
+        message: "This chat already has 50 pinned messages.".into(),
+        fix: Some("Unpin one first.".into()),
+        reason: None,
+    };
+    hear(&mut rt, Heard::NotPinned { pinned: true, why });
+    assert_eq!(rt.state.toast.as_ref().unwrap().title(), "Couldn’t pin the message");
+    // Another chat's pins aren't this one's.
+    let other = BotId { project: "till".into(), ..bot() };
+    hear(&mut rt, Heard::Pins(other, Ok(Vec::new())));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), None);
 }

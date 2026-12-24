@@ -33,6 +33,64 @@ pub fn setup() -> Result<String, Trouble> {
     open(&path, &bin).ok_or_else(|| trouble("Couldn't open a terminal. Run this in one:", command))
 }
 
+/// Runs the line that joins this computer to a workspace, from a script that deletes itself first: its code is in no
+/// terminal's arguments, and nowhere on disk once it runs. The terminal stays until Return. False: none opened.
+pub fn join(line: &str) -> bool {
+    let text = format!(
+        "#!/bin/sh\nrm -f \"$0\"\nrmdir \"$(dirname \"$0\")\" 2>/dev/null\n{line}\necho\nprintf 'Press Return to close. '\nread -r _\n"
+    );
+    let Some(file) = script("fleetd-join.command", &text) else {
+        return false;
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let opened = run(&path, &file);
+    if !opened && let Some(dir) = file.parent() {
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(dir);
+    }
+    opened
+}
+
+/// A script in a new folder only this user can open.
+#[cfg(unix)]
+fn script(name: &str, text: &str) -> Option<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let since = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("fleetd-{}-{since}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    let file = dir.join(name);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&file)
+        .ok()?
+        .write_all(text.as_bytes())
+        .ok()?;
+    Some(file)
+}
+
+#[cfg(not(unix))]
+fn script(_: &str, _: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn run(_: &OsStr, file: &Path) -> bool {
+    let opened = Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(file)
+        .stdin(Stdio::null())
+        .status();
+    opened.is_ok_and(|s| s.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(path: &OsStr, file: &Path) -> bool {
+    launch(path, &[OsStr::new("/bin/sh"), file.as_os_str()])
+}
+
 fn trouble(message: &str, command: &str) -> Trouble {
     Trouble {
         message: message.into(),
@@ -70,35 +128,26 @@ fn executable(file: &Path) -> bool {
     file.is_file()
 }
 
-/// Terminal runs a script it is handed as a file: one in a new folder only this user can open.
+/// Terminal runs a script it is handed as a file.
 #[cfg(target_os = "macos")]
-fn open(_: &OsStr, bin: &Path) -> Option<String> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let since = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
-    let dir = std::env::temp_dir().join(format!("fleetd-{}-{since}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
-    let file = dir.join("fleetd-init.command");
+fn open(path: &OsStr, bin: &Path) -> Option<String> {
     let quoted = bin.to_str()?.replace('\'', r"'\''");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&file)
-        .ok()?
-        .write_all(format!("#!/bin/sh\nexec '{quoted}' init\n").as_bytes())
-        .ok()?;
-    let opened = Command::new("/usr/bin/open")
-        .args(["-a", "Terminal"])
-        .arg(&file)
-        .stdin(Stdio::null())
-        .status();
-    opened.is_ok_and(|s| s.success()).then(|| "Terminal".into())
+    let file = script(
+        "fleetd-init.command",
+        &format!("#!/bin/sh\nexec '{quoted}' init\n"),
+    )?;
+    run(path, &file).then(|| "Terminal".into())
 }
 
 #[cfg(not(target_os = "macos"))]
 fn open(path: &OsStr, bin: &Path) -> Option<String> {
-    let opened = TERMINALS.iter().any(|(name, before)| {
+    launch(path, &[bin.as_os_str(), OsStr::new("init")]).then(|| "a terminal".into())
+}
+
+/// In the first terminal there is.
+#[cfg(not(target_os = "macos"))]
+fn launch(path: &OsStr, words: &[&OsStr]) -> bool {
+    TERMINALS.iter().any(|(name, before)| {
         let Some(terminal) = which(path, name) else {
             return false;
         };
@@ -107,8 +156,7 @@ fn open(path: &OsStr, bin: &Path) -> Option<String> {
             command.arg(before);
         }
         command
-            .arg(bin)
-            .arg("init")
+            .args(words)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -117,6 +165,5 @@ fn open(path: &OsStr, bin: &Path) -> Option<String> {
             .spawn()
             .map(|mut child| std::thread::spawn(move || child.wait()))
             .is_ok()
-    });
-    opened.then(|| "a terminal".into())
+    })
 }

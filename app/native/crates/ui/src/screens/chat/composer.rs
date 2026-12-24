@@ -2,14 +2,14 @@
 
 use std::path::PathBuf;
 
-use link::model::{Author, Bot, Command, Message, Quote, Upload};
+use link::model::{Author, Bot, Command, Message, Quote, Say, Upload};
 use rune::{ClipboardContent, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, capsule, latest, waiting};
+use super::{Look, PAD, With, blocks, latest, names, waiting};
 use crate::State;
-use crate::glyph::{Glyph, glyph_in};
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
+use crate::screens::panel;
 use crate::theme::{self, QUICK, radius};
 
 pub const FIELD: &str = "composer";
@@ -27,6 +27,8 @@ pub(super) fn with(s: &mut State) -> Option<&mut With> {
 pub(super) fn typed(s: &mut State) {
     let Some(bot) = s.open.clone() else { return };
     let words = s.screens.chat.edit.text.to_string();
+    let mentions = names::mentions(&s.screens.chat.edit);
+    names::moved(s);
     if words.is_empty() {
         s.drafts.remove(&bot);
     } else {
@@ -34,46 +36,48 @@ pub(super) fn typed(s: &mut State) {
     }
     if let Some(with) = with(s) {
         with.error = None;
+        with.mentions = mentions;
     }
 }
 
 pub(super) fn send(s: &mut State, tx: &mut Tx) {
+    post(s, false, tx);
+}
+
+fn post(s: &mut State, now: bool, tx: &mut Tx) {
     let words = s.screens.chat.edit.text.trim().to_string();
     let Some(with) = with(s) else { return };
     if words.is_empty() && with.files.is_empty() {
         return;
     }
-    let With { reply, files, .. } = std::mem::take(with);
+    let With { reply, files, mentions, .. } = std::mem::take(with);
+    let skills = names::skills(&s.screens.chat.names, &words);
     s.screens.chat.edit = TextEdit::new("");
     typed(s);
-    go(s, words, reply, files, tx);
+    go(s, Say { text: words, reply_to: reply, files, mentions, skills, now }, tx);
 }
 
 /// Sends, and shows it at once in the conversation, as on its way.
-pub(super) fn go(
-    s: &mut State,
-    words: String,
-    reply_to: Option<Quote>,
-    files: Vec<Upload>,
-    tx: &mut Tx,
-) {
+pub(super) fn go(s: &mut State, say: Say, tx: &mut Tx) {
     let Some(bot) = s.open.clone() else { return };
     let chat = &mut s.screens.chat;
     chat.sent += 1;
     let now = s.shell.now.unwrap_or_else(crate::now);
     let client_id = format!("native-{now:x}-{}", chat.sent);
     chat.new = None;
-    if !files.is_empty() {
-        chat.outbox.insert(client_id.clone(), files.clone());
+    if !say.files.is_empty() {
+        chat.outbox.insert(client_id.clone(), say.files.clone());
     }
     let message = Message {
         id: client_id.clone(),
         author: Author::Human,
         mine: true,
-        text: words.clone(),
+        text: say.text.clone(),
         at: now,
-        reply_to: reply_to.clone(),
-        files: files
+        reply_to: say.reply_to.clone(),
+        mentions: say.mentions.clone(),
+        files: say
+            .files
             .iter()
             .map(|f| link::model::File {
                 attachment: String::new(),
@@ -89,7 +93,7 @@ pub(super) fn go(
     super::refresh(s);
     // An answer to something further up leaves you there; the capsule says that it went.
     let chat = &mut s.screens.chat;
-    if chat.away && reply_to.is_some() {
+    if chat.away && say.reply_to.is_some() {
         chat.went = true;
     } else {
         tx.scroll_to_bottom(format!("{}.{bot}", super::LIST));
@@ -97,9 +101,7 @@ pub(super) fn go(
     s.send(Command::Send {
         bot,
         client_id,
-        text: words,
-        reply_to,
-        files,
+        say,
     });
 }
 
@@ -188,17 +190,18 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .h_full()
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
-    let lanes = crate::screens::panel::lanes(s, cx);
-    let fleet = lanes.is_none().then(|| fleet(bot, l)).flatten();
+    let waiting = waiting::pill(s, cx, l);
+    let agents = if bot.simple { None } else { panel::pill(s, cx, l.wide, waiting.is_some()) };
     let band = row()
+        .key(panel::BAND)
         .w_full()
         .h(36.0)
         .items_center()
         .justify_center()
         .gap(8.0)
         .pb(8.0)
-        .children(fleet)
-        .children(waiting::pill(s, cx, l))
+        .children(agents)
+        .children(waiting)
         .children(latest(s, t));
     col()
         .key(super::DOCK)
@@ -210,34 +213,9 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             col()
                 .w(l.wide)
                 .child(band)
-                .children(lanes)
+                .children(names::list(s, cx, l, l.wide))
                 .child(field(s, cx, bot, l)),
         )
-}
-
-/// "2 agents", over the box while the bot's agents work.
-fn fleet(bot: &Bot, l: &Look) -> Option<El> {
-    let t = l.t;
-    if bot.agents == 0 {
-        return None;
-    }
-    let quiet = if bot.agents == 1 { "agent" } else { "agents" };
-    Some(
-        capsule(t, row())
-            .key("fleet")
-            .h(28.0)
-            .px(12.0)
-            .gap(3.0)
-            .role("status")
-            .label(format!("{} {quiet} at work", bot.agents))
-            .child(glyph_in(t.text, Glyph::Working, "fleet", 3.0).mr(3.0))
-            .child(
-                text(bot.agents.to_string())
-                    .font(theme::xs().features("'tnum' 1"))
-                    .color(t.text),
-            )
-            .child(text(quiet).font(theme::xs()).color(t.quiet)),
-    )
 }
 
 fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
@@ -270,7 +248,17 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         })
         .on_submit(send)
         .on_input_paste(paste)
-        .on_input_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
+        .pill_style(move |_| names::chip(t))
+        .on_input_selection(|s: &mut State, _: &mut Tx| names::moved(s))
+        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if names::key(s, e, tx) {
+                return true;
+            }
+            if e.key == Key::Enter && (e.mods.cmd || e.mods.ctrl) && !e.mods.shift && !e.mods.alt {
+                let works = s.bots.iter().any(|b| s.open.as_ref() == Some(&b.id) && b.working);
+                post(s, works, tx);
+                return true;
+            }
             let reply = with_reply(s);
             if e.key == Key::Escape && reply {
                 if let Some(with) = self::with(s) {
@@ -283,22 +271,24 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             if e.key == Key::Up && plain && s.screens.chat.edit.text.is_empty() {
                 let mut mine = s.messages.iter().rev().filter(|m| m.mine);
                 if let Some(m) = mine.find(|m| !m.text.trim().is_empty()) {
-                    s.screens.chat.edit = TextEdit::new(&m.text);
+                    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
                     typed(s);
                     return true;
                 }
             }
             false
         });
+    let line = names::tell(s, line);
     let attach = icon_button(cx, "attach", &icons::PAPERCLIP, "Attach a file", 32.0, pick)
         .radius(radius::SM)
         .help("Attach a file")
         .help_above();
     // Only on a turn that answers me: the bot's own turns (an agent's news) end by themselves, and stop from its menu.
     let stop = chat.own.then(|| {
+        let and = if bot.simple { "" } else { " and its agents" };
         let says = match chat.stopping {
-            true => format!("Stopping {} and its agents…", bot.title),
-            false => format!("Stop {} and its agents", bot.title),
+            true => format!("Stopping {}{and}…", bot.title),
+            false => format!("Stop {}{and}", bot.title),
         };
         icon_button(cx, "stop", &icons::SQUARE, says.clone(), 32.0, |s: &mut State, _: &mut Tx| super::stop(s))
             .border(1.0, t.hairline)
@@ -313,7 +303,8 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .gap(4.0)
         .radius(radius::COMPOSER)
         .fill(t.raised)
-        .border(1.0, t.text.alpha(0.13));
+        .border(1.0, t.text.alpha(0.13))
+        .child(el().key(names::OVER).pin(Some(8.0), Some(0.0), Some(8.0), None).h(0.0).inert());
     if let Some(with) = with {
         if let Some(error) = &with.error {
             box_ = box_.child(
@@ -368,7 +359,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
                 .child(attach)
                 .child(row().grow(1.0).min_w(0.0).px(4.0).py(6.0).child(line))
                 .children(stop)
-                .child(key(l, ready)),
+                .child(key(l, ready, bot.working)),
         ),
     )
 }
@@ -377,8 +368,10 @@ fn with_reply(s: &mut State) -> bool {
     with(s).is_some_and(|w| w.reply.is_some())
 }
 
-fn key(l: &Look, ready: bool) -> El {
+fn key(l: &Look, ready: bool, works: bool) -> El {
     let t = l.t;
+    let keys = "mod+enter".parse::<rune::Shortcut>().map_or_else(|_| String::new(), |k| k.menu_display());
+    let help = if works { format!("Send · {keys} stops its step and sends now") } else { "Send".into() };
     let (fill, ink) = if ready {
         (t.accent_fill, t.on_accent)
     } else {
@@ -392,14 +385,14 @@ fn key(l: &Look, ready: bool) -> El {
         .fill(fill)
         .role("button")
         .label("Send")
-        .help("Send")
+        .help(help)
         .help_above()
         .child(icon(&icons::ARROW_UP, 16.0, ink));
     if !ready {
         return el.disabled(true);
     }
     let el = el
-        .hover_fill(fill.mix(rune::Color::BLACK, 0.12))
+        .hover_fill(theme::toward(fill, rune::Color::BLACK, 0.12))
         .hover_motion(QUICK, QUICK)
         .focusable(true)
         .on_press(send);

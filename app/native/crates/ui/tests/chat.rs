@@ -75,9 +75,7 @@ fn a_failed_message_goes_again_as_itself() {
     let (mut rt, sent) = window(failed());
     press(&mut rt, "again.native-1");
     let again = sent.try_iter().find_map(|c| match c {
-        Command::Send {
-            client_id, text, ..
-        } => Some((client_id, text)),
+        Command::Send { client_id, say, .. } => Some((client_id, say.text)),
         _ => None,
     });
     assert_eq!(again, Some(("native-1".into(), "here it is".into())));
@@ -422,4 +420,241 @@ fn a_report_the_words_link_has_its_card_once_the_list_has_it() {
     rt.frame(3.0);
     assert!(rt.presented(sweep).is_some());
     assert!(rt.presented(gone).is_none());
+}
+
+#[test]
+fn a_pull_request_in_a_bubble_opens_beside_the_chat() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        text: "https://github.com/acme/shop/pull/12".into(),
+        author: Author::Lead,
+        ..Message::default()
+    });
+    press(&mut rt, "say.m1.0");
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let pull = calls::pulls::Pull {
+        repo: "acme/shop".into(),
+        number: 12,
+    };
+    let open = calls::pulls::Ask::Open(Some((bot(), pull)), false);
+    let asked: Vec<_> = sent.try_iter().collect();
+    let asks = |c: &Command| matches!(c, Command::Ask(calls::Ask::Pulls(a)) if *a == open);
+    assert!(asked.iter().any(asks), "{asked:?}");
+}
+
+/// Whom and what the composer names goes with the words, and a name is one piece: Backspace takes all of it.
+#[test]
+fn a_name_is_picked_from_the_list_and_sent() {
+    use link::calls::names::{Ask, Heard, One, Skill};
+    use link::model::{Mention, Named};
+    use rune::Key;
+    let key = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+    };
+    let (mut rt, sent) = window(Message::default());
+    rt.state.features = vec!["chat_mentions".into()];
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(0.1);
+    let write = |rt: &mut Runtime<State>, words: &str| {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(0.1);
+    };
+    write(&mut rt, "@");
+    assert!(
+        sent.try_iter()
+            .any(|c| matches!(c, Command::Ask(calls::Ask::Names(Ask::Names(b))) if b == bot()))
+    );
+    let ada = Mention {
+        who: Named::Person("p1".into()),
+        name: "Ada Lovelace".into(),
+    };
+    let one = One {
+        is: ada.clone(),
+        picture: None,
+    };
+    let skill = Skill {
+        name: "tone".into(),
+        about: "How we write".into(),
+    };
+    rt.state
+        .apply(Event::Heard(calls::Heard::Names(Heard::Names(
+            bot(),
+            vec![one],
+        ))));
+    rt.state
+        .apply(Event::Heard(calls::Heard::Names(Heard::Skills(
+            bot(),
+            vec![skill],
+        ))));
+    key(&mut rt, Key::Enter);
+    write(&mut rt, "$to");
+    key(&mut rt, Key::Tab);
+    write(&mut rt, "please @lov");
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Enter);
+    rt.frame(0.1);
+    let say = sent.try_iter().find_map(|c| match c {
+        Command::Send { say, .. } => Some(say),
+        _ => None,
+    });
+    let say = say.unwrap();
+    assert_eq!(say.text, "@Ada Lovelace $tone please");
+    assert_eq!(
+        (say.mentions, say.skills),
+        (vec![ada], vec!["tone".to_string()])
+    );
+}
+
+/// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.
+#[test]
+fn a_message_can_stop_the_step_the_bot_is_at() {
+    let sends = |working: bool, cmd: bool| {
+        let (mut rt, sent) = window(Message::default());
+        rt.state.bots[0].working = working;
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        rt.ime(rune::Ime::Commit("wait".into()));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.1);
+        let said = sent.try_iter().find_map(|c| match c {
+            Command::Send { say, .. } => Some((say.text, say.now)),
+            _ => None,
+        });
+        said.unwrap()
+    };
+    assert_eq!(sends(true, false), ("wait".into(), false));
+    assert_eq!(sends(true, true), ("wait".into(), true));
+    assert_eq!(sends(false, true), ("wait".into(), false));
+}
+
+/// "T5 finished" reads as what T5 is called, asked for once the workspace says it can name them, and leads to it.
+#[test]
+fn an_agent_is_read_by_its_name_and_opens() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        text: "T5".into(),
+        author: Author::Lead,
+        ..Message::default()
+    });
+    let hear = |rt: &mut Runtime<State>, event: Event| {
+        rt.update(move |s, tx| s.hear(event, tx));
+        rt.frame(1.1);
+        rt.presented("say.m1.0").expect("the bubble").0[2]
+    };
+    hear(&mut rt, Event::Features(vec!["names".into()]));
+    let asks = |c: Command| matches!(c, Command::Ask(calls::Ask::Plan(calls::plan::Ask::Name(ids))) if ids == ["T5"]);
+    assert!(sent.try_iter().any(asks));
+    let names = calls::plan::Heard::Names(vec![("T5".into(), "Write the share route".into())]);
+    let id = rt.presented("say.m1.0").expect("the bubble").0[2];
+    assert!(
+        hear(&mut rt, Event::Heard(calls::Heard::Plan(names))) > id + 80.0,
+        "its row is built again"
+    );
+    // Whether it is at work says how it is read.
+    let agents = calls::agents::Heard::Agents {
+        of: Some(bot()),
+        rows: Vec::new(),
+        old: false,
+        ahead: 0,
+    };
+    hear(&mut rt, Event::Heard(calls::Heard::Agents(agents)));
+    press(&mut rt, "say.m1.0");
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let asked: Vec<_> = sent.try_iter().collect();
+    let opens = |c: &Command| match c {
+        Command::Ask(calls::Ask::Agents(calls::agents::Ask::Open(Some(page)))) => {
+            format!("{page:?}").contains("T5")
+        }
+        _ => false,
+    };
+    assert!(asked.iter().any(opens), "{asked:?}");
+}
+
+/// Nobody presses the field first: what is typed once a chat has opened is a message to that bot.
+#[test]
+fn an_opened_chat_takes_the_keys() {
+    let (mut rt, _sent) = chat(Vec::new());
+    let typed = |rt: &mut Runtime<State>, words: &str| {
+        rt.update(|s, tx| {
+            ui::poll(s, 1.2, tx);
+        });
+        rt.frame(1.3);
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(1.4);
+    };
+    typed(&mut rt, "Ship it");
+    let other = BotId {
+        project: "site".into(),
+        ..bot()
+    };
+    rt.update(|s, _| {
+        assert_eq!(s.drafts.get(&bot()).map(String::as_str), Some("Ship it"));
+        let bots = [bot(), other.clone()].map(|id| Bot {
+            id,
+            ..Bot::default()
+        });
+        s.apply(Event::Bots(bots.to_vec()));
+        s.open_chat(other.clone(), None);
+    });
+    rt.frame(1.5);
+    typed(&mut rt, "And you");
+    rt.update(|s, _| assert_eq!(s.drafts.get(&other).map(String::as_str), Some("And you")));
+}
+
+/// A bubble's menu says what is so now, and asks the hub for the other.
+#[test]
+fn a_message_is_pinned_from_its_menu() {
+    const REPLY: &str = "menu-3";
+    const PIN: &str = "menu-5";
+    let lead = |id: &str| Message {
+        id: id.into(),
+        seq: 1,
+        text: "Releases go out on Tuesdays".into(),
+        author: Author::Lead,
+        ..Message::default()
+    };
+    let (mut rt, sent) = window(lead("m1"));
+    let menu = |rt: &mut Runtime<State>| {
+        rt.update(|_, tx| tx.focus("say.m1.0", true));
+        rt.frame(1.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(1.1);
+    };
+    menu(&mut rt);
+    assert!(
+        rt.presented(REPLY).is_some() && rt.presented(PIN).is_none(),
+        "an older hub has no pins"
+    );
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    rt.update(|s, tx| {
+        s.hear(Event::Features(vec!["chat_find_pins".into()]), tx);
+        let none = calls::agents::Heard::Pins(bot(), Ok(Vec::new()));
+        s.hear(Event::Heard(calls::Heard::Agents(none)), tx);
+    });
+    rt.frame(1.1);
+    menu(&mut rt);
+    press(&mut rt, PIN);
+    let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
+    assert!(sent.try_iter().any(pins));
 }
