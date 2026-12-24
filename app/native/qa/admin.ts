@@ -118,6 +118,36 @@ const ways = {
   Bob: { mode: "off" },
 };
 
+/** What a bot did without asking: some of it again and again, from a checker's reason to none at all. */
+const did: [what: string, by: "checker" | "yolo", reason?: string][] = [
+  ["Send on mail to sam@example.com", "checker", "You asked it to send the weekly report to Sam."],
+  ["Open example.org", "yolo"],
+  ["Open example.org", "yolo"],
+  ["Open example.org", "yolo"],
+  ["Run `create_issue` on linear: Checkout fails for guests with a saved card from another country", "checker"],
+  ["Share a file in Google Drive with alice@example.com", "checker", "The plan names Alice as its reader, and the file is the plan's own."],
+  ["Post to #releases on slack", "yolo"],
+  ["Open docs.example.com", "yolo"],
+  ["Send on mail to dana@example.com", "checker", "It answers Dana's question in this chat."],
+];
+const allowed = (from: number, count: number) =>
+  Array.from({ length: count }, (_, i) => {
+    const [what, by, reason] = did[(from + i) % did.length]!;
+    return { at: at(-0.02 - (from + i) * 0.11), by, what, tool: "WebFetch", ...(reason && { reason }), ...(by === "checker" && { messageId: `m_${String(from + i)}` }) };
+  });
+/** A busy bot, one with a few, and one with none. */
+function ran(f: Json): void {
+  const approvals = { mode: "checker", model: "claude-sonnet-5-5", effort: "medium", defaults: true };
+  for (const [i, { machineId, projectId }] of f.frames[0].snapshot.projects.toSorted((a: Json, b: Json) => a.title.localeCompare(b.title)).entries()) {
+    const log = i === 0 ? allowed(0, 25) : i === 1 ? allowed(4, 3) : [];
+    answer(f, "project_approvals", { approvals, log, total: i === 0 ? 75 : log.length, ...(i === 0 && { older: 50 }) }, { machineId, projectId, limit: 25 });
+    if (i === 0) answer(f, "project_approvals", { approvals, log: allowed(25, 50), total: 75 }, { machineId, projectId, limit: 50, before: 50 });
+  }
+  const audit = said(f, "audit_list");
+  const old = (n: number, days: number, summary: string) => ({ ...audit.events[0], n, at: at(days), kind: "bot.settings", summary });
+  answer(f, "audit_list", { ...audit, events: [...audit.events, old(8204, -40, "Set who merges to fleetd"), old(3, -400, "Made the bot \"storefront\"")] });
+}
+
 /** The workspace as `person` sees it, on fleetd cloud or on a computer of its own. */
 function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const f = read(cloud ? "usage-busy" : "usage-self");
@@ -126,6 +156,7 @@ function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const admin = me.role !== "member";
   answer(f, "people_list", { ...people, me: me.personId });
   answer(f, "hub_info", { ...said(f, "hub_info"), admin, me, ...(cloud && { leftOut: LEFT_OUT }) });
+  ran(f);
   if (cloud) answer(f, "browser_egress_get", { ...ways[person], machines: through, hubBoxKey: f.frames[0].snapshot.machines[0].boxPubKey });
   if (cloud) f.cloud = { email: `${person.toLowerCase()}@example.com`, hub: true, invites, signin, billing: admin ? billing : { ...billing, canBuy: false, limits: { members: [limits.members[2]], bots: [] } } };
   return f;

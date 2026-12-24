@@ -31,6 +31,7 @@ pub use kind::Show;
 use source::{FIRST, Fault, Fetch, Held, Ranged, TIMEOUT, down};
 pub use table::Table;
 pub use take::To;
+pub(super) use take::downloads;
 use take::{End, Part, Shared};
 use xlsx::Workbook;
 
