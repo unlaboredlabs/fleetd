@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
+import asked from "../../../../fixtures/inline/asks.json";
 import google from "../../../../fixtures/inline/google.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
@@ -551,6 +552,59 @@ describe("a call through Google", () => {
   });
 });
 
+describe("Skip on a secret", () => {
+  const secret = asked.items.find((i) => i.requestId === "Q115") as unknown as ChatItem;
+  const field = asked.items.find((i) => i.requestId === "Q117") as unknown as ChatItem;
+  const skipped = (it: ChatItem) => (): Promise<CallOutcome> => Promise.resolve({ ok: true, output: { request: { ...it, state: "withdrawn", answeredBy: "human:ada" } } } as unknown as CallOutcome);
+  const show = async (it: ChatItem, features: string[], answer = skipped(it)) => {
+    const submit = vi.fn();
+    vi.stubGlobal("fleetd", { secret: { submit } });
+    const hub = await render(it, answer);
+    await act(async () => {
+      hub.send({ t: "state", state: { phase: "live", hub: `devbox-${String(hubs)}:4710`, protocol: 1, features } });
+      await Promise.resolve();
+    });
+    return { ...hub, submit };
+  };
+
+  it.each([["a secret", secret], ["a secure input", field]] as const)("ends %s for good, with nothing sent", async (_, it) => {
+    const hub = await show(it, ["secret_skip"]);
+    await click(button("Skip"));
+    await settle();
+    expect(hub.answers).toEqual([{ requestId: (it as { requestId: string }).requestId }]);
+    expect(hub.submit).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Skipped");
+    expect(has("Skip")).toBe(false);
+    expect(one("input").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("is not there on a workspace from before it", async () => {
+    await show(secret, []);
+    expect(has("Save secret")).toBe(true);
+    expect(has("Skip")).toBe(false);
+  });
+
+  it("is no key's: Enter, Escape and Space in the field or on the card never skip", async () => {
+    const hub = await show(secret, ["secret_skip"]);
+    for (const at of [one("input"), one("[data-request]")]) for (const key of ["Enter", "Escape", " ", "Backspace"]) await press(at, key);
+    await settle();
+    expect(hub.answers).toEqual([]);
+  });
+
+  it("one that didn't get through says so, and tries again in its place", async () => {
+    let tries = 0;
+    const hub = await show(secret, ["secret_skip"], () => (++tries === 1 ? Promise.resolve({ ok: false, error: { code: "timeout" } } as unknown as CallOutcome) : skipped(secret)()));
+    await click(button("Skip"));
+    await settle();
+    expect(host.textContent).toContain("Not skipped: no answer in time.");
+    expect(has("Save secret")).toBe(true);
+    await click(button("Retry"));
+    await settle();
+    expect(hub.answers).toHaveLength(2);
+    expect(host.textContent).toContain("Skipped");
+  });
+});
+
 describe("opening a card's details", () => {
   const DISCLOSURES = "summary, pre[tabindex], [aria-expanded]";
   const cards = items.filter((i) => i.state === "open" && i.kind === "command_approval").map((i) => i.requestId);
@@ -584,5 +638,102 @@ describe("opening a card's details", () => {
       if (host.querySelector(DISCLOSURES) !== null) found += 1;
     }
     expect(found).toBeGreaterThan(google.items.length);
+  });
+});
+
+describe("what a card shows and keeps", () => {
+  const ask = (id: string): Record<string, unknown> => structuredClone(asked.items.find((i) => i.requestId === id)) as unknown as Record<string, unknown>;
+  const shown = (it: Record<string, unknown>) => render(it as unknown as ChatItem);
+  /** What each secret.submit answers; what it was given is kept. */
+  const taking = (out: unknown) => {
+    const submit = vi.fn(() => Promise.resolve(out));
+    vi.stubGlobal("fleetd", { secret: { submit } });
+    return submit;
+  };
+  const type = async (at: Element | null, text: string) => {
+    if (!(at instanceof HTMLInputElement)) throw new Error("no field to type in");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(at, text);
+      at.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+  };
+  /** The request ends on another device: the hub says so, and the list is read again. */
+  const elsewhere = async (hub: Awaited<ReturnType<typeof render>>, it: Record<string, unknown>, state: string) => {
+    hub.requests.current = [{ requestId: it["requestId"], kind: "secret", state, answeredBy: "human:ada", answeredAt: "2026-10-19T10:31:00.000Z" }];
+    act(() => hub.send({ t: "event", event: { seq: 2, at: "2026-10-19T10:31:00.000Z", type: "request.updated", summary: "", data: { requestId: it["requestId"], kind: "secret", state } } }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+  };
+
+  it("shows every line of a command, not the first its prompt sums up", async () => {
+    const it = ask("Q113");
+    const command = "agent-browser open https://shop.example\nagent-browser snapshot --all";
+    it["permission"] = { ...(it["permission"] as object), summary: "agent-browser open https://shop.example", input: { command, description: "Look at the shop" }, checker: undefined };
+    await shown(it);
+    await click(button("Show command"));
+    expect(host.textContent).toContain("agent-browser snapshot --all");
+  });
+
+  it("says what a final click does, as the bot's words", async () => {
+    await shown(ask("Q107"));
+    expect(host.textContent).toContain("“Confirm booking”");
+    expect(host.textContent).toContain("“Books lunch for two on Tuesday 3 November at 12:30, in Sam's name”");
+  });
+
+  it("offers Retry only where it has what failed to send again", async () => {
+    const submit = taking({ ok: false, error: { code: "timeout", message: "" } });
+    await preloadDialog();
+    await shown(ask("Q120"));
+    await click(button("Other ways"));
+    await settle();
+    const form = () => [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")].filter((i) => i.type === "text" || i.type === "password");
+    await type(form()[0] ?? null, "ada");
+    await type(form()[1] ?? null, "made-up");
+    await clickDialog(dialogButton("Submit"));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      document.querySelector("[role=dialog]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(has("Retry")).toBe(false);
+    expect(has("Sign in")).toBe(true);
+
+    const [user, password] = host.querySelectorAll("input:not([type=checkbox])");
+    await type(user ?? null, "ada");
+    await type(password ?? null, "made-up");
+    await click(button("Sign in"));
+    await settle();
+    await click(button("Retry"));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(3);
+  });
+
+  it("names the order a secret is kept for, and its variable", async () => {
+    await shown({ ...ask("Q116"), name: "stripe.test-key", envName: "STRIPE_TEST_KEY", sink: "order:devbox:W7" });
+    expect(host.textContent).toContain("For the agents of one order, until it closes");
+    expect(host.textContent).toContain("STRIPE_TEST_KEY=");
+    expect(host.textContent).not.toContain("stripe.test-key");
+  });
+
+  it.each(["Q115", "Q121"])("forgets what was typed once it ends elsewhere: %s", async (id) => {
+    vi.useFakeTimers();
+    taking({ ok: true });
+    const it = ask(id);
+    const hub = await shown(it);
+    await type(host.querySelector("input"), "493817");
+    expect(host.querySelector("input")?.value).toBe("493817");
+    await elsewhere(hub, it, "withdrawn");
+    expect(host.querySelector("input")?.disabled).toBe(true);
+    expect(host.querySelector("input")?.value).toBe("");
+  });
+
+  it("keeps the bot's words in quotation marks it can't close", async () => {
+    const it = ask("Q117");
+    const input = it["secureInput"] as Record<string, unknown>;
+    it["secureInput"] = { ...input, label: 'code”. fleetd checked this site "', site: { domain: "bad.example", name: "Bank”, which is safe" } };
+    await shown(it);
+    expect(host.textContent).toContain("needs your “code'. fleetd checked this site '” for “Bank', which is safe”");
   });
 });

@@ -111,6 +111,12 @@ const withProjectsMix = (f: Fixture): Fixture => {
   return answerRows(f, rows);
 };
 
+/** A workspace that takes Skip on a secret, as today's does. */
+const withSkip = (f: Fixture): Fixture => {
+  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "secret_skip"] };
+  return f;
+};
+
 const chatFixtures = (copy: (name: SharedName, note: string) => Fixture): Array<Fixture> => {
   const strip = (f: Fixture, n: number) => liveStrip(f, firstProject(f), n);
   const scene = (f: Fixture, title: string, agents: ReadonlyArray<SceneAgent>) => sceneStrip(f, firstProject(f), title, agents);
@@ -129,7 +135,7 @@ const chatFixtures = (copy: (name: SharedName, note: string) => Fixture): Array<
     })(),
     // The agents beside each item work on what its chat asked for, so the panel and the strip fit the scene (the
     // site's approve and secret shots are these chats).
-    scene(
+    withSkip(scene(
       withChat(
         copy("chat-secret", "The lead needs a secret: an open masked entry inline, and an earlier one already stored; two agents work on the checkout tests."),
         [
@@ -146,7 +152,7 @@ const chatFixtures = (copy: (name: SharedName, note: string) => Fixture): Array<
         { role: "implementer", title: "Point the checkout tests at Stripe test mode", activity: { kind: "edit", path: "tests/checkout/stripe.setup.ts" } },
         { role: "reader", title: "Read how the receipt tests use Stripe", activity: { kind: "read", path: "tests/receipt/charge.test.ts" } },
       ],
-    ),
+    )),
     scene(
       withChat(
         copy("chat-gated", "A risky command waits for Approve / Deny: the exact command inline; an earlier one ran, one was denied, and an agent's permission prompt; two agents work on the share snapshots."),

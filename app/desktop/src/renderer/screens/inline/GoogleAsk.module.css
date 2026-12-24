@@ -31,6 +31,10 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* A name in code adds no height to its line. */
+.head code {
+  line-height: 1;
+}
 .who {
   color: var(--text);
   font-weight: var(--weight-strong);
@@ -135,6 +139,9 @@
   letter-spacing: 0;
 }
 .words {
+  /* Room for the space a line ends on, which pre-wrap keeps past the line's own end. */
+  margin-right: -0.5em;
+  padding-right: 0.5em;
   font-size: var(--text-body);
   line-height: var(--leading-body);
   white-space: pre-wrap;

@@ -82,6 +82,9 @@ export const fixtures = [
   "inline-google-blocked",
   // A proposed bot's card in every state (fixtures/inline/propose.json).
   "inline-bots",
+  // Every other card that asks for something (fixtures/inline/asks.json), and the same with no answer getting through.
+  "inline-asks",
+  "inline-asks-failed",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
   "sidebar-many-hubs",
   // Several hubs: Personal and Acme in one sidebar, and Acme unreachable beside Personal.
@@ -188,6 +191,17 @@ const STRAY_BOT = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
 /** Makes a part throw while rendering, in the QA build (src/renderer/src/Boundary.tsx), so its error card shows. */
 const crash = (part: string) => async (page: Page) => {
   await page.evaluate((p) => window.dispatchEvent(new CustomEvent("fleetd:qa-crash", { detail: p })), part);
+};
+
+/** A card in the chat by its request's id: the chat draws only the rows near what it shows, so up to it, else down. */
+const askCard = async (page: Page, id: string) => {
+  const card = page.locator(`[data-request="${id}"]`);
+  for (let i = 0; i < 80 && !(await card.isVisible()); i++) {
+    await page.getByLabel("Conversation with the bot").hover();
+    await page.mouse.wheel(0, i < 30 ? -300 : 300);
+    await page.waitForTimeout(100);
+  }
+  return card;
 };
 
 export const label = (s: Pick<Screen, "id" | "variant">) => (s.variant === undefined ? s.id : `${s.id}~${s.variant}`);
@@ -362,6 +376,31 @@ export const screens: readonly Screen[] = [
       await card("Changelog").getByText("Not created: no answer in time.").waitFor();
       await card("Changelog").getByRole("button", { name: "Try again" }).waitFor();
       for (const name of ["Payroll", "Changelog"]) expect((await card(name).boundingBox())?.height).toBe(before?.height);
+    },
+  },
+  // Every kind of card that asks, with one's command open and one asking once more.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-asks"],
+    variant: "inline-asks",
+    open: async (page) => {
+      await (await askCard(page, "Q104")).getByRole("button", { name: "Show command" }).click();
+      const drop = await askCard(page, "Q101");
+      await drop.getByRole("button", { name: "Approve", exact: true }).click();
+      await drop.getByRole("button", { name: "Yes, run it" }).waitFor();
+    },
+  },
+  // A sign-in's own form, over its card.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-asks"],
+    variant: "inline-sign-in",
+    open: async (page) => {
+      const card = await askCard(page, "Q120");
+      await card.getByRole("button", { name: "Other ways" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Pick from 1Password" }).waitFor();
     },
   },
   // Every answer fails: one plain line with Retry, and the typed secret stays in its field.
