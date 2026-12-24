@@ -1,7 +1,7 @@
-import { Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { YOU_PAGES } from "../../../shared/settingsPages";
 import { onWeb } from "../../src/web";
-import { preloadable } from "../../ui";
+import { Arriving, preloadable } from "../../ui";
 import type { DirectoryState } from "./ProjectList";
 import { General } from "./General";
 import { DetailHost } from "./ListDetail";
@@ -154,7 +154,7 @@ export function SettingsScreen() {
   const hosted = <DetailHost key={`${tab}/${project ?? ""}`}>{page}</DetailHost>;
   return (
     <div className={s.frame}>
-      <Suspense fallback={<PageLoading title={PAGE_LABEL[tab]} />}>
+      <Arriving fallback={<PageLoading title={PAGE_LABEL[tab]} />}>
         {list ? (
           <DetailHost key={defaults ? "defaults" : "bots"}>
             <ProjectList state={directory} remember={remember} defaults={defaults} />
@@ -168,7 +168,7 @@ export function SettingsScreen() {
         ) : (
           hosted
         )}
-      </Suspense>
+      </Arriving>
     </div>
   );
 }

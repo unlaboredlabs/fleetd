@@ -8,7 +8,8 @@ import { createContext, useContext, memo, useCallback, useEffect, useMemo, useRe
 import { useToolPages, useToolQueries } from "../../src/data/react";
 import type { DiffLine, PrDiffOutput, PrFile } from "../../../shared/contracts";
 import { Button, Text, Truncate, VirtualList, cx, renderTokens } from "../../ui";
-import { DIFF_PAGE, diffRows, fileRowIndex, hunkText, sidesOf, statusWords, type DiffMode, type DiffRow, type Page, type Pages } from "./diffModel";
+import { diffInput, nextFiles } from "./ahead";
+import { diffRows, fileRowIndex, hunkText, sidesOf, statusWords, type DiffMode, type DiffRow, type Page, type Pages } from "./diffModel";
 import { usePageTokens, type PageTokens } from "./tokens";
 import { stat } from "./words";
 import s from "./prs.module.css";
@@ -47,7 +48,7 @@ export interface DiffPaneProps {
 }
 
 export function DiffPane({ repo, number, additions, deletions, githubDown = false }: DiffPaneProps) {
-  const filesQuery = useToolPages("pr_files", { repo, number }, (page) => (page.nextOffset === undefined ? undefined : { offset: page.nextOffset }));
+  const filesQuery = useToolPages("pr_files", { repo, number }, nextFiles);
   const { fetchNextPage, hasNextPage, isFetchingNextPage } = filesQuery;
   const files = useMemo(() => filesQuery.data?.pages.flatMap((p) => p.files) ?? [], [filesQuery.data]);
   const total = filesQuery.data?.pages.at(-1)?.total ?? files.length;
@@ -57,7 +58,7 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
   const [wanted, setWanted] = useState<readonly Want[]>([]);
   const [selected, setSelected] = useState<number>();
 
-  const inputs = useMemo(() => wanted.map((w) => ({ repo, number, path: w.path, offset: w.offset, limit: DIFF_PAGE })), [wanted, repo, number]);
+  const inputs = useMemo(() => wanted.map((w) => diffInput({ repo, number }, w.path, w.offset)), [wanted, repo, number]);
   const results = useToolQueries("pr_diff", inputs);
   // A new answer for any page changes this, and only that rebuilds the rows.
   const loadedKey = results.map((r) => `${r.dataUpdatedAt}:${r.status}`).join(",");

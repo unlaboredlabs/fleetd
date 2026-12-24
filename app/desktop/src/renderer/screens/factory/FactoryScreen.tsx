@@ -41,7 +41,7 @@ const navigate = (hash: string) => {
   window.location.hash = hash;
 };
 
-const chatHref = (ref: ProjectRef): string => toHash({ id: "project", project: ref, message: null });
+const chatHref = (ref: ProjectRef, messageId?: string): string => toHash({ id: "project", project: ref, message: messageId ?? null });
 const factoryHref = (ref: ProjectRef | null): string => toHash({ id: "factory", project: ref });
 const mergeOrderHref = (m: MetricsMerge): string | undefined => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef));
 

@@ -104,13 +104,23 @@ the CocoaPods check shows the command to run:
 /opt/homebrew/bin/brew install cocoapods
 ```
 
-### Working while locked {#awake}
+### Screen lock and sleep {#awake}
 
-fleetd keeps the Mac awake, not the display. Builds, simulators and shell jobs don't need an unlocked screen.
-Agents can use `agent_desktop` to read an app's accessibility tree and act on its controls without moving the pointer.
-Physical clicks, keys and screenshots need an unlocked display. Keep your screen lock and FileVault on.
-In **Energy**, turn on **Prevent automatic sleeping when the display is off**.
+fleetd turns off the idle screen saver for this account on this Mac. Choose **Stop being the agents’ Mac**
+in the fleetd app on the Mac to restore the previous timer.
 
+This happens when the Mac joins or its node next updates. The display can still turn off. Your password and
+FileVault settings stay as they are. **Let bots use this computer** on a personal Mac doesn't change its timer.
+Keep the agents' Mac in a secure place because it can stay unlocked while unattended.
+
+A manual lock, a hot corner, sleep or a managed policy can still lock the screen. Under **Settings › Workspace ›
+Machines**, open the Mac and look under **Mac setup**. **Screen saver** says if a managed profile overrides
+the timer. Expand the ready checks and read **Screen lock** for the cause of a current lock, when macOS reports
+it, and how to prevent it. fleetd can't unlock the screen. Physical clicks, keys and screenshots
+wait for you to unlock it. Builds, simulators and shell jobs keep running while the Mac is awake. Agents can use
+`agent_desktop` to read an app's accessibility tree and act on its controls without moving the pointer.
+
+In **Energy**, turn on **Prevent automatic sleeping when the display is off** to keep the Mac awake if fleetd stops.
 After a restart, follow the sign-in notice on the machine page. A locked disk must be unlocked before fleetd can start.
 
 ### A user of its own {#own-user}
@@ -314,7 +324,7 @@ The Mac's page, the menu bar icon on the Mac and `fleetd doctor` show what's wro
 | Developer tools | The [Xcode block](#xcode) |
 | Xcode | Install it from the App Store, or select it with `sudo xcode-select -s` |
 | iOS runtime | `xcodebuild -downloadPlatform iOS` |
-| Screen lock, sleep | [Working while locked](#awake) |
+| Screen saver, screen lock, sleep | [Screen lock and sleep](#awake) |
 | Notifications | Allow fleetd in System Settings › Notifications |
 | Local Network | For a local workspace, check fleetd in Privacy & Security › Local Network and check the connection |
 | Automation, Full Disk Access | Not required: fleetd uses Accessibility and its own files. Leave these off. |

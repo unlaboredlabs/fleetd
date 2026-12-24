@@ -7,8 +7,8 @@ import { chat, jsTake } from "../chat/index.ts";
 import { EVENT_MESSAGE_MAX } from "../chat/rules.ts";
 import { getMemoryChange, visibleChangeTo } from "../memory/changes_store.ts";
 
-/** Whose they are is in the event: another person's sidebar order, pins, sections and read marks are theirs alone. */
-const PERSONAL: ReadonlySet<string> = new Set(["sidebar.order", "chat.pins", "chat.sections", "chat.reads"]);
+/** Whose they are is in the event: another person's sidebar order, pins, sections, read marks and personal computers are theirs alone. */
+const PERSONAL: ReadonlySet<string> = new Set(["sidebar.order", "chat.pins", "chat.sections", "chat.reads", "personal_computer.changed"]);
 
 function someoneElses(caller: Caller, event: HubEvent): boolean {
   if (!PERSONAL.has(event.type)) return false;

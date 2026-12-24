@@ -54,7 +54,7 @@ export const NODE_CHANNELS = 0x8000_0000;
  * host, (`dial`) a host and port the guest connects to from inside the box, or the team's tailnet through the node
  * (`tailnet`, a connection; `tailnetDns`, a lookup: ./tailnet_box.ts). */
 export type Target =
-  | { unix: string }
+  | { unix: string; toolServer?: true }
   | { tcp: number; addr?: string }
   | { host: true }
   | { dial: { host: string; port: number } }

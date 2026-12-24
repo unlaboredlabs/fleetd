@@ -6,6 +6,7 @@ import { VERSION } from "../../shared/version.ts";
 import type { Hub } from "../api/hub.ts";
 import { hubId } from "../link/server.ts";
 import { announce, change } from "../people/events.ts";
+import { disablePersonPersonalComputersForInvite } from "../personal_computers/index.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
@@ -147,10 +148,18 @@ export const pair: Route = async (req, { hub, ip: peer }) => {
   }
   const { key, info } = created;
   if (redeemed.inviteId !== undefined && info.person !== undefined) {
+    let switchedOff: { count: number; reason: string } | undefined;
+    if (redeemed.createdBy !== info.person.personId) {
+      switchedOff = disablePersonPersonalComputersForInvite(hub, info.person, name, redeemed.createdBy);
+    }
+    const joinedSummary =
+      switchedOff && switchedOff.count > 0
+        ? `${info.person.name} joined the workspace on ${name} (${switchedOff.reason})`
+        : `${info.person.name} joined the workspace on ${name}`;
     announce(
       hub,
       { ...change("joined", info.person, undefined), inviteId: redeemed.inviteId, keyId: info.keyId },
-      `${info.person.name} joined the workspace on ${name}`,
+      joinedSummary,
     );
   }
   try {

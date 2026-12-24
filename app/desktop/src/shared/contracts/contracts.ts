@@ -5464,7 +5464,8 @@ export type KnownHubEventType =
   | "mcp.oauth"
   | "hub.update"
   | "vault.changed"
-  | "vault.used";
+  | "vault.used"
+  | "personal_computer.changed";
 /** KnownHubEventType, or a value from a newer hub. */
 export type HubEventType = KnownHubEventType | (string & {});
 
@@ -7572,6 +7573,8 @@ export type MetricsRequestOrder = {
   doneAt?: Timestamp;
   /** Elapsed time from asking to done when closed, or age when still open. */
   durationMs: number;
+  /** The chat message that requested the order, when known. */
+  messageId?: ChatMessageId;
   /** Which bot owns the order, for linking to its chat. */
   projectRef?: ProjectRef;
   /** When the order was asked for (matches `getRequested`). */
@@ -7588,6 +7591,8 @@ export type MetricsRequestOrder = {
 export type MetricsRequests = {
   /** Automation and scheduled-check orders kept apart in the period. */
   automated: number;
+  /** Orders requested by another bot, counted separately from human requests. */
+  betweenBots?: number;
   /** Human orders closed as done in the period. */
   done: number;
   /** Done human orders in the period, newest-done first. */
@@ -7610,7 +7615,7 @@ export type MetricsRequests = {
   previousMedianMs?: number;
   /** Previous period's nearest-rank 90th percentile. */
   previousP90Ms?: number;
-  /** Human orders cancelled or dropped (`stopped`) in the period, excluded from timing. */
+  /** Orders cancelled in the period or left open on archived bots, excluded from timing. */
   stopped: number;
 };
 
@@ -8187,6 +8192,27 @@ export type OrderCard = {
   total: number;
   updatedAt: Timestamp;
   workstreamId: WorkstreamId;
+};
+
+/** An agent's or an order's name, and its bot. */
+export type NameOf = {
+  /** T<n> or W<n>, as asked. */
+  id: string;
+  projectRef: ProjectRef;
+  /** An agent's title as task_get gives it, an order's as its card shows it. */
+  title: string;
+};
+
+export type NamesGetInput = {
+  /** Agents (T<n>) and orders (W<n>), at most 500. */
+  ids: string[];
+};
+
+export type NamesGetOutput = {
+  /** The ones the caller may read, in the order asked; one it doesn't know or may not read is left out. */
+  names: NameOf[];
+  next?: string;
+  truncated?: boolean;
 };
 
 export type OrderGetInput = {
@@ -14662,6 +14688,7 @@ export interface ToolMap {
   machine_roles: { input: MachineRolesInput; output: MachineRolesOutput };
   machine_roles_set: { input: MachineRolesSetInput; output: MachineRolesSetOutput };
   mcp_oauth_start: { input: McpOauthStartInput; output: McpOauthStartOutput };
+  names_get: { input: NamesGetInput; output: NamesGetOutput };
   oauth_finish: { input: OauthFinishInput; output: OauthFinishOutput };
   mcp_server_remove: { input: McpServerRemoveInput; output: McpServerRemoveOutput };
   mcp_server_set: { input: McpServerSetInput; output: McpServerSetOutput };
@@ -14701,6 +14728,10 @@ export interface ToolMap {
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };
+  personal_computer_disable: { input: PersonalComputerDisableInput; output: PersonalComputerDisableOutput };
+  personal_computer_enable: { input: PersonalComputerEnableInput; output: PersonalComputerEnableOutput };
+  personal_computer_list: { input: PersonalComputerListInput; output: PersonalComputerListOutput };
+  personal_computer_stop: { input: PersonalComputerStopInput; output: PersonalComputerStopOutput };
   phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
@@ -14851,6 +14882,7 @@ export interface HubEventDataMap {
   "machine.slept": MachineSleptData;
   "machine_add.step": MachineAddStepData;
   "people.changed": PeopleChangedData;
+  "personal_computer.changed": PersonalComputerChangedData;
   "pr.merged": TrainEventData;
   "pr.merged_outside": TrainEventData;
   "project.add_failed": ProjectAddFailedData;
@@ -14912,3 +14944,67 @@ export type WatchKind = KnownWatchKind | (string & {});
 export type KnownWatchEvery = "15m" | "hour" | "day";
 /** KnownWatchEvery, or a value from a newer hub. */
 export type WatchEvery = KnownWatchEvery | (string & {});
+
+/** A personal computer's id: `pc_` plus 10 base32 characters. */
+export type PersonalComputerId = string;
+
+/** Which OS a person's own computer runs. */
+export type PersonalComputerPlatform = "macos" | "linux";
+
+/** What a bot's lead is currently running on a person's own computer. */
+export type PersonalComputerActive = {
+  runId: string;
+  botTitle: string;
+  summary: string;
+  startedAt: Timestamp;
+  count?: number;
+};
+
+/** A person's own computer enabled in the desktop app, separate from machines and the agents' Mac. */
+export type PersonalComputer = {
+  computerId: PersonalComputerId;
+  personId: PersonId;
+  name: string;
+  platform: PersonalComputerPlatform;
+  online: boolean;
+  createdAt: Timestamp;
+  lastSeenAt?: Timestamp;
+  active?: PersonalComputerActive;
+};
+
+/** `personal_computer.changed`: a person's own computer changed state. */
+export type PersonalComputerChangedData = {
+  personId: PersonId;
+  computerId?: PersonalComputerId;
+  change: "enabled" | "disabled" | "online" | "offline" | "busy" | "idle";
+};
+
+export type PersonalComputerListInput = Record<string, never>;
+export type PersonalComputerListOutput = {
+  computers: PersonalComputer[];
+};
+
+export type PersonalComputerEnableInput = {
+  name: string;
+  platform: PersonalComputerPlatform;
+  pubKey: string;
+};
+export type PersonalComputerEnableOutput = {
+  computer: PersonalComputer;
+};
+
+export type PersonalComputerDisableInput = {
+  computerId: PersonalComputerId;
+};
+export type PersonalComputerDisableOutput = {
+  ok: boolean;
+};
+
+export type PersonalComputerStopInput = {
+  computerId: PersonalComputerId;
+  runId?: string;
+};
+export type PersonalComputerStopOutput = {
+  ok: boolean;
+  stopped: boolean;
+};

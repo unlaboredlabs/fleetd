@@ -125,7 +125,8 @@ pub fn main() -> Res<()> {
         size: (g.width, g.height),
     };
 
-    // Every picture until it has stood still for 2 s; the chat is the window right of the list, above the box.
+    // Every picture until it has stood still for 2 s, once there is one: a first start on a GPU drawn by the processor
+    // can take longer than that. The chat is the window right of the list, above the box.
     let mut seen: Vec<(f64, Vec<u8>)> = Vec::new();
     // An empty window's one colour is its first picture too; a window that shows more counts from there.
     let (mut painted, mut first) = (None, None);
@@ -133,7 +134,9 @@ pub fn main() -> Res<()> {
     let chat = w.chat();
     loop {
         let changed = seen.is_empty() || w.changed(Duration::from_millis(1))?;
-        if changed && last.elapsed() < Duration::from_secs(2) && seen.len() < 400 {
+        let blank = first.or(painted).is_none() && t0.elapsed() < Duration::from_secs(30);
+        let still = last.elapsed() >= Duration::from_secs(2);
+        if changed && (blank || !still) && seen.len() < 400 {
             let at = ms(t0.elapsed());
             let picture = w.picture(chat)?;
             if first.is_none() {
@@ -154,7 +157,7 @@ pub fn main() -> Res<()> {
                 seen.push((at, picture));
                 last = Instant::now();
             }
-        } else if last.elapsed() >= Duration::from_secs(2) {
+        } else if still && !blank {
             break;
         }
     }

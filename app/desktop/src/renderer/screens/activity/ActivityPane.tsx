@@ -37,8 +37,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ChatMessage, MemoryChange } from "../../../shared/contracts";
-import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { selectNotLive } from "../../src/data/selectors";
+import { useData, useDataLayer, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, Dot, EmptyState, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, toast, Tooltip, Truncate, VirtualList, cx } from "../../ui";
 import { shortClock } from "../chat/format";
@@ -109,7 +108,6 @@ export function ActivityPane({ project, view }: { project: ProjectKey; view?: Pa
 function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   const key = projectKey(project);
   const fresh = useData((st) => st.fresh);
-  const notLive = useData(selectNotLive);
   // A hub from before DMs has none to show, and no filter for them.
   const dmsServed = useDmsServed();
   const [chosen, setFilter] = useState<KindFilter>(dms ? ONLY_DMS : ALL);
@@ -122,6 +120,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   const [seenAtOpen] = useState(() => activitySeenOf(key));
   // DMs reads its own log: the feed rests meanwhile.
   const feed = useActivityFeed(project, filter, !onDms);
+  const notLive = useNotLive("events_list", feed.input);
   const hasMemoryUndo = useMemo(() => feed.lines?.some((l) => l.undo?.kind === "memory") === true, [feed.lines]);
   const memoryRead = useToolQuery(
     "memory_get",

@@ -9,20 +9,27 @@ import { isCallId, LEAD_CALL_ONCE } from "../../shared/lead_once.ts";
 import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
 import { headUtf16 } from "../text.ts";
 import type { GitTools } from "../../shared/git_agent.ts";
-import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, type Snapshot } from "../../cli/agent_mcp/tools.ts";
+import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, withPersonalComputer, type Snapshot } from "../../cli/agent_mcp/tools.ts";
 
 /** `host`: the call comes from the session's own registered host (its Monitors, its background commands' ends), not
- * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart. */
-export type PeerSession = { kind: "session"; session: string; host?: true } | { kind: "detached"; session: string } | { kind: "outside" };
+ * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart.
+ * `toolServer`: best-effort tag that the caller looks like the session's `fleetd agent-mcp` tool server (stops
+ * accidents and plain shell scripts; not a same-OS-user security boundary). */
+export type PeerSession =
+  | { kind: "session"; session: string; host?: true; toolServer?: true }
+  | { kind: "detached"; session: string }
+  | { kind: "outside" };
 
 /** Where a call to the node came in: a process on this machine, by the kernel's pid for it (undefined when the kernel
  * didn't say), or a box's channel (../sandbox/box.ts), which is its session's by the connection alone: nothing in a
  * box has a pid on this machine, and nothing it sends names another session. */
-export type Caller = number | undefined | { box: string };
+export type Caller = number | undefined | { box: string; toolServer?: true };
 
 /** The session `caller` runs in: a box's is its own; a process's is what `byPid` finds from its pid. */
 export function identify(caller: Caller, byPid: (pid: number) => PeerSession): PeerSession | undefined {
-  if (typeof caller === "object") return { kind: "session", session: caller.box, host: true };
+  if (typeof caller === "object") {
+    return { kind: "session", session: caller.box, host: true, ...(caller.toolServer ? { toolServer: true } : {}) };
+  }
   return caller === undefined ? undefined : byPid(caller);
 }
 
@@ -38,6 +45,8 @@ const MAC_WAIT_MS = 180_000;
 /** A `share_port`, which may start its server and wait for its port: past the hub's own wait for the machine
  * (hub/share_links/tools.ts START_WAIT_MS, 45 s). */
 const SHARE_WAIT_MS = 60_000;
+/** A `personal_computer` foreground command may run up to 60 s. */
+const PC_WAIT_MS = 75_000;
 const MAX_FRAME_BYTES = 256 * 1024;
 export const MAX_BROWSER_FRAME_BYTES = 8 << 20;
 export const MAX_JOB_FRAME_BYTES = 32 << 20;
@@ -170,8 +179,13 @@ export function attribute(frame: LeadCallFrame, peer: PeerSession | undefined): 
 
 const isResult = (v: LeadCallFrame | LeadResultFrame): v is LeadResultFrame => !("call" in v);
 
-/** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake. */
-const TOOL_OF_OP: Record<string, string> = { pull_request: "pull_request", job_key: "job_run", monitor_wake: "monitor" };
+/** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake, and opt-in tools. */
+const TOOL_OF_OP: Record<string, string> = {
+  pull_request: "pull_request",
+  personal_computer: "personal_computer",
+  job_key: "job_run",
+  monitor_wake: "monitor",
+};
 /** Whether `only`, a session's kept list as its launch gave it (`mcp__fleetd__report`; `mcp__fleetd` is every tool),
  * has the fleetd tool `name`. */
 const listed = (only: readonly string[], name: string) => only.includes(`mcp__${SERVER_NAME}`) || only.includes(`mcp__${SERVER_NAME}__${name}`);
@@ -196,11 +210,16 @@ const hashes = new Map<string, { hash: string; snapshot: Snapshot }>();
 /** `agent_tools`: the tools this build's agent-mcp serves, for a running one started from an older build to serve
  * instead (cli/agent_mcp/index.ts `serve`); only their hash when `have` is it already. A session kept to `only` is
  * given the ones on its list and no other, so its server neither lists nor runs the rest. */
-export function agentTools(have: unknown, only?: readonly string[], git?: GitTools): Record<string, unknown> {
-  const key = JSON.stringify([only, git]);
+export function agentTools(
+  have: unknown,
+  only?: readonly string[],
+  git?: GitTools,
+  personalComputer = false,
+): Record<string, unknown> {
+  const key = JSON.stringify([only, git, personalComputer]);
   let served = hashes.get(key);
   if (!served) {
-    const all = git ? forGitHost(git) : BUILT_IN;
+    const all = git ? forGitHost(git, personalComputer) : withPersonalComputer(BUILT_IN, personalComputer);
     const snapshot = only ? { ...all, tools: all.tools.filter((t) => listed(only, t.name)) } : all;
     // A handful of lists at most: the unkept one, a screen check's, a memory refresh's.
     if (hashes.size >= 32) hashes.clear();
@@ -216,6 +235,8 @@ export type LeadSocketHooks = {
   /** The masker for a session's calls; throws why there is none. */
   maskFor: (session: string) => Masker;
   gitTools?: (session: string) => GitTools | undefined;
+  /** Whether the workspace currently has at least one enabled personal computer (gates the `personal_computer` tool). */
+  personalComputer?: (session: string | undefined) => boolean | Promise<boolean>;
   /** The tools a session's launch keeps it to, from its own record (`SessionLaunch.allowedOnly` and `allowedTools`):
    * undefined for a session kept to nothing. Without it no session here is kept. A service whose record is a query
    * away answers with a promise. */
@@ -241,9 +262,10 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const kept = async (session: string | undefined) => (session === undefined ? undefined : hooks.only?.(session));
   if (frame.t === "agent_tools") {
     // A process a kept session left running is shown no more than the session is.
-    const who = hooks.only || hooks.gitTools ? peer() : undefined;
+    const who = hooks.only || hooks.gitTools || hooks.personalComputer ? peer() : undefined;
     const session = who && who.kind !== "outside" ? who.session : undefined;
-    return agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined);
+    const pc = hooks.personalComputer ? await hooks.personalComputer(session) : false;
+    return agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined, pc);
   }
   if (frame.t === "hold") {
     const who = peer();
@@ -268,8 +290,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   if (typeof call.id !== "string" || typeof call.call?.op !== "string") return bad("not a lead_call frame: it has no id or call");
   const op = call.call.op;
   const boxMac = typeof caller === "object" && BOX_MAC_OPS.includes(op);
-  // A push's piece is up to 2 MB, sealed.
-  const limit = op === "job_run" ? MAX_JOB_FRAME_BYTES : op === "artifact_publish" || boxMac ? MAX_BROWSER_FRAME_BYTES : MAX_FRAME_BYTES;
+  // A push's piece is up to 2 MB, sealed; personal_computer write_file takes up to 1 MiB.
+  const limit = op === "job_run" ? MAX_JOB_FRAME_BYTES : op === "artifact_publish" || op === "personal_computer" || boxMac ? MAX_BROWSER_FRAME_BYTES : MAX_FRAME_BYTES;
   if (line.length > limit) return bad(`frame is larger than ${limit} bytes (${line.length} for lead_call ${call.id})`);
   const reply = (r: LeadResultFrame) => ({ t: "lead_result", ...r });
   if (hooks.relay.toolOnly)
@@ -313,6 +335,17 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const who = peer();
   const attributed = attribute(call, who);
   if (isResult(attributed)) return reply(attributed);
+  // Best-effort check: require the caller to look like the session's `fleetd agent-mcp` tool server rather than a plain
+  // shell command or background script. Not a same-OS-user security boundary (everything in the session runs as one user).
+  if (op === "personal_computer" && !(who?.kind === "session" && who.toolServer === true)) {
+    return reply(
+      errorFrame(call.id, {
+        code: "forbidden",
+        message: "personal_computer may only be called by the session's own tool server",
+        fix: "use the session's personal_computer tool instead of calling node.sock from a command or background process",
+      }),
+    );
+  }
   if (attributed.threadId === undefined) return reply(await hooks.relay.call(attributed));
   // A session's host wakes it when a command it left in the background ends, whatever the session is kept to: that is
   // the host's own call, not the `monitor` tool's. From the agent or a process it started, it is the tool's as before.
@@ -334,12 +367,17 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
       }),
     );
   }
-  return reply(await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, op === "share_port" ? SHARE_WAIT_MS : undefined));
+  const callWaitMs = op === "share_port" ? SHARE_WAIT_MS : op === "personal_computer" ? PC_WAIT_MS : undefined;
+  const res = await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, callWaitMs);
+  if (op === "personal_computer" && attributed.call.action !== "fetch_file" && res.result !== undefined) {
+    return reply({ ...res, result: masker.value(res.result) });
+  }
+  return reply(res);
 }
 
 /** One connection to a box's node.sock forward (../sandbox/box.ts), as one to the socket: a line in, one line out,
  * then the end. Its session is `box`'s, whatever the line claims. */
-export function leadChannel(box: string, hooks: LeadSocketHooks): Duplex {
+export function leadChannel(box: string, hooks: LeadSocketHooks, toolServer?: true): Duplex {
   let buf = "";
   let done = false;
   const decoder = new TextDecoder();
@@ -349,7 +387,7 @@ export function leadChannel(box: string, hooks: LeadSocketHooks): Duplex {
   };
   const respond = (line: string) => {
     done = true;
-    answerLine(line, { box }, hooks).then(answer, () => channel.push(null));
+    answerLine(line, { box, ...(toolServer ? { toolServer: true } : {}) }, hooks).then(answer, () => channel.push(null));
   };
   const channel = new Duplex({
     read() {},

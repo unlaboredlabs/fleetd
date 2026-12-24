@@ -5,12 +5,12 @@
 // out as it closes it (AppFrame), only by transform, so the chat beside it never lays out again mid-way; leaving the
 // project's chat takes it away at once. Its contents load with its first opening, and once it has gone nothing in it
 // reads from the hub. Its way in is the chat's pill at the top row's start (no panel icon), ⌥⌘B and the View menu.
-import { createContext, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Boundary } from "../../src/Boundary";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { onWeb } from "../../src/web";
-import { preloadable, useShownYet } from "../../ui";
+import { Arriving, preloadable, useShownYet } from "../../ui";
 import { navigate } from "./navigation";
 import { ResizeEdge } from "./ResizeEdge";
 import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode } from "./panelWidth";
@@ -20,7 +20,7 @@ import s from "./shell.module.css";
 
 const ProjectPanelInner = preloadable(() => import("../panel/ProjectPanel").then((m) => m.ProjectPanel));
 const ProjectPanel = memo(ProjectPanelInner);
-export const preloadProjectPanel = (): Promise<unknown> => ProjectPanelInner.preload();
+export const projectPanel = { preload: (): Promise<unknown> => ProjectPanelInner.preload() };
 
 export const PANEL_LABEL = "Bot panel";
 
@@ -130,9 +130,9 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
       onKeyDown={onKeyDown}
     >
       <Boundary key="panel" part="the panel">
-        <Suspense fallback={<div className={s.panelLoading} aria-busy="true" />}>
+        <Arriving fallback={<div className={s.panelLoading} aria-busy="true" />}>
           {load ? <ProjectPanel project={project} view={view} onWide={setWide} /> : <div className={s.panelLoading} aria-busy="true" />}
-        </Suspense>
+        </Arriving>
       </Boundary>
       {/* After the panel: its tab row is a drag box, and Electron takes app-region boxes in document order, so an edge
           before it would drag the window from its top instead of resizing. */}

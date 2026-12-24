@@ -4,6 +4,7 @@
 // which has no /proc. Never what the caller claims.
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import type { PeerSession } from "./channel.ts";
 
 /** Set in every runner child's environment to its spawn's marker. */
@@ -134,6 +135,79 @@ export function markerOf(pid: number): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** KERN_PROCARGS2's argv: past argc and the executable's path and padding, the `argc` arguments. */
+export function procArgsArgv(raw: Uint8Array): string[] {
+  if (raw.length < 4) return [];
+  const argc = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getInt32(0, true);
+  if (argc <= 0 || argc > 4096) return [];
+  let at = 4;
+  const next = () => {
+    const end = raw.indexOf(0, at);
+    const s = new TextDecoder("latin1").decode(raw.subarray(at, end < 0 ? raw.length : end));
+    at = end < 0 ? raw.length : end + 1;
+    return s;
+  };
+  next();
+  while (at < raw.length && raw[at] === 0) at++;
+  const argv: string[] = [];
+  for (let i = 0; i < argc && at < raw.length; i++) argv.push(next());
+  return argv;
+}
+
+/** A process's argv on macOS, from sysctl KERN_PROCARGS2. */
+export function darwinArgvOf(pid: number, buf = new Uint8Array(ARGS_MAX)): string[] | undefined {
+  const lib = libSystem();
+  if (!lib) return undefined;
+  const mib = new Int32Array([1, 49, pid]);
+  const size = new BigUint64Array([BigInt(buf.length)]);
+  if (lib.symbols.sysctl(ptr(mib), 3, ptr(buf), ptr(size), null, 0) !== 0) return undefined;
+  return procArgsArgv(buf.subarray(0, Number(size[0])));
+}
+
+/** A process's argv, from `/proc/<pid>/cmdline` on Linux or KERN_PROCARGS2 on macOS. */
+export function argvOf(pid: number): string[] | undefined {
+  if (process.platform === "darwin") return darwinArgvOf(pid);
+  try {
+    const raw = readFileSync(`/proc/${pid}/cmdline`, "latin1");
+    if (!raw) return undefined;
+    const parts = raw.split("\0");
+    if (parts.at(-1) === "") parts.pop();
+    return parts.length > 0 ? parts : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const SHELL_BASENAMES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"]);
+
+/** Best-effort check whether `argv` looks like fleetd's `agent-mcp --role <role>` tool server rather than a plain
+ * shell command. Stops accidents and plain scripts; not a security boundary against a process of the same OS user. */
+export function isAgentMcpArgv(argv: readonly string[] | undefined): boolean {
+  if (!argv || argv.length < 3) return false;
+  const exe = basename(argv[0] ?? "").toLowerCase();
+  if (!exe || SHELL_BASENAMES.has(exe)) return false;
+  const mcpIdx = argv.indexOf("agent-mcp", 1);
+  if (mcpIdx < 1) return false;
+  const roleIdx = argv.indexOf("--role", mcpIdx + 1);
+  if (roleIdx < 0) return false;
+  const role = argv[roleIdx + 1];
+  return role === "lead" || role === "worker";
+}
+
+/** Best-effort check whether `pid` is a direct child of `sessionRootPid` running `agent-mcp --role <role>`.
+ * Stops accidents and plain shell scripts from calling `personal_computer` directly on node.sock; not a same-OS-user
+ * security boundary (a determined process of the same OS user can `exec` with matching arguments). */
+export function isSessionToolServer(
+  pid: number,
+  sessionRootPid: number,
+  parent = parentOf,
+  argv = argvOf,
+): boolean {
+  if (pid <= 1 || sessionRootPid <= 1 || pid === sessionRootPid) return false;
+  if (parent(pid) !== sessionRootPid) return false;
+  return isAgentMcpArgv(argv(pid));
 }
 
 /** The session `pid` belongs to: the nearest of itself and its ancestors that is a session's claude in `roots`; failing
