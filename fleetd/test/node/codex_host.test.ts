@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { routineGroup } from "../../src/shared/lead_groups.ts";
 import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
 import { CodexUsage } from "../../src/node/runner/host/codex_usage.ts";
 import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
@@ -71,6 +72,27 @@ test("lead groups follow a consumed steer but never another person, a wake, or a
   expect(first.finish("completed", [final])?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "new question" } }]);
   expect(second.finish("completed", [final])?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "clarify" } }]);
   expect(first.ends().map(end => end.run_id)).toEqual(["one", "clarify"]);
+});
+
+test("a person's message joins a wake that is theirs or nobody's at its next step, however many wakes wait, and nobody else's follows it in", () => {
+  for (const wake of [routineGroup(), routineGroup("ada")]) {
+    const s = session();
+    s.start(wake);
+    for (const id of ["w1", "w2", "w3", "w4"]) expect(s.send(id, "plain", routineGroup())?.replies).toEqual([]);
+    for (const id of ["1", "2", "3", "4", "5"]) {
+      expect(s.send(id, "boundary", "ada")?.replies).toMatchObject([{ method: "turn/steer", params: { clientUserMessageId: id } }]);
+    }
+    expect(s.send("other", "boundary", "bo")?.replies).toEqual([]);
+  }
+  for (const wake of [routineGroup("bo"), undefined]) {
+    const s = session();
+    s.start(wake);
+    expect(s.send("1", "boundary", "ada")?.replies).toEqual([]);
+  }
+  // Asked for plainly, a turn of its own is what it gets.
+  const s = session();
+  s.start(routineGroup());
+  expect(s.send("own", "plain", "ada")?.replies).toEqual([]);
 });
 
 test("resume supplies the current instructions and effort, never replays text or historical usage, counts reasoning once", () => {
@@ -433,7 +455,7 @@ test("busy Codex starts missed steers before old wakes, with a bound on passes a
   s.start();
   for (const id of ["wake1", "wake2"]) s.send(id);
   for (const id of ["person1", "person2", "person3", "person4"]) s.send(id, "boundary");
-  expect(s.requests.filter((r) => r.method === "turn/steer").map((r) => r.params.clientUserMessageId)).toEqual(["person1", "person2", "person3"]);
+  expect(s.requests.filter((r) => r.method === "turn/steer").map((r) => r.params.clientUserMessageId)).toEqual(["person1", "person2", "person3", "person4"]);
   // The old turn finished before Codex accepted any of the steers.
   s.finish("completed", [final]);
   const order = ["person1", "person2", "person3", "wake1", "person4", "wake2"];
