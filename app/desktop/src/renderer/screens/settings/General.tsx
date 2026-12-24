@@ -14,6 +14,7 @@ import { useUpdateStatus } from "../updates/hooks";
 import { useAppUpdate } from "../updates/state";
 import { UpdateStatus } from "../updates/UpdateStatus";
 import { Notifications } from "./Notifications";
+import { PersonalComputerSection } from "./PersonalComputer";
 import { PageHead, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import { useReveal } from "./reveal";
 import s from "./settings.module.css";
@@ -37,6 +38,7 @@ export function General() {
           {onWeb() ? null : <PresenceSetting />}
           <AnalyticsSetting />
         </SettingsSection>
+        {onWeb() ? null : <PersonalComputerSection />}
         <Notifications />
         <Update />
         <Foot />
