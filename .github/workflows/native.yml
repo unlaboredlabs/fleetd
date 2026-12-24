@@ -1,7 +1,7 @@
 # The experimental native desktop app (app/native, in Rust): builds it for Linux and macOS and measures it. It runs only
 # for app/native and itself, is never a required check, and publishes nothing: the programs and the numbers are files of
 # the run. Nothing else waits for it and it takes nothing from the rest: no cache (the repo's space is the other
-# apps'), and one Mac at a time.
+# apps').
 name: Native app
 
 on:
@@ -58,12 +58,11 @@ jobs:
             app/native/target/numbers.json
 
   mac:
+    # Mac runners are few and the other apps' releases need them: of pull requests that stand on each other, only the
+    # lowest uses one.
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: macos-latest
     timeout-minutes: 45
-    # Mac runners are few and the other apps' releases need them.
-    concurrency:
-      group: native-mac
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
