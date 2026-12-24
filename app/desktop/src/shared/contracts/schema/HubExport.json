@@ -195,6 +195,14 @@
           },
           "type": "array"
         },
+        "part": {
+          "description": "One of a move's two files: `core`, which its `history` follows into the open team. Absent: the whole workspace.",
+          "enum": [
+            "core",
+            "history"
+          ],
+          "type": "string"
+        },
         "schema": {
           "description": "The hub migrations the rows are at, in the order fleetd runs them. A reader that lacks one refuses the file and says to update fleetd; it runs the ones it has after them.",
           "items": {

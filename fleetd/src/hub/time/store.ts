@@ -171,6 +171,8 @@ export function write(c: Database, span: NewSpan, shares: Share[] = []): Wrote {
     // Integer division, as the Rust hub's i64 roll-ups do.
     stmt.run(day, scope, scopeId, categoryCode(categoryOf(span.kind)), kindCode(span.kind), Math.trunc(ms / of));
   }
+  // A finished run's tokens join the Usage page's sums at its next fold (workspace_usage/fold.ts).
+  if (span.kind === "run") c.query("INSERT OR IGNORE INTO usage_runs_new (span_id) VALUES (?1)").run(id);
   return { kind: "counted", id };
 }
 
