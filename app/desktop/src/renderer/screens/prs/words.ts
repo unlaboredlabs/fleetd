@@ -3,7 +3,7 @@
 // and never as the hub's raw states.
 import { hostOf, HOSTS } from "../../../shared/gitHost";
 import type { AgentRole, ChangeState } from "../../../shared/contracts";
-import type { ChecksSummary, PrAuthor, PrCheck, PrReviewEntry, PrRow } from "../../../shared/contracts";
+import type { ChecksSummary, PrAuthor, PrCouncil, PrCheck, PrReviewEntry, PrRow } from "../../../shared/contracts";
 import { githubReview } from "../../../shared/contracts/githubReview";
 import { profileWord } from "../../ui/primitives/profiles";
 import { ROLE_WORD } from "../../ui/primitives/roles";
@@ -43,9 +43,9 @@ const QUEUE: Readonly<Partial<Record<string, QueueWords>>> = {
   ci: { word: "final checks", moved: "Final checks started", tone: "working" },
   merging: { word: "merging", moved: "Merging", tone: "working" },
   merged: { word: "merged", moved: "Merged", tone: "done" },
-  needs_rebase: { word: "conflicts", moved: "Conflicted with main", tone: "failed" },
-  ci_failed: { word: "checks failed", moved: "Checks failed", tone: "failed" },
-  refused: { word: "not merged", moved: "Turned away", tone: "failed" },
+  needs_rebase: { word: "conflict being fixed", moved: "Conflicted with main", tone: "working" },
+  ci_failed: { word: "checks being fixed", moved: "Checks failed", tone: "working" },
+  refused: { word: "not in line", moved: "Turned away", tone: "quiet" },
   abandoned: { word: "dropped", moved: "Dropped", tone: "idle" },
 } satisfies Record<ChangeState, QueueWords>;
 
@@ -65,9 +65,61 @@ export const waitsOn = (q: PrRow["queue"]): "you" | "held" | undefined => {
   return q.heldFor === "person" ? "you" : "held";
 };
 
-const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
+/** Nobody is left to fix what holds it: the hub's words for it start so, and are written for its lead. */
+const stuck = (q: PrRow["queue"]): boolean => q?.reason?.startsWith("Recovery needed:") === true;
+
+/** Whether where it stands says its whole wait, so the hub's reason would only say it again in the train's terms. */
+export const saysItsWait = (q: PrRow["queue"]): boolean => stuck(q) || (waitsOn(q) !== undefined && (q?.heldFor === "person" || q?.heldFor === "hold" || q?.heldFor === "approval"));
+
+const WITH_FLEETD: ReadonlySet<string> = new Set<ChangeState>(["queued", "reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"]);
+
+/** Whether fleetd has it on its way to main: what fails there goes back to its writer, and nobody else need look. */
+export const withFleetd = (pr: Partial<Pick<PrRow, "queue">>): boolean => pr.queue !== undefined && WITH_FLEETD.has(pr.queue.state) && !stuck(pr.queue);
+
+/** Red is for what needs a person: a failure fleetd has in hand is said plainly, without the colour. */
+const calm = <T extends { readonly tone: Tone }>(pr: Partial<Pick<PrRow, "queue">>, hint: T | undefined): T | undefined =>
+  hint?.tone === "failed" && withFleetd(pr) ? { ...hint, tone: "quiet" } : hint;
+
+/** Where a PR that waits for a person stands, and what ends the wait. Merge is said only where the button is beside it. */
+const waitLine = (pr: Pick<PrRow, "queue"> & Partial<Pick<PrRow, "repo" | "checks">>): StateLine => {
+  const q = pr.queue;
+  const host = hostOf(pr.repo ?? "").name;
+  if (q?.heldFor === "hold") return { word: "on hold", sentence: `On hold until someone takes its hold label off on ${host}.`, tone: "needs-you" };
+  if (q?.heldFor === "approval") {
+    const from = q.reason?.includes("other than who ordered") === true ? " from someone other than who asked for the work" : "";
+    return { word: "needs approval", sentence: `Waiting for an approval on ${host}${from}. It merges after that.`, tone: "needs-you" };
+  }
+  if (q?.heldFor !== "person") return { word: "held", sentence: "Held until someone lets it merge.", tone: "needs-you" };
+  if (q.canMerge === true) return { word: "yours to merge", sentence: "Ready for you to merge.", tone: "needs-you" };
+  if (pr.checks?.state === "failing") return { word: "checks being fixed", sentence: "Reviewed. Waiting for its failed checks to be fixed.", tone: "working" };
+  if (pr.checks?.state === "pending") return { word: "waiting for checks", sentence: "Reviewed. Waiting for its checks to finish.", tone: "working" };
+  return { word: "ready to merge", sentence: "Ready, waiting for someone to merge it.", tone: "needs-you" };
+};
+
+const placeWords = (q: NonNullable<PrRow["queue"]>): string => {
   const at = lineAt(q);
-  const place = at === undefined ? "" : q.length > 1 ? `, ${ordinal(at + 1)} of ${q.length} in line` : ", next in line";
+  return at === undefined ? "" : q.length > 1 ? `, ${ordinal(at + 1)} of ${q.length} in line` : ", next in line";
+};
+
+/** Who fixes what is found in it: an agent's PR has its writer, anyone else's its author. */
+const fixer = (pr: Partial<Pick<PrRow, "author">>): string => (pr.author?.role === undefined && pr.author?.login !== undefined ? "its author" : "its writer");
+
+/** One in review: what it waits for now, its reviewers or fixes to what they found. */
+const reviewLine = (pr: ReviewOf & Partial<Pick<PrRow, "author">>): StateLine => {
+  const c = councilOf(pr);
+  if (c?.verdict !== "reviewing") {
+    const held = heldHint(pr);
+    if (held !== undefined || c?.verdict === "fixing" || pr.review.state === "changes_requested") {
+      return { word: "being fixed", sentence: `Waiting for ${fixer(pr)} to fix ${held?.toFix ?? "what its review found"}.`, tone: "working" };
+    }
+    if (pr.queue?.reason !== undefined && pr.queue.heldFor === undefined) return { word: "being fixed", sentence: `Waiting for ${fixer(pr)} to fix a problem.`, tone: "working" };
+  }
+  const done = c === undefined ? 0 : lanesDone(c);
+  return { word: "in review", sentence: done === 0 || c === undefined ? "Waiting for its review." : `Waiting for its review: ${done} of ${c.lanes.length} reviewers done.`, tone: "working" };
+};
+
+const queueSentence = (pr: Partial<Pick<PrRow, "author">>, q: NonNullable<PrRow["queue"]>): string => {
+  const place = placeWords(q);
   switch (q.state) {
     case "queued":
       return `Waiting to merge${place}.`;
@@ -84,11 +136,11 @@ const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
     case "merged":
       return "Merged.";
     case "needs_rebase":
-      return "Conflicts with main.";
+      return `Waiting for ${fixer(pr)} to fix a conflict with main.`;
     case "ci_failed":
-      return "Checks failed, so it won't merge until they pass.";
+      return `Waiting for ${fixer(pr)} to fix its failed checks.`;
     case "refused":
-      return "Turned away before merging.";
+      return "Not in line to merge. Its bot was told why.";
     case "abandoned":
       return "Dropped. It won't merge.";
   }
@@ -108,13 +160,27 @@ export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRo
   if (q === undefined || known === undefined) return { word: "open", sentence: "Open.", tone: "quiet" };
   if (q.state === "ci" && pr.checks?.state === "none") return { word: "preparing to merge", sentence: "Preparing to merge.", tone: known.tone };
   // Left for a person, it is out of the line, and so says no place in it.
-  const waits = waitsOn(q);
-  if (waits === "you") return { word: "yours to merge", sentence: `Waiting for you to merge on ${hostOf(pr.repo ?? "").name}.`, tone: "needs-you" };
-  if (waits === "held") return { word: "held", sentence: "Held until someone lets it merge.", tone: "needs-you" };
-  const held = q.state === "reviewing" && pr.review !== undefined ? heldHint({ ...pr, review: pr.review }) : undefined;
-  if (held !== undefined) return { word: "changes requested", sentence: `Changes requested: ${held.text}.`, tone: held.tone };
-  if (q.state === "reviewing" && q.reason?.startsWith("Recovery needed:")) return { word: "blocked", sentence: q.reason, tone: "failed" };
-  return { word: known.word, sentence: queueSentence(q), tone: known.tone };
+  if (waitsOn(q) !== undefined) return waitLine(pr);
+  // Someone pressed Merge: from here it is merging, whatever is still checked first.
+  if (q.state === "ready" && q.askedBy !== undefined) return { word: "merging", sentence: `Merging${placeWords(q)}.`, tone: known.tone };
+  if (stuck(q)) return { word: "stuck", sentence: "Stuck: nobody is working on it. Ask the bot to pick it up.", tone: "failed" };
+  if (q.state === "reviewing" && pr.review !== undefined) return reviewLine({ ...pr, review: pr.review });
+  // Its checks ran past their time, and nobody has anything to fix: they count once they finish.
+  if (q.state === "ci_failed" && q.reason?.startsWith("CI timed out") === true) return { word: "waiting for checks", sentence: "Waiting for its checks, which are taking long.", tone: "working" };
+  return { word: known.word, sentence: queueSentence(pr, q), tone: known.tone };
+};
+
+/**
+ * Why a PR merges itself or always waits for a person, from the workspace's words for its rule. Undefined for the
+ * ordinary case, people merging this bot's PRs: where it stands says that already. Also reads an older workspace's
+ * words, which named the rules' own patterns.
+ */
+export const mergeRuleWords = (rule: string | undefined): string | undefined => {
+  if (rule === undefined || rule === "") return undefined;
+  const itself = /^merges itself: (.+)$/su.exec(rule)?.[1];
+  if (itself !== undefined) return `Merges itself: ${itself.replace(/^every file matches the merges-itself rules? /u, "all it changes is ")}.`;
+  const always = /^waits for a person: (.+?)(?: matches the always-a-person rule.*| always waits for a person)$/su.exec(rule)?.[1];
+  return always === undefined ? undefined : `Always a person: it changes ${always}.`;
 };
 
 export const isOpen = (r: Pick<PrRow, "state" | "queue">): boolean => !isMerged(r) && (r.state === "open" || r.state === "draft");
@@ -149,17 +215,17 @@ export const githubLine = (rows: readonly Pick<PrRow, "checks">[], host: string 
 /** A history step, "Checks failed"; undefined for a state this build doesn't know. */
 export const movedWords = (to: string): string | undefined => QUEUE[to]?.moved;
 
-/** "All 9 checks passed", "2 checks failed", "3 checks running"; undefined when none ran. */
-export const checksWord = (c: ChecksSummary): { readonly text: string; readonly tone: Tone } | undefined => {
-  if (c.failed > 0) return { text: `${c.failed} ${c.failed === 1 ? "check" : "checks"} failed`, tone: "failed" };
+/** "All 9 checks passed", "2 checks failed", "3 checks running"; undefined when none ran. Red only when `pr` is nobody's to fix. */
+export const checksWord = (c: ChecksSummary, pr: Partial<Pick<PrRow, "queue">> = {}): { readonly text: string; readonly tone: Tone } | undefined => {
+  if (c.failed > 0) return calm(pr, { text: `${c.failed} ${c.failed === 1 ? "check" : "checks"} failed`, tone: "failed" });
   if (c.pending > 0) return { text: `${c.pending} ${c.pending === 1 ? "check" : "checks"} running`, tone: "working" };
   if (c.passed > 0) return { text: c.passed === 1 ? "1 check passed" : `All ${c.passed} checks passed`, tone: "done" };
   return undefined;
 };
 
 /** A list row's checks, short beside their icon: "2 failed", "1 running", "6 passed"; undefined when none ran. */
-export const checksShort = (c: ChecksSummary): { readonly text: string; readonly tone: Tone } | undefined => {
-  if (c.failed > 0) return { text: `${c.failed} failed`, tone: "failed" };
+export const checksShort = (c: ChecksSummary, pr: Partial<Pick<PrRow, "queue">> = {}): { readonly text: string; readonly tone: Tone } | undefined => {
+  if (c.failed > 0) return calm(pr, { text: `${c.failed} failed`, tone: "failed" });
   if (c.pending > 0) return { text: `${c.pending} running`, tone: "working" };
   if (c.passed > 0) return { text: `${c.passed} passed`, tone: "done" };
   return undefined;
@@ -198,14 +264,17 @@ export const checkTook = (c: PrCheck): string | undefined => {
 
 type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "repo" | "state" | "queue" | "council">>;
 
-/** A PR author is not evidence that someone received these findings. */
-const heldHint = ({ review, council, repo }: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
+const lanesDone = (c: PrCouncil): number => c.lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
+
+/** What reviews and people found that is still open; `toFix` ends "waiting for its writer to fix …". */
+const heldHint = ({ review, council, repo }: ReviewOf): { readonly text: string; readonly tone: Tone; readonly toFix: string } | undefined => {
   const open = council?.findings.filter((f) => f.bucket === "must" && f.state !== "fixed").length ?? 0;
   const n = Math.max(open, review.blocking ?? 0);
   const people = review.people ?? 0;
   const parts = [n > 0 && `${n} open finding${n === 1 ? "" : "s"}`, people > 0 && `${people} ${hostOf(repo ?? "").name} review hold${people === 1 ? "" : "s"}`];
   const text = parts.filter(Boolean).join(" · ");
-  return text ? { text, tone: "failed" } : undefined;
+  const host = hostOf(repo ?? "").name;
+  return text ? { text, tone: "failed", toFix: n === 0 ? `what was asked on ${host}` : `${n} finding${n === 1 ? "" : "s"}${people > 0 ? ` and what was asked on ${host}` : ""}` } : undefined;
 };
 
 const githubWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { text: string; tone: Tone } | undefined => {
@@ -218,21 +287,23 @@ const githubWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { text: s
   return undefined;
 };
 
-/** Reports, including those asking for changes, are progress. Only the aggregate can approve. */
-export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { readonly text: string; readonly tone: Tone } | undefined => {
+/** Reports, including those asking for changes, are progress. Only the aggregate can approve. Red only when it's nobody's to fix. */
+export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { readonly text: string; readonly tone: Tone } | undefined => calm(pr, reviewsSaid(pr, entries));
+
+const reviewsSaid = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { readonly text: string; readonly tone: Tone } | undefined => {
   const c = councilOf(pr);
   const r = pr.review;
   const held = heldHint(pr);
   if (c?.verdict === "needs-you") return { text: c.short, tone: "needs-you" };
   if (c?.verdict === "reviewing") {
-    const done = c.lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
-    const progress = `${done} of ${c.lanes.length}`;
+    const done = lanesDone(c);
+    const progress = done === 0 ? "" : `${done} of ${c.lanes.length} reviewers done`;
     // Keep a more specific waiting reason from the hub (a lead decision, a failed reviewer).
-    const text = !c.lanes.length ? c.short : c.short === "Reviewing" ? `${progress} reported` : `${c.short} · ${progress}`;
+    const text = progress === "" ? c.short : c.short === "Reviewing" ? progress : `${c.short} · ${progress}`;
     const github = githubWord(pr, entries);
     return { text: github ? `${text} · ${github.text}` : text, tone: held || github?.tone === "failed" ? "failed" : "working" };
   }
-  if (held) return held;
+  if (held) return { text: held.text, tone: held.tone };
   if (r.state === "changes_requested") return { text: "Changes requested", tone: "failed" };
   if (c?.verdict === "approved" && r.state === "pending") return { text: `Review required on ${hostOf(pr.repo ?? "").name}`, tone: "working" };
   if (c) return { text: c.short, tone: councilTone(c) };
@@ -245,9 +316,15 @@ export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): {
   return undefined;
 };
 
-/** A finished PR's card should not ask for action on an earlier review. */
-export const reviewsShort = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined =>
-  pr.state === "closed" || isMerged(pr) ? undefined : reviewsWord(pr);
+/** What a review that has said nothing yet reads as: beside "in review" it is that again. */
+const SAID_NOTHING: ReadonlySet<string> = new Set(["Reviewing", "Review pending"]);
+
+/** Beside a PR's state, on a card or a row. A finished PR's card should not ask for action on an earlier review. */
+export const reviewsShort = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
+  if (pr.state === "closed" || isMerged(pr)) return undefined;
+  const word = reviewsWord(pr);
+  return pr.queue?.state === "reviewing" && word !== undefined && SAID_NOTHING.has(word.text) ? undefined : word;
+};
 
 // The app's one word per role (ui ROLE_WORD), with the article a line starts with.
 const ROLE: Readonly<Partial<Record<string, string>>> = {

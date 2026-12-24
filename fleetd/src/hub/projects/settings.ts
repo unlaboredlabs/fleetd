@@ -558,7 +558,7 @@ export const PROOF_BY_USE = "Check changes on screens before merge";
 /** What a change of who merges means, as a call's `next`. */
 export const whoMergesNext = (merges: Merger, host: string = HOSTS.github.name) =>
   merges === "people"
-    ? `The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; its lead says when each of the rest is reviewed and green, for a person to merge on ${host}.`
+    ? `The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; each of the rest gets a Merge button in the chat once it is reviewed and green, and can be merged on ${host} too.`
     : "The merge train merges each of its PRs once it is reviewed and green; one with the `hold` label waits for a person.";
 
 export function register(tools: Registry): void {

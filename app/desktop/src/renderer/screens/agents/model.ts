@@ -5,7 +5,7 @@ import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, RecentLanding, Work
 import type { LiveAgent } from "../../src/data/selectors";
 import { projectKey, type ProjectKey } from "../../src/data/store";
 import { parseMs } from "../live/format";
-import type { Line } from "../live/words";
+import { type Line, withoutOldChecks } from "../live/words";
 import { agoText } from "../projects/machineText";
 import { providerName } from "../../../shared/providers";
 import { wholeId } from "../../../shared/modelLabel";
@@ -30,7 +30,8 @@ const waitingFirst = <T extends { readonly agents: readonly LiveAgent[] }>(group
 ];
 
 /** One project's agents, in the data layer's order (oldest first). Not the lead: its chat is beside them. */
-const mineOf = (agents: readonly LiveAgent[], project: string): readonly LiveAgent[] => agents.filter((a) => a.project === project && a.row.role !== "lead");
+const mineOf = (agents: readonly LiveAgent[], project: string): readonly LiveAgent[] =>
+  withoutOldChecks(agents.filter((a) => a.project === project && a.row.role !== "lead"), (a) => a.row);
 
 /**
  * One project's agents, those waiting on you first, then the data layer's order (oldest first), so a row moves only

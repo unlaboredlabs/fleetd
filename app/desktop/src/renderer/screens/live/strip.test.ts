@@ -6,6 +6,7 @@ import { tickFor } from "./AgentRows";
 import { heightsOf, levelOf } from "./PixelStrip";
 import { doingWords, selectStrip, sparkAt, stripHeadline, stripOf } from "./strip";
 import { checksProgress, idleWords, mergeWords } from "./waits";
+import { withoutOldChecks } from "./words";
 
 const lane = (over: Partial<AgentLane> & Pick<AgentLane, "laneId" | "status">): AgentLane => ({ role: "implementer", title: over.laneId, ...over });
 const line = (words: string, machine?: string) => ({ words, ...(machine === undefined ? {} : { machine }), tone: "quiet", thinking: false }) as never;
@@ -117,6 +118,31 @@ describe("stripOf", () => {
   });
 });
 
+describe("a reviewer's row", () => {
+  const pr = { number: 4, url: "https://github.com/acme/orders/pull/4", state: "reviewing" } as unknown as PrRef;
+  const review = (laneId: string, status: AgentLane["status"], startedAt: string, over: Partial<AgentLane> = {}) =>
+    lane({ laneId, status, startedAt, role: "reviewer", title: "review #4", model: "claude-opus-5-6", pr, ...over });
+
+  it("lists one review once: an older one of the same kind that ended its turn goes", () => {
+    const old = review("T1", "idle", "2026-12-24T18:01:00Z", { statusReason: "waiting for its background command" });
+    const now = review("T2", "working", "2026-12-24T18:07:00Z");
+    const other = review("T3", "idle", "2026-12-24T18:02:00Z", { model: "gpt-6.3-astra" });
+    expect(withoutOldChecks([old, now, other], (l) => l).map((l) => l.laneId)).toEqual(["T2", "T3"]);
+    // On its own it is the review there is.
+    expect(withoutOldChecks([old], (l) => l)).toHaveLength(1);
+    const writer = lane({ laneId: "T4", status: "idle", startedAt: "2026-12-24T17:00:00Z", pr });
+    expect(withoutOldChecks([writer, now], (l) => l)).toHaveLength(2);
+  });
+
+  it("says it reviews only once it does: before that, what it waits for", () => {
+    const text = "fleetd's computers are at capacity; next try at 18:41";
+    const live = { laneId: "T2", status: "starting", activity: { since: "2026-12-24T18:07:00Z", activity: { kind: "starting", text } } } as never;
+    expect(stripOf([review("T2", "starting", "2026-12-24T18:07:00Z", { live })]).lanes[0]).toMatchObject({ doing: text, group: "waiting", state: "queued" });
+    expect(stripOf([review("T2", "starting", "2026-12-24T18:07:00Z")]).lanes[0]).toMatchObject({ doing: "starting", group: "working" });
+    expect(stripOf([review("T2", "working", "2026-12-24T18:07:00Z")]).lanes[0]?.doing).toBe("reviewing #4");
+  });
+});
+
 describe("sparkAt", () => {
   const spark = { endAt: 10_000, samples: [1, 2, 3, 4] };
   it("is the last buckets as the hub sent them", () => expect(sparkAt(spark, 10_500, 3)).toEqual([2, 3, 4]));
@@ -144,6 +170,8 @@ describe("waits", () => {
     expect(checksProgress("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done), https://github.com/o/r/pull/2")).toBeUndefined();
   });
   it("words the waits in full", () => {
+    expect(idleWords('waiting on its Monitor "Background process 19049"').words).toBe("waiting for a job of its own to finish");
+    expect(idleWords('waiting on its Monitor "Background process 19049", "the seed data"').words).toBe("waiting for “the seed data”");
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done)").words).toBe("waiting for its PR's checks, 8 of 15 done");
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (until it merges)").words).toBe("waiting for its PR to merge");
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1, https://github.com/o/r/pull/2 (until it merges)").words).toBe("waiting for 1 PR to merge and checks on 1 PR");

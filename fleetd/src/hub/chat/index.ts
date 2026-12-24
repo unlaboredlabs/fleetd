@@ -35,7 +35,6 @@ import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
 import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
 import { askWaits } from "./asks.ts";
-import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -61,6 +60,9 @@ import {
   visibleChatSql,
   waiters,
   waitingIn,
+  MERGE_READY_SOURCE,
+  mergeAskOver,
+  postedByHub,
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
@@ -351,8 +353,8 @@ export class Chat {
   }
 
   /**
-   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
-   * check-in offer the hub posts in the lead's name answers nobody.
+   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). One
+   * the hub posts in the lead's name (`postedByHub`) answers nobody.
    */
   private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
     if (m.author !== "lead" || m.state !== "final") return;
@@ -360,7 +362,7 @@ export class Chat {
       if (m.history === "lead_message" && m.text.includes("[reply:")) markAnswers(m, () => undefined);
       return;
     }
-    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
+    const addressed = postedByHub(source) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
   }
@@ -1353,7 +1355,7 @@ export class Chat {
     const row = this.db.conn
       .query<{ ms: number | null }, [string, string]>(
         `SELECT MAX(created_ms) AS ms FROM chat_messages
-          WHERE machine_id = ?1 AND project_id = ?2
+          WHERE machine_id = ?1 AND project_id = ?2 AND (source IS NULL OR source NOT LIKE '${MERGE_READY_SOURCE}%')
             AND json_extract(data, '$.author') = 'lead'
             AND json_extract(data, '$.state') = 'final'
             AND json_extract(data, '$.item') IS NULL
@@ -1630,6 +1632,21 @@ export class Chat {
     this.announce(changed);
     leadWakes(this.hub).trigger(projectRef, { kind: "line", line: "event", text: dismissedAskWake(card.block.question) });
     return true;
+  }
+
+  /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look. */
+  mergeOver(r: ProjectRef, number: number, prUrl: string): void {
+    for (const { messageId } of waitingQuestions(this.asked(r))) {
+      const changed = this.update(messageId, (m) => {
+        const parts = mergeAskOver(m, number, prUrl);
+        if (parts === undefined) return false;
+        m.parts = parts;
+        if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";
+        m.updatedAt = isoMs(Math.max(this.now(), (parseMs(m.updatedAt ?? m.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (changed) this.announce(changed);
+    }
   }
 
   /** The nudge no longer waits: seen, dismissed or replaced. False when it wasn't waiting. */

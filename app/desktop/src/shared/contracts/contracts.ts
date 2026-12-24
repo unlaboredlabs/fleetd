@@ -2771,6 +2771,8 @@ export type Change = {
    * a file matches an always-a-person rule). Absent on a bot fleetd merges.
    */
   mergeRule?: string;
+  /** A person pressed Merge on it in the app: the train merges that patch for them. New work on the PR waits for a person again. */
+  mergeAsked?: { at: Timestamp; by: PersonRef; patchId: PatchId };
   patchId?: PatchId;
   /** 0-based index into its train's queue; absent when not queued. */
   position?: number;
@@ -8662,7 +8664,7 @@ export type PrGetOutput = {
 
 export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
 /**
- * Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
+ * Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges
  * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
  * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
@@ -8763,6 +8765,18 @@ export type PrCouncil = {
   verdict: PrCouncilVerdict;
 };
 
+/** A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes. */
+export type PrMergeInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrMergeOutput = {
+  asked: true;
+  next?: string;
+  truncated?: boolean;
+};
+
 export type PrPriorityInput = {
   number: number;
   repo: GitRepo;
@@ -8843,6 +8857,10 @@ export type PrListOutput = {
 
 /** Where the PR stands in fleetd's merge queue. Absent from a PR fleetd doesn't land. */
 export type PrQueue = {
+  /** Who pressed Merge on it in the app, while the train merges it for them. */
+  askedBy?: PersonRef;
+  /** It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs. */
+  canMerge?: true;
   changeId: ChangeId;
   /** Set while it is ready and the train leaves it for a person: it is then out of the line, with no position. */
   heldFor?: PrHeldFor;
@@ -12958,6 +12976,8 @@ export type ToolPreview = {
  * `HubEventType`'s docs.
  */
 export type TrainEventData = {
+  /** pr.merged: who pressed Merge on it in the app, for whom the train merged it. */
+  askedBy?: PersonRef;
   /** pr.merged_outside: who opened and who merged it, by the git host's account type. */
   authorKind?: ActorKind;
   /** pr.merged, pr.merged_outside: the branch it merged into. */
@@ -14785,6 +14805,7 @@ export interface ToolMap {
   project_sites: { input: ProjectSitesInput; output: ProjectSitesOutput };
   project_stop: { input: ProjectStopInput; output: ProjectStopOutput };
   prompt_get: { input: PromptGetInput; output: PromptGetOutput };
+  pr_merge: { input: PrMergeInput; output: PrMergeOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };

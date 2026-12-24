@@ -52,9 +52,9 @@ describe("a PR's review as one verdict", () => {
   it("keeps GitHub's decision beside the new round's progress and after landing without history", () => {
     const pr = row(council({ verdict: "reviewing", short: "Reviewing", lanes: [{ company: "OpenAI", model: "Astra", verdict: "reviewing" }] }), { changeId: "X1", state: "reviewing", length: 1 });
     pr.review = { state: "pending", done: 0, needed: 1, github: "approved" };
-    expect(reviewsWord(pr, [])).toEqual({ text: "0 of 1 reported · Approved on GitHub", tone: "working" });
+    expect(reviewsWord(pr, [])).toEqual({ text: "Reviewing · Approved on GitHub", tone: "working" });
     pr.review.github = "pending";
-    expect(reviewsWord(pr, [])?.text).toBe("0 of 1 reported · Review required on GitHub");
+    expect(reviewsWord(pr, [])?.text).toBe("Reviewing · Review required on GitHub");
     expect(reviewsWord({ state: "merged", queue: { changeId: "X1", state: "merged", length: 0 }, review: { state: "pending", done: 0, needed: 0, github: "approved" } })?.text).toBe("Approved on GitHub");
   });
 
@@ -64,7 +64,7 @@ describe("a PR's review as one verdict", () => {
     pr.review = { state: "approved", done: 1, needed: 1 };
     pr.checks = { state: "passing", failed: 0, pending: 0, passed: 1 };
     expect(listItems([pr])[0]).toMatchObject({ label: "Needs a look" });
-    expect(rowMeta(pr).state).toMatchObject({ tone: "failed", sentence: reason });
+    expect(rowMeta(pr).state).toMatchObject({ tone: "failed", word: "stuck", sentence: "Stuck: nobody is working on it. Ask the bot to pick it up." });
   });
 });
 

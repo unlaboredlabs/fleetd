@@ -12,11 +12,15 @@
  * stuck meanwhile. */
 export const STUCK_AFTER_MS = 60 * 60_000;
 
-/** A Monitor's description as an agent wrote it, without its process id and its own "wait for". */
+/**
+ * A Monitor's description as an agent wrote it, without its process id and its own "wait for". Empty for the name its
+ * node gives a job nobody described ("Background process 19049"): a number tells a person nothing.
+ */
 const cleaned = (watch: string): string =>
   watch
     .replace(/\s*\((?:pid|PID)\s*\d+\)/gu, "")
     .replace(/^\s*(?:wait(?:ing)?|waits)\s+(?:for|on|until)\s+/iu, "")
+    .replace(/^\s*(?:background\s+)?(?:process|task|job|command|shell)\s+#?[\da-f]*\d[\da-f]*\s*$/iu, "")
     .trim();
 
 const MERGE = "waiting for its PR to merge";

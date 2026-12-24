@@ -297,6 +297,11 @@
   gap: 2px;
   min-width: 0;
 }
+.summaryActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 /* Its lines kept, but a space where a line wraps collapses rather than hanging past the box's edge as pre-wrap's does. */
 .summaryState .reason {
   white-space: pre-line;

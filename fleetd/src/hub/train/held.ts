@@ -1,4 +1,5 @@
 // The 2-hour lead wake for `ready` Changes held by the `hold` label: pure rules live in held_rules.ts.
+import type { Change } from "../../shared/contracts.ts";
 import { decideHoldWake, type HeldCandidate, type HeldComment, heldWakeText, holdNeedsRenewalCheck, renewedAt, selectLowestHeld } from "./held_rules.ts";
 import { hostApi } from "./host_api.ts";
 import { HOLD_LABEL } from "./host_types.ts";
@@ -15,9 +16,18 @@ export async function heldPass(t: Train, repo: string): Promise<void> {
   const repoKey = repo.toLowerCase();
   const all = t.records.unlandedAll();
   const now = t.nowMs();
+  // Where people merge, a person's hold is theirs to end: its lead is never asked to merge it.
+  const asked = (c: Change): boolean => {
+    if (heldFor(c) !== "hold") return false;
+    try {
+      return t.host.whoMerges?.(c.projectRef)?.merges !== "people";
+    } catch {
+      return true;
+    }
+  };
   for (const c of all) {
     if (c.repo.toLowerCase() !== repoKey) continue;
-    if (heldFor(c) !== "hold") {
+    if (!asked(c)) {
       t.records.endWait(c.changeId, WAIT_HOLD);
       t.holdChecks.delete(c.changeId);
     }
@@ -29,11 +39,11 @@ export async function heldPass(t: Train, repo: string): Promise<void> {
     branch: c.branch,
     base: t.peekPull(c.repo, c.prNumber)?.base.ref ?? t.patchBases.get(c.changeId)?.base,
     after: c.after,
-    held: heldFor(c) === "hold",
+    held: asked(c),
   }));
   const lowest = new Map(selectLowestHeld(candidates).map((x) => [x.changeId, x.waiting]));
   for (const c of all) {
-    if (c.repo.toLowerCase() !== repoKey || heldFor(c) !== "hold") continue;
+    if (c.repo.toLowerCase() !== repoKey || !asked(c)) continue;
     const waiting = lowest.get(c.changeId);
     const wait = t.records.wait(c.changeId, WAIT_HOLD);
     if (waiting === undefined) {
