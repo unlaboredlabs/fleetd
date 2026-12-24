@@ -2,7 +2,8 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [end] [rest] [keys] [search:<letter>:<words>] [scroll] [scroll:<x>,<y>:<for s>] [down]
+//! `probe [start] [click:<x>,<y>] [end] [open:<x>,<y>:<name>] [rest] [keys] [search:<letter>:<words>] [scroll]
+//! [scroll:<x>,<y>:<for s>] [wheel:<x>,<y>:<name>] [down]
 //! [watch:<from s>:<for s>:<name>] -- <program> <args…>`, one JSON line out:
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
 //!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
@@ -16,6 +17,8 @@
 //! - scroll: 4 s of wheel turns, 16 ms apart, back through the chat: pictures a second, the longest wait, processor time;
 //! - scroll:<x>,<y>:<for s>: the same down a list under that point, and the memory it has then;
 //! - down: the same downwards where the last click was, for a page that opens at its top;
+//! - open: a click, then ms until the window shows what it settles on, and the processor time that took;
+//! - wheel: the same as scroll, down, over that spot, after `rest`;
 //! - watch: the same without touching anything, for an answer that arrives.
 //!
 //! Linux with an X server only (Xvfb in CI). `BENCH_SHOT=<file>` keeps the last picture as a PPM; `BENCH_BOX` is

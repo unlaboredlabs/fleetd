@@ -19,7 +19,7 @@ pub fn is_wide(b: &Block) -> bool {
 pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look) -> El {
     let t = l.t;
     let ink = Ink::page(t, &s.screens.chat.flips);
-    if let Some(card) = cards::draw(s, b, id, t, l.wide, l.still) {
+    if let Some(card) = cards::draw(s, b, id, l) {
         return card;
     }
     match b {

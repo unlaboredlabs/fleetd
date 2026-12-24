@@ -147,7 +147,7 @@ pub(crate) fn card(s: &App, t: &'static Theme, f: &File, id: &str, still: bool) 
         .help("Save…")
         .focusable(true)
         .on_press(save)
-        .child(icon(&icons::DOWNLOAD, 14.0, t.quiet));
+        .child(icon(&icons::DOWNLOAD, 14.0, t.text));
     card.on_double_press(twice)
         .on_secondary_press(move |s: &mut App, at: rune::PointerPress, _: &mut Tx| {
             let (b, f) = (b.clone(), f.clone());

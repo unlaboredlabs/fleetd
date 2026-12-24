@@ -13,8 +13,9 @@ pub fn switch<S, M>(
 ) -> El {
     let t = theme::of(cx);
     let (track, thumb) = match (on, disabled) {
-        // Off its thumb stays white, so that one that is on still reads on.
-        (_, true) => (t.hairline, rune::Color::WHITE),
+        // Neither can be turned; the one that is on keeps some of its ink, so that they are told apart at a glance.
+        (true, true) => (t.switch_on.alpha(0.4), rune::Color::WHITE),
+        (false, true) => (t.hairline, rune::Color::WHITE),
         (true, false) => (t.switch_on, t.switch_thumb),
         (false, false) => (t.control_border, rune::Color::WHITE),
     };

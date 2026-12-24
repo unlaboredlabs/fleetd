@@ -99,6 +99,44 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("newbot-making");
     },
   ],
+  automations: [
+    "typical",
+    async (page, snap) => {
+      await go(page, "#/settings/automations?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+      const more = page.getByRole("button", { name: "Weekday dependency check: more" });
+      await more.waitFor();
+      await snap("automations-list");
+      await more.click();
+      await page.getByRole("menuitem", { name: "Edit" }).waitFor();
+      await snap("automations-menu");
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      await page.getByRole("textbox", { name: "Prompt" }).waitFor();
+      await snap("automations-edit");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.locator('[data-automation="au_fixtureDeps1"]').getByRole("button", { name: "Runs" }).click();
+      await page.getByRole("list", { name: "Runs" }).waitFor();
+      await snap("automations-runs");
+      await page.getByRole("button", { name: "Back to Automations" }).click();
+      await more.click();
+      await page.getByRole("menuitem", { name: "Delete" }).click();
+      await page.getByRole("button", { name: "Keep it" }).waitFor();
+      await snap("automations-delete");
+      await page.getByRole("button", { name: "Keep it" }).click();
+      await page.getByRole("button", { name: "New watcher" }).click();
+      await page.getByLabel("How often").first().waitFor();
+      await snap("automations-watch");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "New automation" }).click();
+      const own = page.getByRole("menuitem", { name: "Your own…" });
+      await own.click();
+      await page.getByRole("textbox", { name: "Name" }).fill("Weekly digest");
+      await snap("automations-new");
+      await page.getByText("Once", { exact: true }).click();
+      await snap("automations-once");
+      await page.getByText("Repeats", { exact: true }).click();
+      await snap("automations-cron");
+    },
+  ],
   // Get started's steps are today's own samples, named as the native app's scenes (examples/scenes/start.rs).
   start: [
     "typical",

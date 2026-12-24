@@ -16,7 +16,7 @@ use ui::screens::panel::Tab;
 use crate::fixture;
 
 /// The bot in a fixture, with what the hub answers its panel.
-fn load(s: &mut State, name: &str) {
+pub fn load(s: &mut State, name: &str) {
     bare(s, name);
     for heard in answers(s, name) {
         s.apply(Event::Heard(Any::Agents(heard)));

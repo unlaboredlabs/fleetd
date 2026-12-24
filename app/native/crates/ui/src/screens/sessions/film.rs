@@ -4,9 +4,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use link::calls::screens::File;
-use rune::{El, SurfaceFit, Waker, el};
+use rune::{ByteStream, El, MediaStream, Player, PlayerState, SurfaceFit, Waker, el};
 
-use super::mute::{ByteStream, MediaStream, Player, PlayerState, Video};
 use super::tape::Gather;
 
 /// The file, which the player reads on threads of its own while it still comes.

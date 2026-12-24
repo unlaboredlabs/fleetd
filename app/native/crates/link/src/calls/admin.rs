@@ -4,11 +4,25 @@
 //! changed. Billing, sign-in and the invites by email are fleetd cloud's, not the hub's: requests to the workspace's own
 //! address (`cloud::team`), on a thread of their own.
 
+pub mod audit;
+mod net;
+mod proxy;
+pub mod usage;
+
+pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
+pub use proxy::proxy_problem;
+use net::Opening;
+
+use super::files::downloads;
 use super::{Desk, Reading};
+use std::path::PathBuf;
+use std::time::Duration;
+
 use crate::cloud;
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
-use crate::model::Trouble;
+use crate::model::{BotId, Trouble};
+use crate::seal::Secret;
 use crate::wire::{Raw, Shape, Time, Wire};
 use crate::{names, wire};
 
@@ -17,6 +31,10 @@ const SIGN_IN: &str = "/accounts/v1/signin";
 const DOMAIN: &str = "/accounts/v1/signin/domain";
 const DELETE: &str = "/accounts/v1/team/delete";
 const BILLING: &str = "/billing/v1";
+/// Minutes a link opens for, made or renewed.
+const SHARED: u64 = 120;
+/// How often to ask again while the workspace still adds up its runs from before.
+const PENDING: Duration = Duration::from_secs(5);
 
 /// What is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +49,20 @@ pub enum What {
     Invites,
     Billing,
     SignIn,
+    /// Which way the agents' browsers go out.
+    Browser,
+    /// Dev servers shared as links.
+    Shares,
+    /// What the workspace did over the period of [`Ask::Period`].
+    Usage,
+    /// What took longest since the workspace started.
+    Slow,
+    /// The rows of [`Ask::Audit`].
+    Audit,
+    /// What the bot of [`Ask::Bot`] did without asking.
+    Ran,
 }
-const WHATS: usize = What::SignIn as usize + 1;
+const WHATS: usize = What::Ran as usize + 1;
 
 impl What {
     /// The hub's call, or the path at fleetd cloud.
@@ -45,6 +75,12 @@ impl What {
             What::Invites => INVITES,
             What::Billing => BILLING,
             What::SignIn => SIGN_IN,
+            What::Browser => "browser_egress_get",
+            What::Shares => "share_links_list",
+            What::Usage => "workspace_usage",
+            What::Slow => "timings_get",
+            What::Audit => "audit_list",
+            What::Ran => "project_approvals",
         }
     }
 
@@ -52,11 +88,29 @@ impl What {
     fn changed(self, kind: &str) -> bool {
         match self {
             What::People => matches!(kind, "people.changed" | "key.paired"),
-            
             What::Claude => kind == "people.changed" || limited(kind),
             What::Github | What::Invites => kind == "people.changed",
             What::Pauses => limited(kind),
-            What::Billing | What::SignIn => false,
+            // No event names these: a change made here reads them anew.
+            What::Billing | What::SignIn | What::Browser | What::Shares => false,
+            // They change all the time: read when opened.
+            What::Usage | What::Slow | What::Ran => false,
+            What::Audit => matches!(
+                kind,
+                "people.changed"
+                    | "key.paired"
+                    | "project.settings"
+                    | "project.settings_refused"
+                    | "project.removed"
+                    | "automation.changed"
+                    | "agents.cap"
+                    | "pr.merged"
+                    | "pr.merged_outside"
+                    | "vault.used"
+                    | "vault.changed"
+                    | "request.updated"
+                    | "hub.update"
+            ),
         }
     }
 }
@@ -71,7 +125,20 @@ pub enum Ask {
     Show(&'static [What]),
     /// Just this, once.
     Read(What),
+    /// Usage is of the last so many days, today with them, by this computer's calendar.
+    Period(u64),
+    /// The audit log's rows are these.
+    Audit(audit::Rows),
+    /// All of its rows that the filter picks, as a file in Downloads; `workspace` is in its name.
+    Export { of: audit::Filter, workspace: String, now: i64 },
+    /// What ran without asking is this bot's; none: nobody's.
+    Bot(Option<BotId>),
+    /// More of it: what is older.
+    Older(u64),
     Do(Act),
+    /// Browsers go out through this proxy. Its URL goes straight from its field into the seal, for the workspace alone
+    /// (`key`: [`Browser::key`]); how it went is of [`Act::Proxy`].
+    Proxy { key: String, url: Secret },
 }
 
 /// A change. The page knows its row by it, while it is on its way and when it failed.
@@ -98,6 +165,19 @@ pub enum Act {
     DomainJoin(bool),
     /// The page that adds and verifies an email domain.
     Domain,
+    /// Through this machine, or none: fleetd's computers' own address.
+    Route(Option<String>),
+    /// Through the proxy of [`Ask::Proxy`], which alone asks for it: nothing here says which.
+    Proxy,
+    /// Whether links open at all.
+    Sharing(bool),
+    /// The address links live under.
+    ShareAt(String),
+    /// These by the link's name.
+    Renew(String),
+    Stop(String),
+    Open(String),
+    SharePort { machine: String, port: u32 },
     /// The whole workspace, for good: its name typed again.
     Delete(String),
 }
@@ -120,7 +200,8 @@ enum Way {
 }
 
 impl Act {
-    fn way(&self) -> Way {
+    /// None for [`Act::Proxy`]: its value isn't in it.
+    fn way(&self) -> Option<Way> {
         let o = Obj::new();
         let cents = |o: Obj, key, n: Option<u64>| match n {
             Some(n) => o.num(key, n),
@@ -129,7 +210,7 @@ impl Act {
         let hub = |tool, o: Obj| Way::Hub(tool, o.end());
         let cloud = |path: &str, o: Obj| Way::Cloud(path.into(), o.end());
         let at = |under: &str| format!("{BILLING}/{under}");
-        match self {
+        Some(match self {
             Act::Role { person, role } => {
                 hub("person_set", o.str("personId", person).str("role", role.as_str()))
             }
@@ -167,7 +248,20 @@ impl Act {
             Act::DomainJoin(on) => cloud(SIGN_IN, o.bool("domainJoin", *on)),
             Act::Domain => cloud(DOMAIN, o),
             Act::Delete(name) => cloud(DELETE, o.str("name", name)),
-        }
+            Act::Route(None) => hub("browser_egress_set", o.str("mode", "off")),
+            Act::Route(Some(machine)) => {
+                hub("browser_egress_set", o.str("mode", "machine").str("machineId", machine))
+            }
+            Act::Proxy => return None,
+            Act::Sharing(on) => hub("share_links_settings_set", o.bool("enabled", *on)),
+            Act::ShareAt(url) => hub("share_links_settings_set", o.str("previewUrl", url)),
+            Act::Renew(name) => hub("share_link_renew", o.str("name", name).num("minutes", SHARED)),
+            Act::Stop(name) => hub("share_link_revoke", o.str("name", name)),
+            Act::Open(name) => hub("share_link_open", o.str("name", name)),
+            Act::SharePort { machine, port } => {
+                hub("share_port", o.str("machineId", machine).num("port", u64::from(*port)))
+            }
+        })
     }
 
     /// What reads anew once it is done; what isn't on show isn't.
@@ -180,7 +274,13 @@ impl Act {
             Act::Email { .. } | Act::RevokeEmail(_) => &[What::Invites],
             Act::Cap(_) | Act::Limit { .. } | Act::Warnings(_) => &[What::Billing],
             Act::Require(_) | Act::DomainJoin(_) => &[What::SignIn],
-            Act::Buy { .. } | Act::Portal | Act::Domain | Act::Delete(_) => &[],
+            Act::Route(_) | Act::Proxy => &[What::Browser],
+            Act::Sharing(_)
+            | Act::ShareAt(_)
+            | Act::Renew(_)
+            | Act::Stop(_)
+            | Act::SharePort { .. } => &[What::Shares],
+            Act::Buy { .. } | Act::Portal | Act::Domain | Act::Delete(_) | Act::Open(_) => &[],
         }
     }
 }
@@ -197,8 +297,20 @@ pub enum Heard {
     SignIn(Result<SignIn, Trouble>),
     /// A link for someone new, to show this once.
     Invited(Link),
-    /// To open in the browser.
-    Page(String),
+    Browser(Box<Result<Browser, Trouble>>),
+    Shares(Result<Shares, Trouble>),
+    /// Of as many days as it has.
+    Usage(Box<Result<usage::Used, Trouble>>),
+    Slow(usage::Slow),
+    Audit(Result<audit::Audit, Trouble>),
+    /// Where the file is, or why there is none.
+    Exported(Result<PathBuf, Trouble>),
+    Ran(Result<audit::Ran, Trouble>),
+    Older(Result<audit::Ran, Trouble>),
+    /// To open in the browser: a preview's is good once.
+    Page(Once),
+    /// Nothing answers on the shared link's port; whether its card in the chat can start it again.
+    Stopped { again: bool },
     /// It is done, or why it isn't.
     Done(Act, Option<Trouble>),
 }
@@ -206,6 +318,15 @@ pub enum Heard {
 pub enum Tag {
     Got(What),
     Cloud(What, Result<Vec<u8>, Trouble>),
+    /// Of this period.
+    Used(u64),
+    /// The runs from before may be added up by now.
+    Pending,
+    Rows(audit::Rows),
+    Bot(BotId, Option<u64>),
+    /// The next rows for the file.
+    Part,
+    Saved(Result<PathBuf, Trouble>),
     Did(Act),
     CloudDid(Act, Result<Vec<u8>, Trouble>),
 }
@@ -292,7 +413,7 @@ wire! {
     Limits = "" { people "members": Vec<PersonLimit>, bots "bots": Vec<BotLimit> }
     PersonLimit = "" { id "personId": String, name "name": String, limit "limitCents": Option<u64>, spent "spentCents": u64, stopped "stopped": bool }
     BotLimit = "" { id "projectId": String, name "name": String, limit "limitCents": Option<u64>, spent "spentCents": u64, stopped "stopped": bool }
-    PageIn = "" { url "url": String }
+    PageIn = "" { url "url": Once }
 }
 /// Words that let someone in, for the one time they are shown: never in a log.
 #[derive(Clone, PartialEq)]
@@ -362,17 +483,59 @@ pub enum Whose {
 pub struct Area {
     shown: &'static [What],
     reads: [Reading; WHATS],
+    days: Period,
+    /// It asks again by itself soon.
+    waits: bool,
+    rows: audit::Rows,
+    export: Option<audit::Export>,
+    bot: Option<BotId>,
+}
+
+struct Period(u64);
+
+impl Default for Period {
+    fn default() -> Self {
+        Period(30)
+    }
 }
 
 impl Area {
     fn read(&mut self, desk: &mut dyn Desk<Self>, what: What) {
-        if self.shown.contains(&what) && self.reads[what as usize].want() {
-            Self::fetch(desk, what);
+        let whose = what != What::Ran || self.bot.is_some();
+        if whose && self.shown.contains(&what) && self.reads[what as usize].want() {
+            self.fetch(desk, what);
         }
     }
 
-    fn fetch(desk: &mut dyn Desk<Self>, what: What) {
+    /// It is of something else from now on: what is on its way is nobody's.
+    fn anew(&mut self, desk: &mut dyn Desk<Self>, what: What) {
+        self.reads[what as usize] = Reading::default();
+        self.read(desk, what);
+    }
+
+    fn part(&self, desk: &mut dyn Desk<Self>, before: Option<u64>) {
+        if let Some(export) = &self.export {
+            desk.call(What::Audit.from(), &export.asks(before), CALL_TIMEOUT, Tag::Part);
+        }
+    }
+
+    fn fetch(&self, desk: &mut dyn Desk<Self>, what: What) {
         match what {
+            What::Usage => {
+                let zone = crate::outbox::time_zone().unwrap_or_else(|| "UTC".into());
+                let input = Obj::new().num("days", self.days.0).str("tz", &zone).end();
+                desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Used(self.days.0));
+            }
+            What::Audit => {
+                let tag = Tag::Rows(self.rows.clone());
+                desk.call(what.from(), &self.rows.asks(), CALL_TIMEOUT, tag);
+            }
+            What::Ran => {
+                if let Some(bot) = &self.bot {
+                    let tag = Tag::Bot(bot.clone(), None);
+                    desk.call(what.from(), &audit::asks_ran(bot, None), CALL_TIMEOUT, tag);
+                }
+            }
             What::Invites | What::Billing | What::SignIn => {
                 let run = ask_team(desk, what.from().into(), None);
                 desk.aside("cloud", Box::new(move || Tag::Cloud(what, run())));
@@ -384,7 +547,7 @@ impl Area {
     /// It came; once more when it was wanted meanwhile.
     fn came(&mut self, desk: &mut dyn Desk<Self>, what: What) {
         if self.reads[what as usize].came() {
-            Self::fetch(desk, what);
+            self.fetch(desk, what);
         }
     }
 
@@ -425,15 +588,56 @@ impl super::Area for Area {
             }
             Ask::Read(what) => {
                 if self.reads[what as usize].want() {
-                    Self::fetch(desk, what);
+                    self.fetch(desk, what);
                 }
             }
+            Ask::Period(days) if days == self.days.0 => {}
+            Ask::Period(days) => {
+                self.days = Period(days);
+                self.anew(desk, What::Usage);
+            }
+            Ask::Audit(rows) if rows == self.rows => {}
+            Ask::Audit(rows) => {
+                self.rows = rows;
+                self.anew(desk, What::Audit);
+            }
+            Ask::Export { of, workspace, now } if self.export.is_none() => {
+                self.export = Some(audit::Export::new(of, &workspace, now));
+                self.part(desk, None);
+            }
+            Ask::Export { .. } => {}
+            Ask::Bot(bot) if bot == self.bot => {}
+            Ask::Bot(bot) => {
+                self.bot = bot;
+                self.anew(desk, What::Ran);
+            }
+            Ask::Older(before) => {
+                if let Some(bot) = &self.bot {
+                    let input = audit::asks_ran(bot, Some(before));
+                    let tag = Tag::Bot(bot.clone(), Some(before));
+                    desk.call(What::Ran.from(), &input, CALL_TIMEOUT, tag);
+                }
+            }
+            Ask::Proxy { key, url } => match proxy::sealed(&key, &url) {
+                Ok(input) => {
+                    desk.call("browser_egress_set", &input, CALL_TIMEOUT, Tag::Did(Act::Proxy));
+                }
+                Err(why) => {
+                    let why = Trouble {
+                        message: why.message.into(),
+                        fix: Some(why.fix.into()).filter(|f: &String| !f.is_empty()),
+                        ..Trouble::default()
+                    };
+                    self.did(desk, Act::Proxy, Some(why));
+                }
+            },
             Ask::Do(act) => match act.way() {
-                Way::Hub(tool, input) => desk.call(tool, &input, CALL_TIMEOUT, Tag::Did(act)),
-                Way::Cloud(path, body) => {
+                Some(Way::Hub(tool, input)) => desk.call(tool, &input, CALL_TIMEOUT, Tag::Did(act)),
+                Some(Way::Cloud(path, body)) => {
                     let run = ask_team(desk, path, Some(body));
                     desk.aside("cloud", Box::new(move || Tag::CloudDid(act, run())));
                 }
+                None => {}
             },
         }
     }
@@ -446,8 +650,57 @@ impl super::Area for Area {
                 }
                 self.came(desk, what);
             }
+            Tag::Used(days) if days != self.days.0 => {}
+            Tag::Used(_) => {
+                let heard = told(What::Usage, got.map_err(trouble));
+                if let Some(Heard::Usage(it)) = &heard
+                    && matches!(&**it, Ok(used) if used.pending)
+                    && !std::mem::replace(&mut self.waits, true)
+                {
+                    desk.later(PENDING, Tag::Pending);
+                }
+                heard.into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Usage);
+            }
+            Tag::Rows(rows) if rows != self.rows => {}
+            Tag::Rows(_) => {
+                told(What::Audit, got.map_err(trouble)).into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Audit);
+            }
+            Tag::Bot(bot, _) if self.bot.as_ref() != Some(&bot) => {}
+            Tag::Bot(_, None) => {
+                told(What::Ran, got.map_err(trouble)).into_iter().for_each(|it| desk.say(it));
+                self.came(desk, What::Ran);
+            }
+            Tag::Bot(_, Some(_)) => {
+                desk.say(Heard::Older(read(got.map_err(trouble), audit::Ran::wire)));
+            }
+            Tag::Part => {
+                let Some(export) = &mut self.export else { return };
+                match read(got.map_err(trouble), audit::Audit::wire) {
+                    Err(why) => {
+                        self.export = None;
+                        desk.say(Heard::Exported(Err(why)));
+                    }
+                    Ok(page) => match export.add(&page) {
+                        Some(before) => self.part(desk, Some(before)),
+                        None => {
+                            let Some(export) = self.export.take() else { return };
+                            let save = move || export.save(&downloads()).map_err(unsaved);
+                            desk.aside("export", Box::new(move || Tag::Saved(save())));
+                        }
+                    },
+                }
+            }
             Tag::Did(act) => {
                 let why = match (&act, got) {
+                    (Act::Open(_), got) => match read(got.map_err(trouble), opening) {
+                        Ok(it) => {
+                            desk.say(it);
+                            None
+                        }
+                        Err(why) => Some(why),
+                    },
                     (Act::Invite { .. }, got) => match read(got.map_err(trouble), Link::wire) {
                         Ok(link) => {
                             desk.say(Heard::Invited(link));
@@ -459,7 +712,7 @@ impl super::Area for Area {
                 };
                 self.did(desk, act, why);
             }
-            Tag::Cloud(..) | Tag::CloudDid(..) => {}
+            Tag::Cloud(..) | Tag::CloudDid(..) | Tag::Pending | Tag::Saved(_) => {}
         }
     }
 
@@ -502,7 +755,12 @@ impl super::Area for Area {
                 };
                 self.did(desk, act, why);
             }
-            Tag::Got(_) | Tag::Did(_) => {}
+            Tag::Pending => {
+                self.waits = false;
+                self.read(desk, What::Usage);
+            }
+            Tag::Saved(got) => desk.say(Heard::Exported(got)),
+            Tag::Got(_) | Tag::Used(_) | Tag::Did(_) | Tag::Rows(_) | Tag::Bot(..) | Tag::Part => {}
         }
     }
 }
@@ -529,14 +787,27 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Invites => Heard::Invites(read(got, InvitesIn::wire).map(|all| all.invites)),
         What::Billing => Heard::Billing(Box::new(read(got, Billing::wire))),
         What::SignIn => Heard::SignIn(read(got, SignIn::wire)),
+        What::Browser => Heard::Browser(Box::new(read(got, Browser::wire))),
+        What::Shares => Heard::Shares(read(got, Shares::wire)),
+        What::Usage => Heard::Usage(Box::new(read(got, usage::Used::wire))),
+        // A workspace that doesn't time its calls says nothing of them.
+        What::Slow => Heard::Slow(got.ok().and_then(usage::Slow::wire)?),
+        What::Audit => Heard::Audit(read(got, audit::Audit::wire)),
+        What::Ran => Heard::Ran(read(got, audit::Ran::wire)),
     })
 }
 
-/// Only an https address is opened.
-fn page(j: Json<'_>) -> Option<String> {
-    let url = PageIn::wire(j)?.url;
-    let plain = url.starts_with("https://") && !url.contains(char::is_whitespace);
-    (plain && url.len() <= 2000).then_some(url)
+/// Only an address the browser may get.
+fn page(j: Json<'_>) -> Option<Once> {
+    Some(PageIn::wire(j)?.url).filter(|url| net::openable(&url.0))
+}
+
+fn opening(j: Json<'_>) -> Option<Heard> {
+    let it = Opening::wire(j)?;
+    match it.url {
+        Some(url) => net::openable(&url.0).then_some(Heard::Page(url)),
+        None => Some(Heard::Stopped { again: it.again }),
+    }
 }
 
 /// `ClaudeRunsOn`: which login, by its kind.
@@ -606,6 +877,13 @@ fn body<T>(got: Got, wire: impl Fn(Json<'_>) -> Option<T>) -> Result<T, Trouble>
     got.and_then(|bytes| Json::parse(&bytes).and_then(wire).ok_or_else(odd))
 }
 
+fn unsaved(e: std::io::Error) -> Trouble {
+    Trouble {
+        message: format!("The file couldn’t be saved in Downloads: {e}"),
+        ..Trouble::default()
+    }
+}
+
 fn trouble(e: CallError) -> Trouble {
     Trouble {
         code: e.code,
@@ -625,18 +903,34 @@ pub const CALLS: &[&str] = &[
     "github_app_get",
     "usage_status",
     "usage_resume",
+    "browser_egress_get",
+    "browser_egress_set",
+    "share_links_list",
+    "share_links_settings_set",
+    "share_link_renew",
+    "share_link_revoke",
+    "share_link_open",
+    "share_port",
+    "workspace_usage",
+    "timings_get",
+    "audit_list",
+    "project_approvals",
 ];
 
 /// Every `wire!` type here that the hub sends.
 pub fn shapes() -> Vec<Shape> {
-    vec![
+    let mut out = vec![
         People::shape(),
         Link::shape(),
         ClaudeIn::shape(),
         GithubIn::shape(),
         Usage::shape(),
         EmailInvite::shape(),
-    ]
+    ];
+    out.extend(net::shapes());
+    out.extend(usage::shapes());
+    out.extend(audit::shapes());
+    out
 }
 
 #[cfg(test)]

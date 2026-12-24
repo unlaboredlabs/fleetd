@@ -191,8 +191,7 @@ pub fn main() -> Res<()> {
         ));
     }
     for at in parts.iter().filter_map(|p| p.strip_prefix("click:")) {
-        let (x, y) = at.split_once(',').ok_or("click:<x>,<y>")?;
-        w.point(Area(x.parse()?, y.parse()?, 0, 0))?;
+        w.point(spot(at)?)?;
         w.press(4, 5, 1)?;
         sleep(Duration::from_secs(1));
     }
@@ -202,6 +201,39 @@ pub fn main() -> Res<()> {
             w.press(4, 5, 5)?;
             sleep(Duration::from_millis(16));
         }
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("open:")) {
+        let (at, name) = part.split_once(':').ok_or("open:<x>,<y>:<name>")?;
+        w.point(spot(at)?)?;
+        let whole = Area(0, 0, w.size.0, w.size.1);
+        while w.changed(Duration::from_millis(300))? {}
+        let (before, cpu) = (w.picture(whole)?, cpu_ms(pid)?);
+        let from = Instant::now();
+        w.press(4, 5, 1)?;
+        let mut seen = vec![(0.0, before)];
+        let mut last = Instant::now();
+        // What takes long to come says so in one small moving sign, which isn't waited for forever.
+        while last.elapsed() < Duration::from_secs(4) && from.elapsed() < Duration::from_secs(60) {
+            if !w.changed(Duration::from_millis(1))? {
+                continue;
+            }
+            let (at, picture) = (ms(from.elapsed()), w.picture(whole)?);
+            if differ(&seen[seen.len() - 1].1, &picture) > 60 {
+                seen.push((at, picture));
+                last = Instant::now();
+                // Only the first and the latest are looked at again.
+                if seen.len() > 60 {
+                    seen.remove(1);
+                }
+            }
+        }
+        let end = seen[seen.len() - 1].1.clone();
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) < 400);
+        out.push(format!(
+            "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
+            shown.map_or(0.0, |(at, _)| *at),
+            cpu_ms(pid)? - cpu
+        ));
     }
     if has("rest") {
         sleep(Duration::from_secs(10));
@@ -257,6 +289,14 @@ pub fn main() -> Res<()> {
         let took = Duration::from_secs(4);
         let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
         out.push(frames("down", &drawn, took, cpu_ms(pid)? - before));
+    }
+    for part in parts.iter().filter_map(|p| p.strip_prefix("wheel:")) {
+        let (at, name) = part.split_once(':').ok_or("wheel:<x>,<y>:<name>")?;
+        w.point(spot(at)?)?;
+        let before = cpu_ms(pid)?;
+        let took = Duration::from_secs(4);
+        let drawn = w.pictures(took, |w, _| w.press(4, 5, 5))?;
+        out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
     for part in parts.iter().filter_map(|p| p.strip_prefix("watch:")) {
         let (from, long) = part
@@ -472,6 +512,12 @@ impl Win {
         waits.sort_by(f64::total_cmp);
         Ok(waits)
     }
+}
+
+/// `<x>,<y>` in the window.
+fn spot(at: &str) -> Res<Area> {
+    let (x, y) = at.split_once(',').ok_or("a spot is <x>,<y>")?;
+    Ok(Area(x.parse()?, y.parse()?, 0, 0))
 }
 
 fn ms(d: Duration) -> f64 {

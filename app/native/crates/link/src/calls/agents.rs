@@ -487,7 +487,12 @@ impl Area {
         let raw = answer.as_ref().ok().map(|j| j.raw());
         let list = match read::<AgentsIn>(answer.clone()) {
             Ok(list) => list.agents,
-            Err(e) => return desk.say(Heard::NoAgents(self.scope(), e)),
+            Err(e) => {
+                // The last thing said is now this: the same rows after it are news again.
+                let said = Heard::NoAgents(self.scope(), e);
+                self.told = Some(said.clone());
+                return desk.say(said);
+            }
         };
         let on_checks = list.iter().any(|a| {
             let l = &a.lane;
@@ -808,7 +813,11 @@ impl super::Area for Area {
                         self.order = Some(Box::new(page));
                         self.tell(desk);
                     }
-                    Err(e) => desk.say(Heard::Order(id, Err(e))),
+                    Err(e) => {
+                        let said = Heard::Order(id, Err(e));
+                        self.told_order = Some(said.clone());
+                        desk.say(said);
+                    }
                 }
             }
             Tag::Task(id) => {

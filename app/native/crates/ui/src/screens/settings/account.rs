@@ -9,7 +9,7 @@ use super::parts::{Leaf, Tone, card, input, leaf, said, setting};
 use super::{devices, workspaces};
 use crate::State as App;
 use crate::kit;
-use crate::screens::{connections, models, vault};
+use crate::screens::{connections, models, signin, vault};
 use crate::theme;
 
 #[derive(Default)]
@@ -99,14 +99,15 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     if let Some(named) = workspaces::named(s, cx) {
         return named;
     }
-    let name = name(s, cx);
+    let profile: Vec<El> = name(s, cx).into_iter().chain(signin::account::rows(s, cx)).collect();
+    let profile = (!profile.is_empty()).then(|| card(cx, "Profile").children(profile).into());
     let plans = models::account_plans(s, cx);
     let github = connections::account_github(s, cx);
     let vault = vault::account_1password(s, cx);
     let connected: Vec<El> = github.into_iter().chain(vault).collect();
     let connected = (!connected.is_empty()).then(|| card(cx, "Connected").children(connected).into());
     leaf()
-        .children(name)
+        .children(profile)
         .children(plans)
         .children(connected)
         .child(workspaces::page(s, cx))
@@ -115,7 +116,9 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
 
 /// What stands over the sheet.
 pub(super) fn dialog(s: &App, cx: &Cx<App>) -> Option<El> {
-    devices::ask(s, cx).or_else(|| workspaces::ask(s, cx))
+    let own = devices::ask(s, cx).or_else(|| workspaces::ask(s, cx));
+    let here = s.screens.settings.page == super::Page::Account;
+    own.or_else(|| here.then(|| signin::account::ask(s, cx)).flatten())
 }
 
 /// Why a dialog's own act didn't work.
@@ -161,7 +164,7 @@ fn name(s: &App, cx: &Cx<App>) -> Option<El> {
     if let Some(why) = &it.error {
         row = row.says(Tone::Danger, why);
     }
-    Some(card(cx, "Profile").child(row).into())
+    Some(row.into())
 }
 
 fn typed(s: &mut App) -> &mut TextEdit {

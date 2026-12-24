@@ -138,6 +138,10 @@ pub fn seat(look: &Look, key: &str) -> El {
         .focus_ring(2.0, -2.0, look.t.focus)
 }
 
+/// Keeps the words beside an id off its fill, which reaches past its letters. Not a thin space: the app's own type has
+/// none, so a box would stand there until the system's fonts are read.
+const AIR: char = '\u{a0}';
+
 /// `words` with each id in them as the name of what it is, opening it.
 pub fn said(s: &App, bot: &BotId, words: &str, style: TextStyle, color: Color) -> El {
     let parts = refs::split(words);
@@ -154,7 +158,7 @@ pub fn said(s: &App, bot: &BotId, words: &str, style: TextStyle, color: Color) -
         let (of, id) = match part {
             Part::Words(words) => {
                 if words.starts_with(' ') && after == Some(all.len()) {
-                    all.push('\u{2009}');
+                    all.push(AIR);
                 }
                 all.push_str(&words);
                 continue;
@@ -163,9 +167,9 @@ pub fn said(s: &App, bot: &BotId, words: &str, style: TextStyle, color: Color) -
         };
         let (name, opens) = named(s, bot, of, id);
         let chip = name.is_some() || opens;
-        // Its fill reaches past its letters: a thin space keeps it off the words beside it.
+        // After the space it follows, so where a line starts with it, its fill starts at the edge.
         if chip && all.ends_with(' ') {
-            all.push('\u{2009}');
+            all.push(AIR);
         }
         let start = all.len();
         all.push_str(name.as_deref().unwrap_or(id));

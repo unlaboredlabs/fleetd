@@ -4,7 +4,7 @@ use link::calls::Ask as Any;
 use link::calls::screens;
 use link::calls::agents::{Activity, Agent, AgentsIn, Item, LiveIn, Now, Status, WorkIn};
 use link::json::Json;
-use link::model::{Bot, Command as Told, Conn, Machine};
+use link::model::{Bot, Command as Told, Conn, Event, Machine};
 use link::wire::{Time, Wire};
 use rune::{Env, Key, KeyEvent, Runtime};
 
@@ -206,16 +206,32 @@ fn a_line_doesnt_flicker() {
 #[test]
 fn an_agent_on_a_dead_machine_says_so() {
     let (mut rt, _sent) = window((1400.0, 900.0));
-    rt.update(|s, _| {
-        s.machines = vec![Machine {
+    let den = |rt: &mut Runtime<App>, status: &str| {
+        let den = Machine {
             id: "den".into(),
             name: "den".into(),
-            status: "offline".into(),
+            status: status.into(),
             ..Machine::default()
-        }]
-    });
+        };
+        rt.update(|s, _| s.apply(Event::Machines(vec![den])));
+    };
+    let says = |rt: &Runtime<App>| {
+        let lane = &rt.state.screens.panel.agents.find(&bot(), "A").unwrap().lane;
+        list::line(&rt.state, lane).words
+    };
+    den(&mut rt, "online");
     hear(&mut rt, list(None, vec![agent("shop", "A", "One", "working", 1)]));
     pass(&mut rt, 1.0, 1.2);
+    let before = says(&rt);
+    // The machine goes and comes back with no other word from the hub.
+    den(&mut rt, "offline");
+    pass(&mut rt, 10.0, 10.2);
+    assert_eq!(says(&rt), "its machine is offline");
+    den(&mut rt, "online");
+    pass(&mut rt, 20.0, 23.0);
+    assert_eq!(says(&rt), before);
+    den(&mut rt, "offline");
+    pass(&mut rt, 30.0, 30.2);
     let s = &rt.state;
     let lane = &s.screens.panel.agents.find(&bot(), "A").unwrap().lane;
     assert!(list::offline(s, lane));

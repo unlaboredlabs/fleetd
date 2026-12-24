@@ -99,6 +99,11 @@ pub struct New {
     pub webhook: bool,
 }
 
+/// An id for `New`.
+pub fn fresh() -> String {
+    crate::space::random_id()
+}
+
 /// Only what changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Edit {

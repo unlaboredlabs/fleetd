@@ -14,12 +14,12 @@ pub(crate) mod words;
 
 use std::collections::HashMap;
 
-use link::calls::pulls::{Act, Agent, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
+use link::calls::pulls::{Act, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
 use self::changes::Changes;
-#[allow(unused_imports)] // the diffs of a chat take them next
+pub(crate) use self::changes::colours;
 pub(crate) use self::diff::{code_line, hunk_line};
 pub use self::diff::{diff, want_diff};
 use self::diff::Of;
@@ -149,7 +149,6 @@ impl Held {
 struct Kept {
     one: Option<Box<One>>,
     failed: Option<String>,
-    agents: Vec<Agent>,
     /// Its description and each review's words, as they are set.
     body: Vec<Block>,
     reviews: Vec<Vec<Block>>,
@@ -260,8 +259,13 @@ impl Part for State {
     }
 
     fn tab(s: &mut App, tab: Option<Tab>) {
+        let came = tab == Some(Tab::Shipping) && s.screens.pulls.on != tab;
         s.screens.pulls.on = tab;
         sync(s);
+        // What was read behind another tab is all there, but for the checks.
+        if let Some(bot) = s.open.clone().filter(|_| came) {
+            lone(s, &bot);
+        }
     }
 
     fn wide(s: &App, tab: Tab) -> bool {
@@ -369,7 +373,6 @@ pub fn changes(s: &mut App, on: bool, side: bool) {
 }
 
 /// What was read last of a pull request, or why it couldn't be; none before its first answer.
-#[allow(dead_code)] // the cards of a chat take these two next
 pub(crate) fn known<'a>(s: &'a App, repo: &str, number: u32) -> Option<Result<&'a One, &'a str>> {
     let mut all = s.screens.pulls.kept.iter();
     let kept = &all.find(|k| k.0.number == number && k.0.repo == repo)?.1;
@@ -378,7 +381,6 @@ pub(crate) fn known<'a>(s: &'a App, repo: &str, number: u32) -> Option<Result<&'
 }
 
 /// Shows as a card in the open chat: read now, and again when it moved, until another chat opens.
-#[allow(dead_code)]
 pub(crate) fn want(s: &mut App, repo: &str, number: u32) {
     let pull = Pull {
         repo: repo.into(),
@@ -475,11 +477,6 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             let page = matches!(&p.opened, (Some(o), false) if o.1 == pull);
             if new && page {
                 s.send(Ask::Read(Read::Files(pull, 0)).into());
-            }
-        }
-        Heard::Agents(pull, answer) => {
-            if let Ok(all) = answer {
-                p.keep(&pull).agents = all;
             }
         }
         Heard::Files(pull, from, answer) => {

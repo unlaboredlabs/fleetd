@@ -265,7 +265,8 @@ fn table(events: &mut OffsetIter, aligns: &[Alignment]) -> Block {
     Block::Table { head, rows, right }
 }
 
-/// Whether a column holds only numbers, with a sign or a unit: it stands at the right.
+/// Whether a column holds only numbers, with a sign or a unit: it stands at the right. A version or a date with two
+/// dots isn't one, thousands with dots are.
 pub fn numbers<'a>(cells: impl Iterator<Item = &'a str>) -> bool {
     let mut any = false;
     for cell in cells {
@@ -278,7 +279,10 @@ pub fn numbers<'a>(cells: impl Iterator<Item = &'a str>) -> bool {
         let count = unit.trim_start().chars().count();
         let fits = unit.trim() == "%"
             || count <= 3 && unit.trim_start().chars().all(|c| c.is_ascii_alphabetic());
-        if unit.len() == rest.len() || !fits {
+        let digits = &rest[..rest.len() - unit.len()];
+        let mut dotted = digits.split('.').skip(1);
+        let version = digits.matches('.').count() > 1 && !dotted.all(|d| d.len() == 3);
+        if digits.is_empty() || version || !fits {
             return false;
         }
         any = true;
@@ -520,6 +524,14 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_and_dates_are_no_numbers() {
+        let one = |cell: &str| numbers([cell].into_iter());
+        assert!(["6.19", "1,204", "1.204.000", "−40%", "2,400 ms", "€3"].into_iter().all(one));
+        assert!(!["6.19.8", "12.10.2026", "0.7.2", "v2", "3 of 4", "ms"].into_iter().any(one));
+        assert!(!numbers(["", " "].into_iter()), "an empty column is none either");
+    }
 
     #[test]
     fn an_agents_name_stands_where_its_id_was() {

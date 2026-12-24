@@ -303,7 +303,7 @@ fn chip(ink: Ink, fill: f32, ring: f32) -> PillStyle {
         .margin_x(0.0)
 }
 
-/// Where a link leads: a pull request and a report open in the app, anything else in the browser.
+/// Where a link leads: a pull request, a report, an agent and an order open in the app, anything else in the browser.
 fn follow(s: &mut State, to: &str, tx: &mut Tx) {
     if let Some(Named::Bot(bot)) = names::named(to) {
         return s.open_chat(bot, None);
