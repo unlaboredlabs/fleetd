@@ -13,6 +13,7 @@ import { ended as macEnded, host as macHost, isOwnMac, phoneAct } from "./mac_to
 import { Node } from "./api.ts";
 import { registerAreas, stopAreas } from "./areas.ts";
 import { agentsMac, isAgentsMac, mayJoin } from "./agents_mac/index.ts";
+import { restoreIdleSaver, syncIdleSaver } from "./agents_mac/screen_saver.ts";
 import { helloCapabilities, refusedOnMac } from "./link/tool_only.ts";
 import { current as currentScope } from "./runner/scope.ts";
 import { REFUSED, runCmdCheck } from "./cmd/index.ts";
@@ -270,6 +271,14 @@ export async function join_(args: JoinArgs): Promise<number> {
   return code;
 }
 
+/** Only a successful join may change the Mac's timer. A spent code leaves the old role intact. */
+function saveEnrollment(home: string, config: NodeConfig, machineId: string): void {
+  const name = config.name === config.machineId ? machineId : config.name;
+  const joined = { ...config, machineId, name, enrolled: true };
+  writeConfig(home, joined);
+  if (process.platform === "darwin") syncIdleSaver(home, joined);
+}
+
 /** Enrolls `home` with `enrollToken` and exits once accepted, without starting sessions, browser setup, systemd scope
  * probes, power watchers, or the lead socket that `node run` owns. */
 async function enrollNode(home: string, config: NodeConfig, enrollToken: string): Promise<number> {
@@ -310,9 +319,8 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
           console.warn(`cannot keep what the workspace uses: ${String(error)}`);
         }
         const renamed = machineId !== config.machineId && isMachineId(machineId);
-        const name = renamed && config.name === config.machineId ? machineId : config.name;
         try {
-          writeConfig(home, { ...config, ...(renamed ? { machineId, name } : {}), enrolled: true });
+          saveEnrollment(home, config, renamed ? machineId : config.machineId);
         } catch (error) {
           console.warn(`cannot mark the node enrolled in its config: ${String(error)}`);
         }
@@ -367,6 +375,13 @@ export function markRemoved(home: string, deleted = false): boolean {
     const config = readConfig(home);
     if (config === undefined) return false;
     writeConfig(home, { ...config, enrolled: false, removed: true, ...(deleted ? { deleted: true } : {}) });
+    if (process.platform === "darwin" && isAgentsMac(config)) {
+      try {
+        restoreIdleSaver(home);
+      } catch {
+        console.warn("fleetd couldn’t restore the screen saver timer. Run fleetd node leave to retry.");
+      }
+    }
     return true;
   } catch (error) {
     console.warn(`cannot mark the node removed in its config: ${String(error)}`);
@@ -526,6 +541,7 @@ export async function startNode(
     hasProject: (projectId: string) => sessions.store.project(projectId) !== undefined,
     offlineBench: sessions.offlineBench,
   }));
+  if (process.platform === "darwin" && isAgentsMac(config)) syncIdleSaver(home, config);
   registerAreas(node);
   // The hub's own runner: every session in a box of the first connected provider the hub didn't place it elsewhere in.
   if (config.runner) {
@@ -593,9 +609,8 @@ export async function startNode(
       // A code minted for no machine enrolls the node under the id the hub settled on: its config takes it, and the
       // node ends so that it starts again as that machine (its service does that by itself).
       const renamed = machineId !== config.machineId && isMachineId(machineId);
-      const name = renamed && config.name === config.machineId ? machineId : config.name;
       try {
-        writeConfig(home, { ...config, ...(renamed ? { machineId, name } : {}), enrolled: true });
+        saveEnrollment(home, config, renamed ? machineId : config.machineId);
       } catch (error) {
         console.warn(`cannot mark the node enrolled in its config: ${String(error)}`);
       }
