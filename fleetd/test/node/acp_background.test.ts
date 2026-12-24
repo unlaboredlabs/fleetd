@@ -65,6 +65,25 @@ const items = (events: RunnerEvent[]) =>
   });
 const names = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" ? Object.keys(e) : [e])).filter((k) => k !== "Delta" && k !== "Spans");
 
+test("a Gemini steer preserves a final answer but never publishes tool narration or a give-up notice", () => {
+  for (const ending of ["answer", "tool", "notice"]) {
+    const agent = session();
+    agent.update(1, said("Checking the result."));
+    agent.update(2, call("new"));
+    agent.update(3, call("completed", exited));
+    if (ending === "answer") agent.update(4, said("Finished."));
+    if (ending === "notice") agent.update(4, said("\n⚠ There was a network issue connecting to the server, please try again.\n"));
+    agent.steer(5, "run-2");
+    agent.promptEnds(6);
+    agent.update(7, said("Noted."));
+    agent.promptEnds(8, 1);
+    expect(agent.events.flatMap(e => "RunEnded" in e ? [e.RunEnded.outcome] : [])).toEqual([
+      ending === "answer" ? { Completed: { text: "Finished." } } : { Superseded: { by: "run-2" } },
+      { Completed: { text: "Noted." } },
+    ]);
+  }
+});
+
 test("Gemini reports a background exit without starting another model step: wake once with status and tail", () => {
   const agent = session();
   agent.update(1, call("new"));

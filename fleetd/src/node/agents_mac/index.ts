@@ -39,7 +39,7 @@ import {
 import { CAP_SCREEN_CONTROL } from "../../shared/screens_wire.ts";
 import type { Node } from "../api.ts";
 import type { NodeConfig } from "../config.ts";
-import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
+import { grant, readMac, readScreenLock, run as runChecks, screenCapture } from "./checks.ts";
 import { checkedFile, health, type MacHealth, type MacLink, user, withAppChecks, writeHealth, writeLink } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import { hasTailscale } from "../../shared/tailnet_local.ts";
@@ -242,14 +242,16 @@ export class AgentsMac {
       void grants();
     }
     void this.tools.run(this.home);
+    const screenLock = readScreenLock();
     const check = async () => {
       if (this.stopped) return;
       // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
       // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
       const tailscale = hasTailscale() ? lastTailscale() : undefined;
       const probe = await readMac(this.awakeError, this.tools.state, tailscale);
+      const screen = await screenLock(probe);
       if (this.stopped) return;
-      const report = runChecks(probe);
+      const report = runChecks(probe, screen);
       if (process.platform === "darwin") this.pods.check(report, probe.pods(), roomForPods(this.home));
       this.publish(report);
       // A run of every check, not the grants alone republished: setup counts only these.

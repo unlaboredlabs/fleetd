@@ -319,7 +319,7 @@ test.each(["active", "stopped", "revoked"])("removal without another computer fe
     expect(launch).not.toContain(uncertain.text);
     expect(launch).not.toContain(stopped.text);
     expect(launch).not.toContain(pending.text);
-    expect(sent).toEqual([`replacement:plain:chat:${pending.messageId}`, ...(state === "active" ? [`replacement:now:${update.id}`] : [])]);
+    expect(sent).toEqual([`replacement:boundary:chat:${pending.messageId}`, ...(state === "active" ? [`replacement:now:${update.id}`] : [])]);
     if (state === "active") expect(receipt(restarted.db, update.id)?.steer.thread.threadId).toBe("replacement");
     expect(await replacement.checkFailover()).toBe(0);
   } finally {
@@ -367,7 +367,7 @@ test("failed move keeps the queue intact; a reconnect and a concurrent steer can
   };
   expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
   await new Promise<void>(resolve => setImmediate(resolve));
-  expect(sent).toEqual([`lead:plain:chat:${pending.messageId}`, "lead:now:S1"]);
+  expect(sent).toEqual([`lead:boundary:chat:${pending.messageId}`, "lead:now:S1"]);
   expect(prompts[0]).not.toContain(pending.text);
   expect(receipt(hub.db, "S1")?.steer).toMatchObject({ thread, mode: "now", runId: runs.at(-1)! });
   expect(runInput(hub, bot, thread, runs.at(-1)!)).toEqual({ kind: "steer", personId: member.personId });

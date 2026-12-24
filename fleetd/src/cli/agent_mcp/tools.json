@@ -103,7 +103,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [
@@ -2291,7 +2291,7 @@
         "model": {
          "type": "string",
          "minLength": 1,
-         "maxLength": 200
+         "maxLength": 210
         },
         "effort": {
          "enum": [
