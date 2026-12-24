@@ -4,7 +4,7 @@ use link::calls::Ask as Any;
 use link::json::Json;
 use link::model::{Bot, Command};
 use link::wire::Wire;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 
 use super::*;
 
@@ -403,4 +403,54 @@ fn a_line_of_history_opens_its_message_further_back() {
     assert_eq!(told(&sent), [r#"LettersBefore("M40")"#]);
     page(&mut rt, Some("M40"), letters(40, 39, false), 5.0);
     assert!(rt.presented("letters.M12").is_some());
+}
+
+#[test]
+fn escape_goes_from_the_decisions_to_what_happened_and_then_closes_the_panel() {
+    let mut rt = whole(Tab::Plan, &[bot()], vec![page(None, 1..3, false), decided()]);
+    rt.update(|s, tx| show_decision(s, &bot(), "D2", tx));
+    ticks(&mut rt, 2.0);
+    let row = "decided.merge.style@project";
+    press(&mut rt, &format!("{row}/Change…"), 3.0);
+    assert!(rt.presented("decided.why").is_some());
+    let [x, y, w, h] = rt.presented("decided.list").unwrap().0;
+    let mut escape = |now| {
+        // A press under the last row, where nothing takes keys.
+        rt.pointer_down(x + w / 2.0, y + h - 8.0);
+        rt.pointer_up(x + w / 2.0, y + h - 8.0);
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        ticks(&mut rt, now);
+        ["decided.why", row, "history.decisions"].map(|key| rt.presented(key).is_some())
+    };
+    assert_eq!(escape(5.0), [false, true, false]);
+    assert_eq!(escape(6.0), [false, false, true]);
+    assert_eq!(escape(7.0), [false, false, false]);
+}
+
+#[test]
+fn a_message_looked_for_waits_while_other_things_are_on_show() {
+    let dm = r#"{"id":"M90","from":{"taskId":"T1"},"text":"hi","sentAt":"2026-12-20T08:00:00Z","to":[{"taskId":"T2","outcome":"queued"}]}"#;
+    let newest = Heard::Letters {
+        bot: bot(),
+        of: None,
+        before: None,
+        got: Ok(read(&format!(r#"{{"messages":[{dm}],"more":true,"total":99}}"#))),
+    };
+    let (mut rt, sent) = window(Tab::History, vec![page(None, 1..3, false)]);
+    let look_for = |s: &mut App, id: &str| {
+        s.screens.plan.letters(&bot(), |h| h.goto(Some(id.into())));
+        feed::pick(s, Some(Kind::Messages));
+    };
+    rt.update(|s, _| look_for(s, "M12"));
+    pass(&mut rt, 2.0, 2.5);
+    // Back at everything before the page came: the link has no messages on show to read more of.
+    rt.update(|s, _| feed::pick(s, None));
+    pass(&mut rt, 3.0, 3.5);
+    told(&sent);
+    rt.update(|s, _| super::heard(s, newest));
+    pass(&mut rt, 4.0, 4.5);
+    assert!(told(&sent).iter().all(|a| !a.starts_with("LettersBefore")));
+    rt.update(|s, _| feed::pick(s, Some(Kind::Messages)));
+    pass(&mut rt, 5.0, 6.0);
+    assert!(told(&sent).contains(&r#"LettersBefore("M90")"#.to_string()));
 }
