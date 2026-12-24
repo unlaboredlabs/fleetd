@@ -33,6 +33,7 @@ wire! {
         color "avatarColor": Option<String>,
         shape "avatarShape": Option<String>,
         avatar "avatar": Option<String>,
+        simple "simpleMode": bool,
         archived "archivedAt": Option<Time>,
         active "lastActivityAt": Time,
     }

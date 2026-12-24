@@ -2,7 +2,7 @@
 
 use crate::json::Json;
 use crate::model::{BotId, Part};
-use crate::shapes::PartIn;
+use crate::shapes::{PartIn, PersonRef, Who};
 use crate::wire::{Shape, Time, Wire};
 use crate::{chat, names, wire};
 
@@ -117,6 +117,18 @@ wire! {
         needs_you "needsYou": u32,
     }
     LettersIn = "AgentMessagesOutput" { total "total": u64 }
+    /// A message pinned in a bot's chat. `text`: how it begins, plain.
+    Pin = "ChatMessagePin" {
+        message "messageId": String,
+        author "author": Who,
+        by "by": Option<String>,
+        person "person": Option<PersonRef>,
+        text "text": String,
+        at "createdAt": Time,
+        pinned "pinnedAt": Time,
+        pinned_by "pinnedBy": PersonRef,
+    }
+    PinsIn = "ChatMessagePinsOutput" { pins "pins": Vec<Pin> }
     BoardIn = "OrdersBoardOutput" { orders "orders": Vec<Order> }
     OrderPage = "OrderGetOutput" { order "order": Order, done "doneLanes": Vec<Lane>, steers "steers": Vec<Steer> }
 

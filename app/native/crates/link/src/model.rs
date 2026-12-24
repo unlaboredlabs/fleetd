@@ -83,6 +83,8 @@ pub struct Bot {
     pub color: String,
     pub shape: String,
     pub picture: Option<String>,
+    /// Made for a person who wants no agents, orders or pull requests to look at.
+    pub simple: bool,
     /// Its place among the person's pins.
     pub pin: Option<u32>,
     /// Its lead writes or thinks now.

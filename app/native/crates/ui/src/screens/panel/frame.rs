@@ -250,7 +250,17 @@ fn heads(s: &App) -> Vec<Head> {
             "Artifacts",
             &icons::FILE_TEXT,
             "Reports the lead and its agents published here, every version kept, and the files sent in the chat.",
-            files,
+            0,
+        ));
+    }
+    // The capsule under the chat's own opens it.
+    if Frame::of(s).tab == Tab::Pinned {
+        out.push(head(
+            Tab::Pinned,
+            "Pinned",
+            &icons::PIN,
+            "The messages pinned in this chat, the same for everyone in it.",
+            0,
         ));
     }
     out.push(head(

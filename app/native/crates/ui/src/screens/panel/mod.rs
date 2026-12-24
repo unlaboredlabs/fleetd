@@ -8,6 +8,7 @@ mod list;
 mod look;
 mod order;
 mod page;
+pub mod pins;
 mod steer;
 pub mod steps;
 #[cfg(test)]
@@ -63,6 +64,9 @@ pub struct State {
     /// How many messages a bot's agents wrote to each other, and whether the link was told to count them.
     letters: Option<(BotId, u64)>,
     counts: bool,
+    pins: pins::Pins,
+    /// The link was told to read them.
+    pinned: bool,
     /// The card with the agents, over the composer.
     card: bool,
     /// What an agent was told, over the window.
@@ -136,6 +140,11 @@ impl Part for State {
         if s.screens.panel.counts != counts {
             s.screens.panel.counts = counts;
             s.send(Ask::Letters(counts).into());
+        }
+        let pinned = s.screens.panel.shown.is_some() && pins::has(s);
+        if s.screens.panel.pinned != pinned {
+            s.screens.panel.pinned = pinned;
+            s.send(Ask::Pins(pinned).into());
         }
         if s.screens.panel.card && !lanes::any(s) {
             s.screens.panel.card = false;
@@ -226,6 +235,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title)));
         }
         Heard::Letters(bot, count) => mine.letters = Some((bot, count)),
+        Heard::Pins(bot, got) => pins::heard(s, bot, got),
+        Heard::NotPinned { pinned, why } => pins::not_set(s, pinned, why),
         Heard::Order(id, got) => page::heard_order(s, &id, got),
         Heard::Task(id, got) => page::heard_task(s, &id, got),
         Heard::Work { thread, before, work } => {
@@ -306,7 +317,7 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         Tab::Plan => super::plan::tab(s, cx),
         Tab::History => super::plan::history(s, cx),
         Tab::Artifacts => super::files::tab(s, cx),
-        Tab::Pinned => super::missing(cx, "The list of pinned messages"),
+        Tab::Pinned => pins::tab(s, cx, look),
     };
     Some(frame::view(s, cx, look, body))
 }

@@ -533,3 +533,52 @@ fn a_red_main_is_said_with_no_agents_too() {
     press(&mut rt, lanes::PILL, 2.0);
     assert!(rt.presented("lanes.card").is_some());
 }
+
+fn pin(id: &str, words: &str) -> agents::Pin {
+    let raw = format!(
+        r#"{{"messageId":"{id}","author":"lead","text":"{words}","createdAt":"2026-10-19T08:00:00Z",
+        "pinnedAt":"2026-10-19T09:00:00Z","pinnedBy":{{"personId":"ada","name":"Ada"}}}}"#
+    );
+    Wire::wire(Json::parse_str(&raw).unwrap()).unwrap()
+}
+
+#[test]
+fn a_pin_opens_the_chat_at_it_and_comes_off_in_the_list() {
+    let (mut rt, sent) = window((1400.0, 900.0));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), None);
+    told(&sent);
+    // Only a hub that keeps them is asked.
+    rt.update(|s, _| s.features = vec!["chat_find_pins".into(), "names".into()]);
+    pass(&mut rt, 1.0, 1.5);
+    assert_eq!(told(&sent), ["Pins(true)"]);
+    assert!(rt.presented("panel.Pinned").is_none(), "no tab until it is asked for");
+    hear(&mut rt, Heard::Pins(bot(), Ok(vec![pin("m2", "Ask T4 first"), pin("m1", "Ship on Friday")])));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), Some(true));
+    assert_eq!(pins::is(&rt.state, &bot(), "m3"), Some(false));
+    let named = sent.try_iter().any(|c| format!("{c:?}").contains(r#"Name(["T4"])"#));
+    assert!(named, "what a pin names is asked for");
+    rt.update(|s, tx| go(s, Place::Tab(bot(), Tab::Pinned), tx));
+    pass(&mut rt, 2.0, 2.5);
+    told(&sent);
+    // Unpin stands where the time was, at the row's end.
+    let at = |key: &str| rt.presented(key).unwrap().0;
+    let ([x, _, w, _], [off, _, wide, _]) = (at("pin.m1"), at("pin.m1/off"));
+    assert_eq!(off + wide, x + w - 6.0);
+    press(&mut rt, "pin.m1/off", 3.0);
+    assert_eq!(told(&sent), [format!("{:?}", Ask::Pin { bot: bot(), message: "m1".into(), pinned: false })]);
+    assert_eq!(rt.state.screens.chat.goto, None, "taking it off opens nothing");
+    press(&mut rt, "pin.m1", 4.0);
+    assert_eq!(rt.state.screens.chat.goto.as_deref(), Some("m1"));
+    let why = link::conn::CallError {
+        code: "conflict".into(),
+        message: "This chat already has 50 pinned messages.".into(),
+        fix: Some("Unpin one first.".into()),
+        reason: None,
+    };
+    hear(&mut rt, Heard::NotPinned { pinned: true, why });
+    assert_eq!(rt.state.toast.as_ref().unwrap().title(), "Couldn’t pin the message");
+    // Another chat's pins aren't this one's.
+    let other = BotId { project: "till".into(), ..bot() };
+    hear(&mut rt, Heard::Pins(other, Ok(Vec::new())));
+    assert_eq!(pins::is(&rt.state, &bot(), "m1"), None);
+}

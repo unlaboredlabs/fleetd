@@ -115,6 +115,54 @@ fn what_agents_wrote_is_counted_while_the_count_shows() {
 }
 
 #[test]
+fn pins_are_read_while_the_chat_shows_and_kept_for_the_next_start() {
+    let one = |id: &str| {
+        format!(
+            r#"{{"pins":[{{"messageId":"{id}","author":"lead","text":"Ship on Friday","createdAt":"2026-01-01T00:00:00Z","pinnedAt":"2026-01-02T00:00:00Z","pinnedBy":{{"personId":"ada","name":"Ada"}},"seq":4}}]}}"#
+        )
+    };
+    let said = |t: &mut T| match t.table.said.pop() {
+        Some(Heard::Pins(of, Ok(pins))) if of == bot() => {
+            pins.into_iter().map(|p| p.message).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut t = showing();
+    let changed = r#"{"type":"chat.message_pins","machineId":"m","projectId":"p","data":{}}"#;
+    t.event(changed);
+    assert!(t.table.later.is_empty() && t.table.calls.is_empty(), "an older hub has none");
+    t.ask(Ask::Pins(true));
+    let asked = t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(asked, r#"{"projectRef":{"machineId":"m","projectId":"p"}}"#);
+    assert_eq!(said(&mut t), ["m1"]);
+    t.ask(Ask::Pin { bot: bot(), message: "m2".into(), pinned: true });
+    let asked = t.answer("chat_message_pin", &one("m2"));
+    assert!(asked.ends_with(r#","messageId":"m2","pinned":true}"#));
+    assert_eq!(said(&mut t), ["m2"]);
+    // Somebody else changed it back: what the read before said is new again.
+    t.event(changed);
+    t.back();
+    t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(said(&mut t), ["m1"]);
+    t.ask(Ask::Pin { bot: bot(), message: "m3".into(), pinned: true });
+    let why = CallError {
+        code: "conflict".into(),
+        message: "This chat already has 50 pinned messages.".into(),
+        fix: None,
+        reason: None,
+    };
+    t.refuse("chat_message_pin", why.clone());
+    assert_eq!(t.table.said.pop(), Some(Heard::NotPinned { pinned: true, why }));
+    // The next start shows them before the hub answers.
+    let kept = std::mem::take(&mut t.table.kept);
+    let mut t = T::default();
+    t.table.kept = kept;
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Pins(true));
+    assert_eq!(said(&mut t), ["m1"]);
+}
+
+#[test]
 fn an_agents_page_reads_only_what_is_about_it() {
     let mut t = showing();
     let thread = Thread {
