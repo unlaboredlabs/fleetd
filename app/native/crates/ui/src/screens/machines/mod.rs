@@ -6,6 +6,8 @@
 mod adding;
 mod capacity;
 mod connect;
+mod guide;
+mod joins;
 mod list;
 mod look;
 mod mac;
@@ -100,11 +102,17 @@ fn shows(s: &App) -> Vec<What> {
     if has("machine_add_status") {
         out.push(What::Runs);
     }
-    if s.screens.machines.open.is_some() {
-        return out;
+    let mine = &s.screens.machines;
+    if mine.adds.view == Some(adding::View::Mac) {
+        out.push(What::Code);
     }
-    if has("setup_list") && !cloud(s) {
+    // Where the workspace listens, and its guide for a Mac.
+    let guides = matches!(mine.adds.view, Some(adding::View::Line { mac: true, .. }));
+    if has("setup_list") && !cloud(s) && (mine.open.is_none() || guides) {
         out.push(What::Setup);
+    }
+    if mine.open.is_some() {
+        return out;
     }
     if has("sandbox_get") {
         out.push(What::Boxes);
@@ -194,6 +202,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Status(got) => {
             mine.status.heard(got);
             list::cap_is(mine);
+            joins::missed(mine);
             one::here(s);
         }
         Heard::Slots(slots) => {
@@ -221,7 +230,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Runs(all) => adding::runs(s, all),
         Heard::Run(it) => adding::run(&mut mine.adds, it),
         Heard::Plan(it) => adding::plan(&mut mine.adds, it),
-        Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_) => {}
+        it @ (Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_)) => joins::heard(mine, it),
         Heard::Done(act, how) => done(s, act, how),
     }
 }

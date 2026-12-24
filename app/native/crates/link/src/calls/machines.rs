@@ -456,7 +456,11 @@ impl super::Area for Area {
                     let going = matches!(&**it, Ok(it) if it.goes());
                     self.follow(desk, going);
                 }
-                if what == What::Code && !std::mem::replace(&mut self.waits[What::Code as usize], true) {
+                let over = matches!(
+                    &heard,
+                    Some(Heard::CodeIs(Some(CodeState::Expired | CodeState::Closed | CodeState::Revoked)))
+                );
+                if what == What::Code && !over && !std::mem::replace(&mut self.waits[What::Code as usize], true) {
                     desk.later(TAKEN, Tag::Taken);
                 }
                 heard.into_iter().for_each(|it| desk.say(it));

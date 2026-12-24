@@ -8,7 +8,7 @@ use link::model::Trouble;
 use rune::{Cx, El, Tx, col, row, text};
 
 use super::look::{capital, sentence};
-use super::{State, act, busy, command, open};
+use super::{State, act, busy, command, joins, open};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
 use crate::icons;
@@ -28,6 +28,7 @@ pub(super) struct Mine {
     plan: Option<Plan>,
     /// The steps show what they run.
     commands: bool,
+    pub joins: joins::Mine,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,16 +38,22 @@ pub(super) enum View {
     Plan(Found),
     /// By its id.
     Run(String),
+    /// The command one joins with by itself; with a machine, what makes that one work again. `mac`: the agents' Mac.
+    Line { machine: Option<String>, mac: bool },
+    /// The digits the agents' Mac joins with.
+    Mac,
 }
 
 impl Mine {
     /// Another page: what was open on the one before goes, but not that a run was left.
     pub fn leave(&mut self) {
-        (self.view, self.ways, self.plan, self.commands) = (None, false, None, false);
+        self.ways = false;
+        self.goes(None);
     }
 
-    fn goes(&mut self, view: Option<View>) {
-        (self.view, self.plan, self.commands) = (view, None, false);
+    /// What was made to join with goes with its card.
+    pub fn goes(&mut self, view: Option<View>) {
+        (self.view, self.plan, self.commands, self.joins) = (view, None, false, Default::default());
     }
 
     /// The run that goes on, or the newest if it failed, so its Retry is a click away.
@@ -94,14 +101,19 @@ pub(super) fn start(s: &mut App, tx: &mut Tx) {
     tx.focus_when_shown(first, tx.by_keys());
 }
 
-/// What makes this machine work again: the steps for one the workspace reaches.
+/// What makes this machine work again: the steps for one the workspace reaches, else the command to run on it. The
+/// agents' Mac always joins by itself.
 pub(super) fn repair(s: &mut App, id: &str, tx: &mut Tx) {
+    if s.screens.machines.computer(id).is_some_and(|m| m.mac) {
+        return joins::opens_line(s, Some(id.into()), true, tx);
+    }
     let hosts = s.screens.machines.hosts.last.as_deref().unwrap_or_default();
     let host = hosts.iter().find(|h| h.machine == id && (h.from == From::Itself || h.host.is_some()));
     if let Some(host) = host {
         let host = Found { joined: true, ..host.clone() };
-        plans(s, host, tx);
+        return plans(s, host, tx);
     }
+    joins::opens_line(s, Some(id.into()), false, tx);
 }
 
 fn has_hosts(s: &App) -> bool {
@@ -150,6 +162,8 @@ pub(super) fn shown(s: &App, cx: &Cx<App>) -> Option<El> {
     Some(match mine.view.as_ref()? {
         View::Choose => choose(s, cx),
         View::Hosts => hosts(s, cx),
+        View::Line { machine, mac } => joins::line(s, cx, machine.as_deref(), *mac),
+        View::Mac => joins::code(s, cx),
         View::Plan(host) => planned(s, cx, host),
         View::Run(id) => match (mine.runs.as_ref(), mine.runs.iter().flatten().find(|r| r.id == *id)) {
             (_, Some(run)) => goes(s, cx, run),
@@ -192,7 +206,15 @@ fn choose(s: &App, cx: &Cx<App>) -> El {
         let row = setting(cx, "A machine the workspace can reach").hint("One the workspace can reach over SSH.");
         out = out.child(row.control(button));
     }
-    out.into()
+    let (other, hint) = match has_hosts(s) {
+        true => ("Any other machine", "Any computer that reaches the workspace, with one command in its terminal."),
+        false => ("Another machine", "One command to paste in its terminal. On fleetd cloud, machines join this way, not over SSH."),
+    };
+    let go = |s: &mut App, tx: &mut Tx| joins::opens_line(s, None, false, tx);
+    let button = kit::button(cx, "add.line", "Get the command…", Kind::Secondary, go).disabled(!able);
+    out = out.child(setting(cx, other).hint(hint).control(button));
+    let button = kit::button(cx, "add.mac", "Set up…", Kind::Secondary, joins::opens_mac).disabled(!able);
+    out.child(setting(cx, "A Mac for agents").hint("For iOS builds and simulators.").control(button)).into()
 }
 
 /// The machine the workspace itself runs on, where a command that lets it reach another one runs.

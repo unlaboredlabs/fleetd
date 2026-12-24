@@ -191,6 +191,11 @@ fn a_macs_code_is_asked_after_while_it_shows() {
     t.event(r#"{"type":"machine.online","machineId":"mac"}"#);
     assert_eq!(t.table.said.pop(), Some(Heard::Back("mac".into())));
     t.answer("mac_code_status", "{}");
+    while !t.table.later.is_empty() {
+        t.back();
+    }
+    t.answer("mac_code_status", r#"{"state":"closed"}"#);
+    assert!(t.table.later.is_empty(), "nothing more can come of it");
     t.ask(Ask::Show(Vec::new()));
     t.table.calls.clear();
     while !t.table.later.is_empty() {
