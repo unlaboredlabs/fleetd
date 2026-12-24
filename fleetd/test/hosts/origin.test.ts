@@ -394,6 +394,7 @@ test("local answers, unsupported methods and incomplete evidence never issue req
     () => c.commitPatchId(repo, head), () => c.checkAttempts(repo, head, name)]) await expect(f()).rejects.toThrow("Origin");
   expect(await c.closedBy(repo, 17)).toBeUndefined();
   expect(await c.pullEvents(repo, 17, 0)).toBeUndefined();
+  expect(await c.pushes(repo, "main")).toEqual({ pushes: [], more: false });
   expect(await c.headPush(repo, "main", head)).toBeUndefined();
   expect(await c.shaRuns(repo, head)).toEqual([]);
   expect(await c.shaRunEvents(repo, head)).toEqual([]);

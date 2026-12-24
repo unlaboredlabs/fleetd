@@ -175,7 +175,9 @@ export function originCode(api: Api, checks: HostChecks["checkRuns"]): HostCode 
       }
       return result;
     },
-    async headPush() { return undefined; }, // Only push events carry this.
+    // Only push events carry these.
+    async pushes() { return { pushes: [], more: false }; },
+    async headPush() { return undefined; },
     async pushedFiles(repo, base, head, before) {
       const from = before ?? (isSha(base) ? base : await tip(repo, base));
       const range = await walk(repo, from, head);
