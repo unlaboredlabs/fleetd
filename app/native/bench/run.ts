@@ -70,7 +70,7 @@ const environment = (extra: Record<string, string>) => {
 const sh = async (cmd: string[], env?: Record<string, string>) => {
   const run = Bun.spawn(cmd, { env: env ?? process.env, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
-  if (code !== 0) throw new Error(`${path.basename(cmd[0] ?? "")} ended ${String(code)}: ${err.trim().split("\n").at(-1) ?? ""}`);
+  if (code !== 0) throw new Error(`${path.basename(cmd[0] ?? "")} ended ${String(code)}: ${err.trim().split("\n").slice(-3).join(" | ")}`);
   return out;
 };
 
