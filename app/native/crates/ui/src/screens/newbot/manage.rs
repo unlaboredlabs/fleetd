@@ -9,7 +9,6 @@ use rune::{Cx, El, TextEdit, Tx, col, text};
 use super::discovery::problem;
 use super::{Prefill, ask, name_problem};
 use crate::State as App;
-use crate::icons;
 use crate::kit::field::field;
 use crate::kit::menu::{Item, item};
 use crate::kit::{self, Dialog, Kind, Toast};
@@ -91,22 +90,22 @@ pub fn archive(s: &mut App, bot: &BotId, away: bool) {
 
 /// The rows of a bot's menu, after its place in the list.
 pub fn items(s: &App, bot: &BotId) -> Vec<Item> {
-    let does = |words: &str, icon, run: fn(&mut App, &BotId)| {
+    let does = |words: &str, run: fn(&mut App, &BotId)| {
         let bot = bot.clone();
-        item(words, move |s, _| run(s, &bot)).icon(icon)
+        item(words, move |s, _| run(s, &bot))
     };
     let to_settings = |s: &mut App, bot: &BotId| settings::open_bot(s, bot.clone(), Page::Bot);
     let mut out: Vec<Item> = vec![
-        does("Rename…", &icons::PENCIL, rename).into(),
-        does("Open settings", &icons::SETTINGS, to_settings).into(),
-        does("Copy path", &icons::COPY, |s, bot| ask(s, Ask::Path(bot.clone()))).into(),
+        does("Rename…", rename).into(),
+        does("Open settings", to_settings).into(),
+        does("Copy path", |s, bot| ask(s, Ask::Path(bot.clone()))).into(),
         Item::Line,
-        does("Archive", &icons::ARCHIVE, |s, bot| archive(s, bot, true)).into(),
+        does("Archive", |s, bot| archive(s, bot, true)).into(),
     ];
     // Only an admin deletes a bot.
     if settings::admin(s) {
         out.push(Item::Line);
-        out.push(does("Delete…", &icons::TRASH_2, remove).danger().into());
+        out.push(does("Delete…", remove).danger().into());
     }
     out
 }
