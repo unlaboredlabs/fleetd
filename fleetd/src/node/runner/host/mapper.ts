@@ -17,7 +17,7 @@ import { headUtf16, tailUtf16 } from "../../util.ts";
 import { agentLike, missingInitCapabilities, SEND_NOW_CAPABILITY } from "./conformance.ts";
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
-import type { Assistant, Block, CommandLifecycle, ControlRequest, Input, Line, ResultLine, StreamEvent, System, User } from "./protocol.ts";
+import type { Assistant, Block, CommandLifecycle, ControlRequest, Input, Line, ResultLine, StreamEvent, System, Usage, User } from "./protocol.ts";
 import { SpanBuilder } from "./spans.ts";
 
 /** Turns what claude left behind into a failure (failure.ts `classify` in production). */
@@ -147,6 +147,7 @@ export class StreamMapper {
   #model: string | undefined;
   /** Latest cumulative `result.total_cost_usd` seen in this claude process, to compute per-run deltas. */
   #lastTotalCostUsd: number | undefined;
+  #lastTotalUsage: Usage | undefined;
 
   constructor(
     readonly sessionId: string,
@@ -636,7 +637,7 @@ export class StreamMapper {
     this.#usageDone = emptyUsage();
     this.#usageNow = emptyUsage();
     this.#usageLong = emptyUsage();
-    if (usage && tokensOf(usage) > 0) this.#usageAside = withUsage(usage, this.#usageAside);
+    if (usage && (tokensOf(usage) > 0 || usage.costUsd)) this.#usageAside = withUsage(usage, this.#usageAside);
   }
 
   /** A compaction failed is still sent past: it only saves tokens. One cut (a stop, an exit under way) ends its runs. */
@@ -812,10 +813,12 @@ export class StreamMapper {
     for (const run of joined) this.#endRun(run, outcome, undefined, [undefined, undefined], now, events);
   }
 
-  /** The turn's tokens and cost: every call it made (`run_usage`) where claude says so, else its main loop's. */
+  /** The turn's tokens and cost: every call it made where claude says so (`run_usage`, or what its running total grew
+   * by), else its main loop's. */
   #resultUsage(result: ResultLine): RunUsage | undefined {
     const costUsd = this.#runCostUsd(result);
-    const took = result.run_usage ?? result.usage;
+    const grew = this.#grewBy(result);
+    const took = result.run_usage ?? grew ?? result.usage;
     return took && {
       inputTokens: took.input_tokens,
       outputTokens: took.output_tokens,
@@ -823,6 +826,23 @@ export class StreamMapper {
       cacheCreationInputTokens: took.cache_creation_input_tokens,
       ...(costUsd !== undefined ? { costUsd } : {}),
     };
+  }
+
+  /** What the session's running total grew by since its last result. Unknown at a resumed process's first one, whose
+   * total holds earlier turns, and at one below the last, which started over. */
+  #grewBy(result: ResultLine): Usage | undefined {
+    const total = result.total_usage;
+    if (!total) return undefined;
+    const last = this.#lastTotalUsage ?? (this.resumed ? undefined : { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+    this.#lastTotalUsage = total;
+    if (!last) return undefined;
+    const grew: Usage = {
+      input_tokens: total.input_tokens - last.input_tokens,
+      output_tokens: total.output_tokens - last.output_tokens,
+      cache_read_input_tokens: total.cache_read_input_tokens - last.cache_read_input_tokens,
+      cache_creation_input_tokens: total.cache_creation_input_tokens - last.cache_creation_input_tokens,
+    };
+    return Object.values(grew).every((n) => n >= 0) ? grew : undefined;
   }
 
   /**

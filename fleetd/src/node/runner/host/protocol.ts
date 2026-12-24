@@ -87,6 +87,8 @@ export type ResultLine = {
   run_cost_usd?: number;
   /** The turn's tokens from the same map. `usage` counts only the main loop's calls: a compaction's are only here. */
   run_usage?: Usage;
+  /** The session's tokens so far, every call's, from `modelUsage`: a running total, as `total_cost_usd` is. */
+  total_usage?: Usage;
   user_message_uuid?: string;
   duration_ms?: number;
   duration_api_ms?: number;
@@ -165,7 +167,7 @@ function some<T extends Record<string, unknown>>(o: T): T {
   return o;
 }
 
-/** Sums the tokens across a per-model usage map (`model_usage_since_last_result`); undefined when it names none. */
+/** Sums the tokens across a per-model usage map (`model_usage_since_last_result`, `modelUsage`); undefined when it names none. */
 function sumTokens(v: unknown): Usage | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const total: Usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -305,6 +307,7 @@ function decodeValue(v: unknown): Line {
         total_cost_usd: opt(m.total_cost_usd, num),
         run_cost_usd: sumCostUsd(m.model_usage_since_last_result ?? m.modelUsageSinceLastResult),
         run_usage: sumTokens(m.model_usage_since_last_result ?? m.modelUsageSinceLastResult),
+        total_usage: sumTokens(m.modelUsage),
         user_message_uuid: opt(m.user_message_uuid, str),
         duration_ms: opt(m.duration_ms, uint),
         duration_api_ms: opt(m.duration_api_ms, uint),

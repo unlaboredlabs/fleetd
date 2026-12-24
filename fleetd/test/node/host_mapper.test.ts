@@ -422,3 +422,43 @@ test("a Claude run counts every call it made: its compaction's, a cold wake's be
   feed({ type: "command_lifecycle", command_uuid: "r2", state: "started" }, 13 * minute);
   expect(spanOf(result({ user_message_uuid: "r2", usage: mainLoop(3, 4, 50, 6) }, 14 * minute))).toMatchObject({ inputTokens: 3, runOutputTokens: 4, cacheReadTokens: 50, cacheWriteTokens: 6 });
 });
+
+test("a Claude without per-turn figures counts a cold wake's compaction by what its running totals grew, a resumed session's earlier turns aside", () => {
+  // Recorded in one session: a resumed process's first result, then its `/compact`, whose own `usage` is all zeroes.
+  const recorded = (name: string) => readFileSync(join(FIXTURES, `claude-2.1.302-${name}.jsonl`), "utf8").trim().split("\n")
+    .map((l) => (JSON.parse(l) as { msg: Record<string, unknown> }).msg).find((m) => m.type === "result")!;
+  const resume = recorded("resume");
+  const compacted = recorded("compact-manual");
+  const minute = 60_000;
+  const wake = (withTotals: boolean) => {
+    const given = (v: Record<string, unknown>) => (withTotals ? v : { ...v, modelUsage: undefined });
+    const mapper = new StreamMapper("old-1", () => undefined, () => {}, { ttlMs: 5 * minute, minTokens: 100_000 }, undefined, true);
+    const feed = (v: Record<string, unknown>, at: number) =>
+      mapper.feed(decode(v)!, nowAt(at)).events.flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).find((s) => s.kind === "run")?.extra;
+    const start = (uuid: string, at: number) => feed({ type: "command_lifecycle", command_uuid: uuid, state: "started" }, at);
+    mapper.send("r1", "first", "plain", nowAt(0));
+    start("r1", 0);
+    feed({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 150_000 } } } }, 1);
+    const first = feed(given({ ...resume, user_message_uuid: "r1" }), 2);
+    const [compact] = mapper.send("r2", "next", "plain", nowAt(6 * minute)) as { uuid: string }[];
+    start(compact!.uuid, 6 * minute);
+    feed(given({ ...compacted, user_message_uuid: compact!.uuid }), 7 * minute);
+    start("r2", 7 * minute);
+    // Its own turn: 3 in, 5 out, 7 read, 11 written.
+    const totals = (compacted.modelUsage as Record<string, Record<string, number>>)["claude-haiku-5-5"]!;
+    const grown = { ...totals, inputTokens: totals.inputTokens! + 3, outputTokens: totals.outputTokens! + 5, cacheReadInputTokens: totals.cacheReadInputTokens! + 7, cacheCreationInputTokens: totals.cacheCreationInputTokens! + 11 };
+    const usage = { input_tokens: 3, output_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 11 };
+    const next = feed(given({ ...resume, user_message_uuid: "r2", usage, modelUsage: { "claude-haiku-5-5": grown }, total_cost_usd: (compacted.total_cost_usd as number) + 0.001 }), 8 * minute);
+    return { first, next };
+  };
+  const { first, next } = wake(true);
+  expect(first).toMatchObject({ inputTokens: 2, runOutputTokens: 10, cacheReadTokens: 27_201, cacheWriteTokens: 74 });
+  expect(first?.costUsd).toBeUndefined();
+  // The compaction's 2 in, 178 out and 29,689 written, and its value.
+  expect(next).toMatchObject({ inputTokens: 5, runOutputTokens: 183, cacheReadTokens: 7, cacheWriteTokens: 29_700 });
+  expect(next?.costUsd).toBeCloseTo(0.007027, 9);
+  // Without running token totals its tokens aren't known, but its value still is.
+  const untold = wake(false).next;
+  expect(untold).toMatchObject({ inputTokens: 3, runOutputTokens: 5, cacheReadTokens: 7, cacheWriteTokens: 11 });
+  expect(untold?.costUsd).toBeCloseTo(0.007027, 9);
+});
