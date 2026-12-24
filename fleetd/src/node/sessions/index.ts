@@ -636,7 +636,7 @@ export class SessionService {
   #reaper: ReturnType<typeof setInterval> | undefined;
   #warmPruner: ReturnType<typeof setInterval> | undefined;
   #autoPusher: ReturnType<typeof setInterval> | undefined;
-  #pushing = new Set<string>();
+  #pushing = new Map<string, Promise<void>>();
   /** Called for each step stored as completed or failed (node.area("items")). */
   onItemEnded: ((sessionId: string, item: ThreadItem) => void) | undefined;
   monitorRelay?: Pick<LeadRelay, "call">;
@@ -1537,9 +1537,15 @@ export class SessionService {
         if (call.pushed) {
           const { workspaceRoot, cwd, branch } = row.local;
           if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
+          // The PR tool requires this proof before opening a PR on GitCafe or Origin.
+          // Finish any earlier push and stop future ticks before handing it the head.
           const pushed = row.local.hosted || hasBox(c.sessionId)
             ? await boxPushedHead(c.sessionId, branch)
             : await worktree.pushedHead(workspaceRoot, cwd, branch);
+          if (pushed?.branch === branch) {
+            this.update(c.sessionId, change => { change.row.local.stopAutoPush = true; });
+            await this.#pushing.get(c.sessionId);
+          }
           return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
         }
         const live = existsSync(row.local.cwd);
@@ -2109,6 +2115,7 @@ export class SessionService {
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
         ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
+        ...(ws.type === "worktree" && (ws.stopAutoPush || taken?.local.stopAutoPush) ? { stopAutoPush: true } : {}),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",
@@ -3258,7 +3265,10 @@ exec /bin/sh "$@"
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;
     // A writer's commits name its task, so its work merged by hand is found from git alone, and it pushes only a tree
     // its repo's pre-push check passed on.
-    if (role === "worker" && row.local.branch) env[WRITER_ENV] = "1";
+    if (role === "worker" && row.local.branch) {
+      env[WRITER_ENV] = "1";
+      env.FLEETD_WRITER_CWD = row.local.cwd;
+    }
     const task = row.local.branch ? hooks.branchTask(row.local.branch) : undefined;
     if (task && existsSync(row.local.cwd)) {
       try {
@@ -5271,8 +5281,7 @@ exec /bin/sh "$@"
     }
     const { cwd, branch } = row.local;
     if (!branch) return;
-    this.#pushing.add(id);
-    void (async () => {
+    const pushing = (async () => {
       if (hasBox(id)) {
         const readyBefore = await boxReadyToPush(id, branch);
         if (!readyBefore) {
@@ -5282,7 +5291,8 @@ exec /bin/sh "$@"
         await checkpoint(id);
         if (!(await boxReadyToPush(id, branch))) return;
       }
-      const outcome = await pushTaskBranch(cwd, branch, row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined);
+      const token = row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined;
+      const outcome = this.store.session(id)?.local.stopAutoPush ? "skipped" : await pushTaskBranch(cwd, branch, token, row.local.gitTools);
       if (opts?.fromTurnEnd || outcome === "pushed") await this.#rememberPush(id, row.local.workspaceRoot, cwd, branch);
       if (outcome === "pushed") {
         console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${branch}"}`);
@@ -5292,9 +5302,10 @@ exec /bin/sh "$@"
       .finally(() => {
         this.#pushing.delete(id);
       });
+    this.#pushing.set(id, pushing);
   }
 
-  /** Pushes unpushed commits on each live writer's own task branch so a machine dropping loses none of them. */
+  /** Back up each live writer's commits until its branch has a PR. */
   async #autoPush(): Promise<void> {
     if (this.#stopping || !this.#subscribed) return;
     for (const id of this.#live.keys()) {

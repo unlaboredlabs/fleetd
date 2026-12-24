@@ -344,7 +344,7 @@ export async function canPushFromBox(
     `branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)`,
     `[ "$branch" = ${q(o.branch)} ]`,
     `g=$(git rev-parse --absolute-git-dir)`,
-    `[ ! -e "$g/rebase-merge" ] && [ ! -e "$g/rebase-apply" ] && [ ! -e "$g/MERGE_HEAD" ] && [ ! -e "$g/CHERRY_PICK_HEAD" ]`,
+    `[ ! -e "$g/fleetd-pr" ] && [ ! -e "$g/rebase-merge" ] && [ ! -e "$g/rebase-apply" ] && [ ! -e "$g/MERGE_HEAD" ] && [ ! -e "$g/CHERRY_PICK_HEAD" ]`,
   ].join("\n");
   try {
     await sh(box, "checking the box's branch", script, o.env);

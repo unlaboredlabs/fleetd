@@ -74,6 +74,8 @@ import { parkedOf as parkedOfEvent } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";
 import { GhError } from "../train/github.ts";
+import { agentRepo } from "../../shared/git_agent.ts";
+import * as repos from "../repos/store.ts";
 import { parseRepo, hostOf } from "../../shared/git_host.ts";
 import { type HostApi, hostApi, type Hosts } from "../train/host_api.ts";
 import type { MergeReads } from "./ci_wait.ts";
@@ -342,6 +344,16 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             const parsed = parsePrUrl(pr);
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
+        }
+        // A moved GitCafe or Origin writer cannot read PRs with its contents-only token.
+        // On these hosts the hub also handles every writer's request to open one.
+        if (workspace?.type === "worktree" && request.gitTools) {
+          workspace.stopAutoPush = true;
+          try {
+            const repo = agentRepo(repos.of(hub.db.conn, request.projectRef), request);
+            const train = hooks().train;
+            if (repo && train) workspace.stopAutoPush = (await taskHost(train, repo).pullsFor(repo, workspace.branch, "all")).length > 0;
+          } catch { /* no answer, no automatic push */ }
         }
         if (assigned && (workspace?.type !== "detached" || workspace.head !== assigned.headSha)) {
           throw new PortError(false, "This review requires a detached checkout of the assigned PR head.");

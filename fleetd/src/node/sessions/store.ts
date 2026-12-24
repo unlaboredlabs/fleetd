@@ -66,6 +66,7 @@ export type SessionLocal = {
   workspaceRoot: string;
   baseRef?: string;
   branch?: string;
+  stopAutoPush?: boolean;
   pushedHead?: string;
   pushedBranch?: string;
   restoreBranch?: string;

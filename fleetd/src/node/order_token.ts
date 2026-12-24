@@ -41,7 +41,7 @@ const quoted = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 /** What the agent reads when its order holds a placeholder GitHub refuses. */
 export const UNRENEWED_LINE =
   "fleetd: this order's GitHub token ended or never came, and the workspace couldn't renew it just now, so GitHub refuses " +
-  "GH_TOKEN (\"Invalid username or token\"). Your work is safe: keep it committed, go on with what doesn't need GitHub, " +
+  "GH_TOKEN (\"Invalid username or token\"). Keep your work committed locally, go on with what doesn't need GitHub, " +
   "and push again in a few minutes; if it still fails, tell your lead.";
 export const BLOCKED_LINE =
   "fleetd: the GitHub connection of the person who started this order was taken back, so GitHub refuses GH_TOKEN. " +
@@ -80,6 +80,32 @@ if [ -n "$address" ]; then
 fi
 `;
 }
+
+// Stop even while gh is opening the PR, before the host's listing catches up. The
+// writer's worktree is fixed even for gh -R from elsewhere or with an explicit --head.
+const openingPr = `opening_pr() {
+  [ "\${FLEETD_WRITER:-}" = 1 ] || return 1
+  for command in pr create; do
+    while [ "$#" -gt 0 ]; do
+      case "$1" in -R|--repo) shift 2 ;; --repo=*|-R?*) shift ;; *) break ;; esac
+    done
+    [ "$1" = "$command" ] || return 1
+    shift
+  done
+  for arg do case "$arg" in --help|-h|--dry-run) return 1 ;; esac; done
+  return 0
+}
+if opening_pr "$@"; then
+  dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
+  mkdir -p "$dir/fleetd-pr" || exit 1
+  mark=$(mktemp "$dir/fleetd-pr/open.XXXXXX") || exit 1
+  "$real" "$@" && exit 0
+  status=$?
+  rm -f "$mark"
+  rmdir "$dir/fleetd-pr" 2>/dev/null || true
+  exit "$status"
+fi
+`;
 
 /** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH outside its folder that isn't a
  * fleetd wrapper, run with the order's `GH_TOKEN` as it is now, renewed first through `fleetd` (`exe`, its argv) when
@@ -135,7 +161,7 @@ case "\${GH_TOKEN:-}" in
     fi
     ;;
 esac
-${name === "git" ? hostToken(addresses) : ""}exec "$real" "$@"
+${name === "git" ? hostToken(addresses) : openingPr}exec "$real" "$@"
 `;
 }
 
