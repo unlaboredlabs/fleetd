@@ -1,6 +1,7 @@
 //! Beside the chat: agents and orders at work, and the tabs that others fill.
 
 pub mod steps;
+pub mod words;
 
 use link::calls::agents::Heard;
 use rune::{Cx, El};
@@ -14,8 +15,7 @@ pub struct State {}
 impl Part for State {}
 
 /// What the link says.
-pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
+pub(crate) fn heard(_: &mut App, _: Heard) {
 }
 
 /// Whose folder draws it is in brackets.
