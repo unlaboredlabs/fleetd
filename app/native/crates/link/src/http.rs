@@ -63,11 +63,11 @@ pub fn ask(
     loop {
         sent += stream.write(&request[sent..])?;
         let open = stream.read(&mut buf)?;
-        if !buf.is_empty() {
-            if let Some((head, at)) = head(&buf)? {
-                buf.drain(..at);
-                return Ok(Some((head, buf)));
-            }
+        if !buf.is_empty()
+            && let Some((head, at)) = head(&buf)?
+        {
+            buf.drain(..at);
+            return Ok(Some((head, buf)));
         }
         if !open {
             return Err(NetError::Reset);

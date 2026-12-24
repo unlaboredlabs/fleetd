@@ -361,15 +361,16 @@ pub fn dial(
     let mut last = NetError::NotFound;
     let mut next_at = Instant::now();
     loop {
-        if (trying.is_empty() || Instant::now() >= next_at) && !addrs.is_empty() {
-            if let Some(addr) = addrs.pop_front() {
-                match begin(addr) {
-                    Ok(fd) => trying.push(fd),
-                    Err(e) => last = io::Error::from(e).into(),
-                }
-                next_at = Instant::now() + STAGGER;
-                continue;
+        if (trying.is_empty() || Instant::now() >= next_at)
+            && !addrs.is_empty()
+            && let Some(addr) = addrs.pop_front()
+        {
+            match begin(addr) {
+                Ok(fd) => trying.push(fd),
+                Err(e) => last = io::Error::from(e).into(),
             }
+            next_at = Instant::now() + STAGGER;
+            continue;
         }
         if trying.is_empty() {
             return Err(last);

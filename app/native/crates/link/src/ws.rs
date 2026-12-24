@@ -49,7 +49,7 @@ impl Reader {
     }
 
     /// The next whole message or control frame; `Ok(None)` when more has to come first.
-    pub fn next(&mut self) -> Result<Option<Got<'_>>, &'static str> {
+    pub fn take(&mut self) -> Result<Option<Got<'_>>, &'static str> {
         loop {
             let Some((head, len)) = header(&self.buf[self.at..])? else {
                 return Ok(self.tidy());
@@ -357,7 +357,7 @@ mod tests {
         let (mut r, mut got, mut pings, mut closed) = (Reader::default(), Vec::new(), 0, None);
         for piece in wire.chunks(4093) {
             r.buf.extend_from_slice(piece);
-            while let Some(g) = r.next().unwrap() {
+            while let Some(g) = r.take().unwrap() {
                 match g {
                     Got::Text(t) => got.push(String::from_utf8(t.to_vec()).unwrap()),
                     Got::Ping(b) => pings += b.len(),
@@ -394,7 +394,7 @@ mod tests {
                 buf: bad.clone(),
                 ..Reader::default()
             };
-            assert!(r.next().is_err(), "{bad:?}");
+            assert!(r.take().is_err(), "{bad:?}");
         }
     }
 
