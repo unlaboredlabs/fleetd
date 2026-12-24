@@ -395,6 +395,31 @@ test("a connection that dropped mid-frame doesn't swallow the next one's first c
   expect(chrome.seen.map((s) => s.method)).toEqual(["Browser.getVersion"]);
 });
 
+test.each(["a clean browser", "a normal browser"])("%s stays one with its next holder: only a clean one never asks for the bot's sign-ins nor saves any", async (which) => {
+  const clean = which === "a clean browser";
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const { store } = memoryStore();
+  const answers = { browser_signins_get: { sealTo: Buffer.alloc(32, 9).toString("base64"), epoch: 0 } };
+  const first = cloudBroker(box, chrome.port, store, KEY, answers);
+  const started = await first.broker.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start", purpose: "a second person", clean } as never });
+  expect(started.clean).toBe(clean ? true : undefined);
+  // The computer driving it goes: the snapshot, sealed as JSON meanwhile, is all the next has of it.
+  const snapshot = JSON.parse(JSON.stringify(first.broker.snapshot(THREAD))) as BrowserSnapshot;
+  // A holder from before clean browsers takes a 1 alone: it refuses a clean one rather than save it as the bot's.
+  expect(snapshot.v).toBe(clean ? 2 : 1);
+  first.broker.letGo();
+  const second = cloudBroker(box, chrome.port, store, KEY, answers);
+  expect(await second.broker.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
+  // It is handed on once more, still what it was.
+  expect(second.broker.snapshot(THREAD)!.v).toBe(snapshot.v);
+  await second.broker.housekeep(Date.now() + 6 * 60_000);
+  const ended = await second.broker.call(THREAD, { id: "2", cwd: "/", call: { op: "session_end" } as never });
+  const asked = [first, second].map((h) => h.calls.filter((c) => c.op.startsWith("browser_signins_")).length > 0);
+  expect(asked).toEqual([!clean, !clean]);
+  if (clean) expect(ended.signins).toBe("Its sign-ins were not saved: it started without them: you asked for a clean browser.");
+});
+
 test("a hosted browser starts a new video even after setup takes time, and only the next holder continues it", async () => {
   const clock = spyOn(Session.prototype, "offsetMs").mockReturnValue(103);
   cleanups.push(() => void clock.mockRestore());

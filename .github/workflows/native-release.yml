@@ -174,8 +174,10 @@ jobs:
           app/native/release/feed.sh "$VERSION" out "$key"
       - name: Publish
         run: |
+          # Its tag only names the release, so it goes on main's newest commit: GitHub can refuse one at this run's once
+          # main has moved on (.github/release/overtaken.sh).
           gh release view native > /dev/null 2>&1 ||
-            gh release create native --target "$GITHUB_SHA" --prerelease --latest=false --title "fleetd native" \
+            gh release create native --prerelease --latest=false --title "fleetd native" \
               --notes "An experimental fleetd desktop app. It installs beside the fleetd app and updates itself."
           gh release upload native out/fleetd-native-* --clobber
           gh release upload native out/latest --clobber
