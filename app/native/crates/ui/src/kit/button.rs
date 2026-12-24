@@ -127,7 +127,12 @@ impl Button {
         }
         let mut el = row().center().gap(8.0);
         if let Some(i) = self.icon {
-            el = el.child(icon(i, 14.0, color));
+            let mark = icon(i, 14.0, color);
+            el = el.child(if self.kind == Kind::Quiet && !off {
+                mark.group_color(t.text)
+            } else {
+                mark
+            });
         }
         el = el
             .child(label)

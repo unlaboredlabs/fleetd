@@ -171,7 +171,7 @@ pub const ENTER: Curve = Curve::tween(0.1, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 /// What travels: a row to its new place, a fold.
 pub const TRAVEL: Spring = Spring::from_response(0.36, 1.0);
 
-/// How a menu, a popover or a dialog comes and goes: from a hair smaller, and away with a short fade.
+/// How a menu, a popover or a dialog comes: from a hair smaller. It is gone at once.
 pub fn pop(still: bool) -> Transition {
     Transition {
         insertion: Effect {
@@ -180,10 +180,7 @@ pub fn pop(still: bool) -> Transition {
             ..Effect::IDENTITY
         },
         removal: Effect::opacity(0.0),
-        springs: SpringPair::new(
-            Spring::from_response(0.14, 1.0),
-            Spring::from_response(0.1, 1.0),
-        ),
+        springs: SpringPair::new(Spring::from_response(0.14, 1.0), Spring::NONE),
         ..Transition::identity()
     }
 }

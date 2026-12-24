@@ -186,7 +186,7 @@ pub(super) fn card_of(s: &App, cx: &Cx<App>) -> Option<El> {
         it.open = !it.open;
     };
     let label = if open { "Close" } else { "Import…" };
-    let button = kit::button(cx, "import.open", label, if open { Kind::Quiet } else { Kind::Secondary }, press).build();
+    let button = kit::button(cx, "import.open", label, if open { Kind::Ghost } else { Kind::Secondary }, press).build();
     let hint = "Bring what another AI assistant knows about you, so you don't teach it all again.";
     let mut row = setting(cx, "Import from another assistant").hint(hint).control(button.expanded(open));
     if let (false, Some(Went::In(done))) = (open, &it.went) {

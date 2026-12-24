@@ -194,11 +194,13 @@ pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> 
             .h(28.0)
             .px(12.0)
             .gap(8.0)
+            .shrink()
             .min_w(0.0)
             .role("status")
             .label(label)
             .child(
                 row()
+                    .shrink()
                     .min_w(0.0)
                     .gap(4.0)
                     .child(

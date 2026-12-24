@@ -206,7 +206,7 @@ fn form(s: &App, cx: &Cx<App>, on: &On) -> El {
         *self::mine(s) = State::default();
         s.screens.models.failed.clear();
     };
-    let cancel = kit::button(cx, "ai.preset.cancel", "Cancel", Kind::Quiet, close).disabled(busy);
+    let cancel = kit::button(cx, "ai.preset.cancel", "Cancel", Kind::Ghost, close).disabled(busy);
     out.child(El::from(send)).child(El::from(cancel))
 }
 
@@ -278,8 +278,8 @@ pub fn card(s: &App, cx: &mut Cx<App>) -> Card {
         let name = p.name.clone();
         let rename = move |s: &mut App| start(s, renames.clone());
         let delete = move |s: &mut App| act(s, Act::DeletePreset(name.clone()));
-        let rename = kit::button(cx, format!("{key}.rename"), "Rename", Kind::Quiet, rename);
-        let delete = kit::button(cx, format!("{key}.delete"), "Delete", Kind::Quiet, delete);
+        let rename = kit::button(cx, format!("{key}.rename"), "Rename", Kind::Ghost, rename);
+        let delete = kit::button(cx, format!("{key}.delete"), "Delete", Kind::Ghost, delete);
         row.control(rename.disabled(off))
             .control(delete.disabled(off))
             .into()

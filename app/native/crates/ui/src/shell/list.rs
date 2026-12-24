@@ -501,7 +501,8 @@ fn section_name(sections: &[Section], id: &str) -> String {
 fn acts(el: El, b: &Bot, at: [f32; 2]) -> El {
     let (id, title) = (b.id.clone(), b.title.clone());
     let open = b.id.clone();
-    let el = grab(el, What::Bot(b.id.clone()), at, move |s, _| {
+    let el = grab(el, What::Bot(b.id.clone()), at, move |s, tx| {
+        tx.instant();
         s.open_chat(open.clone(), None);
     });
     let el = match b.pin {
@@ -580,7 +581,13 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
     let (open, pin, hide) = (id.clone(), id.clone(), id.clone());
     let mut out = Vec::new();
     if s.screen != Screen::Chat || s.open.as_ref() != Some(id) {
-        out.push(item("Open", move |s, _| s.open_chat(open.clone(), None)).into());
+        out.push(
+            item("Open", move |s, tx| {
+                tx.instant();
+                s.open_chat(open.clone(), None);
+            })
+            .into(),
+        );
     }
     let hidden = mine == HIDDEN;
     if !hidden {

@@ -29,7 +29,7 @@ pub(crate) fn top(
         .px(12.0)
         .gap(8.0)
         .items_center();
-    if s.shell.closed {
+    if s.shell.closed() {
         let left = cx.chrome_insets().leading;
         let show = icon_button(
             cx,
@@ -37,7 +37,7 @@ pub(crate) fn top(
             &icons::PANEL_LEFT,
             "Show the sidebar",
             32.0,
-            |s: &mut App, _: &mut Tx| s.shell.closed = false,
+            |s: &mut App, _: &mut Tx| s.shell.close(false),
         );
         bar = bar.pl(left.max(12.0)).child(show.help("Show the sidebar"));
     }
@@ -50,7 +50,7 @@ pub(crate) fn top(
         .level(1)
         .pl(12.0);
     // Cut to a letter or two they say nothing, so a narrow page goes without.
-    let page = cx.window_size().0 - if s.shell.closed { 0.0 } else { s.shell.width };
+    let page = cx.window_size().0 - s.shell.room();
     let about = (page >= 680.0).then(|| about.to_string());
     bar.children(back)
         .child(if short {

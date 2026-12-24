@@ -125,7 +125,7 @@ pub(crate) fn card(s: &App, t: &'static Theme, f: &File, id: &str, still: bool) 
     if let Some(way) = way {
         let id = file.id;
         let stop = move |s: &mut App, _: &mut Tx| s.send(Ask::Cancel(id.clone()).into());
-        let stop = Button::new(t, still, format!("cancel.{key}"), "Cancel", Kind::Quiet, stop);
+        let stop = Button::new(t, still, format!("cancel.{key}"), "Cancel", Kind::Ghost, stop);
         let track = (way.total > 0).then(|| track(t, &f.name, way, still));
         return card.child(acts.child(stop.build())).children(track);
     }

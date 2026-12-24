@@ -421,7 +421,7 @@ fn accounts(s: &App, id: &str) -> Option<String> {
 // ---- Dialogs ----
 
 fn cancel(cx: &Cx<App>) -> El {
-    kit::button(cx, "admin.cancel", "Cancel", Kind::Quiet, shut).build()
+    kit::button(cx, "admin.cancel", "Cancel", Kind::Ghost, shut).build()
 }
 
 /// Someone the open dialog is about; none once they are gone, and the dialog with them.
@@ -641,7 +641,7 @@ pub(super) fn emailing(s: &App, cx: &Cx<App>, admin: bool, sent: Option<&str>) -
     let yes = kit::button(cx, "admin.send", label, Kind::Primary, send);
     let words = "fleetd emails them an invite. They join by signing in with that address; it works for 7 days.";
     let close = match sent {
-        Some(_) => kit::button(cx, "admin.cancel", "Done", Kind::Quiet, shut).build(),
+        Some(_) => kit::button(cx, "admin.cancel", "Done", Kind::Ghost, shut).build(),
         None => cancel(cx),
     };
     let d = Dialog {

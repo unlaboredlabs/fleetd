@@ -451,7 +451,7 @@ fn loading(t: &Theme, wide: f32) -> El {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let page = &s.screens.factory;
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let window = cx.window_size().0;
     let wide = (window - side - 48.0).clamp(280.0, WIDEST);
     let answer = page.want.as_ref().and_then(|w| page.answers.get(w));
