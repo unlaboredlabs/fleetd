@@ -1,6 +1,7 @@
 //! The program: windows, menus, wiring. Each other concern is a file of its own, with one line in `main`.
 
-#![forbid(unsafe_code)]
+// One file may: the handler that writes down a crash in a driver or a system library (crash/signal.rs).
+#![deny(unsafe_code)]
 
 mod crash;
 mod desktop;

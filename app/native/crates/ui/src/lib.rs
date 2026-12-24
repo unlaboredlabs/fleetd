@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod commands;
 pub mod screens;
 mod state;
 
