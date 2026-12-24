@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use crate::model::Trouble;
 
 /// Linux terminals, most general first, with what comes before the command to run.
+#[cfg(not(target_os = "macos"))]
 const TERMINALS: [(&str, &str); 8] = [
     ("x-terminal-emulator", "-e"),
     ("gnome-terminal", "--"),

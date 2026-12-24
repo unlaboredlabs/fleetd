@@ -184,6 +184,12 @@ pub fn message(
     } else {
         out.by = m.by.clone();
     }
+    if out.streaming {
+        out.author = Author::Lead;
+        out.id = m.id;
+        out.text = m.text;
+        return out;
+    }
     out.author = match m.author {
         Who::Lead => Author::Lead,
         Who::Human => Author::Human,

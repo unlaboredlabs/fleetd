@@ -93,6 +93,7 @@ pub struct Message {
     pub by: Option<String>,
     /// One bot's lead writing to another's.
     pub relay: Option<Relay>,
+    /// Empty when `parts` hold the words.
     pub text: String,
     /// The lead's bubbles, in order, each with its own words; empty is one bubble of `text`.
     pub parts: Vec<Part>,
@@ -101,7 +102,7 @@ pub struct Message {
     pub took: i64,
     /// The bubble a person's message answers.
     pub reply_to: Option<Quote>,
-    /// The lead is still writing it: `Event::Delta` appends to `text` until a `Message` with `false` replaces it.
+    /// The lead is still writing it, all of it in `text`: `Event::Delta` appends to `text` until a `Message` with `false` replaces it.
     pub streaming: bool,
     /// It was stopped before its end.
     pub stopped: bool,
@@ -149,7 +150,7 @@ pub struct Quote {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Part {
-    /// Its words: Markdown, or the source of `block` for one this build can't draw.
+    /// Its words: Markdown, or what a block says that this build can't draw; empty beside a `block`.
     pub text: String,
     pub block: Option<Block>,
     pub answers: Option<Quote>,
@@ -402,6 +403,43 @@ pub struct Machine {
     pub agents_mac: bool,
 }
 
+/// A piece of work of a bot, as its card has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Order {
+    pub id: String,
+    pub title: String,
+    /// The hub's words: where it stands, and more on it.
+    pub phase: String,
+    pub detail: String,
+    pub settled: u32,
+    pub total: u32,
+    /// What waits on the person.
+    pub needs_you: u32,
+    pub updated: i64,
+    pub prs: Vec<Pr>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Agent {
+    pub id: String,
+    pub title: String,
+    pub role: String,
+    pub status: String,
+    pub reason: String,
+    pub model: String,
+    pub started: i64,
+    /// Its order's id; empty for one of none.
+    pub order: String,
+    pub pr: Option<Pr>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pr {
+    pub number: u64,
+    pub state: String,
+    pub url: String,
+}
+
 /// link → app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -430,7 +468,7 @@ pub enum Event {
         phase: String,
         percent: Option<f64>,
     },
-    /// Worth a notification.
+    /// Worth a notification; whether and when it shows is the app's.
     Alert(Alert),
     /// When notifications are quiet, from and to.
     Quiet(Vec<(i64, i64)>),
@@ -446,13 +484,20 @@ pub enum Event {
     Bots(Vec<Bot>),
     /// The chat to show at start: the one that was open. Its `Page` follows.
     Opened(BotId),
-    /// Messages of `bot`, oldest first, to merge by `seq`. `more`: older ones exist before the first.
+    /// Messages of `bot`, oldest first, to merge by `seq`; one already there may be left out, so it can be empty.
+    /// `more`: older ones exist before the first that is held.
     Page {
         bot: BotId,
         messages: Vec<Message>,
         more: bool,
     },
-    /// One message, new or changed.
+    /// These are no longer in the chat.
+    Gone {
+        bot: BotId,
+        seqs: Vec<u64>,
+    },
+    /// One message, new or changed. One sent from here comes at once with a `seq` of 0 and its `client_id`, stays at
+    /// the chat's end (with `failed` when it didn't go), and is replaced by the hub's, which has the same `client_id`.
     Message {
         bot: BotId,
         message: Box<Message>,
@@ -463,7 +508,18 @@ pub enum Event {
         id: String,
         append: String,
     },
-    /// An image's bytes as the hub stores them (PNG, JPEG, WebP).
+    /// What a bot works on, the answer to `Command::Work`.
+    Work {
+        bot: BotId,
+        orders: Vec<Order>,
+        agents: Vec<Agent>,
+    },
+    /// A file the person saved is at its place, or why not.
+    Saved {
+        attachment: String,
+        result: Result<(), String>,
+    },
+    /// An image's bytes as the hub stores them (PNG, JPEG, WebP); none when it has none by that name.
     Image {
         attachment: String,
         bytes: Vec<u8>,
@@ -512,7 +568,8 @@ pub enum Command {
     },
     /// Not me: end the sign-in that has arrived.
     SignInDrop,
-    /// Out of the workspace on show: its key given back, its store wiped.
+    /// Out of the workspace on show: its key given back, its store wiped. For one of the cloud account's, out of the
+    /// account, and so out of all of its workspaces.
     SignOut,
     /// The same with nothing said to the hub, for one that refused the key or is gone.
     Forget,
@@ -539,7 +596,7 @@ pub enum Command {
         bot: BotId,
         before: u64,
     },
-    /// `client_id` is made by the app, once per message, so a retry never sends twice.
+    /// `client_id` is made by the app, once per message; the same one again is a retry, and never sends twice.
     Send {
         bot: BotId,
         client_id: String,
@@ -547,7 +604,23 @@ pub enum Command {
         reply_to: Option<Quote>,
         files: Vec<Upload>,
     },
+    /// Not to be sent after all: a message that has not reached the hub.
+    Discard {
+        bot: BotId,
+        client_id: String,
+    },
+    /// Read what a bot works on; `Event::Work` answers.
+    Work(BotId),
+    /// The window came to the front: is the link still good?
+    Front,
+    /// Write a file of a chat to `to`.
+    Save {
+        bot: BotId,
+        attachment: String,
+        to: std::path::PathBuf,
+    },
     Card(approvals::Act),
+    /// A picture to draw: an attachment of the open chat, or a bot's or person's `picture`.
     Image {
         attachment: String,
     },
