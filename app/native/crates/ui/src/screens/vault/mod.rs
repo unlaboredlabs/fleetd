@@ -14,7 +14,7 @@ impl Part for State {}
 
 /// What the link says.
 pub(crate) fn heard(_: &mut App, heard: Heard) {
-    match heard {}
+    let _ = heard;
 }
 
 /// The workspace’s.
