@@ -110,6 +110,15 @@ impl State {
         self.adding
     }
 
+    /// What was sent didn't work: back to the code or the key, whichever button or key sent it. A form that was never
+    /// whole keeps the caret where the person has to go on.
+    pub(super) fn refocus(&self, tx: &mut Tx) {
+        if self.form.missing().is_none() {
+            let field = if self.form.use_key { Field::Key } else { Field::Code };
+            tx.focus(field.key(), true);
+        }
+    }
+
     /// A fresh form; what the link said about this computer and this build stays.
     fn reopen(&mut self, how: Open) {
         self.form = Form::open(how);

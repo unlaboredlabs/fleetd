@@ -71,7 +71,10 @@ pub fn failure(cx: &Cx<State>, trouble: &Trouble) -> El {
         .w_full()
         .role("alert")
         // It comes under what was pressed, which at the smallest window is below the edge.
-        .on_mount(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("failure"))
+        .on_mount(|s: &mut State, tx: &mut Tx| {
+            tx.scroll_into_view("failure");
+            s.screens.signin.refocus(tx);
+        })
         .child(col().w(2.0).radius(1.0).fill(t.border))
         .child(
             col()
