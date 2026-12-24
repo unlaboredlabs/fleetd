@@ -62,7 +62,7 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
             let named = (!title.is_empty()).then(|| head(t, title, count));
             card(t)
                 .children(named)
-                .child(prose::table(ink, id, &head_, &body, &right))
+                .child(prose::table(ink, id, &head_, &body, &right, theme::sm()))
         }
         Block::Chart { kind, title, unit, x, series, stacked, horizontal } => {
             let c = Chart {
