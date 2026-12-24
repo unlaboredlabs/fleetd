@@ -28,6 +28,8 @@ function setup({ own = false, sims }: { own?: boolean; sims?: number | null } = 
   const macHome = tempHome();
   const secret = crypto.getRandomValues(new Uint8Array(32));
   const host = new Host(join(macHome.dir, "mac"), new NodeBoxKey(secret));
+  // The stand-in Mac's disk has room, whatever this machine's has: temp files may be in a memory smaller than the floor.
+  host.freeBytes = () => 100e9;
   if (own) host.own = "devbox";
   const agent = testNode("devbox");
   const caller = { machineId: "devbox", projectId: "p1", taskId: "T7", threadId: "t1" };
