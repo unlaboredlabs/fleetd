@@ -6,8 +6,9 @@
 // - a text field the person typed into still holds text (an input, a textarea, a contenteditable): it lets go once it
 //   is empty, its form is submitted, or it leaves the page. A search box doesn't count, nor a field marked
 //   `data-kept-on-reload`, whose words the page keeps itself (the chat composer's, chat/drafts.ts);
-// - a part of the page says so (`holdOnReload`): a chat draft's files, a message waiting on its upload, a Settings
-//   draft kept while its page is closed.
+// - a file window the page opened (an <input type=file>) is up, until a file is picked or it is cancelled;
+// - a part of the page says so (`holdOnReload`): a chat draft's file still on its way up, a message waiting on its
+//   upload, a report something was entered into, a Settings draft kept while its page is closed.
 const holds = new Set<() => boolean>();
 
 /** `holding` says, when asked, whether its part of the window holds anything now. */
@@ -27,7 +28,13 @@ const textOf = (el: HTMLElement): string => (el instanceof HTMLInputElement || e
 /** The fields typed into since they were last empty, submitted or on the page. */
 const typed = new Set<HTMLElement>();
 
+/** The file inputs whose file window is up. */
+const picking = new Set<HTMLInputElement>();
+const isFileInput = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "file";
+
 if (typeof document !== "undefined") {
+  document.addEventListener("click", (e) => void (isFileInput(e.target) && picking.add(e.target)), true);
+  for (const answered of ["change", "cancel"]) document.addEventListener(answered, (e) => void (isFileInput(e.target) && picking.delete(e.target)), true);
   document.addEventListener(
     "input",
     (e) => {
@@ -52,10 +59,15 @@ const typedHolds = (): boolean => {
   return typed.size > 0;
 };
 
+const picksFile = (): boolean => {
+  for (const el of picking) if (!el.isConnected) picking.delete(el);
+  return picking.size > 0;
+};
+
 const dialogOpen = (): boolean => typeof document !== "undefined" && document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]') !== null;
 
 /** Whether any part of the window holds what a reload would lose. */
-export const heldOnReload = (): boolean => dialogOpen() || typedHolds() || [...holds].some((holding) => holding());
+export const heldOnReload = (): boolean => dialogOpen() || picksFile() || typedHolds() || [...holds].some((holding) => holding());
 
 // For the desktop app's main process, which asks the page by executeJavaScript: no preload, no IPC channel.
 (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload = heldOnReload;

@@ -3,12 +3,13 @@ import "./debug-guard";
 import { existsSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray } from "electron";
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
 import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
 import { offerMoveToApplications } from "./moveToApplications";
+import { dialogUp, showMessageBox } from "./dialogs";
 import { macDeps, tidyDuplicate } from "./duplicateApp";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
@@ -44,7 +45,7 @@ import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
 import { onHotPage, rendererHot } from "./renderer-hot-app";
 import { OwnUse } from "./in-use";
-import { isQuiet, markRestart, restartFailed, takeRestart, windowsOf, type Restart } from "./quiet";
+import { isQuiet, markRestart, othersShown, restartFailed, takeRestart, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
@@ -255,17 +256,15 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
     log: appLog,
     load: (url) => void win.loadURL(url ?? pageUrl()),
     ask: () =>
-      dialog
-        .showMessageBox(win, {
-          type: "error",
-          message: "fleetd’s window keeps failing",
-          detail: `It failed ${String(FAILURES_IN_A_ROW)} times in a row. Reload to try again, or copy the diagnostics for a bug report.`,
-          buttons: ["Reload", "Copy Diagnostics", "Quit"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        })
-        .then((r) => r.response),
+      showMessageBox(win, {
+        type: "error",
+        message: "fleetd’s window keeps failing",
+        detail: `It failed ${String(FAILURES_IN_A_ROW)} times in a row. Reload to try again, or copy the diagnostics for a bug report.`,
+        buttons: ["Reload", "Copy Diagnostics", "Quit"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }).then((r) => r.response),
     copyDiagnostics: help.copyDiagnostics,
     quit: () => app.quit(),
     quitting: () => quitting,
@@ -336,15 +335,13 @@ void app.whenReady().then(() => {
   const updater = updates(fixtureFile, {
     now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
-      const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-      const use = inUse();
-      const windows = windowsOf(main, sessionWindows.windows(), all, use.focused);
-      const idle = use.idleSeconds;
-      // The pages are asked only once the rest is quiet.
-      if (!isQuiet({ ...windows, held: false }, idle)) return false;
-      // A session window's page too: it holds only as any page does (a screen taken over, words typed), as it comes back.
       const pages = [...main, ...sessionWindows.windows()];
-      return isQuiet({ ...windows, held: (await Promise.all(pages.map(pageHolds))).some((h) => h) }, idle);
+      const others = othersShown(pages, BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()));
+      const idle = ownUse.idleSeconds(Date.now());
+      // The pages are asked only once the rest is quiet. A session window's page too: it holds only as any page does (a
+      // screen taken over, words typed), as it comes back.
+      if (!isQuiet({ others, held: dialogUp() }, idle)) return false;
+      return isQuiet({ others, held: (await Promise.all(pages.map(pageHolds))).some((h) => h) }, idle);
     },
     restarting: (version) => {
       const main = [appWindow, macWindow].find((w) => w !== undefined && !w.isDestroyed());
@@ -550,9 +547,9 @@ void app.whenReady().then(() => {
         ask: async (message, detail) => {
           const shown = { type: "question" as const, message, detail, buttons: ["Allow", "Don't allow"], defaultId: 1, cancelId: 1, noLink: true };
           const win = BrowserWindow.getFocusedWindow();
-          return (await (win === null ? dialog.showMessageBox(shown) : dialog.showMessageBox(win, shown))).response === 0;
+          return (await showMessageBox(win, shown)).response === 0;
         },
-        tell: (message, detail) => void dialog.showMessageBox({ type: "info", message, detail, buttons: ["OK"] }),
+        tell: (message, detail) => void showMessageBox(null, { type: "info", message, detail, buttons: ["OK"] }),
       }),
   });
   // The hubs dial as the window opens: the hub answers while the page loads (its renderer is a process of its own

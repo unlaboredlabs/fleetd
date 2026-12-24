@@ -128,7 +128,7 @@ A workspace with an https address never uses the return page.
 The workspace decides each tool call, not the lead. What asks depends on the bot's
 [Ask me before it acts](/docs/approvals-and-secrets#modes) setting. New bots start at **Never**.
 
-On **Always** and **When unsure** a Claude Code settings file in the bot's folder, such as
+On **Every send** and **When unsure** a Claude Code settings file in the bot's folder, such as
 `.claude/settings.local.json`, can't allow a connection's tool past the question: the lead is asked for every tool of
 its connections first, and fleetd answers the ones that don't ask at once. A Codex settings file, such as
 `.codex/config.toml`, can't approve one past the question either.
@@ -143,7 +143,7 @@ or spends, such as `send_message`, `message_user`, `share_document`, `delete_con
 |---|---|---|
 | Never | Runs without asking. | Runs without asking. |
 | When unsure | A separate model checks it, and asks you when unsure. Spending always asks you. | Runs without asking. |
-| Always | Waits for you. | Runs without asking. |
+| Every send | Waits for you. | Runs without asking. |
 
 - Every other tool means reads (`get_message`, `list_pages`), plain writes (`update_contact`, `create_page`) and any
   name that says none of the four.
@@ -158,7 +158,7 @@ or spends, such as `send_message`, `message_user`, `share_document`, `delete_con
 
 A change of the setting holds from the lead's next turn at the latest.
 
-Writers and reviewers get these servers too. On **Always** and **When unsure** they can't send, share, delete or spend
+Writers and reviewers get these servers too. On **Every send** and **When unsure** they can't send, share, delete or spend
 through one: fleetd refuses the call and the agent hands it to the bot's lead, which asks you as above. Every other
 tool runs for them without asking. On **Never** they use every tool without asking. A change of the setting reaches an
 agent at its next start.

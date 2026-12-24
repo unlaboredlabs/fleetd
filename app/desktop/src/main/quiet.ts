@@ -1,53 +1,37 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
-// That is when no other window of its own is shown (a session window aside: it comes back), no page holds what a
-// restart would lose (an open dialog or sheet, a field typed into, a chat draft's files, a screen
-// taken over: renderer/src/held.ts, as the web page asks before it switches builds; a session window's page is asked
-// too), and either no window is shown at all or fleetd itself is not in use (in-use.ts): no input to its windows for
-// RESTART_WAIT's seconds, the longer while one is in front. Typing in another app doesn't hold it: only fleetd's own
-// windows' input counts. Never mid-typing or mid-drag in fleetd: either is input. The app that comes back reopens as it
-// was: its window at the same place and route, in front if it was (else shown without taking the focus, or
-// minimized, or not open), and its session windows on their sessions, by update-restart.json, written just before the
-// restart. A draft's words and where a chat was read from are kept by the page itself (chat/drafts.ts, chat/keptPlace.ts
+// One rule: fleetd hasn't been used for RESTART_AFTER_S (in-use.ts: input to its own windows, or their focus coming or
+// going; typing in another app doesn't count), and nothing open or unsent in it would be lost. That is: no file window or
+// message box of the app is up (dialogs.ts), no other window of its own is shown (a session window aside: it comes back),
+// and no page holds what a restart would lose (an open dialog or sheet, a field typed into, a report with something
+// entered, a screen taken over: renderer/src/held.ts; a session window's page is asked too). The app that comes back
+// reopens as it was: its window at the same place and route, in front if it was, else behind the window the person works
+// in, or minimized, or not open; and its session windows on their sessions, by update-restart.json, written just before
+// the restart. A draft and where a chat was read from are kept by the page itself (chat/drafts.ts, chat/keptPlace.ts
 // write them as the page goes).
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
-import { notInUse, RESTART_WAIT } from "./in-use";
+import { RESTART_AFTER_S } from "./in-use";
 import type { SessionBack } from "./sessionWindow";
 
 /** A restart marker older than this is left over from an earlier run: the next start ignores it. */
 export const RESTART_FRESH_MS = 10 * 60 * 1000;
 
 export interface Windows {
-  /** A fleetd window has the focus: an update waits longer for fleetd to go unused (RESTART_WAIT), and it comes back in
-   * front. */
-  readonly focused: boolean;
-  /** The app's own windows and its session windows shown (visible and not minimized): the idle rule applies. */
-  readonly shown: number;
   /** Windows besides the app's own and its session windows shown: a restart would end them under the person. A hidden
    * one, such as the agents' Mac menu bar popover once closed, ends unseen; a session window comes back. */
   readonly others: number;
-  /** A page of the app's holds what a restart would lose, or didn't answer. */
+  /** A file window or message box of the app is up, or a page of its holds what a restart would lose or didn't answer. */
   readonly held: boolean;
 }
 
-/** A window as `windowsOf` reads it (Electron's BrowserWindow). */
-export interface Win {
-  isVisible(): boolean;
-  isMinimized(): boolean;
-}
-
-/** `main` (the app's own windows), `sessions` (its session windows) and every window as `Windows`, but `held`, which
- * only the pages say: a session window's too, which holds the restart only as any page does. */
-export const windowsOf = (main: readonly Win[], sessions: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
-  focused,
-  shown: [...main, ...sessions].filter((w) => w.isVisible() && !w.isMinimized()).length,
-  others: all.filter((w) => !main.includes(w) && !sessions.includes(w) && w.isVisible()).length,
-});
+/** The windows shown in `all` besides `own` (the app's own windows and its session windows): `Windows.others`. */
+export const othersShown = <W extends { isVisible(): boolean }>(own: readonly W[], all: readonly W[]): number =>
+  all.filter((w) => !own.includes(w) && w.isVisible()).length;
 
 /** Now is a quiet moment, by the windows and the seconds since fleetd's windows last took input (in-use.ts OwnUse). */
 export const isQuiet = (w: Windows, ownIdleSeconds: number): boolean =>
-  !w.held && w.others === 0 && (w.shown === 0 || notInUse(w.focused, ownIdleSeconds, RESTART_WAIT));
+  !w.held && w.others === 0 && ownIdleSeconds >= RESTART_AFTER_S;
 
 /** What the app was showing when it restarted itself into `version`. */
 export interface Restart {

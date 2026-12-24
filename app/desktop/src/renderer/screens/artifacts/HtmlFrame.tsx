@@ -3,13 +3,19 @@
 // sandboxed here too, allow-scripts alone: an opaque origin, so it can't reach this page, its storage or the bridge.
 // Its page draws on white unless it sets its own background, as a page in a browser would. A link a person clicks in it
 // comes here as a message (ARTIFACT_LINK) with the page's key, which only main's first script in the page holds, and
-// opens in the browser as a Markdown link does: the page's own scripts can't open anything.
+// opens in the browser as a Markdown link does: the page's own scripts can't open anything. Once the person entered
+// something in it, a form in a report say, the app holds an update's restart while the page stays open (src/held.ts).
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactSource } from "../../../preload/api";
-import { linkOf } from "../../../shared/artifactLink";
+import { enteredIn, linkOf } from "../../../shared/artifactLink";
 import { useDataLayer } from "../../src/data/react";
+import { holdOnReload } from "../../src/held";
 import { Button, Text } from "../../ui";
 import s from "./artifacts.module.css";
+
+/** The pages shown that hold something the person entered, by their key. */
+const entered = new Set<string>();
+holdOnReload(() => entered.size > 0);
 
 export function HtmlFrame({ html, title, source }: { html: string; title: string; source?: ArtifactSource }) {
   // The address main gave for the page it was handed; none while it answers for a new one.
@@ -38,12 +44,16 @@ export function HtmlFrame({ html, title, source }: { html: string; title: string
   useEffect(() => {
     if (key === null) return;
     const onMessage = (e: MessageEvent) => {
+      if (frame.current === null || e.source !== frame.current.contentWindow) return;
+      if (enteredIn(e.data, key)) entered.add(key);
       const href = linkOf(e.data, key);
-      if (href === undefined || frame.current === null || e.source !== frame.current.contentWindow) return;
-      void window.fleetd.openExternal(href);
+      if (href !== undefined) void window.fleetd.openExternal(href);
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      entered.delete(key);
+    };
   }, [key]);
   return (
     <div className={s.frameWrap}>

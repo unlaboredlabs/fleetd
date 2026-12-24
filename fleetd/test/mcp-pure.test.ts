@@ -183,7 +183,7 @@ test("a tool's name is refused for money, trading or an account unless its own o
 test("a custom connection's tool asks only when its name says send, share, delete or spend, and only for a bot whose setting asks", () => {
   // As the Custom MCP form saves one: no `integration`.
   const crm = { name: "crm", scope: { kind: "global" }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.example/mcp" } } as unknown as McpServer;
-  /** What a call gets on a bot set to Always or When unsure: the action it asks for, the refusal's words, or "runs". */
+  /** What a call gets on a bot set to Every send or When unsure: the action it asks for, the refusal's words, or "runs". */
   const asking = (tool: string, input: unknown = { text: "hi" }) => {
     const v = verdict(`mcp__crm__${tool}`, input, [crm], true);
     return v === undefined ? "none" : "allow" in v ? "runs" : "ask" in v ? v.ask.action : v.block;
@@ -239,7 +239,7 @@ test("a custom connection's tool asks only when its name says send, share, delet
 
 test("a custom connection's tool is judged by its verb, not by a thing its name mentions", () => {
   const custom = { name: "crm", scope: { kind: "global" }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.example/mcp" } } as unknown as McpServer;
-  /** What a call gets on a bot set to Always or When unsure: the action it asks for, or "runs". */
+  /** What a call gets on a bot set to Every send or When unsure: the action it asks for, or "runs". */
   const asking = (tool: string, input: unknown = { text: "hi" }) => {
     const v = verdict(`mcp__crm__${tool}`, input, [custom], true);
     return v === undefined ? "none" : "allow" in v ? "runs" : "ask" in v ? v.ask.action : v.block;

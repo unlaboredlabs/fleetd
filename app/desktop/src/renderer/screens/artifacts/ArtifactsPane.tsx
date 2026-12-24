@@ -19,6 +19,7 @@ import { navigate } from "../shell/navigation";
 import { panelRoute, type ProjectKey } from "../shell/routes";
 import { FileView } from "../files/FileView";
 import { openChatFile } from "../files/open";
+import { saySaved } from "../files/saved";
 import { FormatIcon } from "./FormatIcon";
 import { HtmlFrame } from "./HtmlFrame";
 import { fileDetail, formatWord, metaLine, rowDetail, versionLabel } from "./model";
@@ -183,7 +184,8 @@ const FileRow = memo(function FileRow({ project, file, now, as = "li" }: { proje
     const request = { projectRef: project, attachmentId: file.attachmentId };
     const out = await (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
     setBusy(false);
-    if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
+    if (what === "save") saySaved(out, file.name);
+    else if (!out.ok) toast({ tone: "danger", title: `Couldn’t open ${file.name}`, description: out.message });
   };
   const Wrap = as;
   return (

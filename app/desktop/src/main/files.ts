@@ -11,13 +11,14 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, nativeImage, shell, type WebContents } from "electron";
+import { basename, dirname, join } from "node:path";
+import { app, BrowserWindow, clipboard, ClipboardItem, nativeImage, shell, type WebContents } from "electron";
 
 import { numberedName, openedFileName, safeFileName } from "../shared/files";
 import { readFile, type Wait } from "../shared/transfer";
-import { missingTool, type CallOutcome, type DownloadOutcome, type OpenOutcome } from "../shared/hub";
+import { missingTool, type CallOutcome, type DownloadOutcome, type OpenOutcome, type SaveOutcome } from "../shared/hub";
 import type { FileRequest } from "../shared/ipc";
+import { showSaveDialog } from "./dialogs";
 import { trustSystemCAs } from "./trust";
 
 type Call = (tool: string, input: unknown, timeoutMs?: number) => Promise<CallOutcome>;
@@ -211,8 +212,9 @@ export const openFile = async (io: FileIO, request: FileRequest, dir = tmpdir())
   return failed === "" ? { ok: true } : { ok: false, message: `${name} didn't open: ${failed}` };
 };
 
-/** Asks where to save the file, under its name; cancelled is `{ ok: true }` too: nothing to say. */
-export const saveFile = async (io: FileIO, request: FileRequest, sender: WebContents): Promise<OpenOutcome> => {
+/** Asks where to save the file, under its name; cancelled is a bare `{ ok: true }`: nothing to say. Saved, it says where, so
+ * the page can offer to show it: opening its folder unasked would put another window over fleetd. */
+export const saveFile = async (io: FileIO, request: FileRequest, sender: WebContents): Promise<SaveOutcome> => {
   const link = await linkOf(io, request);
   if (link !== undefined && !("url" in link)) return link;
   // No link: the file comes first, as its name does.
@@ -221,7 +223,7 @@ export const saveFile = async (io: FileIO, request: FileRequest, sender: WebCont
   const name = link?.name ?? (got?.ok === true ? got.name : "file");
   const win = BrowserWindow.fromWebContents(sender);
   const options = { title: "Save file", defaultPath: name };
-  const picked = win === null ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(win, options);
+  const picked = await showSaveDialog(win, options);
   if (picked.canceled || picked.filePath === "") return { ok: true };
   try {
     if (got?.ok === true) await writeFile(picked.filePath, got.bytes);
@@ -232,15 +234,15 @@ export const saveFile = async (io: FileIO, request: FileRequest, sender: WebCont
       if (!out.ok) return out;
       await rename(part, picked.filePath);
     }
-    shell.showItemInFolder(picked.filePath);
-    return { ok: true };
+    saved.add(picked.filePath);
+    return { ok: true, path: picked.filePath, name: basename(picked.filePath) };
   } catch (error) {
     return { ok: false, message: `The file couldn't be saved: ${String(error)}` };
   }
 };
 
-/** What this run saved to the Downloads folder: the only paths the page may ask to see in their folder. */
-const downloaded = new Set<string>();
+/** What this run saved: the only paths the page may ask to see in their folder. */
+const saved = new Set<string>();
 
 /** Takes the first free name of `name`'s numbered ones in `dir` with an empty file, so none is ever written over. */
 const claim = async (dir: string, name: string): Promise<{ readonly path: string; readonly name: string }> => {
@@ -281,7 +283,7 @@ export const downloadFile = async (io: FileIO, request: FileRequest, dir = app.g
       }
       await rename(part, taken.path);
     }
-    downloaded.add(taken.path);
+    saved.add(taken.path);
     return { ok: true, ...taken };
   } catch (error) {
     // A write that stopped part way (a full disk) leaves no half of a file behind.
@@ -290,9 +292,9 @@ export const downloadFile = async (io: FileIO, request: FileRequest, dir = app.g
   }
 };
 
-/** Shows a file downloadFile saved in its folder; any other path is refused. */
-export const showDownloaded = (path: string): OpenOutcome => {
-  if (!downloaded.has(path)) return { ok: false, message: "fleetd didn't save that file." };
+/** Shows a file saveFile or downloadFile saved in its folder; any other path is refused. */
+export const showSaved = (path: string): OpenOutcome => {
+  if (!saved.has(path)) return { ok: false, message: "fleetd didn't save that file." };
   shell.showItemInFolder(path);
   return { ok: true };
 };

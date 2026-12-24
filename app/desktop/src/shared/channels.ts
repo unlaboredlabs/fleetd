@@ -229,11 +229,11 @@ export const IPC = {
   vaultUnlock: "vault:unlock",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's file from the hub and opens it in this computer's app for its type. */
   fileOpen: "file:open",
-  /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's file from the hub and saves it where the person picks. */
+  /** invoke(HubId, FileRequest) → SaveOutcome. Main reads a chat's file from the hub and saves it where the person picks. */
   fileSave: "file:save",
   /** invoke(HubId, FileRequest) → DownloadOutcome. Main reads a chat's file from the hub and saves it to the Downloads folder, without asking. */
   fileDownload: "file:download",
-  /** invoke(path) → OpenOutcome. Shows a file fileDownload saved in its folder; main refuses any other path. */
+  /** invoke(path) → OpenOutcome. Shows a file fileSave or fileDownload saved in its folder; main refuses any other path. */
   fileShow: "file:show",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",

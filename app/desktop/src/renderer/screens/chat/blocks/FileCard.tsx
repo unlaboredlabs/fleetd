@@ -8,6 +8,7 @@ import { glyphOf, type FileGlyph } from "../../../../shared/files";
 import { useDataLayer } from "../../../src/data/react";
 import { kindWord } from "../../files/cardKind";
 import { openChatFile } from "../../files/open";
+import { saySaved } from "../../files/saved";
 import { cancelTransfer, runTransfer, transferShare, transferWords, useTransfer } from "../../files/transfers";
 import { Button, Text, toast, Truncate } from "../../../ui";
 import { fmtBytes } from "../attachments";
@@ -50,7 +51,9 @@ export function FileCard({ project, file, caption }: { project: ProjectRef | und
       const request = { projectRef: project, attachmentId: file.attachmentId, transfer: id };
       return (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
     });
-    if (out !== undefined && !out.ok && !("cancelled" in out)) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
+    if (out === undefined) return;
+    if (what === "save") saySaved(out, file.name);
+    else if (!out.ok && !("cancelled" in out)) toast({ tone: "danger", title: `Couldn’t open ${file.name}`, description: out.message });
   };
   return (
     <div className={b.fileCard} data-block="file">

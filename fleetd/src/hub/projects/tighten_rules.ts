@@ -4,7 +4,7 @@
 // what a call may change.
 import type { ApprovalMode, Merger, MergeMode } from "../../shared/contracts.ts";
 
-/** Loosest first: Never asks nothing, When unsure asks when the checker is unsure, Always asks each time. */
+/** Loosest first: Never asks nothing, When unsure asks when the checker is unsure, Every send asks each time. */
 export const APPROVALS_ORDER: readonly ApprovalMode[] = ["yolo", "checker", "ask"];
 /** fleetd's train merging a PR is looser than a person merging it. */
 export const MERGES_ORDER: readonly Merger[] = ["fleetd", "people"];
@@ -20,7 +20,7 @@ export type TightenCall = Partial<Strictness>;
 export const LOOSER_FIX = "A person loosens a bot's settings in the app: the bot's settings, Rules.";
 
 /** The names the person reads, as the apps label each value: Ask me before it acts' answers (its stored values unchanged). */
-export const APPROVAL_WORDS: Record<ApprovalMode, string> = { yolo: "Never", checker: "When unsure", ask: "Always" };
+export const APPROVAL_WORDS: Record<ApprovalMode, string> = { yolo: "Never", checker: "When unsure", ask: "Every send" };
 export const MERGES_WORDS: Record<Merger, string> = { fleetd: "fleetd merges", people: "You merge" };
 export const MERGE_MODE_WORDS: Record<MergeMode, string> = { verify_after: "Merge, then verify", test_first: "Test, then merge" };
 
