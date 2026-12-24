@@ -28,7 +28,8 @@ const clamp = (n: number, lo: number, hi: number): number => Math.min(Math.max(n
  *  (sidebarWidth.ts; 0 while hidden) and the chat its room. */
 export const widthBounds = (mode: PanelMode, windowPx: number, sidebarPx: number): WidthBounds => {
   const room = windowPx - sidebarPx - CHAT_MIN_PX;
-  const [min, cap, share, initialCap] = mode === "normal" ? [320, 800, 0.3, 520] : [480, 1400, 0.55, 1040];
+  // A page narrows down to a list's width before the chat gives up its own.
+  const [min, cap, share, initialCap] = mode === "normal" ? [320, 800, 0.3, 520] : [clamp(room, 320, 480), 1400, 0.55, 1040];
   const max = Math.max(min, Math.min(cap, room));
   return { min, max, initial: Math.round(clamp(Math.min(windowPx * share, initialCap), min, max)) };
 };

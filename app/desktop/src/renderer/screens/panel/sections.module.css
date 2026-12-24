@@ -97,7 +97,7 @@
   display: none;
 }
 /* Measured in the app: four tabs' words with two-figure counts end near 270 px, and with Artifacts near 350; without
-   counts and with less air, five end near 290, inside the narrowest panel. */
+   counts and with less air, five end near 290. */
 @container (max-width: 300px) {
   .bar .section {
     padding: 0 6px;
@@ -112,5 +112,12 @@
   }
   .bar:not([data-tabs="3"], [data-tabs="4"]) .count {
     display: none;
+  }
+}
+/* Five words in the narrowest panel: a size smaller, so each stays whole. */
+@container (max-width: 290px) {
+  .bar:not([data-tabs="3"], [data-tabs="4"]) .section {
+    padding: 0 3px;
+    font-size: var(--text-sm);
   }
 }

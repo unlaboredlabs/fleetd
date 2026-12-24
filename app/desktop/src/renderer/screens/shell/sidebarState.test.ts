@@ -1,6 +1,6 @@
 // The sidebar folds before the chat gets narrow: a wide panel beside it, as a narrow window, and its toggle still shows it.
 import { expect, it } from "vitest";
-import { crowds } from "./panelWidth";
+import { crowds, shownWidth, widthBounds } from "./panelWidth";
 import { besideHidden, besideToggled, crowding, type SidebarState } from "./sidebarState";
 
 const WIDE: SidebarState = { narrow: false, hiddenWide: false, shownNarrow: false };
@@ -30,4 +30,11 @@ it("leaves a sidebar you hid hidden, and one you showed in a narrow window shown
   const shown = { ...WIDE, narrow: true, shownNarrow: true };
   expect(besideHidden(crowding(shown, false), false)).toBe(false);
   expect(besideHidden(crowding(shown, true), true)).toBe(true);
+});
+
+it("halves half a laptop screen between a page and the chat, however wide the page was set", () => {
+  expect(640 - shownWidth(null, widthBounds("wide", 640, 0))).toBe(320);
+  expect(640 - shownWidth(900, widthBounds("wide", 640, 0))).toBe(320);
+  // With room for both, a page keeps its own least width.
+  expect(widthBounds("wide", 1000, 0).min).toBe(480);
 });
