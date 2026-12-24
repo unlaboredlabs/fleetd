@@ -179,8 +179,8 @@ p code,li code,td code{font-size:.89em;color:var(--ink)}
   .grid,.grid tbody,.grid tr,.grid th,.grid td{display:block}
   .grid tr+tr{margin-top:26px}
   .grid tbody th,.wide .grid tbody th{width:auto;padding:0;font-size:18px;letter-spacing:-.02em}
-  .grid td{display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:12px;padding:7px 0 0;font-size:15px}
-  .grid td::before{content:attr(data-label);font-size:13px;line-height:21px;color:var(--faint)}
+  .grid td{position:relative;padding:7px 0 0 calc(6.2em + 12px);font-size:15px}
+  .grid td::before{content:attr(data-label);position:absolute;left:0;font-size:13px;line-height:21px;color:var(--faint)}
 }
 /* The narrowest phones: Docs stays in the footer. */
 @media (max-width:400px){
