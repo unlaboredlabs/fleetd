@@ -5,6 +5,7 @@ import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
 import type { TaskPorts } from "../src/hub/tasks/ports.ts";
+import { BenchTrain } from "../src/hub/train/bench.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { tasksKit } from "./tasks-kit.ts";
 import { Kit, PROJECT, WS } from "./train_kit.ts";
@@ -120,8 +121,8 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     expect(k.host.spawns).toHaveLength(1);
     const expected = reviewPrompt(defaults, c, undefined, "", undefined);
     expect(k.host.spawns[0]!.prompt).toBe(expected);
-    expect(k.host.spawns[0]!.prompt).toContain("is CI's job and is never a blocking finding");
-    expect(k.host.spawns[0]!.prompt).toContain("CI runs the full suite on this head and gates the merge");
+    expect(k.host.spawns[0]!.prompt).toContain("are its job and never a finding of yours");
+    expect(k.host.spawns[0]!.prompt).toContain("Where CI runs on this pull request");
   }
 
   // 2. Repo with no CI: replaces the CI sentences with instructions to find and run dependent tests and block on regressions,
@@ -134,15 +135,15 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     expect(k.host.spawns).toHaveLength(1);
     const prompt = k.host.spawns[0]!.prompt;
     expect(prompt).toBe(reviewPrompt(defaults, c, undefined, "", undefined, { noCi: true }));
-    expect(prompt).not.toContain("is CI's job and is never a blocking finding");
-    expect(prompt).not.toContain("CI runs the full suite on this head and gates the merge");
+    expect(prompt).not.toContain("are its job and never a finding of yours");
+    expect(prompt).not.toContain("Where CI runs on this pull request");
     expect(prompt).toContain("nothing else runs this repo's tests");
     expect(prompt).toContain("not only the test file beside the change");
     expect(prompt).toContain("passes on the base, fails on this head");
     expect(prompt).toContain("a test that already failed on the base never blocks");
     expect(prompt).toContain("if those tests can't run, say why in your summary");
 
-    // Round 2 after a blocking finding + fix push: `review.delta` must also drop the "never block on CI" rule.
+    // Round 2 after a blocking finding + fix push: `review.delta` must also carry the no-CI rule.
     const t1 = "T50";
     k.db.conn
       .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, 1, 0, ?)")
@@ -163,12 +164,11 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     await k.train.step("acme/storefront");
     expect(k.host.spawns).toHaveLength(2);
     const round2 = k.host.spawns[1]!.prompt;
-    expect(round2).not.toContain("never block on what CI checks (types, lint, tests, build), and run only the tests nearest what changed since.");
-    expect(round2).toContain("no CI runs on this pull request, so also search for and run existing tests that depend on what changed since");
+    expect(round2).toContain("No CI runs on this pull request, so also search for and run existing tests that depend on what changed since");
     // On a CI repo, round 2 keeps today's `review.delta` untouched.
     const ciRound2 = reviewPrompt(defaults, k.change(22), c.headSha, "", undefined);
-    expect(ciRound2).toContain("never block on what CI checks (types, lint, tests, build), and run only the tests nearest what changed since.");
-    // Custom `review.delta` override without the default CI clause still receives no-CI delta guidance.
+    expect(ciRound2).not.toContain("No CI runs on this pull request");
+    // A custom `review.delta` override still receives no-CI delta guidance.
     const customDelta = reviewPrompt(
       { render: (id) => (id === "review.delta" ? "Custom delta." : "Custom intro.") },
       k.change(22),
@@ -179,6 +179,18 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     );
     expect(customDelta).toContain("Custom delta.");
     expect(customDelta).toContain("No CI runs on this pull request, so also search for and run existing tests that depend on what changed since");
+  }
+
+  // Offline Bench has no remote: its later rounds are never told to fetch.
+  {
+    const { k } = lab();
+    k.pr(26, "fleetd/T26-bench", { "e.ts": "export const e = 5;\n" });
+    const c = await k.enqueue(26);
+    const bench = { match: () => undefined, base: "b".repeat(40) } as unknown as BenchTrain;
+    const prompt = BenchTrain.prototype.review.call(bench, c, reviewPrompt(defaults, c, "a".repeat(40), "", undefined, { noCi: true }));
+    expect(prompt).toContain("git range-diff");
+    expect(prompt).not.toContain("git fetch");
+    expect(prompt).not.toContain("gh pr diff");
   }
 
   // 3. CI can't be read (rules or workflows unreadable): never treated as no-CI; today's text stays to the letter.
@@ -229,10 +241,10 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     baseBranch: "main",
   };
   const writerCi = renderTaskPrompt(defaults, writerInput);
-  expect(writerCi.system).toContain("leave the full suite to CI.");
+  expect(writerCi.system).toContain("The full test suite is CI's work");
   expect(writerCi.system).not.toContain("No CI runs on this repo");
   const writerNoCi = renderTaskPrompt(defaults, { ...writerInput, noCi: true });
-  expect(writerNoCi.system).not.toContain("leave the full suite to CI.");
+  expect(writerNoCi.system).not.toContain("The full test suite is CI's work");
   expect(writerNoCi.system).toContain("No CI runs on this repo, so nothing else runs its tests:");
   expect(writerNoCi.system).toContain("not only the test file beside the change");
   // Custom writer template without the default CI sentence still gets the no-CI rule appended.
@@ -282,17 +294,17 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     try {
       (tk.ports as TaskPorts).repoWithoutCi = async () => false;
       await tk.spawn("CI writer", "write");
-      expect(tk.ports.launches[0]!.request.systemPrompt).toContain("leave the full suite to CI.");
+      expect(tk.ports.launches[0]!.request.systemPrompt).toContain("The full test suite is CI's work");
       expect(tk.ports.launches[0]!.request.systemPrompt).not.toContain("No CI runs on this repo");
 
       (tk.ports as TaskPorts).repoWithoutCi = async () => true;
       await tk.spawn("No-CI writer", "write");
       expect(tk.ports.launches[1]!.request.systemPrompt).toContain("No CI runs on this repo, so nothing else runs its tests:");
-      expect(tk.ports.launches[1]!.request.systemPrompt).not.toContain("leave the full suite to CI.");
+      expect(tk.ports.launches[1]!.request.systemPrompt).not.toContain("The full test suite is CI's work");
 
       (tk.ports as TaskPorts).repoWithoutCi = async () => { throw new Error("offline"); };
       await tk.spawn("Unread writer", "write");
-      expect(tk.ports.launches[2]!.request.systemPrompt).toContain("leave the full suite to CI.");
+      expect(tk.ports.launches[2]!.request.systemPrompt).toContain("The full test suite is CI's work");
     } finally {
       tk.hub.db.close();
     }
