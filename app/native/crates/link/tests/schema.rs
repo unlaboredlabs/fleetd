@@ -51,7 +51,10 @@ impl<'a> Schemas<'a> {
                 let kind = word(*c, "type").or_else(|| {
                     // A constant says its type by itself.
                     let first = c.get("const").or_else(|| c.get("enum")?.items()?.next())?;
-                    first.raw().starts_with('"').then_some("string")
+                    match first.raw() {
+                        "true" | "false" => Some("boolean"),
+                        words => words.starts_with('"').then_some("string"),
+                    }
                 });
                 kind.is_some_and(|k| kinds.contains(&k))
             })

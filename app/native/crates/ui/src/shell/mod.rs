@@ -2,7 +2,7 @@
 
 mod list;
 pub mod order;
-mod place;
+pub(crate) mod place;
 mod section;
 mod sidebar;
 
