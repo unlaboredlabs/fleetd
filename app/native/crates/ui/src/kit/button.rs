@@ -102,6 +102,7 @@ impl Button {
         el = el
             .child(label)
             .role("button")
+            .focusable(true)
             .label(self.label)
             .key(self.key)
             .hover_group();
@@ -187,6 +188,7 @@ pub fn icon_button<S, M>(
         .hover_fill(t.row_on)
         .hover_motion(QUICK, QUICK)
         .role("button")
+        .focusable(true)
         .label(label)
         .key(key.into())
         .on_press(press)

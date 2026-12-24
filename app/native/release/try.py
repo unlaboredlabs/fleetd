@@ -223,7 +223,7 @@ class Scene:
         mark = str(self.dir)
         if MAC:
             lines = run("ps", "-Ewwxo", "pid=,command=").splitlines()
-            return [int(l.split()[0]) for l in lines if mark in l and "try.py" not in l and int(l.split()[0]) != os.getpid()]
+            return [int(l.split()[0]) for l in lines if mark in l and int(l.split()[0]) != os.getpid()]
         found = []
         for proc in pathlib.Path("/proc").iterdir():
             try:

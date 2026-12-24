@@ -140,7 +140,10 @@ mod tests {
 
     #[test]
     fn whats_missing_leaves_no_line_behind() {
-        let some = now(&State::default());
+        let some = std::array::from_fn(|i| match ALL[i].command {
+            Command::Quit | Command::FullScreen => On::Yes,
+            _ => On::Hidden,
+        });
         assert_eq!(read(&some, false, Menu::File), "Quit");
         assert_eq!(read(&some, false, Menu::View), "Toggle Full Screen");
         assert_eq!(read(&some, false, Menu::Edit), "");
