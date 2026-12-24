@@ -1,6 +1,7 @@
 //! Search (⌘K): one field that reaches every bot, every command and every workspace. Up and Down or the mouse pick,
 //! Return or a click runs, Escape closes. And the sheet of every shortcut (⌘/).
 
+pub mod find;
 mod rank;
 mod sheet;
 
@@ -46,6 +47,7 @@ enum Do {
     Run(Command),
     Workspace(String),
     Look(ColorScheme),
+    Offer(fn(&mut State, &mut Tx)),
 }
 
 /// One thing the palette reaches.
@@ -90,6 +92,12 @@ pub struct Palette {
     typed: TextEdit,
     /// The row picked by the person; none is the first one, or the open bot's while nothing is typed.
     picked: Option<String>,
+}
+
+impl super::Part for Palette {
+    fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
+        layer(s, cx)
+    }
 }
 
 pub fn toggle(s: &mut State, tx: &mut Tx) {
@@ -240,6 +248,15 @@ fn items(s: &State) -> Vec<Item> {
         typed_only: true,
         does: Do::Look(look),
     }));
+    out.extend(super::offers(s).into_iter().map(|o| Item {
+        id: o.id.into(),
+        title: o.title,
+        detail: String::new(),
+        group: Actions,
+        also: o.also.iter().map(|w| w.to_string()).collect(),
+        typed_only: false,
+        does: Do::Offer(o.run),
+    }));
     out
 }
 
@@ -314,6 +331,7 @@ fn run(s: &mut State, item: Option<(String, Do)>, tx: &mut Tx) {
         }
         Do::Workspace(id) => s.send(link::model::Command::Switch(id)),
         Do::Look(look) => s.shell.look = look,
+        Do::Offer(run) => run(s, tx),
     }
 }
 
@@ -324,7 +342,7 @@ fn run_picked(s: &mut State, tx: &mut Tx) {
 }
 
 /// The palette or the sheet, over the whole window.
-pub fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
+fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
     match s.palette.over {
         Over::Nothing => None,
         Over::Search => Some(search(s, cx)),

@@ -7,7 +7,7 @@ use crate::State;
 use crate::commands::{self, Command, On};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, dot, icon_button, item, submenu};
-use crate::screens::{Screen, trouble};
+use crate::screens::{self, Place, Screen, trouble};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -122,7 +122,7 @@ fn head(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
                     &icons::PLUS,
                     "New bot",
                     30.0,
-                    |s: &mut State, _: &mut Tx| s.screen = Screen::NewBot,
+                    |s: &mut State, tx: &mut Tx| screens::go(s, Place::NewBot, tx),
                 ))
                 .help("New bot"),
             ),
@@ -168,7 +168,7 @@ fn workspaces(s: &State) -> Vec<Item> {
     }
     out.push(Item::Line);
     out.push(
-        item("Add a workspace…", |s, _| s.screen = Screen::SignIn)
+        item("Add a workspace…", |s, _| s.turn(Screen::SignIn))
             .icon(&icons::PLUS)
             .into(),
     );
@@ -213,7 +213,6 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
                 .portrait(s.me.picture.as_ref(), 24.0);
             own.unwrap_or_else(|| kit::person(t, &s.me.name, 24.0))
         });
-    let on = s.screen == Screen::Connections;
     let connections = row()
         .key("connections")
         .role("button")
@@ -225,9 +224,8 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         .gap(8.0)
         .items_center()
         .radius(radius::SM)
-        .fill(if on { t.row_on } else { t.row_on.alpha(0.0) })
-        .hover_fill(if on { t.row_on } else { t.row_hover })
-        .on_press(|s: &mut State, _: &mut Tx| s.screen = Screen::Connections)
+        .hover_fill(t.row_hover)
+        .on_press(|s: &mut State, tx: &mut Tx| screens::go(s, Place::Connections, tx))
         .child(icon(&icons::BLOCKS, 16.0, t.quiet))
         .child(text("Connections").font(theme::md()).color(t.text));
     let _ = cx;
@@ -260,6 +258,15 @@ fn you(s: &State) -> Vec<Item> {
             .into()
         })
     };
+    let before = out.len();
+    if screens::has(&Place::Screens) {
+        let every = item("Screens", |s, tx| screens::go(s, Place::Screens, tx));
+        out.push(every.icon(&icons::MONITOR).into());
+    }
+    out.extend(at(Command::Factory, "Factory", &icons::FACTORY));
+    if out.len() > before {
+        out.push(Item::Line);
+    }
     out.extend(at(Command::Settings, "Settings", &icons::SETTINGS));
     let look = |label: &str, scheme: ColorScheme, i: &'static rune::Icon| {
         item(label.to_string(), move |s, tx| {

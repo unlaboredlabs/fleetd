@@ -1,7 +1,7 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
 use crate::calls::alerts::Alert;
-use crate::calls::approvals;
+use crate::calls::{self, approvals};
 
 /// A bot, as the hub names it: `machineId` and `projectId`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -530,6 +530,8 @@ pub enum Event {
         bytes: Vec<u8>,
     },
     Card(approvals::Heard),
+    /// What an area of the hub's calls has to say to its screen.
+    Heard(calls::Heard),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
@@ -625,6 +627,8 @@ pub enum Command {
         to: std::path::PathBuf,
     },
     Card(approvals::Act),
+    /// What a screen asks of its area of the hub's calls.
+    Ask(calls::Ask),
     /// A picture to draw: an attachment of the open chat, or a bot's or person's `picture`.
     Image {
         attachment: String,

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
-use link::model::{Bot, BotId, Command, Conn, Event, Message, Person, Section, Workspace};
+use link::model::{Bot, BotId, Command, Conn, Event, Machine, Message, Person, Section, Workspace};
 
 use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
@@ -18,6 +18,9 @@ pub struct State {
     pub workspace: String,
     /// Who is signed in there.
     pub me: Person,
+    /// What this workspace's hub can do, by its own words.
+    pub features: Vec<String>,
+    pub machines: Vec<Machine>,
     pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
     /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
@@ -49,7 +52,7 @@ impl State {
 
     /// Shows a bot's chat, at a message when one is named.
     pub fn open_chat(&mut self, bot: BotId, message: Option<String>) {
-        self.screen = Screen::Chat;
+        self.turn(Screen::Chat);
         self.screens.chat.goto = message;
         self.shell.unfold(&self.sections, &bot);
         if self.open.as_ref() == Some(&bot) {
@@ -64,6 +67,7 @@ impl State {
         self.more = false;
         self.screens.chat.opened(&bot, self.drafts.get(&bot));
         self.open = Some(bot);
+        crate::screens::bot(self);
     }
 
     pub fn apply(&mut self, event: Event) {
@@ -73,9 +77,12 @@ impl State {
             Event::Conn(conn) => self.conn = conn,
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
-                self.workspace = current;
+                let moved = std::mem::replace(&mut self.workspace, current) != self.workspace;
                 self.me = me;
                 self.meet(self.me.picture.clone());
+                if moved {
+                    crate::screens::moved(self);
+                }
             }
             Event::Sections(sections) => self.sections = sections,
             Event::Bots(bots) => {
@@ -129,8 +136,15 @@ impl State {
                 self.screens.chat.pictures.came(attachment, bytes);
             }
             Event::Card(heard) => self.cards.apply(heard),
-            Event::Machines(all) => self.cards.machines(all),
-            Event::Features(all) => self.cards.features(all),
+            Event::Heard(heard) => crate::screens::heard(self, heard),
+            Event::Machines(all) => {
+                self.machines.clone_from(&all);
+                self.cards.machines(all);
+            }
+            Event::Features(all) => {
+                self.features.clone_from(&all);
+                self.cards.features(all);
+            }
             Event::Clone {
                 add_id,
                 phase,

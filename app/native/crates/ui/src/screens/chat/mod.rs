@@ -1,14 +1,14 @@
 //! One bot's conversation: the messages under a glass name, the composer floating over their end.
 
-mod blocks;
+pub(crate) mod blocks;
 mod bubble;
-mod chart;
-mod code;
+pub(crate) mod chart;
+pub(crate) mod code;
 pub(crate) mod composer;
 mod keys;
-mod markdown;
+pub(crate) mod markdown;
 pub mod picture;
-mod prose;
+pub(crate) mod prose;
 pub(crate) mod rows;
 pub(crate) mod viewer;
 mod waiting;
@@ -85,6 +85,10 @@ pub struct State {
     pub pictures: picture::Pictures,
 }
 
+impl super::Part for State {
+    const PER_WORKSPACE: bool = false;
+}
+
 /// What goes with the words of a draft.
 #[derive(Default)]
 struct With {
@@ -95,7 +99,7 @@ struct With {
 
 /// What every row is drawn with.
 #[derive(Clone, Copy)]
-pub(super) struct Look {
+pub(crate) struct Look {
     pub t: &'static Theme,
     pub now: i64,
     pub h24: bool,
@@ -306,7 +310,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// Asks where a file goes, and has it saved there.
-pub(super) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
+pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
     let Some(bot) = s.open.clone() else { return };
     let (attachment, name) = (file.attachment.clone(), file.name.clone());
     let options = rune::FileDialogOptions {
@@ -368,6 +372,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return none(s, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = side + super::panel::width(s);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
         t,
@@ -394,6 +399,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
+        .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)

@@ -43,6 +43,10 @@ pub struct State {
     pub act: Option<Arc<dyn Fn(Ask) + Send + Sync>>,
 }
 
+impl super::Part for State {
+    const PER_WORKSPACE: bool = false;
+}
+
 impl State {
     pub fn ask(&self, ask: Ask) {
         if let Some(act) = &self.act {
@@ -125,7 +129,7 @@ pub fn view(s: &crate::State, cx: &mut Cx<crate::State>) -> El {
                 .child(
                     row().child(
                         kit::button(cx, "updates.back", "Back", Kind::Quiet, |s: &mut crate::State| {
-                            s.screen = Screen::Chat
+                            s.turn(Screen::Chat)
                         })
                         .icon(&icons::CHEVRON_LEFT)
                         .build()

@@ -96,6 +96,8 @@ pub trait Owner {
     fn snapshot(&mut self, io: &mut Io<Self::Tag>, snapshot: Json<'_>, resumed: bool);
     fn event(&mut self, io: &mut Io<Self::Tag>, event: Json<'_>);
     fn delta(&mut self, io: &mut Io<Self::Tag>, delta: Json<'_>);
+    /// Any other frame, by its kind: pictures of a live screen.
+    fn frame(&mut self, _io: &mut Io<Self::Tag>, _kind: &str, _frame: Json<'_>) {}
     fn answer(
         &mut self,
         io: &mut Io<Self::Tag>,
@@ -216,6 +218,13 @@ impl<T> Io<T> {
     fn send(&mut self, text: &str) {
         self.out
             .text(text, self.compress && text.len() >= DEFLATE_UP);
+    }
+
+    /// A frame that is no call; nothing while there is no link.
+    pub fn frame(&mut self, text: &str) {
+        if self.up {
+            self.send(text);
+        }
     }
 
     /// The chat whose words to send as they are written: a `ProjectRef` as JSON. Asked again on every connect.
@@ -625,7 +634,7 @@ impl Link {
                         );
                         owner.ready(io, features);
                     }
-                    _ => {}
+                    kind => owner.frame(io, kind, frame),
                 }
             }
             if came {

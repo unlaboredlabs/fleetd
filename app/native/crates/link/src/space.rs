@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::b64;
+use crate::calls;
 use crate::calls::alerts::Alerts;
 use crate::calls::approvals::Done;
 use crate::chat::{self, Answer, People as _, Stamp, units};
@@ -60,6 +61,8 @@ pub enum Tag {
     Agents(BotId, Vec<model::Order>),
     /// A call made through a `Handle`; the requests' list is read by the rows too.
     Ext(bool, Done),
+    /// An area's call, and which workspace it was for; `App` hands its answer over.
+    Area(u64, calls::Tag),
 }
 
 /// What is read whole, on every connect and again when an event says it changed.
@@ -1055,6 +1058,7 @@ impl Space {
                 }
                 done(answer);
             }
+            Tag::Area(..) => {}
         }
     }
 

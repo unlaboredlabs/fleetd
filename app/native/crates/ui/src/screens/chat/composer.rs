@@ -182,6 +182,14 @@ pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
 /// What floats over the conversation's end: the band with its capsules, then the box.
 pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
     let t = l.t;
+    let shade = el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert()
+        .gradient(t.bg.alpha(0.0), t.bg);
+    let lanes = crate::screens::panel::lanes(s, cx);
+    let fleet = lanes.is_none().then(|| fleet(bot, l)).flatten();
     let band = row()
         .w_full()
         .h(36.0)
@@ -189,22 +197,22 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .justify_center()
         .gap(8.0)
         .pb(8.0)
-        .children(fleet(bot, l))
+        .children(fleet)
         .children(waiting::pill(s, cx, l))
         .children(latest(s, t));
-    let shade = el()
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .inert()
-        .gradient(t.bg.alpha(0.0), t.bg);
     col()
         .key(super::DOCK)
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .items_center()
         .pb(PAD)
         .child(shade)
-        .child(col().w(l.wide).child(band).child(field(s, cx, bot, l)))
+        .child(
+            col()
+                .w(l.wide)
+                .child(band)
+                .children(lanes)
+                .child(field(s, cx, bot, l)),
+        )
 }
 
 /// "2 agents", over the box while the bot's agents work.
