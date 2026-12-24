@@ -10,7 +10,7 @@ pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
 pub mod turn;
-pub(crate) mod viewer;
+pub mod viewer;
 mod waiting;
 
 pub(crate) use super::blocks::code;
@@ -29,6 +29,7 @@ use crate::icons::{self, icon};
 use crate::kit::icon_button;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
+use super::files;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -54,7 +55,7 @@ pub struct State {
     /// The message the "New" line stands over.
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
-    flips: BTreeSet<String>,
+    pub(super) flips: BTreeSet<String>,
     /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
     shown: Option<String>,
     hidden: Option<String>,
@@ -76,15 +77,13 @@ pub struct State {
     sent: u32,
     /// The files of what is on its way or didn't go, by its own id, to send them again.
     outbox: HashMap<String, Vec<Upload>>,
-    /// The names of the files being saved, by attachment.
-    saving: HashMap<String, String>,
     /// The rows in sight, with a good margin: only their cards are made.
     near: std::ops::Range<usize>,
     /// The rows in sight now, and whether the keyboard is in one of them.
     sight: std::ops::Range<usize>,
     inside: bool,
     /// The picture seen large.
-    viewing: Option<String>,
+    viewing: Option<viewer::Viewing>,
     /// Your own message went while you read further up.
     went: bool,
     /// The bot's turn answers a message of mine, and I have asked it to stop.
@@ -223,10 +222,13 @@ impl State {
         }
     }
 
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) {
-        self.asked = false;
+    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
+    /// again.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let lost = asked && messages.is_empty() && self.goto.take().is_some();
         if self.heard {
-            return;
+            return lost;
         }
         self.heard = true;
         let theirs = messages.iter().rev().filter(|m| !m.mine);
@@ -234,6 +236,7 @@ impl State {
             .then(|| theirs.take(unread as usize).last())
             .flatten()
             .map(|m| rows::key(m).to_string());
+        lost
     }
 }
 
@@ -269,6 +272,7 @@ pub(crate) fn refresh(s: &mut App) {
             chat.places.insert(name, place);
         }
     }
+    files::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -407,33 +411,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// Asks where a file goes, and has it saved there.
-pub(crate) fn save(s: &App, file: &link::model::File, tx: &mut Tx) {
-    let Some(bot) = s.open.clone() else { return };
-    let (attachment, name) = (file.attachment.clone(), file.name.clone());
-    let options = rune::FileDialogOptions {
-        file_name: name.rsplit(['/', '\\']).next().map(str::to_string),
-        ..Default::default()
-    };
-    tx.save_file(options, move |s: &mut App, to, _| match to {
-        Ok(Some(to)) => {
-            s.screens.chat.saving.insert(attachment.clone(), name);
-            s.send(Command::Save { bot, attachment, to });
-        }
-        Ok(None) => {}
-        Err(e) => s.toast = Some(crate::kit::Toast::new(format!("Couldn’t save {name}"), e.to_string())),
-    });
-}
-
-pub(crate) fn saved(s: &mut App, attachment: &str, result: Result<(), String>) {
-    let name = s.screens.chat.saving.remove(attachment);
-    let name = name.as_deref().unwrap_or("the file");
-    s.toast = Some(match result {
-        Ok(()) => crate::kit::Toast::new(format!("Saved {name}"), ""),
-        Err(why) => crate::kit::Toast::new(format!("Couldn’t save {name}"), why),
-    });
-}
-
+/// The link's own way to save, which no press takes any more: `files::save_as` does.
 /// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
 /// the pages before are asked for until it is.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
@@ -502,6 +480,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(composer::dock(s, cx, bot, &look))
         .children(over)
         .on_drop_hover_within(|s: &mut App, over: bool, _: &mut Tx| s.screens.chat.over = over)
+        // A folder or a link to a website is for a new bot.
+        .accepts_files(|p| !link::calls::dropped::may_be(p))
         .on_drop_files(|s: &mut App, paths: &[std::path::PathBuf], tx: &mut Tx| {
             s.screens.chat.over = false;
             composer::read(s, paths);
@@ -530,7 +510,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let pictures = chat.pictures.version(m);
                 let folds = flipped(&chat.flips, key);
                 let blocks = s.screens.blocks.version(key);
-                let state = (version(m), first, end, (marked, sent), pictures, folds, blocks);
+                let files = (files::moves(s, m), files::seen(s, m));
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, blocks);
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -598,6 +579,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_margin(TOP + PAD)
+        .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
         .on_key(keys::key)

@@ -1,9 +1,12 @@
 //! What stands beside the bot while a message of mine waits for its answer: what it does now, or in one plain line what
 //! holds it up. The rules are today's app's (`shared/wake.ts`, `shared/chatActivity.ts`).
 
+use link::calls::agents::Now;
 use link::model::{Notice, Tone, Turn};
+use link::wire::Time;
 
 use crate::face::Mood;
+use crate::screens::panel;
 use crate::words;
 
 /// What the bot does now, from its live feed.
@@ -24,6 +27,31 @@ pub enum Step {
     Writing(u32),
     /// Anything else, in plain words: "Editing index.html".
     Doing(String),
+    /// At work on what has no words of its own.
+    Working,
+}
+
+impl Step {
+    /// `ahead`: how far the hub's clock is before this one, in ms.
+    pub fn of(now: &Now, ahead: i64) -> Self {
+        let a = &now.activity;
+        let at = |t: Option<Time>| t.map(|t| t.0 - ahead);
+        match (&*a.kind, &a.failed) {
+            ("starting", Some(why)) => Step::Failed {
+                why: why.reason.clone(),
+                retry: at(why.retry),
+                free: at(why.free),
+            },
+            ("starting", None) => Step::Starting(a.step.clone(), at(a.started)),
+            ("retrying", _) => {
+                let why = a.reason.clone().unwrap_or_default();
+                Step::Retrying(why, now.since.0 - ahead, at(a.retry))
+            }
+            ("thinking" | "planning", _) => Step::Thinking,
+            ("writing", _) => Step::Writing(a.words.unwrap_or(0)),
+            _ => panel::activity(a).map_or(Step::Working, |w| Step::Doing(panel::steps::plain(&w))),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -501,5 +529,22 @@ mod tests {
         };
         let carries = "No machine is online. The bot carries on when a machine is back.";
         assert_eq!(says(&f).as_deref(), Some(carries));
+    }
+
+    #[test]
+    fn the_live_feed_is_told_in_plain_words_and_on_this_clock() {
+        use link::{json::Json, wire::Wire};
+        let step = |activity: &str| {
+            let raw = format!(r#"{{"activity":{activity},"since":"1970-01-01T00:00:20.000Z"}}"#);
+            Step::of(&Now::wire(Json::parse_str(&raw).unwrap()).unwrap(), 5 * SECOND)
+        };
+        assert_eq!(step(r#"{"kind":"edit","path":"src/index.html"}"#), Step::Doing("Editing index.html".into()));
+        assert_eq!(step(r#"{"kind":"planning"}"#), Step::Thinking);
+        assert_eq!(step(r#"{"kind":"not known yet"}"#), Step::Working);
+        let failed = r#"{"kind":"starting","failed":{"reason":"No room","retryAt":"1970-01-01T00:00:30.000Z"}}"#;
+        let (why, retry, free) = ("No room".into(), Some(25 * SECOND), None);
+        assert_eq!(step(failed), Step::Failed { why, retry, free });
+        let busy = r#"{"kind":"retrying","reason":"overloaded"}"#;
+        assert_eq!(step(busy), Step::Retrying("overloaded".into(), 15 * SECOND, None));
     }
 }

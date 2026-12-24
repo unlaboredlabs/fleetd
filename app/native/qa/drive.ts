@@ -68,6 +68,7 @@ export const open = async (home: string, theme: string, size = { width: 1000, he
     at,
     tap: (key: string) => press("tap", key),
     twice: (key: string) => press("double-click", key),
+    menu: (key: string) => press("secondary-click", key),
     type: (text: string) => call("input", { type: "type", text }),
     key: (name: string) => call("input", { type: "key", name }),
     snap: async (path: string) => {
