@@ -70,11 +70,12 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
         let who = who(s, m, l);
         out = out.child(
             row()
+                .max_w(l.wide)
                 .items_center()
                 .gap(4.0)
                 .mb(1.0)
                 .child(who.face)
-                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate())
+                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate().min_w(0.0))
                 .a11y_hidden(),
         );
     }

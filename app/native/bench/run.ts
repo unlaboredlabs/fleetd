@@ -5,7 +5,7 @@
  * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
  * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -15,7 +15,7 @@ interface Scene {
   readonly program: string[];
   readonly env: Record<string, string>;
   /** The run with a reply streaming in: its extra environment, and seconds from its start until it surely streams. */
-  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly click?: string };
+  readonly stream?: { readonly env: Record<string, string>; readonly from: number; readonly click?: string; readonly program?: string[] };
   /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
   readonly click?: string;
   /** Folders whose files leave the system's cache for a cold start. */
@@ -44,6 +44,12 @@ const scenes: Scene[] = [
   ours("chat, drawn on the CPU only", { ...chat, RUNE_CPU_FIRST: "only" }, true),
   ours("chat, drawn on the GPU only", { ...chat, RUNE_CPU_FIRST: "off" }, true),
 ];
+// The interface itself, fed the fixtures by its own scenes: `cargo build --release -p ui --example scenes`.
+const look = path.join(release, "examples/scenes");
+if (existsSync(look)) {
+  const program = (scene: string) => [look, "--scene", scene, "--size", "1400x900"];
+  scenes.push({ name: "fleetd's list and chat", program: program("long"), env: {}, files: [look], stream: { program: program("stream"), env: {}, from: 5 } });
+}
 const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");
@@ -74,7 +80,7 @@ const sh = async (cmd: string[], env?: Record<string, string>) => {
   return out;
 };
 
-const probe = async (scene: Scene, parts: string[], env: Record<string, string> = {}): Promise<Numbers> =>
+const probe = async (scene: Pick<Scene, "program" | "env">, parts: string[], env: Record<string, string> = {}): Promise<Numbers> =>
   JSON.parse(await sh([path.join(release, "probe"), ...parts, "--", ...scene.program], environment({ ...scene.env, ...env })));
 
 /** Asks the system to forget the files' pages, as after a boot. Libraries other programs hold open stay. */
@@ -97,9 +103,9 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   const rest = await probe(scene, [...click, "rest"]);
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
   if (scene.stream === undefined) return all;
-  const { env, from, click: other } = scene.stream;
+  const { env, from, click: other, program = scene.program } = scene.stream;
   const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
-  const stream = await times(3, () => probe(scene, [...(other === undefined ? [] : [other]), `watch:${String(from)}:4`], env));
+  const stream = await times(3, () => probe({ ...scene, program }, [...(other === undefined ? [] : [other]), `watch:${String(from)}:4`], env));
   return { ...all, ...hands, ...stream };
 };
 
