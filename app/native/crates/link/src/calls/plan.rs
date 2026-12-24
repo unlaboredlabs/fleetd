@@ -4,7 +4,7 @@
 //! The window says what is on show ([`Show`]); that is read then, again after a drop, and again when the hub says it
 //! changed. What happens arrives by itself and is never read twice.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use super::{Desk, Reading};
@@ -82,6 +82,9 @@ wire! {
         replaced "replaced": Option<String>, reason "reason": Option<String>, undone "undone": bool,
         hold "hold": Option<String>,
     }
+
+    /// To-dos of a bot that the hub hasn't taken off yet, as this app keeps them: `REMOVING`.
+    Off = "" { bot "bot": BotId, ids "ids": Vec<u64> }
 }
 
 names! {
@@ -178,7 +181,7 @@ pub enum Heard {
         last: Option<u64>,
     },
     /// It just happened.
-    Line(BotId, feed::Line),
+    Line(BotId, Box<feed::Line>),
     /// What happened in this bot since this app started, by the number of the event.
     News(BotId, Vec<u64>),
     Letters {
@@ -204,6 +207,21 @@ pub enum Part {
     Letters,
     Memory,
 }
+
+impl Part {
+    /// Under which name what was last read of it is kept, to be shown while there is no connection.
+    fn kept(self, show: &Show) -> Option<String> {
+        let whole = subject(show, self)? == (None, None);
+        (whole && self != Part::Memory).then(|| {
+            let BotId { machine, project } = &show.bot;
+            format!("{machine}/{project}/{self:?}")
+        })
+    }
+}
+
+/// The names under which this keeps the ids' titles, and the to-dos it has yet to take off.
+const NAMES: &str = "names";
+const REMOVING: &str = "removing";
 
 const PARTS: [Part; 6] = [
     Part::List,
@@ -240,8 +258,15 @@ pub struct Area {
     news: HashMap<BotId, Vec<u64>>,
     /// The ids whose names were asked for.
     named: HashSet<String>,
-    /// Off the list here, and not yet at the hub.
-    hidden: Vec<(BotId, Vec<u64>)>,
+    /// Off the list here, and not yet at the hub. Kept: closing the app takes them off too, at the next start.
+    hidden: Vec<Off>,
+    /// Those of them that can't be taken back any more, and that the hub couldn't be told.
+    late: Vec<Off>,
+    /// The titles of ids, to be kept.
+    titles: BTreeMap<String, String>,
+    /// Whether what was kept was read, and of which parts.
+    woken: bool,
+    shown: HashSet<String>,
     /// The orders changed a moment ago.
     stirred: bool,
 }
@@ -284,6 +309,37 @@ impl Area {
         desk.call(tool, &input, CALL_TIMEOUT, tag);
     }
 
+    /// What the last run of this app left.
+    fn wake(&mut self, desk: At) {
+        if std::mem::replace(&mut self.woken, true) {
+            return;
+        }
+        let kept = |name| desk.kept(name).unwrap_or_default();
+        let (names, off) = (kept(NAMES), kept(REMOVING));
+        if let Some(all) = Json::parse_str(&off).and_then(Vec::<Off>::wire) {
+            self.hidden.extend(all.iter().cloned());
+            self.late = all;
+        }
+        if let Some(all) = Json::parse_str(&names).and_then(Names::wire) {
+            let all = all.names.into_iter().map(|n| (n.id, n.title));
+            self.titles.extend(all);
+            desk.say(Heard::Names(self.titles.clone().into_iter().collect()));
+        }
+    }
+
+    /// Shows what was last read of a part, once, before it is read again.
+    fn last(&mut self, desk: At, part: Part, show: &Show) {
+        let Some(name) = part.kept(show) else {
+            return;
+        };
+        if let Some(text) = desk.kept(&name).filter(|_| !self.shown.contains(&name))
+            && let Some(json) = Json::parse_str(&text)
+        {
+            self.part(desk, part, show.clone(), Ok(json));
+        }
+        self.shown.insert(name);
+    }
+
     fn show(&mut self, desk: At, show: Option<Show>) {
         let was = std::mem::replace(&mut self.show, show);
         let Some(show) = self.show.clone() else {
@@ -302,6 +358,7 @@ impl Area {
             }
             self.turn[part as usize] += 1;
             self.reading[part as usize] = Reading::default();
+            self.last(desk, part, &show);
             // What the bot remembers is read once a line can be taken back.
             if part != Part::Memory {
                 self.read(desk, part);
@@ -330,7 +387,7 @@ impl Area {
         let bot = show.bot.clone();
         match part {
             Part::List => {
-                let got = typed::<List>(got).map(|list| self.kept(&bot, list));
+                let got = typed::<List>(got).map(|list| self.left(&bot, list));
                 if let Ok(list) = &got {
                     self.names(desk, list.items.iter().map(|i| &*i.text));
                 }
@@ -428,28 +485,43 @@ impl Area {
     }
 
     /// The list without what was taken off here.
-    fn kept(&self, bot: &BotId, mut list: List) -> List {
-        let hidden = self.hidden.iter().filter(|h| h.0 == *bot);
-        let hidden: Vec<_> = hidden.flat_map(|h| &h.1).collect();
+    fn left(&self, bot: &BotId, mut list: List) -> List {
+        let hidden = self.hidden.iter().filter(|h| h.bot == *bot);
+        let hidden: Vec<_> = hidden.flat_map(|h| &h.ids).collect();
         list.items.retain(|i| !hidden.contains(&&i.id));
         list
     }
 
-    fn unhide(&mut self, bot: &BotId, ids: &[u64]) {
-        for (of, some) in &mut self.hidden {
-            if of == bot {
-                some.retain(|id| !ids.contains(id));
-            }
+    fn hide(&mut self, desk: At, off: Off) {
+        self.hidden.push(off);
+        self.keep_hidden(desk);
+    }
+
+    fn unhide(&mut self, desk: At, bot: &BotId, ids: &[u64]) {
+        for off in self.hidden.iter_mut().filter(|h| h.bot == *bot) {
+            off.ids.retain(|id| !ids.contains(id));
         }
-        self.hidden.retain(|h| !h.1.is_empty());
+        self.hidden.retain(|h| !h.ids.is_empty());
+        self.keep_hidden(desk);
+    }
+
+    fn keep_hidden(&self, desk: At) {
+        let one = |off: &Off| {
+            Obj::new()
+                .raw("bot", &id_json(&off.bot))
+                .raw("ids", &numbers(&off.ids))
+                .end()
+        };
+        let all: Vec<_> = self.hidden.iter().map(one).collect();
+        let text = format!("[{}]", all.join(","));
+        desk.keep(REMOVING, if all.is_empty() { "" } else { &text });
     }
 
     fn remove(&mut self, desk: At, bot: BotId, ids: Vec<u64>) {
         // The hub takes fifty at once, which is all a list can hold.
-        let all: Vec<_> = ids.iter().map(u64::to_string).collect();
         let input = Obj::new()
             .raw("projectRef", &id_json(&bot))
-            .raw("ids", &format!("[{}]", all.join(",")))
+            .raw("ids", &numbers(&ids))
             .end();
         let tag = Tag::Removed(bot, ids);
         desk.call("checklist_remove", &input, CALL_TIMEOUT, tag);
@@ -458,6 +530,11 @@ impl Area {
     fn shown(&self) -> Option<&BotId> {
         self.show.as_ref().map(|s| &s.bot)
     }
+}
+
+fn numbers(ids: &[u64]) -> String {
+    let all: Vec<_> = ids.iter().map(u64::to_string).collect();
+    format!("[{}]", all.join(","))
 }
 
 fn events(show: &Show, before: Option<u64>) -> String {
@@ -502,6 +579,7 @@ impl super::Area for Area {
     type Tag = Tag;
 
     fn ask(&mut self, desk: At, ask: Ask) {
+        self.wake(desk);
         match ask {
             Ask::Show(show) => self.show(desk, show),
             Ask::Again(bot) if self.shown() == Some(&bot) => {
@@ -522,8 +600,8 @@ impl super::Area for Area {
                     desk.call("agent_messages", &input, CALL_TIMEOUT, tag);
                 }
             }
-            Ask::Hide(bot, ids) => self.hidden.push((bot, ids)),
-            Ask::Keep(bot, ids) => self.unhide(&bot, &ids),
+            Ask::Hide(bot, ids) => self.hide(desk, Off { bot, ids }),
+            Ask::Keep(bot, ids) => self.unhide(desk, &bot, &ids),
             Ask::Remove(bot, ids) => self.remove(desk, bot, ids),
             Ask::Overturn {
                 decision,
@@ -556,8 +634,11 @@ impl super::Area for Area {
     fn answer(&mut self, desk: At, tag: Tag, got: Got<Json<'_>>) {
         match tag {
             Tag::Read(part, turn, show) => {
-                self.part(desk, part, show, got);
                 let i = part as usize;
+                if let (Ok(json), Some(name)) = (&got, part.kept(&show)) {
+                    desk.keep(&name, json.raw());
+                }
+                self.part(desk, part, show, got);
                 if self.turn[i] == turn
                     && self.reading[i].came()
                     && let Some(show) = self.show.clone()
@@ -571,15 +652,26 @@ impl super::Area for Area {
                 Ok(all) if all.names.is_empty() => {}
                 Ok(all) => {
                     let names = all.names.into_iter().map(|n| (n.id, n.title));
-                    desk.say(Heard::Names(names.collect()));
+                    let names: Vec<_> = names.collect();
+                    self.titles.extend(names.iter().cloned());
+                    let one = |(id, title): (&String, &String)| {
+                        Obj::new().str("id", id).str("title", title).end()
+                    };
+                    let all: Vec<_> = self.titles.iter().map(one).collect();
+                    desk.keep(NAMES, &format!(r#"{{"names":[{}]}}"#, all.join(",")));
+                    desk.say(Heard::Names(names));
                 }
                 Err(_) => ids.iter().for_each(|id| {
                     self.named.remove(id);
                 }),
             },
             Tag::Removed(bot, ids) => {
-                self.unhide(&bot, &ids);
-                let got = typed::<List>(got).map(|list| self.kept(&bot, list));
+                // Said again once there is a connection.
+                if got.as_ref().is_err_and(|e| e.code == CallError::offline().code) {
+                    return self.late.push(Off { bot, ids });
+                }
+                self.unhide(desk, &bot, &ids);
+                let got = typed::<List>(got).map(|list| self.left(&bot, list));
                 desk.say(Heard::Removed(bot, ids, got));
             }
             Tag::Overturned(id) => {
@@ -630,7 +722,7 @@ impl super::Area for Area {
                 if self.show.as_ref().is_some_and(|s| s.history.is_some()) {
                     self.met(desk, std::slice::from_ref(&line));
                 }
-                desk.say(Heard::Line(bot, line));
+                desk.say(Heard::Line(bot, Box::new(line)));
             }
         }
         if !ours {
@@ -651,6 +743,10 @@ impl super::Area for Area {
     }
 
     fn connected(&mut self, desk: At, resumed: bool) {
+        self.wake(desk);
+        for off in std::mem::take(&mut self.late) {
+            self.remove(desk, off.bot, off.ids);
+        }
         self.reading = Default::default();
         self.turn.iter_mut().for_each(|t| *t += 1);
         for part in PARTS {

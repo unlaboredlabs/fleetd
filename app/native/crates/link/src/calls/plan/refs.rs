@@ -234,9 +234,7 @@ fn name_follows(after: &str) -> Option<bool> {
         return None;
     }
     let end = rest.trim_start_matches(char::is_alphabetic);
-    if rest[..rest.len() - end.len()].chars().nth(1).is_none() {
-        return None;
-    }
+    rest[..rest.len() - end.len()].chars().nth(1)?;
     let owns = end
         .strip_prefix("'s")
         .or(end.strip_prefix("’s"))

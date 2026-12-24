@@ -104,10 +104,44 @@ fn a_to_do_taken_off_stays_off_until_it_is_put_back() {
     // Refused, it is back.
     t.ask(Ask::Hide(bot("p"), vec![3]));
     t.ask(Ask::Remove(bot("p"), vec![3]));
-    t.refuse("checklist_remove", CallError::offline());
+    t.refuse("checklist_remove", refused());
     t.event(&event(2, "checklist.changed", ""));
     t.answer("checklist_get", &list(&[(3, "c")]));
     assert_eq!(ids(t.table.said.last().unwrap()), [3]);
+}
+
+fn refused() -> CallError {
+    CallError {
+        code: "forbidden".into(),
+        ..CallError::offline()
+    }
+}
+
+#[test]
+fn the_next_start_shows_the_last_content_and_takes_off_what_was_left() {
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::Show(Some(show("p"))));
+    t.answer("checklist_get", &list(&[(1, "T7"), (2, "b"), (3, "c")]));
+    t.answer("names_get", r#"{"names":[{"id":"T7","title":"Fix it"}]}"#);
+    // One is closed over, the other couldn't be said.
+    t.ask(Ask::Hide(bot("p"), vec![2]));
+    t.ask(Ask::Hide(bot("p"), vec![3]));
+    t.ask(Ask::Remove(bot("p"), vec![3]));
+    t.refuse("checklist_remove", CallError::offline());
+
+    let mut next = Trial::<Area>::default();
+    next.table.kept = t.table.kept;
+    next.ask(Ask::Show(Some(show("p"))));
+    let name = ("T7".to_owned(), "Fix it".to_owned());
+    assert_eq!(next.table.said[0], Heard::Names(vec![name]));
+    assert_eq!(ids(next.table.said.last().unwrap()), [1]);
+    next.refuse("checklist_get", CallError::offline());
+    next.connected(false);
+    for id in [2, 3] {
+        let input = next.answer("checklist_remove", &list(&[(1, "T7")]));
+        assert!(input.ends_with(&format!(r#""ids":[{id}]}}"#)), "{input}");
+    }
+    assert!(!next.table.kept.contains_key(REMOVING));
 }
 
 #[test]
