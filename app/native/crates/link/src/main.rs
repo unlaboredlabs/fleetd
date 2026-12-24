@@ -121,17 +121,22 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
             reply_to: None,
             files: Vec::new(),
         },
-        "file" => Command::Send {
-            bot: bot()?,
-            client_id: b,
-            text: String::new(),
-            reply_to: None,
-            files: vec![Upload {
-                bytes: std::fs::read(&c).ok()?,
-                mime: "application/octet-stream".into(),
-                name: c.rsplit('/').next()?.into(),
-            }],
-        },
+        // file m/p <client id> <path>
+        "file" => {
+            let bytes = std::fs::read(&c).ok()?;
+            let name = c.rsplit('/').next()?;
+            Command::Send {
+                bot: bot()?,
+                client_id: b,
+                text: String::new(),
+                reply_to: None,
+                files: vec![Upload {
+                    mime: link::files::mime(name, &bytes)?.into(),
+                    name: name.into(),
+                    bytes,
+                }],
+            }
+        }
         "discard" => Command::Discard {
             bot: bot()?,
             client_id: b,

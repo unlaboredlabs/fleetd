@@ -36,7 +36,3 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
-
-# What reads every byte that comes.
-[profile.release.package.miniz_oxide]
-opt-level = 3
