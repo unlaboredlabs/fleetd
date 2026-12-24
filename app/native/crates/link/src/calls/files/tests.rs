@@ -442,18 +442,40 @@ fn without_a_link_a_file_comes_in_pieces() {
         ..CallError::offline()
     };
     area.answer(&mut desk, tag, Err(unknown));
+    comes_in_pieces(&mut area, &mut desk, &file, &to);
+}
+
+fn comes_in_pieces(area: &mut Area, desk: &mut Busy, file: &[u8], to: &PathBuf) {
+    use super::super::Area as _;
     let start = Instant::now();
     // The later of two first: they may come in any order.
     while let Some((_, input, tag)) = desk.calls.pop() {
-        let got = piece(&input, &file, "notes.md", "text/plain");
-        area.answer(&mut desk, tag, Ok(Json::parse_str(&got).unwrap()));
+        let got = piece(&input, file, "notes.md", "text/plain");
+        area.answer(desk, tag, Ok(Json::parse_str(&got).unwrap()));
         assert!(start.elapsed().as_secs() < 20);
     }
-    let end = desk.ends.remove(0).recv_timeout(Duration::from_secs(20)).unwrap();
-    area.back(&mut desk, end);
-    assert!(matches!(desk.said.last(), Some(Heard::Took { result: Ok(p), .. }) if *p == to));
-    assert!(std::fs::read(&to).unwrap() == file);
+    let end = desk.ends.remove(0).recv_timeout(Duration::from_secs(5));
+    area.back(desk, end.expect("every piece was asked for"));
+    assert!(matches!(desk.said.last(), Some(Heard::Took { result: Ok(p), .. }) if p == to));
+    assert!(std::fs::read(to).unwrap() == file);
     std::fs::remove_dir_all(to.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_link_that_gives_not_a_byte_leaves_the_whole_file_to_the_pieces() {
+    use super::super::Area as _;
+    let file: Vec<u8> = (0..1_500_000u32).map(|n| n as u8).collect();
+    let to = place("notes.md");
+    let (mut area, mut desk) = (Area::default(), Busy::default());
+    area.ask(&mut desk, take(To::Save(to.clone())));
+    let (_, _, tag) = desk.calls.remove(0);
+    // A workspace at a plain http address that isn't this computer: no file is read over that.
+    let link = link("http://192.0.2.1:4790/files/F1", file.len());
+    area.answer(&mut desk, tag, Ok(Json::parse_str(&link).unwrap()));
+    let end = desk.ends.remove(0).recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(end, Tag::Ended(_, End::Nothing(_))));
+    area.back(&mut desk, end);
+    comes_in_pieces(&mut area, &mut desk, &file, &to);
 }
 
 #[test]
@@ -497,6 +519,10 @@ fn a_kept_file_never_runs() {
     assert_eq!(safe_name("run.command", "text/plain"), "run.command.txt");
     assert_eq!(safe_name("../../.bashrc", "text/plain"), "_.._.bashrc.txt");
     assert_eq!(safe_name("photo.JPG", "image/jpeg"), "photo.JPG");
+    // A chat's picture says only that it is one.
+    assert_eq!(safe_name("photo.jpg", "image/*"), "photo.jpg");
+    assert_eq!(safe_name("Screenshot 2", "image/*"), "Screenshot 2.png");
+    assert_eq!(safe_name("run.command", "image/*"), "run.command.png");
     assert_eq!(opened_name("tool.py", "text/plain"), "tool.py.txt");
     assert_eq!(kind::numbered("a.tar.gz", 2), "a.tar (2).gz");
     assert_eq!(Show::of("a.RS", "text/plain"), Show::Code("rust"));

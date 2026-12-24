@@ -262,6 +262,31 @@ fn a_copy_that_cant_be_read_says_why_and_the_preview_stays_in_the_viewer() {
 }
 
 #[test]
+fn an_original_that_didnt_come_is_asked_for_again_by_copy() {
+    let (mut rt, asked) = window(&[&[image("a", 1440, 900)]]);
+    let lost = |rt: &mut Runtime<State>| {
+        let (file, got) = (
+            "a".into(),
+            Err(Trouble::Says("The workspace is busy.".into())),
+        );
+        change(rt, |s| files::heard(s, Heard::Looked { file, got }));
+    };
+    open(&mut rt, "a");
+    lost(&mut rt);
+    assert!(rt.state.toast.is_none(), "the viewer has the preview");
+    asks(&asked);
+    for _ in 0..2 {
+        press(&mut rt, "viewer.copy");
+        assert!(matches!(&asks(&asked)[..], [Ask::Look { file, .. }] if file == "a"));
+        lost(&mut rt);
+        assert!(rt.state.toast.take().is_some(), "it says why");
+    }
+    press(&mut rt, "viewer.copy");
+    original(&mut rt, "a");
+    assert!(rt.take_copy_request().is_some());
+}
+
+#[test]
 fn a_picture_in_the_chat_is_saved_and_has_its_menu() {
     let (mut rt, asked) = window(&[&[image("a", 1440, 900)]]);
     press(&mut rt, "picture.a.save");
