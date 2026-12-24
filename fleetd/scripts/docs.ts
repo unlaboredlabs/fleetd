@@ -682,7 +682,7 @@ function switches(): string {
   line(
     [AUTO_COMPACT_WINDOW],
     DEFAULT,
-    `When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with ${COLD_COMPACT_MIN_TOKENS / 1000}k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:`,
+    `When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with ${COLD_COMPACT_MIN_TOKENS / 1000}k tokens or more, compacts first too, since the whole context would be written again anyway. An agent of that size that waits on something (a monitor, a CI run, an answer) compacts by itself 30 seconds before its cache runs out, so what wakes it is answered at once. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:`,
   );
   for (const [[role, at], why] of COMPACT_AT_WHY) md += `  - ${at / 1000}k tokens for ${CACHE_WHO[role]}: ${sourceText(why)}\n`;
   for (const [[name, value], why] of WORKER_ENV_WHY) line([name], ` = \`${value}\` for agents${DEFAULT}`, why);

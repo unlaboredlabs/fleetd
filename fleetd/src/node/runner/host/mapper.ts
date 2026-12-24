@@ -54,12 +54,15 @@ const remove = (list: string[], item: string) => {
   for (let i = list.length - 1; i >= 0; i--) if (list[i] === item) list.splice(i, 1);
 };
 /** When a send between turns compacts first: once claude's last model call is older than the prompt cache's life
- * (`ttlMs`) and its context had at least `minTokens`. */
-export type ColdCompact = { ttlMs: number; minTokens: number };
+ * (`ttlMs`) and its context had at least `minTokens`. `whenIdle`: also between turns, just before the cache lapses. */
+export type ColdCompact = { ttlMs: number; minTokens: number; whenIdle?: boolean };
 /** One model call: when claude started reading its answer, and the context the call sent. */
 export type ModelCall = { ms: number; context: number };
-/** A `/compact` sent ahead of run `runId`'s message: that message and any sent meanwhile wait in `held`, in order. */
-type ColdPending = { uuid: string; runId: string; held: Input[] };
+/** A `/compact` fleetd sent: ahead of run `runId`'s message, or while the agent was idle, `runId` then being the first
+ * one sent meanwhile, if any. That message and any after it wait in `held`, in order. */
+type ColdPending = { uuid: string; runId?: string; held: Input[]; started?: true };
+/** How long before the cache lapses an idle agent compacts: the call only has to begin in time. */
+export const IDLE_COMPACT_LEAD_MS = 30_000;
 
 const userLine = (runId: string, text: string): Input => ({
   type: "user",
@@ -134,6 +137,10 @@ export class StreamMapper {
   /** claude's latest model call of the session's own turns (a resumed one's from its transcript). */
   #lastCall: ModelCall | undefined;
   #cold: ColdPending | undefined;
+  /** The model call (`#lastCall.ms`) whose context an idle compaction was tried on: one try each. */
+  #idleTried: number | undefined;
+  /** A run that a send began by itself, joining an idle compaction under way. */
+  #begun: RunnerEvent[] = [];
   /** Every `/compact` a cold wake sent: their lines after the one that ended it are bookkeeping. */
   #coldSent = new Set<string>();
   /** A run whose message claude starts after its cold compaction: its `started` continues the run. */
@@ -181,9 +188,15 @@ export class StreamMapper {
    * `now`: the time of the send, which decides a cold wake's compaction first. */
   send(runId: string, text: string, mode: SendMode, now?: Now): Input[] {
     // A compaction ahead of a message is under way: this one waits behind it, in order, as a plain send.
-    if (this.#cold) {
+    const cold = this.#cold;
+    if (cold) {
       this.#openRuns.push(runId);
-      this.#cold.held.push(userLine(runId, text));
+      cold.held.push(userLine(runId, text));
+      if (cold.runId === undefined) {
+        cold.runId = runId;
+        // An idle agent's compaction is this message's from here, as if the message had asked for it.
+        if (cold.started && now) this.#startRun(runId, now, this.#begun);
+      }
       return [];
     }
     if (mode !== "now" && this.#coldDue(text, now)) {
@@ -207,6 +220,35 @@ export class StreamMapper {
     this.#openRuns.push(runId);
     out.push(userLine(runId, text));
     return out;
+  }
+
+  /** The events of a run that began with its send. */
+  begun(): RunnerEvent[] {
+    return this.#begun.splice(0);
+  }
+
+  /** When an idle agent compacts, shortly before its cache lapses (epoch ms): the summary then reads the conversation
+   * from the cache, and the message that wakes the agent doesn't wait for it. fleetd closes an agent that waits on
+   * nothing when its task ends, so one still open waits on something that will likely wake it. */
+  idleCompactAt(): number | undefined {
+    const cold = this.coldCompact;
+    const last = this.#lastCall;
+    if (!cold?.whenIdle || !last || last.context < cold.minTokens || last.ms === this.#idleTried) return undefined;
+    if (this.#cold || this.#stopping || this.#activeRun !== undefined || this.#openRuns.length > 0) return undefined;
+    return last.ms + cold.ttlMs - IDLE_COMPACT_LEAD_MS;
+  }
+
+  /** The `/compact` of an idle agent when it is due. Past the cache's life it isn't sent: the summary would read the
+   * whole conversation at full price for an agent that may never wake, so it waits for the message, as `send` does. */
+  idleCompact(now: Now): Input[] {
+    const at = this.idleCompactAt();
+    if (at === undefined || now.ms < at) return [];
+    this.#idleTried = this.#lastCall!.ms;
+    if (now.ms >= at + IDLE_COMPACT_LEAD_MS) return [];
+    const uuid = crypto.randomUUID();
+    this.#cold = { uuid, held: [] };
+    this.#coldSent.add(uuid);
+    return [userLine(uuid, "/compact")];
   }
 
   /** `cancel_async_message` for a send claude still holds queued; undefined once it has started. */
@@ -289,8 +331,9 @@ export class StreamMapper {
     return { type: "control_response", response: { request_id: requestId, response, subtype: "success" } };
   }
 
+  /** A run sent and not ended, or an idle agent's compaction: claude is at work, and a stop interrupts it. */
   hasOpenRun(): boolean {
-    return this.#openRuns.length > 0;
+    return this.#openRuns.length > 0 || this.#cold !== undefined;
   }
 
   stopping(): void {
@@ -314,7 +357,7 @@ export class StreamMapper {
   feed(line: Line, now: Now): Mapped {
     const out: Mapped = { events: [], replies: [] };
     const turnOutput = (line.type === "assistant" || line.type === "stream_event") && line.parent_tool_use_id === undefined;
-    if (turnOutput && this.#openRuns.length === 0 && !this.#stopping) this.#woke(now, out.events);
+    if (turnOutput && this.#openRuns.length === 0 && !this.#stopping && !this.#cold?.started) this.#woke(now, out.events);
     // Claude answered: a 401 after this is a new one, claude's own refresh to try first.
     if (turnOutput) this.#unauthorized = 0;
     switch (line.type) {
@@ -512,8 +555,10 @@ export class StreamMapper {
       // The compaction ahead of a message starts that message's run; its result (or a cancel with none) says the rest.
       const cold = this.#cold;
       if (cold?.uuid !== runId) return;
-      if (lifecycle.state === "started") this.#startRun(cold.runId, now, out.events);
-      else if (lifecycle.state === "cancelled") this.#coldEnded(cold, true, now, out);
+      if (lifecycle.state === "started") {
+        cold.started = true;
+        if (cold.runId !== undefined) this.#startRun(cold.runId, now, out.events);
+      } else if (lifecycle.state === "cancelled") this.#coldEnded(cold, true, now, out);
       return;
     }
     if (lifecycle.state === "started" && runId === this.#afterCold && this.#activeRun === runId) {

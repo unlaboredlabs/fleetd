@@ -134,7 +134,8 @@ export type Driver = {
   /** Undefined when the agent no longer waits for the answer. */
   answer(requestId: string, decision: PermissionDecision, by: DecidedBy | undefined, now: Now): Out | undefined;
   hasOpenRun(): boolean;
-  /** ACP: when a turn the agent woke into by itself ends unless it says more (epoch ms), and that end, due by `now`. */
+  /** What is due once the agent has said nothing until then (epoch ms). ACP: the end of a turn it woke into by itself.
+   * Claude: an idle agent's compaction, before its cache lapses. */
   quietAt?(): number | undefined;
   quiet?(now: Now): Out | undefined;
   /** What a shutdown writes before it closes stdin. */
@@ -155,7 +156,12 @@ export function claudeDriver(mapper: StreamMapper): Driver {
       const decoded = decodeLine(raw);
       return decoded ? mapper.feed(decoded, now) : undefined;
     },
-    send: (runId, text, mode) => only(mapper.send(runId, text, mode, systemNow())),
+    send: (runId, text, mode) => {
+      const replies = mapper.send(runId, text, mode, systemNow());
+      return { events: mapper.begun(), replies };
+    },
+    quietAt: () => mapper.idleCompactAt(),
+    quiet: (now) => only(mapper.idleCompact(now)),
     stop: () => only(mapper.stop()),
     withdraw: (runId) => {
       const input = mapper.withdraw(runId);
@@ -365,7 +371,7 @@ class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
-  /** Ends the turn the agent woke into by itself once it goes quiet (Driver `quietAt`). */
+  /** Does what is due once the agent goes quiet (Driver `quietAt`). */
   #quietTimer: ReturnType<typeof setTimeout> | undefined;
   /** Everything any sweep of this session found, killed again at the exit. */
   #swept: Proc[] = [];
@@ -448,7 +454,7 @@ class Live {
     this.#deliver();
   }
 
-  /** Arms the end of a turn the agent woke into by itself for when it is due, again on each line the agent sends. */
+  /** Arms what is due once the agent goes quiet, again on each line it sends. */
   #armQuiet(): void {
     clearTimeout(this.#quietTimer);
     const at = this.mapper.quietAt?.();

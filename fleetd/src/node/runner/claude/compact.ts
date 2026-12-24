@@ -5,6 +5,9 @@
 //   window, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), mid-turn too.
 // - A cold cache: a message that wakes a session whose prompt cache lapsed since its last model call is sent after a
 //   `/compact` (../host/mapper.ts), since the whole context would be written again at full price anyway.
+// - An idle agent: one still open waits on something (fleetd closes the others when their task ends), so it compacts
+//   just before its cache lapses, and what wakes it doesn't wait for the summary. A summary that reads the cache costs
+//   about a quarter of one that doesn't, so it pays from one wake in four.
 // - What it keeps: the role's instructions go to claude's summary (a PreCompact hook's output), and an agent's brief,
 //   its first message, comes back whole right after the summary (a SessionStart hook on `compact`). A session's system
 //   prompt (its standing rules and memory) is never summarized.
@@ -49,8 +52,10 @@ export const COLD_COMPACT_MIN_TOKENS = 100_000;
 /** Set for a role that compacts (agents and leads, never a person's own thread): the session's host then compacts a
  * cold wake first, from this many tokens (../host/cold.ts). */
 export const COLD_COMPACT_ENV = "FLEETD_COLD_COMPACT_MIN_TOKENS";
+/** Set for an agent: its session's host also compacts it while it is idle. Never a lead, whose cache lasts an hour. */
+export const IDLE_COMPACT_ENV = "FLEETD_IDLE_COMPACT";
 export const coldCompactEnv = (role: SessionRole): Record<string, string> =>
-  compactAt(role) === undefined ? {} : { [COLD_COMPACT_ENV]: String(COLD_COMPACT_MIN_TOKENS) };
+  compactAt(role) === undefined ? {} : { [COLD_COMPACT_ENV]: String(COLD_COMPACT_MIN_TOKENS), ...(role === "worker" ? { [IDLE_COMPACT_ENV]: "1" } : {}) };
 
 /** claude cuts a hook's output past 10,000 characters; what fleetd's hooks print stays under it. */
 export const HOOK_OUTPUT_MAX = 9_500;

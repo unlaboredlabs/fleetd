@@ -3401,10 +3401,13 @@ exec /bin/sh "$@"
       // Live text is masked as it goes out (flushDelta), whole across its pieces: a form or a key's block cut between
       // two Deltas matches in neither.
       const event = typeof raw === "object" && raw !== null && "Delta" in raw ? raw : masker.value(raw);
-      live.lastActive = Date.now();
+      const active = Date.now();
       try {
         if (typeof event === "string") continue;
         const [kind, body] = Object.entries(event)[0] as [string, any];
+        // An idle agent's compaction doesn't keep it open longer.
+        const compaction = kind === "Compacting" || kind === "Init" || kind === "RateLimit" || (kind === "Item" && body.kind.type === "compaction");
+        if (!compaction || this.store.session(id)?.summary.activeRunId) live.lastActive = active;
         if ((kind === "RunStarted" || kind === "Joined" || kind === "RunEnded") && stoppedRetryIds?.has(body.run_id)) continue;
         switch (kind) {
           case "Delta":
