@@ -9,7 +9,7 @@ use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 use super::{Body, Open, What, again, grid, lines, list, open_report, save_as, say, take, tree};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Item, Kind, Menu, button, icon_button, item};
+use crate::kit::{Item, Kind, Menu, Selects, button, icon_button, item};
 use crate::screens::blocks::document;
 use crate::theme::{self, Weight, radius};
 
@@ -51,8 +51,9 @@ fn head(cx: &Cx<App>) -> El {
 }
 
 fn title(cx: &Cx<App>, says: &str) -> El {
-    let words = text(says.to_string()).font(theme::lg().medium()).color(theme::of(cx).text);
-    words.wrap_anywhere().role("heading").selectable(true)
+    let t = theme::of(cx);
+    let words = text(says.to_string()).font(theme::lg().medium()).color(t.text);
+    words.wrap_anywhere().role("heading").selects(t)
 }
 
 fn quiet(cx: &Cx<App>, says: impl Into<String>) -> El {
@@ -316,6 +317,9 @@ fn picture(cx: &Cx<App>, file: &Sent, image: &Image) -> El {
     if !image.is_ready() {
         return list::loading(t, "Loading the picture");
     }
-    let shown = el().pixels_fit(image.pixels(), SurfaceFit::Fit).role("img").label(file.name.clone());
-    row().w_full().grow(1.0).min_h(0.0).padding(16.0).child(shown.w_full().h_full())
+    let [w, h] = image.size().unwrap_or([1, 1]).map(|n| n as f32);
+    // As large as it is, or as fits.
+    let shown = el().key("files.picture").aspect_fit(w / h).max_w(w).max_h(h).radius(radius::MD);
+    let shown = shown.pixels_fit(image.pixels(), SurfaceFit::Fill).role("img").label(file.name.clone());
+    row().w_full().grow(1.0).min_h(0.0).padding(16.0).center().child(shown)
 }

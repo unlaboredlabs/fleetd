@@ -201,7 +201,12 @@ pub fn main() -> Res<()> {
         let (at, name) = part.split_once(':').ok_or("open:<x>,<y>:<name>")?;
         w.point(spot(at)?)?;
         // All but the list of bots and the box to write in, whose caret never rests.
-        let whole = Area(262, 0, w.size.0.saturating_sub(262), w.size.1.saturating_sub(100));
+        let whole = Area(
+            262,
+            0,
+            w.size.0.saturating_sub(262),
+            w.size.1.saturating_sub(100),
+        );
         while w.changed(Duration::from_millis(300))? {}
         let (before, cpu) = (w.picture(whole)?, cpu_ms(pid)?);
         let from = Instant::now();
