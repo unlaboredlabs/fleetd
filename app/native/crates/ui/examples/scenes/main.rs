@@ -14,7 +14,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 
-const PARTS: &[(&str, fn(&mut State))] = &[
+/// A picture's name, and what makes the state it shows.
+type Scene = (&'static str, fn(&mut State));
+
+const PARTS: &[Scene] = &[
     ("parts", |_| parts::ON.set("parts")),
     ("menu", parts::menu),
     ("page", |_| parts::ON.set("menu")),

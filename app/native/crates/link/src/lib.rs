@@ -14,6 +14,7 @@ pub mod json;
 pub mod model;
 pub mod net;
 pub mod row;
+pub mod seal;
 pub mod shapes;
 pub mod store;
 pub mod terminal;

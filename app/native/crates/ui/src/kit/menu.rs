@@ -90,6 +90,8 @@ pub struct Entry {
     sub: Vec<Item>,
 }
 
+// A menu holds a handful, for as long as it is open.
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Entry(Entry),
     /// A group's quiet word over its rows.
