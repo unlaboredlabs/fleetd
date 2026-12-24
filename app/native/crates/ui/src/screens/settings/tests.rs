@@ -289,6 +289,23 @@ fn the_arrows_choose_the_look_and_tab_stops_at_the_chosen_one_only() {
 }
 
 #[test]
+fn a_toast_can_be_pressed_over_settings_which_stay_open() {
+    use crate::kit::Toast;
+    let mut w = window(Page::General, of(true));
+    let toast = |w: &mut Window| {
+        w.rt.state.toast = Some(Toast::new("Deleted", "").action("Undo", |s, _| s.shell.by_name = true));
+        w.rt.invalidate();
+        w.frames();
+    };
+    toast(&mut w);
+    w.click("toast.act");
+    assert!(w.rt.state.toast.is_none() && w.rt.state.shell.by_name);
+    toast(&mut w);
+    w.click("toast.close");
+    assert!(w.rt.state.toast.is_none() && w.mine().open);
+}
+
+#[test]
 fn the_setup_guide_is_at_the_foot_until_there_is_a_bot_and_the_search_always_finds_it() {
     use crate::screens::Screen;
     let mut w = window(Page::General, of(true));
