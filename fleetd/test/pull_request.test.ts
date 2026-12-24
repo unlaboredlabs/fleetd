@@ -147,13 +147,23 @@ test("a lost pushed-head reply resumes backups, even if a lost resume needs a fr
     const f = fixture(origin);
     let checks = 0;
     f.host.pullsFor = async () => { checks++; return []; };
-    f.ports.pushed = async () => { await ok("changes", { sessionId, pushed: true }); return undefined; };
     f.ports.resumeAutoPush = async resumeAutoPush => { await ok("changes", { sessionId, resumeAutoPush }); };
-    await expect(f.call(open)).rejects.toThrow("pushed worktree");
-    expect(checks).toBe(1);
-    expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(false);
+    // The hub can time out either before or after the node finishes reading the head.
+    let read: ReturnType<typeof ok> | undefined;
+    for (const pending of [false, true]) {
+      f.ports.pushed = async () => {
+        read = ok("changes", { sessionId, pushed: true });
+        if (!pending) await read;
+        return undefined;
+      };
+      await expect(f.call(open)).rejects.toThrow("pushed worktree");
+      expect((await read)?.pushed?.branch).toBe(branch);
+      expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(false);
+    }
+    expect(checks).toBe(2);
     f.ports.resumeAutoPush = async () => {};
     await expect(f.call(open)).rejects.toThrow("pushed worktree");
+    await read;
     expect(service.store.session(sessionId)?.local.stopAutoPush).toBe(true);
     expect(await launch("replacement", sessionId)).toBe(path);
     const stopAutoPush = service.store.session("replacement")?.local.stopAutoPush;
@@ -303,7 +313,11 @@ test("Origin refs without repo metadata and numbered branches open only at the p
   const stack = branch + "-2";
   f.pull.head = { ref: stack, sha: head };
   f.ports.pushed = async () => ({ branch: stack, head });
+  const resumed: string[] = [];
+  f.ports.resumeAutoPush = async b => { resumed.push(b); };
+  f.ports.host = () => ({ ...f.host, pullsFor: async (_, b) => b === branch ? [] : [f.pull] });
   await f.call({ ...open, branch: stack, base: branch });
+  expect(resumed).toEqual([branch]);
   expect(f.writes[0]).toMatchObject([origin, stack, branch, open.title, `Opened by fleetd for Ada.\n\n${open.body}`, false]);
   f.pull.head.repo = { full_name: "origin.cursor.com/not/ours" };
   await expect(f.call({ ...open, branch: stack })).rejects.toThrow("pushed worktree");

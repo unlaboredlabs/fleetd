@@ -3,8 +3,8 @@ import { parseRepo, hostOf, withoutHttpUsername } from "../../shared/git_host.ts
 import type { GitTools } from "../../shared/git_agent.ts";
 import { isGithubToken } from "../repos/github.ts";
 import { ghAt } from "../runner/gh_first.ts";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { type BoxFs, q, sh } from "../sandbox/remote/box_files.ts";
+import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { type BoxFs, noRecentGh, q, sh } from "../sandbox/remote/box_files.ts";
 import { isAbsolute, join } from "node:path";
 import { git, gitRemote, refSha, remote } from "./index.ts";
 
@@ -43,7 +43,7 @@ async function beforePr(cwd: string, remote: string, branch: string, token?: str
 
 function inProgressOp(gitDir: string): boolean {
   return (
-    existsSync(join(gitDir, "fleetd-pr")) ||
+    (statSync(join(gitDir, "fleetd-pr"), { throwIfNoEntry: false })?.mtimeMs ?? 0) > Date.now() - 120_000 ||
     existsSync(join(gitDir, "rebase-merge")) ||
     existsSync(join(gitDir, "rebase-apply")) ||
     existsSync(join(gitDir, "MERGE_HEAD")) ||
@@ -83,13 +83,12 @@ export async function pushTaskBranch(cwd: string, taskBranch: string, token?: st
   }
 
   try {
-    // Include the lookup in the wait. An API call can otherwise open a PR and
-    // remove its temporary mark between an empty lookup and the push.
+    // Either gh sees this push and waits, or we see its mark and skip.
     const name = `fleetd-pushing-${crypto.randomUUID()}`;
     const mark = join(gitDir, name);
     const inBox = `g=$(git -C ${q(cwd)} rev-parse --absolute-git-dir) || exit 1\n`;
     try {
-      if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && [ ! -e "$g/fleetd-pr" ]`, {}, 10);
+      if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && ${noRecentGh}`, {}, 10);
       else writeFileSync(mark, "");
       if (inProgressOp(gitDir) || !await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
       await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);

@@ -81,72 +81,34 @@ fi
 `;
 }
 
-// Stop even while gh is opening the PR, before the host's listing catches up. The
-// writer's worktree is fixed even for gh -R from elsewhere or with an explicit --head.
-const openingPr = `guard_api() {
-  # Hold every API call. Only a recognizable opening leaves a permanent mark.
-  guard=read
-  pulls= post= method= input= graphql=
-  while [ "$#" -gt 0 ]; do
-    arg=$1
-    # Short flags can be grouped after -i (include response headers).
-    case "$arg" in -i?*) arg=-\${arg#-i} ;; esac
-    case "$arg" in
-      *createPullRequest*) guard=open; return 0 ;;
-      */pulls|*/pulls/|*/pulls[?]*) pulls=1 ;;
-      graphql|*/graphql) graphql=1 ;;
-      -X|--method) method=$2; shift ;;
-      -X?*) method=\${arg#-X} ;;
-      --method=*) method=\${arg#--method=} ;;
-      --input|--input=*|*query=@*) input=1; post=1 ;;
-      -f*|-F*|--field|--field=*|--raw-field|--raw-field=*) post=1 ;;
-    esac
-    shift
-  done
-  case "\${method#=}" in [Pp][Oo][Ss][Tt]) post=1 ;; "") ;; *) post= ;; esac
-  if [ -n "$pulls" ] && [ -n "$post" ]; then guard=open
-  elif [ -n "$graphql" ] && [ -n "$input" ]; then guard=unknown
-  fi
-}
-opening_pr() {
+// Give GitHub time to list a new PR. A read or an interrupted call can only delay
+// backups until the mark expires. Only the host lookup can stop them for good.
+const openingPr = `may_open_pr() {
   [ "\${FLEETD_WRITER:-}" = 1 ] || return 1
-  # gh accepts flags before and between its command words.
-  pr= api= opening= preview=
+  pr=
   for arg do
     case "$arg" in
-      api) api=1 ;;
+      api) return 0 ;;
       pr) pr=1 ;;
-      create|new) opening=$pr ;;
-      --help|-h|--dry-run) preview=1 ;;
+      create|new) [ -z "$pr" ] || return 0 ;;
     esac
   done
-  if [ -n "$opening" ] && [ -z "$preview" ]; then guard=open
-  elif [ -n "$api" ]; then guard_api "$@"
-  else return 1
-  fi
+  return 1
 }
-if opening_pr "$@"; then
+if may_open_pr "$@"; then
   dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
-  mkdir -p "$dir/fleetd-pr" || exit 1
-  mark=$(mktemp "$dir/fleetd-pr/open.XXXXXX") || exit 1
-  # A push has a 20s timeout. Ignore old marks left by a crashed node.
-  tries=15
-  while :; do
+  touch "$dir/fleetd-pr" || exit 1
+  # Allow 10s for the sandbox, 10s for the lookup and 20s for the push.
+  tries=45
+  while [ "$tries" -gt 0 ]; do
     busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print) || busy=unknown
-    [ -n "$busy" ] && [ "$tries" -gt 0 ] || break
+    [ -n "$busy" ] || break
     sleep 1
     tries=$((tries - 1))
   done
-  if [ -n "$busy" ] && [ "$guard" != read ]; then
-    echo "fleetd: an automatic push is still running. Please try again." >&2
-    status=1
-  else
-    "$real" "$@"
-    status=$?
-    if [ "$status" = 0 ] && [ "$guard" = open ]; then exit 0; fi
-  fi
-  rm -f "$mark"
-  rmdir "$dir/fleetd-pr" 2>/dev/null || true
+  "$real" "$@"
+  status=$?
+  touch "$dir/fleetd-pr"
   exit "$status"
 fi
 `;

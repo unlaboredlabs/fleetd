@@ -100,7 +100,7 @@ async function open(task: Task, repo: string, starter: string | undefined, input
   const { branch, title, body } = input;
   if (!branch || !title?.trim() || !body?.trim() || input.url) throw invalid("Give branch, title and body. Leave out url.");
   if (!task.branch || !(branch === task.branch || (branch.startsWith(task.branch + "-") && /^[1-9]\d*$/.test(branch.slice(task.branch.length + 1))))) throw pushFirst();
-  // All parts share a checkout. Asking for a part while on the assigned branch can pause that branch.
+  // All parts share a checkout and pause the assigned branch.
   const assigned = task.branch;
   return ports.locks.of(repo + ":" + assigned).run(async () => {
     const host = ports.host(repo);
@@ -116,11 +116,10 @@ async function open(task: Task, repo: string, starter: string | undefined, input
         ports.authorize(repo);
         number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
       }
-    } catch (error) {
-      // The node may have paused the assigned branch even if its reply never arrived.
-      if ((!pushed || pushed.branch === assigned) && (await host.pullsFor(repo, assigned, "all").catch(() => undefined))?.length === 0)
+    } finally {
+      // Only a confirmed PR on the assigned branch makes a recheck unnecessary.
+      if ((number === undefined || branch !== assigned) && (await host.pullsFor(repo, assigned, "all").catch(() => undefined))?.length === 0)
         await ports.resumeAutoPush(assigned);
-      throw error;
     }
     const url = prUrl(repo, number);
     const pull = await host.pull(repo, number);

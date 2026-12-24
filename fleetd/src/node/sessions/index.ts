@@ -1543,14 +1543,13 @@ export class SessionService {
           const { workspaceRoot, cwd, branch } = row.local;
           if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
           // The PR tool requires this proof before opening a PR on GitCafe or Origin.
-          // Finish any earlier push and stop future ticks before handing it the head.
+          // Pause before the first await. A resume after a hub timeout must win
+          // even if this read is still queued behind another worktree operation.
+          this.update(c.sessionId, change => { change.row.local.stopAutoPush = true; });
+          await this.#pushing.get(c.sessionId);
           const pushed = row.local.hosted || hasBox(c.sessionId)
             ? await boxPushedHead(c.sessionId, branch)
             : await worktree.pushedHead(workspaceRoot, cwd, branch);
-          if (pushed?.branch === branch) {
-            this.update(c.sessionId, change => { change.row.local.stopAutoPush = true; });
-            await this.#pushing.get(c.sessionId);
-          }
           return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
         }
         const live = existsSync(row.local.cwd);

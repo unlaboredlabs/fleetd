@@ -26,7 +26,7 @@ import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts.ts";
 import { addressOf, helperFor, TOKEN_HOSTS } from "../../../shared/git_login.ts";
 import { within } from "../../sessions/file_rules.ts";
 import { BOX_DIR } from "./bootstrap.ts";
-import { type BoxFs, q, sh, unpack } from "./box_files.ts";
+import { type BoxFs, noRecentGh, q, sh, unpack } from "./box_files.ts";
 
 export { prepare, sh, unpack, type BoxFs } from "./box_files.ts";
 
@@ -344,7 +344,7 @@ export async function canPushFromBox(
     `branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)`,
     `[ "$branch" = ${q(o.branch)} ]`,
     `g=$(git rev-parse --absolute-git-dir)`,
-    `[ ! -e "$g/fleetd-pr" ] && [ ! -e "$g/rebase-merge" ] && [ ! -e "$g/rebase-apply" ] && [ ! -e "$g/MERGE_HEAD" ] && [ ! -e "$g/CHERRY_PICK_HEAD" ]`,
+    `[ ! -e "$g/rebase-merge" ] && [ ! -e "$g/rebase-apply" ] && [ ! -e "$g/MERGE_HEAD" ] && [ ! -e "$g/CHERRY_PICK_HEAD" ] && ${noRecentGh}`,
   ].join("\n");
   try {
     await sh(box, "checking the box's branch", script, o.env);
