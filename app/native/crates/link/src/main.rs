@@ -7,14 +7,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::Instant;
 
-use link::keys::Keys;
 use link::model::{BotId, Command, Event, Message, Upload};
-use link::seal::Secret;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("keys-check") => keys_check(args.next().as_deref() == Some("--leave")),
+        Some("keys-check") => {
+            let leave = args.next().as_deref() == Some("--leave");
+            println!("{}", link::keys::check(leave));
+        }
         Some(dir) if !dir.starts_with('-') => talk(dir.into()),
         _ => {
             eprintln!("fleetd-link <folder> | fleetd-link keys-check [--leave]");
@@ -97,7 +98,7 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
         },
         "stop" => Command::Stop(bot()?),
         "work" => Command::Work(bot()?),
-        "image" => Command::Image(a),
+        "image" => Command::Image { attachment: a },
         // send m/p <client id> <words>
         "send" => Command::Send {
             bot: bot()?,
@@ -111,7 +112,11 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
             client_id: b,
             text: String::new(),
             reply_to: None,
-            files: vec![Upload::Path(c.into())],
+            files: vec![Upload {
+                bytes: std::fs::read(&c).ok()?,
+                mime: "application/octet-stream".into(),
+                name: c.rsplit('/').next()?.into(),
+            }],
         },
         "discard" => Command::Discard {
             bot: bot()?,
@@ -124,7 +129,12 @@ fn command(name: &str, a: String, b: String, c: String) -> Option<Command> {
 fn say(from: Instant, event: &Event) {
     let one = |m: &Message| {
         let text: usize = m.text.len() + m.parts.iter().map(|p| p.text.len()).sum::<usize>();
-        format!("#{} {} {text} bytes{}", m.seq, m.id, if m.streaming { " …" } else { "" })
+        format!(
+            "#{} {} {text} bytes{}",
+            m.seq,
+            m.id,
+            if m.streaming { " …" } else { "" }
+        )
     };
     let words = match event {
         Event::Bots(all) => {
@@ -143,23 +153,12 @@ fn say(from: Instant, event: &Event) {
             let more = (&message.client_id, &message.failed);
             format!("Message {bot} {} {more:?}", one(message))
         }
-        Event::Image { name, bytes, .. } => format!("Image {name} {} bytes", bytes.len()),
+        Event::Image {
+            attachment: name,
+            bytes,
+        } => format!("Image {name} {} bytes", bytes.len()),
         other => format!("{other:?}").chars().take(600).collect(),
     };
     let at = from.elapsed().as_secs_f64();
     let _ = writeln!(std::io::stdout().lock(), "{at:9.3} {words}");
-}
-
-fn keys_check(leave: bool) {
-    const ID: &str = "keys-check";
-    let keys = Keys::new(&std::env::temp_dir().join("fleetd-native-keys-check"));
-    let before = keys.get(ID).map(|k| k.is_some());
-    let made: Secret = "made-up, for a check".to_owned().into();
-    let set = keys.set(ID, "fleetd native: a check", &made);
-    let same = keys.get(ID).map(|k| k.is_some_and(|k| k.bytes() == made.bytes()));
-    println!("there before: {before:?}, kept: {set:?}, the same again: {same:?}");
-    if !leave {
-        keys.remove(ID);
-        println!("after: {:?}", keys.get(ID).map(|k| k.is_some()));
-    }
 }

@@ -137,7 +137,9 @@ impl Team {
             && sized(&self.name, 1, 63)
             && sized(&self.url, 1, 253)
             && address::pairing_code(code).is_some()
-            && code.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
+            && code
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
     }
 }
 
@@ -346,7 +348,13 @@ pub fn sign_in(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(no_listener)?;
     listener.set_nonblocking(true).map_err(no_listener)?;
     let port = listener.local_addr().map_err(no_listener)?.port();
-    let no_random = || Some(trouble("", "This computer gave no random numbers to sign in with.", "Try again."));
+    let no_random = || {
+        Some(trouble(
+            "",
+            "This computer gave no random numbers to sign in with.",
+            "Try again.",
+        ))
+    };
     let verifier = random::<32>().ok_or_else(no_random)?;
     let door = Door {
         host: format!("127.0.0.1:{port}"),
@@ -439,7 +447,10 @@ pub fn sign_in(
         Err(why) => page(
             &mut back.page,
             "200 OK",
-            (not, &format!("{} Go back to fleetd to try again.", why.message)),
+            (
+                not,
+                &format!("{} Go back to fleetd to try again.", why.message),
+            ),
         ),
     }
     let answer = answer.map_err(Some)?;

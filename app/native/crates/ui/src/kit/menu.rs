@@ -91,7 +91,7 @@ pub struct Entry {
 }
 
 pub enum Item {
-    Entry(Entry),
+    Entry(Box<Entry>),
     /// A group's quiet word over its rows.
     Label(String),
     Line,
@@ -164,7 +164,7 @@ impl Entry {
 
 impl From<Entry> for Item {
     fn from(e: Entry) -> Item {
-        Item::Entry(e)
+        Item::Entry(Box::new(e))
     }
 }
 
@@ -214,7 +214,7 @@ fn surface(t: &'static Theme, items: Vec<Item>, path: &str, open: Option<usize>,
             Item::Note(el) => el,
             Item::Entry(e) => entry(
                 t,
-                e,
+                *e,
                 format!("{path}-{i}"),
                 i,
                 path == "menu",

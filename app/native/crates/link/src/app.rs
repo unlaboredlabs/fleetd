@@ -50,7 +50,7 @@ enum Did {
     Page(u64, String),
     /// `None`: cancelled.
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
-    Finished(u64, Result<Account, Trouble>),
+    Finished(Result<Account, Trouble>),
 }
 
 struct Queue {
@@ -394,9 +394,7 @@ impl App {
             Command::NetworkChanged => return Turn::Probe,
             Command::Front => return Turn::Check,
             Command::Card(act) => self.cards.act(act),
-            Command::Setup => self
-                .handle
-                .aside("setup", || Did::Setup(terminal::setup())),
+            Command::Setup => self.handle.aside("setup", || Did::Setup(terminal::setup())),
             Command::Switch(id) => {
                 if self.book.current != id && self.book.all.iter().any(|e| e.id == id) {
                     self.book.current = id;
@@ -540,9 +538,9 @@ impl App {
             return;
         };
         self.signing = Some(SignIn::Finishing);
-        let (book, keys, run) = (self.book.clone(), self.keys.clone(), self.sign_in);
+        let (book, keys) = (self.book.clone(), self.keys.clone());
         self.handle.aside("sign-in", move || {
-            Did::Finished(run, cloud::finish(&config, answer, join, make, &book, &keys))
+            Did::Finished(cloud::finish(&config, answer, join, make, &book, &keys))
         });
     }
 
@@ -607,7 +605,7 @@ impl App {
                     None => SignInStep::Cancelled,
                 }));
             }
-            Did::Finished(_, result) => {
+            Did::Finished(result) => {
                 self.signing = None;
                 match result {
                     Ok(account) => self.signed_in(account),
@@ -658,7 +656,13 @@ impl App {
         // Another account's workspaces leave, as they would at its sign-out.
         if before.is_some_and(|b| b != account.email) {
             let theirs = |e: &&crate::book::Entry| e.cloud && !ids.contains(&e.id);
-            let gone: Vec<String> = self.book.all.iter().filter(theirs).map(|e| e.id.clone()).collect();
+            let gone: Vec<String> = self
+                .book
+                .all
+                .iter()
+                .filter(theirs)
+                .map(|e| e.id.clone())
+                .collect();
             // The one on show leaves through `show`, once its connection has ended.
             self.show(&picked);
             self.drop(&gone, true);

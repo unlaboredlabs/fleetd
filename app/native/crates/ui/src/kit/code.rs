@@ -10,11 +10,18 @@ pub fn said(t: &Theme, words: &str, style: TextStyle, color: Color) -> El {
         let Some(len) = rest[a + 1..].find('`') else {
             break;
         };
+        // The code's ground is wider than its letters: a hair of space keeps it off its neighbours.
         out.push_str(&rest[..a]);
+        if a > 0 {
+            out.push('\u{200a}');
+        }
         let from = out.len();
         out.push_str(&rest[a + 1..a + 1 + len]);
         spans.push(inline(t, from, out.len(), style.size));
         rest = &rest[a + len + 2..];
+        if !rest.is_empty() {
+            out.push('\u{200a}');
+        }
     }
     out.push_str(rest);
     rich(out, spans)

@@ -125,7 +125,8 @@ pub fn typed(address_typed: &str, code: &str) -> Result<(Origin, String), Troubl
     };
     let hub = address(&hub)?;
     let code = address::pairing_code(&code).ok_or_else(|| {
-        let shape = "A pairing code is letters and digits in two or more groups of four, like ABCD-2345.";
+        let shape =
+            "A pairing code is letters and digits in two or more groups of four, like ABCD-2345.";
         trouble("", shape, RUN_PAIR)
     })?;
     Ok((hub, code))
@@ -165,7 +166,9 @@ fn read_left(path: &Path) -> Result<Option<String>, String> {
         }
         Err(e) => return Err(format!("it can't be opened ({}).", e.kind())),
     };
-    let about = file.metadata().map_err(|e| format!("it can't be opened ({}).", e.kind()))?;
+    let about = file
+        .metadata()
+        .map_err(|e| format!("it can't be opened ({}).", e.kind()))?;
     let why = if !about.is_file() {
         "it isn't a regular file."
     } else if about.uid() != rustix::process::getuid().as_raw() {
@@ -233,7 +236,9 @@ fn probe(hub: &Origin) -> Option<Answers> {
 /// What there is to pair with on this computer. The code found stays here: the screen learns only that there is one.
 pub fn look(keys: &Keys) -> PairStart {
     let path = left_at();
-    let found = path.as_deref().map_or(Ok(None), |p| found(p, Time::now().0));
+    let found = path
+        .as_deref()
+        .map_or(Ok(None), |p| found(p, Time::now().0));
     let (found, problem) = match found {
         Ok(found) => (found, None),
         Err(why) => (None, Some(why)),
@@ -257,7 +262,13 @@ pub fn look(keys: &Keys) -> PairStart {
 
 /// Pairs with the code left on this computer, read again here: nothing outside names its code or its address.
 pub fn auto() -> Result<(Origin, Secret, String), Trouble> {
-    let none = || trouble("", "No pairing code from `fleetd init` on this computer.", RUN_PAIR);
+    let none = || {
+        trouble(
+            "",
+            "No pairing code from `fleetd init` on this computer.",
+            RUN_PAIR,
+        )
+    };
     let path = left_at().ok_or_else(none)?;
     let left = found(&path, Time::now().0)?.ok_or_else(none)?;
     if left.expired {
@@ -305,7 +316,10 @@ mod tests {
         assert!(found(&path, before).unwrap().is_none());
         write("http://127.0.0.1:4790", 0o600);
         let f = found(&path, before).unwrap().unwrap();
-        assert_eq!((f.hub.to_string().as_str(), f.expired), ("http://127.0.0.1:4790", false));
+        assert_eq!(
+            (f.hub.to_string().as_str(), f.expired),
+            ("http://127.0.0.1:4790", false)
+        );
         assert!(found(&path, after).unwrap().unwrap().expired);
 
         let link = temp.0.join("link");
@@ -315,7 +329,10 @@ mod tests {
         write("http://127.0.0.1:4790", 0o644);
         refused(&path, "it must be private (0600).");
         write("https://hub.example.com", 0o600);
-        refused(&path, "isn't on this computer, a private network or a tailnet.");
+        refused(
+            &path,
+            "isn't on this computer, a private network or a tailnet.",
+        );
         fs::write(&path, vec![b' '; 5000]).unwrap();
         refused(&path, "it is too large to be a pairing file.");
         fs::write(&path, "[]").unwrap();
@@ -325,10 +342,24 @@ mod tests {
     #[test]
     fn codes_and_links() {
         let (hub, code) = typed("devbox:4790", "abcd 2345").unwrap();
-        assert_eq!((hub.to_string().as_str(), code.as_str()), ("http://devbox:4790", "ABCD-2345"));
+        assert_eq!(
+            (hub.to_string().as_str(), code.as_str()),
+            ("http://devbox:4790", "ABCD-2345")
+        );
         let link = "fleetd://pair?hub=https%3A%2F%2Fteam.example.com&code=ABCD-2345";
-        assert_eq!(typed("", link).unwrap().0.to_string(), "https://team.example.com");
-        assert_eq!(typed("", "ABCD-2345").unwrap_err().message, "Enter your workspace's address.");
-        assert!(typed("devbox", "ABCD").unwrap_err().message.contains("ABCD-2345"));
+        assert_eq!(
+            typed("", link).unwrap().0.to_string(),
+            "https://team.example.com"
+        );
+        assert_eq!(
+            typed("", "ABCD-2345").unwrap_err().message,
+            "Enter your workspace's address."
+        );
+        assert!(
+            typed("devbox", "ABCD")
+                .unwrap_err()
+                .message
+                .contains("ABCD-2345")
+        );
     }
 }

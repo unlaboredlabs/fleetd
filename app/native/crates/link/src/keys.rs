@@ -94,6 +94,25 @@ impl Keys {
     }
 }
 
+/// Takes a made-up key into this computer's store, back, and, unless `leave`, out of it again; what happened, in words.
+pub fn check(leave: bool) -> String {
+    const ID: &str = "keys-check";
+    let keys = Keys::new(&std::env::temp_dir().join("fleetd-native-keys-check"));
+    let there = |k: Result<Option<Secret>, String>| k.map(|k| k.is_some());
+    let made: Secret = "made-up, for a check".to_owned().into();
+    let before = there(keys.get(ID));
+    let kept = keys.set(ID, "fleetd native: a check", &made);
+    let same = keys
+        .get(ID)
+        .map(|k| k.is_some_and(|k| k.bytes() == made.bytes()));
+    let mut said = format!("there before: {before:?}, kept: {kept:?}, the same again: {same:?}");
+    if !leave {
+        keys.remove(ID);
+        said += &format!(", there after: {:?}", there(keys.get(ID)));
+    }
+    said
+}
+
 fn read(file: &Path) -> Option<Secret> {
     let text = std::fs::read_to_string(file).ok()?;
     (!text.is_empty()).then(|| text.into())
@@ -165,8 +184,9 @@ mod tests {
     use super::*;
     use crate::store::tests::Temp;
 
+    type Items = Vec<(String, Vec<u8>)>;
     /// `None`: no keyring. `Some(None)`: one that is locked.
-    struct Fake(RefCell<Option<Option<Vec<(String, Vec<u8>)>>>>);
+    struct Fake(RefCell<Option<Option<Items>>>);
 
     impl Fake {
         fn with<T>(

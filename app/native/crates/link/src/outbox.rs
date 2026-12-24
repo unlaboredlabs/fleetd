@@ -206,7 +206,14 @@ fn link_down(code: &str) -> bool {
 impl Outbox {
     pub fn load(store: &Store) -> Self {
         let read = |json: String| Json::parse_str(&json).and_then(Letter::wire);
-        Outbox(store.outbox().into_iter().filter_map(read).map(Out::new).collect())
+        Outbox(
+            store
+                .outbox()
+                .into_iter()
+                .filter_map(read)
+                .map(Out::new)
+                .collect(),
+        )
     }
 
     /// The messages of a chat that the hub doesn't have, as the window shows them.
@@ -355,7 +362,10 @@ impl Outbox {
                 return self.refused(store, id, e);
             }
         };
-        let took = out.flying.take().map_or(1, |at| at.elapsed().as_millis() as u64);
+        let took = out
+            .flying
+            .take()
+            .map_or(1, |at| at.elapsed().as_millis() as u64);
         out.tries = 0;
         out.up.again = false;
         if out.up.put {

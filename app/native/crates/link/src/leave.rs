@@ -43,7 +43,7 @@ pub fn revoke(hub: &Origin, key: &Secret) -> bool {
         cloud: false,
     };
     match conn::run(&target, &wait, &mut Io::default(), &mut errand) {
-        End::Refused(_) => true,
+        End::Refused => true,
         End::Left => errand.over == Some(true),
     }
 }

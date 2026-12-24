@@ -340,13 +340,7 @@ pub fn run<O: Owner>(target: &Target<'_>, wait: &Wait, io: &mut Io<O::Tag>, owne
         failures(io, owner);
         let turn = match lost {
             Lost::Refused(message) => {
-                owner.state(
-                    io,
-                    Conn::Refused {
-                        hub,
-                        message,
-                    },
-                );
+                owner.state(io, Conn::Refused { hub, message });
                 return End::Refused;
             }
             Lost::Turn(turn) => turn,

@@ -223,6 +223,10 @@ impl Wire for Time {
     fn wire(j: Json<'_>) -> Option<Self> {
         Time::parse(&j.str()?)
     }
+    /// Long ago: a missing time costs a bot its place in the list, not its row.
+    fn absent() -> Option<Self> {
+        Some(Time(0))
+    }
     fn shape() -> Shape {
         Shape::Time
     }

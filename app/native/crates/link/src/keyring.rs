@@ -250,13 +250,14 @@ fn bus() -> Option<UnixStream> {
     let named = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
     let at = |address: &str| {
         let list = address.strip_prefix("unix:")?;
-        list.split(',').find_map(|part| match part.split_once('=')? {
-            ("path", path) => UnixStream::connect(PathBuf::from(path)).ok(),
-            ("abstract", name) => {
-                UnixStream::connect_addr(&SocketAddr::from_abstract_name(name).ok()?).ok()
-            }
-            _ => None,
-        })
+        list.split(',')
+            .find_map(|part| match part.split_once('=')? {
+                ("path", path) => UnixStream::connect(PathBuf::from(path)).ok(),
+                ("abstract", name) => {
+                    UnixStream::connect_addr(&SocketAddr::from_abstract_name(name).ok()?).ok()
+                }
+                _ => None,
+            })
     };
     named.split(';').find_map(at).or_else(|| {
         let uid = rustix::process::getuid().as_raw();
@@ -450,7 +451,7 @@ impl Keyring {
             collection = if prompt == NONE {
                 made.to_owned()
             } else {
-                self.prompt(&prompt.to_owned())?
+                self.prompt(prompt)?
             };
         }
         self.unlock(&collection)?;
@@ -470,7 +471,13 @@ impl Keyring {
             .bytes(key.bytes())
             .str("text/plain")
             .u32(1);
-        let made = self.ask(&collection, COLLECTION, "CreateItem", "a{sv}(oayays)b", &body.0);
+        let made = self.ask(
+            &collection,
+            COLLECTION,
+            "CreateItem",
+            "a{sv}(oayays)b",
+            &body.0,
+        );
         wipe(&mut body.0);
         let made = made?;
         let mut d = Dec::new(&made.body);

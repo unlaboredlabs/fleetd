@@ -239,7 +239,10 @@ mod tests {
         assert_eq!(query(q, "code").as_deref(), Some("a/b c"));
         assert_eq!(query(q, "state").as_deref(), Some(""));
         assert!(query(q, "x").is_none() && query(q, "y").is_none());
-        assert_eq!(query(&format!("v={}", escape("é &=")), "v").as_deref(), Some("é &="));
+        assert_eq!(
+            query(&format!("v={}", escape("é &=")), "v").as_deref(),
+            Some("é &=")
+        );
     }
 
     #[test]

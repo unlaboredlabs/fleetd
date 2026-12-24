@@ -73,7 +73,8 @@ impl Book {
             .str("current", &self.current)
             .maybe(self.email.as_deref(), |o, email| o.str("email", email))
             .end();
-        let _ = private_dir(home).and_then(|()| write_whole(&home.join("workspaces"), json.as_bytes()));
+        let _ =
+            private_dir(home).and_then(|()| write_whole(&home.join("workspaces"), json.as_bytes()));
     }
 
     pub fn now(&self) -> Option<&Entry> {
@@ -125,6 +126,10 @@ pub fn label(name: &str) -> Option<String> {
 pub fn named_after(origin: &Origin) -> String {
     let host = &origin.host;
     let number = host.starts_with('[') || host.bytes().all(|c| c.is_ascii_digit() || c == b'.');
-    let first = if number { host } else { host.split('.').next().unwrap_or(host) };
+    let first = if number {
+        host
+    } else {
+        host.split('.').next().unwrap_or(host)
+    };
     label(first).unwrap_or_else(|| "Workspace".into())
 }

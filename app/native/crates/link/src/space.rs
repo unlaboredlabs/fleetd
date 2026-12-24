@@ -293,8 +293,8 @@ impl Space {
             .rows
             .iter()
             .map(|r| {
-                let pinned = self.pins.contains(&r.bot);
-                r.show(&self.names, self.requests.as_deref(), pinned)
+                let pin = self.pins.iter().position(|p| *p == r.bot);
+                r.show(&self.names, self.requests.as_deref(), pin.map(|p| p as u32))
             })
             .collect();
         all.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.title.cmp(&b.title)));
@@ -361,9 +361,9 @@ impl Space {
                 files,
             } => {
                 let me = self.me();
-                let mut message = self
-                    .outbox
-                    .put(&self.store, &bot, client_id, text, reply_to, files);
+                let mut message =
+                    self.outbox
+                        .put(&self.store, &bot, client_id, text, reply_to, files);
                 message.person = (!me.id.is_empty()).then_some(me);
                 let message = Box::new(message);
                 self.say(Event::Message { bot, message });
@@ -407,7 +407,11 @@ impl Space {
             .is_some_and(|r| r.last_seq == 0);
         let mut chat = Chat::new(bot.clone());
         chat.kept = page.iter().next().map_or(u64::MAX, |p| p.0);
-        chat.more = if chat.kept == u64::MAX { !empty } else { page.more };
+        chat.more = if chat.kept == u64::MAX {
+            !empty
+        } else {
+            page.more
+        };
         self.chat = Some(chat);
         let read: Vec<_> = page.iter().filter_map(|(_, json)| parsed(json)).collect();
         let messages = self.take(read, &mut Vec::new(), &mut Vec::new());
@@ -478,7 +482,13 @@ impl Space {
             self.find_lines(false);
             return;
         }
-        let list = |key: &str| snapshot.get(key).and_then(Json::items).into_iter().flatten();
+        let list = |key: &str| {
+            snapshot
+                .get(key)
+                .and_then(Json::items)
+                .into_iter()
+                .flatten()
+        };
         let mut was: HashMap<BotId, Row> =
             self.rows.drain(..).map(|r| (r.bot.clone(), r)).collect();
         for project in list("projects").filter_map(ProjectIn::wire) {
@@ -530,7 +540,8 @@ impl Space {
             .rows
             .iter()
             .filter(|r| {
-                r.stale() || r.latest.is_none() && r.last_seq > 0
+                r.stale()
+                    || r.latest.is_none() && r.last_seq > 0
                     || pending && r.latest.as_ref().is_some_and(|l| l.pending)
             })
             .map(|r| (-r.last_at.max(r.active), r.bot.clone()))
@@ -577,7 +588,9 @@ impl Space {
         match &*kind {
             "chat.message" => return self.message_event(io, data),
             "chat.waiting" => {
-                let at = word("at").and_then(|t| Time::parse(&t)).unwrap_or(Time::now());
+                let at = word("at")
+                    .and_then(|t| Time::parse(&t))
+                    .unwrap_or(Time::now());
                 let Some(state) = ChatState::wire(data) else {
                     return;
                 };
@@ -588,7 +601,10 @@ impl Space {
             }
             "chat.pins" | "chat.sections" | "chat.reads" => {
                 let theirs = data.get("personId").and_then(Json::str);
-                if self.names.me().is_none() || theirs.is_none() || theirs.as_deref() == self.names.me() {
+                if self.names.me().is_none()
+                    || theirs.is_none()
+                    || theirs.as_deref() == self.names.me()
+                {
                     let what = match &*kind {
                         "chat.pins" => What::Pins,
                         "chat.sections" => What::Sections,
@@ -618,8 +634,8 @@ impl Space {
             _ => {}
         }
         if let Some(status) = kind.strip_prefix("machine.") {
-            let known = word("machineId")
-                .and_then(|id| self.machines.iter_mut().find(|m| m.id == id));
+            let known =
+                word("machineId").and_then(|id| self.machines.iter_mut().find(|m| m.id == id));
             match (known, status) {
                 (Some(m), "online" | "offline" | "degraded") if m.status != status => {
                     m.status = status.into();
@@ -895,7 +911,9 @@ impl Space {
                 let shown = show.iter().any(|m| m.seq == seq);
                 let read = (seq < newest).then(|| parsed(&json)).flatten();
                 let message = read.map(|(_, m)| chat.draw(m, &self.names));
-                let still = message.as_ref().is_none_or(|m| m.parts.iter().any(|p| p.asks));
+                let still = message
+                    .as_ref()
+                    .is_none_or(|m| m.parts.iter().any(|p| p.asks));
                 out.extend(message.filter(|_| !shown && !still));
                 if still {
                     chat.asks.push((seq, json));
@@ -936,8 +954,7 @@ impl Space {
                 for s in status.rows.into_iter().chain(status.row) {
                     if let Some(row) = self.row(&s.bot) {
                         row.running = s.running;
-                        row.blocked =
-                            (s.state == "blocked").then(|| s.reason.unwrap_or_default());
+                        row.blocked = (s.state == "blocked").then(|| s.reason.unwrap_or_default());
                     }
                 }
                 self.touch();
@@ -953,17 +970,15 @@ impl Space {
                 }
             }
             Tag::Line(bot, look) => self.line(io, bot, look, answer, dropped),
-            Tag::ReadsSet(sent) => {
-                match answer {
-                    Ok(json) => {
-                        for r in Reads::wire(json).map_or(sent, |r| r.reads) {
-                            let mark = self.marks.entry(r.bot).or_default();
-                            *mark = r.seq.max(*mark);
-                        }
+            Tag::ReadsSet(sent) => match answer {
+                Ok(json) => {
+                    for r in Reads::wire(json).map_or(sent, |r| r.reads) {
+                        let mark = self.marks.entry(r.bot).or_default();
+                        *mark = r.seq.max(*mark);
                     }
-                    Err(_) => self.reads_due = Some(Instant::now() + READS_EVERY),
                 }
-            }
+                Err(_) => self.reads_due = Some(Instant::now() + READS_EVERY),
+            },
             Tag::Mine(what) => {
                 if let Err(e) = answer {
                     self.want(what, Duration::ZERO);
@@ -1066,7 +1081,9 @@ impl Space {
                 self.start_marks();
             }
             What::Pins => {
-                let Some(all) = PinsIn::wire(json) else { return };
+                let Some(all) = PinsIn::wire(json) else {
+                    return;
+                };
                 self.pins = all.pins;
                 self.touch();
             }
@@ -1278,9 +1295,9 @@ impl Space {
         };
         let before = row.latest.take();
         let oldest = messages.iter().map(|m| (m.seq, m.created.0)).min();
-        let moved = before.as_ref().is_none_or(|b| {
-            row.last_seq > b.seq || oldest.is_some_and(|(seq, _)| seq > b.seq + 1)
-        });
+        let moved = before
+            .as_ref()
+            .is_none_or(|b| row.last_seq > b.seq || oldest.is_some_and(|(seq, _)| seq > b.seq + 1));
         let none = !messages.iter().any(|m| chat::line(m).is_some());
         if look == LOOK && messages.len() >= LOOK && none && moved && !again {
             row.latest = before;
@@ -1459,10 +1476,13 @@ impl Space {
             let input = match (parts.next(), parts.next(), parts.next()) {
                 (Some("bot"), Some(machine), Some(rest)) => {
                     let project = rest.split('/').next().unwrap_or_default();
-                    Some(("project_avatar_get", id_json(&BotId {
-                        machine: machine.into(),
-                        project: project.into(),
-                    })))
+                    Some((
+                        "project_avatar_get",
+                        id_json(&BotId {
+                            machine: machine.into(),
+                            project: project.into(),
+                        }),
+                    ))
                 }
                 (Some("person"), Some(id), Some(_)) => {
                     Some(("person_avatar_get", Obj::new().str("personId", id).end()))
@@ -1558,7 +1578,10 @@ impl Space {
             .maybe(self.chat.as_ref(), |o, c| o.raw("open", &id_json(&c.bot)))
             .maybe(self.names.me(), |o, me| o.str("me", me))
             .raw("people", &list(self.names.all.iter().map(person).collect()))
-            .raw("machines", &list(self.machines.iter().map(machine).collect()))
+            .raw(
+                "machines",
+                &list(self.machines.iter().map(machine).collect()),
+            )
             .raw("pins", &list(self.pins.iter().map(id_json).collect()))
             .raw("sections", &self.sections_json())
             .raw("bots", &list(self.rows.iter().map(Row::json).collect()))
