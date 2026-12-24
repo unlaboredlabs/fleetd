@@ -5,12 +5,16 @@ pub(crate) mod blocks;
 pub(crate) mod bubble;
 pub(crate) mod composer;
 mod keys;
+mod ids;
 pub(crate) mod markdown;
+mod names;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
 pub mod turn;
 pub mod viewer;
+#[cfg(test)]
+mod tests;
 mod waiting;
 
 pub(crate) use super::blocks::code;
@@ -19,14 +23,15 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{self, Kind, icon_button};
+use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
@@ -37,6 +42,12 @@ use rows::Row;
 pub struct State {
     /// A message to bring into view once it is here.
     pub goto: Option<String>,
+    /// The one of those that the page around was asked for.
+    sought: Option<String>,
+    /// The pages looked through for a request.
+    looked: u8,
+    /// The seqs after which messages are missing.
+    pub(crate) gaps: Vec<u64>,
     /// The conversation's rows, derived anew when its messages change.
     rows: Vec<Row>,
     /// Counts what `rows` was derived from.
@@ -46,6 +57,10 @@ pub struct State {
     places: HashMap<String, String>,
     /// Counts each message's changes, so that a row is built again only when its own words changed.
     seen: HashMap<String, u32>,
+    /// The agents and orders the messages speak of.
+    ids: ids::Ids,
+    /// The chat has just come on show: what is typed now is for it.
+    pub(crate) hail: bool,
     /// The first page is here: an empty chat is empty then.
     heard: bool,
     /// The last message of mine.
@@ -68,6 +83,7 @@ pub struct State {
     /// A message has just come after all others.
     pub(crate) arrived: bool,
     edit: TextEdit,
+    names: names::Names,
     /// The bot `edit` holds the draft of.
     of: Option<BotId>,
     /// What goes with a draft, by bot.
@@ -105,6 +121,8 @@ impl super::Part for State {
 struct With {
     reply: Option<Quote>,
     files: Vec<Upload>,
+    /// Whom the draft names.
+    mentions: Vec<Mention>,
     error: Option<String>,
 }
 
@@ -124,6 +142,10 @@ pub(crate) struct Look {
 const MEASURE: f32 = 720.0;
 const TOP: f32 = 48.0;
 const PAD: f32 = 16.0;
+/// Pages of a chat looked through for a request's message.
+const LOOKED: u8 = 5;
+/// Rows from those in sight to messages that are missing, when they are read.
+const AHEAD: usize = 12;
 /// Rows on either side of those in sight whose cards are made.
 const MARGIN: usize = 32;
 const DOCK: &str = "dock";
@@ -139,8 +161,12 @@ impl State {
 
     /// Another chat opens.
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
+        self.hail = true;
         self.heard = false;
         self.asked = false;
+        self.sought = None;
+        self.looked = 0;
+        self.gaps.clear();
         self.new = None;
         self.away = false;
         self.missed = 0;
@@ -154,11 +180,14 @@ impl State {
         self.sight = 0..0;
         self.inside = false;
         self.seen.clear();
+        self.ids = ids::Ids::default();
         self.places.clear();
         self.flips.clear();
         self.rows.clear();
         self.version += 1;
-        self.edit = TextEdit::new(draft.map_or("", String::as_str));
+        let whom = self.with.get(bot).map_or(&[][..], |w| &w.mentions);
+        self.edit = names::edit(draft.map_or("", String::as_str), whom);
+        self.names = names::Names::default();
         self.of = Some(bot.clone());
     }
 
@@ -175,14 +204,18 @@ impl State {
     /// A message was put in place or changed.
     pub(crate) fn touched(&mut self, message: &Message) {
         self.redraw(message);
+        self.ids.read(message);
         if message.seq != 0
             && let Some(id) = &message.client_id
         {
             self.outbox.remove(id);
         }
-        if self.away && !message.mine {
-            self.missed += 1;
-        }
+    }
+
+    /// One that wasn't here yet came after all others.
+    pub(crate) fn came(&mut self, mine: bool) {
+        self.arrived = true;
+        self.missed += u32::from(self.away && !mine);
     }
 
     /// The key of the row of that name.
@@ -222,12 +255,18 @@ impl State {
         }
     }
 
-    /// Whether the message to go to is given up on: the page asked for on the way to it brought nothing, and would
-    /// again.
-    pub(crate) fn page(&mut self, messages: &[Message], unread: u32) -> bool {
+    /// `first`: none was here before it. Answers whether the message to go to is given up on: the page asked for on the
+    /// way to it brought nothing, and would again. One the page around is asked for hears of that by itself.
+    pub(crate) fn page(&mut self, messages: &[Message], unread: u32, first: bool) -> bool {
         let asked = std::mem::take(&mut self.asked);
-        let lost = asked && messages.is_empty() && self.goto.take().is_some();
-        if self.heard {
+        let lost = asked
+            && messages.is_empty()
+            && self.sought.is_none()
+            && self.goto.take().is_some();
+        if lost {
+            self.looked = 0;
+        }
+        if self.heard && !first {
             return lost;
         }
         self.heard = true;
@@ -260,7 +299,7 @@ pub(crate) fn refresh(s: &mut App) {
     chat.stopping &= working;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
-    let rows = rows::derive(&s.messages, chat.new.as_deref(), wake);
+    let rows = rows::derive(&s.messages, chat.new.as_deref(), &chat.gaps, wake);
     if rows != chat.rows {
         let sign = chat.rows.len().wrapping_sub(1);
         let answered = chat.rows.last() == Some(&Row::Wake) && !wake;
@@ -273,10 +312,15 @@ pub(crate) fn refresh(s: &mut App) {
         }
     }
     files::wanted(s);
+    ids::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
 pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if s.screens.chat.hail && s.menu.is_none() && screens::shown(s) == Screen::Chat {
+        s.screens.chat.hail = false;
+        tx.focus(composer::FIELD, false);
+    }
     beside::tick(s, now, tx)
 }
 
@@ -320,7 +364,14 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     let card = s.screens.chat.rows.contains(&Row::Card(at));
     let chat = &s.screens.chat;
     let row = if card { chat.place(format!("card.{key}")) } else { chat.row_of(&key) };
-    tx.scroll_center(row);
+    // One near by glides into view. Far off the way there says nothing, and would read all it passes.
+    let of = |r: &Row| matches!(*r, Row::Message { at: i, .. } | Row::Card(i) if i == at);
+    let to = chat.rows.iter().position(of);
+    let near = to.is_none_or(|i| i + MARGIN >= chat.sight.start && i < chat.sight.end + MARGIN);
+    match &s.open {
+        Some(bot) if !near => tx.scroll_center_in_instant(format!("{LIST}.{bot}"), row),
+        _ => tx.scroll_center(row),
+    }
     s.screens.chat.marked = Some(key);
     s.screens.chat.later(1.4, tx);
 }
@@ -342,7 +393,7 @@ pub(crate) fn place(s: &mut App, tx: &mut Tx, then: fn(&mut App, Option<Place>))
 }
 
 pub(crate) fn back(s: &mut App, place: Place, tx: &mut Tx) {
-    s.screens.chat.goto = None;
+    (s.screens.chat.goto, s.screens.chat.sought) = (None, None);
     match (place, &s.open) {
         (Place::End, Some(bot)) => tx.scroll_to_bottom_instant(format!("{LIST}.{bot}")),
         (Place::At(row, from), _) => tx.scroll_key_to(row, from),
@@ -377,9 +428,14 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
     s.send(Command::Send {
         bot,
         client_id: key.to_string(),
-        text: m.text,
-        reply_to: m.reply_to,
-        files,
+        say: Say {
+            skills: names::skills(&s.screens.chat.names, &m.text),
+            text: m.text,
+            reply_to: m.reply_to,
+            files,
+            mentions: m.mentions,
+            now: false,
+        },
     });
 }
 
@@ -398,7 +454,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
             client_id: key.to_string(),
         });
     }
-    s.screens.chat.edit = TextEdit::new(&m.text);
+    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
     composer::typed(s);
     if let Some(with) = composer::with(s) {
         with.reply = m.reply_to;
@@ -411,9 +467,8 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     tx.focus(composer::FIELD, false);
 }
 
-/// The link's own way to save, which no press takes any more: `files::save_as` does.
-/// The message a search, a notification or a link named, by its own id or its card's request, once its page is here;
-/// the pages before are asked for until it is.
+/// The message a search, a notification or a link named, by its own id or its card's request, once it is here: the page
+/// around it is asked for.
 pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
         return;
@@ -423,11 +478,80 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     };
     let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
     if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
-        show(s, &id, tx);
-    } else if s.more {
-        older(s);
-        s.screens.chat.goto = Some(id);
+        (s.screens.chat.sought, s.screens.chat.looked) = (None, 0);
+        return show(s, &id, tx);
     }
+    // The workspace finds a message by its own id alone. What waits on a request stands near the end, and one that is
+    // over is in no page: a few are looked through.
+    if !id.strip_prefix('m').is_some_and(|n| n.parse::<u64>().is_ok()) {
+        if s.screens.chat.asked {
+            s.screens.chat.goto = Some(id);
+        } else if s.more && s.screens.chat.looked < LOOKED {
+            s.screens.chat.looked += 1;
+            s.screens.chat.goto = Some(id);
+            older(s);
+        } else {
+            s.screens.chat.looked = 0;
+            let why = "It is over, or too far back.";
+            s.toast = Some(crate::kit::Toast::new("Couldn’t find that request in the chat", why));
+        }
+        return;
+    }
+    s.screens.chat.goto = Some(id.clone());
+    if s.screens.chat.sought.as_ref() == Some(&id) {
+        return;
+    }
+    s.screens.chat.sought = Some(id.clone());
+    if let Some(bot) = s.open.clone() {
+        s.send(Command::Around { bot, message: id });
+    }
+    if matches!(s.conn, link::model::Conn::Offline { .. }) {
+        s.toast = Some(crate::kit::Toast::new("That message opens once you’re connected", ""));
+    }
+}
+
+pub(crate) fn not_found(s: &mut App, message: &str, why: link::model::Trouble) {
+    let chat = &mut s.screens.chat;
+    if chat.goto.as_deref() != Some(message) {
+        return;
+    }
+    (chat.goto, chat.sought) = (None, None);
+    let why = why.fix.map_or(why.message.clone(), |fix| format!("{} {fix}", why.message));
+    s.toast = Some(crate::kit::Toast::new("Couldn’t open that message", why).bad());
+}
+
+/// Reads on where messages are missing near those in sight, from the side the reader comes from.
+pub(crate) fn between(s: &mut App) {
+    let chat = &s.screens.chat;
+    if chat.asked || chat.sight.is_empty() || chat.gaps.is_empty() {
+        return;
+    }
+    let sight = chat.sight.clone();
+    let near = sight.start.saturating_sub(AHEAD)..(sight.end + AHEAD).min(chat.rows.len());
+    let gap = near.clone().find_map(|i| match chat.rows.get(i) {
+        Some(Row::Gap(after)) => Some((i, *after)),
+        _ => None,
+    });
+    let (Some((i, after)), Some(bot)) = (gap, s.open.clone()) else {
+        return;
+    };
+    let next = s.messages.iter().find(|m| m.seq > after).map(|m| m.seq);
+    let ask = match next {
+        Some(before) if i < sight.start.midpoint(sight.end) => Command::Older { bot, before },
+        _ => Command::Newer { bot, after },
+    };
+    s.screens.chat.asked = true;
+    s.send(ask);
+}
+
+pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
+    names::heard(s, heard);
+}
+
+/// What the hub can do was said: there is a connection.
+pub(crate) fn served(s: &mut App) {
+    s.screens.chat.ids.again();
+    ids::wanted(s);
 }
 
 fn older(s: &mut App) {
@@ -446,7 +570,7 @@ fn older(s: &mut App) {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let Some(bot) = open_bot(s) else {
-        return none(s, t);
+        return none(s, cx, t);
     };
     let side = if s.shell.closed { 0.0 } else { s.shell.width };
     let side = side + super::panel::width(s, cx);
@@ -460,7 +584,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         sent: false,
     };
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
-    let empty = s.screens.chat.heard && s.messages.is_empty();
+    let empty = blank(s);
     let body = if empty {
         nothing_yet(s, bot, &look, cx)
     } else {
@@ -489,6 +613,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
 }
 
+/// Nothing was ever said here: not only that this computer holds none of it yet.
+fn blank(s: &App) -> bool {
+    s.screens.chat.heard && s.messages.is_empty() && !s.more
+}
+
 fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
     let chat = &s.screens.chat;
     let cards = cards(s, cx);
@@ -511,7 +640,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let folds = flipped(&chat.flips, key);
                 let blocks = s.screens.blocks.version(key);
                 let files = (files::moves(s, m), files::seen(s, m));
-                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, blocks);
+                let state = (version(m), first, end, (marked, sent), (pictures, files), folds, (blocks, ids::said(s, key)));
                 memo(format!("m.{key}"), (state, env), || {
                     bubble::message(s, m, first, end, &look)
                 })
@@ -521,7 +650,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let all = &s.messages[from..to];
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open);
+                let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
@@ -530,18 +660,19 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
                 let key = rows::key(&s.messages[at]);
                 let card = cards.borrow_mut().remove(key);
                 let card = card.map(|c| ringed(s, look.t, key, c.radius(theme::radius::CARD)));
-                col().w_full().items_start().pt(16.0).children(card)
+                col().w_full().items_start().pt(3.0).children(card)
             }
-            Row::Event(at) => bubble::event(&s.messages[at], &look),
+            Row::Event(at) => bubble::event(s, &s.messages[at], &look),
             Row::Stamp(at) => stamp(&s.messages[at], &look),
             Row::New => new_line(look.t),
             Row::Top => oldest(s, &look),
+            Row::Gap(_) => missing(s, &look),
             // The answer takes its place: it doesn't wait for the sign to fade.
             Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
         match at {
-            Row::Top => one.no_scroll_anchor(),
+            Row::Top | Row::Gap(_) => one.no_scroll_anchor(),
             _ => one,
         }
     };
@@ -570,6 +701,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             let moved = chat.near != (from..to);
             chat.sight = seen;
             chat.near = from..to;
+            between(s);
             moved && s.screens.chat.rows.iter().any(|r| matches!(r, Row::Card(_)))
         });
     let bot = s.open.as_ref().map(ToString::to_string).unwrap_or_default();
@@ -624,6 +756,7 @@ fn name_of(row: &Row, messages: &[Message]) -> String {
         Row::Stamp(at) => format!("stamp.{}", rows::key(&messages[*at])),
         Row::New => "new".into(),
         Row::Top => "top".into(),
+        Row::Gap(after) => format!("gap.{after}"),
         Row::Wake => "wake".into(),
     }
 }
@@ -648,7 +781,7 @@ fn cards(s: &App, cx: &mut Cx<App>) -> Rc<RefCell<HashMap<String, El>>> {
         _ => None,
     });
     let made = near.filter_map(|m| {
-        let card = crate::screens::cards::card(s, m, cx)?;
+        let card = screens::cards::card(s, m, cx)?;
         Some((rows::key(m).to_string(), card))
     });
     Rc::new(RefCell::new(made.collect()))
@@ -670,6 +803,17 @@ fn new_line(t: &Theme) -> El {
     )
 }
 
+/// Between two messages that aren't neighbours: tall, so that nobody reads on over it.
+fn missing(s: &App, l: &Look) -> El {
+    let live = matches!(s.conn, link::model::Conn::Live { .. });
+    let says = if live { "Loading messages…" } else { "The messages in between load once you’re connected." };
+    row()
+        .w_full()
+        .center()
+        .h(240.0)
+        .child(text(says).font(theme::xs()).color(l.t.quiet))
+}
+
 /// Over the oldest message: that more comes, or that this is where it began.
 fn oldest(s: &App, l: &Look) -> El {
     let t = l.t;
@@ -689,18 +833,22 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-fn none(s: &App, t: &'static Theme) -> El {
+fn none(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
     } else {
         ""
     };
+    let start = |s: &mut App, _: &mut Tx| screens::start::open(s);
+    let start = || kit::button(cx, "chat.start", "Get started", Kind::Primary, start).build();
     col()
         .key("chat")
         .w_full()
         .h_full()
         .center()
+        .gap(12.0)
         .child(text(says).font(theme::md()).color(t.quiet))
+        .children(screens::start::offered(s).then(start))
 }
 
 const STARTERS: [&str; 3] = [
@@ -824,7 +972,7 @@ pub(crate) fn capsule(t: &'static Theme, el: El) -> El {
             .radius(radius::PILL)
             .fill(t.raised)
             .border(1.0, t.glass_edge)
-            .hover_fill(t.raised.mix(t.text, 0.05))
+            .hover_fill(theme::toward(t.raised, t.text, 0.05))
             .hover_motion(QUICK, QUICK),
     )
 }

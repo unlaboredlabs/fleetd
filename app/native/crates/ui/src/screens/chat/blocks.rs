@@ -83,7 +83,15 @@ fn answer(s: &mut State, id: &str, quote: &Quote, said: &str, tx: &mut Tx) {
         *answered = Some(said.to_string());
         s.screens.chat.redraw(m);
     }
-    super::composer::go(s, said.to_string(), Some(quote.clone()), Vec::new(), tx);
+    super::composer::go(
+        s,
+        link::model::Say {
+            text: said.to_string(),
+            reply_to: Some(quote.clone()),
+            ..Default::default()
+        },
+        tx,
+    );
 }
 
 fn caption_of(t: &Theme, words: &str) -> Option<El> {

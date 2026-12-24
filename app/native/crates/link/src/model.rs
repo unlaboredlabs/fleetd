@@ -150,7 +150,9 @@ pub enum Author {
     #[default]
     Lead,
     Human,
-    /// Any other the hub names: `system`, `agent`, or one newer than this build.
+    /// An agent, or another bot: `by` says which.
+    Agent,
+    /// Any other the hub names: `system`, or one newer than this build.
     Other(String),
 }
 
@@ -190,6 +192,31 @@ pub struct Message {
     /// Why its bot can't have it yet: a machine to come back, or the team's billing.
     pub waits: Option<String>,
     pub payer: Option<String>,
+    /// The bots and people it names with `@`.
+    pub mentions: Vec<Mention>,
+    /// The other bot's chat it was written in, for one that came here by naming this bot.
+    pub from: Option<Box<Origin>>,
+}
+
+/// Who a message names with `@`, by the name they had then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub who: Named,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    Bot(BotId),
+    /// By their id.
+    Person(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub bot: BotId,
+    pub title: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -214,6 +241,19 @@ pub enum Relay {
     From,
     /// "Lead to <by>": this bot's lead sent it.
     To,
+}
+
+/// What a person sends.
+#[derive(Clone, Debug, Default)]
+pub struct Say {
+    pub text: String,
+    pub reply_to: Option<Quote>,
+    pub files: Vec<Upload>,
+    pub mentions: Vec<Mention>,
+    /// The bot's skills its words name with `$`.
+    pub skills: Vec<String>,
+    /// Stops the step the bot is at, so that it reads this at once.
+    pub now: bool,
 }
 
 /// A message quoted by another: its id, the bubble, and its first line.
@@ -503,6 +543,18 @@ pub enum Event {
         messages: Vec<Message>,
         more: bool,
     },
+    /// Where messages of `bot` are missing among those held: after each of these seqs. Whole each time, and told before
+    /// the page that changes it.
+    Gaps {
+        bot: BotId,
+        after: Vec<u64>,
+    },
+    /// `Command::Around` found no such message, or no way to it.
+    NotFound {
+        bot: BotId,
+        message: String,
+        why: Trouble,
+    },
     /// These are no longer in the chat.
     Gone {
         bot: BotId,
@@ -624,13 +676,21 @@ pub enum Command {
         bot: BotId,
         before: u64,
     },
+    /// The page after `seq`, where a gap begins.
+    Newer {
+        bot: BotId,
+        after: u64,
+    },
+    /// The page around a message of the open chat, however far back: what is between it and the rest is a gap.
+    Around {
+        bot: BotId,
+        message: String,
+    },
     /// `client_id` is made by the app, once per message; the same one again is a retry, and never sends twice.
     Send {
         bot: BotId,
         client_id: String,
-        text: String,
-        reply_to: Option<Quote>,
-        files: Vec<Upload>,
+        say: Say,
     },
     /// Not to be sent after all: a message that has not reached the hub.
     Discard {

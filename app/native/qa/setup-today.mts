@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { write } from "./setup-data.mts";
+import { answered, asked, write } from "./setup-data.mts";
 
 const [dir, theme = "light", width = "wide", ...only] = process.argv.slice(2);
 if (!dir) throw new Error("setup-today.mts <out> [light|dark] [wide|narrow] [step…]");
@@ -62,6 +62,27 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("bot-deleted");
     },
   ],
+  first: [
+    "first-start",
+    async (page, snap) => {
+      await go(page, "#/start");
+      const repo = page.getByRole("button", { name: /checkout/ }).first();
+      await repo.waitFor();
+      await snap("first-repo");
+      await repo.click();
+      const start = page.getByRole("button", { name: "Start", exact: true });
+      await start.waitFor();
+      await snap("first-start");
+      await start.click();
+      const field = page.getByRole("textbox", { name: /Message/ });
+      await field.waitFor();
+      await snap("first-chat");
+      await field.fill(asked);
+      await page.keyboard.press("Enter");
+      await page.getByRole("list").getByText(answered).waitFor();
+      await snap("first-answer");
+    },
+  ],
   making: [
     "projects-cloning",
     async (page, snap) => {
@@ -78,6 +99,38 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("newbot-making");
     },
   ],
+  // Get started's steps are today's own samples, named as the native app's scenes (examples/scenes/start.rs).
+  start: [
+    "typical",
+    async (page, snap) => {
+      for (const [scene, sample] of Object.entries(started)) {
+        await go(page, `#/start?sample=${sample}`);
+        await page.getByRole("heading", { level: 1 }).waitFor();
+        await snap(`start-${scene}`);
+      }
+    },
+  ],
+};
+const started: Record<string, string> = {
+  repo: "repo",
+  "repo-pick": "repo-pick",
+  "repo-none": "repo-none",
+  model: "model",
+  "model-testing": "model-testing",
+  start: "start",
+  "without-repo": "start-without-repo",
+  member: "start-member",
+  held: "start-held",
+  paying: "start-checkout",
+  paid: "start-paid-already",
+  failed: "start-failed",
+  adding: "start-adding",
+  own: "start-own",
+  "own-offline": "start-own-offline",
+  "own-ready": "start-own-ready",
+  "self-model": "self-model",
+  "self-start": "self-start",
+  team: "teammate-open",
 };
 
 const wanted = Object.entries(steps).filter(([name]) => only.length === 0 || only.includes(name));

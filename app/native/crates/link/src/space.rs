@@ -21,7 +21,7 @@ use crate::model::{
 use crate::outbox::{Outbox, Step};
 use crate::row::{Row, id_json, latest_of, lineless};
 use crate::shapes::*;
-use crate::store::{Size, Store};
+use crate::store::{Page, Size, Store};
 use crate::wire::{Time, Wire};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
@@ -46,8 +46,8 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Tag {
     Read(What),
     Status,
-    /// The open chat's newest page, or one before a seq.
-    Page(BotId, Option<u64>),
+    /// A page of the open chat.
+    Page(BotId, Part),
     /// One message an event named without carrying it.
     One(BotId),
     Line(BotId, usize),
@@ -121,11 +121,24 @@ struct Held {
     stamp: Stamp,
 }
 
+/// Which page of a chat.
+#[derive(Clone, Debug)]
+pub enum Part {
+    Newest,
+    Before(u64),
+    After(u64),
+    Around(String),
+}
+
 /// The chat on show: which messages the window has, not their words.
 struct Chat {
     bot: BotId,
     index: Vec<Held>,
     more: bool,
+    /// Where messages are missing between two that are held, by their seqs, in order.
+    gaps: Vec<(u64, u64)>,
+    /// A message to read the page around, once the newest page is here.
+    seek: Option<String>,
     /// Its newest page has to be read, or is on its way.
     want: bool,
     flying: bool,
@@ -320,6 +333,16 @@ impl Space {
                 self.touch();
             }
             Command::Older { bot, before } => self.older(io, bot, before),
+            Command::Newer { bot, after } if self.shows(&bot) => {
+                let input = history(&bot, &[("after", after), ("limit", PAGE as u64)]);
+                io.call(
+                    "chat_history",
+                    &input,
+                    CALL_TIMEOUT,
+                    Tag::Page(bot, Part::After(after)),
+                );
+            }
+            Command::Around { bot, message } => self.around(bot, message),
             Command::Seen { bot, seq } => {
                 if let Some(row) = self.row(&bot)
                     && row.seen.is_none_or(|seen| seen < seq)
@@ -372,14 +395,10 @@ impl Space {
             Command::Send {
                 bot,
                 client_id,
-                text,
-                reply_to,
-                files,
+                say,
             } => {
                 let me = self.me();
-                let mut message =
-                    self.outbox
-                        .put(&self.store, &bot, client_id, text, reply_to, files);
+                let mut message = self.outbox.put(&self.store, &bot, client_id, say);
                 message.person = (!me.id.is_empty()).then_some(me);
                 let message = Box::new(message);
                 self.say(Event::Message { bot, message });
@@ -445,23 +464,64 @@ impl Space {
     }
 
     fn older(&mut self, io: &mut Io<Tag>, bot: BotId, before: u64) {
-        if self.chat.as_ref().is_none_or(|c| c.bot != bot) {
+        if !self.shows(&bot) {
             return;
         }
         let page = self.store.page(&bot, before, PAGE);
+        self.stored(&bot, &page, before - 1);
+        let input = history(&bot, &[("before", before), ("limit", PAGE as u64)]);
+        let tag = Tag::Page(bot, Part::Before(before));
+        io.call("chat_history", &input, CALL_TIMEOUT, tag);
+    }
+
+    /// The page around a message: from what is kept here when it holds it, and the hub's in any case.
+    fn around(&mut self, bot: BotId, message: String) {
+        if !self.shows(&bot) {
+            return;
+        }
+        let mut page = self.store.page(&bot, u64::MAX, usize::MAX);
+        let is = |json: &str| {
+            json.contains(&message) && parsed(json).is_some_and(|(_, m)| m.id == message)
+        };
+        let at = page.iter().position(|(_, json)| is(json));
+        if let Some(at) = at {
+            page.skip(at.saturating_sub(PAGE / 2));
+            self.stored(&bot, &page, u64::MAX);
+        }
+        if let Some(chat) = &mut self.chat {
+            chat.seek = Some(message);
+        }
+    }
+
+    fn shows(&self, bot: &BotId) -> bool {
+        self.chat.as_ref().is_some_and(|c| c.bot == *bot)
+    }
+
+    /// Messages of the store to show, all there are up to `to`.
+    fn stored(&mut self, bot: &BotId, page: &Page, to: u64) {
         let read: Vec<_> = page.iter().filter_map(|(_, json)| parsed(json)).collect();
-        if !read.is_empty() {
-            let messages = self.take(read, false, &mut Vec::new(), &mut Vec::new());
-            let more = page.more;
-            self.say(Event::Page {
-                bot: bot.clone(),
-                messages,
-                more,
+        let (Some(from), Some(chat)) = (read.first().map(|(_, m)| m.seq), &mut self.chat) else {
+            return;
+        };
+        let gaps = chat.cover(from, to, page.more);
+        let more = chat.more;
+        let messages = self.take(read, false, &mut Vec::new(), &mut Vec::new());
+        self.gaps(gaps);
+        self.say(Event::Page {
+            bot: bot.clone(),
+            messages,
+            more,
+        });
+    }
+
+    /// Tells where messages are missing now, when that has `changed`.
+    fn gaps(&self, changed: bool) {
+        if let Some(chat) = self.chat.as_ref().filter(|_| changed) {
+            self.say(Event::Gaps {
+                bot: chat.bot.clone(),
+                after: chat.gaps.iter().map(|g| g.0).collect(),
             });
         }
-        let input = history(&bot, &[("before", before), ("limit", PAGE as u64)]);
-        let tag = Tag::Page(bot, Some(before));
-        io.call("chat_history", &input, CALL_TIMEOUT, tag);
     }
 
     // ---- What the hub says ----
@@ -743,9 +803,11 @@ impl Space {
         }
         let open = self.chat.as_ref().is_some_and(|c| c.bot == bot);
         let (mut log, mut gone) = (Vec::new(), Vec::new());
-        // From before the oldest here, and more between: shown, it would hide that something is missing.
-        let far = self.chat.as_ref().filter(|c| c.bot == bot && c.more);
-        let far = far.filter(|c| c.index.first().is_some_and(|h| m.seq < h.seq));
+        // From where messages are missing: shown, it would hide that.
+        let far = self
+            .chat
+            .as_ref()
+            .filter(|c| c.bot == bot && c.misses(m.seq));
         if let Some(chat) = far {
             if m.client().is_some() {
                 // Only to take away the one that stood for it on its way.
@@ -761,6 +823,9 @@ impl Space {
                     message: Box::new(message),
                 });
             }
+            // What the store has begins at `kept`: further back it holds nothing, so that nothing in it is missing.
+            let kept = self.chat.as_ref().map_or(0, |c| c.kept);
+            log.retain(|(seq, _)| *seq >= kept);
         } else {
             log.push((m.seq, m.visible().then(|| raw.raw())));
         }
@@ -961,7 +1026,7 @@ impl Space {
                 }
                 self.touch();
             }
-            Tag::Page(bot, before) => self.page(bot, before, answer, dropped),
+            Tag::Page(bot, part) => self.page(bot, part, answer, dropped),
             Tag::One(bot) => {
                 let Ok(json) = answer else { return };
                 let messages = json.get("messages").and_then(Json::items);
@@ -1173,24 +1238,36 @@ impl Space {
         }
     }
 
-    fn page(
-        &mut self,
-        bot: BotId,
-        before: Option<u64>,
-        answer: Result<Json<'_>, CallError>,
-        dropped: bool,
-    ) {
+    fn page(&mut self, bot: BotId, part: Part, answer: Result<Json<'_>, CallError>, dropped: bool) {
         let Some(chat) = self.chat.as_mut().filter(|c| c.bot == bot) else {
             return;
         };
-        if before.is_none() {
+        let newest = matches!(part, Part::Newest);
+        if newest {
             chat.flying = false;
             chat.want &= dropped;
         }
-        let (json, hist) = match answer.map(|j| (j, Hist::wire(j))) {
-            Ok((json, Some(hist))) => (json, hist),
-            _ => {
-                if !dropped || before.is_some() {
+        let answer = answer.and_then(|j| {
+            let odd = || CallError::new("invalid", "The workspace sent no page.".into());
+            Ok((j, Hist::wire(j).ok_or_else(odd)?))
+        });
+        let (json, hist) = match answer {
+            Ok(read) => read,
+            Err(why) => {
+                if let Part::Around(message) = part {
+                    // Asked again once the link is back, unless another is wanted by then.
+                    if dropped {
+                        chat.seek.get_or_insert(message);
+                        return;
+                    }
+                    let why = model::Trouble {
+                        code: why.code,
+                        message: why.message,
+                        fix: why.fix,
+                    };
+                    return self.say(Event::NotFound { bot, message, why });
+                }
+                if !dropped || !newest {
                     let more = chat.more;
                     self.say(Event::Page {
                         bot,
@@ -1210,12 +1287,17 @@ impl Space {
             .collect();
         let seqs: Vec<u64> = copies.iter().map(|(_, m)| m.seq).collect();
         let first = seqs.first().copied().unwrap_or(u64::MAX);
-        let joins = before.is_some() || chat.before.is_some_and(|b| first <= b.saturating_add(1));
+        let joins = !newest || chat.before.is_some_and(|b| first <= b.saturating_add(1));
         let (mut log, mut gone) = (Vec::new(), Vec::new());
         // Held, and not in the page where it would be: gone. Before a page that doesn't join, all of it goes.
-        let last = before.map_or(seqs.last().copied().unwrap_or(0), |b| b - 1);
+        let last = seqs.last().copied().unwrap_or(0);
+        let (from, last) = match part {
+            Part::Before(seq) => (first, seq - 1),
+            Part::After(seq) => (seq + 1, last),
+            _ => (first, last),
+        };
         chat.index.retain(|h| {
-            let within = h.seq >= first && h.seq <= last && seqs.binary_search(&h.seq).is_err();
+            let within = h.seq >= from && h.seq <= last && seqs.binary_search(&h.seq).is_err();
             let stays = !within && (joins || h.seq >= first || !hist.more && seqs.is_empty());
             if !stays {
                 gone.push(h.seq);
@@ -1225,12 +1307,17 @@ impl Space {
         if joins {
             log.extend(gone.iter().map(|seq| (*seq, None)));
         }
-        let least = chat.index.first().map_or(u64::MAX, |h| h.seq);
-        if first <= least || !joins {
+        let gaps = if joins {
+            let whole = !hist.more && !matches!(part, Part::After(_));
+            let from = if whole { 0 } else { from };
+            let ends = newest || !hist.after && !matches!(part, Part::Before(_));
+            chat.cover(from, if ends { u64::MAX } else { last }, hist.more)
+        } else {
             chat.more = hist.more;
-        }
+            !std::mem::take(&mut chat.gaps).is_empty()
+        };
         let more = chat.more;
-        if before.is_none() {
+        if newest {
             let row = self.rows.iter_mut().find(|r| r.bot == bot);
             if let Some(row) = row {
                 let newest: Vec<MessageIn> = copies
@@ -1249,7 +1336,8 @@ impl Space {
             .map(|(raw, m)| (m.seq, Some(raw.raw())))
             .collect();
         let messages = self.take(copies, false, &mut log, &mut gone);
-        if before.is_none() {
+        self.gaps(gaps);
+        if newest {
             let size = if joins {
                 let mut size = self.store.size(&bot);
                 self.store.append(&bot, &mut size, log.into_iter());
@@ -1260,11 +1348,11 @@ impl Space {
             };
             self.joined.insert(bot.clone(), size);
             self.painted = true;
-            if !joins && let Some(chat) = &mut self.chat {
-                chat.kept = first;
+            if let Some(chat) = &mut self.chat {
+                chat.kept = if joins { chat.kept.min(first) } else { first };
             }
         } else if let (Some(size), Some(chat)) = (self.joined.get_mut(&bot), &self.chat) {
-            // An older page: what the store has of it is brought up to date, and no more is kept.
+            // Another page: what the store has of it is brought up to date, and no more is kept.
             let kept = chat.kept;
             let log = log.into_iter().filter(|(seq, _)| *seq >= kept);
             self.store.append(&bot, size, log);
@@ -1392,8 +1480,18 @@ impl Space {
         if let Some(chat) = self.chat.as_mut().filter(|c| c.want && !c.flying) {
             chat.flying = true;
             let input = history(&chat.bot, &[("limit", PAGE as u64)]);
-            let tag = Tag::Page(chat.bot.clone(), None);
+            let tag = Tag::Page(chat.bot.clone(), Part::Newest);
             io.call("chat_history", &input, CALL_TIMEOUT, tag);
+        }
+        if let Some(chat) = self.chat.as_mut().filter(|c| !c.want && !c.flying)
+            && let Some(message) = chat.seek.take()
+        {
+            let input = Obj::new()
+                .raw("projectRef", &id_json(&chat.bot))
+                .str("around", &message)
+                .num("limit", PAGE as u64);
+            let tag = Tag::Page(chat.bot.clone(), Part::Around(message));
+            io.call("chat_history", &input.end(), CALL_TIMEOUT, tag);
         }
         for (what, tool) in WHATS {
             let r = &mut self.readings[what as usize];
@@ -1586,6 +1684,8 @@ impl Chat {
             bot,
             index: Vec::new(),
             more: false,
+            gaps: Vec::new(),
+            seek: None,
             want: true,
             flying: false,
             before: None,
@@ -1601,6 +1701,35 @@ impl Chat {
     fn want(&mut self) {
         self.want = true;
         self.before = self.index.last().map(|h| h.seq);
+    }
+
+    /// All messages `from..=to` are held from now on, and `more` before them. Whether other ones are missing than before.
+    fn cover(&mut self, from: u64, to: u64, more: bool) -> bool {
+        let first = self.index.first().map_or(u64::MAX, |h| h.seq);
+        let mut gaps = Vec::with_capacity(self.gaps.len() + 1);
+        if from <= first {
+            self.more = more;
+            if to < first - 1 {
+                gaps.push((to, first));
+            }
+        }
+        for &(a, b) in &self.gaps {
+            if from > a + 1 {
+                gaps.push((a, b.min(from)));
+            }
+            if to < b - 1 {
+                gaps.push((a.max(to), b));
+            }
+        }
+        let changed = self.gaps != gaps;
+        self.gaps = gaps;
+        changed
+    }
+
+    /// Whether a message of this seq would stand among ones that are missing.
+    fn misses(&self, seq: u64) -> bool {
+        self.more && self.index.first().is_some_and(|h| seq < h.seq)
+            || self.gaps.iter().any(|&(a, b)| a < seq && seq < b)
     }
 
     /// A message as it is drawn, its questions with the answers they had.
@@ -1772,6 +1901,114 @@ mod tests {
         assert_eq!(hear("streaming", "Let me look", "01"), []);
         let whole = hear("final", "Done.", "02");
         assert!(matches!(&whole[..], [Event::Message { message, .. }] if message.text == "Done."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_page_far_back_leaves_a_gap_that_closes_as_it_is_read() {
+        let (mut space, all, dir) = heard("far");
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        let one = |seq: u64, at: u64| {
+            format!(
+                r#"{{"messageId":"m{seq}","projectRef":{{"machineId":"devbox","projectId":"website"}},"seq":{seq},
+                "author":"lead","text":"{at}","createdAt":"2026-12-24T10:00:00.000Z",
+                "updatedAt":"2026-12-24T10:00:0{at}.000Z","state":"final"}}"#
+            )
+            .replace('\n', "")
+        };
+        // The chat is 1..=900 at the hub. What the window holds after each step, and where something is missing.
+        let mut held = BTreeSet::new();
+        let mut gaps = Vec::new();
+        let mut hear = |held: &mut BTreeSet<u64>| {
+            let mut lost = None;
+            for event in all.lock().unwrap().drain(..) {
+                match event {
+                    Event::Page { messages, .. } => held.extend(messages.iter().map(|m| m.seq)),
+                    Event::Message { message, .. } => {
+                        held.insert(message.seq);
+                    }
+                    Event::Gone { seqs, .. } => held.retain(|s| !seqs.contains(s)),
+                    Event::Gaps { after, .. } => gaps = after,
+                    Event::NotFound { message, .. } => lost = Some(message),
+                    _ => {}
+                }
+            }
+            (gaps.clone(), lost)
+        };
+        let page = |space: &mut Space, part: Part, from: u64, to: u64| {
+            let list: Vec<String> = (from..=to).map(|seq| one(seq, 1)).collect();
+            let json = format!(
+                r#"{{"messages":[{}],"moreBefore":{},"moreAfter":{},
+                "state":{{"projectRef":{{"machineId":"devbox","projectId":"website"}},"lastSeq":900}}}}"#,
+                list.join(","),
+                from > 1,
+                to < 900
+            );
+            space.page(
+                bot.clone(),
+                part,
+                Ok(Json::parse_str(&json).unwrap()),
+                false,
+            );
+        };
+        space.show(bot.clone());
+        page(&mut space, Part::Newest, 851, 900);
+        assert_eq!(hear(&mut held), (vec![], None));
+
+        page(&mut space, Part::Around("m300".into()), 276, 325);
+        assert_eq!(hear(&mut held), (vec![325], None));
+        page(&mut space, Part::Around("m600".into()), 576, 625);
+        assert_eq!(hear(&mut held), (vec![325, 625], None));
+        assert!(space.chat.as_ref().is_some_and(|c| c.more && c.kept == 851));
+
+        // A change to what is held shows; one to what is missing would hide that it is.
+        for (seq, shows) in [(300, true), (400, false), (100, false), (901, true)] {
+            let json = one(seq, 2);
+            let (raw, m) = parsed(&json).unwrap();
+            all.lock().unwrap().clear();
+            space.message(bot.clone(), raw, m);
+            let told = all
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Message { .. }));
+            assert_eq!(told, shows, "{seq}");
+        }
+        assert_eq!(space.store.page(&bot, 851, 9).iter().count(), 0);
+
+        page(&mut space, Part::After(325), 326, 375);
+        assert_eq!(hear(&mut held).0, [375, 625]);
+        page(&mut space, Part::Before(576), 526, 575);
+        assert_eq!(hear(&mut held).0, [375, 625]);
+        page(&mut space, Part::Around("m450".into()), 370, 530);
+        assert_eq!(hear(&mut held).0, [625]);
+        page(&mut space, Part::After(625), 626, 850);
+        assert_eq!(hear(&mut held).0, []);
+        assert!((276..=900).all(|seq| held.contains(&seq)) && !held.contains(&275));
+
+        let no = || CallError::new("not_found", "Not a message of this chat.".into());
+        space.page(bot.clone(), Part::Around("m0".into()), Err(no()), false);
+        assert_eq!(hear(&mut held).1.as_deref(), Some("m0"));
+        space.page(
+            bot.clone(),
+            Part::Around("m0".into()),
+            Err(CallError::offline()),
+            true,
+        );
+        assert_eq!(hear(&mut held).1, None, "asked again once the link is back");
+        assert_eq!(space.chat.as_ref().unwrap().seek.as_deref(), Some("m0"));
+
+        // What this computer keeps opens without the hub.
+        space.show(bot.clone());
+        held.clear();
+        hear(&mut held);
+        assert_eq!(held.first(), Some(&852), "the newest page: 852 to 901");
+        space.around(bot.clone(), "m851".into());
+        assert_eq!(hear(&mut held).0, []);
+        assert_eq!(held.first(), Some(&851));
         let _ = std::fs::remove_dir_all(dir);
     }
 

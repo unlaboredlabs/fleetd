@@ -3,7 +3,7 @@
 //! What a page shows is read while it is on show (`State::tick` tells the link which), and a change is an [`Act`]: on its
 //! way it is in `busy`, and what went wrong with it stands at its own row until it is tried again.
 
-mod billing;
+pub(crate) mod billing;
 mod limits;
 pub(crate) mod money;
 mod people;
