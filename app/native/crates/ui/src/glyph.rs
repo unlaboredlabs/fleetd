@@ -22,6 +22,14 @@ pub enum Glyph {
     /// The agents pill's marks: a light that sweeps across, and two bars with a row that dips.
     AtWork,
     OnYou,
+    /// Live screens, five cells wide: a frame with a light that crosses its picture.
+    Screen,
+}
+
+impl Glyph {
+    fn cols(self) -> usize {
+        if self == Glyph::Screen { 5 } else { 3 }
+    }
 }
 
 const BEAT: f64 = 0.12;
@@ -71,6 +79,10 @@ fn level(glyph: Glyph, phase: usize, cell: usize, beat: Option<u64>) -> f32 {
             }
         }
         Glyph::OnYou => 0.0,
+        Glyph::Screen => match cell {
+            6..=8 => f32::from(u8::from(at(0, 12).map_or(1, |b| b / 2) == cell - 6)),
+            _ => 0.59,
+        },
         Glyph::Waiting => 1.0,
         Glyph::Queued => shape(&RING),
         Glyph::Paused => shape(&paused),
@@ -85,11 +97,17 @@ fn drawn(
     color: Color,
     beat: Option<u64>,
 ) -> Shape {
-    for i in 0..9 {
+    let cols = glyph.cols();
+    for i in 0..3 * cols {
         let a = level(glyph, phase, i, beat);
         if a > 0.0 {
             let step = cell + 1.0;
-            let at = [(i % 3) as f32 * step, (i / 3) as f32 * step, cell, cell];
+            let at = [
+                (i % cols) as f32 * step,
+                (i / cols) as f32 * step,
+                cell,
+                cell,
+            ];
             shape = shape.rect(at, color.alpha(color.a * a));
         }
     }
@@ -103,6 +121,7 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
         Glyph::Waiting | Glyph::OnYou => t.warning,
         Glyph::Queued => t.faint,
         Glyph::Paused => t.quiet,
+        Glyph::Screen => t.text,
         Glyph::Failed => t.danger,
     };
     glyph_in(color, glyph, seed, cell)
@@ -111,13 +130,14 @@ pub fn glyph(t: &Theme, glyph: Glyph, seed: &str, cell: f32) -> El {
 /// The same in a colour of its own.
 pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
     let side = 3.0 * cell + 2.0;
+    let wide = glyph.cols() as f32 * (cell + 1.0) - 1.0;
     let phase = seed.bytes().fold(7, |h, b| (h * 31 + usize::from(b)) % 997) % 4;
     if !matches!(
         glyph,
-        Glyph::Working | Glyph::Thinking | Glyph::AtWork | Glyph::OnYou
+        Glyph::Working | Glyph::Thinking | Glyph::AtWork | Glyph::OnYou | Glyph::Screen
     ) {
         return canvas(drawn(Shape::new(), (glyph, phase, cell), color, None))
-            .size(side, side)
+            .size(wide, side)
             .a11y_hidden();
     }
     let hue = [color.r, color.g, color.b, color.a].map(f32::to_bits);
@@ -135,7 +155,7 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
             .clone()
     });
     canvas_live(&shape)
-        .size(side, side)
+        .size(wide, side)
         .a11y_hidden()
         .on_visible_any(move |seen, tx| {
             STAGE.with_borrow_mut(|s| {

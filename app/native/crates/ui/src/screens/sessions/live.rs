@@ -356,7 +356,7 @@ fn asked(cx: &Cx<App>, s: &App, x: &Session) -> El {
         None => "Ask its agent to open a new one and ask you again.".into(),
     };
     let words = col()
-        .child(text("This browser session ended before you took over").font(theme::xs().strong()).color(color))
+        .child(text(model::ended_asking(x)).font(theme::xs().strong()).color(color))
         .child(text(more).font(theme::sm()).color(t.text).wrap().max_lines(3));
     let ask = Act::AskAgain(x.id.clone());
     let busy = does(s, &ask);

@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::screens::{
-    Act, Ask, Button, Control, Count, File, Heard, Host, Input, Kept, Kind, List, Live, New, Picture, Press, Recorded, Session,
+    Act, Ask, Asked, Button, Control, Count, EndedAsking, File, Heard, Host, Input, Kept, Kind, List, Live, New, Picture, Press, Recorded, Session,
     State as Runs, Wait,
 };
 use link::conn::CallError;
@@ -11,7 +11,7 @@ use link::model::{Bot, BotId, Command, Event};
 use link::shapes::PersonRef;
 use link::json::Json;
 use link::wire::{Time, Wire};
-use rune::{Cx, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerButton, Runtime, col, ClipboardContent};
+use rune::{Cx, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerButton, Runtime, col, row, ClipboardContent};
 
 use super::tape::tests::{ACTIONS, DOM};
 use super::{State, hands, replay, heard, show, still};
@@ -806,4 +806,113 @@ fn beside_a_chat_the_measures_go_by_the_panels_own_width() {
     let (panel, stage, measures) = (at("panel"), at("screen.stage"), at("performance"));
     assert!(panel[2] < 720.0 && stage[1] + stage[3] <= measures[1], "{panel:?} {stage:?} {measures:?}");
     assert!((measures[2] - panel[2]).abs() <= 2.0);
+}
+
+fn wanting(id: &str, at: i64) -> Session {
+    let mut x = session(id);
+    x.wants = Some("The shop shows a captcha.".into());
+    x.asked = Some(Asked { at: Time(at), reason: "The shop shows a captcha.".into() });
+    x
+}
+
+/// The open chat's cards one over the other, and the pill's band, as the chat places them.
+fn asking(sessions: Vec<Session>) -> (Runtime<App>, Receiver<Command>) {
+    let (rt, sent) = app((1400.0, 900.0), sessions);
+    let view = |s: &App, cx: &mut Cx<App>| {
+        let cards: Vec<_> = super::asks(s).iter().filter_map(|a| super::ask(s, &a.session, cx)).collect();
+        let band = row().w(600.0).h(36.0).children(super::live(s, cx));
+        col().w_full().h_full().child(col().w(600.0).grow(1.0).children(cards)).child(band)
+    };
+    let mut rt = Runtime::new(rt.state, view, (1400.0, 900.0), Env::new(true, 1.0));
+    rt.window_focus(true);
+    pass(&mut rt, 1.0);
+    (rt, sent)
+}
+
+fn click(rt: &mut Runtime<App>, key: &str, from: f64) {
+    let [x, y, w, h] = rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    let at = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    pass(rt, from);
+}
+
+fn asked(rt: &Runtime<App>) -> Vec<String> {
+    super::asks(&rt.state).into_iter().map(|a| a.session).collect()
+}
+
+fn acts(sent: &Receiver<Command>) -> Vec<Act> {
+    let calls = sent.try_iter().filter_map(|c| match c {
+        Command::Ask(link::calls::Ask::Screens(ask)) => a_do(&ask),
+        _ => None,
+    });
+    calls.collect()
+}
+
+#[test]
+fn a_card_stands_where_its_screen_asked_and_stays_until_the_chat_is_opened_again() {
+    let mut over = wanting("S3", 3_000);
+    (over.state, over.wants) = (Runs::Expired, None);
+    over.ended_asking = Some(EndedAsking { at: Time(4_000), again: None });
+    let all = vec![over, session("S4"), wanting("S2", 5_000), wanting("S1", 2_000)];
+    let (mut rt, _sent) = asking(all.clone());
+    assert_eq!(asked(&rt), ["S1", "S3", "S2"]);
+    assert!(rt.presented("ask.S1.take").is_some() && rt.presented("ask.S3.again").is_some());
+
+    // Taken over by somebody, and asked for again: both cards stay, without a button.
+    let mut later = all;
+    (later[3].control, later[3].wants) = (Control::Human, None);
+    later[0].ended_asking = Some(EndedAsking { at: Time(4_000), again: Some(Time(6_000)) });
+    rt.update(|s, _| listed(s, later, Vec::new()));
+    pass(&mut rt, 2.0);
+    assert_eq!(asked(&rt), ["S1", "S3", "S2"]);
+    assert!(rt.presented("ask.S1.take").is_none() && rt.presented("ask.S3.again").is_none());
+
+    // A new ask of the same screen is another card, under what was said since.
+    rt.update(|s, tx| crate::screens::go(s, Place::Screens, tx));
+    pass(&mut rt, 3.0);
+    rt.update(|s, _| s.screen = Screen::Chat);
+    pass(&mut rt, 4.0);
+    assert_eq!(asked(&rt), ["S2"]);
+}
+
+#[test]
+fn a_screen_is_taken_from_its_card_and_an_agent_asked_again() {
+    let mut over = wanting("S3", 3_000);
+    (over.state, over.wants) = (Runs::Expired, None);
+    over.ended_asking = Some(EndedAsking { at: Time(4_000), again: None });
+    let (mut rt, sent) = asking(vec![wanting("S1", 2_000), over]);
+    sent.try_iter().for_each(drop);
+    click(&mut rt, "ask.S3.again", 5.0);
+    assert_eq!(acts(&sent), [Act::AskAgain("S3".into())]);
+    click(&mut rt, "ask.S1.take", 6.0);
+    assert_eq!(acts(&sent), [Act::Take("S1".into())]);
+    // It opens for the person who took it, beside the chat.
+    assert_eq!(rt.state.screens.sessions.open.as_ref().map(|o| o.session.as_str()), Some("S1"));
+    assert_eq!(rt.state.screen, Screen::Chat);
+}
+
+#[test]
+fn the_live_ones_show_in_a_strip_over_the_message_box() {
+    let (mut rt, sent) = asking(vec![session("S1"), wanting("S2", 5_000)]);
+    assert!(rt.presented("screens.strip").is_none());
+    click(&mut rt, "screens.live", 7.0);
+    // Who waits comes first; only it can be taken here.
+    let x = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0[0];
+    assert!(x("strip.S2") < x("strip.S1"));
+    assert!(rt.presented("strip.S1.take").is_none());
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    pass(&mut rt, 10.0);
+    assert!(!rt.state.screens.sessions.held.strip);
+
+    click(&mut rt, "screens.live", 8.0);
+    sent.try_iter().for_each(drop);
+    click(&mut rt, "strip.S1", 9.0);
+    assert!(acts(&sent).is_empty() && !rt.state.screens.sessions.held.strip);
+    assert_eq!(rt.state.screens.sessions.open.as_ref().map(|o| o.session.as_str()), Some("S1"));
+
+    // Nothing live, no pill.
+    rt.update(|s, _| listed(s, Vec::new(), Vec::new()));
+    pass(&mut rt, 20.0);
+    assert!(rt.presented("screens.live").is_none());
 }

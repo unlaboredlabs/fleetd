@@ -84,6 +84,26 @@ pub fn kind_word(kind: &Kind) -> &'static str {
     }
 }
 
+/// The same inside a sentence.
+pub fn noun(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Android => "Android emulator",
+        Kind::Ios => "iOS simulator",
+        Kind::Linux => "desktop",
+        Kind::Mac => "Mac screen",
+        _ => "browser",
+    }
+}
+
+/// Said of one that was over before anyone took over.
+pub fn ended_asking(s: &Session) -> String {
+    let kind = match kind(s) {
+        Kind::Browser => "browser session",
+        kind => noun(kind),
+    };
+    format!("This {kind} ended before you took over")
+}
+
 /// A computer by the name its owner gave it.
 pub fn machine<'a>(machines: &'a [Machine], id: &'a str) -> &'a str {
     let known = machines.iter().find(|m| m.id == id);
@@ -113,6 +133,15 @@ pub struct Owner<'a> {
     pub person: bool,
 }
 
+impl Owner<'_> {
+    /// The bot's own, not one of its agents'.
+    pub fn is_lead(&self) -> bool {
+        !self.person && self.agent.map_or(self.title == LEAD, |a| a.role == "lead" || a.lane.starts_with("lead:"))
+    }
+}
+
+const LEAD: &str = "Lead";
+
 pub fn owner<'a>(s: &'a Session, agents: &'a [Agent]) -> Owner<'a> {
     if let Some(person) = &s.opened_by {
         return Owner {
@@ -131,7 +160,7 @@ pub fn owner<'a>(s: &'a Session, agents: &'a [Agent]) -> Owner<'a> {
         (Some(agent), _) => agent.title.as_str(),
         // One that has finished is listed no more.
         (None, Some(_)) => "Its agent",
-        (None, None) => "Lead",
+        (None, None) => LEAD,
     };
     Owner {
         title,
