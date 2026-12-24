@@ -16,6 +16,7 @@ import type { HubDb } from "../store/db.ts";
 import { BATCH_MS, type EventLog, events } from "../store/events.ts";
 import { parseMs } from "../store/time.ts";
 import { cursor as readCursor, setCursor } from "../time/store.ts";
+import { hostOf } from "./source.ts";
 import * as store from "./store.ts";
 import type { MergeRow, TouchRow } from "./store.ts";
 import { mergedByHand, number, ofEvent, workstream } from "./touches.ts";
@@ -228,7 +229,7 @@ function write(c: Database, fold: Fold): void {
         if (passed === undefined) delete m.reviewPassedMs;
         else m.reviewPassedMs = passed;
       }
-      store.seeRepo(c, m.repo, "github");
+      store.seeRepo(c, m.repo, hostOf(m.repo));
       store.upsertMerge(c, m);
       return;
     }

@@ -330,6 +330,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       mcpOauthClient: (hub, request) => secrets().then((s) => s.submitMcpOauthClient(request, call(hub))),
       googleKey: (hub, request) => secrets().then((s) => s.submitGoogleKey(request, call(hub))),
       hostAppKey: (hub, request) => secrets().then((s) => s.submitHostAppKey(request, call(hub))),
+      connection: (hub, request) => secrets().then((s) => s.submitConnection(request, call(hub))),
       claudeAccount: (hub, request) => secrets().then((s) => s.submitClaudeAccount(request, call(hub))),
       onePassword: (hub, request) => secrets().then((s) => s.submitOnePassword(request, call(hub))),
     },

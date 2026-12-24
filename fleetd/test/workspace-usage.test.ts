@@ -3,8 +3,9 @@ import { Database } from "bun:sqlite";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
-import { landed } from "../src/hub/metrics/project.ts";
+import { catchUp as projectMerges, landed } from "../src/hub/metrics/project.ts";
 import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
@@ -360,6 +361,16 @@ test("workspace_usage cache invalidates when a merge is reclassified in place", 
   put("main");
   expect(await merged(7)).toBe(0);
   expect(await merged(30)).toBe(0);
+});
+
+test("a merge's repo is kept under its own git host, so its figures never wait on GitHub's sign-in", () => {
+  const { hub, clock } = testHub();
+  for (const repo of ["acme/web", "git.cafe/acme/web"]) events(hub).append({ type: "pr.merged", at: new Date(clock.now()).toISOString(), summary: "merged", data: { repo, prNumber: 1, mergedAt: new Date(clock.now()).toISOString() } });
+  projectMerges(hub);
+  expect(hub.db.conn.query("SELECT repo, host FROM metric_repos ORDER BY repo").all()).toEqual([
+    { repo: "git.cafe/acme/web", host: "git" },
+    { repo: "github.com/acme/web", host: "github" },
+  ]);
 });
 
 test("workspace_usage invalidates historical week caches on backfill, replace, span close, and external connection writes", async () => {

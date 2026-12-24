@@ -4,6 +4,7 @@
 // call on it worked. The list is fleetd's own current models, those the workspace key's live list serves where it has
 // one. Owners and admins switch, add, and remove what was added; everyone else reads. Reads `ai_models_get`, writes `ai_model_set`,
 // `ai_model_add` and `ai_model_remove`, each of which answers with the whole new list, shown at once.
+import { Plus } from "lucide-react";
 import { useCallback, useState, type SyntheticEvent } from "react";
 import type { AiCompany, AiModelsCompany, AiModelsEntry, AiModelsGetOutput } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
@@ -14,6 +15,7 @@ import { ListDetail } from "./ListDetail";
 import { companyName, modelKey, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import a from "./ai.module.css";
+import e from "./endpoints/endpoints.module.css";
 
 const noInput = {};
 
@@ -77,7 +79,7 @@ export function AiModels() {
 }
 
 /** A company's models, each a switch, and Add a model ID above them for owners and admins. */
-function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: AiModelsCompany }) {
+export function CompanyModels({ view, company, inline = false }: { view: AiModelsGetOutput; company: AiModelsCompany; inline?: boolean }) {
   const live = useLive();
   const call = useHubCall();
   const show = useShowModels();
@@ -99,8 +101,9 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
   };
   return (
     <>
-      {view.canEdit ? <AddModel company={company.company} disabled={!live} /> : null}
+      {view.canEdit && !inline ? <AddModel company={company.company} disabled={!live} /> : null}
       <SettingsSection title="Models">
+        {view.canEdit && inline ? <AddModel company={company.company} disabled={!live} inline /> : null}
         {view.canEdit ? null : <GroupNote>Only the workspace's owners and admins switch models on or off.</GroupNote>}
         {company.models.map((x) => {
           const key = modelKey(x);
@@ -149,15 +152,15 @@ function users(names: readonly string[] | undefined): string {
 }
 
 /** Add a model ID: the provider's own ID, saved once the key's list names it or one tiny call on it worked; the refusal otherwise. */
-function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean }) {
+function AddModel({ company, disabled, inline = false }: { company: AiCompany; disabled: boolean; inline?: boolean }) {
   const call = useHubCall();
   const show = useShowModels();
   const [id, setId] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "danger" | "quiet" } | undefined>(undefined);
   const name = companyName(company);
-  const submit = (e: SyntheticEvent) => {
-    e.preventDefault();
+  const submit = (ev: SyntheticEvent) => {
+    ev.preventDefault();
     const model = id.trim();
     if (model === "" || busy) return;
     setBusy(true);
@@ -174,6 +177,21 @@ function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean
       )
       .finally(() => setBusy(false));
   };
+  if (inline)
+    return (
+      <form onSubmit={submit} data-add-model={company}>
+        <label className={e.search}>
+          <Plus aria-hidden />
+          <input aria-label={`${name} model ID`} placeholder="Add a model by its ID" autoComplete="off" spellCheck={false} value={id} disabled={disabled || busy} onChange={(ev) => (setId(ev.target.value), setSaid(undefined))} />
+          {id.trim() === "" ? null : (
+            <Button type="submit" size="sm" variant="quiet" disabled={busy}>
+              {busy ? "Testing…" : "Test and add"}
+            </Button>
+          )}
+        </label>
+        {said === undefined ? null : <GroupNote {...(said.tone === "danger" ? { tone: "danger" as const } : {})}>{said.text}</GroupNote>}
+      </form>
+    );
   return (
     <SettingsSection title="Custom models">
       <SettingsRow

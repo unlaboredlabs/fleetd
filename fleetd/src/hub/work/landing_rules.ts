@@ -2,7 +2,7 @@
 // and records what landed, bind.ts reads a project's repo and base, train/github.ts reads GitHub's merged PRs): their
 // caps, a landing and the lead's words for it, why a fetch failed, a commit as git prints it, where its message says it
 // came from, which claims it ends, and a merged PR as GitHub answers it. Exported as `fleetd/hub/work/landing_rules`.
-import { githubRepoOfKey, prUrl as buildPrUrl } from "../../shared/git_host.ts";
+import { githubRepoOfKey, prUrl as buildPrUrl, repoOfKey } from "../../shared/git_host.ts";
 import type { Claim, LandingRoute } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import type { Landed } from "./elsewhere.ts";
@@ -342,10 +342,10 @@ export function originOf(subjectRaw: string, body: string): Origin {
   return origin;
 }
 
-/** The PR's URL on hosts whose URLs fleetd knows: github.com, bitbucket.org, and GitLab wherever its message said so. */
+/** The PR's URL on hosts whose URLs fleetd knows: GitHub, GitCafe and Origin (named alike in messages), bitbucket.org, and GitLab wherever its message said so. */
 export function prUrl(repoKey: string, host: GitHost | undefined, n: number): string | undefined {
   if (host === "github") {
-    const repo = githubRepoOfKey(repoKey);
+    const repo = repoOfKey(repoKey);
     return repo && buildPrUrl(repo, n);
   }
   if (host === "bitbucket" && repoKey.startsWith("bitbucket.org/")) return `https://${repoKey}/pull-requests/${n}`;

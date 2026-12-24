@@ -7,6 +7,7 @@ import { ALL_BOTS, HUB_PAGES } from "../../../shared/settingsPages";
 import { botPageLabel } from "./sidebar";
 import { sectionTab, useSections } from "./Frames";
 import { useMoveShown } from "../admin/MoveToCloud";
+import { useServesEndpoints } from "./endpoints/data";
 import { useSetupsShown } from "./setupsRead";
 import { guideBadge, guideScreen } from "../setup/reopen";
 import { hasStart } from "../start/kept";
@@ -247,9 +248,10 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
   const guide = useGuideEntry(administers, startLeft);
   const moves = useMoveShown(administers) !== undefined;
   const setups = useSetupsShown();
+  const endpoints = useServesEndpoints();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

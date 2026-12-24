@@ -13,6 +13,9 @@ import { githubApps } from "../github_app/index.ts";
 import { link } from "../link/index.ts";
 import { token } from "../onepassword/index.ts";
 import { vaultFacts } from "../vault/index.ts";
+import { offered } from "../projects/picks.ts";
+import { runnableEndpoint } from "../../shared/connections.ts";
+import { chipCatalog } from "../../shared/model_chips.ts";
 import { active, people } from "../people/store.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -162,6 +165,8 @@ export function hubSources(hub: Hub): DoctorSources {
           };
           return [model];
         });
+        const endpoint = runnableEndpoint({ models: chipCatalog(offered(hub)) });
+        if (endpoint !== undefined) view.endpoint = endpoint;
         return view;
       }),
     unownedSessions: () => [],

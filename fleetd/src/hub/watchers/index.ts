@@ -12,7 +12,7 @@
 // The schedule, Run now, pause and the run history are the automation's (hub/automations); this area starts and ends
 // the runs' sessions. A session still going after RUN_LIMIT_MS is stopped and its run failed.
 import { isConnectionModel } from "../../shared/connections.ts";
-import { githubRepoOfKey } from "../../shared/git_host.ts";
+import { hostOf, repoOfKey } from "../../shared/git_host.ts";
 import type { Automation, AutomationRun, HubEvent, KnownWatchKind, ProjectRef, ThreadRef, WatchKind } from "../../shared/contracts.ts";
 import { keptTo } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -23,6 +23,7 @@ import { forLead, isRefusal } from "../claude_accounts/index.ts";
 import { executors } from "../executor/index.ts";
 import { launch, type LaunchInput, type LaunchOptions } from "../executor/sessions.ts";
 import { stop } from "../executor/stop.ts";
+import { appHosts } from "../host_apps/clients.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { ended, nodeAccounts } from "../memory/refresh.ts";
@@ -79,7 +80,7 @@ export type WatcherPorts = {
 };
 
 function hubPorts(hub: Hub): WatcherPorts {
-  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const { github } = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
   return {
     launch: async (m, input, options) => (await launch(hub, m, input, options)).threadId,
     stop: (thread) => stop(hub, thread),
@@ -90,7 +91,7 @@ function hubPorts(hub: Hub): WatcherPorts {
       if (costs.length === 0) return isConnectionModel(store(hub).threadGet(thread)?.thread.model) ? "none" : undefined;
       return costs.reduce((a, b) => a + b, 0);
     },
-    host: (repo) => hostApi(hosts, repo),
+    host: (repo) => hostApi({ github, ...appHosts(hub) }, repo),
   };
 }
 
@@ -102,7 +103,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const hash = (key: string) => new Bun.CryptoHasher("sha256").update(key).digest("hex");
 
 export class Watchers {
-  /** Per GitHub repo: whether it has deployments, and when that was read. */
+  /** Per repo: whether it has deployments, and when that was read. */
   private readonly deployments = new Map<string, { at: number; has: boolean }>();
   private ports: WatcherPorts | undefined;
   private started = false;
@@ -126,18 +127,18 @@ export class Watchers {
 
   // ---- what a bot can watch --------------------------------------------------------------------------------------
 
-  /** The bot's GitHub repo: its own first, then the others it holds; with the branch its work lands on, if known. */
+  /** The bot's repo on a git host fleetd reads: its own first, then the others it holds; with the branch its work lands on, if known. */
   repoOf(r: ProjectRef): { repo: string; base?: string } | undefined {
     const all = repos.of(this.hub.db.conn, r);
     const own = repos.own(this.hub.db.conn, r);
     for (const x of own ? [own, ...all] : all) {
-      const repo = githubRepoOfKey(x.repoKey);
+      const repo = x.repoKey && repoOfKey(x.repoKey);
       if (repo) return { repo, ...(x.base ? { base: x.base } : {}) };
     }
     return undefined;
   }
 
-  /** The presets the bot can have now, and `other`: Main's CI with a GitHub repo, Deploys once that repo has deployments. */
+  /** The presets the bot can have now, and `other`: Main's CI with a repo on a git host, Deploys once that repo has deployments. */
   async watchable(r: ProjectRef): Promise<WatchKind[]> {
     const gh = this.repoOf(r);
     if (!gh) return ["other"];
@@ -160,21 +161,22 @@ export class Watchers {
 
   // ---- evidence --------------------------------------------------------------------------------------------------
 
-  /** A preset's evidence, read from GitHub now; why it couldn't be. */
+  /** A preset's evidence, read from the repo's host now; why it couldn't be. */
   async evidence(a: Automation): Promise<Evidence | { error: string }> {
     const gh = this.repoOf(a.projectRef);
-    if (!gh) return { error: "The bot has no GitHub repo to look at." };
+    if (!gh) return { error: "The bot has no repo on GitHub, GitCafe or Origin to look at." };
     const host = this.port.host(gh.repo);
+    const { name } = hostOf(gh.repo);
     const now = this.now();
     try {
       if (a.watch?.kind === "main_ci") {
         const { branch, head, checks, statuses } = await host.baseState(gh.repo, gh.base);
-        if (head === undefined) return { error: `GitHub gave no head for ${gh.repo} ${branch}.` };
+        if (head === undefined) return { error: `${name} gave no head for ${gh.repo} ${branch}.` };
         return mainCi(gh.repo, branch, head, checks, statuses, now);
       }
       return deploys(gh.repo, await host.deployments(gh.repo), now);
     } catch (error) {
-      return { error: `GitHub couldn't be read: ${(error as Error).message}` };
+      return { error: `${name} couldn't be read: ${(error as Error).message}` };
     }
   }
 

@@ -6,10 +6,12 @@
 import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
+import { sealedFor } from "../host_tokens/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
 import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
+import type { GitLogin } from "../train/host.ts";
 import { work } from "./index.ts";
 import { type GitOut, gitOk, remoteHead } from "./landing_rules.ts";
 import { repoKeyOf } from "./repo_key.ts";
@@ -18,8 +20,11 @@ import { isLine } from "./view.ts";
 
 export { type GitOut, gitOk, remoteHead } from "./landing_rules.ts";
 
-/** How the hub runs git in a directory on a machine: the node link, or real git in tests. Undefined when it couldn't. */
-export type NodeGit = { git(machine: MachineId, cwd: string, args: string[]): Promise<GitOut | undefined> };
+/**
+ * How the hub runs git in a directory on a machine: the node link, or real git in tests. Undefined when it couldn't.
+ * With `login`, a command that talks to a GitCafe or Origin repo carries the bot's token for it.
+ */
+export type NodeGit = { git(machine: MachineId, cwd: string, args: string[], login?: GitLogin): Promise<GitOut | undefined> };
 
 /** Long enough for a fetch of a busy base. */
 const GIT_TIMEOUT_SEC = 300;
@@ -37,9 +42,10 @@ const READ_ORIGIN = ["-c", "alias.fleetd-origin=!git config --get-all remote.ori
 /** git over the node link (`cmd_check`). */
 export function nodeGit(hub: Hub): NodeGit {
   return {
-    async git(machine, cwd, args) {
+    async git(machine, cwd, args, login) {
       try {
-        const out = (await link(hub).commands.run(machine, { cwd, argv: ["git", ...args], timeoutSec: GIT_TIMEOUT_SEC })) as unknown as CmdResult;
+        const token = login && (await sealedFor(hub, machine, login.projectRef, login.repo));
+        const out = (await link(hub).commands.run(machine, { cwd, argv: ["git", ...args], timeoutSec: GIT_TIMEOUT_SEC, ...(token === undefined ? {} : { token }) })) as unknown as CmdResult;
         return { code: out.exitCode, out: out.outputTail };
       } catch {
         return undefined;

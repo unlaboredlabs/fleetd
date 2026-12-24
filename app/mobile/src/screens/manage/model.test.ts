@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
 import { failedReason } from "../agent/model";
-import { createRefusal, deleteConfirmed, deleteWords, glanceOf, mergesByDay, runningFor, type AgentLine } from "./model";
+import { createRefusal, deleteConfirmed, deleteWords, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -110,4 +110,10 @@ describe("glanceOf", () => {
     const orders = [{ state: "open" }, { state: "open" }, { state: "closed" }] as OrderCard[];
     expect(glanceOf(agents, prs, orders, now)).toEqual({ working: 2, merged: 2, orders: 2 });
   });
+});
+
+it("calls an endpoint's model what the endpoint does, without guessing a company", () => {
+  expect(modelWords({ model: "@a1b2c3d4/openai/gpt-6.2-sol" } as Parameters<typeof modelWords>[0])).toBe("gpt-6.2-sol");
+  expect(modelWords({ model: "@a1b2c3d4/accounts/acme/models/kimi-k3", modelName: "accounts/acme/models/kimi-k3" } as Parameters<typeof modelWords>[0])).toBe("kimi-k3");
+  expect(modelWords({ model: "@a1b2c3d4/moonshotai/kimi-k3", modelName: "Kimi K3" } as Parameters<typeof modelWords>[0])).toBe("Kimi K3");
 });

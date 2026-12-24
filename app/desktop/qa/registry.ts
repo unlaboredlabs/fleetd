@@ -30,6 +30,14 @@ export const fixtures = [
   "node-too-old",
   // Max agents and profiles per project (fixtures/settings).
   "settings-agents",
+  // Endpoints in Settings › AI & models (fixtures/ai).
+  "ai-none",
+  "ai-claude",
+  "ai-several",
+  "ai-endpoints",
+  "ai-endpoints-paused",
+  "ai-endpoints-member",
+  "ai-endpoint-removed",
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",
@@ -415,7 +423,33 @@ export const screens: readonly Screen[] = [
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },
   { id: "settings.hub.origin", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => openHost(page, "origin") },
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts-leaving"], variant: "leaving", open: async (page) => openHost(page, "gitcafe") },
+  // Providers and endpoints: the page, a provider's own, an endpoint's, one of its models, and a test that failed.
+  { id: "settings.ai", route: "#/settings/ai", fixtures: ["ai-none", "ai-claude", "ai-several", "ai-endpoints", "ai-endpoints-paused", "ai-endpoints-member", "ai-endpoint-removed"] },
+  { id: "settings.ai.provider", route: "#/settings/ai", fixtures: ["ai-claude"], open: async (page) => openProvider(page, "Claude") },
+  { id: "settings.ai.endpoint", route: "#/settings/ai", fixtures: ["ai-endpoints", "ai-endpoints-paused", "ai-endpoints-member"], open: async (page) => openProvider(page, "OpenRouter") },
+  {
+    id: "settings.ai.model",
+    route: "#/settings/ai",
+    fixtures: ["ai-endpoints", "ai-endpoints-member"],
+    open: async (page) => {
+      await openProvider(page, "OpenRouter");
+      await page.getByRole("button", { name: "Kimi K3", exact: true }).click();
+    },
+  },
+  {
+    id: "settings.ai.add",
+    route: "#/settings/ai",
+    fixtures: ["ai-endpoints"],
+    open: async (page) => {
+      await page.getByRole("button", { name: "Add an endpoint" }).click();
+      await page.getByRole("textbox", { name: "Address" }).fill("https://nothing.invalid/v1");
+      await page.getByRole("button", { name: "Test and add" }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+    },
+  },
 ];
+
+const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
 
 const openHost = (page: Page, host: string) => page.locator(`[data-git-host='${host}']`).getByRole("button").first().click();
 
