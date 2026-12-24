@@ -18,6 +18,9 @@ fn main() {
     rune::set_app_id(APP_ID);
     let app = App::new(AppSpec {
         min_size: Some((900.0, 560.0)),
+        fonts: ui::FONTS,
+        families: ui::FAMILIES,
+        poll: Some(ui::poll),
         ..AppSpec::new("fleetd native", (1180.0, 780.0), first, ui::view)
     });
     let app = desktop::add(app);
