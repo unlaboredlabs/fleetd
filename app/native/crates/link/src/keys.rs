@@ -155,7 +155,7 @@ mod platform {
     const NOT_FOUND: i32 = -25300;
 
     /// The keychain asks by itself, and doesn't say so.
-    pub struct Store<'a>(pub &'a dyn Fn(bool));
+    pub struct Store<'a>(#[expect(dead_code)] pub &'a dyn Fn(bool));
 
     impl System for Store<'_> {
         fn get(&self, id: &str) -> Result<Option<Secret>, Option<String>> {
