@@ -1,7 +1,6 @@
 //! Files, pictures and artifacts, opened and saved: the panel's Artifacts tab, with the list of both, and one of them
 //! in the list's place.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +21,7 @@ mod lines;
 mod links;
 mod list;
 mod open;
+pub mod picture;
 mod say;
 mod tree;
 
@@ -122,7 +122,9 @@ pub struct State {
     wrap: Option<bool>,
     /// What a report's page remembers of its code; empty until the page is `blocks::document`.
     flips: BTreeSet<String>,
-    cache: RefCell<Option<rune::ImageCache>>,
+    /// The chat's pictures that are on show large or being copied.
+    originals: Vec<picture::Original>,
+    cache: Option<Arc<rune::ImageCache>>,
 }
 
 impl State {
@@ -159,7 +161,7 @@ impl Part for State {
 
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         let ready = std::mem::take(&mut s.screens.files.ready);
-        let mut draw = false;
+        let mut draw = picture::tick(s, tx);
         for path in ready {
             if let Err(e) = tx.open_path(&path) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -189,9 +191,19 @@ fn read_list(s: &App) {
     }
 }
 
+/// The pictures decoded here, on threads of their own.
+fn cache(s: &mut App) -> Arc<rune::ImageCache> {
+    let waker = s.screens.chat.pictures.waker.clone();
+    let made = || Arc::new(rune::ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))));
+    s.screens.files.cache.get_or_insert_with(made).clone()
+}
+
 /// What the link says.
 pub fn heard(s: &mut App, heard: Heard) {
-    let waker = s.screens.chat.pictures.waker.clone();
+    if let Heard::Looked { file, got } = &heard {
+        picture::came(s, file, got);
+    }
+    let cache = cache(s);
     let mine = &mut s.screens.files;
     mine.version += 1;
     match heard {
@@ -241,11 +253,7 @@ pub fn heard(s: &mut App, heard: Heard) {
                 return;
             }
             if let Ok(looked) = &got {
-                let cache = &mut *mine.cache.borrow_mut();
-                let cache = cache.get_or_insert_with(|| {
-                    rune::ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {})))
-                });
-                **body = Body::of(looked, cache);
+                **body = Body::of(looked, &cache);
                 if let link::calls::files::Doc::Book { at, .. } = looked.doc {
                     *sheet = at;
                 }
@@ -271,7 +279,7 @@ impl Body {
             (Doc::Json(text), _) => Body::Tree(tree::Tree::of(text)),
             (Doc::Table(table) | Doc::Book { table, .. }, _) => Body::Grid(grid::Grid::of(table)),
             (Doc::Bytes(bytes), Show::Image) => {
-                Body::Picture(cache.load_scaled(bytes.clone(), 1200.0, 2.0))
+                Body::Picture(picture::decoded(cache, bytes.clone(), 1200.0))
             }
             (Doc::Bytes(_), _) => Body::None,
         }
@@ -290,7 +298,9 @@ fn took(s: &mut App, file: &str, to: &To, result: Result<PathBuf, String>) {
                     s.toast = Some(Toast::new("Couldn’t show the file", e.to_string()).bad());
                 }
             };
-            s.toast = Some(Toast::new(format!("Saved {name}"), "").good().action("Show", show));
+            let place = if *to == To::Downloads { " to Downloads" } else { "" };
+            let toast = Toast::new(format!("Saved {name}{place}"), "").good();
+            s.toast = Some(toast.action("Show", show));
         }
         // Cancelled.
         (Err(why), _) if why.is_empty() => {}
@@ -442,11 +452,20 @@ fn close(s: &mut App) -> bool {
         return false;
     };
     s.screens.files.version += 1;
-    s.send(match open.what {
-        What::Report { .. } => Ask::Left.into(),
-        What::File { file, .. } => Ask::Close(file.id).into(),
-    });
+    match open.what {
+        What::Report { .. } => s.send(Ask::Left.into()),
+        What::File { file, .. } => close_file(s, file.id),
+    }
     true
+}
+
+/// A file isn't on show any more, unless it is somewhere else.
+fn close_file(s: &App, id: String) {
+    let mine = &s.screens.files;
+    let open = matches!(&mine.open, Some(Open { what: What::File { file, .. }, .. }) if file.id == id);
+    if !open && !mine.originals.iter().any(|o| o.is(&id)) {
+        s.send(Ask::Close(id).into());
+    }
 }
 
 /// Reads again what is on show and couldn't be read.

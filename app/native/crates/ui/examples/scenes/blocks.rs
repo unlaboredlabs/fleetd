@@ -447,6 +447,42 @@ fn story() -> State {
     s
 }
 
+/// A picture seen large, its original read.
+fn viewer(s: &mut State, at: &str) {
+    *s = chat(|s| {
+        let page = Image {
+            attachment: "page".into(),
+            name: "checkout-before.png".into(),
+            width: 1440,
+            height: 900,
+        };
+        let block = Block::Image {
+            image: page,
+            caption: "The checkout as it was, with the discount taken off twice".into(),
+        };
+        let mut all = charts(s);
+        all.push(sends(s, 1, vec![block]));
+        all
+    });
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/page.jpg");
+    let page = std::fs::read(page).expect("the picture");
+    let all = (0..3).map(|i| (format!("p{i}"), png(i)));
+    for (attachment, bytes) in all.chain([("page".into(), page.clone())]) {
+        s.apply(Event::Image { attachment, bytes });
+    }
+    ui::screens::chat::viewer::open(s, at);
+    let looked = link::calls::files::look("checkout-before.png", "image/png", page, 0);
+    ui::screens::files::heard(
+        s,
+        link::calls::files::Heard::Looked {
+            file: "page".into(),
+            got: Ok(looked.expect("a picture")),
+        },
+    );
+    s.screens.chat.pictures.wait();
+    ui::screens::files::picture::wait(s);
+}
+
 pub const ALL: &[crate::Scene] = &[
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
@@ -460,6 +496,13 @@ pub const ALL: &[crate::Scene] = &[
             });
         }
         s.screens.chat.pictures.wait();
+    }),
+    ("viewer", |s| viewer(s, "page")),
+    ("viewer-strip", |s| viewer(s, "p1")),
+    ("viewer-loading", |s| {
+        viewer(s, "page");
+        ui::screens::chat::viewer::open(s, "p0");
+        s.screens.chat.pictures = Default::default();
     }),
     ("empty", |s| *s = chat(|_| Vec::new())),
 ];
