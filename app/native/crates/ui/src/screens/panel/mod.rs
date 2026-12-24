@@ -26,7 +26,7 @@ pub use words::activity;
 pub struct State {
     agents: list::Agents,
     /// The hub's clock less this one's, ms.
-    ahead: i64,
+    pub(crate) ahead: i64,
     /// What the link was last told is on show: the bot, whether every bot's agents are, and its repository's work.
     shown: Option<(BotId, bool)>,
     also: bool,
@@ -167,7 +167,10 @@ pub fn beside(s: &App, cx: &mut Cx<App>) -> Option<El> {
         return None;
     }
     let body = match frame::Frame::of(s).tab {
-        Tab::Agents => list::view(s, cx, look),
+        Tab::Agents => match super::sessions::pane(s, cx) {
+            Some(screen) => screen,
+            None => list::view(s, cx, look),
+        },
         Tab::Shipping => super::pulls::tab(s, cx),
         Tab::Plan => super::plan::tab(s, cx),
         Tab::History => super::plan::history(s, cx),

@@ -1,8 +1,7 @@
 //! Files, pictures and artifacts, opened and saved: the panel's Artifacts tab, with the list of both, and one of them
 //! in the list's place.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,16 +11,23 @@ use rune::{Cx, El, Tx};
 
 use super::panel::Tab;
 use super::part::Place;
-use super::{Part, chat::markdown};
+use super::Part;
 use crate::State as App;
 use crate::kit::{Item, Toast, item};
 
+mod card;
 mod grid;
 mod lines;
+mod links;
 mod list;
 mod open;
+pub mod picture;
 mod say;
 mod tree;
+
+pub(crate) use card::{card, moves, own_caption};
+pub(crate) use links::{cards, follow, marked, seen, wanted};
+pub(crate) use say::size;
 
 /// What was read last, and why it couldn't be read again: a list stays on show when the link goes.
 struct Got<T> {
@@ -50,10 +56,10 @@ impl<T> Got<T> {
     }
 }
 
-/// An artifact with its words read, so that a frame reads nothing.
+/// An artifact with its words as its page takes them; none for a web page.
 struct Report {
     of: Arc<Artifact>,
-    blocks: Vec<markdown::Block>,
+    words: Arc<str>,
 }
 
 enum What {
@@ -76,7 +82,7 @@ enum What {
 enum Body {
     #[default]
     None,
-    Page(Vec<markdown::Block>),
+    Page(Arc<str>),
     Lines(lines::Lines),
     Tree(tree::Tree),
     Grid(grid::Grid),
@@ -102,6 +108,8 @@ pub(crate) struct Way {
 pub struct State {
     /// The tab is on show.
     on: bool,
+    /// The panel is, on whichever tab.
+    beside: bool,
     lists: Vec<(BotId, Got<Arc<Listing>>)>,
     open: Option<Open>,
     /// Grows with every change of what is on show, for the memos.
@@ -112,9 +120,11 @@ pub struct State {
     ready: Vec<PathBuf>,
     /// Whether text wraps, once the person said.
     wrap: Option<bool>,
-    /// What a report's page remembers of its code; empty until the page is `blocks::document`.
-    flips: BTreeSet<String>,
-    cache: RefCell<Option<rune::ImageCache>>,
+    /// How wide a page has it, once it was laid out.
+    across: f32,
+    /// The chat's pictures that are on show large or being copied.
+    originals: Vec<picture::Original>,
+    cache: Option<Arc<rune::ImageCache>>,
 }
 
 impl State {
@@ -128,29 +138,38 @@ impl State {
 }
 
 impl Part for State {
+    fn wide(s: &App, tab: Tab) -> bool {
+        tab == Tab::Artifacts && wide(s)
+    }
+
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
+        tab == Tab::Artifacts && back(s, tx)
+    }
+
     fn tab(s: &mut App, tab: Option<Tab>) {
         let on = tab == Some(Tab::Artifacts);
-        if on == s.screens.files.on {
-            return;
-        }
-        s.screens.files.on = on;
-        if on {
-            read_list(s);
-        } else {
+        if s.screens.files.on && !on {
             close(s);
         }
+        s.screens.files.on = on;
+        // Whichever tab is on show: this one joins the row once there is something in the list.
+        let beside = tab.is_some();
+        if beside && !s.screens.files.beside {
+            read_list(s);
+        }
+        s.screens.files.beside = beside;
     }
 
     fn bot(s: &mut App) {
         close(s);
-        if s.screens.files.on {
+        if s.screens.files.beside {
             read_list(s);
         }
     }
 
     fn tick(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         let ready = std::mem::take(&mut s.screens.files.ready);
-        let mut draw = false;
+        let mut draw = picture::tick(s, tx);
         for path in ready {
             if let Err(e) = tx.open_path(&path) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -180,9 +199,19 @@ fn read_list(s: &App) {
     }
 }
 
+/// The pictures decoded here, on threads of their own.
+fn cache(s: &mut App) -> Arc<rune::ImageCache> {
+    let waker = s.screens.chat.pictures.waker.clone();
+    let made = || Arc::new(rune::ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))));
+    s.screens.files.cache.get_or_insert_with(made).clone()
+}
+
 /// What the link says.
 pub fn heard(s: &mut App, heard: Heard) {
-    let waker = s.screens.chat.pictures.waker.clone();
+    if let Heard::Looked { file, got } = &heard {
+        picture::came(s, file, got);
+    }
+    let cache = cache(s);
     let mine = &mut s.screens.files;
     mine.version += 1;
     match heard {
@@ -212,9 +241,8 @@ pub fn heard(s: &mut App, heard: Heard) {
                 && *v == version
             {
                 held.came(got.map(|of| {
-                    let words = of.this.format != "html";
-                    let blocks = if words { markdown::read(&of.content) } else { Vec::new() };
-                    Report { of, blocks }
+                    let words = if of.this.format == "html" { "" } else { &of.content };
+                    Report { words: words.into(), of }
                 }));
             }
         }
@@ -232,11 +260,7 @@ pub fn heard(s: &mut App, heard: Heard) {
                 return;
             }
             if let Ok(looked) = &got {
-                let cache = &mut *mine.cache.borrow_mut();
-                let cache = cache.get_or_insert_with(|| {
-                    rune::ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {})))
-                });
-                **body = Body::of(looked, cache);
+                **body = Body::of(looked, &cache);
                 if let link::calls::files::Doc::Book { at, .. } = looked.doc {
                     *sheet = at;
                 }
@@ -256,13 +280,13 @@ impl Body {
     fn of(looked: &Looked, cache: &rune::ImageCache) -> Body {
         use link::calls::files::Doc;
         match (&looked.doc, looked.show) {
-            (Doc::Text(text), Show::Markdown) => Body::Page(markdown::read(text)),
+            (Doc::Text(text), Show::Markdown) => Body::Page(text.clone()),
             (Doc::Text(text), Show::Code(lang)) => Body::Lines(lines::Lines::of(text, lang)),
             (Doc::Text(text), _) => Body::Lines(lines::Lines::of(text, "")),
             (Doc::Json(text), _) => Body::Tree(tree::Tree::of(text)),
             (Doc::Table(table) | Doc::Book { table, .. }, _) => Body::Grid(grid::Grid::of(table)),
             (Doc::Bytes(bytes), Show::Image) => {
-                Body::Picture(cache.load_scaled(bytes.clone(), 1200.0, 2.0))
+                Body::Picture(picture::decoded(cache, bytes.clone(), 1200.0))
             }
             (Doc::Bytes(_), _) => Body::None,
         }
@@ -281,7 +305,9 @@ fn took(s: &mut App, file: &str, to: &To, result: Result<PathBuf, String>) {
                     s.toast = Some(Toast::new("Couldn’t show the file", e.to_string()).bad());
                 }
             };
-            s.toast = Some(Toast::new(format!("Saved {name}"), "").good().action("Show", show));
+            let place = if *to == To::Downloads { " to Downloads" } else { "" };
+            let toast = Toast::new(format!("Saved {name}{place}"), "").good();
+            s.toast = Some(toast.action("Show", show));
         }
         // Cancelled.
         (Err(why), _) if why.is_empty() => {}
@@ -294,7 +320,7 @@ fn took(s: &mut App, file: &str, to: &To, result: Result<PathBuf, String>) {
 }
 
 /// Brings a file to this computer; nothing while it is on its way already.
-pub(crate) fn take(s: &mut App, bot: &BotId, file: &Sent, to: To) {
+pub fn take(s: &mut App, bot: &BotId, file: &Sent, to: To) {
     let mine = &mut s.screens.files;
     if mine.ways.contains_key(&file.id) {
         return;
@@ -433,11 +459,20 @@ fn close(s: &mut App) -> bool {
         return false;
     };
     s.screens.files.version += 1;
-    s.send(match open.what {
-        What::Report { .. } => Ask::Left.into(),
-        What::File { file, .. } => Ask::Close(file.id).into(),
-    });
+    match open.what {
+        What::Report { .. } => s.send(Ask::Left.into()),
+        What::File { file, .. } => close_file(s, file.id),
+    }
     true
+}
+
+/// A file isn't on show any more, unless it is somewhere else.
+fn close_file(s: &App, id: String) {
+    let mine = &s.screens.files;
+    let open = matches!(&mine.open, Some(Open { what: What::File { file, .. }, .. }) if file.id == id);
+    if !open && !mine.originals.iter().any(|o| o.is(&id)) {
+        s.send(Ask::Close(id).into());
+    }
 }
 
 /// Reads again what is on show and couldn't be read.
@@ -485,7 +520,7 @@ fn file_menu(bot: &BotId, file: &Sent) -> Vec<Item> {
     };
     let mut out = Vec::new();
     if shows(file) {
-        out.push(item("Open", with(|s, b, f, _| open_file(s, b, f))).into());
+        out.push(item("Open", with(card::open)).into());
     }
     out.extend([
         item("Open in app", with(|s, b, f, _| take(s, b, f, To::Open))).icon(&icons::EXTERNAL_LINK).into(),
@@ -518,4 +553,37 @@ pub fn count(s: &App) -> Option<usize> {
 /// Closes what is open, for the list; false when the list is on show already.
 pub fn back(s: &mut App, _: &mut Tx) -> bool {
     close(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use link::calls;
+    use link::model::Command;
+
+    use super::*;
+
+    #[test]
+    fn the_list_is_read_with_the_panel_on_any_tab() {
+        let (link, asked) = channel();
+        let mut s = App {
+            link: Some(link),
+            open: Some(BotId::default()),
+            ..App::default()
+        };
+        let lists = || {
+            let list = |c: &Command| matches!(c, Command::Ask(calls::Ask::Files(Ask::List(_))));
+            asked.try_iter().filter(list).count()
+        };
+        State::tab(&mut s, Some(Tab::Artifacts));
+        assert_eq!(lists(), 1);
+        State::tab(&mut s, None);
+        State::bot(&mut s);
+        assert_eq!(lists(), 0);
+        State::tab(&mut s, Some(Tab::Agents));
+        assert_eq!(lists(), 1);
+        State::bot(&mut s);
+        assert_eq!(lists(), 1);
+    }
 }

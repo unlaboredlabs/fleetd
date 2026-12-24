@@ -185,6 +185,14 @@ fn cloud_admin(s: &App) -> bool {
 fn own(s: &App) -> bool {
     !cloud(s)
 }
+/// The app is in one workspace alone.
+fn one(s: &App) -> bool {
+    s.workspaces.len() == 1
+}
+/// The workspace knows the person by a name.
+fn named(s: &App) -> bool {
+    !s.me.name.is_empty()
+}
 fn with_vault(s: &App) -> bool {
     s.features.iter().any(|f| f == "vault")
 }
@@ -214,11 +222,12 @@ pub static PAGES: [Entry; 24] = [
         .about("Your name, workspaces and devices")
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])
         .finds(&[
-            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]),
+            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
+            find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
+            find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Memory, "Memory", At::Index(Section::Personal), all, bots::memory)
         .about("How you work, as the leads remember it: yours alone")
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
@@ -251,12 +260,10 @@ pub static PAGES: [Entry; 24] = [
         .finds(&[
             find("hub.invite", "Invite someone", &["team", "join", "link", "add person"]),
             find("hub.invites", "Waiting to join", &["open", "pending", "revoke"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::SignIn, "Sign-in", At::Under(Page::People), cloud_admin, admin::signin)
         .about("People: how people sign in to the workspace")
-        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"])
-        .unwritten(),
+        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
     page(Page::Hosts, "Connections", At::Index(Section::Workspace), admin, connections::hosts)
         .about("The workspace's GitHub App, and the apps and servers bots reach")
         .also(&["github", "github app", "repositories", "repos", "install"])
@@ -303,7 +310,7 @@ pub static PAGES: [Entry; 24] = [
         .about("Time and spend by person and bot")
         .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"])
         .unwritten(),
-    page(Page::Billing, "Billing", At::Index(Section::Administration), cloud_admin, admin::billing)
+    page(Page::Billing, "Billing", At::Index(Section::Administration), admin::sells, admin::billing)
         .about("The plan, credits, spend cap and invoices")
         .also(&["payment", "pay", "stripe", "invoice", "card", "subscription"])
         .finds(&[
@@ -314,8 +321,7 @@ pub static PAGES: [Entry; 24] = [
             find("hub.billing.cap", "Spend cap", &["budget", "monthly"]),
             find("hub.billing.warnings", "Spend warnings", &["alert", "email", "50%", "80%", "low credits", "notify"]),
             find("hub.billing.limits", "Spend limits", &["per member", "per person", "per bot", "budget"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Audit, "Audit log", At::Index(Section::Administration), admin, admin::audit)
         .about("Who did what in the workspace")
         .also(&["history", "who did", "security", "compliance", "export", "csv", "activity"])

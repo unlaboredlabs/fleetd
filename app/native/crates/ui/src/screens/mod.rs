@@ -74,6 +74,15 @@ macro_rules! screens {
             $(<$all as Part>::tab(s, tab);)*
         }
 
+        /// For the panel: whether what is open in this tab wants a page's width.
+        pub(crate) fn wide(s: &State, tab: panel::Tab) -> bool {
+            $(<$all as Part>::wide(s, tab))||*
+        }
+
+        pub(crate) fn back(s: &mut State, tab: panel::Tab, tx: &mut Tx) -> bool {
+            $(<$all as Part>::back(s, tab, tx))||*
+        }
+
         pub(crate) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let mut draw = false;
             $(draw |= <$all as Part>::tick(s, now, tx);)*
@@ -153,7 +162,10 @@ screens! {
 /// What an area of the link heard, to the folder that shows it.
 pub(crate) fn heard(s: &mut State, heard: Heard) {
     match heard {
-        Heard::Agents(heard) => panel::heard(s, heard),
+        Heard::Agents(heard) => {
+            panel::heard(s, heard);
+            chat::beside::fed(s);
+        }
         Heard::Pulls(heard) => pulls::heard(s, heard),
         Heard::Plan(heard) => plan::heard(s, heard),
         Heard::Files(heard) => files::heard(s, heard),

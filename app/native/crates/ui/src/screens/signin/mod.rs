@@ -480,6 +480,11 @@ fn ways(mine: &State, cx: &Cx<App>) -> El {
     staged(cx, "signin.ways", false, "Welcome to fleetd", vec![main, own])
 }
 
+/// Where this computer keeps the workspaces' keys, as far as it has said.
+pub fn keys_in(s: &App) -> KeyStore {
+    s.screens.signin.key_store.unwrap_or_default()
+}
+
 /// What waits while the desktop asks for the keyring's password, wherever that is.
 pub fn keyring_asks(s: &App, cx: &Cx<App>) -> Option<El> {
     let words = "Your desktop is asking for your keyring's password. This goes on once you've entered it.";

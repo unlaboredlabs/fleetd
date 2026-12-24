@@ -1,8 +1,10 @@
 //! What Factory's sections are made of.
 
+use std::rc::Rc;
+
 use rune::{
-    Align, Color, Cursor, Cx, El, LineCap, Shape, Side, Span, TextStyle, Tx, col, el, rich, row,
-    text,
+    Align, Color, Cursor, Cx, El, Key, KeyEvent, LineCap, PointerEvent, Shape, Side, Span,
+    TextStyle, Tx, col, el, rich, row, text,
 };
 
 use super::Over;
@@ -276,6 +278,101 @@ pub fn card(cx: &mut Cx<App>, over: &Over, name: String, lines: Vec<Line>) -> Op
         t.menu_lift(card)
             .anchored_rect(at, Side::Right, Align::Start, 12.0),
     )
+}
+
+/// How a chart is read without a pointer.
+pub struct Reads {
+    pub key: &'static str,
+    pub n: usize,
+    /// What it says: of the mark it is at, or of the whole.
+    pub label: String,
+    /// A press lists the merges of the column it is at.
+    pub picks: bool,
+}
+
+/// A chart that the pointer and the arrow keys go through. `hit` is the mark under the pointer, `at` where a mark's
+/// card goes.
+pub fn reads(
+    body: El,
+    t: &'static Theme,
+    over: Option<usize>,
+    how: Reads,
+    hit: impl Fn(f32, f32) -> Option<usize> + 'static,
+    at: impl Fn(usize) -> [f32; 2] + 'static,
+) -> El {
+    let Reads {
+        key,
+        n,
+        label,
+        picks,
+    } = how;
+    let mark = Rc::new(move |i: usize| {
+        let [x, y] = at(i);
+        Over {
+            chart: key,
+            at: i,
+            x,
+            y,
+        }
+    });
+    let marked = mark.clone();
+    let on = move |s: &App| s.screens.factory.over.filter(|o| o.chart == key);
+    let gone = move |s: &mut App, on: bool, _: &mut Tx| {
+        if !on {
+            s.screens.factory.point(key, None);
+        }
+    };
+    let body = body
+        .key(key)
+        .role("group")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.focus)
+        .radius(radius::XS)
+        .cursor(if picks && over.is_some() {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .on_pointer_move_local(move |s: &mut App, e: PointerEvent, _: &mut Tx| {
+            s.screens
+                .factory
+                .point(key, hit(e.x, e.y).map(|i| marked(i)));
+        })
+        .on_hover_change(gone)
+        .on_focus_change(gone)
+        .on_key(move |s: &mut App, e: &KeyEvent, tx: &mut Tx| {
+            let last = n.saturating_sub(1);
+            let at = on(s).map(|o| o.at);
+            let picked = s.screens.factory.picked.filter(|_| picks);
+            let from = at.or(picked);
+            let to = match e.key {
+                Key::Escape if from.is_some() => {
+                    s.screens.factory.point(key, None);
+                    if let Some(i) = picked {
+                        super::pick(s, i, tx);
+                    }
+                    return true;
+                }
+                Key::Left => from.map_or(last, |i| i.saturating_sub(1)),
+                Key::Right => from.map_or(0, |i| (i + 1).min(last)),
+                Key::Home => 0,
+                Key::End => last,
+                _ => return false,
+            };
+            if n > 0 {
+                s.screens.factory.point(key, Some(mark(to)));
+            }
+            n > 0
+        });
+    if !picks {
+        return body;
+    }
+    body.on_press(move |s: &mut App, tx: &mut Tx| {
+        if let Some(o) = on(s) {
+            super::pick(s, o.at, tx);
+        }
+    })
 }
 
 /// A few choices side by side, the one that is on raised.

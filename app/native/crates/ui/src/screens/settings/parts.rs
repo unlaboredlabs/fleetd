@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
+    text_input,
 };
 
 use crate::State as App;
@@ -244,7 +245,7 @@ impl From<Card> for El {
 pub struct Row {
     t: &'static Theme,
     title: String,
-    reveal: Option<&'static str>,
+    reveal: Option<String>,
     hint: Option<String>,
     line: Option<El>,
     controls: Vec<El>,
@@ -265,8 +266,8 @@ pub fn setting<S>(cx: &Cx<S>, title: impl Into<String>) -> Row {
 }
 
 impl Row {
-    pub fn reveal(mut self, name: &'static str) -> Self {
-        self.reveal = Some(name);
+    pub fn reveal(mut self, name: impl Into<String>) -> Self {
+        self.reveal = Some(name.into());
         self
     }
     pub fn hint(mut self, words: impl Into<String>) -> Self {
@@ -274,8 +275,23 @@ impl Row {
         self
     }
     /// A line under the title. What went wrong is a `notice`, in `below`.
-    pub fn line(mut self, words: impl Into<String>) -> Self {
-        self.line = Some(text(words.into()).font(theme::sm()).color(self.t.quiet).wrap());
+    pub fn line(self, words: impl AsRef<str>) -> Self {
+        self.says(Tone::Quiet, words)
+    }
+    /// A line that is good news, or bad: `code` stands in backticks.
+    pub fn says(mut self, tone: Tone, words: impl AsRef<str>) -> Self {
+        let line = kit::said(self.t, words.as_ref(), theme::sm(), tone.color(self.t));
+        let line = line.wrap();
+        self.line = Some(match tone {
+            Tone::Quiet => line,
+            Tone::Success | Tone::Warning => line.role("status"),
+            Tone::Danger => line.role("alert"),
+        });
+        self
+    }
+    /// What its line says when pointed at: an address.
+    pub fn points_at(mut self, words: impl Into<String>) -> Self {
+        self.line = self.line.map(|line| line.help(words).help_side(Side::Bottom));
         self
     }
     /// At its end; several stand in the order given.
@@ -389,7 +405,8 @@ impl Entry {
     }
     pub fn state(mut self, word: impl Into<String>, tone: Tone) -> Self {
         let word = text(word.into()).font(theme::sm()).color(tone.color(self.t));
-        self.meta.push(word);
+        // It gives way long before the name does.
+        self.meta.push(word.truncate().min_w(0.0).shrink_by(1000.0));
         self
     }
     pub fn hint(mut self, words: impl Into<String>) -> Self {
@@ -407,7 +424,7 @@ impl Entry {
         self.lines.push(line);
         self
     }
-    /// Whatever else stands under the name.
+    /// Whatever else stands under it, as wide as the row from where its words begin: a notice.
     pub fn below(mut self, child: impl Into<El>) -> Self {
         self.notices.push(child.into());
         self
@@ -447,14 +464,13 @@ impl From<Entry> for El {
                 .children(it.meta),
         );
         let lined = !it.lines.is_empty();
-        words = words.children(it.lines).children(it.notices);
-        let mut out = row()
-            .key(it.key)
-            .items_center()
-            .gap(12.0)
-            .min_h(44.0)
-            .py(6.0)
-            .label(it.name);
+        words = words.children(it.lines);
+        let words_at = match (&it.icon, it.dot) {
+            (Some(_), _) => 40.0,
+            (_, Some(_)) => 20.0,
+            _ => 0.0,
+        };
+        let mut out = row().items_center().gap(12.0).min_h(44.0).py(6.0);
         out = out.children(it.icon);
         if let Some(color) = it.dot {
             let dot = el().size(8.0, 8.0).radius(4.0).fill(color);
@@ -473,6 +489,11 @@ impl From<Entry> for El {
         if !ends.is_empty() {
             out = out.child(row().items_center().gap(8.0).children(ends));
         }
+        if !it.notices.is_empty() {
+            let under = col().w_full().items_start().gap(6.0).pl(words_at).pb(8.0);
+            out = col().child(out).child(under.children(it.notices));
+        }
+        out = out.key(it.key).label(it.name);
         let Some((press, _)) = it.open else {
             return out.w_full().role("listitem");
         };
@@ -568,6 +589,42 @@ pub fn words_button<S, M>(
     } else {
         out.disabled(true)
     }
+}
+
+/// A field with no name over it: a row's own, at its end, or one with something to do when it is left
+/// (`.on_focus_change`). The kit's `field` is for the rest. `at` is a function's name: a closure's would need more words.
+pub fn input(
+    cx: &Cx<App>,
+    key: &'static str,
+    label: &str,
+    edit: &TextEdit,
+    wrong: bool,
+    at: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+) -> El {
+    let t = theme::of(cx);
+    let (edge, over, focus) = if wrong {
+        (t.danger, t.danger, t.danger)
+    } else {
+        (t.field_border, t.field_border_hover, t.field_border_focus)
+    };
+    text_input(edit, theme::md())
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(t.text)
+        .caret(t.text, t.link.alpha(0.28))
+        .on_edit(at)
+        .h(36.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(10.0)
+        .fill(t.field_bg)
+        .border(1.0, edge)
+        .hover_border(over)
+        .focus_border(focus)
+        .focus_ring(3.0, 0.0, focus.alpha(if t.dark { 0.3 } else { 0.22 }))
+        .focus_ring_always()
+        .invalid(wrong)
 }
 
 /// Small words in a line that open a page in the browser.

@@ -69,6 +69,8 @@ fn limited(kind: &str) -> bool {
 pub enum Ask {
     /// The page on show has these; again after a failure, to read them once more. None: no page of these is up.
     Show(&'static [What]),
+    /// Just this, once.
+    Read(What),
     Do(Act),
 }
 
@@ -221,7 +223,7 @@ wire! {
     Device = "AgentKeyInfo" { name "name": String, person "person": Option<Whom>, revoked "revokedAt": Option<Time> }
     Invite = "Invite" { id "inviteId": String, person "person": Whom, by "createdBy": Option<Whom>, created "createdAt": Time, until "expiresAt": Time, state "state": Fresh }
     /// How someone new gets in.
-    Link = "InviteCreateOutput" { code "code": String, hub "hubUrl": String, link "link": String, invite "invite": Invite }
+    Link = "InviteCreateOutput" { code "code": Once, hub "hubUrl": String, link "link": Once, invite "invite": Invite }
 
     ClaudeIn = "ClaudeAccountsGetOutput" { people "people": Vec<TheirClaude> }
     TheirClaude = "PersonClaude" { person "person": Whom, runs "runsOn": Raw, own "subscription": Option<Subscription> }
@@ -292,6 +294,25 @@ wire! {
     BotLimit = "" { id "projectId": String, name "name": String, limit "limitCents": Option<u64>, spent "spentCents": u64, stopped "stopped": bool }
     PageIn = "" { url "url": String }
 }
+/// Words that let someone in, for the one time they are shown: never in a log.
+#[derive(Clone, PartialEq)]
+pub struct Once(pub String);
+
+impl std::fmt::Debug for Once {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once(…)")
+    }
+}
+
+impl Wire for Once {
+    fn wire(j: Json<'_>) -> Option<Self> {
+        String::wire(j).map(Once)
+    }
+    fn shape() -> Shape {
+        String::shape()
+    }
+}
+
 names! {
     Broken = "BreakerState" { Open "open" }
 }
@@ -402,6 +423,11 @@ impl super::Area for Area {
                     self.read(desk, *what);
                 }
             }
+            Ask::Read(what) => {
+                if self.reads[what as usize].want() {
+                    Self::fetch(desk, what);
+                }
+            }
             Ask::Do(act) => match act.way() {
                 Way::Hub(tool, input) => desk.call(tool, &input, CALL_TIMEOUT, Tag::Did(act)),
                 Way::Cloud(path, body) => {
@@ -415,37 +441,14 @@ impl super::Area for Area {
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, got: Result<Json<'_>, CallError>) {
         match tag {
             Tag::Got(what) => {
-                match what {
-                    What::People => desk.say(Heard::People(read(got, People::wire))),
-                    // These only add to a person's row: without them it says less.
-                    What::Claude => {
-                        if let Some(all) = got.ok().and_then(ClaudeIn::wire) {
-                            desk.say(Heard::Claude(all.people.into_iter().map(runs_on).collect()));
-                        }
-                    }
-                    What::Github => {
-                        if let Some(all) = got.ok().and_then(GithubIn::wire) {
-                            let one = |g: TheirGithub| Github {
-                                person: g.person.id,
-                                account: g.account,
-                            };
-                            let there = all.app.is_some();
-                            let people = all.people.into_iter().map(one);
-                            desk.say(Heard::Github(there.then(|| people.collect())));
-                        }
-                    }
-                    What::Pauses => {
-                        if let Some(all) = got.ok().and_then(Usage::wire) {
-                            desk.say(Heard::Pauses(pauses(all)));
-                        }
-                    }
-                    What::Invites | What::Billing | What::SignIn => {}
+                if let Some(it) = told(what, got.map_err(trouble)) {
+                    desk.say(it);
                 }
                 self.came(desk, what);
             }
             Tag::Did(act) => {
                 let why = match (&act, got) {
-                    (Act::Invite { .. }, got) => match read(got, Link::wire) {
+                    (Act::Invite { .. }, got) => match read(got.map_err(trouble), Link::wire) {
                         Ok(link) => {
                             desk.say(Heard::Invited(link));
                             None
@@ -478,15 +481,9 @@ impl super::Area for Area {
     fn back(&mut self, desk: &mut dyn Desk<Self>, tag: Tag) {
         match tag {
             Tag::Cloud(what, got) => {
-                match what {
-                    What::Invites => desk.say(Heard::Invites(
-                        body(got, InvitesIn::wire).map(|all| all.invites),
-                    )),
-                    What::Billing => {
-                        desk.say(Heard::Billing(Box::new(body(got, Billing::wire))));
-                    }
-                    What::SignIn => desk.say(Heard::SignIn(body(got, SignIn::wire))),
-                    _ => {}
+                let json = got.and_then(|bytes| Ok(told(what, Ok(Json::parse(&bytes).ok_or_else(odd)?))));
+                if let Some(it) = json.unwrap_or_else(|why| told(what, Err(why))) {
+                    desk.say(it);
                 }
                 self.came(desk, what);
             }
@@ -508,6 +505,31 @@ impl super::Area for Area {
             Tag::Got(_) | Tag::Did(_) => {}
         }
     }
+}
+
+/// What an answer says. Nothing for one that only adds to a person's row and didn't come: the row says less without.
+pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
+    Some(match what {
+        What::People => Heard::People(read(got, People::wire)),
+        What::Claude => {
+            let all = got.ok().and_then(ClaudeIn::wire)?;
+            Heard::Claude(all.people.into_iter().map(runs_on).collect())
+        }
+        What::Github => {
+            let all = got.ok().and_then(GithubIn::wire)?;
+            let one = |g: TheirGithub| Github {
+                person: g.person.id,
+                account: g.account,
+            };
+            let there = all.app.is_some();
+            let people = all.people.into_iter().map(one);
+            Heard::Github(there.then(|| people.collect()))
+        }
+        What::Pauses => Heard::Pauses(pauses(got.ok().and_then(Usage::wire)?)),
+        What::Invites => Heard::Invites(read(got, InvitesIn::wire).map(|all| all.invites)),
+        What::Billing => Heard::Billing(Box::new(read(got, Billing::wire))),
+        What::SignIn => Heard::SignIn(read(got, SignIn::wire)),
+    })
 }
 
 /// Only an https address is opened.
@@ -574,11 +596,10 @@ fn odd() -> Trouble {
 
 /// The answer, or in the workspace's own words why there is none.
 fn read<T>(
-    got: Result<Json<'_>, CallError>,
+    got: Result<Json<'_>, Trouble>,
     wire: impl Fn(Json<'_>) -> Option<T>,
 ) -> Result<T, Trouble> {
-    got.map_err(trouble)
-        .and_then(|json| wire(json).ok_or_else(odd))
+    got.and_then(|json| wire(json).ok_or_else(odd))
 }
 
 fn body<T>(got: Got, wire: impl Fn(Json<'_>) -> Option<T>) -> Result<T, Trouble> {

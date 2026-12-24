@@ -2,8 +2,11 @@
 
 use std::sync::Arc;
 
-use link::calls::files::{Artifact, Doc, Heard, Listing, Looked, Sent, Show, Table, Trouble, look};
+use link::calls::files::{
+    Artifact, Doc, Heard, Listing, Looked, Sent, Show, Table, To, Trouble, look,
+};
 use link::json::Json;
+use link::model::{Author, Block, Event, File, Message, Part};
 use link::wire::{Time, Wire};
 use rune::{Cx, El, col};
 use ui::State;
@@ -227,7 +230,97 @@ fn log(lines: usize) -> String {
 
 const DOWN: &str = "The workspace took too long to answer.";
 
+/// The chat with a card for each file and for each report its words link; one file is on its way.
+fn chat(s: &mut State) {
+    *s = fixture::load("artifacts-published", "storefront");
+    let all = list();
+    let bot = s.open.clone().expect("a bot");
+    if let Some(b) = s.bots.iter_mut().find(|b| b.id == bot) {
+        b.working = false;
+    }
+    let file = |name: &str| {
+        let f = all.files.iter().find(|f| f.name == name).expect("listed");
+        File {
+            attachment: f.id.clone(),
+            name: f.name.clone(),
+            bytes: f.bytes,
+            mime: f.mime.clone(),
+        }
+    };
+    let block = |name: &str, caption: &str| Part {
+        block: Some(Block::File {
+            file: file(name),
+            caption: caption.into(),
+        }),
+        ..Part::default()
+    };
+    let words = |text: &str| Part {
+        text: text.into(),
+        ..Part::default()
+    };
+    let (first, second) = (&all.artifacts[0].name, &all.artifacts[1].name);
+    let links = format!(
+        "The sweep is done: [Dependency sweep](artifact:{first}@1), then artifact:{first}. The numbers are in artifact:{second}, and [an old one](artifact:gone) isn’t kept."
+    );
+    let now = s.shell.now.unwrap_or(0);
+    let message = |seq: u64, mine: bool, parts: Vec<Part>, files: Vec<File>| Message {
+        id: format!("c{seq}"),
+        seq,
+        mine,
+        author: if mine { Author::Human } else { Author::Lead },
+        text: parts.first().map(|p| p.text.clone()).unwrap_or_default(),
+        parts,
+        files,
+        at: now - (20 - seq as i64) * 60_000,
+        ..Message::default()
+    };
+    let messages = vec![
+        message(
+            1,
+            true,
+            vec![words("Here are the terms and the orders.")],
+            vec![file("terms.docx"), file("orders.xlsx")],
+        ),
+        message(2, false, vec![words(&links)], vec![]),
+        message(
+            3,
+            false,
+            vec![
+                block("build-profile.csv", "Every step of the last 80 runs"),
+                block("handbook.pdf", "`Handbook.pdf`"),
+                block("config.json", ""),
+            ],
+            vec![],
+        ),
+    ];
+    s.messages.clear();
+    let more = false;
+    s.apply(Event::Page {
+        bot: bot.clone(),
+        messages,
+        more,
+    });
+    let pdf = all
+        .files
+        .iter()
+        .find(|f| f.name == "handbook.pdf")
+        .expect("listed")
+        .clone();
+    files::take(s, &bot, &pdf, To::Open);
+    let (done, total) = (1_400_000, pdf.bytes);
+    files::heard(
+        s,
+        Heard::Taking {
+            file: pdf.id,
+            done,
+            total,
+        },
+    );
+    listed(s, Ok(all));
+}
+
 pub const ALL: &[Scene] = &[
+    ("files-chat", chat),
     ("files-list", |s| {
         start(s);
         listed(s, Ok(list()));
