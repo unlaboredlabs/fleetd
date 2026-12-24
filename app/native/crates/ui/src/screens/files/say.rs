@@ -1,9 +1,10 @@
 //! What a file and an artifact are called: their kind, their size, when they came.
 
 use link::calls::files::{Version, kind};
-use rune::{Icon, LocalTime};
+use rune::{Color, Icon, LocalTime};
 
 use crate::icons;
+use crate::theme::Theme;
 use crate::words;
 
 /// "today 14:02", "yesterday 9:14 AM", "Thu 14:02" within a week, then "12 Oct": always with its day, as a bare time
@@ -102,6 +103,17 @@ pub fn noun(name: &str, mime: &str) -> String {
         kind.to_lowercase()
     } else {
         kind.into()
+    }
+}
+
+/// The colour of a kind's tile.
+pub fn tint(t: &Theme, mime: &str) -> Color {
+    match mime {
+        "application/pdf" => t.danger,
+        kind::DOCX => t.accent,
+        "text/csv" | kind::XLSX => t.success,
+        kind::PPTX => t.series_2,
+        _ => t.quiet,
     }
 }
 
