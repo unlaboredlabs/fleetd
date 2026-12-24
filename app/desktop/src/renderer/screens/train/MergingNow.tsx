@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import type { ChangesListInput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useToolQueries, useToolQuery } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, Truncate, useBeatRef, type GlyphState } from "../../ui";
+import { usePrAhead } from "../prs/ahead";
 import { when } from "../prs/words";
 import { panelRoute, toHash } from "../shell/routes";
 import { changesOf, checkLines, lineReads, movingNow, stageLine, stageWord, type Moving, type TrainPr } from "./model";
@@ -55,8 +56,22 @@ const prHref = (project: ProjectRef, pr: Pick<TrainPr, "repo" | "number">): stri
 /** A check's state as a glyph (StateGlyph): a running one is the only one that moves. */
 const CHECK_GLYPH = { failed: "failed", working: "working", done: "done", idle: "queued" } as const satisfies Record<string, GlyphState>;
 
+/** One PR the train is merging: opens it, read ahead as the list's own rows are. */
+function MovingRow({ pr, project, changes }: { pr: TrainPr; project: ProjectRef; changes: boolean }) {
+  const ahead = usePrAhead(pr, changes);
+  return (
+    <Tooltip content={shortRef(pr.repo, `#${pr.number}`)} side="left">
+      <a className={s.row} href={prHref(project, pr)} data-pr={pr.number} {...ahead}>
+        <Truncate lines={2} expand="none">
+          {pr.title}
+        </Truncate>
+      </a>
+    </Tooltip>
+  );
+}
+
 /** The card: its stage (what the train does at it in the stage's hover), since when, its PR or batch, its checks. */
-export function MergingNow({ moving, repo, project, nowMs }: { moving: Moving; repo?: string | undefined; project: ProjectRef; nowMs: number | undefined }) {
+export function MergingNow({ moving, repo, project, nowMs, changes = false }: { moving: Moving; repo?: string | undefined; project: ProjectRef; nowMs: number | undefined; changes?: boolean }) {
   const one = moving.prs.length === 1 ? moving.prs[0] : undefined;
   // Only a lone PR's own checks are the train's: a batch runs one CI of its own.
   const detail = useToolQuery("pr_get", { repo: one?.repo ?? "", number: one?.number ?? 0 }, { enabled: one !== undefined });
@@ -91,13 +106,7 @@ export function MergingNow({ moving, repo, project, nowMs }: { moving: Moving; r
       </div>
       <div className={moving.prs.length > 1 ? s.batch : undefined}>
         {moving.prs.map((pr) => (
-          <Tooltip key={pr.changeId} content={shortRef(pr.repo, `#${pr.number}`)} side="left">
-            <a className={s.row} href={prHref(project, pr)} data-pr={pr.number}>
-              <Truncate lines={2} expand="none">
-                {pr.title}
-              </Truncate>
-            </a>
-          </Tooltip>
+          <MovingRow key={pr.changeId} pr={pr} project={project} changes={changes} />
         ))}
       </div>
       {checks !== undefined && checks.shown.length > 0 ? (

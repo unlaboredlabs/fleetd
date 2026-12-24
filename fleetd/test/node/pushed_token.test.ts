@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ensureFromRemoteOrBase, source } from "../../src/node/worktree/index.ts";
+import { ensureFromRemoteOrBase, freshBase, pushedElsewhere, source } from "../../src/node/worktree/index.ts";
 import { UNRENEWED_TOKEN } from "../../src/shared/github_placeholders.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -58,6 +58,20 @@ test("a task moved to this machine starts from its pushed branch, fetched with t
   await ensureFromRemoteOrBase(root, wt, "fleetd/T1-x", base, TOKEN);
   expect(git(wt, "rev-parse", "HEAD").stdout.trim()).toBe(pushedSha);
   expect(fetches()).toEqual([TOKEN]);
+});
+
+test("a new task's branch is asked for beside its base's fetch, not after it", async () => {
+  const { root, dir } = rig();
+  // Each fetch waits for the other to have begun, and fails without it.
+  const bin = join(dir, "bin", "git");
+  const both = `touch ${dir}/began-$$; for i in $(seq 100); do [ $(ls ${dir} | grep -c began-) -ge 2 ] && break; sleep 0.05; done; [ $(ls ${dir} | grep -c began-) -ge 2 ] || exit 1`;
+  writeFileSync(bin, readFileSync(bin, "utf8").replace("esac\n", () => `esac\ncase " $* " in *" fetch "*) ${both};; esac\n`));
+  const pushed = pushedElsewhere(root, "fleetd/T2-new", TOKEN);
+  const base = await freshBase(root, "main", undefined, TOKEN);
+  expect(base.error).toBeUndefined();
+  const wt = join(dir, "new");
+  await ensureFromRemoteOrBase(root, wt, "fleetd/T2-new", base.sha, TOKEN, pushed);
+  expect(git(wt, "rev-parse", "HEAD").stdout.trim()).toBe(base.sha);
 });
 
 test("a placeholder for want of a token goes as none: the machine's own login answers", async () => {

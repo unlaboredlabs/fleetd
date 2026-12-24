@@ -15,7 +15,7 @@ import { Button, Dialog, Field, InlineCode, Input, Menu, MenuContent, MenuItem, 
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { useAdministers } from "../admin/role";
 import { navigate } from "../shell/navigation";
-import { useHubCall, useLive, useRefetch } from "./hub";
+import { useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { AddButton, GroupNote, Notice, PageHead, RowMenu, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useReveal } from "./reveal";
 import { Part } from "./Frames";
@@ -73,6 +73,7 @@ export function VaultPage({ whose }: { whose: Whose }) {
 
 function VaultList({ whose }: { whose: Whose }) {
   const live = useLive();
+  const shown = useShown();
   const team = useData((st) => teamServed(st.features));
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -133,7 +134,7 @@ function VaultList({ whose }: { whose: Whose }) {
               notUsed={notUsedLine(opened, listed, fromName)}
             />
           )}
-          {!live ? (
+          {!shown ? (
             <GroupNote>Not connected. Connect to a workspace to see its vault.</GroupNote>
           ) : list.isLoadingError ? (
             <SettingsRow

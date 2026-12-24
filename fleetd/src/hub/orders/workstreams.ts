@@ -14,6 +14,12 @@ export function workstreamGet(c: Database, id: WorkstreamId): Workstream | undef
   return row ? (JSON.parse(row.data) as Workstream) : undefined;
 }
 
+/** Several at once, by id; one that isn't there is left out. */
+export function workstreamsGet(c: Database, ids: readonly WorkstreamId[]): Map<WorkstreamId, Workstream> {
+  const rows = c.query<{ data: string }, [string]>("SELECT data FROM workstreams WHERE n IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids.map(workstreamNumber)));
+  return new Map(rows.map((r) => JSON.parse(r.data) as Workstream).map((w) => [w.workstreamId, w]));
+}
+
 export type WorkstreamFilter = { projectRef?: ProjectRef; state?: WorkstreamState; limit: number };
 
 /**

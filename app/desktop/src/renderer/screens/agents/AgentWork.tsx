@@ -7,7 +7,7 @@ import { Square } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkStep } from "../../../shared/contracts";
 import { actionLabel } from "../../../shared/steps";
-import { useAgentWork, useData, useDataLayer } from "../../src/data/react";
+import { useAgentWork, useData, useDataLayer, useNotLive } from "../../src/data/react";
 import { selectLiveAgent, selectLiveAgents } from "../../src/data/selectors";
 import { Button, cx, Markdown, ROLE_WORD, Text, toast, Truncate, VirtualList } from "../../ui";
 import { roleWords } from "../chat/told";
@@ -61,6 +61,7 @@ export function AgentWork({ id }: { id: string }) {
   const agent = useData(selectLiveAgent(id));
   const listed = useData((st) => selectLiveAgents(st) !== undefined);
   const fresh = useData((st) => st.fresh);
+  const notLive = useNotLive("agents_list", {});
   const workstream = agent?.row.workstreamId;
   const order = useData((st) => (workstream === undefined ? undefined : st.orders?.[workstream]?.title));
   const work = useAgentWork(agent);
@@ -114,6 +115,13 @@ export function AgentWork({ id }: { id: string }) {
   return (
     <section className={s.workBody} aria-label={`What ${row.title} is doing`} data-screen="agents.work">
       <div className={s.workHead}>
+        {notLive ? (
+          <span role="status">
+            <Text size="xs" tone="warning">
+              Not live: reconnecting
+            </Text>
+          </span>
+        ) : null}
         <span className={s.headState}>
           <StateDot status={row.status} />
           <Text size="xs" tone={STATE_TONE[agentState(row.status)]} strong={row.status === "waiting"}>

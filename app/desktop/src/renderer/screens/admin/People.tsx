@@ -13,7 +13,7 @@ import type { HubRole, Invite, PeopleListOutput, Person } from "../../../shared/
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { Avatar, Button, Dialog, Select, Text } from "../../ui";
-import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "../settings/hub";
 import { Notice, PageHead, RowMenu, SettingsList, SettingsListRow, SettingsSection } from "../settings/parts";
 import { useReveal } from "../settings/search";
 import { openUpdates } from "../updates/state";
@@ -51,6 +51,7 @@ export function NeedsUpdate() {
 /** `children`: what follows the people on their page (a fleetd cloud workspace's Sign-in, HubPages.tsx). */
 export function People({ me, children }: { me: Person | undefined; children?: ReactNode }) {
   const live = useLive();
+  const shown = useShown();
   const read = usePeople();
   const [inviting, setInviting] = useState(false);
   const inviteRef = useReveal<HTMLSpanElement>("hub.invite");
@@ -81,7 +82,7 @@ export function People({ me, children }: { me: Person | undefined; children?: Re
           }
         />
         {canInvite && inviting ? byEmail ? <EmailInviteSection onClose={closeInvite} /> : <InviteSection onClose={closeInvite} /> : null}
-        {!live ? (
+        {!shown ? (
           <Text tone="quiet">Connect to a workspace to see and change this.</Text>
         ) : lacksPeople(read.error) ? (
           <NeedsUpdate />
@@ -92,7 +93,7 @@ export function People({ me, children }: { me: Person | undefined; children?: Re
         ) : (
           <PeopleList list={read.data} me={me} />
         )}
-        {live && byEmail ? <EmailInviteList read={emailInvites} /> : null}
+        {shown && byEmail ? <EmailInviteList read={emailInvites} /> : null}
         {children}
       </div>
     </div>

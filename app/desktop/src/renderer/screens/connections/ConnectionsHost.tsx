@@ -1,14 +1,13 @@
 // Mounted once by the shell, in the hub's frame: Connections, a sheet over whatever is on screen. `#/connections`
 // (links, Settings search, the QA harness) opens it and gives the address back to the screen behind, which stays
 // mounted as it was, so Back never reopens it; the palette has it as a command.
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { Arriving } from "../../ui";
 import { useCommands, type Command } from "../palette";
 import { screenHash } from "../shell/navigation";
 import { parseHash } from "../shell/routes";
+import { ConnectionsSheet } from "./sheet";
 import { closeConnections, openConnections, useConnectionsOpen } from "./state";
-
-// Its own chunk, loaded the first time it opens.
-const ConnectionsSheet = lazy(() => import("./ConnectionsSheet").then((m) => ({ default: m.ConnectionsSheet })));
 
 export function ConnectionsHost() {
   const open = useConnectionsOpen();
@@ -36,8 +35,8 @@ export function ConnectionsHost() {
   );
   useCommands(commands, []);
   return open ? (
-    <Suspense fallback={null}>
+    <Arriving fallback={null}>
       <ConnectionsSheet onClose={closeConnections} />
-    </Suspense>
+    </Arriving>
   ) : null;
 }

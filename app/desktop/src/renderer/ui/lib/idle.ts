@@ -1,7 +1,7 @@
 // What may wait until the app has shown itself: a chunk the first chat doesn't draw (Shiki's highlighter, Settings)
 // loads once the first frame is out and the thread is idle, so it never competes with the start for the network or
 // the main thread, and is in place before anyone opens it.
-import { lazy, useEffect, useState, useSyncExternalStore, type ComponentType, type LazyExoticComponent } from "react";
+import { createElement, lazy, Suspense, useEffect, useLayoutEffect, useReducer, useState, useSyncExternalStore, type ComponentType, type LazyExoticComponent, type ReactNode } from "react";
 
 /**
  * How long a preload waits for markShown before going ahead anyway (a screen that never calls it). Long: on a slow
@@ -88,9 +88,41 @@ export function preloadable<P>(load: () => Promise<ComponentType<P>>): Preloadab
       return {
         then: (done: (m: { default: ComponentType<P> }) => void) => done({ default: ready }),
       } as Promise<{ default: ComponentType<P> }>;
-    return preload().then((c) => ({ default: c }));
+    const given = preload().then((c) => ({ default: c }));
+    // Once React has it too: React listens as soon as this returns, so a listener added after hears after.
+    queueMicrotask(() => void given.then(arrived, () => undefined));
+    return given;
   });
   return Object.assign(component, { preload });
+}
+
+/** How many preloadables have arrived after a render asked for them. */
+let arrivals = 0;
+const arrivalsNow = () => arrivals;
+const awaiting = new Set<() => void>();
+const arrived = (): void => {
+  arrivals++;
+  for (const again of awaiting) again();
+};
+
+/**
+ * Suspense for preloadables: shows what is inside on the frame its code is there. React's own holds it back until
+ * 300 ms after the fallback showed (its throttle on a render that only fills in a fallback), though most code is there
+ * in 24 to 140 ms; a render asked for by anything else isn't held, so this one renders again as the code arrives.
+ */
+export function Arriving({ fallback, children }: { fallback: ReactNode; children?: ReactNode }): ReactNode {
+  const [, again] = useReducer((n: number) => n + 1, 0);
+  return createElement(Suspense, { fallback: createElement(Awaited, { since: arrivalsNow(), again, children: fallback }) }, children);
+}
+
+/** The fallback while it shows: asks for the render again at each arrival, one that came before it was listening included. */
+function Awaited({ since, again, children }: { since: number; again: () => void; children?: ReactNode }): ReactNode {
+  useLayoutEffect(() => {
+    awaiting.add(again);
+    if (arrivals !== since) again();
+    return () => void awaiting.delete(again);
+  }, [since, again]);
+  return children;
 }
 
 /**
@@ -101,6 +133,15 @@ export const preloadWhenIdle = (...each: ReadonlyArray<{ readonly preload: () =>
   afterShown(() => {
     for (const p of each) p.preload().catch(() => undefined);
   });
+
+/**
+ * What a control that opens a page spreads: the page's code loads as the pointer or the keyboard reaches the control,
+ * so it is mostly there by the click. Once loaded it costs nothing.
+ */
+export const preloadOnReach = (page: { readonly preload: () => Promise<unknown> }): { readonly onPointerEnter: () => void; readonly onFocus: () => void } => {
+  const load = () => void page.preload().catch(() => undefined);
+  return { onPointerEnter: load, onFocus: load };
+};
 
 /** Runs `fn` once the app has shown what it opened on (markShown, or SHOWN_WAIT_MS) and is idle. */
 export const afterShown = (fn: () => void): void =>

@@ -33,7 +33,7 @@ import {
   type Filled,
   type Scope,
 } from "./editor";
-import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { ConfirmDiscard, GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { orphanAdvice, orphanTitle, targetName, whyLine } from "./orphans";
 import { hashFor, navigate } from "../shell/navigation";
@@ -61,6 +61,7 @@ function placeRoute(where: PromptsWhere, prompt: string | null, project: string 
 
 export function Prompts({ route, where = "project" }: { route: SettingsRoute; where?: PromptsWhere }) {
   const live = useLive();
+  const shown = useShown();
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const refetchPrompts = () => refetch(["prompt_get"]);
@@ -215,12 +216,12 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   const toList = { to: "Built-in prompts", onClick: () => request({ scope, id: null }) };
   const here = scopeName(scope, projects);
 
-  if (!live || (where === "project" && scope.kind === "hub")) {
+  if (!shown || (where === "project" && scope.kind === "hub")) {
     return (
       <div className={s.scroll} data-screen={screen}>
         <div className={s.column}>
           <PageHead title="Built-in prompts" back={{ to: back, onClick: toParent }} />
-          {live ? (
+          {shown ? (
             <SettingsSection bare>
               <NoProject />
             </SettingsSection>

@@ -25,6 +25,7 @@ interface CacheEntry<T> {
 interface HubSkillsCache {
   readonly list: Map<string, CacheEntry<readonly Skill[]>>;
   readonly listPending: Map<string, Promise<Result<readonly Skill[]>>>;
+  readonly unavailable: Map<string, string>;
   readonly skill: Map<string, CacheEntry<SkillRead>>;
   readonly skillPending: Map<string, Promise<Result<SkillRead>>>;
 }
@@ -33,7 +34,7 @@ const cacheByHub = new WeakMap<Hub, HubSkillsCache>();
 const cacheOf = (hub: Hub): HubSkillsCache => {
   let c = cacheByHub.get(hub);
   if (c === undefined) {
-    c = { list: new Map(), listPending: new Map(), skill: new Map(), skillPending: new Map() };
+    c = { list: new Map(), listPending: new Map(), unavailable: new Map(), skill: new Map(), skillPending: new Map() };
     cacheByHub.set(hub, c);
   }
   return c;
@@ -56,6 +57,9 @@ export const peekSkills = (hub: Hub, p: ProjectRef): Result<readonly Skill[]> | 
   return hit !== undefined && Date.now() - hit.at < SKILLS_TTL_MS ? hit.value : undefined;
 };
 
+/** Why the repo's skills are missing or may be old (its computer is off, the last look failed), as the last list said. */
+export const skillsUnavailable = (hub: Hub, p: ProjectRef): string | undefined => cacheByHub.get(hub)?.unavailable.get(pkey(p));
+
 export const listSkills = (hub: Hub, p: ProjectRef): Promise<Result<readonly Skill[]>> => {
   const c = cacheOf(hub);
   const k = pkey(p);
@@ -68,6 +72,10 @@ export const listSkills = (hub: Hub, p: ProjectRef): Promise<Result<readonly Ski
     .then((r): Result<readonly Skill[]> => {
       const res: Result<readonly Skill[]> = r.ok ? { ok: true, value: r.output.skills as readonly Skill[] } : r;
       if (res.ok) c.list.set(k, { value: res, at: Date.now() });
+      if (r.ok) {
+        if (r.output.repoUnavailable) c.unavailable.set(k, r.output.repoUnavailable);
+        else c.unavailable.delete(k);
+      }
       return res;
     })
     .finally(() => {

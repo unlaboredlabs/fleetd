@@ -43,6 +43,7 @@ import {
   type GithubStep,
   type HereChoice,
   type KeyTest,
+  type ModelProvider,
   type ModelStep,
   type PlanChoice,
   type RepoStep,
@@ -247,8 +248,17 @@ export function useStart(
   // after Start's checkout (laterOk), so nobody needs a terminal.
   const laterOk = !self && !own && run.at === "buy";
 
+  // The steps left alone (the workspace menu asks them of every workspace each time it opens) ask first only the
+  // provider the page would pick: the one picked here, else the one the default profile runs on. Connected, the step is
+  // done whatever the others say, so they are asked only when it isn't.
+  const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
+  const runsOn = runsOnOf(profilesNow.data?.profiles);
+  const [every, setEvery] = useState(page || kept.modelAll === true);
+  const first = kept.model ?? (told(profilesNow) ? (runsOn ?? "claude") : undefined);
+  const asks = (p: ModelProvider) => admin && live && (every || first === p);
+
   // Claude: the workspace's key with its last Test, a computer's own login, or a person's plan the leads run on.
-  const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: admin && live });
+  const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: asks("claude") });
   // The key's Test, run here once for each key saved without one: the hub keeps how it went as the key's last Test.
   const hubApi = accounts.data?.hubApi;
   const [testThrew, setTestThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
@@ -273,8 +283,9 @@ export function useStart(
   });
 
   // Google Antigravity: the workspace's Gemini key with its last Test, a machine's Google sign-in, or the person's plan.
-  const google = useToolQuery("antigravity_status", noInput, { enabled: admin && live });
-  const googlePlan = useToolQuery("model_accounts_get", GOOGLE, { enabled: admin && live }).data?.me?.subscription;
+  const google = useToolQuery("antigravity_status", noInput, { enabled: asks("google") });
+  const googlePlans = useToolQuery("model_accounts_get", GOOGLE, { enabled: asks("google") });
+  const googlePlan = googlePlans.data?.me?.subscription;
   const teamKey = google.data?.teamKey;
   const [geminiThrew, setGeminiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const geminiUntested = page && admin && teamKey !== undefined && teamKey.lastTest === undefined ? teamKey.updatedAt : null;
@@ -294,8 +305,9 @@ export function useStart(
   });
 
   // OpenAI (Codex): the workspace's OpenAI key with its last Test, and the person's own ChatGPT plan.
-  const openaiKeys = useToolQuery("openai_status", noInput, { enabled: admin && live });
-  const openaiPlan = useToolQuery("model_accounts_get", OPENAI, { enabled: admin && live }).data?.me?.subscription;
+  const openaiKeys = useToolQuery("openai_status", noInput, { enabled: asks("openai") });
+  const openaiPlans = useToolQuery("model_accounts_get", OPENAI, { enabled: asks("openai") });
+  const openaiPlan = openaiPlans.data?.me?.subscription;
   const [openaiThrew, setOpenaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const openaiKey = openaiKeys.data?.teamKey;
   const openaiUntested = page && admin && openaiKey !== undefined && openaiKey.lastTest === undefined ? openaiKey.updatedAt : null;
@@ -311,8 +323,9 @@ export function useStart(
     teamKey: keyTest(openaiKey, openaiThrew, "OpenAI refused this key."),
   });
 
-  const xaiKeys = useToolQuery("xai_status", noInput, { enabled: admin && live });
-  const grokPlan = useToolQuery("model_accounts_get", XAI, { enabled: admin && live }).data?.me?.subscription;
+  const xaiKeys = useToolQuery("xai_status", noInput, { enabled: asks("xai") });
+  const grokPlans = useToolQuery("model_accounts_get", XAI, { enabled: asks("xai") });
+  const grokPlan = grokPlans.data?.me?.subscription;
   const [xaiThrew, setXaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const xaiKey = xaiKeys.data?.teamKey;
   const xaiUntested = page && admin && xaiKey !== undefined && xaiKey.lastTest === undefined ? xaiKey.updatedAt : null;
@@ -329,11 +342,10 @@ export function useStart(
   });
 
   // Which one: picked here, else the one already connected, else the one the workspace's default runs on.
-  const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
   const provider =
-    kept.model ?? defaultProvider({ claude: claude.at === "done", google: googleStep.at === "done", openai: openaiStep.at === "done", xai: xaiStep.at === "done" }, runsOnOf(profilesNow.data?.profiles));
+    kept.model ?? defaultProvider({ claude: claude.at === "done", google: googleStep.at === "done", openai: openaiStep.at === "done", xai: xaiStep.at === "done" }, runsOn);
   // An added endpoint with a model the pickers offer needs none of them.
-  const catalog = useToolQuery("ai_chip_catalog", noInput, { enabled: admin && live });
+  const catalog = useToolQuery("ai_chip_catalog", noInput, { enabled: admin && live && every });
   const endpoint = runnableEndpoint(catalog.data);
   const steps = { claude, google: googleStep, openai: openaiStep, xai: xaiStep, ...(endpoint === undefined ? {} : { endpoint }) };
   const model: ModelStep = {
@@ -350,7 +362,16 @@ export function useStart(
           : {}
       : {}),
   };
-
+  const firstDone = first !== undefined && steps[first].at === "done";
+  const firstTold =
+    first === "claude" ? told(accounts) : first === "google" ? told(google) && told(googlePlans) : first === "openai" ? told(openaiKeys) && told(openaiPlans) : first === "xai" ? told(xaiKeys) && told(grokPlans) : false;
+  const firstFails = firstTold && !firstDone;
+  if (firstFails && !every) setEvery(true);
+  useEffect(() => {
+    // Kept for the next time, which then asks them all together rather than one after the other.
+    if (firstDone ? kept.modelAll === true : firstFails && kept.modelAll !== true) writeKept(hub.id, { modelAll: firstDone ? null : true });
+  }, [firstFails, firstDone, kept.modelAll, hub.id]);
+  const modelTold = firstDone || (every && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog));
 
   // ── Repo ───────────────────────────────────────────────────────────────────────────────────────────────────────
   const [githubBusy, setGithubBusy] = useState<string | null | true>(null);
@@ -489,8 +510,8 @@ export function useStart(
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
   const teammate = !admin || (bots.length > 0 && runReady(run) && modelReady(model));
   const known = self
-    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)))
-    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)));
+    ? live && !role.pending && (!admin || modelTold)
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && modelTold));
   const view: StartView | null = !known
     ? null
     : teammate
