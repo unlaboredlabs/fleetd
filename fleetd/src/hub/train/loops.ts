@@ -29,6 +29,7 @@ export function start(hub: Hub): void {
     train: {
       onTaskPr: (taskId: string) => void train.onTaskPr(taskId).catch((error) => console.warn(`train: ${taskId}'s PR not queued:`, error)),
       entering: (prUrl: string) => train.entering(prUrl),
+      repoWithoutCi: (repo: string, base: string, branch?: string) => train.repoWithoutCi(repo, base, branch),
       github: train.github,
       get gitcafe() {
         return train.gitcafe;

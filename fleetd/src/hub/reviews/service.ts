@@ -486,7 +486,7 @@ export class Reviews implements ReviewGate {
     this.save(change, run);
   }
 
-  private async startSlots(change: Change, run: Run, pull?: Pull) {
+  private async startSlots(change: Change, run: Run, pull?: Pull, noCi?: boolean) {
     let fresh = run.slots.filter(slot => !slot.taskId && !slot.failure);
     if (!fresh.length) return;
     const offered = this.offered(change);
@@ -509,12 +509,18 @@ export class Reviews implements ReviewGate {
     }
     if (run.candidate && (!pull || pull.head.sha !== run.headSha || pull.draft || pull.base.ref !== run.candidate.baseRef)) return;
     if (!this.current(change)) return;
+    if (noCi === undefined) {
+      const base = run.candidate?.baseRef ?? pull?.base.ref;
+      noCi = base !== undefined ? await this.train.withoutCi(change, base) : false;
+      if (!this.current(change)) return;
+    }
     const set = this.train.prompts.current(change.projectRef);
     const instructions = reviewPrompt(set, change, run.previous, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), {
       baseSha: run.candidate?.base ?? pull?.base.sha,
       goal: this.host.workstreamGoal?.(change.workstreamId), steps: this.host.workstreamSteps?.(change.workstreamId),
       decisions: listDecisions(this.db, { scope: { kind: "workstream", workstreamId: change.workstreamId }, chain: { projectRef: change.projectRef }, limit: -1 }),
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),
+      noCi,
     }) + (run.reason ? `\nReassess the open findings independently. The lead asks: ${run.reason}` : "");
     const normal = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
     const prompt = this.train.options.bench?.review(change, normal) ?? normal;
@@ -1073,19 +1079,28 @@ export class Reviews implements ReviewGate {
 
   private async dispatchCandidate(change: Change, run: Run, pull: Pull) {
     const first = !run.candidate;
+    const needSlots = !run.pending && !run.settled && run.slots.some(slot => !slot.taskId && !slot.failure);
+    let noCi: boolean | undefined;
     if (!run.candidate) {
       const host = hostApi(this.train, change.repo);
-      const snapshot = await Promise.all([host.commit(change.repo, run.headSha), host.branchSha(change.repo, pull.base.ref)])
-        .catch(error => console.warn(`reviews: candidate for ${change.changeId} not read: ${error}`));
+      const [snapshot, withoutCi] = await Promise.all([
+        Promise.all([host.commit(change.repo, run.headSha), host.branchSha(change.repo, pull.base.ref)])
+          .catch(error => console.warn(`reviews: candidate for ${change.changeId} not read: ${error}`)),
+        needSlots ? this.train.withoutCi(change, pull.base.ref) : undefined,
+      ]);
       if (!snapshot || !this.current(change)) return;
       const [commit, base] = snapshot;
       run.candidate = { tree: commit.tree, base, baseRef: pull.base.ref };
       this.save(change, run);
+      noCi = withoutCi;
+    } else if (needSlots) {
+      noCi = await this.train.withoutCi(change, pull.base.ref);
+      if (!this.current(change)) return;
     }
     await Promise.all([
       first && this.train.startCandidateChecks(change, pull),
       this.screens.start(change, run.patchId),
-      !run.pending && !run.settled && this.startSlots(change, run, pull),
+      !run.pending && !run.settled && this.startSlots(change, run, pull, noCi),
     ]);
     return this.current(change);
   }
