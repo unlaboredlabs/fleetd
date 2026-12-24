@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditLine, check, countryName, emptyDraft, NOT_CHANGED, NOT_SHOWN, offWhy, sections, toggleCleared, type Draft } from "./model";
+import { auditLine, check, countryName, emptyDraft, givenTo, hasReach, NOT_CHANGED, NOT_SHOWN, offWhy, reachOf, reachSent, reachWords, sections, toggleCleared, type Draft } from "./model";
 import type { VaultAuditEntry, VaultItemSummary } from "./types";
 
 /** An item's metadata as the hub sends it: what it holds, and where it came from. */
@@ -62,6 +62,33 @@ describe("a form, checked", () => {
     expect(check(draft("env", { envName: "FLEETD_THREAD_ID" }, { value: "x" }), false, NOW)).toEqual({ ok: false, problem: "fleetd sets FLEETD_THREAD_ID itself." });
     expect(check(draft("env", { envName: "K" }), false, NOW)).toEqual({ ok: false, problem: "Give it a value." });
     expect(check(draft("env", { envName: "K" }, { value: "a\u0000b" }), false, NOW)).toMatchObject({ ok: false });
+  });
+});
+
+describe("given to", () => {
+  const variable = (meta: Record<string, unknown>, scope = "project") => ({ kind: "env" as const, scope, meta }) as never;
+
+  it("is a bot's own secret variable's: every agent unless it is kept for the orders that name it", () => {
+    expect(hasReach(variable({ secret: true }))).toBe(true);
+    expect(hasReach(variable({ secret: false }))).toBe(false);
+    expect(hasReach(variable({ secret: true }, "workstream"))).toBe(false);
+    expect(hasReach(variable({ secret: true, sink: { file: "key.json" } }))).toBe(false);
+    expect(reachWords(reachOf(variable({ secret: true })))).toBe("Every agent");
+    expect(reachWords(reachOf(variable({ secret: true, orders: [] })))).toBe("Named orders only");
+    expect(givenTo(variable({ secret: true }))).toBe("Every agent of the bots that use it.");
+    expect(givenTo(variable({ secret: true, orders: [] }))).toBe("Only the agents of orders that name it: none open now.");
+    expect(givenTo(variable({ secret: true, orders: ["W7"] }))).toBe("Only the agents of orders that name it: 1 open now.");
+    expect(givenTo(variable({ secret: true, orders: ["W7", "W9"] }))).toBe("Only the agents of orders that name it: 2 open now.");
+  });
+
+  it("is sent with a save only when it changes, and a plain variable is every agent's", () => {
+    expect(emptyDraft("env").reach).toBe("all");
+    expect(reachSent({ secret: true, reach: "all" }, undefined)).toBeUndefined();
+    expect(reachSent({ secret: true, reach: "orders" }, undefined)).toBe("orders");
+    expect(reachSent({ secret: true, reach: "orders" }, variable({ secret: true, orders: ["W7"] }))).toBeUndefined();
+    expect(reachSent({ secret: true, reach: "all" }, variable({ secret: true, orders: [] }))).toBe("all");
+    expect(reachSent({ secret: false, reach: "orders" }, variable({ secret: true, orders: [] }))).toBe("all");
+    expect(reachSent({ secret: false, reach: "orders" }, undefined)).toBeUndefined();
   });
 });
 

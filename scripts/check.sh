@@ -6,33 +6,35 @@
 #   scripts/check.sh --background [<check>...]   the same, detached, its output in the git dir's fleetd-check.log
 #   scripts/check.sh --wait       waits for the background run to end, and prints its last line
 #
-# Each runs the commands of its CI job. With none named, fleetd/scripts/check_scope.ts picks the parts from the files
-# the worktree changes against its merge base with origin/main, as CI's jobs scope themselves, and runs more whenever
-# it can't tell what a file reaches:
+# It gives an agent what a change most likely broke in under five minutes on a fleetd computer (4 CPUs, 8 GB); CI's
+# required checks run everything on every pull request before it merges, on many computers at once. With none named,
+# fleetd/scripts/check_scope.ts picks the parts from the files the worktree changes against its merge base with
+# origin/main, as CI's jobs scope themselves, and what each part runs. A part named runs its CI job's commands in full,
+# which takes 10 minutes and more there for fleetd and desktop, and far longer for qa: leave that to CI.
 # - fleetd, for a change under .github/fleetd-scope.sh's paths: in fleetd/, the generated files (migrations, docs
 #   pages, setup steps: bun run gen:check), the hub migrations check (the worktree, untracked files too, merged onto
 #   origin/main, fetched fresh, as CI checks its merge commit), every migration on the oldest SQLite fleetd supports,
-#   the type check, and the tests that reach a changed file through what they import or name, not through another
-#   part's wiring (the CLI's golden outputs reach every module through main.ts). Shared code (src/shared, the contracts,
-#   the migrations, the dependencies) runs everything that reads it, and a file no test names runs every test. CI's
-#   `fleetd` job runs every test, builds the binary and runs the black-box tests and the lab scenarios on it.
+#   the type check, and the changed tests with those nearest the change by what they import or name, as many as fit in a
+#   minute (nearly every hub file reaches some 430 of the 540 test files, 8 minutes there). It
+#   says how many more the change reaches. CI's `fleetd` job runs every test, builds the binary and runs the black-box
+#   tests and the lab scenarios on it.
 # - site: a build of docs/site, the site's pages and links, and (for a change to the site's own files, not only to
 #   fleetd's paths, which `fleetd help` and the generated docs pages read) that the landing page fits every width.
 #   No personal identifiers and no supplier name of fleetd's computers where a person reads it run on every call; they
 #   read every tracked file, and the untracked ones not ignored.
-# - desktop, for app/desktop, ci.yml and the hub files the app's tests read (ci.yml's scope): its case clashes,
-#   typecheck, lint, unit tests and the web app's bundle.
+# - desktop, for app/desktop, ci.yml and the hub files the app's tests read (ci.yml's scope): its case clashes, the
+#   whole app's typecheck, ESLint on the changed files, the unit tests that import them and the web app's bundle.
 # - mobile, for app/mobile and every file outside it that app/mobile imports or reads (app/desktop/src/shared, fleetd,
 #   site/cloudflare, mobile-release.yml, .github/release/minor): its type check (tsc-rs and tsc --incremental) and unit
 #   tests (vitest), run beside the other parts so the whole check takes no longer. The Metro start-budget bundle (~31 s),
 #   Android APK and iOS builds stay with CI.
 # - reverts: on every call, whether HEAD would undo work already on origin/main (scripts/reverts.sh, the merge train's
 #   own check before review): a commit made on a fresh main while its files were an older tree's.
-# - qa: desktop-qa.yml's screens, all shards in one run, when named. With none named, a change to app/desktop's
-#   renderer, fixtures or QA screens runs the screens it shows (app/desktop/qa/touched.ts picks them; past 150 tests,
-#   only its own: its fixtures', its page's or directory's, and the screens whose QA entries it changed): a screen that
-#   asks the hub something new fails there when one of its fixtures has no answer for it, and one that moved to another
-#   page fails there when its steps don't hold on it.
+# - qa: a change to app/desktop's renderer, fixtures or QA screens runs a few of the screens it shows, the nearest
+#   (app/desktop/qa/touched.ts picks them, qa_most of them), on just the fixtures they load: a screen that asks the hub
+#   something new fails there when its fixture has no answer for it, and one that moved to another page fails there
+#   when its steps don't hold on it. Named, it is desktop-qa.yml's every screen, all shards in one run: over an hour on
+#   4 CPUs, 4 minutes in CI.
 #
 # It runs them all, then names each one that failed, with its command, and exits 1. Its last line is one of:
 #   check.sh: pushable <tree>                                  every check the changes touch passed on the tree
@@ -44,7 +46,7 @@
 #
 # A fleetd writer's push of a branch is refused unless its tree passed (.fleetd/pre-push.json): it records the tree it
 # checked (the worktree's, committed or not) in the git dir's fleetd-checked once every check the changes touch has
-# passed on it, in one run or in several (scripts/check.sh fleetd reruns only the one that failed). Each check's pass is
+# passed on it, in one run or in several (run again after a fix, it runs only what that fix reaches of the checks that passed). Each check's pass is
 # recorded there too, as "<tree> <base> <check>": the change it covered is the tree's difference from the base. A pass
 # still counts for a later tree that is its tree merged cleanly onto a newer main whose new commits touch none of the
 # change's files: a check it covers doesn't run, and says so. Otherwise a check runs only for what its pass hasn't
@@ -95,9 +97,27 @@ for name in "$@"; do
   [[ " ${all[*]} " == *" $name "* ]] || { echo "unknown check: $name (checks: ${all[*]})" >&2; exit 2; }
 done
 named=("$@")
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
+# The checks' temp files, its own and the tests', in memory on Linux where a quarter of it and 1 GB of /dev/shm are free.
+# The tests make thousands of small databases and Git repositories, and sync them: on a fleetd computer whose disk takes
+# 0.15 to 0.7 s for one synced write, 103 of them ran out of time that way and 4 did in memory. A run that was killed
+# outright leaves its folder, so the next one drops those whose run is gone.
+memory_tmp() {
+  local dir
+  [ -w /dev/shm ] && [ -r /proc/meminfo ] || return 1
+  for dir in /dev/shm/fleetd-check.*; do
+    [ -O "$dir" ] && ! kill -0 "${dir##*.}" 2>/dev/null && rm -rf "$dir"
+  done
+  awk '/^MemTotal/ { all = $2 } /^MemAvailable/ { free = $2 } END { exit !(free * 4 >= all) }' /proc/meminfo || return 1
+  [ "$(df -Pk /dev/shm | awk 'NR == 2 { print $4 }')" -ge 1048576 ] || return 1
+  tmp=/dev/shm/fleetd-check.$$
+  # The tests write programs there and run them, which a noexec mount refuses.
+  mkdir -m 700 "$tmp" && printf '#!/bin/sh\n' >"$tmp/runs" && chmod +x "$tmp/runs" && "$tmp/runs" 2>/dev/null && return
+  rm -rf "$tmp"
+  return 1
+}
+memory_tmp && export TMPDIR="$tmp" || tmp=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
 mobile_pid=''
-trap '[ -n "$mobile_pid" ] && kill "$mobile_pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+trap '[ -n "$mobile_pid" ] && kill "$mobile_pid" 2>/dev/null || true; kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 
 git fetch -q origin main || echo "check.sh: couldn't fetch origin/main; comparing with the one fetched before" >&2
 base=$(git merge-base origin/main HEAD) || exit 1
@@ -114,6 +134,30 @@ step() {
     failed+=("$check: $*")
     echo "==> FAILED $check: $*"
   fi
+}
+# beside <check> <command>...: starts one that waits on no other, its output kept; settle waits for those started, prints
+# each one's output in order, and keeps a failure for the summary as step does.
+beside_labels=() beside_pids=()
+beside() {
+  local check=$1 log=$tmp/beside-${#beside_pids[@]}.log
+  shift
+  beside_labels+=("$check: $*")
+  "$@" >"$log" 2>&1 &
+  beside_pids+=($!)
+}
+settle() {
+  local i
+  for i in "${!beside_pids[@]}"; do
+    echo "==> ${beside_labels[$i]}"
+    if wait "${beside_pids[$i]}"; then
+      cat "$tmp/beside-$i.log"
+    else
+      cat "$tmp/beside-$i.log"
+      failed+=("${beside_labels[$i]}")
+      echo "==> FAILED ${beside_labels[$i]}"
+    fi
+  done
+  beside_labels=() beside_pids=()
 }
 # npm ci, unless its node_modules is already newer than its lockfile.
 npm_ci() {
@@ -141,7 +185,7 @@ merged() {
 # The plan (fleetd/scripts/check_scope.ts): needed, the checks the changes touch, which a tree must pass to be pushed;
 # covered, those an earlier pass still covers whole; run_<check> with its fleetd_tests and qa_files, what to run of the
 # others; notes, what it skips and why.
-needed=() covered=() notes=() fleetd_tests=() qa_files=() run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
+needed=() covered=() notes=() fleetd_tests=() fleetd_left=0 desktop_files=() desktop_tests='' qa_files=() run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
 plan=$(cd fleetd && bun scripts/check_scope.ts plan "$checked_tree" "$base" "$marks") || {
   echo "check.sh: failed (fleetd/scripts/check_scope.ts couldn't plan the run)"
   exit 1
@@ -153,7 +197,7 @@ if [ ${#named[@]} -gt 0 ]; then
     case $name in
       fleetd) run_fleetd=1 fleetd_tests=(all) ;;
       site) run_site=full ;;
-      desktop) run_desktop=1 ;;
+      desktop) run_desktop=all ;;
       mobile) run_mobile=1 ;;
       qa) run_qa=all ;;
     esac
@@ -239,37 +283,16 @@ if [ -n "$run_fleetd" ]; then
   # Run independent static checks in parallel; cache tsc's incremental build info inside this worktree's git dir.
   head=$(merged) || { echo "check.sh: couldn't merge the worktree onto origin/main; checking HEAD's migrations" >&2; head=HEAD; }
   tsbuildinfo=$(git rev-parse --path-format=absolute --git-path fleetd-tsc.tsbuildinfo)
-  par_labels=()
-  par_pids=()
-  par_logs=()
-  par_start() {
-    local label=$1 idx=${#par_pids[@]}
-    shift
-    local out="$tmp/par-$idx.log"
-    par_labels+=("$label")
-    par_logs+=("$out")
-    "$@" >"$out" 2>&1 &
-    par_pids+=($!)
-  }
   # Fix: cd fleetd && bun run gen, and commit what it wrote.
-  par_start "in_fleetd bun run gen:check" in_fleetd bun run gen:check
+  beside fleetd in_fleetd bun run gen:check
   # Fix: rename a new migration to the current UTC time (date -u +%Y%m%d%H%M), after main's newest; drop one that
   # repeats another (a copy of a migration main has, or a table or column one already adds).
-  par_start "node .github/migrations-check.mjs origin/main $head" node .github/migrations-check.mjs origin/main "$head"
+  beside fleetd node .github/migrations-check.mjs origin/main "$head"
   # Fix: write the migration it names in SQL the oldest supported SQLite runs (OLDEST_SQLITE, hub/store/migrations.ts).
-  par_start "in_fleetd bun scripts/old-sqlite-check.ts" in_fleetd bun scripts/old-sqlite-check.ts
-  par_start "in_fleetd bunx tsc-rs -p tsconfig.json" in_fleetd ./node_modules/.bin/tsc-rs -p tsconfig.json
-  par_start "in_fleetd tsc -p tsconfig.json --incremental" in_fleetd ./node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$tsbuildinfo"
-  for i in "${!par_pids[@]}"; do
-    echo "==> fleetd: ${par_labels[$i]}"
-    if wait "${par_pids[$i]}"; then
-      cat "${par_logs[$i]}"
-    else
-      cat "${par_logs[$i]}"
-      failed+=("fleetd: ${par_labels[$i]}")
-      echo "==> FAILED fleetd: ${par_labels[$i]}"
-    fi
-  done
+  beside fleetd in_fleetd bun scripts/old-sqlite-check.ts
+  beside fleetd in_fleetd ./node_modules/.bin/tsc-rs -p tsconfig.json
+  beside fleetd in_fleetd ./node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$tsbuildinfo"
+  settle
   # These trials start hundreds of Git processes. On four cores the controller misses its three-second
   # frame wait when other files keep filling the pool during its last test. Run the trials together, then
   # refill the workers for the rest. Keep Bun's own file discovery for a full run.
@@ -283,7 +306,7 @@ if [ -n "$run_fleetd" ]; then
   elif [ ${#fleetd_tests[@]} -eq 0 ]; then
     echo "==> fleetd: no test reaches the change (scripts/check.sh fleetd runs them all)"
   else
-    echo "==> fleetd: the ${#fleetd_tests[@]} test files that reach the change (scripts/check.sh fleetd runs them all)"
+    echo "==> fleetd: the ${#fleetd_tests[@]} test files nearest the change; CI runs $fleetd_left more it reaches (scripts/check.sh fleetd runs every test here)"
     for file in "${fleetd_tests[@]}"; do
       if [[ " ${trial_files[*]} " == *" $file "* ]]; then trials+=("$file"); else rest+=("$file"); fi
     done
@@ -293,7 +316,8 @@ if [ -n "$run_fleetd" ]; then
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel="$workers" "${trials[@]}"
   fi
   if [ ${#rest[@]} -gt 0 ]; then
-    picked_tests() { in_fleetd bun test --parallel="$workers" "${rest[@]}"; }
+    # Slowest first, so no long one is left to run alone at the end.
+    picked_tests() { in_fleetd bun test --parallel="$workers" --timings=test/timings.json "${rest[@]}"; }
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
   fi
 fi
@@ -327,18 +351,33 @@ if [ -n "$run_desktop" ]; then
   }
   step desktop case_clashes
   step desktop pnpm -C app/desktop install --frozen-lockfile
-  step desktop pnpm -C app/desktop typecheck
-  step desktop pnpm -C app/desktop lint
-  step desktop pnpm -C app/desktop test
-  step desktop pnpm -C app/desktop build:web
+  # The type check covers the whole app: a changed type breaks files that didn't change. ESLint, which works out every
+  # type on one core (272 s here, 87 s in CI), reads the changed files, and the unit tests are those that import them.
+  in_desktop() { (cd app/desktop && "$@"); }
+  lint=(pnpm lint) unit=(pnpm test)
+  if [ "$run_desktop" != all ]; then
+    lint=() unit=(pnpm exec vitest related --run --passWithNoTests)
+    for file in "${desktop_files[@]}"; do
+      unit+=("$file")
+      [[ $file =~ \.(ts|tsx|js|mjs|cjs)$ && -f app/desktop/$file ]] && lint+=("$file")
+    done
+    [ ${#lint[@]} -eq 0 ] || lint=(pnpm exec eslint --max-warnings 0 --no-warn-ignored "${lint[@]}")
+    [ -z "$desktop_tests" ] || unit=(pnpm test)
+  fi
+  beside desktop in_desktop pnpm typecheck
+  [ ${#lint[@]} -eq 0 ] || beside desktop in_desktop "${lint[@]}"
+  settle
+  beside desktop in_desktop "${unit[@]}"
+  beside desktop in_desktop pnpm build:web
+  settle
 fi
 
-fixtures() {
-  export FLEETD_CHECK_FIXTURES="$tmp/fixtures"
-  pnpm -C app/desktop fixtures
-}
-# Past this many tests, the screens a change reaches through imports are too many to run: only its own ones run.
-qa_most=150
+# fixtures [<name>...]: builds those named, or all of them (47 s on 4 CPUs).
+fixtures() { pnpm -C app/desktop fixtures "$@"; }
+[ -n "$run_qa" ] && export FLEETD_CHECK_FIXTURES="$tmp/fixtures"
+# A push waits for this many screens' tests, one takes 8 s with 4 at once on 4 CPUs: enough to see a changed file's
+# screens open and find a fixture's answer to all they ask. CI's qa jobs, required too, run every screen in 4 minutes.
+qa_most=8
 # touched <var> <arg>...: app/desktop/qa/touched.ts on the changed files, into <var>; a failure of its own fails qa.
 touched() {
   local -n into=$1
@@ -358,24 +397,26 @@ if [ "$run_qa" = all ]; then
   step qa pnpm -C app/desktop qa:build
   step qa pnpm -C app/desktop qa
 elif [ -n "$run_qa" ]; then
-  tests='' grep=''
-  if touched tests --count && touched grep; then
-    if [ "$tests" -gt $qa_most ]; then
-      echo "==> qa: the change reaches $tests screens' tests, too many to run here: only its own run (scripts/check.sh qa runs every screen)"
-      touched tests --near --most=$qa_most --count && touched grep --near --most=$qa_most || grep=''
-    fi
+  tests=0 near=0 pick=() grep='' loads=''
+  # Past that many, the nearest of them; any of them for a change with no screen of its own.
+  if touched tests --count && { [ "$tests" -le $qa_most ] || touched near --near --most=$qa_most --count; }; then
+    [ "$near" -eq 0 ] || pick=(--near --most=$qa_most)
+    touched grep "${pick[@]}" --few=$qa_most && touched loads "${pick[@]}" --few=$qa_most --fixtures || grep=''
     if [ -z "$grep" ]; then
-      echo "==> qa: no screen shows the change; if one shows something new, scripts/check.sh qa runs them all"
+      echo "==> qa: no screen shows the change; if one shows something new, name it: pnpm -C app/desktop qa --grep '<screen>'"
     else
-      echo "==> qa: $tests screens' tests"
+      read -ra loads <<<"$loads"
+      echo "==> qa: at most $qa_most of the $tests screens' tests that show the change, the nearest; CI runs them all"
       step qa pnpm -C app/desktop exec install-electron
-      step qa fixtures
-      step qa pnpm -C app/desktop qa:build
+      # Only what the picked tests load.
+      beside qa fixtures "${loads[@]}"
+      beside qa pnpm -C app/desktop qa:build
+      settle
       step qa qa_picked
     fi
   fi
 elif [ ${#named[@]} -eq 0 ] && [[ " ${needed[*]} " == *" desktop "* && " ${needed[*]} " != *" qa "* ]]; then
-  echo "==> qa: app/desktop changed; if a screen shows something new, scripts/check.sh qa runs the screens CI runs"
+  echo "==> qa: app/desktop changed; CI runs every screen"
 fi
 
 if [ -n "$mobile_pid" ]; then
@@ -422,7 +463,7 @@ if [ ${#failed[@]} -gt 0 ]; then
   echo
   echo "${#failed[@]} failed:"
   printf '  %s\n' "${failed[@]}"
-  echo "Not pushable yet: rerun what failed (scripts/check.sh <check> runs one) once it's fixed."
+  echo "Not pushable yet: fix it and run scripts/check.sh again; what passed runs only for what the fix touches."
   echo "check.sh: failed $(printf '%s\n' "${failed[@]%%:*}" | awk '!seen[$0]++' | tr '\n' ' ')($took)"
   exit 1
 fi
