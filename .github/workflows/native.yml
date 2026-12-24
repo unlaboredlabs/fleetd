@@ -39,7 +39,7 @@ jobs:
       - run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb
+      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 libvulkan1 mesa-vulkan-drivers
       # The crash test opens the real window.
       - run: xvfb-run -a cargo test --locked --workspace
       - run: cargo build --locked --release -p fleetd-native -p bench-window -p probe

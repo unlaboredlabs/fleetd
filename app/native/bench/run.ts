@@ -70,7 +70,7 @@ const environment = (extra: Record<string, string>) => {
 const sh = async (cmd: string[], env?: Record<string, string>) => {
   const run = Bun.spawn(cmd, { env: env ?? process.env, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
-  if (code !== 0) throw new Error(`${path.basename(cmd[0] ?? "")} ended ${String(code)}: ${err.trim().split("\n").at(-1) ?? ""}`);
+  if (code !== 0) throw new Error(`${path.basename(cmd[0] ?? "")} ended ${String(code)}: ${err.trim().split("\n").slice(-3).join(" | ")}`);
   return out;
 };
 
@@ -111,9 +111,9 @@ const mac = async (scene: Scene): Promise<Numbers> => {
       let said = "";
       for await (const chunk of app.stdout) {
         said += new TextDecoder().decode(chunk);
-        for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
-        if (Object.keys(marks).length > 0) break;
+        if (said.includes("marks done\n")) break;
       }
+      for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
       const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
       if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
       if (!rest) return { firstMs: shown };

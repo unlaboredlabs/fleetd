@@ -19,6 +19,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     fixture::poll(s, now, tx) | ui::poll(s, now, tx)
 }
 
+/// A picture's name, and what makes the state it shows.
 type Scene = (&'static str, fn(&mut State));
 
 const PARTS: &[Scene] = &[

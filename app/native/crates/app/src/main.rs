@@ -40,7 +40,13 @@ fn main() {
         families: ui::FAMILIES,
         ..AppSpec::new("fleetd native", (1180.0, 780.0), State::default, ui::view)
     }
-    .with_init(move || first(tell));
+    .with_init(move || first(tell))
+    // Buttons too, whatever macOS's keyboard navigation setting says, as in today's app.
+    .tab_visits_controls(true)
+    .on_modifiers(ui::shell::modifiers);
+    // A Mac's window draws under its title bar, the lights where today's app has them (its shared/frame.ts).
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(20.0, 16.0));
     let app = desktop::add(app);
     let handle = app.handle();
     app.on_ready(move |window| {

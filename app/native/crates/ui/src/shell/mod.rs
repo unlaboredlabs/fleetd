@@ -147,9 +147,9 @@ pub fn modifiers(s: &mut State, mods: Mods, _: &mut Tx) {
     s.shell.jump = mods.cmd && !mods.shift && !mods.alt;
 }
 
-/// The window: sign-in has it whole, any other screen shares it with the sidebar.
+/// The window: sign-in and a workspace that can't be shown have it whole, any other screen shares it with the sidebar.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if s.screen == Screen::SignIn {
+    if matches!(screens::shown(s), Screen::SignIn | Screen::Trouble) {
         return screens::view(s, cx);
     }
     let t = theme::of(cx);
