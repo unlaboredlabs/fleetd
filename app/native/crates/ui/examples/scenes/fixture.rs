@@ -323,8 +323,8 @@ pub const ALL: &[crate::Scene] = &[
     ("streaming", |s| *s = load("chat-streaming", "storefront")),
     ("order", |s| *s = load("showcase-order", "storefront")),
     ("live", |s| *s = load("live-3", "")),
-    ("asks", |s| *s = load("inline-asks", "")),
-    ("items", |s| *s = load("inline-items", "")),
+    ("asks", |s| *s = load("inline-asks", "storefront")),
+    ("items", |s| *s = load("inline-items", "storefront")),
     ("many", |s| *s = many()),
     ("search", |s| {
         *s = load("typical", "storefront");

@@ -11,12 +11,13 @@ pub mod picture;
 mod prose;
 pub(crate) mod rows;
 pub(crate) mod viewer;
+mod waiting;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use link::model::{Bot, BotId, Command, Message, Quote, Upload};
+use link::model::{Author, Bot, BotId, Command, Message, Quote, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -51,6 +52,9 @@ pub struct State {
     flips: BTreeSet<String>,
     /// The chart under the pointer and which of its values.
     reading: Option<(String, usize)>,
+    /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
+    shown: Option<String>,
+    hidden: Option<String>,
     /// A message ringed for a moment after it was jumped to.
     marked: Option<String>,
     until: Option<f64>,
@@ -198,8 +202,12 @@ pub(super) fn flipped(flips: &BTreeSet<String>, name: &str) -> u64 {
 /// The rows again, after the messages or the bots changed.
 pub(crate) fn refresh(s: &mut App) {
     let bot = open_bot(s);
-    let silent = !s.messages.last().is_some_and(|m| m.streaming);
-    let wake = bot.is_some_and(|b| b.working) && silent;
+    // Only while my newest message has no answer: on its own turns (an agent's news) the bot would come and go here.
+    let mut newest = s.messages.iter().rev();
+    let unanswered = newest
+        .find(|m| m.mine || (m.author == Author::Lead && m.relay.is_none()))
+        .is_some_and(|m| m.mine);
+    let wake = bot.is_some_and(|b| b.working) && unanswered;
     let chat = &mut s.screens.chat;
     let last = s.messages.iter().rev().find(|m| m.mine);
     chat.last = last.map(|m| rows::key(m).to_string());
@@ -491,7 +499,6 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
             col()
                 .w_full()
                 .min_h_frac(1.0)
-                .justify_end()
                 .items_center()
                 .pt(TOP)
                 .pb(dock + PAD)

@@ -109,9 +109,9 @@ fn head(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
     });
     row()
         .w_full()
-        .h(48.0)
+        .h(52.0)
         .px(8.0)
-        .pb(8.0)
+        .pb(4.0)
         .items_center()
         .child(row().grow(1.0).min_w(0.0).child(switcher))
         .child(

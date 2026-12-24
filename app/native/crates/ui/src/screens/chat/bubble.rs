@@ -519,13 +519,17 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
 /// A line of the hub's own, centred and quiet.
 pub fn event(m: &Message, l: &Look) -> El {
     let t = l.t;
+    let words = match m.text.trim() {
+        "" => "A request this app can't show yet. Answer it in today's fleetd app.",
+        words => words,
+    };
     row()
         .w_full()
         .pt(16.0)
         .justify_center()
         .gap(8.0)
         .child(
-            text(m.text.clone())
+            text(words.to_string())
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(t.quiet)
                 .wrap()
@@ -533,7 +537,7 @@ pub fn event(m: &Message, l: &Look) -> El {
                 .max_w(480.0),
         )
         .child(
-            text(words::clock(m.at, l.h24))
+            text(crate::words::clock(m.at, l.h24))
                 .font(rune::TextStyle::new(12.0, 400.0).lh(18.0).features("'tnum' 1"))
                 .color(t.faint)
                 .nowrap(),
