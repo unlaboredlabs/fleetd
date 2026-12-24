@@ -20,6 +20,35 @@ export function stepsPart(steps: readonly string[] | undefined): string[] {
   return [`A user will try these steps on the PR's build before it merges (judge the diff against them like the goal):\n${steps.map((t, i) => `${i + 1}. ${t.trim()}`).join("\n")}`];
 }
 
+const CI_NOT_BLOCKING =
+  "Anything CI already checks (type errors, lint, formatting, builds, existing tests) is CI's job and is never a blocking finding.";
+const CI_GATES_MERGE =
+  "CI runs the full suite on this head and gates the merge: don't run the whole workspace, don't rerun or wait for CI, keep each command under 4 minutes, and never sleep to wait on a command.";
+const NO_CI_BLOCKING =
+  "No CI runs on this pull request: nothing else runs this repo's tests, and the train merges on this review alone. Any existing test the change breaks (passes on the base, fails on this head) is a blocking finding — even in another module — named with its command and failing output (check on the base if unsure; a test that already failed on the base never blocks).";
+const NO_CI_RUN_TESTS =
+  "Because no CI runs on this pull request, find and run the existing tests that depend on the changed code (not the whole suite): search the repo for who imports, calls, or references the changed files and names (including removed or renamed ones, not only the test file beside the change), and when changing an internal helper or shared behavior, trace its callers to the public method or feature it implements and search the test tree for tests covering that method or sibling implementations. Run the matching tests (not only the closest file), keep each command under 4 minutes, never sleep to wait on a command, and if those tests can't run, say why in your summary.";
+const DELTA_CI =
+  "never block on what CI checks (types, lint, tests, build), and run only the tests nearest what changed since.";
+const DELTA_NO_CI =
+  "no CI runs on this pull request, so also search for and run existing tests that depend on what changed since (not only the closest file) and block on any existing test the change breaks (passes on the base, fails on this head).";
+
+/** Replaces the CI sentences in a reviewer prompt when no CI runs on the PR; appends them if an override removed them. */
+function withoutCiReview(intro: string): string {
+  const hasBlocking = intro.includes(CI_NOT_BLOCKING);
+  const hasRun = intro.includes(CI_GATES_MERGE);
+  let out = intro.replace(CI_NOT_BLOCKING, NO_CI_BLOCKING).replace(CI_GATES_MERGE, NO_CI_RUN_TESTS);
+  const extra = [!hasBlocking ? NO_CI_BLOCKING : "", !hasRun ? NO_CI_RUN_TESTS : ""].filter(Boolean);
+  if (extra.length) out = `${out}\n${extra.join(" ")}`;
+  return out;
+}
+
+/** Replaces the CI clause in `review.delta` on round 2+ when no CI runs on the PR; appends it if an override removed it. */
+function withoutCiDelta(delta: string): string {
+  if (delta.includes(DELTA_CI)) return delta.replace(DELTA_CI, DELTA_NO_CI);
+  return `${delta}\n${DELTA_NO_CI[0]!.toUpperCase()}${DELTA_NO_CI.slice(1)}`;
+}
+
 /**
  * A reviewer's prompt: the PR diff ref, the revert bar (for a train revert) or brief's goal (when passed),
  * the author's `Unsure:` line from the PR's `body` (never the rest of the PR description), and for rounds 2+
@@ -31,9 +60,10 @@ export function reviewPrompt(
   reviewed: string | undefined,
   body: string | null | undefined,
   revert: RevertOf | undefined,
-  opts?: { baseSha?: string; goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string },
+  opts?: { baseSha?: string; goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string; noCi?: boolean },
 ): string {
-  const intro = set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha });
+  const raw = set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha });
+  const intro = opts?.noCi ? withoutCiReview(raw) : raw;
   const parts = [hostOf(change.repo).id === "github" ? intro : gitReviewPrompt(intro, change.headSha, opts?.baseSha)];
   parts.push(...revertBar(set, revert));
   if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
@@ -49,7 +79,8 @@ export function reviewPrompt(
   const unsure = unsureLine(body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (reviewed !== undefined && reviewed !== change.headSha) {
-    parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
+    const rawDelta = set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha });
+    parts.push(opts?.noCi ? withoutCiDelta(rawDelta) : rawDelta);
   }
   if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
     const answers = reviewed === change.headSha

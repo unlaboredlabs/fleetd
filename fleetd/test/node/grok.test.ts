@@ -8,6 +8,7 @@ import { effortsOf } from "../../src/shared/efforts.ts";
 import { args, grokModel, loginEnv, signInUrl, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
+import { microOf, runRows } from "../../src/hub/workspace_usage/tokens.ts";
 import { grokRelay } from "../../src/node/runner/host/grok_relay.ts";
 
 const auth = { kind: "key" as const, key: "workspace-key" };
@@ -99,6 +100,31 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
   const error = { code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests): Rate limit exceeded, retry after 60s" };
   expect(line({ id: 6, error }).events.at(-1)).toMatchObject({ RunEnded: { outcome: { Failed: { class: "rate_limit", resetAt: new Date(60_000).toISOString() } } } });
   expect(ruleName({ rawInput: { variant: "MCPTool", tool_name: "fleetd__report", tool_input: {} } })[0]).toBe("mcp__fleetd__report");
+});
+
+test("a Grok turn that says no cost has a price while none of its requests can have been a long one", () => {
+  const worth = (usage: object) => {
+    const driver = new AcpDriver(launch, undefined, classify);
+    const now = { at: new Date(0).toISOString(), ms: 0 };
+    const reply = (id: number, result: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), now)!;
+    driver.start();
+    reply(1, {});
+    reply(2, {});
+    reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: "grok-4.7" }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] });
+    driver.send("first", "test", "plain", now);
+    const span = reply(4, { stopReason: "end_turn", _meta: { usage } }).events.flatMap((e) => ("Spans" in e ? e.Spans : [])).find((x) => x.kind === "run")!;
+    const [row] = runRows({ startMs: 0, endMs: 1, m: null, p: null, kind: "agent", who: [], extra: span.extra! });
+    return microOf(row!);
+  };
+  const tokens = { inputTokens: 200_000, outputTokens: 1_000, cachedReadTokens: 0 };
+  expect(worth({ ...tokens, inputTokens: 199_999 })).toBe(405_998);
+  // From there on they can: one of 190,000 and one of 210,000 aren't worth what two of 200,000 are.
+  expect(worth(tokens)).toBeUndefined();
+  expect(worth({ ...tokens, cachedReadTokens: 150_000 })).toBeUndefined();
+  expect(worth({ ...tokens, inputTokens: 400_000, modelCalls: 2 })).toBeUndefined();
+  // What xAI says it cost wins, unless it knows only a part.
+  expect(worth({ ...tokens, costUsdTicks: 5_000_000_000 })).toBe(500_000);
+  expect(worth({ ...tokens, costUsdTicks: 5_000_000_000, costIsPartial: true })).toBeUndefined();
 });
 
 test("Grok pickers and launches offer only documented reasoning levels", () => {

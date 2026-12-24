@@ -20,6 +20,10 @@ export interface BreakdownProps {
   readonly onLinked: (linked: Linked, ids?: readonly number[]) => void;
   /** Who ran a repeated command: the agent by what it worked on. */
   readonly names: Names;
+  /** True while the previous filter's figures stay visible during an unseen filter change. */
+  readonly dimmed?: boolean | undefined;
+  /** True when Compare is on and main totals are shown while the comparison period is still loading. */
+  readonly comparePending?: boolean | undefined;
 }
 
 /** Who ran it, by what it worked on; undefined when this app hasn't seen that agent (another piece of work). */
@@ -78,20 +82,29 @@ const Num = ({ children, tone }: { children: string; tone?: "quiet" | "danger" |
 );
 
 /** Parts under their headings, longest first; bars share one scale and the longest part's name is in bold, so it stands out. */
-function PartRows({ headings, whole, was, label, onPart }: {
+function PartRows({ headings, whole, was, comparePending, label, onPart }: {
   headings: readonly HeadingTotal[];
   whole: number;
   /** The period before, by part; absent when nothing is compared. */
   was?: ReadonlyMap<TimePart, number> | undefined;
+  /** Reserves the before/change columns with `–` while the comparison call is still in flight. */
+  comparePending?: boolean | undefined;
   label: (p: PartTotal) => string;
   onPart: (p: PartTotal) => void;
 }) {
   const max = Math.max(1, ...headings.map((h) => h.parts[0]?.ms ?? 0));
   const seen = headings.flatMap((h) => h.parts.map((p) => ({ part: p.part, ms: p.ms + (was?.get(p.part) ?? 0) })));
+  const showCompare = was !== undefined || comparePending === true;
   const change = (before: number, ms: number) => (
     <>
       <Num tone="quiet">{fmtDur(before)}</Num>
       <Num tone="quiet">{delta(before, ms)}</Num>
+    </>
+  );
+  const pendingCells = (
+    <>
+      <Num tone="quiet">–</Num>
+      <Num tone="quiet">–</Num>
     </>
   );
   return headings.map((h) => (
@@ -102,11 +115,11 @@ function PartRows({ headings, whole, was, label, onPart }: {
         </Text>
         <Num tone="quiet">{fmtDur(h.ms)}</Num>
         <Num tone="quiet">{pct(h.ms, whole)}</Num>
-        {was !== undefined ? (
+        {showCompare ? (
           <>
             <span />
             <span />
-            {change(h.parts.reduce((n, p) => n + (was.get(p.part) ?? 0), 0), h.ms)}
+            {was !== undefined ? change(h.parts.reduce((n, p) => n + (was.get(p.part) ?? 0), 0), h.ms) : pendingCells}
           </>
         ) : null}
       </div>
@@ -126,18 +139,18 @@ function PartRows({ headings, whole, was, label, onPart }: {
           <Truncate expand="none" size="xs" tone="quiet">
             {kindsText(p, seen)}
           </Truncate>
-          {was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : null}
+          {showCompare ? (was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : pendingCells) : null}
         </RowButton>
       ))}
     </Fragment>
   ));
 }
 
-export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }: BreakdownProps) {
+export function Breakdown({ data: b, order, missing, pathIds, onLinked, names, dimmed, comparePending }: BreakdownProps) {
   const agent = b.agentMs;
   if (agent === 0) {
     return (
-      <div className={cx(s.scroll)} data-screen="time.breakdown.empty">
+      <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.breakdown.empty" data-dimmed={dimmed === true ? "true" : undefined}>
         <Summary b={b} order={order} />
         <div className={cx(s.empty)}>
           <Text strong>No agent time in this period</Text>
@@ -147,6 +160,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
     );
   }
   const prev = b.compare;
+  const showCompare = prev !== undefined || comparePending === true;
   const was = new Map(partTotals(prev?.byCategory ?? []).map((p) => [p.part, p.ms]));
   const now = partTotals(b.byCategory);
   // A part that took time before and none now still shows its change.
@@ -156,9 +170,9 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
   const pathTotal = path === undefined ? 0 : path.endMs - path.startMs;
   const idleMs = path?.totals.find((c) => c.cat === "idle")?.ms ?? 0;
   return (
-    <div className={cx(s.scroll)} data-screen="time.breakdown">
+    <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.breakdown" data-dimmed={dimmed === true ? "true" : undefined}>
       <Summary b={b} order={order} />
-      <div className={cx(s.table, prev !== undefined ? s.catsCompare : s.cats)} role="table" aria-label="Agent time by part">
+      <div className={cx(s.table, showCompare ? s.catsCompare : s.cats)} role="table" aria-label="Agent time by part">
         <div className={cx(s.tableHead)} role="row">
           <Text size="xs" tone="quiet">
             Agent time
@@ -169,7 +183,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
           <Text size="xs" tone="quiet">
             inside
           </Text>
-          {prev !== undefined ? (
+          {showCompare ? (
             <>
               <Text size="xs" tone="quiet" className={cx(s.num)}>
                 before
@@ -184,6 +198,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
           headings={headings}
           whole={agent}
           was={prev === undefined ? undefined : was}
+          comparePending={comparePending}
           label={(p) => `${partLabel(p.part)}: ${fmtDur(p.ms)}, ${pct(p.ms, agent)} of agent time. Show these spans.`}
           onPart={(p) => onLinked(partLink(p.part))}
         />
@@ -191,6 +206,10 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
       {prev !== undefined ? (
         <Text as="p" size="xs" tone="quiet" className={cx(s.after)}>
           Before: {prev.since.slice(0, 10)} to {prev.until.slice(0, 10)} · agent time {fmtDur(prev.agentMs)} → {fmtDur(agent)} ({delta(prev.agentMs, agent)})
+        </Text>
+      ) : comparePending === true ? (
+        <Text as="p" size="xs" tone="quiet" className={cx(s.after)}>
+          Comparing with the period before…
         </Text>
       ) : null}
 

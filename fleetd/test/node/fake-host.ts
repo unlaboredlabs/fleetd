@@ -1,9 +1,10 @@
 // A stand-in for `fleetd session-host` (src/node/runner/host/serve.ts) that plays its claude too: `bun fake-host.ts session-host <dir>
 // <session id> -- <program> <args…>`. It registers in <dir> (host.json), serves <dir>/sock with the host's lines
 // ({"seq","event"} out, {"ack"} / {"command"} / "stop" in), and plays a claude that answers each Send with one run:
-// RunStarted, an AssistantText "ok: <text>", RunEnded Completed.
+// RunStarted, an AssistantText "ok: <text>", the run's spans (the host's own builder), RunEnded Completed.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SpanBuilder, type SpanWire } from "../../src/node/runner/host/spans.ts";
 
 const shellVar = (name: string): string => {
   const envFile = process.env.CLAUDE_ENV_FILE;
@@ -41,7 +42,15 @@ if (session === "devbox-mcp") {
 const kept: [number, string][] = [];
 let seq = 0;
 let conn: Bun.Socket<undefined> | undefined;
+const spans = new SpanBuilder(session);
 const emit = (event: unknown) => {
+  const { RunStarted, RunEnded } = event as { RunStarted?: { run_id: string }; RunEnded?: { run_id: string; outcome: unknown } };
+  if (RunStarted) spans.runStarted(RunStarted.run_id, Date.now());
+  if (RunEnded) {
+    const status: SpanWire["status"] = RunEnded.outcome === "Interrupted" ? "cancelled" : JSON.stringify(RunEnded.outcome).startsWith('{"Failed"') ? "failed" : "ok";
+    const ran = spans.runEnded(RunEnded.run_id, status, [undefined, undefined], Date.now());
+    if (ran.length) emit({ Spans: ran });
+  }
   const line = JSON.stringify({ seq: ++seq, event });
   kept.push([seq, line]);
   conn?.write(`${line}\n`);

@@ -3,9 +3,9 @@
 // the change's files, and only then.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { plan, since, type Pass } from "../scripts/check_scope.ts";
+import { mobileReads, partsFor, plan, shell, since, type Pass } from "../scripts/check_scope.ts";
 import { tempHome } from "./helpers.ts";
 
 describe("an earlier pass, after main moved", () => {
@@ -84,4 +84,96 @@ describe("an earlier pass, after main moved", () => {
     expect(p.run.fleetd).toEqual(["test/a.test.ts"]);
   });
 
+});
+
+describe("mobile scope", () => {
+  const home = tempHome();
+  afterAll(() => home.done());
+  const repo = join(home.dir, "repo");
+  const git = (...args: string[]) => {
+    const out = spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+    if (out.status !== 0) throw new Error(`git ${args.join(" ")}: ${out.stderr}`);
+    return out.stdout.trim();
+  };
+  const write = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+  };
+  const commit = (files: Record<string, string>, message = "change") => {
+    write(files);
+    git("add", "-A");
+    git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  const treeOf = (rev: string) => git("rev-parse", `${rev}^{tree}`);
+
+  mkdirSync(repo, { recursive: true });
+  git("init", "-q", "-b", "main");
+  const main0 = commit({
+    ".github/fleetd-scope.sh": "#!/usr/bin/env bash\npaths=(\n  fleetd\n)\n",
+    ".github/workflows/mobile-release.yml": "name: mobile\n",
+    ".github/release/minor": "0.1\n",
+    "fleetd/src/shared/helper.ts": "export const n = 1;\n",
+    "fleetd/src/only_hub.ts": "export const hub = 1;\n",
+    "app/desktop/src/shared/used.ts": 'export { n } from "../../../../fleetd/src/shared/helper.js";\n',
+    "app/desktop/src/shared/unused.ts": "export const u = 1;\n",
+    "app/mobile/src/desktop.ts": 'export { n } from "../../desktop/src/shared/used";\n',
+    "README.md": "fleetd\n",
+  });
+
+  test("picks mobile for app/mobile, direct and transitive shared imports, and config files, and skips unrelated files", () => {
+    expect(partsFor(["app/mobile/src/desktop.ts"], repo).mobile).toBe(true);
+    expect(partsFor(["app/desktop/src/shared/used.ts"], repo).mobile).toBe(true);
+    expect(partsFor(["fleetd/src/shared/helper.ts"], repo).mobile).toBe(true);
+    expect(partsFor([".github/workflows/mobile-release.yml"], repo).mobile).toBe(true);
+    expect(partsFor([".github/release/minor"], repo).mobile).toBe(true);
+
+    expect(partsFor(["app/desktop/src/shared/unused.ts"], repo).mobile).toBeUndefined();
+    expect(partsFor(["fleetd/src/only_hub.ts"], repo).mobile).toBeUndefined();
+    expect(partsFor(["README.md"], repo).mobile).toBeUndefined();
+  });
+
+  test("still picks mobile when a shared file it imports is deleted", () => {
+    const target = join(repo, "app/desktop/src/shared/used.ts");
+    rmSync(target);
+    try {
+      expect(partsFor(["app/desktop/src/shared/used.ts"], repo).mobile).toBe(true);
+    } finally {
+      git("checkout", "--", "app/desktop/src/shared/used.ts");
+    }
+  });
+
+  test("shell emits run_mobile=1 and an earlier pass covers clean unrelated merges", () => {
+    git("checkout", "-q", "-B", "pr", main0);
+    const pr = commit({ "app/desktop/src/shared/used.ts": 'export { n } from "../../../../fleetd/src/shared/helper.js";\nexport const extra = 2;\n' });
+    const initial = plan(repo, treeOf(pr), main0, []);
+    expect(initial.needed).toContain("mobile");
+    expect(initial.run.mobile).toBe(true);
+    expect(shell(initial)).toContain("run_mobile=1");
+
+    // Main moves on an unrelated file and PR rebases cleanly: earlier mobile pass still covers it.
+    git("checkout", "-q", "-B", "next", main0);
+    const base = commit({ "README.md": "fleetd updated\n" });
+    git("checkout", "-q", "-B", "rebased", pr);
+    git("rebase", "-q", base);
+    const covered = plan(repo, treeOf("HEAD"), base, [{ tree: treeOf(pr), base: main0, check: "mobile" }]);
+    expect(covered.covered.mobile).toBeDefined();
+    expect(covered.run.mobile).toBeUndefined();
+    expect(shell(covered)).not.toContain("run_mobile=1");
+  });
+
+  test("real repo's mobileReads covers shared desktop, fleetd and site/cloudflare files and skips unrelated ones", () => {
+    const reads = mobileReads();
+    expect(reads.has("app/desktop/src/shared/usage.ts")).toBe(true);
+    expect(reads.has("fleetd/src/shared/git_host.ts")).toBe(true);
+    expect(reads.has("fleetd/test/fake-accounts.ts")).toBe(true);
+    expect(reads.has("site/cloudflare/worker.mjs")).toBe(true);
+    expect(reads.has(".github/workflows/mobile-release.yml")).toBe(true);
+    expect(reads.has(".github/release/minor")).toBe(true);
+    expect(reads.has("fleetd/src/main.ts")).toBe(false);
+    expect(reads.has("app/desktop/src/main/index.ts")).toBe(false);
+    expect(reads.has("scripts/check.sh")).toBe(false);
+  });
 });

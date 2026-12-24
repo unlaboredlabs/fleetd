@@ -12,6 +12,7 @@
 // the message's run: the run starts with it and ends with the message's own `result`.
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, SendNow, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import type { SpanStatus } from "../../../shared/contracts.ts";
+import { isLong } from "../../../shared/model_prices.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { agentLike, missingInitCapabilities, SEND_NOW_CAPABILITY } from "./conformance.ts";
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
@@ -87,6 +88,8 @@ export class StreamMapper {
   /** The active run's usage: the messages it finished, and the one streaming now. */
   #usageDone = emptyUsage();
   #usageNow = emptyUsage();
+  /** Of `#usageDone`, the messages at the model's long-context price. */
+  #usageLong = emptyUsage();
   /** When the active run started or its usage last went out (`ALIVE_MS`). */
   #usageSentMs = 0;
   /** Text blocks already emitted per complete message id: claude sends one `assistant` line per block. */
@@ -562,6 +565,7 @@ export class StreamMapper {
     this.#declined = undefined;
     this.#usageDone = emptyUsage();
     this.#usageNow = emptyUsage();
+    this.#usageLong = emptyUsage();
     this.#usageSentMs = now.ms;
     this.#spans.runStarted(runId, now.ms);
     events.push({ RunStarted: { run_id: runId } });
@@ -586,8 +590,7 @@ export class StreamMapper {
       this.#streaming = typeof ev.message?.id === "string" ? ev.message.id : event.api_message_id;
       this.#streamTextBlocks.clear();
       this.#streamTextCount = 0;
-      addUsage(this.#usageDone, this.#usageNow);
-      this.#usageNow = emptyUsage();
+      this.#messageUsed(now);
       this.#streamUsage(ev.message?.usage, events);
     } else if (type === "message_delta") {
       this.#streamUsage(ev.usage, events);
@@ -646,6 +649,14 @@ export class StreamMapper {
     now.cacheCreationInputTokens = n("cache_creation_input_tokens") ?? now.cacheCreationInputTokens;
     if (this.#activeRun === undefined) return;
     events.push({ Usage: { run_id: this.#activeRun, usage: this.#usageTotal() } });
+  }
+
+  /** The current message's usage joins the run's. */
+  #messageUsed(now: Now): void {
+    const m = this.#usageNow;
+    addUsage(this.#usageDone, m);
+    if (isLong(this.#model ?? "", m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens, now.ms)) addUsage(this.#usageLong, m);
+    this.#usageNow = emptyUsage();
   }
 
   /** The active run's usage so far. */
@@ -838,7 +849,16 @@ export class StreamMapper {
       events.push({ Item: item });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || "Superseded" in (outcome as object) ? "cancelled" : "Completed" in (outcome as object) ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage, this.#model);
+    // A run cut before claude's `result` still took what its messages told. Its cost isn't told: it is worth its tokens.
+    const active = this.#activeRun === runId;
+    if (active) this.#messageUsed(now);
+    const took = usage ?? (active && tokensOf(this.#usageDone) > 0 ? this.#usageDone : undefined);
+    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, took, this.#model, active ? this.#usageLong : undefined);
+    if (active || usage) {
+      // Counted: a run that joined this one's turn ends with none.
+      this.#usageDone = emptyUsage();
+      this.#usageLong = emptyUsage();
+    }
     if (spans.length) events.push({ Spans: spans });
     remove(this.#openRuns, runId);
     remove(this.#steersWaiting, runId);
@@ -1006,6 +1026,8 @@ function permissionSummary(toolName: string, input: unknown, description: string
   const first = headUtf16(firstLine(text), 1990);
   return first.length < text.trimEnd().length ? `${first} …` : first;
 }
+
+const tokensOf = (u: RunUsage) => u.inputTokens + u.outputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens;
 
 function addUsage(total: RunUsage, more: RunUsage): void {
   total.inputTokens += more.inputTokens;

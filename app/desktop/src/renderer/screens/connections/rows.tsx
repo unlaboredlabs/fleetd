@@ -38,11 +38,18 @@ function Faces({ has }: { has: Has }) {
 }
 
 /** What is wrong, calmly: fleetd's own mark for it in its colour, the words in the text's. */
-export function Trouble({ trouble, wrap = false }: { trouble: NonNullable<Stand["trouble"]>; wrap?: boolean }) {
+export function Trouble({ trouble, detail, wrap = false }: { trouble: NonNullable<Stand["trouble"]>; detail?: string | undefined; wrap?: boolean }) {
   return (
     <span className={cx(c.trouble, wrap && c.wrap)} data-tone={trouble.tone} role="status">
       <StateGlyph state={trouble.tone === "danger" ? "failed" : "waiting"} size="sm" settled />
-      {wrap ? <span>{words(trouble.text)}</span> : <Truncate expand="none" size="sm" lines={2}>{trouble.text.replaceAll("`", "")}</Truncate>}
+      {wrap ? (
+        <span className={c.troubleBody}>
+          <span>{words(trouble.text)}</span>
+          {detail === undefined ? null : <span className={c.troubleDetail}>{words(detail)}</span>}
+        </span>
+      ) : (
+        <Truncate expand="none" size="sm" lines={2}>{trouble.text.replaceAll("`", "")}</Truncate>
+      )}
     </span>
   );
 }

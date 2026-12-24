@@ -37,7 +37,7 @@ async function partOf(p: Place, kind: "core" | "history", tables: readonly strin
     rows[t.name] = t.parts.flatMap((part) => readPart(part.path, entries.get(part.path) as Uint8Array) as Record<string, unknown>[]);
     sequence[t.name] = t.sequence;
   }
-  return { rows, sequence };
+  return { rows, sequence, part: manifest.part };
 }
 
 /** A hub with orders, agents and time, old and new. */
@@ -81,6 +81,8 @@ test("the core holds the open orders' agents, the changes on their way, the lead
   const p = filled();
   const core = await partOf(p, "core");
   const history = await partOf(p, "history");
+  // Each says which it is, so the cloud knows a core has more to come.
+  expect([core.part, history.part]).toEqual(["core", "history"]);
   expect(keys(core.rows.tasks, "n")).toEqual(["1", "3", "4", "5", "6", "7"]);
   expect(keys(history.rows.tasks, "n")).toEqual(["2"]);
   expect(keys(core.rows.threads, "thread_id")).toEqual(["lead", "th1", "th3", "th4", "th5", "th6"]);
