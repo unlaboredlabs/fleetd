@@ -71,7 +71,7 @@ jobs:
 
   sequence:
     # The page's generation, reserved before its build signs it in: one past the highest desktop-page-<n> tag, that tag
-    # created at this commit (renderer-plan.sh `generation`). Only main's runs, which go one at a time (the
+    # created at main's newest commit (renderer-plan.sh `generation`). Only main's runs, which go one at a time (the
     # concurrency group above), so generations go out in the order runs do. Its own job: the build's job runs npm's
     # packages and never holds a token that writes.
     needs: plan

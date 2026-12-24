@@ -3,7 +3,7 @@ import "./debug-guard";
 import { existsSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray, utilityProcess } from "electron";
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
@@ -31,6 +31,14 @@ import { editMenuTemplate } from "./editMenu";
 import { installMenu } from "./menu";
 import type { MacSetup } from "./macSetup";
 import { MenuBar, menuTemplate, POPOVER_WIDTH } from "./menuBar";
+import {
+  createFixturePersonalComputer,
+  PersonalComputerManager,
+  spawnUtilityPersonalComputerChild,
+  type PersonalComputerController,
+} from "./personalComputer";
+import { asTrayLike, PersonalComputerTray } from "./personalComputerTray";
+import { hostName } from "./projects";
 import { trayIcon } from "./trayIcon";
 import { Notifier } from "./notify";
 import { watchWake } from "./online";
@@ -500,7 +508,48 @@ void app.whenReady().then(() => {
     },
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
-  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
+  const personalComputer: PersonalComputerController =
+    mode.kind === "fixture"
+      ? createFixturePersonalComputer(hostName(), mode.fixture.now)
+      : new PersonalComputerManager({
+          dir: join(FLEETD_DIR, "personal-computer"),
+          platform: process.platform,
+          computerName: () => hostName(),
+          now: () => Date.now(),
+          seal: mode.credentials.crypto,
+          workspace: (id) => hub.get(id),
+          spawnChild: (config) =>
+            spawnUtilityPersonalComputerChild(
+              () =>
+                utilityProcess.fork(join(import.meta.dirname, "personalComputerChild.js"), [], {
+                  serviceName: "fleetd personal computer",
+                  stdio: "ignore",
+                }),
+              config,
+            ),
+        });
+  const headlessLinux = process.platform === "linux" && !process.env["DISPLAY"] && !process.env["WAYLAND_DISPLAY"];
+  const personalComputerTray = new PersonalComputerTray({
+    platform: process.platform,
+    createTray: () =>
+      headlessLinux
+        ? { setTitle: () => undefined, setToolTip: () => undefined, setContextMenu: () => undefined, destroy: () => undefined }
+        : asTrayLike(new Tray(trayIcon())),
+    buildMenu: (template) => Menu.buildFromTemplate(template),
+    stop: (id, runId) => personalComputer.stop(id, runId),
+    openSettings: () => opener.command("settings.open"),
+  });
+  personalComputer.onActiveChange((active) => personalComputerTray.update(active));
+  hub.onLive((id) => void personalComputer.onHubLive(id));
+  hub.onChange(() => personalComputer.onHubsChanged());
+  if (mode.kind === "fixture") {
+    // Fixture-only QA hook (never present in release builds) to drive switch states and inspect the tray.
+    (globalThis as Record<string, unknown>)["__fleetdQaPersonalComputer"] = {
+      controller: personalComputer,
+      tray: personalComputerTray,
+    };
+  }
+  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, personalComputer, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
   if (process.platform === "darwin") {
     setInterval(() => {
       void macSetup.current?.status().then((status) => {
@@ -536,9 +585,18 @@ void app.whenReady().then(() => {
     project: () => null,
     send: (frame) => hub.presence(frame),
   });
+  let pcQuitDone = false;
+  app.on("before-quit", (event) => {
+    if (pcQuitDone || !personalComputer.hasLiveChildren()) return;
+    event.preventDefault();
+    pcQuitDone = true;
+    void personalComputer.dispose().finally(() => app.quit());
+  });
   app.on("will-quit", () => {
     stopPresence();
     stopOnline();
+    void personalComputer.dispose();
+    personalComputerTray.dispose();
     hub.stop();
   });
   opener.setHooks({
@@ -568,6 +626,7 @@ void app.whenReady().then(() => {
   // On the agents' Mac, its status window alone (node.json says so before any page loads); elsewhere openApp() runs
   // synchronously without waiting on macSetup's async disk check.
   hub.start();
+  void personalComputer.start();
   if (process.platform === "darwin" || process.env["FLEETD_FIXTURE_MAC"] !== undefined) void readAgentsMac().then(openApp);
   else openApp();
   updater.start();

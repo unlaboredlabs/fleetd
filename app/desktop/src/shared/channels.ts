@@ -166,6 +166,20 @@ export const IPC = {
   menuBarHide: "menu-bar:hide",
   /** invoke() → void. The menu bar icon's menu (Open fleetd, Open at Login, Quit), from the popover's More. */
   menuBarMenu: "menu-bar:menu",
+  /** invoke(HubId) → PersonalComputerSnapshot. Current state for "Let bots use this computer". */
+  personalComputerState: "personal-computer:state",
+  /** invoke(HubId) → PersonalComputerActionResult. Turns "Let bots use this computer" on for a workspace. */
+  personalComputerEnable: "personal-computer:enable",
+  /** invoke(HubId) → PersonalComputerActionResult. Turns it off at once, online or offline. */
+  personalComputerDisable: "personal-computer:disable",
+  /** invoke(HubId, runId?) → PersonalComputerActionResult. Stops the running command at once, online or offline. */
+  personalComputerStop: "personal-computer:stop",
+  /** invoke() → PersonalComputerActive. Active runs across all workspaces, for the quiet in-window line. */
+  personalComputerActive: "personal-computer:active",
+  /** main → renderer: (HubId, PersonalComputerSnapshot), on every change for a workspace. */
+  personalComputerChanged: "personal-computer:changed",
+  /** main → renderer: PersonalComputerActive, whenever active runs across workspaces change. */
+  personalComputerActiveChanged: "personal-computer:active-changed",
   /** invoke() → string | null. A native folder picker; null when cancelled. */
   projectsPickFolder: "projects:pick-folder",
   /** invoke(path) → DropInfo. What a folder or file dropped on the window holds for Add project. */
@@ -307,5 +321,7 @@ type PushChannel =
   | typeof IPC.fileProgress
   | typeof IPC.updatesChanged
   | typeof IPC.machinesJoinHereChanged
-  | typeof IPC.macSetupJoinChanged;
+  | typeof IPC.macSetupJoinChanged
+  | typeof IPC.personalComputerChanged
+  | typeof IPC.personalComputerActiveChanged;
 export type InvokeChannel = Exclude<(typeof IPC)[keyof typeof IPC], PushChannel>;

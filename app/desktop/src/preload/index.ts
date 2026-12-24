@@ -10,6 +10,7 @@ import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { KeyStore, PairLook, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { FleetdApi } from "./api";
 
@@ -71,6 +72,15 @@ ipcRenderer.on(IPC.fileProgress, (_event: IpcRendererEvent, transfer: string, do
 const macJoinListeners = new Set<(join: MacJoin) => void>();
 ipcRenderer.on(IPC.macSetupJoinChanged, (_event: IpcRendererEvent, join: MacJoin) => {
   for (const listener of macJoinListeners) listener(join);
+});
+
+const personalComputerListeners = new Set<{ readonly hub: HubId; readonly listener: (snapshot: PersonalComputerSnapshot) => void }>();
+ipcRenderer.on(IPC.personalComputerChanged, (_event: IpcRendererEvent, hub: HubId, snapshot: PersonalComputerSnapshot) => {
+  for (const entry of personalComputerListeners) if (entry.hub === hub) entry.listener(snapshot);
+});
+const personalComputerActiveListeners = new Set<(active: PersonalComputerActive) => void>();
+ipcRenderer.on(IPC.personalComputerActiveChanged, (_event: IpcRendererEvent, active: PersonalComputerActive) => {
+  for (const listener of personalComputerActiveListeners) listener(active);
 });
 
 const arg = (name: string): string | null => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
@@ -264,6 +274,22 @@ const api: FleetdApi = {
     fit: (height) => ipcRenderer.invoke(IPC.menuBarFit, height) as Promise<void>,
     hide: () => ipcRenderer.invoke(IPC.menuBarHide) as Promise<void>,
     menu: () => ipcRenderer.invoke(IPC.menuBarMenu) as Promise<void>,
+  },
+  personalComputer: {
+    state: (hub) => ipcRenderer.invoke(IPC.personalComputerState, hub) as Promise<PersonalComputerSnapshot>,
+    enable: (hub) => ipcRenderer.invoke(IPC.personalComputerEnable, hub) as Promise<PersonalComputerActionResult>,
+    disable: (hub) => ipcRenderer.invoke(IPC.personalComputerDisable, hub) as Promise<PersonalComputerActionResult>,
+    stop: (hub, runId) => ipcRenderer.invoke(IPC.personalComputerStop, hub, runId) as Promise<PersonalComputerActionResult>,
+    active: () => ipcRenderer.invoke(IPC.personalComputerActive) as Promise<PersonalComputerActive>,
+    subscribe: (hub, listener) => {
+      const entry = { hub, listener };
+      personalComputerListeners.add(entry);
+      return () => personalComputerListeners.delete(entry);
+    },
+    subscribeActive: (listener) => {
+      personalComputerActiveListeners.add(listener);
+      return () => personalComputerActiveListeners.delete(listener);
+    },
   },
   machines: {
     joinHere: (hub, machineId) => ipcRenderer.invoke(IPC.machinesJoinHere, hub, machineId) as Promise<JoinHere>,
