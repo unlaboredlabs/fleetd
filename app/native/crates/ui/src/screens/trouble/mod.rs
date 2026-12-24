@@ -1,3 +1,5 @@
+pub mod explain;
+
 use rune::{Cx, El};
 
 /// What this screen keeps while it is open.
