@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+pub mod b64;
 pub mod calls;
+pub mod conn;
 pub mod http;
 pub mod json;
 pub mod model;
