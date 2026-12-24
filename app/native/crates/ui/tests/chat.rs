@@ -75,9 +75,7 @@ fn a_failed_message_goes_again_as_itself() {
     let (mut rt, sent) = window(failed());
     press(&mut rt, "again.native-1");
     let again = sent.try_iter().find_map(|c| match c {
-        Command::Send {
-            client_id, text, ..
-        } => Some((client_id, text)),
+        Command::Send { client_id, say, .. } => Some((client_id, say.text)),
         _ => None,
     });
     assert_eq!(again, Some(("native-1".into(), "here it is".into())));
@@ -422,4 +420,94 @@ fn a_report_the_words_link_has_its_card_once_the_list_has_it() {
     rt.frame(3.0);
     assert!(rt.presented(sweep).is_some());
     assert!(rt.presented(gone).is_none());
+}
+
+#[test]
+fn a_pull_request_in_a_bubble_opens_beside_the_chat() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        text: "https://github.com/acme/shop/pull/12".into(),
+        author: Author::Lead,
+        ..Message::default()
+    });
+    press(&mut rt, "say.m1.0");
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let pull = calls::pulls::Pull {
+        repo: "acme/shop".into(),
+        number: 12,
+    };
+    let open = calls::pulls::Ask::Open(Some((bot(), pull)), false);
+    let asked: Vec<_> = sent.try_iter().collect();
+    let asks = |c: &Command| matches!(c, Command::Ask(calls::Ask::Pulls(a)) if *a == open);
+    assert!(asked.iter().any(asks), "{asked:?}");
+}
+
+/// Whom and what the composer names goes with the words, and a name is one piece: Backspace takes all of it.
+#[test]
+fn a_name_is_picked_from_the_list_and_sent() {
+    use link::calls::names::{Ask, Heard, One, Skill};
+    use link::model::{Mention, Named};
+    use rune::Key;
+    let key = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+    };
+    let (mut rt, sent) = window(Message::default());
+    rt.state.features = vec!["chat_mentions".into()];
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(0.1);
+    let write = |rt: &mut Runtime<State>, words: &str| {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(0.1);
+    };
+    write(&mut rt, "@");
+    assert!(
+        sent.try_iter()
+            .any(|c| matches!(c, Command::Ask(calls::Ask::Names(Ask::Names(b))) if b == bot()))
+    );
+    let ada = Mention {
+        who: Named::Person("p1".into()),
+        name: "Ada Lovelace".into(),
+    };
+    let one = One {
+        is: ada.clone(),
+        picture: None,
+    };
+    let skill = Skill {
+        name: "tone".into(),
+        about: "How we write".into(),
+    };
+    rt.state
+        .apply(Event::Heard(calls::Heard::Names(Heard::Names(
+            bot(),
+            vec![one],
+        ))));
+    rt.state
+        .apply(Event::Heard(calls::Heard::Names(Heard::Skills(
+            bot(),
+            vec![skill],
+        ))));
+    key(&mut rt, Key::Enter);
+    write(&mut rt, "$to");
+    key(&mut rt, Key::Tab);
+    write(&mut rt, "please @lov");
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Enter);
+    rt.frame(0.1);
+    let say = sent.try_iter().find_map(|c| match c {
+        Command::Send { say, .. } => Some(say),
+        _ => None,
+    });
+    let say = say.unwrap();
+    assert_eq!(say.text, "@Ada Lovelace $tone please");
+    assert_eq!(
+        (say.mentions, say.skills),
+        (vec![ada], vec!["tone".to_string()])
+    );
 }

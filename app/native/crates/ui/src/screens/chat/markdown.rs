@@ -3,7 +3,10 @@
 use std::ops::Range;
 
 use link::calls::plan::refs;
+use link::model::{Mention, Named};
 use rune_markdown::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
+
+use super::names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -13,6 +16,9 @@ pub enum Mark {
     Code,
     /// What an agent's or an order's id is called; its link opens it.
     Name,
+    /// Someone the message names, or me.
+    Named,
+    Me,
 }
 
 /// One run of words with its marks and links, by bytes.
@@ -122,6 +128,22 @@ pub fn read(text: &str) -> Vec<Block> {
         | Options::ENABLE_AUTOLINKS;
     let mut events = Parser::new_ext(text, options).into_offset_iter();
     blocks(&mut events, None).0
+}
+
+/// A message of a chat: as [`read`], and "#9" and "PR #9" lead to that pull request of the bot's, as `#9`.
+pub fn said(text: &str) -> Vec<Block> {
+    let mut out = read(text);
+    if text.contains('#') {
+        out.iter_mut().for_each(|b| b.each(&mut Words::pulls));
+    }
+    out
+}
+
+/// Those the message names, as chips: a bot's leads to its chat.
+pub fn named(blocks: &mut [Block], all: &[Mention], me: &str) {
+    if !all.is_empty() {
+        blocks.iter_mut().for_each(|b| b.each(&mut |w| w.named(all, me)));
+    }
 }
 
 /// The blocks up to `end`, and a task's tick met on the way. Words outside a paragraph (a tight list's) make their own.
@@ -428,7 +450,66 @@ fn is_machine(t: &str) -> bool {
         && !HYPHENATED.contains(&t)
 }
 
+impl Block {
+    /// Each run of words in it, none of its code.
+    fn each(&mut self, run: &mut dyn FnMut(&mut Words)) {
+        match self {
+            Block::Para(w) | Block::Head(w) => run(w),
+            Block::List { items, .. } => {
+                items.iter_mut().flat_map(|i| &mut i.blocks).for_each(|b| b.each(run));
+            }
+            Block::Quote(inner) => inner.iter_mut().for_each(|b| b.each(run)),
+            Block::Table { head, rows, .. } => {
+                head.iter_mut().chain(rows.iter_mut().flatten()).for_each(run);
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
 impl Words {
+    /// Neither code nor a link.
+    fn bare(&self, range: &Range<usize>) -> bool {
+        let taken = |r: &Range<usize>| r.start < range.end && range.start < r.end;
+        let coded = self.marks.iter().any(|(r, m)| *m == Mark::Code && taken(r));
+        !coded && !self.links.iter().any(|(r, _)| taken(r))
+    }
+
+    fn named(&mut self, all: &[Mention], me: &str) {
+        for (at, i) in names::runs(&self.text, all) {
+            if !self.bare(&at) {
+                continue;
+            }
+            let who = &all[i].who;
+            let mark = if *who == Named::Person(me.into()) { Mark::Me } else { Mark::Named };
+            if let Named::Bot(_) = who {
+                self.links.push((at.clone(), names::id(who)));
+            }
+            self.marks.push((at, mark));
+        }
+    }
+
+    fn pulls(&mut self) {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for (at, _) in self.text.match_indices('#') {
+            let rest = &self.text[at + 1..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let whole = (1..=6).contains(&digits)
+                && !rest.starts_with('0')
+                && !rest[digits..].starts_with(word);
+            let free = |upto: usize| {
+                let before = self.text[..upto].chars().next_back();
+                !before.is_some_and(|c| word(c) || matches!(c, '/' | '&' | '#'))
+            };
+            let named = at.saturating_sub("PR ".len());
+            let from = if self.text[..at].ends_with("PR ") && free(named) { named } else { at };
+            let range = from..at + 1 + digits;
+            if whole && free(from) && self.bare(&range) {
+                self.links.push((range, self.text[at..at + 1 + digits].to_string()));
+            }
+        }
+    }
+
     fn trimmed(mut self) -> Self {
         let end = self.text.trim_end().len();
         self.text.truncate(end);
@@ -499,6 +580,21 @@ mod tests {
             panic!("{:?}", blocks[4])
         };
         assert_eq!(right, &[false, true]);
+    }
+
+    #[test]
+    fn a_pull_request_said_by_its_number_is_a_link() {
+        let links = |s: &str| {
+            let of = |(r, to): &(Range<usize>, String), w: &Words| (w.text[r.clone()].to_string(), to.clone());
+            let Block::Para(w) = said(s).remove(0) else {
+                panic!()
+            };
+            w.links.iter().map(|l| of(l, &w)).collect::<Vec<_>>()
+        };
+        let two = [("#230".into(), "#230".into()), ("PR #9".into(), "#9".into())];
+        assert_eq!(links("**#230** is up, 界 PR #9."), two);
+        assert_eq!(links("[see #4](https://x.dev)"), [("see #4".into(), "https://x.dev".into())]);
+        assert!(links("a#7 `#8` #0 #12ab #1234567 ##3 x/#5").is_empty());
     }
 
     #[test]
