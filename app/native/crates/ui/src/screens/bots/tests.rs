@@ -363,6 +363,41 @@ fn a_member_reads_it_all_and_changes_what_is_theirs() {
     assert_eq!(w.acts().len(), 1);
 }
 
+/// The bot's models stand first in their card, the search leads to it, and the rest of the card doesn't wait for them.
+#[test]
+fn a_bots_models_stand_over_how_many_agents_it_may_run() {
+    use link::calls::models::{Heard as Told, Picks};
+    use link::wire::Wire as _;
+    let mut w = window(Page::Bot);
+    let top = |w: &Window, key: &str| w.rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0[1];
+    assert!(top(&w, "agents.models") < top(&w, "agents.project"), "the card is there before they are read");
+    let picks = r#"{"leads":{"auto":true},"agents":{"auto":true},"bot":{},"autoLead":{"model":"claude-opus-5-6"},"models":[
+        {"company":"claude","id":"claude-opus-5-6","name":"Opus 5.6","efforts":["high"],"defaultEffort":"high"}]}"#;
+    let picks = Json::parse_str(picks).and_then(|json| Picks::wire(json)).expect("picks");
+    let told = Told::Picks(Some(id("shop")), Ok(picks.into()));
+    w.rt.update(|s, _| s.apply(Event::Heard(link::calls::Heard::Models(told))));
+    w.frames();
+    let rows = ["agents.models", "ai.leads.pick", "ai.agents.pick", "agents.project"].map(|key| top(&w, key));
+    assert!(rows.is_sorted(), "{rows:?}");
+}
+
+/// The search gives the keyboard to the choice that is on.
+#[test]
+fn a_choice_found_by_the_search_has_the_keyboard_at_the_chosen_one() {
+    let mut w = window(Page::Rules);
+    w.rt.update(|s, _| settings::show(s, Page::Bots));
+    w.frames();
+    w.rt.focus_by_role("searchbox", "Search settings");
+    w.types("ask me before");
+    w.press(Key::Enter);
+    w.rest();
+    let all = w.rt.elements();
+    let held = all.iter().find(|e| e.focused).and_then(|e| e.key.clone());
+    assert_eq!(held.as_deref(), Some("approvals.When unsure"));
+    w.press(Key::Right);
+    assert_eq!(w.acts(), [Act::Approvals(id("shop"), Asks::Ask)]);
+}
+
 #[test]
 fn offline_shows_what_was_read_last_and_changes_nothing() {
     let mut w = window(Page::Bot);

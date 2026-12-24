@@ -384,14 +384,14 @@ pub static PAGES: [Entry; 25] = [
     page(Page::Rules, "Rules & access", At::Bot, has_bot, bots::rules)
         .also(&["bot rules", "permissions"])
         .finds(&[
-            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]),
-            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]),
+            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]).choice(),
+            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]).choice(),
             find("projects.proof", "Check changes on screens before merge", &["proof", "qa", "test", "user steps", "clip", "try"]),
-            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]),
+            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]).choice(),
             find("projects.mcp", "Bot connections", &["what this bot uses", "this bot's connections"]),
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
-            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(cloud),
+            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(admin::sells),
         ]),
 ];
 

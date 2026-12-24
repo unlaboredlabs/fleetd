@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cursor, Cx, El, FocusGroupMove, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextEdit, TextStyle, Tx, TxHandler, col, el, row, text,
     text_input,
 };
 
@@ -761,19 +761,13 @@ pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
                 }
             })
     };
-    let values: Vec<T> = all.iter().map(|(it, _)| *it).collect();
     let out = row().gap(2.0).padding(2.0).radius(radius::MD);
     let out = out.fill(t.settings_fill).role("radiogroup").label(label);
     let out = out.key(key.to_string()).children(all.iter().map(one));
     let seat = all.iter().find(|(it, _)| *it == chosen);
     let seat = seat.map(|(_, words)| format!("{key}.{words}"));
-    out.focus_group()
-        .focus_group_active(seat.unwrap_or_default())
-        .on_focus_group_move(move |s: &mut S, to: FocusGroupMove, _: &mut Tx| {
-            if let Some(it) = values.get(to.index).filter(|it| **it != chosen) {
-                pick(s, *it);
-            }
-        })
+    // An arrow presses the one it goes to, as Rune does for every radio.
+    out.focus_group().focus_group_active(seat.unwrap_or_default())
 }
 
 /// What a page has read from the workspace. It stays when a later read fails or the link goes.
