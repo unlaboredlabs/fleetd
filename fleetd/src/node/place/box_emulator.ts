@@ -25,6 +25,7 @@ import type { Duplex } from "node:stream";
 import part from "../device/android_part.mjs" with { type: "text" };
 import {
   ADB_SERVER_PORT,
+  adbWrapperScript,
   AGENT_DEVICE_INTEGRITY,
   AGENT_DEVICE_SKILL_SHA256,
   AGENT_DEVICE_SKILL_URL,
@@ -224,6 +225,7 @@ export function toolsScript(): string {
     "fi",
     // The box image may already have the pinned package with an older wrapper.
     `printf %s ${shq(wrapperScript(ENTRY, boxSdk()))} > "$A/bin/agent-device.$$" && chmod 755 "$A/bin/agent-device.$$" && mv "$A/bin/agent-device.$$" "$A/bin/agent-device"`,
+    `printf %s ${shq(adbWrapperScript(boxSdk()))} > "$A/bin/adb.$$" && chmod 755 "$A/bin/adb.$$" && mv "$A/bin/adb.$$" "$A/bin/adb"`,
   );
   return `${lines.join("\n")}\n`;
 }
@@ -366,6 +368,31 @@ export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> 
   const timeoutSec = Math.max(900, Math.ceil(timing.upMs / 1000) + 60);
   const out = await runBootScript(box, script, timeoutSec, timing.upMs);
   return { reattached: out.includes("FLEETD_REATTACHED") };
+}
+
+/** What the phone reaches to show it has internet, by name and over TLS's port: the host Android's own check asks. */
+const REACHED = "www.google.com";
+/** How long the phone may take to get on the network once booted (a test's own). It joins its Wi-Fi 10 to 12 s after it
+ * resumes from the baked snapshot, which was saved before it had joined. */
+export const NETWORK_WAIT_MS = 30_000;
+
+/** Waits until the booted phone reaches the internet by name, at most `ms`: undefined once it does, else why not, in
+ * words that end a line. */
+export async function networkIn(box: Pick<Box, "run">, ms = NETWORK_WAIT_MS): Promise<string | undefined> {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  const inPhone = `ip -4 addr show wlan0 | grep -q inet || { echo "its Wi-Fi hasn't connected"; exit; }; said=$(nc -w 3 ${REACHED} 443 </dev/null 2>&1 >/dev/null) && echo FLEETD_ONLINE || echo "\${said:-${REACHED} doesn't answer}"`;
+  const script = [
+    // By the box's clock: the phone's own jumps from the snapshot's time to now meanwhile.
+    `end=$(( $(date +%s) + ${sec} ))`,
+    "while :; do",
+    `  said=$(timeout 6 ${shq(boxSdk().adb)} -s ${SERIAL} shell ${shq(inPhone)} 2>/dev/null | tr -d '\\r' | tail -n 1)`,
+    '  if [ "$said" = FLEETD_ONLINE ] || [ "$(date +%s)" -ge "$end" ]; then break; fi',
+    "  sleep 0.25",
+    "done",
+    'echo "${said:-the phone didn\'t answer adb}"',
+  ].join("\n");
+  const said = (await sh(box, script, sec + 15).catch((e: Error) => `it couldn't be checked: ${e.message}`)).trim().split("\n").at(-1) ?? "";
+  return said === "FLEETD_ONLINE" ? undefined : said || "it couldn't be checked";
 }
 
 /** Kills the emulator's process session, and the box's adb server. */

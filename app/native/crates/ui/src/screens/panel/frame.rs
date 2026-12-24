@@ -163,6 +163,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, body: El) -> El {
         .child(tabs)
         .child(col().key("panel.body").w_full().grow(1.0).min_h(0.0).child(body))
         .child(edge(s, look, width))
+        // A press on what takes no keys leaves them with the panel, so that Escape is its own then too.
+        .focusable(true)
+        .tab_index(-1)
+        .focus_on_press()
         .on_key(|s: &mut App, e: &KeyEvent, tx: &mut Tx| {
             if e.key != Key::Escape {
                 return false;

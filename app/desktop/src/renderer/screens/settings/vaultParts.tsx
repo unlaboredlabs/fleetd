@@ -4,10 +4,11 @@ import { Braces, CreditCard, KeyRound, KeySquare, MapPin } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import type { CallOutcome } from "../../../shared/hub";
 import { CallError } from "../../src/data/queries";
-import { useDataLayer } from "../../src/data/react";
+import { useData, useDataLayer } from "../../src/data/react";
+import { selectAgentMaps } from "../../src/data/selectors";
 import { errorText } from "./hub";
 import { useProjects } from "./parts";
-import { vaultErrorWords } from "./vaultModel";
+import { vaultErrorWords, type VaultNames } from "./vaultModel";
 
 /** The vault's reads, which a change of ours (or the hub's vault events) refetch. */
 export const VAULT_READS = ["vault_list", "vault_get", "vault_audit", "vault_status"] as const;
@@ -19,6 +20,14 @@ export const vaultError = (e: unknown): string => (e instanceof CallError ? (vau
 export function useProjectName(): (machineId: string, projectId: string) => string | undefined {
   const projects = useProjects();
   return (machineId, projectId) => projects?.find((p) => p.machineId === machineId && p.projectId === projectId)?.title;
+}
+
+/** The names the vault's words use in place of ids: a bot's, an open order's and an agent's titles, as this app has them. */
+export function useVaultNames(): VaultNames {
+  const project = useProjectName();
+  const orders = useData((st) => st.orders);
+  const agents = useData(selectAgentMaps);
+  return { project, order: (id) => orders?.[id]?.title, agent: (id) => agents?.byId.get(id)?.title };
 }
 
 export const KIND_ICON: Readonly<Record<string, ReactNode>> = {
