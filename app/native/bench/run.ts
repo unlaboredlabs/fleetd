@@ -36,7 +36,6 @@ const rounds = Number(values.rounds);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
 const fixture = path.join(scratch, "answers.json");
-await answers(fixture);
 
 const chat = { BENCH_CHAT: path.join(root, "bench/chat.txt") };
 const ours = (name: string, env: Record<string, string>, stream = false): Scene => ({
@@ -104,6 +103,8 @@ const times = async (n: number, run: () => Promise<Numbers>) => {
 };
 
 const linux = async (scene: Scene): Promise<Numbers> => {
+  // Made from a fixture that today's app writes when it is built, so only for a scene that shows it.
+  if (scene.live?.env["FLEETD_FIXTURE"] === fixture && !existsSync(fixture)) await answers(fixture);
   // The first start of all fills caches of the program's own (shaders, fonts), so it isn't counted.
   await probe(scene, ["start"]);
   const warm = await times(rounds, () => probe(scene, ["start"]));
