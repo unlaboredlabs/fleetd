@@ -405,8 +405,8 @@ fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
         el.fill(t.raised)
             .hover_fill(t.raised)
             .press(t.raised)
-            .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
+            .box_shadow(theme::ring(t.hairline))
     } else {
         el
     };
@@ -464,8 +464,8 @@ fn pin(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
             .fill(t.raised)
             .hover_fill(t.raised)
             .press(t.raised)
-            .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
+            .box_shadow(theme::ring(t.hairline))
             .opacity(if lift.over == Over::Unpin { 0.6 } else { 1.0 });
     }
     acts(el, b, p.at)
@@ -545,18 +545,12 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
         item("New section…", move |s, _| {
             section::new(s, new_id.clone(), &new_title)
         })
-        .icon(&icons::PLUS)
         .into(),
     );
     let (open, pin, hide) = (id.clone(), id.clone(), id.clone());
     let mut out = Vec::new();
     if s.screen != Screen::Chat || s.open.as_ref() != Some(id) {
-        out.push(
-            item("Open", move |s, _| s.open_chat(open.clone(), None))
-                .icon(&icons::MESSAGE_SQUARE)
-                .into(),
-        );
-        out.push(Item::Line);
+        out.push(item("Open", move |s, _| s.open_chat(open.clone(), None)).into());
     }
     let hidden = mine == HIDDEN;
     if !hidden {
@@ -568,25 +562,20 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
                     place::pin(s, &pin, usize::MAX);
                 }
             })
-            .icon(if pinned { &icons::PIN_OFF } else { &icons::PIN })
             .into(),
         );
-        out.push(submenu("Move to section", to).icon(&icons::FOLDER).into());
+        out.push(submenu("Move to section", to).into());
     }
     out.push(
         item(if hidden { "Unhide" } else { "Hide" }, move |s, _| {
             place::join(s, &hide, if hidden { BOTS } else { HIDDEN });
         })
-        .icon(if hidden { &icons::EYE } else { &icons::EYE_OFF })
         .into(),
     );
+    out.extend(crate::screens::newbot::manage::items(s, id));
     if chat::stoppable(s).is_some_and(|b| b.id == *id) {
         out.push(Item::Line);
-        out.push(
-            item(format!("Stop {title} and its agents"), |s, _| chat::stop(s))
-                .icon(&icons::SQUARE)
-                .into(),
-        );
+        out.push(item(format!("Stop {title} and its agents"), |s, _| chat::stop(s)).into());
     }
     out
 }

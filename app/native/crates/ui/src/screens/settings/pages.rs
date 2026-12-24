@@ -185,6 +185,14 @@ fn cloud_admin(s: &App) -> bool {
 fn own(s: &App) -> bool {
     !cloud(s)
 }
+/// The app is in one workspace alone.
+fn one(s: &App) -> bool {
+    s.workspaces.len() == 1
+}
+/// The workspace knows the person by a name.
+fn named(s: &App) -> bool {
+    !s.me.name.is_empty()
+}
 fn with_vault(s: &App) -> bool {
     s.features.iter().any(|f| f == "vault")
 }
@@ -214,11 +222,12 @@ pub static PAGES: [Entry; 24] = [
         .about("Your name, workspaces and devices")
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])
         .finds(&[
-            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]),
+            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
+            find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
+            find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Memory, "Memory", At::Index(Section::Personal), all, bots::memory)
         .about("How you work, as the leads remember it: yours alone")
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
