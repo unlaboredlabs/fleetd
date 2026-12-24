@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use link::model::{Conn, Trouble};
 use rune::{
-    Color, Cx, El, Icon, IntoPressHandler, Side, TextStyle, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, Cx, El, Icon, IntoPressHandler, Side, TextStyle, Tx, TxHandler, col, el, row, text,
 };
 
 use crate::State as App;
@@ -207,9 +207,10 @@ impl From<Card> for El {
         let t = card.t;
         let mut out = col()
             .w_full()
-            .pt(19.0)
-            .px(22.0)
-            .pb(12.0)
+            // Its edge takes no room of its own: a point more on each side is today's.
+            .pt(20.0)
+            .px(23.0)
+            .pb(13.0)
             .radius(radius::CARD)
             .fill(t.settings_card)
             .border(1.0, t.settings_card_edge)
@@ -569,6 +570,25 @@ pub fn words_button<S, M>(
     }
 }
 
+/// Small words in a line that open a page in the browser.
+pub fn web_link<S>(
+    cx: &Cx<S>,
+    key: impl Into<String>,
+    words: impl Into<String>,
+    to: impl Into<String>,
+) -> El {
+    let t = theme::of(cx);
+    let (words, to) = (words.into(), to.into());
+    let out = row().key(key.into()).role("link").label(words.clone()).focusable(true);
+    out.radius(radius::XS)
+        .focus_ring(2.0, 2.0, t.focus)
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(theme::sm()).color(t.link))
+        .on_press(move |tx: &mut Tx| {
+            let _ = tx.open_url(&to);
+        })
+}
+
 /// The plus at the end of a card's title.
 pub fn add_button<S, M>(
     cx: &Cx<S>,
@@ -603,9 +623,22 @@ pub(super) fn glyph_button<S, M>(
     enabled: bool,
     press: impl IntoPressHandler<M>,
 ) -> El {
+    let color = theme::of(cx).text;
+    glyph_in(cx, key, glyph, color, label, enabled, press)
+}
+
+pub(super) fn glyph_in<S, M>(
+    cx: &Cx<S>,
+    key: impl Into<String>,
+    glyph: &'static Icon,
+    color: rune::Color,
+    label: impl Into<String>,
+    enabled: bool,
+    press: impl IntoPressHandler<M>,
+) -> El {
     let t = theme::of(cx);
     let label = label.into();
-    let color = if enabled { t.text } else { t.faint };
+    let color = if enabled { color } else { t.faint };
     let out = row().center().size(28.0, 28.0).radius(radius::SM);
     let out = out.key(key.into()).role("button").focusable(true);
     let out = out.label(label.clone()).child(icon(glyph, 16.0, color));
