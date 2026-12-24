@@ -57,10 +57,13 @@ type SecretDeliver = Omit<LinkDeliver, "sink"> & { sink: string };
 
 const newId = () => `B${[...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
+/** Why a clean browser (`session_start` with `clean`) starts without the bot's saved sign-ins. */
+const CLEAN = "you asked for a clean browser";
+
 /** The node's log line for a session's sign-ins: what went in at its start, how a save went. Counts and reasons, never
  * a value or a site. */
 function signinsLog(sessionId: string, at: "start" | "save" | "end", fields: Record<string, unknown>): void {
-  const failed = fields.loaded === false || fields.saved === false;
+  const failed = (fields.loaded === false && fields.why !== CLEAN) || fields.saved === false;
   console.log(`${new Date().toISOString()} ${failed ? "WARN" : "INFO"} browser sign-ins ${JSON.stringify({ sessionId, at, ...fields })}`);
 }
 
@@ -76,6 +79,8 @@ type Open = {
   savedAt?: number;
   /** Why it started without them, when it did: its end says so too. */
   signinsOff?: string;
+  /** Its agent asked for one without them, which saves nothing back: whoever holds it next keeps it so. */
+  clean?: boolean;
   /** The bot's kept profile from before sign-ins were kept in the workspace, which its browser runs on, imported once
    * its last save lands. */
   legacy?: LegacyProfile;
@@ -224,6 +229,8 @@ export type BrowserSnapshot = {
   handle: ChromeHandle;
   owned: { sessions: string[]; targets: string[] };
   gen: number;
+  /** It was started clean: its next holder neither fetches the bot's sign-ins nor saves its own. */
+  clean?: boolean;
   /** The values filled into the agent session's browsers (Credentials `filledSince`). */
   filled: [string, string][];
   /** The secure inputs a person was asked for that the session waits on: each request and where it types; a value
@@ -470,8 +477,14 @@ export class BrowserBroker {
     return Promise.reject(noBrowserHere());
   }
 
-  /** The agent's `session_start`: a browser for its session, reported live to the hub. */
-  async open(thread: string, purpose: string, given?: [string, string][]): Promise<{ sessionId: string; cdp: string; startMs: number; signins: string }> {
+  /** The agent's `session_start`: a browser for its session, reported live to the hub. A `clean` one has none of the
+   * bot's saved sign-ins and saves none, for another account on a site the bot is signed in to; the answer says it is. */
+  async open(
+    thread: string,
+    purpose: string,
+    given?: [string, string][],
+    clean = false,
+  ): Promise<{ sessionId: string; cdp: string; startMs: number; signins: string; clean?: true }> {
     const secrets = given ?? this.pendingSecrets.get(thread);
     this.pendingSecrets.delete(thread);
     const started = performance.now();
@@ -493,8 +506,8 @@ export class BrowserBroker {
       // A hosted box's browser runs in the box, with nothing of this machine's: no pool, no egress.
       const inside = boxed?.box;
       // Start fetching saved sign-ins immediately; when no legacy profile can exist, overlap with browser launch.
-      const needLegacyCheck = this.owners.has(thread) && this.host.legacyProfile !== undefined;
-      const signinsPromise = this.fetchSignins(thread);
+      const needLegacyCheck = !clean && this.owners.has(thread) && this.host.legacyProfile !== undefined;
+      const signinsPromise: ReturnType<typeof this.fetchSignins> = clean ? Promise.resolve({ why: CLEAN }) : this.fetchSignins(thread);
       // Agent-browser's policy goes into its box alongside the launch: it needs nothing of the browser. Its failure
       // still fails the start, at the restore below.
       // Timed as it settles, not when the start gets to wait on it.
@@ -567,6 +580,7 @@ export class BrowserBroker {
         browser,
         purpose,
         gen: 0,
+        ...(clean ? { clean } : {}),
         ...(inside ? { box: inside } : here ? { box: here, here: true } : {}),
         ...(legacy ? { legacy } : {}),
         ...(egress ? { egress } : {}),
@@ -655,7 +669,7 @@ export class BrowserBroker {
       await this.report(session, "live");
       const startMs = since(started);
       this.timing({ startMs, ...timing }, thread);
-      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs, signins: signins.words };
+      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs, signins: signins.words, ...(clean ? { clean } : {}) };
     } finally {
       if (!this.sessions.has(thread)) await this.clearPolicy(thread);
       this.starting.delete(thread);
@@ -1086,7 +1100,7 @@ export class BrowserBroker {
     const call = frame.call as { op: string } & Record<string, unknown>;
     switch (call.op) {
       case "session_start":
-        return { op: "session_start", ...(await this.open(thread, String(call.purpose ?? "a browser session"))) };
+        return { op: "session_start", ...(await this.open(thread, String(call.purpose ?? "a browser session"), undefined, call.clean === true)) };
       case "session_end":
         return { op: "session_end", ...(await this.end(thread)) };
       case "browser_check": {
@@ -1408,6 +1422,7 @@ export class BrowserBroker {
       handle: open.browser.handle,
       owned: open.session.cdp.owned(),
       gen: open.gen,
+      ...(open.clean ? { clean: true } : {}),
       ...(open.egress ? { egress: open.egress.kept() } : {}),
       filled: this.credentials.filledSince(thread, 0) ?? [],
       waiting: [...this.waiting].filter(([key]) => key.startsWith(`${open.session.id}/`)).map(([, w]) => ({ ...w })),
@@ -1494,11 +1509,12 @@ export class BrowserBroker {
       box,
       ...(here ? { here: true } : {}),
       ...(egress ? { egress } : {}),
+      ...(snapshot.clean ? { clean: true, signinsOff: CLEAN } : {}),
     };
     if (snapshot.note) entry.note = snapshot.note;
     // Its browser has the bot's sign-ins already: what it holds of them is what its saves are measured against. A
-    // profile from before it ran on is imported by the next session that runs on it.
-    const { fetched } = await this.fetchSignins(thread);
+    // profile from before it ran on is imported by the next session that runs on it. A clean one has none, and stays so.
+    const { fetched } = snapshot.clean ? {} : await this.fetchSignins(thread);
     if (fetched) {
       const signins = await SessionSignins.adopt(browser.cdp, fetched).catch(() => undefined);
       if (signins) Object.assign(entry, { signins, savedAt: Date.now() });
