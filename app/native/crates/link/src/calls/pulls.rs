@@ -536,7 +536,10 @@ impl super::Area for Area {
                     Read::Agents(_, pull) => {
                         let mut out = take::<Agents>(answer).map(|all| all.agents);
                         if let Ok(all) = &mut out {
-                            all.retain(|a| a.pr.as_ref().is_some_and(|p| *p == pull));
+                            let over = |a: &Agent| {
+                                matches!(a.status.as_str(), "done" | "failed" | "cancelled")
+                            };
+                            all.retain(|a| a.pr.as_ref() == Some(&pull) && !over(a));
                         }
                         Heard::Agents(pull, out)
                     }
