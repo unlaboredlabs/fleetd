@@ -42,6 +42,23 @@ test("the paths that answer are its kinds", async () => {
   expect(all.asked.every((a) => a.key === undefined)).toBe(true);
 });
 
+test("a key under four characters is refused before any call, and a well-known placeholder is no key, exactly as written", async () => {
+  const open = start({ kinds: ["chat"], models: LISTED });
+  for (const key of ["Q7!", "a"]) expect(failed(await testConnection(open.address, key, undefined))).toEqual({ at: "key", why: "key", text: "An endpoint's key has at least 4 characters" });
+  expect(open.asked).toEqual([]);
+  expect(await testConnection(open.address, "ollama", undefined)).toMatchObject({ kinds: ["chat"], keyless: true });
+  expect(open.asked.every((a) => a.key === undefined)).toBe(true);
+  // One that asks for a key says why the typed word is none, whether its list is open or not.
+  for (const openList of [false, true]) {
+    const locked = start({ key: "test", openList, kinds: ["chat"], models: LISTED });
+    expect(failed(await testConnection(locked.address, "test", undefined))).toEqual({ at: "key", why: "key", text: `${host(locked)} asks for a key, and “test” is too common a word to be one here. Give the endpoint a longer key` });
+  }
+  const named = start({ key: "Ollama", kinds: ["chat"], models: LISTED });
+  const probe = await testConnection(named.address, "Ollama", undefined);
+  expect(probe).toMatchObject({ kinds: ["chat"] });
+  expect(probe).not.toHaveProperty("keyless");
+});
+
 test("an endpoint that takes its key in x-api-key, with its list open or not", async () => {
   for (const openList of [false, true]) {
     const s = start({ key: KEY, xApiKey: true, openList, kinds: ["messages"], models: LISTED });

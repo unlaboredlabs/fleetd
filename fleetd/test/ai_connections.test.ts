@@ -119,6 +119,47 @@ async function added(k: ReturnType<typeof rig>, name: string, on: Record<string,
   return { id, s, ref: (model: string) => `@${id}/${model}` };
 }
 
+test("a key under four characters is saved nowhere, at the Test or at the machine", async () => {
+  const k = rig();
+  const s = k.endpoint({ kinds: ["chat"], models: LISTED });
+  expect((await k.add("Acme", s.address, { sealed: k.sealed("Q7!") })).failure).toEqual({ at: "key", text: "An endpoint's key has at least 4 characters" });
+  expect((await k.get()).connections).toEqual([]);
+  const { home, box } = k.machines.get("lab-a")!;
+  const set = (value: string) => ({ sealed: k.sealed(value)[0]!.sealed, endpoint: s.address });
+  expect(() => applyConnectionKey(home, "abcd1234", set("Q7!"), box)).toThrow("An endpoint's key has at least 4 characters");
+  expect(connectionKey(home, "abcd1234")).toBeUndefined();
+  applyConnectionKey(home, "abcd1234", set("Q7!z"), box);
+  expect(connectionKey(home, "abcd1234")?.value).toBe("Q7!z");
+});
+
+test("a placeholder typed as the key is stored as none, and takes the place of a saved one", async () => {
+  const k = rig();
+  const keys = (id: string) => [...k.machines.values()].map((m) => connectionKey(m.home, id)?.value);
+  const open = k.endpoint({ kinds: ["chat"], models: LISTED });
+  const { connection } = await k.add("Mine", open.address, { sealed: k.sealed("ollama") });
+  expect(connection).toMatchObject({ hasKey: false, listed: 2 });
+  expect(connection!.missingOn).toBeUndefined();
+  expect(keys(connection!.id)).toEqual(MACHINES.map(() => undefined));
+  expect(open.asked.every((a) => a.key === undefined)).toBe(true);
+  // One whose real key is such a word is refused with the reason, and nothing is saved.
+  const locked = k.endpoint({ key: "test", kinds: ["chat"], models: LISTED });
+  expect(await k.add("Locked", locked.address, { sealed: k.sealed("test") })).toEqual({
+    failure: { at: "key", text: `${new URL(locked.address).host} asks for a key, and “test” is too common a word to be one here. Give the endpoint a longer key` },
+    next: "Nothing was saved.",
+  });
+  expect((await k.get()).connections.map((c) => c.name)).toEqual(["Mine"]);
+  // Any other word is a key: saved, and sent.
+  const named = k.endpoint({ key: "Test", kinds: ["chat"], models: LISTED });
+  const { connection: kept } = await k.add("Named", named.address, { sealed: k.sealed("Test") });
+  expect(kept).toMatchObject({ hasKey: true });
+  expect(keys(kept!.id)).toEqual(MACHINES.map(() => "Test"));
+  named.set.key = undefined;
+  const swapped = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: kept!.id, sealed: k.sealed("none") });
+  expect(swapped.failure).toBeUndefined();
+  expect(swapped.connection).toMatchObject({ hasKey: false });
+  expect(keys(kept!.id)).toEqual(MACHINES.map(() => undefined));
+});
+
 test.each([["chat"], ["responses"], ["messages"]] as const)("an endpoint that answers %s is added with its models, none of them on", async (kind) => {
   const k = rig();
   const s = k.endpoint({ key: KEY, kinds: [kind], models: LISTED });
@@ -390,7 +431,7 @@ test("a run's end is kept on its endpoint's own row, and the next good one clear
   run("thread.completed", "claude-opus-5-6");
   await k.call("ai_connection_test", { connectionId: bolt.id });
   expect(await problems()).toEqual([undefined, undefined]);
-  run("thread.failed", acme.ref(KIMI), { class: "invalid_request", message: `The model ${KIMI} does not exist` });
+  run("thread.failed", acme.ref(KIMI), { class: "invalid_request", message: `Acme doesn't know the model ${KIMI}: The model does not exist` });
   const [a, b] = (await k.get()).connections;
   expect(a!.models).toMatchObject([{ id: KIMI, enabled: true, gone: true }]);
   expect(b!.models[0]!.gone).toBeUndefined();

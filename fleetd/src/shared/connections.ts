@@ -28,6 +28,18 @@ export type KeyHeader = "bearer" | "x-api-key";
 export const keyHeaders = (key: string | undefined, header: KeyHeader): Record<string, string> =>
   key === undefined ? {} : header === "bearer" ? { authorization: `Bearer ${key}` } : { "x-api-key": key };
 
+/** What people type where an endpoint asks for no key. One counts as no key given: hiding such a word in all an
+ * endpoint answers would break the code and the tool calls an agent writes. So none of them can be a real key. */
+const NO_KEY = new Set(["ollama", "lm-studio", "none", "null", "empty", "EMPTY", "test", "dummy", "fake", "local", "placeholder", "no-key", "not-needed", "sk-no-key-required"]);
+const KEY_MIN = 4;
+
+/** Why `key` can't be an endpoint's; undefined when it can. A key fleetd takes is taken out of all the endpoint answers
+ * (node/runner/host/key_echo.ts), and a shorter one would take ordinary words with it. */
+export const keyProblem = (key: string): string | undefined => (key.length < KEY_MIN ? `An endpoint's key has at least ${KEY_MIN} characters` : undefined);
+
+/** The key that `typed` gives; undefined when it is only a stand-in for none, exactly as in `NO_KEY`. */
+export const keyGiven = (typed: string | undefined): string | undefined => (typed === undefined || NO_KEY.has(typed) ? undefined : typed);
+
 /** One model as an endpoint's list has it. An absent field: the list doesn't say. */
 export type ListedModel = {
   id: string;
@@ -59,6 +71,10 @@ export type SessionConnection = {
   keyHeader: KeyHeader;
   /** False: the endpoint takes no key, and the node holds none. */
   hasKey: boolean;
+  /** Set by fleetd cloud for a linked machine: where the machine's calls may go, checked at each one. `public`: only the
+   * public internet; `tailnet`: only the team's own tailnet, by its MagicDNS suffix, and only while the machine is on
+   * that one. Absent: wherever the address leads. Every node with CAP_OPENCODE obeys it. */
+  reach?: "public" | { tailnet: string };
   model: {
     /** The endpoint's own ID. */
     id: string;
@@ -91,7 +107,8 @@ export type ConnectionReply =
 
 /** What a test found. Its words never hold the key. */
 export type ConnectionProbe =
-  | { kinds: AiConnectionKind[]; keyHeader: KeyHeader; models: ListedModel[] }
+  /** `keyless`: the key it was given is only a stand-in for none (`keyGiven`), so there is none to save. */
+  | { kinds: AiConnectionKind[]; keyHeader: KeyHeader; models: ListedModel[]; keyless?: true }
   /** The address answers and lists no models: a test needs a model ID. */
   | { needsModel: true }
   | { failure: ProbeFailure };

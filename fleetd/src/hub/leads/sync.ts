@@ -8,12 +8,13 @@
 // - Orphan lead cleanup: stops displaced lead threads on machines that reconnect so at most one lead holds a bot.
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { FOLDER_COPY_PIECE } from "../../shared/folder_copy.ts";
 import { sameRemote } from "../../shared/git_host.ts";
 import { CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
 import { FOLDER_NOT_EMPTY, NOTHING_PUSHED, type RepoFacts } from "../../shared/sessions.ts";
-import { SESSION_COPY_PIECE } from "../../shared/session_copy.ts";
+import { isDatabase, SESSION_COPY_PIECE } from "../../shared/session_copy.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { ExecutorError, executors, newUuid, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../executor/index.ts";
@@ -122,7 +123,7 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** Pulls the masked Claude transcript of `thread` into the workspace's copy (`session_copy`). */
+/** Pulls the masked transcript (Claude's, or OpenCode's database) of `thread` into the workspace's copy (`session_copy`). */
 export async function syncLeadTranscript(hub: Hub, bot: ProjectRef, thread: ThreadRef): Promise<boolean> {
   if (!executors(hub).isConnected(thread.machineId) || !link(hub).can(thread.machineId, CAP_SESSION_COPY)) return false;
   const existing = hub.db.conn
@@ -264,16 +265,18 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
   }
 }
 
-/** Streams the workspace's saved masked transcript copy onto `targetMachine` for `sessionId` (`session_restore`). */
+/** Streams the workspace's saved masked transcript copy onto `targetMachine` for `sessionId` (`session_restore`), which
+ * starts on `model`; false when the copy is of a conversation that model's program doesn't read. */
 export async function restoreLeadTranscript(
   hub: Hub,
   bot: ProjectRef,
   targetMachine: MachineId,
   sessionId: string,
+  model: string,
 ): Promise<boolean> {
   if (!link(hub).can(targetMachine, CAP_SESSION_RESTORE)) return false;
   const bytes = readTranscriptCopy(hub, bot);
-  if (!bytes || bytes.length === 0) return false;
+  if (!bytes || bytes.length === 0 || isDatabase(bytes) !== isConnectionModel(model)) return false;
   for (let offset = 0; offset < bytes.length; offset += SESSION_COPY_PIECE) {
     const slice = bytes.subarray(offset, Math.min(offset + SESSION_COPY_PIECE, bytes.length));
     await executors(hub).call(

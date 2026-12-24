@@ -203,10 +203,11 @@ export function register(tools: Registry): void {
     if (stopped !== undefined) return stopped;
     free();
     const id = newConnectionId();
-    const [sealedOn, problems] = seals.length === 0 ? [[], []] : await relaySecret(hub, secretOf(id), seals, address, []);
-    if (seals.length > 0 && sealedOn.length === 0) throw new ToolError("failed", `No machine took the key. ${problems.join(" ")}`, "Start a machine, then add the endpoint again.");
+    const kept = (found as Passed).keyless ? [] : seals;
+    const [sealedOn, problems] = kept.length === 0 ? [[], []] : await relaySecret(hub, secretOf(id), kept, address, []);
+    if (kept.length > 0 && sealedOn.length === 0) throw new ToolError("failed", `No machine took the key. ${problems.join(" ")}`, "Start a machine, then add the endpoint again.");
     const at = now(hub);
-    const c = keep(hub, { id, name, address, kinds: [], keyHeader: "bearer", hasKey: seals.length > 0, sealedOn, testedAt: at, updatedAt: at }, found as Passed, model, by);
+    const c = keep(hub, { id, name, address, kinds: [], keyHeader: "bearer", hasKey: kept.length > 0, sealedOn, testedAt: at, updatedAt: at }, found as Passed, model, by);
     changed(hub, c, `Added the endpoint ${name}`);
     looksAgain(hub, c);
     return { connection: shown(hub, caller, c), next: [`${name} works. ${model === undefined ? "No model of it is on yet: switch on the ones to use." : `${model.id} is on.`}`, ...problems].join(" ") };
@@ -250,14 +251,15 @@ export function register(tools: Registry): void {
     const secret = secretOf(c.id);
     let sealedOn = still.sealedOn;
     let problems: string[] = [];
-    if (keeps || seals.length > 0) {
-      [sealedOn, problems] = await relaySecret(hub, secret, seals, address, still.sealedOn);
+    const kept = (found as Passed).keyless ? [] : seals;
+    if (keeps || kept.length > 0) {
+      [sealedOn, problems] = await relaySecret(hub, secret, kept, address, still.sealedOn);
       if (sealedOn.length === 0) throw new ToolError("failed", `No machine took it. ${problems.join(" ")}`, "Save it again with a machine online.");
     } else {
       await forgetSecret(hub, secret, still.sealedOn.map((x) => x.machineId), `the key of ${c.name}`);
       sealedOn = [];
     }
-    const next = keep(hub, { ...still, name, address, hasKey: keeps || seals.length > 0, sealedOn }, found as Passed, model, by);
+    const next = keep(hub, { ...still, name, address, hasKey: keeps || kept.length > 0, sealedOn }, found as Passed, model, by);
     changed(hub, next, `Changed the endpoint ${name}`);
     looksAgain(hub, next);
     return { connection: shown(hub, caller, next), next: [`${name} works.`, ...problems].join(" ") };
