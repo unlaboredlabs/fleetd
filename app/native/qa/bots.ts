@@ -95,12 +95,63 @@ const steps: Record<string, [fixture: string, (at: Drive) => Promise<void>]> = {
       await snap("rules-forget");
     },
   ],
+  memory: [
+    "bots",
+    async (at) => {
+      const { app, snap } = at;
+      await page(at, "BotMemory");
+      await app.at("memory-held");
+      await snap("memory");
+      await app.into("topic.deploys");
+      await snap("memory-entries");
+      await app.into("change.m30");
+      await app.tap("change.m30.fold");
+      await snap("memory-changes");
+      await app.into("builtin-prompts");
+      await snap("memory-foot");
+    },
+  ],
+  topic: [
+    "bots",
+    async (at) => {
+      const { app, snap } = at;
+      await page(at, "BotMemory");
+      await app.into("memory");
+      await app.tap("line.MEMORY.md.1.- No npm here: use pnpm..edit");
+      await app.at("words.MEMORY.md.- No npm here: use pnpm.");
+      await snap("memory-edit");
+      await app.key("Escape");
+      await app.tap("text.MEMORY.md.open");
+      await app.at("text.MEMORY.md");
+      await snap("memory-text");
+      await app.tap("text.MEMORY.md.open");
+      await app.into("topic.deploys");
+      await app.tap("topic.deploys");
+      await app.at("text.deploys.md.open");
+      await snap("memory-topic");
+    },
+  ],
+  mine: [
+    "bots",
+    async ({ app, snap }) => {
+      await app.tap("page.Memory");
+      await app.at("import-memory");
+      await snap("mine");
+      await app.into("import.open");
+      await app.tap("import.open");
+      await app.into("import.answer");
+      await snap("mine-import");
+    },
+  ],
   member: [
     "bots-member",
     async (at) => {
       await page(at, "Rules");
       await at.app.at("projects.merges");
       await at.snap("member-rules");
+      await at.app.tap("page.BotMemory");
+      await at.app.at("memory-held");
+      await at.snap("member-memory");
     },
   ],
 };

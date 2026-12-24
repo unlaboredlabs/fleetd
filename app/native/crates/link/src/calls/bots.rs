@@ -136,7 +136,7 @@ pub enum There {
 }
 
 /// A bot's file, or the person's own; its topic, or none for the first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct File {
     pub bot: Option<BotId>,
     pub topic: Option<String>,
@@ -194,6 +194,8 @@ pub enum Done {
     /// Or why it doesn't run.
     Cleaning(Option<String>),
     Imported(Imported),
+    /// Nothing was imported: that is a bot's work, and there is none yet.
+    NoBot,
     Prompt(Saved),
 }
 
@@ -426,6 +428,7 @@ impl super::Area for Area {
                     (Act::AddRepo(..), Err(e)) if e.reason.as_deref() == Some("same_repo_there") => {
                         Ok(Done::There(folder(&e.message).into()))
                     }
+                    (Act::Import(_), Err(e)) if e.reason.as_deref() == Some("no_project") => Ok(Done::NoBot),
                     (_, Err(e)) => Err(e.into()),
                     (_, Ok(json)) => done(&act, json).ok_or_else(|| unread().into()),
                 };
@@ -753,17 +756,13 @@ fn held(desk: &mut dyn Desk<Area>, act: Act, at: usize) {
 fn changed(now: &Memory, file: &File, change: &Change) -> Result<Option<String>, Trouble> {
     let name = file.name();
     let gone = |message: String| Trouble { code: "changed".into(), message, fix: None };
-    let mut files = now.files.iter();
-    let it = match (&file.bot, &file.topic) {
-        (None, _) => Some(&now.you),
-        (Some(_), topic) => files.find(|f| f.topic == *topic),
+    let mut files = if file.bot.is_some() { now.files.iter() } else { now.yours.iter() };
+    let it = match file {
+        File { bot: None, topic: None } => Some(&now.you),
+        File { topic, .. } => files.find(|f| f.topic == *topic),
     };
-    // A bot's first file isn't there before its first entry.
-    let text = match (it, &file.topic) {
-        (Some(it), _) => it.text.as_str(),
-        (None, None) => "",
-        (None, Some(_)) => return Err(gone(format!("{name} is gone: the lead moved or cut it."))),
-    };
+    // A file isn't there before its first entry, nor after its last.
+    let text = it.map_or("", |it| it.text.as_str());
     let new = match change {
         Change::Line { at, raw, text: to } => memory::with(text, *at, raw, to.as_deref())
             .ok_or_else(|| {

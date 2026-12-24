@@ -61,12 +61,56 @@ const steps: Record<string, [fixture: string, Step]> = {
       await snap("rules-foot");
     },
   ],
+  memory: [
+    "bots",
+    async (page, snap) => {
+      await go(page, `#/settings/bot-memory?for=${of}`);
+      await page.getByText("Waiting for an admin", { exact: true }).first().waitFor();
+      await snap("memory");
+      await into(page, "Public repo: nothing private in PRs or docs.");
+      await snap("memory-entries");
+      const tidied = page.getByRole("button", { name: /Memory tidied/ }).first();
+      await tidied.scrollIntoViewIfNeeded();
+      await tidied.click();
+      await snap("memory-changes");
+      await into(page, "Built-in prompts");
+      await snap("memory-foot");
+    },
+  ],
+  topic: [
+    "bots",
+    async (page, snap) => {
+      await go(page, `#/settings/bot-memory?for=${of}`);
+      await page.getByRole("button", { name: /^Edit “No npm here/ }).first().click();
+      await snap("memory-edit");
+      await page.keyboard.press("Escape");
+      await page.getByText("Edit as text", { exact: true }).first().click();
+      await snap("memory-text");
+      await page.getByText("Show entries", { exact: true }).first().click();
+      await page.getByText("deploys", { exact: true }).last().click();
+      await snap("memory-topic");
+    },
+  ],
+  mine: [
+    "bots",
+    async (page, snap) => {
+      await go(page, "#/settings/your-memory");
+      await page.getByText("Import from another assistant").first().waitFor();
+      await snap("mine");
+      await page.getByText("Import…", { exact: true }).first().click();
+      await into(page, "Add to Memory");
+      await snap("mine-import");
+    },
+  ],
   member: [
     "bots-member",
     async (page, snap) => {
       await go(page, `#/settings/rules?for=${of}`);
       await page.getByText("Only admins can change this.").first().waitFor();
       await snap("member-rules");
+      await go(page, `#/settings/bot-memory?for=${of}`);
+      await page.getByText("Waiting for an admin", { exact: true }).first().waitFor();
+      await snap("member-memory");
     },
   ],
 };
