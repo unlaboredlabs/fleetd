@@ -5,7 +5,7 @@ use link::model::BotId;
 use rune::{Align, Cx, El, SurfaceFit, Tx, col, el, row as line, text};
 
 use super::model::{self, Stands};
-use super::wall::{digits, rim, tone};
+use super::wall::{rim, tone};
 use super::{act, now};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
@@ -13,7 +13,7 @@ use crate::icons;
 use crate::kit::{self, button, icon_button};
 use crate::theme::{self, QUICK, Weight, radius};
 
-/// What a bot has open or on its way, those that ask first; nothing without any. The ended ones are `row`s 
+/// What a bot has open or on its way, those that ask first; nothing without any. The ended ones are `row`s
 /// folded under them.
 pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let t = theme::of(cx);
@@ -26,29 +26,19 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
     if live.is_empty() && waits.is_empty() && split.recent.is_empty() && !new {
         return None;
     }
-    let count = (live.len() + waits.len()).to_string();
+    let count = live.len() + waits.len();
     let all = |s: &mut App, tx: &mut Tx| {
         tx.instant();
         super::all(s);
     };
-    let head = line()
-        .w_full()
-        .h(28.0)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .child(text("Screens").font(theme::xs().medium()).color(t.quiet).role("heading"))
-        .child(text(count).font(digits(theme::xs())).color(t.faint))
-        .child(el().grow(1.0))
-        .child(
-            icon_button(cx, "screens.all", &icons::LAYOUT_GRID, "All screens", 24.0, all)
-                .help("All screens: every bot’s, side by side"),
-        )
-        .children(new.then(|| {
-            let new = |s: &mut App, _: &mut Tx| super::new::open(s);
-            icon_button(cx, "screens.new", &icons::PLUS, "New screen", 24.0, new)
-                .help("New screen: a browser or a device of your own, for this bot")
-        }));
+    let every = icon_button(cx, "screens.all", &icons::LAYOUT_GRID, "All screens", 24.0, all)
+        .help("All screens: every bot’s, side by side");
+    let own = new.then(|| {
+        let new = |s: &mut App, _: &mut Tx| super::new::open(s);
+        icon_button(cx, "screens.new", &icons::PLUS, "New screen", 24.0, new)
+            .help("New screen: a browser or a device of your own, for this bot")
+    });
+    let head = kit::group(t, "Screens", count, Some(line().gap(8.0).child(every).children(own)));
     let waits: Vec<_> = waits.iter().map(|w| wait(s, cx, w)).collect();
     let rows: Vec<_> = live.into_iter().map(|x| row(s, cx, x)).collect();
     let ended = split.recent.len();
