@@ -592,6 +592,10 @@ export const REQUESTS = {
   [IPC.appTheme]: z.tuple([z.enum(["system", "light", "dark"])]),
   [IPC.appMenuState]: z.tuple([MenuState]),
   [IPC.appLinkHandler]: z.tuple([LinkHandlerClaim.nullable()]),
+  [IPC.appMetrics]: z.tuple([HubId, z.union([
+    z.null(), z.enum(["account_connected", "approval_answered"]),
+    z.strictObject({ key: z.string().max(128), screen: z.string().max(32) }),
+  ])]),
   [IPC.appPresence]: z.tuple([z.boolean().nullable()]),
   [IPC.appLog]: z.tuple([ErrorReport]),
   [IPC.appReportProblem]: z.tuple([z.string().max(20_000).nullable()]),

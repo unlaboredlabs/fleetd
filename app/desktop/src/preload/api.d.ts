@@ -1,3 +1,4 @@
+import type { MetricsAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";
@@ -401,6 +402,7 @@ export interface FleetdApi {
      * whether there was input. Null only reads; a boolean turns it on or off. On by default.
      */
     presence(on: boolean | null): Promise<boolean>;
+    metrics?(hub: HubId, action: MetricsAction): void;
     /** The menu commands enabled now; main greys out the other menu items. */
     setMenuState(enabled: ReadonlyArray<MenuCommand>): Promise<void>;
     /** Logs an error the page caught to the app log (main scrubs it). Never rejects. */

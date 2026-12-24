@@ -198,6 +198,11 @@ pub fn hold(now: f64) {
     STAGE.with_borrow_mut(|s| s.held_until = now + HOLD);
 }
 
+/// Someone types.
+pub(crate) fn held(now: f64) -> bool {
+    STAGE.with_borrow(|s| now < s.held_until)
+}
+
 /// Moves the faces that are due, and asks to be called again when the next one is.
 pub fn tick(now: f64, tx: &mut Tx) {
     if let Some(due) = STAGE.with_borrow_mut(|s| s.tick(now)) {
