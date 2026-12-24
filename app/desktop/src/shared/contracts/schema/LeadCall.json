@@ -5017,7 +5017,7 @@
       "type": "object"
     },
     "VaultShareCall": {
-      "description": "`vault_share` (leads only): which other bots of the workspace use one of its own bot's variables. `bots`\n(titles or bot ids) gain it, or lose it with `unshare`; `all` is every bot. Never a value. Answers `name` and\n`usedBy` (\"all\" or the bots).",
+      "description": "`vault_share` (leads only): which other bots of the workspace use one of its own bot's variables. `bots`\n(titles or bot ids) gain it, or lose it with `unshare`; `all` is every bot. Never a value. Answers `name` and\n`usedBy` (\"all\" or the bots). Or which of its own bot's agents get a secret variable: `ordersOnly` keeps it for\nthe orders that name it, `workstreamId` names it for one open order. Answers `name` and `orders`.",
       "properties": {
         "all": {
           "description": "Every bot of the workspace, instead of `bots`.",
@@ -5036,9 +5036,17 @@
         "name": {
           "$ref": "defs.json#/$defs/EnvName"
         },
+        "ordersOnly": {
+          "description": "true: its own bot's secret variable is kept for the orders that name it from now on. A lead never sets it\nback: a person does, in the bot's Vault.",
+          "type": "boolean"
+        },
         "unshare": {
           "description": "Stop sharing it with `bots` (or with every bot, with `all`).",
           "type": "boolean"
+        },
+        "workstreamId": {
+          "$ref": "defs.json#/$defs/WorkstreamId",
+          "description": "One of its bot's open orders names the variable: that order's agents get it until it closes."
         }
       },
       "required": [

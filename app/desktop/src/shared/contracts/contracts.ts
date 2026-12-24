@@ -13223,6 +13223,9 @@ export type KnownVaultAuditAction =
   | "restore"
   | "share"
   | "unshare"
+  | "kept_for_orders"
+  | "for_every_agent"
+  | "named_for_order"
   | "import"
   | "rotate"
   | "unlock"
@@ -13553,6 +13556,11 @@ export type VaultMeta = {
   /** A secret variable's fingerprint, the same as the node reports for it. */
   fingerprint?: SecretFingerprint;
   last4?: CardLast4;
+  /**
+   * A bot's secret variable kept for the orders that name it: the open orders that name it, [] while none does. Only
+   * those orders' agents get it. Absent: every agent of its bots gets it.
+   */
+  orders?: WorkstreamId[];
   /** An env variable that is never shown in a list (it may be revealed). */
   secret?: boolean;
   sink?: VaultEnvSink;
@@ -13648,6 +13656,11 @@ export type VaultSaveInput = {
   /** A variable's project. */
   machineId?: MachineId;
   projectId?: ProjectId;
+  /**
+   * A bot's secret variable: which of its agents get it. `all`: every agent. `orders`: only the agents of the orders
+   * that name it (a lead names them, `vault_share`). Absent: unchanged, and every agent for a new one.
+   */
+  reach?: "all" | "orders";
   /**
    * A new variable's: `project` or `order`. A new login, card or address names none: it goes in the team
    * vault (`person` or `hub` there is an older app's, refused with `vault_update_app`).
