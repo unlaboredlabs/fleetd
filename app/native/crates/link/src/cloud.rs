@@ -248,7 +248,7 @@ const NOT_HERE: (&str, &str) = (
     "This address is fleetd's, for the sign-in's answer only.",
 );
 
-fn page(to: &mut TcpStream, status: &str, (title, line): (&str, &str)) {
+pub(crate) fn page(to: &mut TcpStream, status: &str, (title, line): (&str, &str)) {
     let html = include_str!("landing.html")
         .replace("{title}", &html(title))
         .replace("{line}", &html(line));
@@ -263,7 +263,7 @@ fn page(to: &mut TcpStream, status: &str, (title, line): (&str, &str)) {
     let _ = to.read(&mut [0; 1024]);
 }
 
-fn html(text: &str) -> String {
+pub(crate) fn html(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '&' | '<' | '>' | '"' | '\'' => format!("&#{};", c as u32),
@@ -317,7 +317,7 @@ impl Door {
 }
 
 /// `None` when the system has no random numbers to give: then there is no sign-in either.
-fn random<const N: usize>() -> Option<String> {
+pub(crate) fn random<const N: usize>() -> Option<String> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; N];
     ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
@@ -325,7 +325,7 @@ fn random<const N: usize>() -> Option<String> {
 }
 
 /// PKCE's challenge to a verifier (RFC 7636, S256).
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     b64::url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 
