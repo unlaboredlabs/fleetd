@@ -996,6 +996,22 @@ test("a provider silent on two PRs since its last report is gone: the PR merges 
   expect(k.gh.calls.flat().filter((a) => a.includes(`reviewed; ${said}`))).toHaveLength(1);
 });
 
+for (const late of ["failure", "failed read"]) test(`a ${late} on the head while the other commits are read for the last time keeps a PR whose provider was gone from merging on its review alone`, async () => {
+  const k = vercel(60);
+  const [start, before, head, other] = [k.clock.ms, k.gh.provider!, k.gh.headOf("fleetd/T6-x")!, k.gh.headOf("fleetd/T5-x")!];
+  // PR 5's silent head is read afresh for the merge, once PR 6's has had its 15 minutes.
+  let read = false;
+  k.gh.provider = (sha) => {
+    read ||= sha === other && k.clock.ms >= start + 15 * MINUTE;
+    if (sha !== head || !read) return before(sha);
+    if (late === "failure") return [["Vercel", "failure", k.clock.ms]];
+    throw new Error("GitHub gave no answer");
+  };
+  expect(await run6(k)).toEqual([]);
+  expect(read).toBe(true);
+  expect(k.gh.calls.flat().filter((a) => a.includes("reviewed;"))).toEqual([]);
+});
+
 for (const silent of [undefined, 60]) test(`a provider that is only late is waited for: silent on ${silent ? "another PR's head" : "no other head"}, and on the PR's for ten minutes`, async () => {
   const k = vercel(silent, 10 * MINUTE);
   const start = k.clock.ms;
