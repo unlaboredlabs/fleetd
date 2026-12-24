@@ -1017,6 +1017,7 @@ impl Space {
                     let turn = self.turns.entry(s.bot.clone()).or_default();
                     turn.moved = s.moved;
                     turn.blocked.clone_from(&blocked);
+                    turn.warning = s.warning;
                     self.turned = true;
                     if let Some(row) = self.row(&s.bot) {
                         row.running = s.running;

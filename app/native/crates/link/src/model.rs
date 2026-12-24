@@ -119,6 +119,8 @@ pub struct Turn {
     pub held: Option<(String, String)>,
     /// Why it can't start now, as the hub's status has it.
     pub blocked: Option<String>,
+    /// What stops nothing but is worth knowing: a check red on main.
+    pub warning: Option<String>,
     /// It runs on fleetd's computers while its own machine is away.
     pub moved: bool,
 }

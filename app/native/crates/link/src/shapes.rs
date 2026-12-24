@@ -153,6 +153,7 @@ wire! {
         running "agentsRunning": u32,
         state "state": String,
         reason "blockedReason": Option<String>,
+        warning "warning": Option<String>,
         moved "leadMoved": bool,
     }
     Status = "StatusGetOutput" { rows "rows": Vec<StatusRow>, row "row": Option<StatusRow> }

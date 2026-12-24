@@ -28,6 +28,12 @@ mod todo;
 
 use parts::Look;
 
+/// Shows only what agents wrote to each other in the open bot's history.
+pub fn messages(s: &mut App) {
+    s.screens.plan.settled = false;
+    feed::pick(s, Some(Kind::Messages));
+}
+
 #[derive(Default)]
 pub struct State {
     bots: HashMap<BotId, Held>,
@@ -151,7 +157,7 @@ fn can(s: &App, feature: &str) -> bool {
 }
 
 /// Whether this hub keeps what agents write each other.
-fn has_letters(s: &App) -> bool {
+pub fn has_letters(s: &App) -> bool {
     can(s, "agent_messages")
 }
 
@@ -180,9 +186,15 @@ fn wanted(s: &App) -> Option<Show> {
 }
 
 impl Part for State {
+    fn bot(s: &mut App) {
+        // Its rows have the keys of the last one's.
+        s.screens.plan.version += 1;
+    }
+
     fn tab(s: &mut App, tab: Option<Tab>) {
         let plan = &mut s.screens.plan;
-        if plan.tab != tab {
+        // Not as History comes: what opened it may have asked for the decisions.
+        if tab != Some(Tab::History) {
             plan.settled = false;
         }
         plan.tab = tab;

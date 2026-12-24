@@ -81,6 +81,14 @@ pub fn answers(s: &State, name: &str) -> Vec<Heard> {
                 let items = WorkIn::wire(got).expect("work").items;
                 out.push(Heard::Also(bot, Ok(items)));
             }
+            "orders_board" => {
+                let board = agents::BoardIn::wire(got).expect("the board");
+                out.push(Heard::Orders(s.open.clone().expect("a bot"), board.orders));
+            }
+            "agent_messages" if call.get("input").and_then(|i| i.get("taskId")).is_none() => {
+                let total = got.get("total").and_then(Json::u64).unwrap_or(0);
+                out.push(Heard::Letters(s.open.clone().expect("a bot"), total));
+            }
             "order_get" => {
                 let page = agents::OrderPage::wire(got).expect("an order");
                 out.push(Heard::Order(asked("workstreamId"), Ok(Box::new(page))));
