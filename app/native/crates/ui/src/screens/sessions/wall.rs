@@ -225,7 +225,10 @@ enum Says {
 impl Look<'_> {
     fn open(&self, x: &Session) -> impl Fn(&mut App, &mut Tx) + 'static {
         let (bot, id) = (x.bot.clone(), x.id.clone());
-        move |s: &mut App, _: &mut Tx| show(s, &bot, &id)
+        move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            show(s, &bot, &id);
+        }
     }
 
     fn bot(&self, x: &Session) -> &str {

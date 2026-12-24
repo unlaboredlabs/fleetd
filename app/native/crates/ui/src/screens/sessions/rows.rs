@@ -27,9 +27,9 @@ pub fn group(s: &App, cx: &mut Cx<App>) -> Option<El> {
         return None;
     }
     let count = (live.len() + waits.len()).to_string();
-    let all = |s: &mut App, _: &mut Tx| {
-        s.screens.sessions.open = None;
-        s.turn(super::Screen::Sessions);
+    let all = |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        super::all(s);
     };
     let head = line()
         .w_full()
@@ -95,6 +95,9 @@ pub fn row(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
         (_, _, Some(at)) if !live => {
             text(format!("{} · {}", stands.word(), model::ago(now - at.0))).font(theme::xs()).color(t.quiet)
         }
+        _ if super::own::out(s) && me.shown().is_some_and(|o| o.id == x.id) => {
+            text(format!("{} · in its own window", stands.word())).font(theme::xs()).color(tone(t, stands))
+        }
         _ => text(stands.word()).font(theme::xs()).color(tone(t, stands)),
     };
     let picture = small(s, cx, x, (64.0, 40.0)).filter(|_| live);
@@ -124,7 +127,7 @@ pub fn row(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
         .hover_fill(t.hover)
         .hover_motion(QUICK, QUICK)
         .cursor(rune::Cursor::Pointer)
-        .on_press(move |s: &mut App, _: &mut Tx| s.screens.sessions.open(&bot, &id, true))
+        .on_press(move |s: &mut App, _: &mut Tx| s.screens.sessions.open(&bot, &id, super::Where::Beside))
         .child(
             col().grow(1.0).min_w(0.0).gap(3.0).child(
                 line()

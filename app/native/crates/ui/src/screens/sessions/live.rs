@@ -15,13 +15,13 @@ use super::model::{self, Stands};
 use super::phone::{self, Zoom};
 use super::replay;
 use super::wall::{self, digits, kind_icon, said, state};
-use super::{act, now};
+use super::{Where, act, files, now, own};
 use crate::State as App;
 use crate::commands::{self, Command};
 use crate::glyph::Glyph;
 use crate::icons::{self, icon};
 use crate::kit::{Kind, button, icon_button};
-use crate::screens::Screen;
+use crate::screens::{Place, Screen};
 use crate::theme::{self, Theme, Weight, radius};
 
 const TOP: f32 = 48.0;
@@ -125,21 +125,21 @@ pub(super) fn own(s: &App) -> Option<&Session> {
     shown.filter(|x| Stands::of(x).is_live() && x.opened_by.is_some())
 }
 
-pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
+pub(super) fn view(s: &App, cx: &mut Cx<App>, at: Where) -> El {
     let me = &s.screens.sessions;
     let page = col().w_full().h_full();
     let Some(x) = me.shown() else {
         let read = me.open.as_ref().is_some_and(|o| me.lists.contains_key(&o.bot));
         let failed = me.open.as_ref().and_then(|o| me.failed.get(&o.bot)).filter(|_| !read);
-        let page = page.child(head(s, cx, beside, Vec::new()));
+        let page = page.child(head(s, cx, at, Vec::new()));
         return match failed {
             Some(why) => page.child(said(cx, Glyph::Failed, "Couldn’t read this screen", wall::reason(why))),
             None if read => page.child(missing(cx)),
             None => page,
         };
     };
-    let words = title(s, cx, x, beside);
-    let page = page.child(head(s, cx, beside, words));
+    let words = title(s, cx, x, at);
+    let page = page.child(head(s, cx, at, words));
     let stands = Stands::of(x);
     let mut body = col().w_full().grow(1.0).min_h(0.0).padding(PAD).gap(12.0);
     let mut over = 0.0;
@@ -151,12 +151,13 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
         over = 64.0;
     }
     // Known once it was laid out; until then as large as it will nearly be.
-    let (w, h) = (place(s, cx, beside), cx.window_size().1);
-    let top = if beside { HEAD } else { TOP };
+    let (w, h) = (place(s, cx, at), cx.window_size().1);
+    let top = if at == Where::Beside { HEAD } else { TOP };
     let counts = gauge::on(s) && gauge::can(s);
     let under = (counts && w <= gauge::NARROW).then(|| ((h - top) * 0.38).floor());
     let side = if counts && under.is_none() { gauge::WIDE } else { 0.0 };
-    let less = (2.0 * PAD + side, top + 2.0 * PAD + over + under.unwrap_or_default());
+    let files = if counts { 0.0 } else { files::high(s, x) };
+    let less = (2.0 * PAD + side, top + 2.0 * PAD + over + files + under.unwrap_or_default());
     let less = me.here.chrome.unwrap_or(less);
     let room = ((w - less.0).max(160.0), (h - less.1).max(120.0));
     let stage = col()
@@ -182,7 +183,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
     let place = me.here.placing.then(|| phone::location(s, cx, x)).into_iter().flatten();
     let body = body.child(stage);
     if !counts {
-        return page.child(body).children(place);
+        return page.child(body).children(files::view(s, cx, x)).children(place);
     }
     let gauge = gauge::view(s, cx, x, me.here.wide.get() * cx.env().scale, under);
     let whole = if under.is_some() { col() } else { row() };
@@ -191,7 +192,12 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>, beside: bool) -> El {
 }
 
 fn missing(cx: &mut Cx<App>) -> El {
-    let all = |s: &mut App, _: &mut Tx| s.screens.sessions.open = None;
+    let all = |s: &mut App, tx: &mut Tx| {
+        if own::out(s) {
+            tx.close_window();
+        }
+        s.screens.sessions.open = None;
+    };
     said(
         cx,
         Glyph::Queued,
@@ -202,9 +208,10 @@ fn missing(cx: &mut Cx<App>) -> El {
 }
 
 /// The bar over it: back, then what `title` made.
-fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
+fn head(s: &App, cx: &mut Cx<App>, at: Where, words: Vec<El>) -> El {
     let t = theme::of(cx);
-    let shut = (s.shell.closed && !beside).then(|| {
+    let beside = at == Where::Beside;
+    let shut = (s.shell.closed && at == Where::Page).then(|| {
         let open = |s: &mut App, _: &mut Tx| s.shell.closed = false;
         icon_button(cx, "sidebar.show", &icons::PANEL_LEFT, "Show the sidebar", 32.0, open).help("Show the sidebar")
     });
@@ -214,13 +221,21 @@ fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
         false if chat => "Back to the chat",
         false => "All screens",
     };
-    let back = move |s: &mut App, _: &mut Tx| {
+    let back = move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
         s.screens.sessions.open = None;
         if chat {
             s.turn(Screen::Chat);
         }
     };
-    let left = if s.shell.closed && !beside { cx.chrome_insets().leading.max(8.0) } else { 8.0 };
+    let left = match at {
+        Where::Page if s.shell.closed => cx.chrome_insets().leading.max(8.0),
+        Where::Window => PAD,
+        _ => 8.0,
+    };
+    // A window of its own leads nowhere: it is closed.
+    let back = icon_button(cx, "screen.back", &icons::CHEVRON_LEFT, label, 28.0, back).help(label);
+    let back = (at != Where::Window).then_some(back);
     let line = row()
         .w_full()
         .h(if beside { HEAD } else { TOP })
@@ -230,24 +245,28 @@ fn head(s: &App, cx: &mut Cx<App>, beside: bool, words: Vec<El>) -> El {
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hairline)
         .children(shut)
-        .child(icon_button(cx, "screen.back", &icons::CHEVRON_LEFT, label, 28.0, back).help(label))
+        .children(back)
         .children(words);
-    if beside { line } else { crate::shell::moves(line) }
+    if at == Where::Page { crate::shell::moves(line) } else { line }
 }
 
-/// How wide the place of an open one is: the panel beside its chat, or the page.
-fn place(s: &App, cx: &mut Cx<App>, beside: bool) -> f32 {
-    if beside { crate::screens::panel::width(s, cx) } else { wall::wide(s, cx) }
+/// How wide the place of an open one is.
+fn place(s: &App, cx: &mut Cx<App>, at: Where) -> f32 {
+    match at {
+        Where::Page => wall::wide(s, cx),
+        Where::Beside => crate::screens::panel::width(s, cx),
+        Where::Window => cx.window_size().0,
+    }
 }
 
-fn title(s: &App, cx: &mut Cx<App>, x: &Session, beside: bool) -> Vec<El> {
+fn title(s: &App, cx: &mut Cx<App>, x: &Session, at: Where) -> Vec<El> {
     let t = theme::of(cx);
     let name = if x.purpose.is_empty() { model::kind_word(model::kind(x)) } else { &x.purpose };
     let started = crate::words::clock(x.started.0, cx.uses_24_hour_time());
     let logins = x.logins.filter(|n| *n > 0);
     let help = match logins {
-        Some(1) => format!("started {started} · 1 login filled from 1Password"),
-        Some(n) => format!("started {started} · {n} logins filled from 1Password"),
+        Some(1) => format!("started {started} · 1 login filled from the vault"),
+        Some(n) => format!("started {started} · {n} logins filled from the vault"),
         None => format!("started {started}"),
     };
     let time = row()
@@ -266,11 +285,26 @@ fn title(s: &App, cx: &mut Cx<App>, x: &Session, beside: bool) -> Vec<El> {
         state(t, x).ml(4.0),
     ];
     // The buttons go before whose it is, which its row in the list says too.
-    let room = place(s, cx, beside) >= 520.0;
-    all.extend(wall::whose(s, t, x).filter(|_| room).map(|w| w.min_w(124.0).max_w(196.0).shrink()));
+    let room = place(s, cx, at) >= 520.0;
+    let agent = model::owner(x, &s.screens.sessions.agents).agent.and_then(|a| a.task.clone());
+    all.extend(wall::whose(s, t, x).filter(|_| room).map(|w| {
+        let w = w.min_w(124.0).max_w(196.0).shrink();
+        let Some(id) = agent else { return w };
+        let place = Place::Agent(x.bot.clone(), id);
+        w.key("screen.agent")
+            .role("button")
+            .label("Its agent")
+            .help("Open its agent")
+            .focusable(true)
+            .focus_ring(2.0, 2.0, t.focus)
+            .radius(radius::XS)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App, tx: &mut Tx| own::go(s, place.clone(), tx))
+    }));
     all.push(time);
     all.push(el().grow(1.0).min_w(8.0));
     all.extend(gauge::toggle(s, cx));
+    all.extend(own::button(s, cx, x));
     all.extend(controls(s, cx, x));
     all
 }
@@ -440,9 +474,16 @@ pub(super) fn picture(s: &App, t: &'static Theme, x: &Session, (w, h): (f32, f32
         return shown;
     };
     let lost = Stands::of(x) == Stands::Lost;
+    // A phone's display without a picture is black in both looks.
+    let dark = pixels.is_none() && model::is_phone(model::kind(x));
+    let color = match lost {
+        _ if dark => Color::WHITE.alpha(0.72),
+        true => t.danger,
+        false => t.quiet,
+    };
     let words = text(words)
         .font(theme::xs())
-        .color(if lost { t.danger } else { t.quiet })
+        .color(color)
         .align(Align::Center)
         .wrap()
         .role("status");
