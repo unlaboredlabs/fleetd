@@ -155,7 +155,7 @@ test("a list or page it can't read, or the app's limit, stops before anything is
   expect([raced.status, raced.uploads.length, raced.out]).toEqual([1, 2, expect.stringContaining(`doesn't list ${b.slice(0, 16)} after the upload`)]);
 });
 
-test("rollout.yml withdraws a page in a job of its own, the key beside nothing else, and no cleanup ever prunes the list", () => {
+test("rollout.yml withdraws a page in a job of its own, the key on main's scripts only, and no cleanup ever prunes the list", () => {
   const w = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/rollout.yml"), "utf8")) as Record<string, any>;
   expect(w.on.workflow_dispatch.inputs.action.options).toContain("page-withdraw");
   const job = w.jobs["page-withdraw"];
@@ -168,9 +168,12 @@ test("rollout.yml withdraws a page in a job of its own, the key beside nothing e
   expect(JSON.stringify(steps)).not.toMatch(/pnpm|npm |bun /u);
   expect(steps.at(-1)?.run).toBe('.github/release/renderer-withdraw.sh "$ARCHIVE"');
   expect(steps.at(-1)?.env?.["ARCHIVE"]).toBe("${{ inputs.build }}");
-  // The key is this job's alone; the flag and the ticker hold the cloud's credentials and never run for it.
-  for (const [name, other] of Object.entries(w.jobs as Record<string, any>)) {
-    if (name !== "page-withdraw") expect([name, JSON.stringify(other)]).toEqual([name, expect.not.stringContaining("UPDATES_PRIVATE_KEY_PEM")]);
+  // The flag and the ticker never run for it. They hold the key too, to sign the rollout they write (sign.sh), and
+  // like this job only on main's scripts: in the one step that runs rollout.ts, and nowhere else.
+  for (const name of ["flag", "ticker"]) {
+    const held = (w.jobs[name].steps as Array<{ run?: string; env?: Record<string, string> }>).filter((s) => JSON.stringify(s).includes("UPDATES_PRIVATE_KEY_PEM"));
+    expect([name, held.length, held[0]?.run]).toEqual([name, 1, expect.stringContaining(".github/release/rollout.ts")]);
+    expect(held[0]?.env?.["UPDATES_PRIVATE_KEY_PEM"]).toBe("${{ github.ref == 'refs/heads/main' && secrets.UPDATES_PRIVATE_KEY_PEM || '' }}");
   }
   expect(w.jobs.flag.if).toContain("inputs.action != 'page-withdraw'");
   expect(w.jobs.ticker.if).toContain("inputs.action != 'page-withdraw'");

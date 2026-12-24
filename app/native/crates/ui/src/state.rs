@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 
-use link::model::{Bot, BotId, Command, Conn, Event, Machine, Message, Person, Section, Workspace};
+use link::model::{
+    Bot, BotId, Command, Conn, Event, Machine, Message, Person, Section, Turn, Workspace,
+};
 use rune::Tx;
 
 use crate::screens::cards::Cards;
@@ -24,6 +26,8 @@ pub struct State {
     pub machines: Vec<Machine>,
     pub sections: Vec<Section>,
     pub bots: Vec<Bot>,
+    /// Why each bot's answer waits, and how its turns ended.
+    pub turns: BTreeMap<BotId, Turn>,
     /// Whether the list of bots has been heard: an empty one is empty then, not on its way.
     pub known: bool,
     pub open: Option<BotId>,
@@ -68,6 +72,7 @@ impl State {
         self.more = false;
         self.screens.chat.opened(&bot, self.drafts.get(&bot));
         self.open = Some(bot);
+        crate::screens::chat::beside::fed(self);
         crate::screens::bot(self);
     }
 
@@ -75,13 +80,17 @@ impl State {
         crate::screens::signin::heard(self, &event);
         crate::screens::trouble::heard(self, &event);
         match event {
-            Event::Conn(conn) => self.conn = conn,
+            Event::Conn(conn) => {
+                self.conn = conn;
+                crate::screens::chat::refresh(self);
+            }
             Event::Workspaces { all, current, me } => {
                 self.workspaces = all;
                 let moved = std::mem::replace(&mut self.workspace, current) != self.workspace;
                 if moved {
                     self.open = None;
                     self.messages.clear();
+                    self.turns.clear();
                 }
                 self.me = me;
                 self.meet(self.me.picture.clone());
@@ -90,6 +99,13 @@ impl State {
                 }
             }
             Event::Sections(sections) => self.sections = sections,
+            Event::Turns(turns) => {
+                self.turns = turns.into_iter().collect();
+                crate::screens::chat::refresh(self);
+            }
+            Event::Asked(bot, result) if self.open.as_ref() == Some(&bot) => {
+                crate::screens::chat::beside::asked(self, result);
+            }
             Event::Bots(bots) => {
                 self.bots = bots;
                 self.known = true;
@@ -123,7 +139,10 @@ impl State {
                 }
                 let bot = self.bots.iter().find(|b| b.id == bot);
                 let unread = bot.map_or(0, |b| b.unread);
-                self.screens.chat.page(&messages, unread);
+                if self.screens.chat.page(&messages, unread) {
+                    let why = "The older messages didn’t load.";
+                    self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
+                }
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
             }
@@ -154,6 +173,8 @@ impl State {
             Event::Heard(heard) => crate::screens::heard(self, heard),
             Event::Machines(all) => {
                 self.machines.clone_from(&all);
+                crate::screens::panel::machines(self);
+                crate::screens::chat::refresh(self);
                 self.cards.machines(all);
             }
             Event::Features(all) => {
@@ -172,7 +193,9 @@ impl State {
     /// What the link says while the window is open: a message that comes last rises into its place, and the ones above
     /// it make room. Without a word nothing moves that no press moved.
     pub fn hear(&mut self, event: Event, tx: &mut Tx) {
+        self.screens.chat.beside.clock = tx.clock();
         self.apply(event);
+        crate::screens::chat::arm(self, tx);
         if std::mem::take(&mut self.screens.chat.arrived) {
             tx.animated();
         }

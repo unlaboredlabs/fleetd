@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
 import { knownVersion, versionLabel } from "../../../shared/updates";
-import { useData, useHasData } from "../../src/data/react";
+import { useAnalytics } from "../../src/analytics";
+import { useData, useHasData, useHub } from "../../src/data/react";
 import { canSeeThrough, Segmented, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
 import { useUpdateStatus } from "../updates/hooks";
@@ -34,6 +35,7 @@ export function General() {
           {canSeeThrough() ? <SeeThroughSetting /> : null}
           {/* App presence is the desktop app's: main reads the OS's idle time. */}
           {onWeb() ? null : <PresenceSetting />}
+          <AnalyticsSetting />
         </SettingsSection>
         <Notifications />
         <Update />
@@ -120,4 +122,17 @@ function PresenceSetting() {
       onCheckedChange={(next) => void window.fleetd.app.presence(next).then(setOn)}
     />
   );
+}
+
+function AnalyticsSetting() {
+  const { available, on, choose } = useAnalytics(useHub());
+  return available ? (
+    <SwitchRow
+      reveal="general.analytics"
+      title="Share usage and errors"
+      line="Send PostHog the screens you open, actions you take and where errors happen in this workspace on this device. Messages and files stay private."
+      checked={on}
+      onCheckedChange={choose}
+    />
+  ) : null;
 }

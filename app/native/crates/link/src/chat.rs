@@ -140,6 +140,28 @@ fn person(p: &PersonRef, people: &impl People) -> Person {
     }
 }
 
+/// An agent's report: Markdown, cut where the hub found its blocks.
+pub fn parts(text: &str, parts: Vec<PartIn>) -> Vec<Part> {
+    if parts.is_empty() {
+        let text = text.trim();
+        let whole = Part {
+            text: text.into(),
+            ..Part::default()
+        };
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![whole]
+        };
+    }
+    let mut cut = Cut::new(text);
+    let one = |p: PartIn| {
+        let words = cut.slice(p.start, p.end).trim();
+        part(p, words, |_| None)
+    };
+    parts.into_iter().map(one).collect()
+}
+
 /// `answered` says what a lead's ask was answered with, by the bubble's place.
 pub fn message(
     m: MessageIn,
@@ -152,6 +174,8 @@ pub fn message(
         mine,
         at: m.created.0,
         client_id: m.client().filter(|_| mine).map(Into::into),
+        waits: m.waiting,
+        payer: m.payer,
         stopped: m.stopped,
         person: m.person.as_ref().map(|p| person(p, people)),
         card: m
@@ -185,6 +209,10 @@ pub fn message(
         } else {
             out.files.push(file(a));
         }
+    }
+    let quotes = out.author == Author::Human && reply_of(&m.text).is_some();
+    if quotes || m.text.contains("fleetd-block") {
+        out.written = Some(m.text.as_str().into());
     }
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.

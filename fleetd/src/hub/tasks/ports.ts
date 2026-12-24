@@ -41,7 +41,7 @@ import {
 } from "../executor/sessions.ts";
 import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
-import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
+import { accessFor, deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
 import { deliverAtLaunch as hostTokenAtLaunch } from "../host_tokens/index.ts";
 import { offlineBench } from "../train/bench.ts";
 import { doneWhenText } from "../leads/digest.ts";
@@ -186,8 +186,8 @@ export interface TaskPorts {
   paused(machineId: MachineId): string | undefined;
   /** The machine's node runs read and review tasks in worktrees of their own. */
   detachedWorktrees(machineId: MachineId): boolean;
-  /** Each action's summary and output tail, newest first; empty when unreadable. */
-  actionTexts(thread: ThreadRef, limit: number): Promise<[string, string | undefined][]>;
+  /** Each step's summary, output tail and time, newest first; empty when unreadable. */
+  actionTexts(thread: ThreadRef, limit: number): Promise<[string, string | undefined, string?][]>;
   /** The default branch at `cwd`; undefined when it has no branch with a commit. Throws a PortError. */
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
@@ -373,10 +373,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
         // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login. A check
-        // on screens has no use for it.
+        // on screens has no use for it. One that only reads or reviews gets a token that can only read.
+        const access = accessFor(hub, m, request.kind);
         if (request.orderId !== undefined && request.screens === undefined) {
           try {
-            const pending = await deliverAtLaunch(hub, request.projectRef, request.orderId, request.repoId, request.kind === "write", on);
+            const pending = await deliverAtLaunch(hub, request.projectRef, request.orderId, request.repoId, request.kind === "write", on, access);
             if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
           } catch (e) {
             const why = e instanceof Error ? e.message : String(e);
@@ -388,7 +389,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           }
           // The same on GitCafe and Origin (host_tokens): a machine whose fleetd is too old for them is told to update.
           try {
-            const pending = await hostTokenAtLaunch(hub, request.projectRef, request.orderId, request.repoId, on);
+            const pending = await hostTokenAtLaunch(hub, request.projectRef, request.orderId, request.repoId, on, access);
             if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
           } catch (e) {
             const why = e instanceof Error ? e.message : String(e);
@@ -423,6 +424,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
             ...(request.orderId !== undefined ? { orderId: request.orderId } : {}),
+            ...(access === "read" ? { repoAccess: "read" as const } : {}),
             ...(setup ? { setup } : {}),
             ...(account ? { claudeAccount: account } : {}),
             ...(onepassword !== undefined ? { onepassword } : {}),
@@ -469,7 +471,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     detachedWorktrees: (m) => link(hub).can(m, CAP_DETACHED),
     actionTexts: async (thread, limit) => {
       try {
-        return (await ex().views.actions(thread, limit, false)).map((a) => [a.summary, a.outputTail]);
+        return (await ex().views.actions(thread, limit, false, true)).map((a) => [a.summary, a.outputTail, a.at]);
       } catch {
         return [];
       }

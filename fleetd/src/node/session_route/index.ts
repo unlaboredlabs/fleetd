@@ -404,6 +404,13 @@ function cut(text: string, max: number): string {
 export const router = (node: Node, given?: Router) =>
   node.area("session_route", (n) => given ?? new Router(n, brokerOf(n), loadOrCreateBoxKey(n.home)));
 
+/** The browser calls that go here when the session is here, else to its runner: each one of LeadCall.json's
+ * `BrowserCall`, or the workspace refuses it. */
+export const ROUTED = [
+  "session_start", "session_end", "browser_check", "fill_credential", "fill_variable", "fill_address",
+  "purchase_request", "purchase_fill", "request_secure_input", "secure_input_fill", "request_sign_in",
+] as const;
+
 /**
  * Wires routing into the node: agent-mcp's `session_start` and `session_end` go through it in place of the broker's
  * own, the hub's `session_host` and `relay_dial` come to it, and the proxy finds sessions hosted elsewhere by it.
@@ -412,7 +419,7 @@ export function start(node: Node, given?: Router): Router {
   const r = router(node, given);
   const agentOnly = () => new ToolError("forbidden", "A browser session belongs to an agent's session, and this call comes from none.");
   // The browser calls beyond a start and an end route the same way: here when the session is here, else to its runner.
-  for (const op of ["session_start", "session_end", "browser_check", "fill_credential", "fill_variable", "fill_address", "purchase_request", "purchase_fill", "request_secure_input", "secure_input_fill", "request_sign_in"]) {
+  for (const op of ROUTED) {
     // The call's own working directory (its frame's `cwd`, the agent's worktree): a desktop launches its apps there.
     node.area("local").on(op, async (thread, frame) => {
       try {

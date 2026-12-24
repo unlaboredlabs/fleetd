@@ -5,12 +5,14 @@ import { hostOf, HOSTS } from "../../../shared/gitHost";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { ChevronDown } from "lucide-react";
 import { createContext, useContext, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useToolPages, useToolQueries } from "../../src/data/react";
+import { refusedBy } from "../../src/data/queries";
+import { useDataLayer, useToolPages, useToolQueries } from "../../src/data/react";
 import type { DiffLine, PrDiffOutput, PrFile } from "../../../shared/contracts";
 import { Button, Text, Truncate, VirtualList, cx, renderTokens } from "../../ui";
 import { diffInput, nextFiles } from "./ahead";
 import { diffRows, fileRowIndex, hunkText, sidesOf, statusWords, type DiffMode, type DiffRow, type Page, type Pages } from "./diffModel";
 import { usePageTokens, type PageTokens } from "./tokens";
+import { WithCode } from "./Bits";
 import { stat } from "./words";
 import s from "./prs.module.css";
 
@@ -48,6 +50,7 @@ export interface DiffPaneProps {
 }
 
 export function DiffPane({ repo, number, additions, deletions, githubDown = false }: DiffPaneProps) {
+  const layer = useDataLayer();
   const filesQuery = useToolPages("pr_files", { repo, number }, nextFiles);
   const { fetchNextPage, hasNextPage, isFetchingNextPage } = filesQuery;
   const files = useMemo(() => filesQuery.data?.pages.flatMap((p) => p.files) ?? [], [filesQuery.data]);
@@ -123,11 +126,24 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
     setMode(next);
   };
 
-  if (filesQuery.isError && files.length === 0) {
+  // The workspace's own no is said as it comes (GitHub isn't connected, say): it is still asked again behind it, and the
+  // files take the note's place when they come.
+  const refused = refusedBy(filesQuery.failureReason);
+  const again = async () => {
+    // Now, not at the end of the wait before the next try behind it.
+    await layer.queryClient.cancelQueries({ queryKey: layer.toolQuery("pr_files", { repo, number }).queryKey, exact: true });
+    await filesQuery.refetch();
+  };
+  if ((filesQuery.isError || refused !== undefined) && files.length === 0) {
     return (
-      <div className={s.paneNote} role="alert">
+      <div className={s.paneNote} role="alert" data-screen="prs.changes.error">
         <Text tone="quiet">Couldn’t load the changed files.</Text>
-        <Button onClick={() => void filesQuery.refetch()}>Retry</Button>
+        <Button onClick={() => void again()}>Retry</Button>
+        {refused === undefined ? null : (
+          <Text size="xs" tone="quiet" className={s.why}>
+            <WithCode text={refused.message} />
+          </Text>
+        )}
       </div>
     );
   }

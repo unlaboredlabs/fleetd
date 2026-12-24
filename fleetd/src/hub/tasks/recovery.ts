@@ -20,12 +20,14 @@ const NODE_JITTER_MS = 10_000;
 const MINUTE_MS = 60_000;
 /** A running task's machine offline this long: its lead is told, once per offline spell. */
 export const UNREACHABLE_MS = 30 * MINUTE_MS;
-/** A resumed run that dies sooner did nothing, and its death counts twice. */
+/** A resumed run whose process died or stalled sooner did nothing, and its death counts twice. */
 const PRODUCTIVE_MS = 5 * MINUTE_MS;
-/** A provider at capacity: the first retry waits this long, each next one twice as long, up to the ceiling. */
+/** A provider that doesn't answer: the first retry waits this long, each next one twice as long, up to the ceiling. */
 const OVERLOADED_FIRST_MS = MINUTE_MS;
 export const OVERLOADED_CEILING_MS = 15 * MINUTE_MS;
-/** Parked this long on an overloaded provider: its lead is told once. */
+/** The wait after the `n`th run in a row its provider didn't answer. */
+export const unansweredWaitMs = (n: number) => Math.min(OVERLOADED_FIRST_MS * 2 ** Math.min(n - 1, 20), OVERLOADED_CEILING_MS);
+/** Parked this long on a provider that doesn't answer: its lead is told once. */
 export const OVERLOADED_TELL_MS = 60 * MINUTE_MS;
 /** One agent's turn got through its provider: the agents parked on it go on within this long, spread so they don't
  * all hit it at once. */
@@ -35,16 +37,15 @@ export const OVERLOADED_SIGNATURE = "Overloaded: ";
 
 /** What kind of death a run's end is; the names are Rust's, as the signature spells them. */
 export type Kind =
-  /** The node went away under it: stopped, crashed, killed or powered off. Never the task's fault. */
+  /** The node went away under it: stopped, crashed, killed, powered off, or asleep. Never the task's fault. */
   | "NodeLost"
   /** The agent's process exited or was killed with nobody asking. */
   | "Exited"
-  /** The watchdog saw no output for too long. */
+  /** The watchdog saw no output for too long, inside a tool or as its computer started. */
   | "Stalled"
-  /** The machine slept, or the API connection kept failing after the node's own retries. */
-  | "Unreachable"
-  /** The provider said it is at capacity (OpenAI's `server_is_overloaded`, "Selected model is at capacity", a 503 or
-   * 529): nothing the agent did, so it waits parked, using none of the budget, until the provider answers again. */
+  /** Its provider didn't answer: at capacity, a 5xx, a connection refused, dropped or cut mid-answer after the node's
+   * own retries, or silent until the watchdog stopped it. Nothing the agent did, so it waits parked, using none of the
+   * budget, until the provider answers again. (Named for the first of them, as its signature is stored.) */
   | "Overloaded"
   /** The conversation no longer fits: compacted, then restarted fresh. */
   | "ContextFull"
@@ -110,7 +111,7 @@ type Data = Record<string, unknown> | undefined;
  * "stream disconnected before completion: …"), a 400 that spent no tokens. */
 const BLOCKED = /\bRequest blocked\b/i;
 
-/** A provider out of capacity for now, in its own words or its status; a plain 500 is not, and keeps the cap. */
+/** A provider out of capacity for now, in its own words or its status. */
 const CAPACITY =
   /server_is_overloaded|overloaded_error|\boverloaded\b|\bat capacity\b|experiencing high traffic|\b(?:API Error|HTTP|status(?: code)?)\W{0,3}(?:503|529)\b/i;
 
@@ -163,7 +164,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     klass === "process_exited"
       ? ["Exited", "exited"]
       : klass === "network" || klass === "overloaded"
-        ? ["Unreachable", "failed"]
+        ? ["Overloaded", "failed"]
         : klass === "sandbox"
           ? ["NoSandbox", "failed"]
           : klass === "refused"
@@ -185,7 +186,10 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
   let kind: Kind;
   let cause: RunEnd;
   let text: string;
-  if (stalled) {
+  if (stalled && model !== undefined) {
+    // Quiet between steps: it waited on its model, which the watchdog names (watchdog/index.ts).
+    [kind, cause, text] = ["Overloaded", "stalled", `no answer came from ${providerOf(model, served)}`];
+  } else if (stalled) {
     [kind, cause, text] = ["Stalled", "stalled", `no output for too long: ${message}`];
   } else {
     switch (nodeEnd ?? reported) {
@@ -196,7 +200,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
         [kind, cause, text] = ["NodeLost", "node_restarted", node("restarted mid-run (a crash, a kill or a power loss)")];
         break;
       case "machine_slept":
-        [kind, cause, text] = ["Unreachable", "machine_slept", `${machine} slept and the agent's stream did not come back`];
+        [kind, cause, text] = ["NodeLost", "machine_slept", `${machine} slept and the agent's stream did not come back`];
         break;
       case "exited":
         [kind, cause, text] = ["Exited", "exited", message];
@@ -229,7 +233,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     }
   }
   // A failure no class covers (`other`, or `invalid_request` for its 400), by its words, from any node release.
-  if ((kind === "Unreachable" || kind === "Fatal") && cause === "failed" && capacityText(klass, message)) {
+  if ((kind === "Overloaded" || kind === "Fatal") && cause === "failed" && capacityText(klass, message)) {
     kind = "Overloaded";
     text = `${providerOf(model, served)} was overloaded`;
   }
@@ -280,8 +284,8 @@ export const signedOut = (message: string): Death => ({
 });
 
 export type Action =
-  /** Queue it with the note; it goes on at `recovery.nextAt`, as `recovery.mode` says. `tell`: parked so long on an
-   * overloaded provider that its lead hears of it, once. */
+  /** Queue it with the note; it goes on at `recovery.nextAt`, as `recovery.mode` says. `tell`: parked so long on a
+   * provider that doesn't answer that its lead hears of it, once. */
   | { kind: "resume"; recovery: TaskRecovery; tell?: true }
   /** Fail it, with why it was not resumed, for its lead to decide. */
   | { kind: "escalate"; why: string }
@@ -290,10 +294,11 @@ export type Action =
 
 const modeOf = (r: TaskRecovery): RecoveryMode => r.mode ?? "resume";
 
-/** `prior` is the task's recovery so far. `stopped`: it must not go on. `jitter` is in [0, 1). */
-export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boolean, nowMs: number, jitter: number, max: number): Action {
+/** `prior` is the task's recovery so far. `stopped`: it must not go on. `jitter` is in [0, 1). `steppedAt`: when it last
+ * did a step (a command, an edit, a tool call), "" for never; undefined where the caller doesn't look. */
+export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boolean, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
   if (d.kind === "NotDead" || stopped) return { kind: "finish" };
-  if (d.kind === "Overloaded") return overloaded(d, prior, nowMs, jitter, max);
+  if (d.kind === "Overloaded") return overloaded(d, prior, nowMs, jitter, max, steppedAt);
   const streak = prior?.signature !== undefined && prior.signature === d.signature ? prior.streak + 1 : 1;
   // A full context is compacted first; full again since (no fresh thread in between), it starts over in a new one.
   const compacted = prior !== undefined && prior.lastCause === "context_full" && modeOf(prior) !== "fresh";
@@ -344,11 +349,6 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       if (streak !== 1) return { kind: "escalate", why: `it died the same way twice: ${d.text}` };
       delay = MINUTE_MS;
       break;
-    case "Unreachable":
-      if (streak === 1) delay = 15 * MINUTE_MS;
-      else if (streak === 2) delay = 60 * MINUTE_MS;
-      else return { kind: "escalate", why: `${d.text} (${streak} times in a row)` };
-      break;
     // Its next message resumes it without that turn: one of its lead's, which can ask otherwise.
     case "Declined":
       return { kind: "escalate", why: d.text };
@@ -369,7 +369,7 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   // A full context or a refused resume says nothing about whether the run got anywhere.
   const resumedAt = prior?.resumedAt !== undefined ? parseMs(prior.resumedAt) : undefined;
   const unproductive =
-    (d.kind === "Exited" || d.kind === "Stalled" || d.kind === "Unreachable") && resumedAt !== undefined && nowMs - resumedAt < PRODUCTIVE_MS;
+    (d.kind === "Exited" || d.kind === "Stalled") && resumedAt !== undefined && nowMs - resumedAt < PRODUCTIVE_MS;
   const count = used + (unproductive ? 2 : 1);
   if (count > max) {
     return {
@@ -383,17 +383,19 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
 }
 
 /**
- * Its provider at capacity: parked, using none of the budget and never failed, it tries again after a backoff from a
+ * Its provider doesn't answer: parked, using none of the budget and never failed, it tries again after a backoff from a
  * minute up to `OVERLOADED_CEILING_MS`, or sooner once another agent's turn gets through that provider
- * (Tasks.providerAnswered). A spell runs on while each retry dies within `PRODUCTIVE_MS`; one that got further starts
- * a new one.
+ * (Tasks.providerAnswered, `endsOnAnswer`). A spell runs on until the agent does a step again, however long each retry
+ * took to fail (the node's own go on for an hour).
  */
-function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, jitter: number, max: number): Action {
+function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
   const resumedAt = prior?.resumedAt !== undefined ? parseMs(prior.resumedAt) : undefined;
-  const same = prior?.signature === d.signature && (prior.nextAt !== undefined || (resumedAt !== undefined && nowMs - resumedAt < PRODUCTIVE_MS));
+  // Where nobody looked for a step, one that ran for `PRODUCTIVE_MS` counts as having done one.
+  const stepped = steppedAt === undefined ? nowMs - PRODUCTIVE_MS : (parseMs(steppedAt) ?? 0);
+  const same = prior?.signature === d.signature && (prior.nextAt !== undefined || (resumedAt !== undefined && stepped <= resumedAt));
   const streak = same ? prior.streak + 1 : 1;
   const since = (same && prior.parkedSince !== undefined ? parseMs(prior.parkedSince) : undefined) ?? nowMs;
-  const delay = Math.min(OVERLOADED_FIRST_MS * 2 ** Math.min(streak - 1, 20), OVERLOADED_CEILING_MS);
+  const delay = unansweredWaitMs(streak);
   const spread = Math.trunc(delay * (0.9 + jitter * 0.2));
   const told = same && prior.parkedTold === true;
   const tell = !told && nowMs - since >= OVERLOADED_TELL_MS;
@@ -405,9 +407,13 @@ function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, ji
   return { kind: "resume", recovery: rec, ...(tell ? { tell: true as const } : {}) };
 }
 
-/** Whether it waits parked on an overloaded provider, and which. */
+/** Whether it waits parked on a provider that doesn't answer, and which. */
 export const parkedOn = (r: TaskRecovery | undefined): string | undefined =>
   r?.nextAt !== undefined && r.signature?.startsWith(OVERLOADED_SIGNATURE) ? r.signature.slice(OVERLOADED_SIGNATURE.length) : undefined;
+
+/** Whether another agent's turn getting through its provider ends its wait. Not after a silent run: something on its own
+ * computer may have hung instead, and it would hang again at once each time; it waits its backoff out. */
+export const endsOnAnswer = (r: TaskRecovery): boolean => r.lastCause !== "stalled";
 
 /**
  * A routine task's run that failed on the ladder's first step (tasks/ladder.ts): it restarts now, fresh, on the next
@@ -444,7 +450,7 @@ export function queuedReason(r: TaskRecovery): string {
   const t = r.nextAt?.slice(11, 19);
   const provider = parkedOn(r);
   if (provider !== undefined) {
-    const at = t !== undefined && t.length === 8 ? ` at ${t} UTC, or once ${provider} answers another agent` : ` once ${provider} answers`;
+    const at = t !== undefined && t.length === 8 ? ` at ${t} UTC${endsOnAnswer(r) ? `, or once ${provider} answers another agent` : ""}` : ` once ${provider} answers`;
     return `parked: ${r.lastCauseText}; tries again${at} (uses no recoveries)`;
   }
   const how = modeOf(r) === "resume" ? "resumes" : modeOf(r) === "compact" ? "compacts and resumes" : "restarts in a fresh thread";

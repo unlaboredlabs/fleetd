@@ -10,6 +10,7 @@ import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { hubTaskPorts, PortError } from "../src/hub/tasks/ports.ts";
 import { newCallId } from "../src/shared/lead_once.ts";
+import { CAP_REPO_ACCESS } from "../src/shared/node_link.ts";
 import { turnFor } from "./lead-input.ts";
 import { FakePorts, GIB, launchNode, until } from "./tasks-kit.ts";
 import { kit, project, workstream } from "./work-kit.ts";
@@ -115,6 +116,47 @@ test.each(["before", "during"])("a writer waits for a node lost %s GitHub token 
   await call({ ...write, title: "Another writer" });
   expect(tasks.get("T2")).toMatchObject({ state: "failed", result: { tail: expect.stringContaining("didn't keep the GitHub token: refused") } });
   expect(launches).toHaveLength(1);
+});
+
+test.each([true, false])("a read task and a review task start on a read token of their own, a writer on the order's (node knows read tokens: %p)", async (knows) => {
+  const { hub, ports, spawn, call } = setup();
+  const machine = { machineId: bot.machineId, boxPubKey: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") };
+  hub.db.conn.query("INSERT INTO machines (machine_id, data) VALUES (?, ?)").run(bot.machineId, JSON.stringify(machine));
+  hub.db.conn.query("INSERT INTO work_projects (machine_id, project_id, repo_key, base, updated_ms) VALUES (?, ?, 'github.com/acme/shop', 'main', 0)")
+    .run(bot.machineId, bot.projectId);
+  const apps = githubApps(hub);
+  apps.reaches = () => true;
+  const asked: (string | undefined)[] = [];
+  apps.installationToken = async (_repo, _margin, _scope, access) => {
+    asked.push(access);
+    return { token: `test-${access}`, expiresMs: hub.clock.now() + 3_600_000 };
+  };
+  const launches = launchNode(hub, bot.machineId);
+  const node = link(hub);
+  const can = node.can;
+  node.can = (machine, cap) => cap === CAP_ORDER_ENV || (knows && cap === CAP_REPO_ACCESS) || can(machine, cap);
+  node.lacks = (_machine, cap) => !knows && cap === CAP_REPO_ACCESS;
+  const kept: string[] = [];
+  node.commands.deliverSecret = async (_machine, frame) => {
+    kept.push(`${frame.sink} ${frame.envName}`);
+    return { t: "secret_result", id: "1", fingerprint: `kept-${kept.length}` };
+  };
+  ports.launch = hubTaskPorts(hub).launch;
+  expect(await call(spawn)).toMatchObject({ result: { task: { taskId: "T1", state: "running" } } });
+  expect(await call({ ...spawn, kind: "review", title: "Review", pr: "https://github.com/acme/shop/pull/7" } as never)).toMatchObject({ result: { task: { taskId: "T2", state: "running" } } });
+  expect(await call({ ...spawn, kind: "write", title: "Writer" })).toMatchObject({ result: { task: { taskId: "T3", state: "running" } } });
+  expect(launches).toHaveLength(3);
+  const order = `order:${bot.machineId}:${spawn.workstreamId}`;
+  if (knows) {
+    expect(asked).toEqual(["read", "read", "write"]);
+    expect(kept).toEqual([`${order} FLEETD_READ_GH_TOKEN`, `${order} FLEETD_READ_GH_TOKEN`, `${order} GH_TOKEN`]);
+    expect(launches.map((l) => l.repoAccess)).toEqual(["read", "read", undefined]);
+  } else {
+    // A node from before read tokens keeps one token an order, and its sessions read it as before.
+    expect(asked).toEqual(["write", "write", "write"]);
+    expect(kept).toEqual([`${order} GH_TOKEN`, `${order} GH_TOKEN`, `${order} GH_TOKEN`]);
+    expect(launches.map((l) => l.repoAccess)).toEqual([undefined, undefined, undefined]);
+  }
 });
 
 test("concurrent identical spawns share a task, but different arguments and later requests start new work", async () => {

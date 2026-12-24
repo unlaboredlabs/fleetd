@@ -100,7 +100,7 @@ export function codexFailure(error: Wire, apiKey: boolean, nowMs: number, limit?
   const failure = classify(evidence({ isError: true, runner: "Codex", text: message, apiErrorStatus: status, nowMs }))!;
   if (failure.class === "other") {
     if (/^(httpConnectionFailed|responseStream|responseTooManyFailedAttempts)/.test(kind)) return fail("network", message);
-    if (/\brequest_timeout\b|\bstream disconnected before completion\s*$|\bstream closed before response\.completed\b/i.test(message)) return fail("network", message);
+    if (/\brequest_timeout\b|\bstream disconnected before completion\s*$|\bstream closed before response\.completed\b|\bidle timeout waiting for (?:SSE|websocket)\b/i.test(message)) return fail("network", message);
   }
   return failure;
 }
