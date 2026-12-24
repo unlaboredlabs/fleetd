@@ -26,7 +26,7 @@ pub use words::activity;
 pub struct State {
     agents: list::Agents,
     /// The hub's clock less this one's, ms.
-    ahead: i64,
+    pub(crate) ahead: i64,
     /// What the link was last told is on show: the bot, whether every bot's agents are, and its repository's work.
     shown: Option<(BotId, bool)>,
     also: bool,

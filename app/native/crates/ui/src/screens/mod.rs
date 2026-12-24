@@ -153,7 +153,10 @@ screens! {
 /// What an area of the link heard, to the folder that shows it.
 pub(crate) fn heard(s: &mut State, heard: Heard) {
     match heard {
-        Heard::Agents(heard) => panel::heard(s, heard),
+        Heard::Agents(heard) => {
+            panel::heard(s, heard);
+            chat::beside::fed(s);
+        }
         Heard::Pulls(heard) => pulls::heard(s, heard),
         Heard::Plan(heard) => plan::heard(s, heard),
         Heard::Files(heard) => files::heard(s, heard),
