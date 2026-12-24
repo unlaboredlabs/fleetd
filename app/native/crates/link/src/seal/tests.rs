@@ -13,10 +13,7 @@ fn known(name: &str) -> &'static str {
 }
 
 fn machine() -> SecretKey {
-    let bytes: [u8; 32] = base64::decode(known("secretKey"))
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let bytes: [u8; 32] = b64::decode(known("secretKey")).unwrap().try_into().unwrap();
     SecretKey::from(bytes)
 }
 
@@ -28,7 +25,7 @@ fn the_machine_opens_what_the_app_seals() {
         known("sealed").len(),
         "the same shape as the Electron app's"
     );
-    let plain = machine().unseal(&base64::decode(&sealed).unwrap()).unwrap();
+    let plain = machine().unseal(&b64::decode(&sealed).unwrap()).unwrap();
     assert_eq!(plain, known("message").as_bytes());
 }
 
@@ -41,7 +38,7 @@ fn every_length_around_a_block_opens() {
             .map(|i| char::from(b'!' + (i * 7 % 90) as u8))
             .collect();
         let sealed = seal(known("publicKey"), &Secret::new(&words)).unwrap();
-        let plain = key.unseal(&base64::decode(&sealed).unwrap()).unwrap();
+        let plain = key.unseal(&b64::decode(&sealed).unwrap()).unwrap();
         assert!(plain == words.as_bytes(), "{n} bytes");
     }
 }
@@ -55,9 +52,9 @@ fn many_machines_open_theirs() {
         let mut bytes = [0; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).unwrap();
         let key = SecretKey::from(bytes);
-        let public = base64::encode(key.public_key().as_bytes());
+        let public = b64::standard(key.public_key().as_bytes());
         let words = if i.is_multiple_of(2) { &zeros } else { &ones };
-        let sealed = base64::decode(&seal(&public, &Secret::new(words)).unwrap()).unwrap();
+        let sealed = b64::decode(&seal(&public, &Secret::new(words)).unwrap()).unwrap();
         assert_eq!(key.unseal(&sealed).unwrap(), words.as_bytes());
     }
 }
@@ -81,8 +78,8 @@ fn refuses_what_a_machine_would() {
     );
     let value = Secret::new("a");
     assert!(seal(&format!(" {good}\n"), &value).is_ok());
-    let zero = base64::encode(&[0; 32]);
-    let short = base64::encode(&[7; 31]);
+    let zero = b64::standard(&[0; 32]);
+    let short = b64::standard(&[7; 31]);
     let unpadded = good.trim_end_matches('=');
     // 32 bytes again, with a low bit set that no encoder writes.
     let stray = good.replace("TA=", "TB=");
@@ -98,22 +95,4 @@ fn a_secret_prints_nothing_of_itself() {
         format!("{value:?} {:?}", Some(&value)),
         "Secret(…) Some(Secret(…))"
     );
-}
-
-#[test]
-fn base64_is_the_standard_one() {
-    for (bytes, text) in [
-        ("", ""),
-        ("f", "Zg=="),
-        ("fo", "Zm8="),
-        ("foo", "Zm9v"),
-        ("foobar", "Zm9vYmFy"),
-        ("\u{3ff}>", "z78+"),
-    ] {
-        assert_eq!(base64::encode(bytes.as_bytes()), text);
-        assert_eq!(base64::decode(text).as_deref(), Some(bytes.as_bytes()));
-    }
-    for bad in ["Zg", "Zg=", "Zg===", "Zh==", "Z", "Zm 9v", "Zm9-", "="] {
-        assert_eq!(base64::decode(bad), None, "{bad:?}");
-    }
 }

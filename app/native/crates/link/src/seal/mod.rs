@@ -4,13 +4,14 @@
 //!
 //! X25519 is `ring`'s; the box itself is in `sealed_box.rs`, since `ring` has none of its parts.
 
-mod base64;
 mod sealed_box;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 use std::hint::black_box;
+
+use crate::b64;
 
 /// The most a machine takes in one secret (`SECRET_MAX_BYTES`).
 pub const MAX_BYTES: usize = 65_536;
@@ -25,8 +26,19 @@ impl Secret {
         Self(words.as_bytes().to_vec())
     }
 
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+/// Takes the text itself: no copy of it stays behind.
+impl From<String> for Secret {
+    fn from(words: String) -> Self {
+        Self(words.into_bytes())
     }
 }
 
@@ -80,11 +92,13 @@ pub fn seal(box_pub_key: &str, value: &Secret) -> Result<String, Refused> {
     if value.0.len() > MAX_BYTES {
         return Err(TOO_LONG);
     }
-    let key = base64::decode(box_pub_key.trim()).ok_or(BAD_KEY)?;
-    let key: [u8; 32] = key.try_into().map_err(|_| BAD_KEY)?;
+    let text = box_pub_key.trim();
+    // One text per key, as the hub writes it.
+    let key = b64::decode(text).filter(|k| b64::standard(k) == text);
+    let key: [u8; 32] = key.and_then(|k| k.try_into().ok()).ok_or(BAD_KEY)?;
     let sealed = sealed_box::seal(&key, &value.0).map_err(|e| match e {
         sealed_box::Failed::Key => BAD_KEY,
         sealed_box::Failed::Random => NO_RANDOM,
     })?;
-    Ok(base64::encode(&sealed))
+    Ok(b64::standard(&sealed))
 }

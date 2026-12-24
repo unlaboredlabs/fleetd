@@ -2,6 +2,7 @@
 //! makes. The same as `app/desktop/src/shared/proposal.ts`.
 
 use super::value::Value;
+use super::{By, Now, State};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposal {
@@ -45,6 +46,23 @@ pub enum Stage {
 }
 
 impl Stage {
+    /// `made`: the bot is in the list of bots already.
+    pub fn of(now: &Now, proposal: &Proposal, made: bool) -> Self {
+        match now.state {
+            State::Ran => Self::Created,
+            State::Open => Self::Waiting,
+            State::Failed => Self::Failed,
+            State::Approved if proposal.bot.is_none() => Self::Approved,
+            State::Approved if made => Self::Created,
+            State::Approved => Self::Creating,
+            _ => match now.by {
+                Some(By::Hub) => Self::Expired,
+                Some(By::Asker) => Self::Withdrawn,
+                Some(By::Person) | None => Self::Declined,
+            },
+        }
+    }
+
     /// The card's word where its buttons were; empty while it waits. `percent`: how far a clone is.
     pub fn words(self, clones: bool, percent: Option<u8>) -> String {
         match self {
