@@ -6,3 +6,5 @@ pub const FACES: WakeKey = WakeKey::new(1);
 pub const GLYPHS: WakeKey = WakeKey::new(2);
 #[allow(dead_code)]
 pub const CHAT: WakeKey = WakeKey::new(3);
+/// The one toast: when it goes.
+pub const TOAST: WakeKey = WakeKey::new(4);

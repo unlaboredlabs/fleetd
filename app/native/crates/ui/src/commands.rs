@@ -3,7 +3,6 @@
 
 use std::sync::OnceLock;
 
-use link::model::{BotId, HIDDEN};
 use rune::{Key, KeyEvent, PhysicalKeyCode, Shortcut, Tx};
 
 use crate::State;
@@ -246,6 +245,9 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
                 s.open_chat(bot, None);
             }
         }
+        Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
+        Command::PreviousWorkspace => workspace(s, false),
+        Command::NextWorkspace => workspace(s, true),
         Command::About
         | Command::CheckForUpdates
         | Command::FullScreen
@@ -273,6 +275,10 @@ pub fn on(s: &State, command: Command) -> On {
         Command::NextNeedsYou => {
             when(sidebar(s).any(|b| b.needs_you && s.open.as_ref() != Some(&b.id)))
         }
+        Command::ToggleSidebar => On::Yes,
+        Command::PreviousWorkspace | Command::NextWorkspace => {
+            when(s.workspaces.iter().any(|w| w.id != s.workspace))
+        }
         Command::OpenBot(n) => when(sidebar(s).nth(usize::from(n) - 1).is_some()),
         Command::About
         | Command::CheckForUpdates
@@ -288,14 +294,19 @@ pub fn on(s: &State, command: Command) -> On {
     }
 }
 
-/// The bots as the sidebar shows them, without the ones the person hid.
+/// The bots as the sidebar shows them.
 fn sidebar(s: &State) -> impl Iterator<Item = &link::model::Bot> {
-    let hidden: &[BotId] = s
-        .sections
-        .iter()
-        .find(|section| section.id == HIDDEN)
-        .map_or(&[], |section| &section.bots);
-    s.bots.iter().filter(move |bot| !hidden.contains(&bot.id))
+    crate::shell::order::shown(s).into_iter()
+}
+
+/// Shows the workspace before or after this one, around the end.
+fn workspace(s: &State, forward: bool) {
+    let all = &s.workspaces;
+    let here = all.iter().position(|w| w.id == s.workspace).unwrap_or(0);
+    let by = if forward { 1 } else { all.len().max(1) - 1 };
+    if let Some(next) = all.get((here + by) % all.len().max(1)) {
+        s.send(link::model::Command::Switch(next.id.clone()));
+    }
 }
 
 /// The next bot from the open one that `takes` accepts, around the end.
@@ -319,7 +330,7 @@ fn step(s: &mut State, forward: bool, takes: impl Fn(&link::model::Bot) -> bool)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use link::model::{Bot, Section as Bots};
+    use link::model::{Bot, BotId, HIDDEN, Section as Bots};
     use rune::Mods;
 
     fn bot(id: &str, needs_you: bool) -> Bot {
@@ -419,6 +430,7 @@ mod tests {
             ],
             ..State::default()
         };
+        s.shell.by_name = true;
         s.sections = vec![Bots {
             id: HIDDEN.into(),
             name: String::new(),
