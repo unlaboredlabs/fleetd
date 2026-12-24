@@ -229,8 +229,11 @@ wire! {
         key "hubApi": Option<Key>,
         leads "leadsRunOn": RunsOn,
         me "me": Option<Mine>,
+        /// Whose plans work may run on, by name; Claude's alone says.
+        people "people": Vec<Somebody>,
         settings "settings": Members,
     }
+    Somebody = "PersonClaude" { person "person": PersonRef }
     /// The workspace's key: where it is kept, never what it is.
     Key = "" { endpoint "endpoint": Option<String>, test "lastTest": Option<Test>, on "sealedOn": Vec<Sealed> }
     Sealed = "ClaudeSealedOn" { machine "machineId": String }
@@ -1057,9 +1060,16 @@ pub fn shapes() -> Vec<Shape> {
         Shape::Obj(_, fields) => Shape::Obj(def, fields),
         other => other,
     };
+    // Only Claude's accounts name the people.
+    fn others() -> Vec<(&'static str, Shape)> {
+        let Shape::Obj(_, fields) = Accounts::shape() else {
+            return Vec::new();
+        };
+        fields().into_iter().filter(|f| f.0 != "people").collect()
+    }
     let mut all = keys::shapes();
     all.extend([
-        Accounts::shape(),
+        Shape::Obj("ModelAccountsGetOutput", others),
         like(Accounts::shape(), "ClaudeAccountsGetOutput"),
         Google::shape(),
         Keyed::shape(),
