@@ -29,12 +29,13 @@ type Input = {
   job?: string;
 };
 
-type PrHost = Pick<HostApi, "branchTip" | "openPullFor" | "defaultBranch" | "openPull" | "pull" | "editPull" |
+type PrHost = Pick<HostApi, "branchTip" | "pullsFor" | "openPullFor" | "defaultBranch" | "openPull" | "pull" | "editPull" |
   "people" | "replyToReview" | "postReviewComment" | "checkRuns" | "jobLog" | "statuses" | "reviewDecision">;
 
 type Ports = {
   host(repo: string): PrHost;
   pushed(): Promise<{ branch: string; head: string } | undefined>;
+  resumeAutoPush(branch: string): Promise<void>;
   assigned(repo: string, n: number): Pick<Change, "projectRef" | "workstreamId" | "taskId"> | undefined;
   enqueue(input: EnqueueCall): Promise<Change>;
   kick(repo: string): void;
@@ -69,6 +70,7 @@ export async function pullRequest(tasks: Tasks, caller: LeadCaller, id: string, 
     host: repo => taskHost(train, repo),
     locks: hub.area("pull_request_locks", () => new Locks()),
     pushed: async () => (await tasks.ports.changes(thread, false, true))?.pushed,
+    resumeAutoPush: async branch => { await tasks.ports.changes(thread, false, false, branch); },
     authorize(repo) {
       requireOrderAccount(hub, r, task.workstreamId);
       const now = current();
@@ -98,17 +100,26 @@ async function open(task: Task, repo: string, starter: string | undefined, input
   const { branch, title, body } = input;
   if (!branch || !title?.trim() || !body?.trim() || input.url) throw invalid("Give branch, title and body. Leave out url.");
   if (!task.branch || !(branch === task.branch || (branch.startsWith(task.branch + "-") && /^[1-9]\d*$/.test(branch.slice(task.branch.length + 1))))) throw pushFirst();
-  return ports.locks.of(repo + ":" + branch).run(async () => {
-    const pushed = await ports.pushed();
-    if (!pushed || pushed.branch !== branch) throw pushFirst();
+  // All parts share a checkout and pause the assigned branch.
+  const assigned = task.branch;
+  return ports.locks.of(repo + ":" + assigned).run(async () => {
     const host = ports.host(repo);
-    if (await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
-    const base = input.base ?? await host.defaultBranch(repo);
     const draft = input.draft ?? false;
-    let number = await host.openPullFor(repo, branch);
-    if (number === undefined) {
-      ports.authorize(repo);
-      number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
+    let pushed: Awaited<ReturnType<Ports["pushed"]>>;
+    let base: string, number: number | undefined;
+    try {
+      pushed = await ports.pushed();
+      if (!pushed || pushed.branch !== branch || await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
+      base = input.base ?? await host.defaultBranch(repo);
+      number = await host.openPullFor(repo, branch);
+      if (number === undefined) {
+        ports.authorize(repo);
+        number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
+      }
+    } finally {
+      // Only a confirmed PR on the assigned branch makes a recheck unnecessary.
+      if ((number === undefined || branch !== assigned) && (await host.pullsFor(repo, assigned, "all").catch(() => undefined))?.length === 0)
+        await ports.resumeAutoPush(assigned);
     }
     const url = prUrl(repo, number);
     const pull = await host.pull(repo, number);
