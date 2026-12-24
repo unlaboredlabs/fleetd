@@ -74,3 +74,29 @@ it("splits the critical path the same way", () => {
   expect(opened).toEqual([{ linked: { title: "Fixing what it found on the critical path", kinds: ["change.fixing"] }, ids: [7] }]);
   row("Critical path", "CI on");
 });
+
+it("shows Held changes as its own row apart from Waiting to merge", () => {
+  const base = fixtureAnswers()("time_breakdown", {
+    scope: { kind: "fleet" },
+    since: "2026-10-11T00:00:00.000Z",
+  }) as TimeBreakdownOutput;
+  const heldMs = 90 * 60_000;
+  const data: TimeBreakdownOutput = {
+    ...base,
+    agentMs: base.agentMs + heldMs,
+    byCategory: base.byCategory.map((c) =>
+      c.cat === "pipeline"
+        ? { ...c, ms: c.ms + heldMs, n: c.n + 1, kinds: [...c.kinds, { kind: "change.held" as const, ms: heldMs, n: 1 }] }
+        : c,
+    ),
+  };
+  act(() =>
+    root.render(<Breakdown data={data} order={false} missing={undefined} pathIds={new Map()} names={NO_NAMES} onLinked={(linked, ids) => opened.push({ linked, ids })} />),
+  );
+  act(() => row("Agent time", "Held changes:").click());
+  act(() => row("Agent time", "Waiting to merge:").click());
+  expect(opened.map((o) => o.linked)).toEqual([
+    { title: "Held changes", kinds: ["change.held"] },
+    { title: "Waiting to merge", kinds: ["change.queue", "change.rebase", "change.merge"] },
+  ]);
+});

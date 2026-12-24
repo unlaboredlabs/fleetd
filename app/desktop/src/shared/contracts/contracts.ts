@@ -11869,6 +11869,7 @@ export type SpanKind =
   | "wait.request"
   | "change.reviewing"
   | "change.fixing"
+  | "change.held"
   | "change.queue"
   | "ci.check"
   | "ci.queue"

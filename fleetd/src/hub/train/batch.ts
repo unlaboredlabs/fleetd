@@ -8,6 +8,7 @@ import { hostOf, prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
+import { heldPass } from "./held.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
@@ -194,6 +195,7 @@ export async function scratchPrefix(t: Train, repo: string): Promise<string | un
 export async function next_(t: Train, repo: string): Promise<boolean> {
   const ready = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.state === "ready" || rereviewing(t, c));
   const [cands, settled] = await candidates(t, repo, urgentFirst(fixesFirst(t, ready)));
+  await heldPass(t, repo);
   next.pruneHeads(t, repo);
   const head = cands[0];
   if (!head) {

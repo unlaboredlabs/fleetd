@@ -69,6 +69,8 @@ export const WAIT_LANDING = "landing";
 export const WAIT_MERGE = "merge";
 /** Its check on screens at a patch id (reviews/screens.ts). */
 export const WAIT_SCREENS = "screens";
+/** A ready Change held by the `hold` label, until its lead is asked at 2 hours (held.ts). */
+export const WAIT_HOLD = "hold";
 /** A wait's state before it came to anything. */
 export const WAITING = "waiting";
 

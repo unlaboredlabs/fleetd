@@ -25337,6 +25337,11 @@
           "type": "string"
         },
         {
+          "const": "change.held",
+          "description": "A ready change held by the `hold` label. An app that doesn't list `held_time` in its features gets it folded into `change.queue`.",
+          "type": "string"
+        },
+        {
           "const": "change.queue",
           "description": "Waiting in the train's line.",
           "type": "string"
