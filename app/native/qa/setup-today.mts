@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { write } from "./setup-data.mts";
+import { answered, asked, write } from "./setup-data.mts";
 
 const [dir, theme = "light", width = "wide", ...only] = process.argv.slice(2);
 if (!dir) throw new Error("setup-today.mts <out> [light|dark] [wide|narrow] [step…]");
@@ -60,6 +60,27 @@ const steps: Record<string, [fixture: string, Step]> = {
       await page.getByRole("button", { name: "Delete", exact: true }).click();
       await page.getByText("storefront deleted").waitFor();
       await snap("bot-deleted");
+    },
+  ],
+  first: [
+    "first-start",
+    async (page, snap) => {
+      await go(page, "#/start");
+      const repo = page.getByRole("button", { name: /checkout/ }).first();
+      await repo.waitFor();
+      await snap("first-repo");
+      await repo.click();
+      const start = page.getByRole("button", { name: "Start", exact: true });
+      await start.waitFor();
+      await snap("first-start");
+      await start.click();
+      const field = page.getByRole("textbox", { name: /Message/ });
+      await field.waitFor();
+      await snap("first-chat");
+      await field.fill(asked);
+      await page.keyboard.press("Enter");
+      await page.getByRole("list").getByText(answered).waitFor();
+      await snap("first-answer");
     },
   ],
   making: [
