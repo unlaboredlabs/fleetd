@@ -273,7 +273,7 @@ static BOOL hitListBlocksPoint(
     BOOL isProtected = windows[i].isProtected;
     if (layer < 0) continue;
     if (isProtected && outAnyProtected) *outAnyProtected = YES;
-    if (windows[i].isPassThroughOverlay) continue;
+    if (!isProtected && windows[i].isPassThroughOverlay) continue;
     if (!checkedTop) {
       checkedTop = YES;
       if (isProtected) blocked = YES;
@@ -289,34 +289,67 @@ static BOOL hitListBlocksPoint(
   return blocked;
 }
 
-static BOOL isPassThroughSystemOverlay(NSDictionary *info, int layer, pid_t pid, CGRect rect) {
+static BOOL isWindowServerExecutablePath(const char *path) {
+  if (!path || path[0] == '\0') return NO;
+  return strcmp(path, "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer") == 0 ||
+         strcmp(path, "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer") == 0 ||
+         strcmp(path, "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/CoreGraphics.framework/Versions/A/Resources/WindowServer") == 0 ||
+         strcmp(path, "/System/Library/Frameworks/ApplicationServices.framework/Frameworks/CoreGraphics.framework/Resources/WindowServer") == 0;
+}
+
+static BOOL isDockExecutablePath(const char *path) {
+  if (!path || path[0] == '\0') return NO;
+  return strcmp(path, "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock") == 0;
+}
+
+static BOOL isPassThroughOverlayCandidate(
+  int layer,
+  BOOL isProtected,
+  const char *execPath,
+  BOOL coversFullDisplay,
+  int cursorWindowLevel,
+  int dockWindowLevel
+) {
+  if (isProtected || !execPath || execPath[0] == '\0') return NO;
   // Window Server's cursor sprite and status indicator live at kCGCursorWindowLevel and never
-  // intercept clicks.
-  if (layer >= kCGCursorWindowLevel) return YES;
+  // intercept clicks. Restrict to WindowServer itself so interactive panels from other apps at
+  // cursor/maximum level are never skipped.
+  if (layer >= cursorWindowLevel) {
+    return isWindowServerExecutablePath(execPath);
+  }
   // On macOS 27, Dock owns a full-screen alpha-1 transparent window at kCGDockWindowLevel (20)
   // above every normal app window. Skip only that full-display Dock overlay so interactive
   // floating panels and popup menus from other apps are still respected.
-  if (layer == kCGDockWindowLevel) {
-    NSString *owner = info[(id)kCGWindowOwnerName];
-    BOOL isDock = ([owner isKindOfClass:[NSString class]] && [owner isEqualToString:@"Dock"]);
-    if (!isDock && pid > 0) {
-      NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-      isDock = [app.bundleIdentifier isEqualToString:@"com.apple.dock"];
-    }
-    if (isDock) {
-      CGDirectDisplayID disp = 0;
-      uint32_t dispCount = 0;
-      CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-      if (CGGetDisplaysWithPoint(center, 1, &disp, &dispCount) == kCGErrorSuccess && dispCount > 0) {
-        CGRect dispBounds = CGDisplayBounds(disp);
-        if (rect.size.width >= dispBounds.size.width - 1.0 &&
-            rect.size.height >= dispBounds.size.height - 1.0) {
-          return YES;
-        }
-      }
-    }
+  if (layer == dockWindowLevel && coversFullDisplay) {
+    return isDockExecutablePath(execPath);
   }
   return NO;
+}
+
+static BOOL isPassThroughSystemOverlay(int layer, pid_t pid, BOOL isProtected, CGRect rect) {
+  if (isProtected || pid <= 0) return NO;
+  if (layer < kCGCursorWindowLevel && layer != kCGDockWindowLevel) return NO;
+  char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(pid, pathBuf, sizeof(pathBuf)) <= 0) return NO;
+  BOOL coversFullDisplay = NO;
+  if (layer == kCGDockWindowLevel && isDockExecutablePath(pathBuf)) {
+    CGDirectDisplayID disp = 0;
+    uint32_t dispCount = 0;
+    CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    if (CGGetDisplaysWithPoint(center, 1, &disp, &dispCount) == kCGErrorSuccess && dispCount > 0) {
+      CGRect dispBounds = CGDisplayBounds(disp);
+      coversFullDisplay = (rect.size.width >= dispBounds.size.width - 1.0 &&
+                           rect.size.height >= dispBounds.size.height - 1.0);
+    }
+  }
+  return isPassThroughOverlayCandidate(
+    layer,
+    isProtected,
+    pathBuf,
+    coversFullDisplay,
+    kCGCursorWindowLevel,
+    kCGDockWindowLevel
+  );
 }
 
 static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt, BOOL *outAnyProtected) {
@@ -361,9 +394,10 @@ static BOOL pointHitsProtectedWindowOrMenuBar(CGPoint pt, BOOL *outAnyProtected)
       windows = grown;
       cap = nextCap;
     }
+    BOOL isProt = (pid > 0 && isProtectedPid(pid));
     windows[count].layer = layer;
-    windows[count].isProtected = (pid > 0 && isProtectedPid(pid));
-    windows[count].isPassThroughOverlay = isPassThroughSystemOverlay(info, layer, pid, rect);
+    windows[count].isProtected = isProt;
+    windows[count].isPassThroughOverlay = isPassThroughSystemOverlay(layer, pid, isProt, rect);
     count += 1;
   }
   BOOL blocked = hitListBlocksPoint(windows, count, frontProtected, kCGMainMenuWindowLevel, outAnyProtected);
@@ -810,10 +844,10 @@ static BOOL topmostWindowAtPoint(CGPoint pt, pid_t filterPid, pid_t *outPid, NSS
     CGRect rect = CGRectZero;
     if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) continue;
     if (!CGRectContainsPoint(rect, pt)) continue;
-    // Skip only non-interactive pass-through overlays (e.g. cursor sprite and macOS 27's
-    // full-display Dock overlay) so intervening floating panels from other apps still trigger
-    // target_mismatch when AX hit-testing falls back to CGWindowList.
-    if (filterPid == 0 && isPassThroughSystemOverlay(info, layer, pid, rect)) continue;
+    // Skip only non-interactive pass-through overlays (WindowServer cursor/status sprites and
+    // macOS 27's full-display Dock overlay) so intervening interactive panels from other apps
+    // (including cursor/maximum-level panels) still trigger target_mismatch on AX fallback.
+    if (filterPid == 0 && isPassThroughSystemOverlay(layer, pid, isProtectedPid(pid), rect)) continue;
     if (outPid) *outPid = pid;
     if (outTitle) {
       NSString *name = info[(id)kCGWindowName];
