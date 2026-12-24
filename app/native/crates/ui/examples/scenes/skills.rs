@@ -13,7 +13,7 @@ use crate::{fixture, settings as page};
 pub const ALL: &[crate::Scene] = &[
     ("skills-list", |s| {
         on(s);
-        list(s, Ok(read()));
+        list(s, Ok(read("typical")));
     }),
     ("skills-none", |s| {
         on(s);
@@ -30,7 +30,7 @@ pub const ALL: &[crate::Scene] = &[
     }),
     ("skills-offline", |s| {
         on(s);
-        list(s, Ok(read()));
+        list(s, Ok(read("typical")));
         page::offline(s);
     }),
     ("skills-one", |s| one(s, "checkout-qa")),
@@ -68,7 +68,7 @@ fn opened(s: &mut State, name: &str) {
     on(s);
     let bot = settings::bot_id(s).expect("a bot");
     skills::open(s, bot, name);
-    list(s, Ok(read()));
+    list(s, Ok(read("typical")));
 }
 
 fn one(s: &mut State, name: &str) {
@@ -77,7 +77,7 @@ fn one(s: &mut State, name: &str) {
 }
 
 fn text(s: &mut State, name: &str, version: Option<u64>, text: Result<Text, Trouble>) {
-    let origin = read()
+    let origin = read("typical")
         .skills
         .into_iter()
         .find(|x| x.name == name)
@@ -93,7 +93,7 @@ fn text(s: &mut State, name: &str, version: Option<u64>, text: Result<Text, Trou
 }
 
 /// Its text, with the versions the fixture doesn't have.
-fn now(name: &str) -> Text {
+pub fn now(name: &str) -> Text {
     let versions = r#"[
         {"version":3,"author":"agent","by":"Checkout lead","at":"2026-10-19T08:12:00Z","why":"The portal moved to a new address."},
         {"version":2,"author":"person","by":"Sam","at":"2026-10-16T14:40:00Z"},
@@ -113,9 +113,9 @@ fn now(name: &str) -> Text {
 
 const STEPS: &str = "# Checkout QA\n\nWalk the checkout as a customer would, on the staging shop.\n\n1. Add **two** items, one of them on sale.\n2. Pay with the test card `4242 4242 4242 4242`.\n3. Open the order in the portal and refund one item.\n\n## When something fails\n\n- Take a picture of the page.\n- Note the order's number and the time.\n\n```sh\nbun run qa:checkout --env staging\n```\n";
 
-/// What today's fixture answers for the open bot.
-fn read() -> List {
-    let bytes = fixture::read("typical");
+/// What this fixture of today's app answers for the open bot.
+pub fn read(name: &str) -> List {
+    let bytes = fixture::read(name);
     let out = Json::parse(&bytes).and_then(|j| {
         let calls = j.get("calls")?.items()?;
         let mut lists =

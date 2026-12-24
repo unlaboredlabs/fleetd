@@ -33,6 +33,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// Any page as the window shows it: the open menu over it, the faces and the tooltips at its service.
 pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
     theme::choose(s.shell.look);
+    theme::settle(cx.is_reduced_motion());
     s.shell.sized(cx.window_size().0);
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);

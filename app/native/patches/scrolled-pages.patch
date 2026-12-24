@@ -1,0 +1,124 @@
+diff --git a/crates/rune-runtime-paint/src/runtime/paint/build.rs b/crates/rune-runtime-paint/src/runtime/paint/build.rs
+index 494684a4..baa59b42 100644
+--- a/crates/rune-runtime-paint/src/runtime/paint/build.rs
++++ b/crates/rune-runtime-paint/src/runtime/paint/build.rs
+@@ -45,7 +45,7 @@ impl PaintBuildCoreExt for RuntimeCore {
+         let (_paint_time, _blend) = (crate::runtime::host_hooks::frame_profile_scope(crate::frame::profile::Phase::Paint), crate::theme::scope(self.paint.srgb_blend));
+         self.motion.landed.flush_pending();
+         let s = self.env.scale;
+-        if spatial::spatial_nodes_enabled() && self.paint.spatial.pure_scroll_stamp.is_some()
++        if spatial::spatial_nodes_for(self.host.renderer_kind) && self.paint.spatial.pure_scroll_stamp.is_some()
+             && !self.paint.is_masked_snapshot_pass()
+             && let Some(anim) = cold::try_spatial_pure_scroll_frame(self, s)
+         { return anim; }
+diff --git a/crates/rune-runtime-paint/src/runtime/paint/build/spatial_scope.rs b/crates/rune-runtime-paint/src/runtime/paint/build/spatial_scope.rs
+index f3df2d11..6083e685 100644
+--- a/crates/rune-runtime-paint/src/runtime/paint/build/spatial_scope.rs
++++ b/crates/rune-runtime-paint/src/runtime/paint/build/spatial_scope.rs
+@@ -60,7 +60,7 @@ const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
+     #[inline]
+     fn begin_spatial_frame(&mut self, retry: bool, vp: [f32; 4]) {
+-        if !spatial::spatial_nodes_enabled() {
++        if !spatial::spatial_nodes_for(self.host.renderer_kind) {
+             if !self.paint.spatial.is_empty() || self.paint.spatial.prev_had_spatial {
+                 self.paint.spatial.clear();
+                 self.paint.keep.or_insert().off_once = true;
+diff --git a/crates/rune-runtime/src/runtime/paint/spatial.rs b/crates/rune-runtime/src/runtime/paint/spatial.rs
+index 0dbd4676..f84ce98a 100644
+--- a/crates/rune-runtime/src/runtime/paint/spatial.rs
++++ b/crates/rune-runtime/src/runtime/paint/spatial.rs
+@@ -86,6 +86,15 @@ impl Drop for SpatialNodesGuard { fn drop(&mut self) { TEST_SPATIAL_NODES.with(|
+     true
+ }
+ 
++/// [`spatial_nodes_enabled`] for a window `kind` draws. On Linux the CPU painter gets none: a scene
++/// with nodes is painted whole again at each step of a scroll, while in one without them the painter
++/// finds the scroll itself, moves the pixels it has and paints what came into view. A window on the
++/// GPU keeps its nodes, and so does every other system.
++#[inline]
++#[doc(hidden)] pub fn spatial_nodes_for(kind: rune_core::RendererKind) -> bool {
++    spatial_nodes_enabled() && !(cfg!(target_os = "linux") && kind.is_cpu())
++}
++
+ /// Placement inputs for a sticky [`SpatialEntry`] so pure-scroll [`SpatialTree::flatten`]
+ /// recomputes `sticky::shift` without repainting the sticky subtree.
+ #[derive(Clone, Copy, PartialEq)]
+diff --git a/crates/rune/src/window/surface/spatial_damage_tests.rs b/crates/rune/src/window/surface/spatial_damage_tests.rs
+index b85a5b58..fcaee151 100644
+--- a/crates/rune/src/window/surface/spatial_damage_tests.rs
++++ b/crates/rune/src/window/surface/spatial_damage_tests.rs
+@@ -938,3 +938,73 @@ fn loop_spatial_patch_handles_scrolled_empty_revert_and_fail_closed() {
+         assert_eq!(rt.core().paint.spatial.last_damage_gen, 0);
+     });
+ }
++
++/// A page of rounded cards with a border, a shadow and a line of words each, in a scrolled place
++/// between a still head and foot.
++fn cards_view(_: &(), _: &mut Cx<()>) -> El {
++    col()
++        .size(320.0, 480.0)
++        .child(el().size(320.0, 40.0).shrink_by(0.0).fill(rgb(0.12, 0.14, 0.18)))
++        .child(col().key("vp").size(320.0, 400.0).shrink_by(0.0).scroll(ScrollSpec::default()).children((0..20).map(|i| {
++            el().size(320.0, 72.0).shrink_by(0.0).padding(8.0).child(
++                col()
++                    .size(300.0, 56.0)
++                    .radius(10.0)
++                    .fill(palette(i))
++                    .border(1.0, rgb(0.8, 0.8, 0.85))
++                    .shadow(2.0, 8.0, Color::BLACK.alpha(0.3))
++                    .child(crate::text(format!("Row {i} of the page"))),
++            )
++        })))
++        .child(el().size(320.0, 40.0).shrink_by(0.0).fill(rgb(0.14, 0.12, 0.18)))
++}
++
++/// On Linux a window the CPU painter draws gets no spatial nodes: the painter then moves a scroll's
++/// pixels. What stands on the screen is the same to the pixel as with nodes, at every step, and a
++/// window that goes to the GPU gets its nodes, and loses them when it comes back.
++#[cfg(target_os = "linux")]
++#[test]
++fn a_cpu_window_scrolls_without_nodes_and_looks_the_same() {
++    use crate::RendererKind::{Cpu, Gpu};
++    for scale in [1.0f32, 1.5, 2.0] {
++        let (w, h) = ((320.0 * scale) as u32, (480.0 * scale) as u32);
++        let new = |kind| {
++            let mut rt = Runtime::new((), cards_view, (320.0, 480.0), Env::new(true, scale));
++            rt.set_renderer_kind(kind);
++            rt.frame(0.0);
++            rt
++        };
++        let (mut cpu, mut gpu) = (new(Cpu), new(Gpu));
++        let mut painter = cpu_boot::CpuPainter::new(1);
++        let mut kept = vec![0u8; (w * h * 4) as usize];
++        let mut moved = 0;
++        for (k, y) in [0.0, 24.0, 48.0, 120.0, 119.0, 119.4, 163.7, 600.0, 580.0, 0.0].into_iter().enumerate() {
++            for rt in [&mut cpu, &mut gpu] {
++                set_scroll_y(rt, "vp", y);
++                rt.frame(k as f64 / 60.0);
++            }
++            assert!(cpu.core().spatial_nodes().is_empty(), "no nodes for the CPU painter at {y}");
++            assert!(!gpu.core().spatial_nodes().is_empty(), "nodes for the GPU at {y}");
++            let core = cpu.core();
++            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), CLEAR)
++                .srgb_blend(core.srgb_blend())
++                .fade_stops(core.fade_stops());
++            let painted = painter.paint(&scene, &mut Target::new(&mut kept, w, h)).expect("cpu_boot paints");
++            moved += usize::from(painted.scrolled.is_some());
++            assert_pixels_eq(&kept, &render_cpu(&gpu, w, h), w, &format!("scroll {y} at {scale}"));
++        }
++        assert!(moved >= 5, "the painter moved the scroll's pixels in {moved} steps");
++        for kind in [Gpu, Cpu, Gpu] {
++            cpu.set_renderer_kind(kind);
++            for y in [310.0, 334.0] {
++                set_scroll_y(&mut cpu, "vp", y);
++                cpu.frame(1.0);
++                assert_eq!(cpu.core().spatial_nodes().is_empty(), kind == Cpu, "{kind:?} at {y}");
++                let mut fresh = new(kind);
++                set_scroll_y(&mut fresh, "vp", y);
++                fresh.frame(1.0);
++                assert_pixels_eq(&render_cpu(&cpu, w, h), &render_cpu(&fresh, w, h), w, &format!("{kind:?} again, {y}"));
++            }
++        }
++    }
++}
