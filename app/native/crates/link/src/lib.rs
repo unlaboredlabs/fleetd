@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calls;
 pub mod model;
 
 use std::path::{Path, PathBuf};

@@ -2,6 +2,8 @@
 
 use rune::{Cx, El, col, text};
 
+pub mod cards;
+
 macro_rules! screens {
     ($($folder:ident: $name:ident,)*) => {
         $(pub mod $folder;)*
@@ -29,7 +31,8 @@ macro_rules! screens {
 
 screens! {
     chat: Chat,
-    sign_in: SignIn,
+    signin: SignIn,
+    trouble: Trouble,
     updates: Updates,
     agents: Agents,
     pull_requests: PullRequests,

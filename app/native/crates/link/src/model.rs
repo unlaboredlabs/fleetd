@@ -1,5 +1,7 @@
 //! What crosses between the crates: plain data, one enum in each direction. Times are ms since 1970, UTC.
 
+use crate::calls::approvals;
+
 /// A bot, as the hub names it: `machineId` and `projectId`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BotId {
@@ -42,7 +44,8 @@ pub struct Message {
     /// The lead is still writing it: `Event::Delta` appends to `text` until a `Message` with `false` replaces it.
     pub streaming: bool,
     pub images: Vec<Image>,
-    pub ask: Option<Ask>,
+    /// What it carries besides words: an approval, an ask, a secret to give.
+    pub card: Option<Box<approvals::Item>>,
     /// Sent from here, by its `Command::Send` id; `failed` says why it didn't arrive.
     pub client_id: Option<String>,
     pub failed: Option<String>,
@@ -54,16 +57,6 @@ pub struct Image {
     pub name: String,
     pub width: u32,
     pub height: u32,
-}
-
-/// An approval or a question, as buttons. `answered` is the option taken.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ask {
-    pub id: String,
-    pub text: String,
-    pub detail: Option<String>,
-    pub options: Vec<String>,
-    pub answered: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -114,12 +107,13 @@ pub enum Event {
         attachment: String,
         bytes: Vec<u8>,
     },
+    Card(approvals::Heard),
     /// Something the person asked for failed, in words to show.
     Failed(String),
 }
 
 /// app → link.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Command {
     /// Pair with a self-hosted workspace: a pairing code or `fleetd://pair` link, and the address when the code has none.
     Pair {
@@ -142,11 +136,7 @@ pub enum Command {
         client_id: String,
         text: String,
     },
-    Answer {
-        bot: BotId,
-        ask: String,
-        option: String,
-    },
+    Card(approvals::Act),
     Image {
         attachment: String,
     },

@@ -2,6 +2,7 @@ use std::sync::mpsc::Sender;
 
 use link::model::{Bot, BotId, Command, Conn, Event, Message};
 
+use crate::screens::cards::Cards;
 use crate::screens::{Screen, Screens};
 
 /// Everything the window shows. `apply` is the only way the link changes it.
@@ -9,6 +10,7 @@ use crate::screens::{Screen, Screens};
 pub struct State {
     pub screen: Screen,
     pub screens: Screens,
+    pub cards: Cards,
     pub conn: Conn,
     pub bots: Vec<Bot>,
     pub open: Option<BotId>,
@@ -54,6 +56,7 @@ impl State {
                     m.text.push_str(&append);
                 }
             }
+            Event::Card(heard) => self.cards.apply(heard),
             _ => {}
         }
     }

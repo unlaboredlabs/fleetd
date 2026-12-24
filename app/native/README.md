@@ -6,10 +6,9 @@ An experimental fleetd desktop app in Rust on [Rune](https://github.com/anomalyc
 - `crates/link`: the connection to a workspace, sign-in, keys, the local store. No Rune.
 - `crates/ui`: theme, components, screens. State in, elements out. No network, no files.
   A screen is one folder in `src/screens` and one line in `src/screens/mod.rs`.
-  `src/cards` is what a message carries besides words: approvals, asks, secrets.
-- `crates/app`: the program: windows and wiring; `desktop.rs` (menus, shortcuts, notifications, links), `update.rs`,
-  `crash.rs`.
-- `packaging/`: installers.
+  `src/screens/cards` is what a message carries besides words: approvals, asks, secrets.
+- `crates/app`: the program: windows and wiring; `desktop` (menus, shortcuts, notifications, links), `update`, `crash`.
+- `release/`: installers.
 - `bench/`: how small and fast it is, measured beside the Electron app.
 
 The first frame is drawn from the local store (`link::stored`); the link starts after it (`link::start`).
