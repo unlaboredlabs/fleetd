@@ -34,6 +34,8 @@ const BILLING: &str = r#"{"setUp":true,"providedOn":true,"currency":"eur","plan"
 "bots":[{"projectId":"shop","name":"Shop","limitCents":2500,"spentCents":2104,"stopped":false}]}}"#;
 const SIGN_IN: &str = r#"{"domains":[{"domain":"acme.example","state":"verified"}],"require":null,"domainJoin":false}"#;
 
+mod net;
+
 struct Window {
     rt: Runtime<App>,
     sent: Receiver<Command>,
@@ -132,9 +134,16 @@ impl Window {
     }
     /// The changes asked for since last time.
     fn acts(&mut self) -> Vec<Act> {
+        let acts = self.asked().into_iter().filter_map(|a| match a {
+            Ask::Do(act) => Some(act),
+            _ => None,
+        });
+        acts.collect()
+    }
+    fn asked(&mut self) -> Vec<Ask> {
         let all = self.sent.try_iter();
         all.filter_map(|c| match c {
-            Command::Ask(calls::Ask::Admin(Ask::Do(act))) => Some(act),
+            Command::Ask(calls::Ask::Admin(ask)) => Some(ask),
             _ => None,
         })
         .collect()

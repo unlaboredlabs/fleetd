@@ -19,6 +19,8 @@ const HUB: &[(What, &str)] = &[
     (What::Claude, "claude_accounts_get"),
     (What::Github, "github_app_get"),
     (What::Pauses, "usage_status"),
+    (What::Browser, "browser_egress_get"),
+    (What::Shares, "share_links_list"),
 ];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
 

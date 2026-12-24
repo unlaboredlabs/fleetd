@@ -284,12 +284,10 @@ pub static PAGES: [Entry; 24] = [
         .unwritten(),
     page(Page::Browser, "Route browser traffic", At::Under(Page::Machines), cloud_admin, admin::browser)
         .about("Machines: your agents' browser traffic through one of your computers or your own proxy")
-        .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"])
-        .unwritten(),
+        .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),
     page(Page::Share, "Share links", At::Under(Page::Machines), admin, admin::share)
         .about("Machines: dev servers shared as links, and stopping them")
-        .also(&["preview", "dev server", "port", "link", "phone", "tunnel", "expose"])
-        .unwritten(),
+        .also(&["preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
     page(Page::Vault, "Vault", At::Index(Section::Workspace), with_vault, vault::page)
         .about("The workspace's logins, cards and addresses that agents fill")
         .also(&["workspace vault", "team vault", "passwords", "logins", "cards", "credit card", "shared login", "addresses", "activity", "set aside", "secrets"])

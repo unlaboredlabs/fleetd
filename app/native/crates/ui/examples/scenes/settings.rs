@@ -33,4 +33,6 @@ pub const ALL: &[crate::Scene] = &[
     ("settings-people", |s| admin::on(s, Page::People)),
     ("settings-signin", |s| admin::on(s, Page::SignIn)),
     ("settings-billing", |s| admin::on(s, Page::Billing)),
+    ("settings-browser", |s| admin::on(s, Page::Browser)),
+    ("settings-share", |s| admin::on(s, Page::Share)),
 ];
