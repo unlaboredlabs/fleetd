@@ -9,6 +9,7 @@ import { leadWiring, type LaunchInput } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/index.ts";
 import { asked } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
+import { picks } from "../src/hub/projects/picks.ts";
 import { deletesSettled, follow, resume } from "../src/hub/projects/remove.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -68,6 +69,19 @@ test("a first bot waiting for its repo keeps the full hello; an explicit opt-out
   await settle();
   expect(launches).toHaveLength(2);
   expect(launches[1]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
+});
+
+test("a model set for a new bot's agents before its first message is what its lead, started ahead, is told", async () => {
+  const { hub, launches, add, ok } = await newWorkspace(true);
+  const bot = await add({ create: true, title: "Notes", gitInit: false, intro: false });
+  expect([launches.length, launches[0]?.ahead]).toEqual([1, true]);
+  expect(launches[0]?.systemPrompt).toContain("This bot's agents are on Auto");
+  picks(hub).set(bot, "agents", { model: "claude-sonnet-5-5", reasoning: "high" });
+  await ok(admin, "chat_send", { projectRef: bot, text: "Start an agent", clientRequestId: "first" });
+  await settle();
+  expect(launches).toHaveLength(2);
+  expect(launches[1]?.systemPrompt).toContain("A person pinned this bot's agents to Sonnet 5.5, high reasoning");
+  expect(launches[1]?.prompt).toContain("Start an agent");
 });
 
 test("a bot kept after its repo was refused gets the no-repo hello once", async () => {
