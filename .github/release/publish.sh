@@ -113,13 +113,17 @@ cli_built=false
 if [ -n "$(compgen -G 'fleetd-bun-linux-*')" ]; then cli_built=true; fi
 
 # What carries on from the previous build (the pins and versions of what this run didn't build) is what was signed:
-# once edge has a release.signed, its JSON, checked, and a file that doesn't check stops the publish. The release.json
-# beside it is read only while the release has no signed file yet.
+# edge's release.signed, its JSON, checked, and a file that doesn't check stops the publish. A release.json with no
+# signed file beside it is read only on a fork (sign.sh says what one sets): fleetd's own repo stops, so nothing but
+# what an earlier publish signed is signed again.
 if [ -f "$prev/release.signed" ]; then
   "$here/sign.sh" verify release "$prev/release.signed" "$prev/release.json" || {
     echo "::error::edge's release.signed doesn't check against fleetd's release certificates: nothing is carried on from it, and nothing was published" >&2
     exit 1
   }
+elif [ -s "$prev/release.json" ] && [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+  echo "::error::the release before this one has a release.json and no release.signed: nothing is carried on from an unsigned file, and nothing was published" >&2
+  exit 1
 fi
 [ -s "$prev/release.json" ] || echo '{}' > "$prev/release.json"
 touch "$prev/SHA256SUMS"
