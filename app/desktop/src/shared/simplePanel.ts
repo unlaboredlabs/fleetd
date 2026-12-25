@@ -81,7 +81,17 @@ export function requestsForMe(state: ProjectChatState | undefined, messages: rea
   return [...lines.values(), ...questions];
 }
 
-const dayKey = (d: Date, timeZone?: string) => d.toLocaleDateString("en-CA", timeZone ? { timeZone } : undefined);
+const dayOf = (d: Date, timeZone?: string): number => {
+  let y = 0;
+  let m = 1;
+  let day = 1;
+  for (const p of new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", ...(timeZone ? { timeZone } : {}) }).formatToParts(d)) {
+    if (p.type === "year") y = Number(p.value);
+    else if (p.type === "month") m = Number(p.value);
+    else if (p.type === "day") day = Number(p.value);
+  }
+  return Date.UTC(y, m - 1, day);
+};
 
 export function upcoming(automations: readonly Automation[], now: number, here = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC") {
   const nowDate = new Date(now);
@@ -91,15 +101,13 @@ export function upcoming(automations: readonly Automation[], now: number, here =
     if (!Number.isFinite(date.getTime())) return [];
     const rawTz = entry.schedule?.tz.trim();
     let zone: string | undefined;
-    let dateDay: string;
+    let dateDay: number;
     if (rawTz && rawTz !== here) {
-      try { dateDay = dayKey(date, rawTz); zone = rawTz; } catch { dateDay = dayKey(date); }
-    } else dateDay = dayKey(date);
-    const todayDay = dayKey(nowDate, zone);
-    const [y = 0, m = 1, d = 1] = todayDay.split("-").map(Number);
-    const tomorrowDay = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+      try { dateDay = dayOf(date, rawTz); zone = rawTz; } catch { dateDay = dayOf(date); }
+    } else dateDay = dayOf(date);
+    const todayDay = dayOf(nowDate, zone);
     const tzOpt = zone ? { timeZone: zone } : undefined;
-    const day = dateDay === todayDay ? "Today" : dateDay === tomorrowDay ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt });
+    const day = dateDay === todayDay ? "Today" : dateDay === todayDay + 86_400_000 ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt });
     const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...tzOpt });
     return [{ entry, at: date.getTime(), day, time, ...(zone ? { zone } : {}), repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);

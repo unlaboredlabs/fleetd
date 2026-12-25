@@ -58,4 +58,12 @@ it("shows the schedule's time zone beside its own wall-clock time only when it d
   expect(summerOther?.zone).toBe("Europe/Amsterdam");
   expect(summerOther?.time).toMatch(/9:00/);
   expect(summerOther?.day).toBe("Tomorrow");
+
+  // Year rollover across zones: 2026-12-31 23:30Z is already 2027-01-01 00:30 in Europe/Amsterdam, so a 09:00 Jan 1 reminder is Today there.
+  const newYear = mk("newyear", "Europe/Amsterdam", "2027-01-01T08:00:00.000Z");
+  const nyInUtc = upcoming([newYear], Date.parse("2026-12-31T23:30:00.000Z"), "UTC")[0];
+  expect(nyInUtc?.zone).toBe("Europe/Amsterdam");
+  expect(nyInUtc?.day).toBe("Today");
+  const nyTomorrow = upcoming([newYear], Date.parse("2026-12-31T22:30:00.000Z"), "UTC")[0];
+  expect(nyTomorrow?.day).toBe("Tomorrow");
 });

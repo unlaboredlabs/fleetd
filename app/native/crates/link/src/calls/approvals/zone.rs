@@ -33,7 +33,10 @@ impl Zone {
             return Some(Self {
                 changes: Vec::new(),
                 first: 0,
-                rest: None,
+                rest: Some(Rule {
+                    standard: 0,
+                    summer: None,
+                }),
             });
         }
         let plain = |part: &str| {
@@ -306,5 +309,14 @@ mod tests {
             assert!(Zone::named(name).is_none(), "{name}");
         }
         assert!(Zone::read(b"TZif2").is_none());
+    }
+
+    #[test]
+    fn utc_has_zero_offset() {
+        for name in ["UTC", "Etc/UTC"] {
+            let z = Zone::named(name).expect(name);
+            assert_eq!(z.offset(0), Some(0));
+            assert_eq!(z.offset(1_797_840_000), Some(0));
+        }
     }
 }

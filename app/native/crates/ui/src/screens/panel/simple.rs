@@ -666,6 +666,10 @@ mod tests {
             when_in_zone(at_winter, now_winter, Some("Europe/Amsterdam"), "UTC", true),
             ("09:00".into(), "Tomorrow".into(), Some("Europe/Amsterdam".into()))
         );
+        assert_eq!(
+            when_in_zone(at_winter, now_winter, Some("UTC"), "Europe/Amsterdam", true),
+            ("08:00".into(), "Tomorrow".into(), Some("UTC".into()))
+        );
         // Summer CEST (UTC+2): 2026-07-06T07:00:00Z is 09:00 Europe/Amsterdam.
         let now_summer = 1_783_245_600_000; // 2026-07-05T10:00:00Z
         let at_summer = 1_783_321_200_000; // 2026-07-06T07:00:00Z

@@ -21,7 +21,7 @@ Each run hands the prompt to the lead as new work, and the lead starts it withou
 
 A schedule is a cron line in a fixed time zone, such as `0 9 * * 1-5` for 09:00 on weekdays. The editor shows it in words as you type. `@daily`, `@hourly` and `@weekly` work too.
 
-A schedule keeps the time zone it was created in, even if you later write from a device in another zone. Edit it here or ask the bot in chat (for example, "I'm in New York now, move my reminders") to move it.
+A schedule keeps the time zone it was created in, even if you later write from a device in another zone. Ask the bot in chat (for example, "I'm in New York now, move my reminders") to move it.
 
 If the workspace was down when a run was due, it runs once when the workspace is back, marked late.
 
