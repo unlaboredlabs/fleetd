@@ -144,6 +144,8 @@ export interface MachineAgents {
   readonly running: number;
   /** Where the number comes from, in plain words. */
   readonly source: string;
+  /** Its disk has no room for a new agent, so it takes none, whatever its max. */
+  readonly diskFull: boolean;
 }
 
 const sentence = (text: string): string => (text.endsWith(".") ? text : `${text}.`);
@@ -164,6 +166,7 @@ export const machineAgents = (slots: SlotState): MachineAgents[] =>
     auto: m.auto,
     running: m.running,
     source: machineSource(m),
+    diskFull: m.diskRoom === 0,
   }));
 
 /** How many running agents a new max leaves over it: they finish their work, and no new one starts until under. */
