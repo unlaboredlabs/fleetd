@@ -87,9 +87,10 @@ for (const prompt of ["native-check", "detached-check", "shared-check"]) test.sk
   }
 });
 
-test.skipIf(process.platform !== "linux")("a server an agent leaves up on a port it chose is no wait: its lead hears at once that it is done", async () => {
-  const id = "serves-app";
-  const files = ["port", "ready", "server.cjs"].map((f) => join(repo, f));
+for (const [id, waits] of [["serves-app", false], ["serves-own", false], ["tests-app", true]] as const) test.skipIf(process.platform !== "linux")(waits
+  ? "a test run beside the web server it started for itself is still a wait"
+  : `a server an agent leaves up on a port it chose is no wait: its lead hears at once that it is done (${id})`, async () => {
+  const files = ["port", "ready", "server.cjs", "tests.cjs"].map((f) => join(repo, f));
   const key = join(home.dir, "node", "gemini-key.json");
   writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   // Below the ports the system hands out, as a dev server's is.
@@ -102,6 +103,7 @@ test.skipIf(process.platform !== "linux")("a server an agent leaves up on a port
     await until("the turn to complete", () => summary(id)?.latestRun?.status === "completed");
     // Kept up, and heard from if it ends, but nothing the agent waits on.
     expect(summary(id)?.backgroundUntil).toBeDefined();
+    if (waits) return void expect(summary(id)?.watching).toEqual(["Start the app"]);
     expect(summary(id)?.watchingUntil).toBeUndefined();
     expect(summary(id)?.watching).toBeUndefined();
   } finally {

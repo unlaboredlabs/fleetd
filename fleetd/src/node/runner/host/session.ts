@@ -24,10 +24,10 @@ import { dispatchMonitor } from "../../monitor_wake.ts";
 import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
 import { serves } from "../kept.ts";
-import { dedupe, signal, statOf, type Proc } from "../procs.ts";
+import { argsAndEnv, dedupe, descendants, signal, statOf, table, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
-import type { PermissionDecision, RunUsage, SendMode } from "../../../shared/sessions.ts";
+import type { PermissionDecision, RunUsage, SendMode, ThreadItem } from "../../../shared/sessions.ts";
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
@@ -407,6 +407,8 @@ class Live {
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
+  /** The harness's own background commands the agent waits on, by call (`#releaseServers`). */
+  #waits = new Map<string, ThreadItem>();
   #askedLeadInRun = false;
   #ranShell = false;
   #runId: string | undefined;
@@ -665,7 +667,7 @@ class Live {
       return;
     }
     if ("WatchEnded" in event) {
-      if (event.WatchEnded.tool_use_id !== "*") this.#claudeWatches.delete(event.WatchEnded.tool_use_id);
+      if (event.WatchEnded.tool_use_id !== "*") this.#unwatch(event.WatchEnded.tool_use_id);
       return;
     }
     if ("Item" in event) {
@@ -687,10 +689,37 @@ class Live {
           this.#claudeWatches.set(item.id, Date.now() + ms + 60_000);
         }
       } else if (item.kind.type === "command") {
-        if (item.kind.background) {
+        // One nothing waits on, a server left up, wakes nobody: a writer's commits are still looked at.
+        if (!item.kind.background) this.#ranShell = true;
+        else if (!item.kind.waitForExit) this.#unwatch(item.id);
+        else {
           this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
-        } else this.#ranShell = true;
+          this.#waits.set(item.id, item);
+        }
       }
+    }
+  }
+
+  #unwatch(id: string): void {
+    this.#claudeWatches.delete(id);
+    this.#waits.delete(id);
+  }
+
+  /** A server the agent started with its harness's own background command (Claude's `run_in_background`, agy's
+   * `IsDaemon`) is no wait either, once it is up: its call is told again as one still running that nothing waits on.
+   * Its process is found by the command it was started with; a shell may have become the command's last part. */
+  #releaseServers(): void {
+    if (this.#waits.size === 0) return;
+    const bare = (text: string) => text.replace(/[\s"'\\]/g, "");
+    const running = descendants(table(), this.pid).filter((p) => !p.zombie)
+      .map(({ pid }) => ({ pid, args: bare(argsAndEnv(pid)[0].join("")) })).filter(({ args }) => args !== "");
+    for (const item of [...this.#waits.values()]) {
+      if (item.kind.type !== "command") continue;
+      const command = bare(item.kind.command);
+      const own = command ? running.filter(({ args }) => args.includes(command) || command.includes(args)) : [];
+      if (own.length === 0 || !own.every(({ pid }) => serves(pid))) continue;
+      const { waitForExit: _, ...kind } = item.kind;
+      this.#push([{ Item: { ...item, kind, updatedAt: nowIso() } }]);
     }
   }
 
@@ -761,6 +790,7 @@ class Live {
       return;
     }
 
+    this.#releaseServers();
     const found = this.#inspectUnpushed();
     if (this.#ranShell && !this.#bench && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
     if (!found || this.#hasActiveWatch(Date.now())) {

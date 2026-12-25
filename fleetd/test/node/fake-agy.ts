@@ -75,6 +75,17 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Its link is up." } });
     return void reply(id, { stopReason: "end_turn" });
   }
+  if (text === "serves-own" || text === "tests-app") {
+    // The same server run by agy itself, past the turn's end; `tests-app` starts it for a test run beside it.
+    writeFileSync("server.cjs", `require("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`);
+    writeFileSync("tests.cjs", `for (const [bin, arg] of [[process.execPath, "server.cjs"], ["sleep", "600"]]) require("node:child_process").spawn(bin, [arg])`);
+    const command = `NODE_ENV=test "${process.execPath}" ${text === "serves-own" ? "server.cjs" : "tests.cjs"}`;
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", toolCallId: "serve", name: "run_command", kind: "execute", title: "Start the app", rawInput: { CommandLine: command, IsDaemon: true } });
+    Bun.spawn(["sh", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });
+    readFileSync("ready");
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "It is up." } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (["detached-check", "native-check", "shared-check"].includes(text)) {
     const command = text === "native-check" ? "bun test" : "setsid sh -c 'echo $$ > ready; read answer < release; exit 23' </dev/null >/dev/null 2>&1 & cat ready";
     const call = { toolCallId: "check", name: "run_command", kind: "execute", title: "Run check", rawInput: { CommandLine: command, toolSummary: "Run check" } };

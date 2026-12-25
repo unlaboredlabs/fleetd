@@ -102,8 +102,9 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
   });
 }
 
-/** Whether `root`, or a process under it, is a server (Linux): it listens on a port someone chose, below those the
- * system hands out, which a test run's own short-lived servers get. */
+/** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
+ * test run's own short-lived servers get, or it only runs such servers, as a shell or `npm run dev` does. A test run
+ * beside the web server it started for itself is none: it ends. */
 export function serves(root: number): boolean {
   if (!linux) return false;
   let first = 32768;
@@ -111,7 +112,15 @@ export function serves(root: number): boolean {
     first = Number.parseInt(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8"), 10) || first;
   } catch {}
   const inodes = listeningInodes((p) => p < first);
-  return inodes.size > 0 && holding(inodes, [root, ...descendants(table(), root).map((p) => p.pid)]).length > 0;
+  if (!inodes.size) return false;
+  const under = descendants(table(), root).filter((p) => !p.zombie);
+  const listening = new Set(holding(inodes, [root, ...under.map((p) => p.pid)]));
+  const server = (pid: number): boolean => {
+    if (listening.has(pid)) return true;
+    const children = under.filter((p) => p.ppid === pid);
+    return children.length > 0 && children.every((p) => server(p.pid));
+  };
+  return server(root);
 }
 
 /** The groups never kept for `dir`'s session: its claude's and its host's, whose sparing would keep the agent itself. */
