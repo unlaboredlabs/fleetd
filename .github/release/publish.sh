@@ -51,11 +51,16 @@
 # edge copy, the old pins' pruning and the nightly copy, which nothing on the desktop app's way reads, so the Mac's feed
 # no longer waits the 2 minutes they take.
 #
+# A call GitHub never answers is cut off and tried again (net.sh), and the whole ends within 6 minutes: until Dec 25 one
+# such call held a publish until its job's 10-minute limit, with the build listed and edge's copy half made.
+#
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
 # built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
 set -euo pipefail
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=.github/release/net.sh
+. "$here/net.sh"
 cd dist
 # The CLI's notices (bun-build.sh) go with its builds.
 if [ "$CLI_PUBLISH" != true ]; then rm -f fleetd-bun-* fleetd-NOTICE.txt; fi
@@ -82,22 +87,33 @@ upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twic
 # Fetch previous release metadata (and nightly's SHA256SUMS for edge) while xz compresses in parallel.
 prev="$(mktemp -d)"
 fetch_pids=()
+# held <gh release download's arguments>: whether a release holds those files. One GitHub never answered about ends the
+# publish: taken for "there is none", the build would go out signed without what it carries on from the one before.
+held() {
+  local rc=0
+  gh release download "$@" --clobber 2>/dev/null || rc=$?
+  if [ "$rc" -eq 124 ]; then
+    echo "::error::GitHub never answered what the build before this one holds, so nothing was published; run it again" >&2
+    exit 1
+  fi
+  [ "$rc" -eq 0 ]
+}
 if [ "$CHANNEL" = edge ]; then
   (
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-    gh release download edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -D "$prev" 2>/dev/null ||
-      gh release download nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" --clobber 2>/dev/null ||
+    held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -D "$prev" ||
+      held nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" ||
       echo "no previous edge build"
   ) &
   fetch_pids+=("$!")
   mkdir -p "$prev/nightly-was"
-  (gh release download nightly -p SHA256SUMS -D "$prev/nightly-was" 2>/dev/null || true) &
+  (held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
   fetch_pids+=("$!")
   since="$prev"
 else
   # The latest stable release, before this one exists: what's new runs from its commit.
   since="$(mktemp -d)"
-  (gh release download -p release.json -p changes.json -D "$since" 2>/dev/null || echo "no previous release") &
+  (held -p release.json -p changes.json -D "$since" || echo "no previous release") &
   fetch_pids+=("$!")
 fi
 
@@ -129,7 +145,7 @@ fi
 touch "$prev/SHA256SUMS"
 
 # Compute changes.json and per-asset sha256 sums in parallel.
-"$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json &
+net "$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json &
 changes_pid="$!"
 
 sum_dir="$(mktemp -d)"
@@ -231,10 +247,10 @@ upload_many() {
 # existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
 rolling() {
   local out
-  if ! out="$(git push -f origin "${RELEASE_SHA}:refs/tags/$1" 2>&1)"; then
+  if ! out="$(net git push -f origin "${RELEASE_SHA}:refs/tags/$1" 2>&1)"; then
     echo "$out" >&2
     # The tag only labels the release: readers take the build from its files, and the next build moves it on.
-    "$here/overtaken.sh" "$RELEASE_SHA" "$out" || return 1
+    net "$here/overtaken.sh" "$RELEASE_SHA" "$out" || return 1
     echo "::warning::GitHub refused to move the $1 tag to $RELEASE_SHA, as main has changed a workflow since: its files go up all the same"
   fi
   if gh release view "$1" >/dev/null 2>&1; then
@@ -272,7 +288,7 @@ if [ "$numbered" = true ]; then
   # A number is one build's for good. Its release made by another commit stops the publish before anything goes up:
   # on Nov 26 builds that restarted at 0.9.0 put their files and feeds into the older builds' releases of the same
   # numbers. The same commit's (a re-run of this publish) carries on.
-  if ! tagged="$(git ls-remote --tags --refs origin "refs/tags/$own")"; then
+  if ! tagged="$(net git ls-remote --tags --refs origin "refs/tags/$own")"; then
     echo "::error::couldn't read the $own tag, so this build can't tell its release is its own; run it again"
     exit 1
   fi
@@ -284,7 +300,7 @@ if [ "$numbered" = true ]; then
     ! out="$(gh release create "$own" --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
       --notes "fleetd $BUILD, built from main at $RELEASE_SHA." 2>&1)"; then
     echo "$out" >&2
-    "$here/overtaken.sh" "$RELEASE_SHA" "$out" || exit 1
+    net "$here/overtaken.sh" "$RELEASE_SHA" "$out" || exit 1
     # Nothing is up yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
     # and carries this change. Its number is still free.
     echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
@@ -299,7 +315,7 @@ if [ "$numbered" = true ]; then
   feeds=()
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
-  BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" bun "$here/rollout.ts" add
+  BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" timeout -k 5 "$(net_left)" bun "$here/rollout.ts" add
 fi
 
 if [ "$CHANNEL" = edge ]; then
@@ -367,7 +383,7 @@ else
   if ! gh release view "$tag" >/dev/null 2>&1 &&
     ! out="$(gh release create "$tag" --target "$RELEASE_SHA" --title "fleetd $VERSION" --notes "$upgrade" --generate-notes 2>&1)"; then
     echo "$out" >&2
-    if "$here/overtaken.sh" "$RELEASE_SHA" "$out"; then
+    if net "$here/overtaken.sh" "$RELEASE_SHA" "$out"; then
       echo "::error::GitHub refused $tag, as main has changed a workflow since this release started; a re-run is refused too. Nothing went out and $VERSION is still free: start Release again, on main's newest commit"
     fi
     exit 1

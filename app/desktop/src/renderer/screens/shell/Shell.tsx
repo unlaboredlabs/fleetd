@@ -29,7 +29,6 @@ import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, panelUp, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
-import { PersonalComputerLine } from "./PersonalComputerLine";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
@@ -66,6 +65,9 @@ const UpdatesHost = preloadable(() => import("../updates/UpdatesHost").then((m) 
 const RestartLine = preloadable(() => import("../updates/RestartLine").then((m) => m.RestartLine));
 if (onWeb()) preloadWhenIdle(UpdatesHost, RestartLine);
 else for (const host of [UpdatesHost, RestartLine]) host.preload().catch(() => undefined);
+// The desktop app's alone (a bot using this computer): loaded there at once, never on the web.
+const PersonalComputerLine = preloadable(() => import("./PersonalComputerLine").then((m) => m.PersonalComputerLine));
+if (!onWeb()) PersonalComputerLine.preload().catch(() => undefined);
 /** On the web, the banner mounts once the first chat has shown (or this long), so it never shares the first load. */
 const MOVED_AFTER_CHAT_MAX_MS = 30_000;
 
@@ -532,7 +534,11 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { ro
                 <RestartLine />
               </Suspense>
             ) : null}
-            {chrome ? <PersonalComputerLine /> : null}
+            {chrome && !onWeb() ? (
+              <Suspense fallback={null}>
+                <PersonalComputerLine />
+              </Suspense>
+            ) : null}
             {chrome ? <ConnectionBanner /> : null}
             {chrome && movedBanner ? (
               <Suspense fallback={null}>

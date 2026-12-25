@@ -288,6 +288,11 @@ export const registerIpc = (
   frame.personalComputer.onActiveChange((active) => {
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.personalComputerActiveChanged, active);
   });
+  // Told to every window; the app window alone listens, and takes it. With none open it waits for the next one.
+  frame.personalComputer.onPermissionNeeded(() => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.macPersonalPermissionNeeded);
+  });
+  handle(IPC.macPersonalTakePrompt, () => frame.personalComputer.takePermissionPrompt());
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
   handle(IPC.softwareCompositing, compositesInSoftware);

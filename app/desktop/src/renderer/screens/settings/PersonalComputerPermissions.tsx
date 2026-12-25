@@ -105,6 +105,10 @@ export function PersonalComputerPermissionsDialog({
           </p>
         )}
 
+        <p className={s.footnote} data-mac-permissions-disclosure="">
+          Commands run by bots on this Mac share the Screen Recording and Accessibility permissions you grant to fleetd.
+        </p>
+
         {error ? (
           <p className={s.error} role="alert">
             {error}

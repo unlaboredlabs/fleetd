@@ -93,6 +93,14 @@ pub struct State {
 
 impl super::Part for State {
     const PER_WORKSPACE: bool = false;
+
+    /// Asked again each time the window comes to the front: on a first run that is usually from the terminal where
+    /// `fleetd init` just finished, and the code it left connects with nothing to type.
+    fn front(s: &mut App, on: bool, _: &mut Tx) {
+        if on && super::shown(s) == Screen::SignIn {
+            s.send(Command::PairLook);
+        }
+    }
 }
 
 impl Default for State {
@@ -386,13 +394,7 @@ fn copied(s: &App, cx: &Cx<App>, key: &str) -> bool {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = |s: &mut App, _: &mut Tx| s.send(Command::PairLook);
-    // Asked again each time the window comes to the front: on a first run that is usually from the terminal where
-    // `fleetd init` just finished, and the code it left connects with nothing to type.
-    screen(s, cx).on_mount(look).on_window_focus(move |s, on, tx| {
-        if on {
-            look(s, tx)
-        }
-    })
+    screen(s, cx).on_mount(look)
 }
 
 fn screen(s: &App, cx: &mut Cx<App>) -> El {

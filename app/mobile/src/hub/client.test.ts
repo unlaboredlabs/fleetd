@@ -35,6 +35,17 @@ describe("HubClient", () => {
     expect(frames.some((f) => f.t === "snapshot")).toBe(true);
   });
 
+  it("keeps the cloud's word on usage and errors with the live link alone", () => {
+    const { hub, client, states } = setup();
+    const analytics = { host: "https://eu.i.posthog.com", token: "phc_test", distinctId: "a", workspaceId: "b" };
+    client.start();
+    hub.link.open();
+    hub.link.frame({ t: "ready", protocol: 1, analytics });
+    expect(states().at(-1)).toMatchObject({ phase: "live", analytics });
+    hub.link.close(1006);
+    expect(states().at(-1)).not.toHaveProperty("analytics");
+  });
+
   it("skips events at or before the cursor", () => {
     const { hub, client, frames } = setup();
     client.start();

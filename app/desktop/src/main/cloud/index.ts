@@ -120,7 +120,7 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
   };
   /**
    * A hub at a team address, with its key; null for any other. One that came with the account, or one paired with a
-   * code (Pair a phone or a device on the team): its key goes only to its own address, which already holds it.
+   * code (a device on the team): its key goes only to its own address, which already holds it.
    */
   const team = (id: HubId): KeyedTeam | null => {
     const service = config === null ? undefined : hubs.get(id);

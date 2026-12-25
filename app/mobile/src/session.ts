@@ -42,6 +42,8 @@ export interface SessionOptions {
   readonly newId?: () => string;
   /** Registers this phone for push on each session's first live link, and again with each new token. */
   readonly push?: PushDeps;
+  /** An approval's answer was taken. */
+  readonly onAnswered?: () => void;
   /** Where this phone keeps its copy of this hub's pinned chats (prefsStore.ts pinStoreFor); in memory without one. */
   readonly pins?: PinStore;
   /** Where this phone keeps its copy of the person's sections on this hub (prefsStore.ts sectionStoreFor); in memory without one. */
@@ -175,6 +177,7 @@ export class Session {
   #registered = false;
   readonly #key: string;
   readonly #push: PushDeps | undefined;
+  readonly #onAnswered: (() => void) | undefined;
   #unsubscribeToken: (() => void) | undefined;
   readonly #pins: Pins;
   readonly #sections: Sections;
@@ -198,6 +201,7 @@ export class Session {
     this.#newId = options.newId ?? randomId;
     this.#key = options.key;
     this.#push = options.push;
+    this.#onAnswered = options.onAnswered;
     this.#hub = options.hub;
     this.#cache = options.cache;
     this.#previewStore = options.previews;
@@ -920,6 +924,7 @@ export class Session {
       decision,
       ...(decision === "approve" && confirmationId !== undefined ? { confirmationId } : {}),
     });
+    if (r.ok) this.#onAnswered?.();
     this.#dispatch({ t: "answered", requestId, result: r.ok ? { ok: true, request: r.output.request } : { ok: false, error: r.error } });
     return r.ok;
   }

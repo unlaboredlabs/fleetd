@@ -162,6 +162,12 @@
   padding: var(--space-4);
 }
 
+.note {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--hairline);
+}
+
 .footer {
   flex: none;
   display: flex;

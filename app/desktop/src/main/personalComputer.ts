@@ -20,6 +20,7 @@ import type { PcActiveWork, PersonalComputerPlatform as PcWirePlatform } from ".
 import type { PcAppToChild, PcChildConfig, PcChildToApp } from "../../../../fleetd/src/shared/personal_computer_link.ts";
 import type { CallOutcome } from "../shared/hub";
 import type { HubId } from "../shared/hubs";
+import type { MacPersonalPermissionKind, MacPersonalPermissionPrompt, PersonalComputerInputMode } from "../shared/macPersonalScreen";
 import { hubOrigin } from "../shared/pairing";
 import {
   emptyPersonalComputerSnapshot,
@@ -83,6 +84,10 @@ export interface PersonalComputerPorts {
   /** The workspace in this slot now; undefined once it is removed. */
   workspace(hub: HubId): PersonalComputerWorkspace | undefined;
   spawnChild(config: PcChildConfig): PersonalComputerChild;
+  /** Optional resolver for the packaged macOS screen helper (`Contents/Helpers/fleetd-mac-screen`). */
+  readonly macScreenHelperPath?: () => string | undefined;
+  /** Desktop app bundle ID forwarded to the macOS screen helper so it leaves fleetd alone even in dev runs. */
+  readonly selfBundleId?: string;
   /** Sweeps any remaining OS processes tagged with a helper's `clientId` (defaults to `killClientRuns`). */
   readonly sweepClientRuns?: (clientId: string) => Promise<Ended>;
   /** Something these stopped bots started may still be running: tells the person, whether or not a window is open. */
@@ -90,6 +95,18 @@ export interface PersonalComputerPorts {
   /** Override grace windows in tests. */
   readonly stopGraceMs?: number;
   readonly shutdownGraceMs?: number;
+}
+
+/**
+ * Resolves the universal `fleetd-mac-screen` binary shipped inside `fleetd.app/Contents/Helpers/fleetd-mac-screen`
+ * (or overridden via `FLEETD_MAC_SCREEN_HELPER` for local development).
+ */
+export function resolvePackagedMacScreenHelperPath(resourcesPath: string | undefined = process.resourcesPath): string | undefined {
+  const envPath = process.env["FLEETD_MAC_SCREEN_HELPER"];
+  if (typeof envPath === "string" && envPath !== "" && fs.existsSync(envPath)) return envPath;
+  if (typeof resourcesPath !== "string" || resourcesPath === "") return undefined;
+  const candidate = path.join(resourcesPath, "..", "Helpers", "fleetd-mac-screen");
+  return fs.existsSync(candidate) ? candidate : undefined;
 }
 
 /** A computer id to turn off at the workspace at `origin`, whichever slot that workspace is in by then. */
@@ -234,6 +251,12 @@ const recordOff = (dir: string, hub: HubId, computerId: string): boolean => {
   }
 };
 
+const isInputMode = (value: unknown): value is PersonalComputerInputMode =>
+  value === "command" || value === "screen" || value === "pointer_keys";
+
+const isMacPermission = (value: unknown): value is MacPersonalPermissionKind =>
+  value === "accessibility" || value === "screen_recording";
+
 /** Parses and validates a child IPC message (`PcChildToApp`). */
 export const parseChildMessage = (raw: unknown): PcChildToApp | null => {
   if (typeof raw !== "object" || raw === null) return null;
@@ -244,8 +267,10 @@ export const parseChildMessage = (raw: unknown): PcChildToApp | null => {
     case "state": {
       const { connected, runs } = o;
       if (typeof connected !== "boolean" || !Array.isArray(runs)) return null;
-      const text = (run: Record<string, unknown> | null) => ["runId", "botTitle", "summary", "startedAt"].every((k) => typeof run?.[k] === "string");
-      return (runs as Array<Record<string, unknown> | null>).every(text) ? { t: "state", connected, runs: runs as PcActiveWork[] } : null;
+      const validRun = (run: Record<string, unknown> | null) =>
+        ["runId", "botTitle", "summary", "startedAt"].every((k) => typeof run?.[k] === "string") &&
+        (run?.["inputMode"] === undefined || isInputMode(run["inputMode"]));
+      return (runs as Array<Record<string, unknown> | null>).every(validRun) ? { t: "state", connected, runs: runs as PcActiveWork[] } : null;
     }
     case "revoked": {
       const reason = typeof o["reason"] === "string" && o["reason"] !== "" ? o["reason"] : "Revoked by workspace";
@@ -253,6 +278,14 @@ export const parseChildMessage = (raw: unknown): PcChildToApp | null => {
     }
     case "may_remain":
       return typeof o["botTitle"] === "string" ? { t: "may_remain", botTitle: o["botTitle"] } : null;
+    case "permission_needed": {
+      const { missing, botTitle, action } = o;
+      if (!Array.isArray(missing) || typeof botTitle !== "string" || typeof action !== "string") return null;
+      const perms = missing.filter(isMacPermission);
+      if (perms.length === 0) return null;
+      if (action !== "screenshot" && action !== "screen_tree" && action !== "screen_act" && action !== "screen_input") return null;
+      return { t: "permission_needed", missing: perms, botTitle, action };
+    }
     default:
       return null;
   }
@@ -378,6 +411,9 @@ export class PersonalComputerManager {
   readonly #ending = new Set<Promise<void>>();
   readonly #changeListeners = new Set<(hub: HubId, snapshot: PersonalComputerSnapshot) => void>();
   readonly #activeListeners = new Set<(active: PersonalComputerActive) => void>();
+  readonly #permissionListeners = new Set<() => void>();
+  /** What a bot last asked macOS's permissions for, until the app window takes it: there may be none open. */
+  #permissionPrompt: { readonly reg: Registration; readonly prompt: MacPersonalPermissionPrompt } | undefined;
   #disposed: Promise<void> | undefined;
 
   constructor(ports: PersonalComputerPorts) {
@@ -453,6 +489,18 @@ export class PersonalComputerManager {
   onActiveChange(listener: (active: PersonalComputerActive) => void): () => void {
     this.#activeListeners.add(listener);
     return () => this.#activeListeners.delete(listener);
+  }
+
+  onPermissionNeeded(listener: () => void): () => void {
+    this.#permissionListeners.add(listener);
+    return () => this.#permissionListeners.delete(listener);
+  }
+
+  /** The permissions a bot still waits for, handed out once; null when its switch went off meanwhile. */
+  takePermissionPrompt(): MacPersonalPermissionPrompt | null {
+    const held = this.#permissionPrompt;
+    this.#permissionPrompt = undefined;
+    return held !== undefined && this.#current.get(held.reg.hub) === held.reg ? held.prompt : null;
   }
 
   #emit(hub: HubId): void {
@@ -555,6 +603,7 @@ export class PersonalComputerManager {
     const dataDir = workspaceDataDir(this.#ports.dir, hub);
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const clientId = randomUUID();
+    const helperPath = platform === "macos" ? this.#ports.macScreenHelperPath?.() : undefined;
     const child = this.#ports.spawnChild({
       hubUrl: origin,
       computerId,
@@ -565,6 +614,8 @@ export class PersonalComputerManager {
       pubKey,
       parentPid: process.pid,
       clientId,
+      ...(helperPath !== undefined ? { macScreenHelperPath: helperPath } : {}),
+      ...(platform === "macos" && this.#ports.selfBundleId !== undefined ? { selfBundleId: this.#ports.selfBundleId } : {}),
     });
     const offs = [child.onMessage((message) => this.#onHelperMessage(reg, message)), child.onExit((code) => this.#onHelperExit(reg, code))];
     // Heard to its end, as Off drops the helper at once and Stop may take longer.
@@ -625,10 +676,22 @@ export class PersonalComputerManager {
       this.#end(reg, { told: true });
       return;
     }
+    if (message.t === "permission_needed") {
+      this.#permissionPrompt = { reg, prompt: { missing: message.missing, botTitle: message.botTitle, action: message.action } };
+      for (const listener of this.#permissionListeners) listener();
+      return;
+    }
     if (message.t !== "state") return;
     reg.heard = true;
     reg.connected = message.connected;
-    reg.runs = message.runs.map((run) => ({ runId: run.runId, hub: reg.hub, bot: run.botTitle, command: run.summary, startedAt: run.startedAt }));
+    reg.runs = message.runs.map((run) => ({
+      runId: run.runId,
+      hub: reg.hub,
+      bot: run.botTitle,
+      command: run.summary,
+      startedAt: run.startedAt,
+      ...(run.inputMode !== undefined ? { inputMode: run.inputMode } : {}),
+    }));
     for (const runId of reg.stopping.keys()) if (!reg.runs.some((run) => run.runId === runId)) reg.stopping.delete(runId);
     if (this.#shownRuns(reg).length > 0) reg.notice = undefined;
     this.#emit(reg.hub);
@@ -781,7 +844,19 @@ export class PersonalComputerManager {
   }
 }
 
-export type FixturePersonalComputerScenario = "off" | "idle" | "in_use" | "in_use_two" | "stopped" | "stopped_unsure" | "off_unsure" | "offline" | "offline_in_use" | "off_again" | "error";
+export type FixturePersonalComputerScenario =
+  | "off"
+  | "idle"
+  | "in_use"
+  | "in_use_two"
+  | "in_use_pointer_keys"
+  | "stopped"
+  | "stopped_unsure"
+  | "off_unsure"
+  | "offline"
+  | "offline_in_use"
+  | "off_again"
+  | "error";
 
 export interface PersonalComputerController {
   snapshot(hub: HubId): PersonalComputerSnapshot;
@@ -791,6 +866,8 @@ export interface PersonalComputerController {
   stop(hub: HubId, runId: string): Promise<PersonalComputerActionResult>;
   onChange(listener: (hub: HubId, snapshot: PersonalComputerSnapshot) => void): () => void;
   onActiveChange(listener: (active: PersonalComputerActive) => void): () => void;
+  onPermissionNeeded(listener: () => void): () => void;
+  takePermissionPrompt(): MacPersonalPermissionPrompt | null;
   start(): Promise<void>;
   onHubLive(hub: HubId): Promise<void>;
   onHubsChanged(): void;
@@ -798,6 +875,8 @@ export interface PersonalComputerController {
   dispose(): Promise<void>;
   /** Fixture-only helper for QA & real-app screenshots; never present on live managers. */
   setScenario?(hub: HubId, scenario: FixturePersonalComputerScenario): void;
+  /** Fixture-only helper to open the macOS permissions walkthrough during QA. */
+  emitPermissionNeeded?(prompt: MacPersonalPermissionPrompt): void;
 }
 
 /**
@@ -808,6 +887,8 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
   const snapshots = new Map<HubId, PersonalComputerSnapshot>();
   const changeListeners = new Set<(hub: HubId, snapshot: PersonalComputerSnapshot) => void>();
   const activeListeners = new Set<(active: PersonalComputerActive) => void>();
+  const permissionListeners = new Set<() => void>();
+  let permissionPrompt: MacPersonalPermissionPrompt | null = null;
   const parsedNow = nowIso === undefined ? Number.NaN : Date.parse(nowIso);
   const baseMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
   const ago = (minutes: number) => new Date(baseMs - minutes * 60_000).toISOString();
@@ -839,6 +920,25 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
         break;
       case "in_use_two":
         set(hub, { hub, status: { kind: "in_use", runs: [activeRun, second] }, computerName });
+        break;
+      case "in_use_pointer_keys":
+        set(hub, {
+          hub,
+          status: {
+            kind: "in_use",
+            runs: [
+              {
+                runId: "run_pointer",
+                hub,
+                bot: "Fleetd",
+                command: "Click in Figma",
+                startedAt: ago(0),
+                inputMode: "pointer_keys",
+              },
+            ],
+          },
+          computerName,
+        });
         break;
       case "stopped":
       case "stopped_unsure":
@@ -907,6 +1007,15 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
       activeListeners.add(l);
       return () => activeListeners.delete(l);
     },
+    onPermissionNeeded: (l) => {
+      permissionListeners.add(l);
+      return () => permissionListeners.delete(l);
+    },
+    takePermissionPrompt: () => {
+      const held = permissionPrompt;
+      permissionPrompt = null;
+      return held;
+    },
     start: () => Promise.resolve(),
     onHubLive: () => Promise.resolve(),
     onHubsChanged: () => undefined,
@@ -916,5 +1025,9 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
       return Promise.resolve();
     },
     setScenario,
+    emitPermissionNeeded: (prompt) => {
+      permissionPrompt = prompt;
+      for (const l of permissionListeners) l();
+    },
   };
 }

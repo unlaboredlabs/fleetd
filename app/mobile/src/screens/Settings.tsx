@@ -7,6 +7,7 @@
 //   Send a test; until iOS allows them, the one row that asks, or opens iOS Settings once refused there.
 // - Appearance: System, Light or Dark (appearance.ts).
 // - The Vault on a workspace that has one, the Agent connector on a fleetd cloud team (AgentConnector.tsx).
+// - Share usage and errors, on a fleetd cloud team, in a build that shares any (metricsDevice.ts): the desktop's switch.
 // - GitCafe and Origin on a self-hosted workspace that has an app there: their state, changed on the desktop app only.
 // - Flags and variables: what the coding tools start with beside fleetd's own, once one has any (toolOptions.ts); read only.
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
@@ -22,10 +23,11 @@ import { LOOKS, setLook, useLook } from "../appearance";
 import { newBuildWords } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
 import { linkTone, linkWords as statusOf } from "../chatsBar";
-import { cardOf, hostName, type HubRole } from "../desktop";
+import { cardOf, hostName, SHARE_USAGE, type HubRole } from "../desktop";
 import { DEVICE } from "../device";
 import { pairAgainTitle } from "../hub/pairLink";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams, type SettingsParams } from "../hubContext";
+import { setShareUsage, useShareUsage } from "../metricsDevice";
 import { atRest, MY_NAME_MAX, NameField, shownName, type NameEdit } from "../myName";
 import { askNotifications, sendTest } from "../notifications";
 import { oursOnly } from "../machines";
@@ -140,6 +142,7 @@ export function Settings() {
     void sendTest().catch(() => Alert.alert("Couldn't send a test", "Check that notifications are on for fleetd in iOS Settings."));
   };
   const look = useLook();
+  const share = useShareUsage();
 
   // The person, once the workspace says who they are; one before people says no one, and its own name stands in.
   const name = meName ?? paired.hubName;
@@ -245,6 +248,15 @@ export function Settings() {
           {paired.cloud === true ? <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} /> : null}
         </ListSection>
       ) : null}
+      {share === undefined ? null : (
+        <ListSection plain>
+          <ListRow
+            title={SHARE_USAGE.title}
+            detail={SHARE_USAGE.line}
+            accessory={<Switch value={share} onValueChange={(on) => { haptics.select(); setShareUsage(on); }} trackColor={{ true: t.accentFill }} thumbColor={share ? t.onAccent : undefined} ios_backgroundColor={t.fill} accessibilityLabel={SHARE_USAGE.title} />}
+          />
+        </ListSection>
+      )}
       {paired.cloud === true ? null : <GitHosts />}
       <ToolOptions />
       <UpdateFleetd version={version} />
