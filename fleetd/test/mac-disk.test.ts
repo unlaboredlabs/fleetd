@@ -3,11 +3,12 @@
 // builds land in the agent's own DerivedData, caches and idle sessions go while the disk is short, a step that writes
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   ENDED_JOBS_QUIET,
   ENDED_QUIET,
+  eraseIdleSims,
   FLOOR,
   Host,
   isCleanupCommand,
@@ -15,9 +16,12 @@ import {
   matchesTaskToken,
   plainRm,
   pruneTaskSimulators,
+  PURGE,
+  PURGE_AGAIN,
   readRecordedDerivedData,
   readRecordedSims,
   relieve,
+  ROOM_FREE,
   sweep,
   XCODEBUILD,
   XCRUN,
@@ -29,6 +33,7 @@ import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
 import { answerAsk, BUILD_ROOM, holdersPath, reserveBuild, reservedBytes, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { workRoot } from "../src/node/mac_tool/spotlight.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -1208,4 +1213,126 @@ test("a task is in use from the moment its step arrives, also while a cleanup ru
   expect(step).toBeDefined();
   await step;
   expect(mine.left()).toEqual(mine.output);
+});
+
+// Dec 25: macOS's search index held 20 to 36 GB of files agents had long deleted, and gave none of it back while
+// fleetd kept the disk above its floor.
+test("macOS is asked for its search index's space well before a build waits, and not again soon when that freed nothing", async () => {
+  const { host } = mac();
+  const now = Date.now();
+  const asked: number[] = [];
+  let free = ROOM_FREE;
+  let gives = PURGE;
+  host.freeBytes = () => free;
+  host.purgeIndex = async (bytes) => {
+    asked.push(bytes);
+    free += gives;
+    return gives;
+  };
+  const sweepAt = async (at: number) => {
+    await host.housekeep(at);
+    await host.purging;
+  };
+  await sweepAt(now);
+  expect(asked).toEqual([]);
+  // More than a build needs, and nothing else goes yet.
+  free = 34e9;
+  await sweepAt(now);
+  expect(asked).toEqual([PURGE]);
+  expect(free).toBe(39e9);
+  gives = 0;
+  await sweepAt(now + 1);
+  expect(asked.length).toBe(2);
+  await sweepAt(now + PURGE_AGAIN - 1);
+  expect(asked.length).toBe(2);
+  await sweepAt(now + PURGE_AGAIN + 1);
+  expect(asked.length).toBe(3);
+});
+
+test("agents' folders move out of the Mac's search index while a job runs in them, their old paths still working", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const old = join(home.dir, "work");
+  mkdirSync(join(old, "T1/repo"), { recursive: true });
+  const job = Bun.spawn(["sh", "-c", `read go; echo here > made; echo there > ${join(old, "T1/repo/named")}`], { cwd: join(old, "T1/repo"), stdin: "pipe" });
+  const root = workRoot(home.dir);
+  expect(root).toBe(join(home.dir, "work.noindex"));
+  expect(readlinkSync(old)).toBe(root);
+  job.stdin.write("go\n");
+  await job.stdin.end();
+  expect(await job.exited).toBe(0);
+  expect(readFileSync(join(root, "T1/repo/made"), "utf8")).toBe("here\n");
+  expect(readFileSync(join(root, "T1/repo/named"), "utf8")).toBe("there\n");
+  // The next start finds it moved, also one that stopped before the link.
+  rmSync(old);
+  expect(workRoot(home.dir)).toBe(root);
+  expect(existsSync(join(old, "T1/repo/made"))).toBe(true);
+  expect(workRoot(home.dir)).toBe(root);
+  // A Mac with no agents' folders yet starts there.
+  const fresh = tempHome();
+  cleanups.push(fresh.done);
+  expect(workRoot(fresh.dir)).toBe(join(fresh.dir, "work.noindex"));
+});
+
+test("a short disk gets the simulators' logs, agents' tools' caches and Clang's modules back, a log still open included", async () => {
+  const { root, home } = mac();
+  const put = (path: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "x".repeat(8192));
+    return path;
+  };
+  const log = put(join(home, "Library/Logs/CoreSimulator/CoreSimulator.log"));
+  const deviceLog = put(join(home, "Library/Logs/CoreSimulator/UUID-1/system.log"));
+  const elsewhere = put(join(home, "Documents/notes.log"));
+  symlinkSync(elsewhere, join(home, "Library/Logs/CoreSimulator/link.log"));
+  const caches = ["ms-playwright", "dotslash", "electron", "ReactNative", "sentry-react-native"].map((name) => dirname(put(join(home, "Library/Caches", name, "file"))));
+  const moduleCache = dirname(put(join(home, "C/clang/ModuleCache/a.pcm")));
+  const held = openSync(log, "a");
+  try {
+    // A job runs, and the simulators' service has its log open as ever.
+    const gone = await relieve(root, undefined, new Set(["T1"]), () => FLOOR - 1, Date.now() + DAY, {
+      cacheHome: home,
+      moduleCache,
+      busyJobs: new Set(["T1"]),
+      openFiles: async () => `p10\0n${log}\0`,
+    });
+    expect(gone).toContain("CoreSimulator logs");
+    expect(gone).toContain("Clang module cache");
+    // Cut where it is, never deleted: a deleted open file gives no space back.
+    expect(statSync(log).size).toBe(0);
+    writeSync(held, "next");
+    expect(readFileSync(log, "utf8")).toBe("next");
+  } finally {
+    closeSync(held);
+  }
+  expect(statSync(deviceLog).size).toBe(0);
+  expect(statSync(elsewhere).size).toBe(8192);
+  for (const cache of [...caches, moduleCache]) expect(readdirSync(cache)).toEqual([]);
+});
+
+test("simulators unused for days are reset, never a booted, recent, task's or fleetd's one", async () => {
+  const { home } = mac();
+  const sims = [
+    ["AAAAAAAA-0000-0000-0000-000000000001", "iPhone Duo", "Shutdown", 4, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000002", "iPhone 17", "Booted", 4, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000003", "iPhone Air", "Shutdown", 1, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000004", "shop-T42", "Shutdown", 4, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000005", "fleetd-9491f9-c0b5bd96", "Shutdown", 4, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000006", "Mine", "Shutdown", 4, 3e9],
+    ["AAAAAAAA-0000-0000-0000-000000000007", "iPad mini", "Shutdown", 4, 13e6],
+  ] as const;
+  const devices = sims.map(([udid, name, state, days, dataPathSize]) => {
+    const dir = join(home, "Devices", udid);
+    mkdirSync(join(dir, "data"), { recursive: true });
+    writeFileSync(join(dir, "device.plist"), "");
+    const at = (Date.now() - days * DAY) / 1000;
+    utimesSync(join(dir, "device.plist"), at, at);
+    return { udid, name, state, dataPath: join(dir, "data"), dataPathSize };
+  });
+  writeFileSync(join(home, "list.json"), JSON.stringify({ devices: { "iOS-27-2": devices } }));
+  const xcrun = join(home, "xcrun");
+  writeFileSync(xcrun, `#!/bin/sh\nif [ "$2" = list ]; then cat ${join(home, "list.json")}; else echo "$*" >> ${join(home, "calls")}; fi\n`);
+  chmodSync(xcrun, 0o755);
+  expect(await eraseIdleSims(new Set([sims[5][0]]), Date.now(), xcrun)).toBe(true);
+  expect(readFileSync(join(home, "calls"), "utf8")).toBe(`simctl erase ${sims[0][0]}\n`);
 });
