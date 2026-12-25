@@ -32,6 +32,8 @@ pub enum Part {
     /// Reads, edits, the web and the rest, and what several tools ran at once: the hub doesn't say which those were.
     Files,
     Overhead,
+    /// Older runs, of which only the start and end were recorded.
+    Unsplit,
     Reviewing,
     Fixing,
     /// A review as recorded before its two halves were: which of it was the writer's can't be told.
@@ -48,7 +50,7 @@ pub enum Part {
 use Part::*;
 
 /// Each kind's part; none for the ones in which nothing ran.
-const KINDS: [(&str, Option<Part>); 39] = [
+const KINDS: [(&str, Option<Part>); 40] = [
     ("run", Some(Overhead)),
     ("model.message", Some(Thinking)),
     ("model.first_token", Some(Thinking)),
@@ -66,6 +68,7 @@ const KINDS: [(&str, Option<Part>); 39] = [
     ("wait.retry.node", Some(Overhead)),
     ("compaction", Some(Overhead)),
     ("runner.other", Some(Overhead)),
+    ("run.unsplit", Some(Unsplit)),
     ("change.review", Some(Review)),
     ("change.reviewing", Some(Reviewing)),
     ("change.fixing", Some(Fixing)),
@@ -120,8 +123,8 @@ pub fn part_of(kind: &str, cat: &Cat) -> Option<Part> {
 }
 
 impl Part {
-    pub const ALL: [Part; 14] = [
-        Thinking, Commands, Files, Overhead, Reviewing, Fixing, Review, Ci, Conflicts, Merge, You,
+    pub const ALL: [Part; 15] = [
+        Thinking, Commands, Files, Overhead, Unsplit, Reviewing, Fixing, Review, Ci, Conflicts, Merge, You,
         Held, Start, Usage,
     ];
 
@@ -131,6 +134,7 @@ impl Part {
             Commands => "Running commands",
             Files => "Other and parallel tools",
             Overhead => "Retries and overhead",
+            Unsplit => "Not broken down",
             Reviewing => "Being reviewed",
             Fixing => "Fixing what it found",
             Review => "Review",
@@ -146,7 +150,7 @@ impl Part {
 
     pub fn heading(self) -> Heading {
         match self {
-            Thinking | Commands | Files | Overhead => Heading::Working,
+            Thinking | Commands | Files | Overhead | Unsplit => Heading::Working,
             Reviewing | Fixing | Review | Ci | Conflicts | Merge => Heading::Checking,
             You | Held | Start | Usage => Heading::Waiting,
         }
@@ -166,19 +170,21 @@ impl Part {
 
     /// What its time also holds that its name doesn't say, among the parts of its period.
     pub fn note(self, seen: impl Fn(Part) -> bool) -> Option<&'static str> {
-        (self == Review).then(|| {
-            if seen(Reviewing) || seen(Fixing) {
-                "older time, includes fixing what it found"
-            } else {
-                "includes fixing what it found"
+        match self {
+            Unsplit => Some("older runs, recorded only from start to end"),
+            Review if seen(Reviewing) || seen(Fixing) => {
+                Some("older time, includes fixing what it found")
             }
-        })
+            Review => Some("includes fixing what it found"),
+            _ => None,
+        }
     }
 
-    /// Whether a legend names it: a review is one part or two, whichever has time.
+    /// Whether a legend names it: a review is one part or two, whichever has time; runs not broken down only
+    /// where there are any.
     pub fn in_legend(self, seen: impl Fn(Part) -> bool) -> bool {
         match self {
-            Review => seen(Review),
+            Review | Unsplit => seen(self),
             Reviewing | Fixing => seen(self) || !seen(Review),
             _ => true,
         }
@@ -306,6 +312,7 @@ pub fn look(t: &Theme, part: Part) -> Look {
         Commands => solid(half(working, t.text)),
         Files => striped(working),
         Overhead => edged(working),
+        Unsplit => pale(working),
         Reviewing => solid(checking),
         // Solid, its shade is too near to running commands'.
         Fixing => Look {
@@ -490,6 +497,7 @@ mod tests {
             ("commands", Commands),
             ("files", Files),
             ("overhead", Overhead),
+            ("unsplit", Unsplit),
             ("reviewing", Reviewing),
             ("fixing", Fixing),
             ("review", Review),
@@ -559,5 +567,18 @@ mod tests {
             Some("older time, includes fixing what it found")
         );
         assert_eq!(Ci.note(|_| true), None);
+    }
+
+    #[test]
+    fn older_runs_known_only_as_a_whole_are_a_part_of_their_own() {
+        let machine = [
+            kind("run.unsplit", 60),
+            kind("runner.other", 20),
+            kind("compaction", 10),
+        ];
+        let all = totals([(&Cat::Machine, 90, &machine[..])].into_iter());
+        let said: Vec<_> = all.iter().map(|p| (p.part, p.ms)).collect();
+        assert_eq!(said, [(Overhead, 30), (Unsplit, 60)]);
+        assert!(Unsplit.in_legend(|p| p == Unsplit) && !Unsplit.in_legend(|_| false));
     }
 }

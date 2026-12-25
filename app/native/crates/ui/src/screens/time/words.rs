@@ -9,7 +9,7 @@ use super::format::{day_label, dur, stamp};
 use crate::screens::panel::words::queued_words;
 use crate::words;
 
-const KINDS: [(&str, &str); 41] = [
+const KINDS: [(&str, &str); 42] = [
     ("run", "run"),
     ("model.message", "model message"),
     ("model.first_token", "first token"),
@@ -28,6 +28,7 @@ const KINDS: [(&str, &str); 41] = [
     ("run.startup", "startup"),
     ("compaction", "compaction"),
     ("runner.other", "agent overhead"),
+    ("run.unsplit", "whole run"),
     ("wait.offline", "machine offline"),
     // Every wait in a queue that has no kind of its own; the step's reason says which.
     ("queue.slot", "queued"),
