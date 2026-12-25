@@ -26,8 +26,8 @@
 // fleetd-cloud keeps it) gets no team made at their next sign-in: its answer has no team and a `make` value, which POST
 // ACCOUNTS_APP_ACCOUNT_PATH and ACCOUNTS_APP_ACCOUNT_DELETE_PATH also take, for the preview and the delete. Open on
 // your phone as fleetd-cloud's handoff: POST ACCOUNTS_PHONE_PATH on a team with a person's key mints a grant (or
-// `phoneGrant` does), good once for two minutes of `now`, which POST ACCOUNTS_HANDOFF_PATH trades for the team's
-// entry, as a sign-in answers it but with no session; refused `handoff_refused` (410) otherwise.
+// `phoneGrant` does), good once for two minutes of `now`, or with `{ grant }` joins the team to the person's own one;
+// POST ACCOUNTS_HANDOFF_PATH trades it for each of those teams' entries, as a sign-in answers it but with no session; refused `handoff_refused` (410) otherwise.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -184,8 +184,8 @@ export class FakeAccounts {
   readonly deletedAccounts: string[] = [];
   /** Each team made on asking (POST ACCOUNTS_TEAM_PATH), as `<team> <email>`. */
   readonly madeOnAsking: string[] = [];
-  /** Each grant Open on your phone minted, by its value: whose, in which team, until when, and whether it was used. */
-  readonly #handoffs = new Map<string, { email: string; team: string; expires: number; used: boolean }>();
+  /** Each grant Open on your phone minted, by its value: whose, for which teams (the one it was minted in first), until when, and whether it was used. */
+  readonly #handoffs = new Map<string, { email: string; teams: string[]; expires: number; used: boolean }>();
   /** Each handoff body the service got. */
   readonly handoffs: unknown[] = [];
   /** The most workspaces one person may have made (POST ACCOUNTS_WORKSPACES_PATH), counting those still there. */
@@ -324,14 +324,14 @@ export class FakeAccounts {
     return (this.#teams.get(name)?.invites ?? []).filter((i) => Date.parse(i.expiresAt) > now);
   }
 
-  /** A grant Open on your phone shows for `email` in team `name`, as POST ACCOUNTS_PHONE_PATH mints one. */
-  phoneGrant(name: string, email: string): string {
+  /** A grant Open on your phone shows for `email` in team `name`, the `others` joined, as POST ACCOUNTS_PHONE_PATH makes one. */
+  phoneGrant(name: string, email: string, others: readonly string[] = []): string {
     const grant = `fp_${randomBytes(32).toString("base64url")}`;
-    this.#handoffs.set(grant, { email, team: name, expires: this.now() + 2 * 60_000, used: false });
+    this.#handoffs.set(grant, { email, teams: [name, ...others], expires: this.now() + 2 * 60_000, used: false });
     return grant;
   }
 
-  /** POST ACCOUNTS_HANDOFF_PATH: the grant taken once, the team it was minted in answered with a pairing code. */
+  /** POST ACCOUNTS_HANDOFF_PATH: the grant taken once, each of its teams answered with a pairing code. */
   #handoff(body: unknown, res: ServerResponse): void {
     this.handoffs.push(body);
     const grant = str(body, "grant");
@@ -342,20 +342,26 @@ export class FakeAccounts {
       return fail(res, status, failure);
     }
     const held = this.#handoffs.get(grant);
-    const team = held === undefined ? undefined : this.#teams.get(held.team);
-    if (held === undefined || held.used || held.expires <= this.now() || team === undefined || this.deleted.includes(team.name)) {
+    const teams = (held?.teams ?? []).flatMap((name) => (this.deleted.includes(name) ? [] : (this.#teams.get(name) ?? [])));
+    if (held === undefined || held.used || held.expires <= this.now() || teams.length === 0) {
       return fail(res, 410, { code: "handoff_refused", message: "This QR code was used already, or it ran out.", fix: "Show a new one: Open on your phone, in the web or desktop app." });
     }
     held.used = true;
-    send(res, 200, { email: held.email, teams: [this.#entry(team, held.email)], picked: team.id } satisfies AccountsHandoffOutput);
+    send(res, 200, { email: held.email, teams: teams.map((team) => this.#entry(team, held.email)), picked: `team_${held.teams[0]!}` } satisfies AccountsHandoffOutput);
   }
 
-  /** POST ACCOUNTS_PHONE_PATH on a team, with a person's key: a grant for the QR code. */
-  #phone(name: string, req: IncomingMessage, res: ServerResponse): void {
+  /** POST ACCOUNTS_PHONE_PATH on a team, with a person's key: a grant for the QR code, or this team joined to the one given. */
+  async #phone(name: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const bearer = /^Bearer (.+)$/u.exec(req.headers.authorization ?? "")?.[1];
     const caller = this.keys.find((k) => k.team === name && k.key === bearer);
     if (caller === undefined || this.deleted.includes(name)) return fail(res, 401, { code: "unauthorized", message: "This key isn't one of the hub's." });
-    const grant = this.phoneGrant(name, caller.email);
+    const given = str(await readBody(req), "grant");
+    const held = given === undefined ? undefined : this.#handoffs.get(given);
+    if (given !== undefined && (held === undefined || held.used || held.expires <= this.now() || held.email !== caller.email || held.teams.includes(name))) {
+      return fail(res, 410, { code: "handoff_refused", message: "This QR code was used already, or it ran out.", fix: "Show a new one: Open on your phone, in the web or desktop app." });
+    }
+    held?.teams.push(name);
+    const grant = given ?? this.phoneGrant(name, caller.email);
     send(res, 200, { grant, expiresAt: new Date(this.#handoffs.get(grant)!.expires).toISOString() });
   }
 

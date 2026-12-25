@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "sh.fleetd.app",
+      "sha256_cert_fingerprints": ["E2:B4:E5:45:13:FB:21:46:01:00:19:4C:55:79:40:11:AF:83:68:67:4A:C5:9D:93:20:FC:F4:56:23:3E:9D:F3"]
+    }
+  }
+]

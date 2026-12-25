@@ -87,6 +87,18 @@ test("redirects encode query components for Location and the URL again for the H
   }
 });
 
+test("the phone's links to the app are JSON at the addresses Apple and Google read", async () => {
+  for (const file of ["apple-app-site-association", "assetlinks.json"]) {
+    const kept = fs.readFileSync(new URL(`../.well-known/${file}`, import.meta.url), "utf8");
+    JSON.parse(kept);
+    const env = { ASSETS: { fetch: (request) => new URL(request.url).pathname === `/.well-known/${file}` ? new Response(kept) : new Response("missing", { status: 404 }) } };
+    const response = await serve(new Request(`https://fleetd.sh/.well-known/${file}`), env, {});
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(await response.text(), kept);
+  }
+});
+
 test("static assets handle single byte ranges even when the binding ignores them", async () => {
   const assets = { ASSETS: { fetch: () => new Response("abcdef", { headers: { etag: '"v1"', "content-length": "6" } }) } };
   const read = (range, headers, method = "GET") => serve(new Request("https://fleetd.sh/hero/fold-phone-dark.mp4", {

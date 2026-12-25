@@ -883,6 +883,7 @@ jobs:
       shares: ${{ steps.export.outputs.shares }}
     env:
       FLEETD_APP_ID: ${{ vars.FLEETD_APP_ID }}
+      FLEETD_APP_LINKS: ${{ vars.FLEETD_APP_LINKS }}
       FLEETD_UPDATES_CHANNEL: ${{ inputs.channel }}
       FLEETD_UPDATES_URL: ${{ vars.FLEETD_UPDATES_URL }}
     defaults:
