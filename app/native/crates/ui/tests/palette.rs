@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use link::calls;
 use link::calls::find::{Ask, Heard, Other};
-use link::model::{Bot, BotId, Command, Event, Person, Workspace};
+use link::model::{Bot, BotId, Cause, Command, Conn, Event, Person, Workspace};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
 
@@ -256,4 +256,21 @@ fn a_shortcut_over_the_palette_closes_it_and_works_once_and_one_that_is_off_leav
     assert!(w.shows("palette"));
     assert_eq!(press(&mut w, Key::ToggleSidebar), (On::Yes, true, true));
     assert!(!w.shows("palette"));
+}
+
+#[test]
+fn an_offline_workspace_is_called_again_from_the_palette() {
+    let mut w = Window::new();
+    assert!(!w.shows("palette:hub.retry"));
+    w.hear(Event::Conn(Conn::Offline {
+        hub: "http://devbox:4790".into(),
+        cloud: false,
+        cause: Cause::default(),
+        retry_at: i64::MAX,
+    }));
+    w.sent();
+    w.typed("reconnect");
+    assert!(w.shows("palette:hub.retry"));
+    w.press(Key::Enter);
+    assert!(w.sent().iter().any(|c| matches!(c, Command::Retry)));
 }

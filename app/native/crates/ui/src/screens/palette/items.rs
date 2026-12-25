@@ -402,7 +402,7 @@ fn places(s: &State, out: &mut Vec<Item>) {
                 .detail("Ends the bot’s turn and stops its agents"),
         );
     }
-    if matches!(s.conn, Conn::Connecting { attempt, .. } if attempt > 1) {
+    if matches!(s.conn, Conn::Offline { .. }) {
         let run = act(|s, _| s.send(Send::Retry));
         out.push(Item::new("hub.retry", Actions, "Reconnect now", run).also(&["offline", "retry"]));
     }
