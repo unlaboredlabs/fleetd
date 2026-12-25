@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { addToPath } from "../../src/node/bun_copies.ts";
@@ -132,26 +132,30 @@ test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup
 
 /** What an agent's own installs, builds and tools leave in a worktree, all ignored by git. */
 const REMADE = [
-  "node_modules/left/index.js", "node_modules/@scope/pkg/lib/a.js", "node_modules/left/node_modules/deep/index.js", "node_modules/.bin/left",
+  "node_modules/left/index.js", "node_modules/left/package.json", "node_modules/left/dist/main.js", "node_modules/@scope/pkg/lib/a.js", "node_modules/left/node_modules/deep/index.js", "node_modules/.bin/left",
   "node_modules/.bun/left@1.0.0/node_modules/left/index.js", "node_modules/.cache/x.bin", "app/node_modules/left/index.js",
   "target/debug/tool", "venv/lib/mod.py", "lib/__pycache__/mod.cpython-313.pyc", "dist/index.js", "dist/assets/app-B21XIYbs.css", "dist/logo.png",
-  "dist/Demo.app/Contents/Info.plist", "app/.next/cache.bin", "test-results/.last-run.json", "generated/data.json",
+  "dist/Demo.app/Contents/Info.plist", "dist/index.html", "dist/tool", "app/.next/cache.bin", "test-results/.last-run.json", "generated/data.json",
 ];
 /** What nothing makes again, as far as anyone can tell, in the same places. */
 const WORK = [
   ".env", "app/.env.local", "data.sqlite", "target/debug/state.db", "dist/run.sqlite-wal", "venv/.env", "generated/seed.sql", "generated/take.webm",
   "recording.mp4", "test-results/flow.webm", "notes.txt", "dist/screenshot.png", "dist/report.json", "lib/dist/index.js",
-  "node_modules/loose.js", "node_modules/unlocked/index.js", "node_modules/left/patched.js", "node_modules/.cache/dev.sqlite",
+  "target/report.md", "target/shots/shot.png", "dist/report.html", "dist/analyze.mjs", "dist/draft.ts", "dist/analyze", "venv/notes.md",
+  "node_modules/left/dist/patched.js", "node_modules/unlocked/dist/index.js", "node_modules/loose.js", "node_modules/unlocked/index.js", "node_modules/left/patched.js", "node_modules/.cache/dev.sqlite",
 ];
+
+const CONTENT: Record<string, string> = {
+  "dist/logo.png": "the logo", "dist/tool": "\x7fELF", "node_modules/left/package.json": '{ "scripts": { "build": "tool" } }',
+};
 
 function leftovers(path: string, files: string[]) {
   for (const file of files) {
     mkdirSync(dirname(join(path, file)), { recursive: true });
-    writeFileSync(join(path, file), file === "dist/logo.png" ? "the logo" : `made: ${file}`);
+    writeFileSync(join(path, file), CONTENT[file] ?? `made: ${file}`, { mode: 0o755 });
+    // Work comes long after the install and the build.
+    if (WORK.includes(file)) utimesSync(join(path, file), new Date(), new Date(Date.now() + 600_000));
   }
-  // A dependency edited by hand, long after its install.
-  const patched = "node_modules/left/patched.js";
-  if (files.includes(patched)) utimesSync(join(path, patched), new Date(), new Date(Date.now() + 600_000));
 }
 
 async function finished(run: (path: string) => Promise<void>) {
@@ -173,6 +177,7 @@ async function finished(run: (path: string) => Promise<void>) {
     storage.claim(path, "worktree", "session:ended");
     leftovers(path, REMADE);
     writeFileSync(join(path, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# cargo's");
+    mkdirSync(join(path, "target/debug/.fingerprint"));
     writeFileSync(join(path, "venv/pyvenv.cfg"), "home = /usr/bin");
     await run(path);
   } finally {
@@ -202,6 +207,40 @@ test.each(WORK)("%s alone holds a finished worktree", (file) => finished(async (
   expect(existsSync(join(path, file))).toBe(true);
 }));
 
+test("a clean-up cut short leaves nothing its next try can't recognise", () => finished(async (path) => {
+  leftovers(path, Array.from({ length: 200 }, (_, index) => `target/debug/${index}`));
+  const woken = new AbortController();
+  await expect(checkOutputs(path, path, true, () => woken.abort(), woken.signal)).rejects.toThrow();
+  expect(existsSync(join(path, "target/CACHEDIR.TAG"))).toBe(true);
+  expect((await checkOutputs(path)).held).toBe(false);
+}));
+
+test.each(["untouched", "edited", "added", "committed"])("a repository the repo's own script fetched into a finished worktree: %s", (kind) => finished(async (path) => {
+  const from = join(dirname(path), "from");
+  const clone = join(path, "target/debug/fetched");
+  const git = (dir: string, ...args: string[]) => {
+    const done = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+    expect(done.exitCode).toBe(0);
+    return done.stdout.toString();
+  };
+  mkdirSync(from);
+  git(from, "init", "-q");
+  writeFileSync(join(from, "lib.rs"), "theirs");
+  git(from, "add", ".");
+  git(from, "commit", "-qm", "theirs");
+  git(from, "clone", "-q", "--depth", "1", `file://${from}`, clone);
+  // The script puts its patches on the commit, then notes the tree.
+  writeFileSync(join(clone, "lib.rs"), "patched");
+  git(clone, "add", ".");
+  writeFileSync(join(clone, ".git/fleetd-tree"), git(clone, "write-tree"));
+  if (kind === "edited") writeFileSync(join(clone, "lib.rs"), "the agent");
+  if (kind === "added") writeFileSync(join(clone, "new.rs"), "the agent");
+  if (kind === "committed") git(clone, "commit", "-qm", "the agent");
+  expect((await checkOutputs(path)).held).toBe(kind !== "untouched");
+  expect((await checkOutputs(path, path, true)).held).toBe(kind !== "untouched");
+  expect(existsSync(join(clone, "lib.rs"))).toBe(true);
+}));
+
 test("a repository in an ignored folder holds a finished worktree, which still gives its packages back", () => finished(async (path) => {
   expect(Bun.spawnSync(["git", "init", "-q", join(path, "target/clone")]).exitCode).toBe(0);
   writeFileSync(join(path, "target/clone/draft"), "only copy");
@@ -227,27 +266,39 @@ test("setup's files are fingerprinted behind the agent's start, and one the agen
     storage.claim(path, "worktree", "session:s");
     writeFileSync(join(path, ".gitignore"), "out-*\n");
     const before = (await beforeSetup(path))!;
-    for (let index = 0; index < 300; index++) writeFileSync(join(path, `out-${index}`), "generated");
+    for (let index = 0; index < 1000; index++) writeFileSync(join(path, `out-${index}`), "generated");
     // As a package store's file, linked into the worktree.
     writeFileSync(store, "package");
     linkSync(store, join(path, "out-linked"));
+    // A time that can be put back to the nanosecond.
+    for (const file of [store, join(path, "out-998")]) utimesSync(file, 1_700_000_000, 1_700_000_000);
     await Bun.sleep(20);
     await recordSetup(path, before);
     expect(recorded()).toBe(0);
-    // The agent is at work: a file edited with its old time put back, one replaced, one new; and another worktree links the package.
-    await Bun.sleep(20);
-    const edited = join(path, "out-298");
-    const { atime, mtime } = statSync(edited);
-    writeFileSync(edited, "the agent");
-    utimesSync(edited, atime, mtime);
+    // Until setup's files are being read, where that can be seen: the last of them are changed under the reader.
+    const reading = () => process.platform === "linux" && readdirSync("/proc/self/fd").some((fd) => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`).startsWith(`${path}/out-`);
+      } catch {
+        return false;
+      }
+    });
+    while (!reading() && !recorded()) await Bun.sleep(1);
+    // The agent is at work: files edited with their old time put back, one of them a package's that another worktree links
+    // just then, one replaced, one new.
+    for (const [name, text] of [["out-998", "the agent"], ["out-linked", "patched"]] as const) {
+      const { atime, mtime } = statSync(join(path, name));
+      writeFileSync(join(path, name), text);
+      utimesSync(join(path, name), atime, mtime);
+    }
     writeFileSync(join(home.dir, "moved"), "the agent");
-    renameSync(join(home.dir, "moved"), join(path, "out-299"));
+    renameSync(join(home.dir, "moved"), join(path, "out-999"));
     writeFileSync(join(path, "out-new"), "the agent");
     linkSync(store, join(home.dir, "other"));
     // A check of the files waits for the fingerprints.
     expect((await checkOutputs(path, path, true)).held).toBe(true);
     expect(recorded()).toBe(1);
-    expect(readdirSync(path).filter((name) => name.startsWith("out-")).sort()).toEqual(["out-298", "out-299", "out-new"]);
+    expect(readdirSync(path).filter((name) => name.startsWith("out-")).sort()).toEqual(["out-998", "out-999", "out-linked", "out-new"]);
   } finally {
     await storage.close();
     db.close();

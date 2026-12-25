@@ -4,7 +4,7 @@ import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { exec } from "../util.ts";
-import { remade } from "./remade.ts";
+import { proves, remade } from "./remade.ts";
 
 type Receipt = Map<string, string>;
 
@@ -95,9 +95,8 @@ async function fingerprint(root: string, paths: string[], ended: bigint): Promis
     const digest = await stamp(join(root, path), true).catch(() => undefined);
     const was = made.get(path)!;
     const now = await look(path);
-    if (!digest || !now || now.dev !== was.dev || now.ino !== was.ino || now.mode !== was.mode || now.size !== was.size || now.mtimeNs !== was.mtimeNs) return;
-    // Another worktree's install linking the same file of a shared package store changes its ctime, not its contents.
-    if (now.ctimeNs === was.ctimeNs || now.nlink !== was.nlink) files.set(path, digest);
+    // Any change shows in the ctime. So does another worktree linking a package's file, which can't be told from an edit.
+    if (digest && now && now.dev === was.dev && now.ino === was.ino && now.ctimeNs === was.ctimeNs) files.set(path, digest);
   }, BEHIND);
   return files;
 }
@@ -149,11 +148,14 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
   if ((held || retained) && disposable.length && root === ownerPath && entry?.kind === "worktree" && storage && !storage.held(entry.owner)) {
     woken?.throwIfAborted();
     invalidate?.();
-    const files = disposable.map((path) => join(root, path));
-    for (let offset = 0; offset < files.length; offset += 64) {
-      const batch = files.slice(offset, offset + 64);
+    // A repository of its own goes only with the whole worktree.
+    const files = disposable.filter((path) => !path.endsWith("/")).map((path) => join(root, path));
+    const groups = [files.filter((file) => !proves(file)), files.filter(proves)];
+    let first = true;
+    for (const batch of groups.flatMap((group) => Array.from({ length: Math.ceil(group.length / 64) }, (_, index) => group.slice(index * 64, (index + 1) * 64)))) {
       const results = await Promise.allSettled(batch.map((file) => unlink(file)));
-      if (offset === 0) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      if (first) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      first = false;
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
       woken?.throwIfAborted();

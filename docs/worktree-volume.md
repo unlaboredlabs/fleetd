@@ -35,11 +35,13 @@ what it needs again. This is a soft limit, not a reservation. The node does not 
 
 A finished agent's worktree goes by itself. Changed and untracked files keep it, and so do
 commits not pushed (below) and ignored files nothing makes again, which are held for seven
-days: settings, databases, recordings, and any file the node can't account for. Packages a
-lockfile names, build output, folders marked with a `CACHEDIR.TAG` and exact copies of
-tracked files don't count, and a kept worktree gives them back. If your repository generates
-other ignored files, mark them `linguist-generated` in its `.gitattributes`. The node tries a
-kept worktree again once a day, or after an hour if something was still running in it.
+days: settings, databases, recordings, and any file the node can't account for, such as a report
+or a script an agent put in `target/` or `dist/`. Packages a lockfile names, build output, folders
+marked with a `CACHEDIR.TAG` and exact copies of tracked files don't count, and a kept worktree
+gives them back. Nor does a repository a script fetched, as long as its files are the tree the
+script noted in that repository's `.git/fleetd-tree` and no commit was added. If your repository
+generates other ignored files, mark them `linguist-generated` in its `.gitattributes`. The node
+tries a kept worktree again once a day, or after an hour if something was still running in it.
 
 ## Recovering a retained commit
 
