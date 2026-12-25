@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, jest, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { threadStatus } from "../../src/hub/executor/shell_mapper.ts";
@@ -99,10 +100,21 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
     crash.full = true;
     return () => void (crash.full = false);
   };
+  const file = service.store.db.filename;
+  /** Another connection holds the node's database, past the node's wait for it, until the returned call. */
+  const holdDatabase = () => {
+    service.store.db.run("PRAGMA busy_timeout = 0");
+    const other = new Database(file);
+    other.run("BEGIN IMMEDIATE");
+    return () => other.close();
+  };
+  /** The steps and messages kept, in the order they were stored. */
+  const kept = (table: "items" | "messages") =>
+    service.store.db.query<{ id: string }, [string]>(`SELECT id FROM ${table} WHERE session_id = ? ORDER BY rid`).all(sessionId).map((row) => row.id);
   const settle = async () => {
     for (let n = 0; n < 20; n++) await Promise.resolve();
   };
-  return { fillDisk, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
+  return { fillDisk, holdDatabase, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
@@ -315,10 +327,10 @@ test.each([
   }
 });
 
-test("a CLI that exits mid-run while the disk is full ends the run once there is room", async () => {
+test.each(["fillDisk", "holdDatabase"] as const)("a CLI that exits mid-run ends the run once the node can write again: %s", async (refuse) => {
   const session = await lead();
   try {
-    const free = session.fillDisk();
+    const free = session[refuse]();
     await session.emit({ Exited: { code: 1, signal: null, stderr_tail: "" } });
     await session.settle();
     expect(session.runs()).toMatchObject([{ status: "running" }]);
@@ -327,6 +339,59 @@ test("a CLI that exits mid-run while the disk is full ends the run once there is
     await session.settle();
     expect(session.runs()).toMatchObject([{ status: "failed" }]);
   } finally {
+    await session.close();
+  }
+});
+
+const step = (id: string) => ({ Item: { id, status: "completed", title: id, startedAt: "", completedAt: "", updatedAt: "", kind: { type: "thinking", text: id } } });
+
+test("events that came while another process held the database are stored in order once it lets go", async () => {
+  const session = await lead();
+  try {
+    const release = session.holdDatabase();
+    const before = session.unacked.size;
+    await session.emit(step("one"));
+    await session.emit({ AssistantText: { message_id: "said", text: "Done" } });
+    await session.emit(step("two"));
+    await session.emit({ RunEnded: { run_id: "first", outcome: { Completed: { text: "Done" } }, usage: null } });
+    await session.settle();
+    jest.advanceTimersByTime(delay);
+    await session.settle();
+    expect(session.kept("items")).toEqual([]);
+    expect(session.unacked.size).toBe(before + 4);
+    release();
+    jest.advanceTimersByTime(delay);
+    await session.settle();
+    expect(session.kept("items")).toEqual(["one", "two"]);
+    expect(session.kept("messages")).toEqual(["first", "said"]);
+    expect(session.runs()).toMatchObject([{ status: "completed" }]);
+  } finally {
+    await session.close();
+  }
+});
+
+// A Bun program that opened the database, even only to read it, holds its write lock for a moment as it ends: Bun has
+// SQLite copy the log back then.
+test("programs that open the database to read cost a session no event, and none is even refused", async () => {
+  const session = await lead();
+  const warnings = spyOn(console, "warn");
+  try {
+    let reading = true;
+    const readers = (async () => {
+      const read = 'new (require("bun:sqlite").Database)(process.argv[1], { readonly: true }).query("SELECT count(*) FROM sessions").get()';
+      for (let n = 0; n < 12; n++) expect(await Bun.spawn([process.execPath, "-e", read, session.file]).exited).toBe(0);
+    })().finally(() => (reading = false));
+    const steps: string[] = [];
+    while (reading) {
+      steps.push(`step-${steps.length}`);
+      await session.emit(step(steps.at(-1)!));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await readers;
+    expect(warnings.mock.calls.flat().filter((line) => String(line).includes("database is locked"))).toEqual([]);
+    expect(session.kept("items")).toEqual(steps);
+  } finally {
+    warnings.mockRestore();
     await session.close();
   }
 });

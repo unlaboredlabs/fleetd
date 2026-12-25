@@ -185,8 +185,11 @@ export class NodeStore {
     this.db.close();
   }
 
+  /** The write lock comes first, as in the hub's store: a transaction that reads before it writes is refused at once when
+   * another process holds the lock, without the wait `busy_timeout` gives. A Bun program that only reads the database
+   * takes that lock too, for a moment, as it ends. */
   tx<R>(fn: () => R): R {
-    return this.db.transaction(fn)();
+    return this.db.transaction(fn).immediate();
   }
 
   #append(event: MachineEvent): MachineEventFrame {

@@ -23,7 +23,7 @@ import { modelAccountKey } from "../../shared/account_key.ts";
 import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
 import { withFlags, withVariables } from "../../shared/tool_options.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
-import { diskFull } from "../../shared/errors.ts";
+import { diskFull, refusedForNow } from "../../shared/errors.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
@@ -162,8 +162,8 @@ const readsOnly = (row: SessionRow): boolean => row.local.repoAccess === "read";
 
 const SNAPSHOT_WINDOW = 200;
 const DELTA_EVERY_MS = 100;
-/** How soon a write a full disk refused is tried again. */
-const DISK_FULL_RETRY_MS = 250;
+/** How soon a write a full disk, or another process holding the database, refused is tried again. */
+const REFUSED_RETRY_MS = 250;
 const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 /** Then how long an interrupt waits for that process to go: with the grace before it, inside the hub's wait for the answer
@@ -3496,7 +3496,7 @@ exec /bin/sh "$@"
       delta = keep ? { messageId, text: kept } : undefined;
       if (out) this.#thread(id, { type: "delta", messageId, ...(runId ? { runId } : {}), append: masker.text(out) });
     };
-    // An event a full disk refused: applied again until there is room, before the ones after it.
+    // An event a full disk or a locked database refused: applied again until it is stored, before the ones after it.
     let refused: RunnerEvent | undefined;
     for (;;) {
       let raw = refused ?? (await live.link.next());
@@ -3713,12 +3713,13 @@ exec /bin/sh "$@"
             break;
         }
       } catch (error) {
-        if (diskFull(error)) {
+        if (refusedForNow(error)) {
           // Not acknowledged either: a node that stops meanwhile gets it again from the host.
           refused = raw;
-          live.diskFull = true;
+          if (diskFull(error)) live.diskFull = true;
+          else console.warn(`${nowIso()} WARN session event waits {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
           live.link.applied--;
-          await new Promise((resolve) => setTimeout(resolve, DISK_FULL_RETRY_MS));
+          await new Promise((resolve) => setTimeout(resolve, REFUSED_RETRY_MS));
           if (live.link.detached) break;
           continue;
         }
@@ -3949,7 +3950,7 @@ exec /bin/sh "$@"
       });
     } catch (error) {
       // The pump tells of this exit again; until then a new message waits for it.
-      if (diskFull(error)) {
+      if (refusedForNow(error)) {
         live.closing = true;
         this.#live.set(id, live);
         throw error;
@@ -4714,7 +4715,7 @@ exec /bin/sh "$@"
         // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
         if (uncounted) this.#retries.delete(runId);
       } catch (error) {
-        if (diskFull(error)) return this.#resend(id, runId, DISK_FULL_RETRY_MS, unread, instead, uncounted);
+        if (refusedForNow(error)) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
       }
