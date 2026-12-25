@@ -47,6 +47,9 @@ export function problemsOf(entry: ToolOptionsEntry, draft: Draft, all: { readonl
 
 export const wrongAt = (p: Problems): boolean => p.flags !== undefined || p.rows.size > 0 || p.variables !== undefined;
 
+/** How many of a tool's flags and variables it starts without, on any computer. */
+export const leftOut = (entry: ToolOptionsEntry): number => new Set(entry.dropped?.flatMap((d) => d.names)).size;
+
 /** "2 flags, 1 variable"; "None" for neither. */
 export function countOf(entry: ToolOptionsEntry): string {
   const read = isCodingTool(entry.tool) ? readFlags(entry.tool, entry.flags) : undefined;

@@ -549,9 +549,13 @@ export const screens: readonly Screen[] = [
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
 
+/** Opens Codex's flags and variables by the words at each row's end, where it has some: they open their row too. */
 const openCodex = async (page: Page) => {
-  await openProvider(page, "Flags and variables");
-  await openProvider(page, "Codex");
+  for (const name of ["Flags and variables", "Codex"]) {
+    const words = page.getByRole("listitem", { name, exact: true }).getByText(/^\d+ (flag|variable|left out)/);
+    if ((await words.count()) > 0) await words.click({ force: true });
+    else await openProvider(page, name);
+  }
 };
 
 /** Every connection row with a "⋯" button keeps 8 px between the button and the row's edge, matching the mark at the left. */

@@ -24,6 +24,8 @@ let tools: ToolOptionsEntry[];
 /** What the page handed main to seal and send, and what the hub answers. */
 let handed: { tool: string; flags: string; variables: { name: string; value?: string }[] }[];
 let answers: (entry: ToolOptionsEntry) => ToolOptionsSetOutput;
+/** What a save waits for before it lands. */
+let landing: Promise<void>;
 
 const dom = domRoot({
   before: () => {
@@ -34,18 +36,20 @@ const dom = domRoot({
       { tool: "codex", name: "Codex", flags: "--no-alt-screen", variables: [{ name: "HTTPS_PROXY" }] },
     ];
     handed = [];
+    landing = Promise.resolve();
     answers = (tool) => ({ tool, next: "Codex started with them. Each session uses them from its next start." });
     vi.stubGlobal("fleetd", {
       platform: "linux",
       fixture: null,
       secret: {
-        toolOptions: (_hub: string, request: (typeof handed)[number]) => {
+        toolOptions: async (_hub: string, request: (typeof handed)[number]) => {
           handed.push(request);
+          await landing;
           const was = tools.find((t) => t.tool === request.tool);
           if (was === undefined) throw new Error("no such tool");
           const out = answers({ ...was, flags: request.flags, variables: request.variables.map((v) => ({ name: v.name })) });
           if (out.failure === undefined) tools = tools.map((t) => (t.tool === request.tool ? out.tool : t));
-          return Promise.resolve({ ok: true, output: out });
+          return { ok: true, output: out };
         },
       },
     });
@@ -230,6 +234,44 @@ it("keeps what was typed when its page is left, and says so on the way", async (
   expect(flags().value).toBe("--no-alt-screen");
 });
 
+it("takes no typing in a tool's page opened again while its save runs, so none is lost when it lands", async () => {
+  let land = () => {};
+  landing = new Promise((r) => (land = r));
+  await render();
+  await codex();
+  await type(flags(), "--one");
+  await press("Test and save");
+  await press("Back to Flags and variables");
+  await row("Codex");
+  expect(flags().readOnly).toBe(true);
+  expect(has("Starting Codex…")).toBe(true);
+  expect(has("Test and save")).toBe(false);
+  land();
+  await rest();
+  expect(flags()).toMatchObject({ value: "--one", readOnly: false });
+  await type(flags(), "--one --two");
+  await press("Test and save");
+  expect(handed.map((h) => h.flags)).toEqual(["--one", "--one --two"]);
+});
+
+it("says why a save failed that ended while its page was left", async () => {
+  let land = () => {};
+  landing = new Promise((r) => (land = r));
+  answers = () => ({ tool: tools[1] as ToolOptionsEntry, failure: "unexpected argument '--one' found", next: "Nothing was saved." });
+  await render();
+  await codex();
+  await type(flags(), "--one");
+  await press("Test and save");
+  await press("Back to Flags and variables");
+  land();
+  await rest();
+  await row("Codex");
+  expect(alerts()).toEqual(["Codex didn't start with these, so nothing was saved. It said: unexpected argument '--one' found"]);
+  expect(flags()).toMatchObject({ value: "--one", readOnly: false });
+  await press("Discard");
+  expect(alerts()).toEqual([]);
+});
+
 it("never saves over what someone else saved meanwhile", async () => {
   const fake = await render();
   await codex();
@@ -252,6 +294,16 @@ it("says what a newer tool no longer takes, on the way to it and on its page", a
   expect(one("[role='listitem'][aria-label='Flags and variables']").textContent).toContain("1 left out");
   await codex();
   expect(one("[role='status']").textContent).toContain("On devbox, Codex no longer takes --no-alt-screen, so it starts without it");
+});
+
+it("counts the same flags left out on its line as on the tools' own", async () => {
+  const at = "2026-12-24T09:00:00.000Z";
+  tools = tools.map((t) => (t.tool === "codex" ? { ...t, dropped: [{ machineId: "devbox", names: ["--a", "--b"], at }, { machineId: "lab-a", names: ["--a"], at }] } : { ...t, dropped: [{ machineId: "devbox", names: ["--c"], at }] }));
+  await render();
+  expect(one("[role='listitem'][aria-label='Flags and variables']").textContent).toContain("3 left out");
+  await row("Flags and variables");
+  expect(one("[role='listitem'][aria-label='Codex']").textContent).toContain("2 left out");
+  expect(one("[role='listitem'][aria-label='Claude Code']").textContent).toContain("1 left out");
 });
 
 it("shows a member the flags and the variables' names, with nothing to change", async () => {

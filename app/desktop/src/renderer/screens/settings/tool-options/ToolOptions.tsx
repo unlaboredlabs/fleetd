@@ -13,13 +13,16 @@ import { NOT_SAVED, useKept, useUnsaved } from "../kept";
 import { ListDetail, type Detail } from "../ListDetail";
 import { AddButton, GroupNote, Notice, SettingsList, SettingsListRow, SettingsSection } from "../parts";
 import { useServesOptions, useSaveOptions, useToolOptions } from "./data";
-import { changed, countOf, draftOf, listed, problemsOf, savedAs, wrongAt, type Draft, type Row } from "./model";
+import { changed, countOf, draftOf, leftOut, listed, problemsOf, savedAs, wrongAt, type Draft, type Row } from "./model";
 import e from "../endpoints/endpoints.module.css";
 import o from "./toolOptions.module.css";
 
 const TITLE = "Flags and variables";
 const KEPT = "tool-options/";
-const line = { "data-line": "" } as const;
+// A tool's running save, and what the last one failed with: kept while its page is left, as what was typed is.
+const RUNNING = "tool-options-running/";
+const FAILED = "tool-options-failed/";
+const line = { "data-line": "", "data-models": "" } as const;
 
 export function ToolOptions() {
   const served = useServesOptions();
@@ -29,7 +32,7 @@ export function ToolOptions() {
   const [at, setAt] = useState<string | null>(null);
   if (!served) return null;
   const tool = tools.find((t) => t.tool === at);
-  const left = tools.filter((t) => t.dropped !== undefined).length;
+  const left = tools.reduce((n, t) => n + leftOut(t), 0);
   const detail: Detail | null =
     at === null
       ? null
@@ -68,11 +71,11 @@ export function ToolOptions() {
 }
 
 function End({ entry }: { entry: ToolOptionsEntry }) {
-  const names = new Set(entry.dropped?.flatMap((d) => d.names));
-  if (names.size > 0)
+  const left = leftOut(entry);
+  if (left > 0)
     return (
       <Text size="sm" tone="warning">
-        {`${String(names.size)} left out`}
+        {`${String(left)} left out`}
       </Text>
     );
   return <span className={e.ends}>{countOf(entry)}</span>;
@@ -119,11 +122,13 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
   const over = kept !== null && kept.from !== savedAs(entry);
   const [left, setLeft] = useState(false);
   const [asked, setAsked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | undefined>(undefined);
+  const [running, setRunning] = useKept<true>(RUNNING + entry.tool);
+  const busy = running !== null;
+  const [failed, keepFailed] = useKept<string>(FAILED + entry.tool);
+  const setFailed = (text: string | null) => keepFailed(() => text);
   const problems = problemsOf(entry, draft, { flags: left || asked, rows: asked });
   const edit = (next: Partial<Draft>) => {
-    setFailed(undefined);
+    setFailed(null);
     const to = { ...draft, ...next };
     const same = changed(to, entry) === null;
     setIdle(same ? to : null);
@@ -133,14 +138,14 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
   const discard = () => {
     setKept(() => null);
     setIdle(null);
-    setFailed(undefined);
+    setFailed(null);
     setAsked(false);
   };
   const run = () => {
     setAsked(true);
     if (edits === null || busy || over || wrongAt(problemsOf(entry, draft, { flags: true, rows: true }))) return;
-    setBusy(true);
-    setFailed(undefined);
+    setRunning(() => true);
+    setFailed(null);
     save(entry.tool, edits)
       .then((out) => {
         if (out.failure !== undefined) return setFailed(`${entry.name} didn't start with these, so nothing was saved. It said: ${out.failure}`);
@@ -148,7 +153,7 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
         toast({ title: "Saved", ...(out.next === undefined ? {} : { description: out.next }) });
       })
       .catch((x: unknown) => setFailed(errorText(x)))
-      .finally(() => setBusy(false));
+      .finally(() => setRunning(() => null));
   };
   return (
     <form
@@ -233,7 +238,7 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
           {`Someone else changed ${entry.name}'s flags or variables while you typed. Discard yours to see theirs.`}
         </Notice>
       ) : null}
-      {failed === undefined ? null : <Notice tone="danger">{failed}</Notice>}
+      {failed === null ? null : <Notice tone="danger">{failed}</Notice>}
       {edits === null || over ? null : (
         <div className={o.foot}>
           <Button type="submit" variant="primary" disabled={busy}>
