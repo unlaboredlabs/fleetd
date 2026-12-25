@@ -10,6 +10,7 @@ mod find;
 mod fixture;
 mod getting_in;
 mod newbot;
+mod pages;
 mod panel;
 mod parts;
 mod plan;
@@ -65,7 +66,7 @@ const PARTS: &[Scene] = &[
 
 fn main() {
     rune::text::set_pretty_wrap(true);
-    App::new(AppSpec {
+    let app = App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
@@ -86,10 +87,12 @@ fn main() {
             factory::ALL,
             time::ALL,
             screens::ALL,
+            pages::ALL,
         ]
         .concat()
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
-    })
-    .run();
+    });
+    pages::WINDOW.set(app.handle()).ok();
+    app.run();
 }
