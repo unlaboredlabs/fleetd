@@ -25,7 +25,7 @@ import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
-import { HELPERS, microOf, modelOf, profileModelOf, REMOVED_BOTS, runRows, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
+import { HELPERS, microOf, modelOf, profileModelOf, REMOVED_BOTS, runRows, SHARED_HOURS, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -153,8 +153,8 @@ export type Rows = {
   merges: { m: string; p: string; who: string | null; at: number; req: number | null }[];
   /** Agent working time per UTC day of `allDays`, the whole workspace's. */
   fleetMs: { day: number; ms: number }[];
-  /** Per bot ("<machine>/<project>") and per person, over `periodDays`. */
-  botMs: { key: string; ms: number }[];
+  /** Per bot ("<machine>/<project>") and per person, over `periodDays`. `day`: the first of them with any. */
+  botMs: { key: string; ms: number; day?: number }[];
   personMs: { who: string; ms: number }[];
   now: { queued: number; running: number; waiting: number }[];
   /** usage.key_fallback events of the last KEY_FALLBACK_DAYS whatever the period (the event log keeps 30 days),
@@ -170,6 +170,10 @@ export type Rows = {
   tokens?: TokenRow[];
   /** When the first run kept started; null before there is one. */
   tokensSince?: number | null;
+  /** Whether helpers (runs of kind `other`) and others ran in each project over the same UTC days as `botMs`, and the
+   * day before them, whose runs can go on into the first. It says whose the hours of a project that is no bot are.
+   * Absent from an older reader: a removed bot's. */
+  ran?: { key: string; helpers: number; others: number }[];
   /** When the first run whose machine said what it ran on started (`TokenRow.paid`); null before there is one. */
   billedSince?: number | null;
 };
@@ -415,7 +419,7 @@ export async function readWithFacts(
     now?: Rows["now"];
     review?: WorkspaceUsageReview;
     rollups?: Partial<Rollups>;
-    tokens?: { rows: TokenRow[]; since: number | null; billedSince: number | null };
+    tokens?: { rows: TokenRow[]; ran: NonNullable<Rows["ran"]>; since: number | null; billedSince: number | null };
   },
 ) {
   const frame = cached?.frame ?? period(i);
@@ -424,7 +428,7 @@ export async function readWithFacts(
   const perCutoff = Math.max(since, Math.min(cutoff, until));
   const [allMin, allMax] = dayRange(frame.allDays);
   const [perMin, perMax] = dayRange(frame.periodDays);
-  const [history, perDayHistory, perDayRecent, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, tokens, first, recent] = await Promise.all([
+  const [history, perDayHistory, perDayRecent, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, tokens, ran, first, recent] = await Promise.all([
     cached?.history ?? (cached?.weekCache ? countsWithWeeks(q, prevSince, since, cutoff, cached.weekCache) : counts(q, prevSince, since, cutoff)),
     cached?.perDayHistory ?? perDayRange(q, since, perCutoff),
     cached?.perDayRecent ?? perDayRange(q, perCutoff, until),
@@ -443,7 +447,7 @@ export async function readWithFacts(
       ),
     cached?.rollups?.botMs ??
       q<Rows["botMs"][number]>(
-        `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM time_rollups r
+        `SELECT r.scope_id AS key, SUM(r.ms) AS ms, MIN(r.day) AS day FROM time_rollups r
          WHERE r.scope = 'project' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.scope_id`,
         [perMin, perMax],
       ),
@@ -476,6 +480,12 @@ export async function readWithFacts(
           [since, until],
         ),
     cached?.tokens?.rows ?? tokenRows(q, frame),
+    cached?.tokens?.ran ??
+      q<NonNullable<Rows["ran"]>[number]>(
+        `SELECT machine_id || '/' || project_id AS key, MAX(kind = 'other') AS helpers, MAX(kind != 'other') AS others
+         FROM usage_tokens WHERE slot >= ?1 AND slot < ?2 GROUP BY machine_id, project_id`,
+        [((perMin - 1) * DAY_MS) / SLOT_MS, ((perMax + 1) * DAY_MS) / SLOT_MS],
+      ),
     cached?.tokens
       ? []
       : q<{ slot: number | null; billed: number | null }>(
@@ -498,7 +508,7 @@ export async function readWithFacts(
   const tokensSince = cached?.tokens ? cached.tokens.since : startOf(first[0]?.slot);
   const billedSince = cached?.tokens ? cached.tokens.billedSince : startOf(first[0]?.billed);
   return {
-    tokens: { rows: tokens, since: tokensSince, billedSince },
+    tokens: { rows: tokens, ran, since: tokensSince, billedSince },
     history,
     recent,
     rollups,
@@ -506,7 +516,7 @@ export async function readWithFacts(
     perDayRecent,
     merges,
     keyFallbacks,
-    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans, tokens, tokensSince, billedSince }, i, frame, cached?.review),
+    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans, tokens, ran, tokensSince, billedSince }, i, frame, cached?.review),
   };
 }
 
@@ -622,13 +632,25 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
   for (const f of NUMBERS) unattributed[f] = Math.max(0, total[f] - members.reduce((s, m) => s + m.counts[f], 0));
 
   // Bots removed since are one row: their names went with them. Helpers can run in a project that never was a bot.
+  // Hours aren't kept by run, so they are named for one or the other only where the project's runs say so for all of them.
   const gone = new Tally();
+  const ran = new Map((rows.ran ?? []).map((r) => [r.key, r]));
+  const firstHours = new Map(botMs.map((r) => [r.key, r.day]));
+  const hoursRow = (key: string, others: boolean) => {
+    const r = ran.get(key);
+    if (r === undefined || r.helpers === 0) return REMOVED_BOTS;
+    const recorded = (firstHours.get(key) ?? 0) >= Math.floor((rows.tokensSince ?? Infinity) / DAY_MS);
+    return others || r.others !== 0 || !recorded ? SHARED_HOURS : HELPERS;
+  };
   for (const [key, c] of bots.by) {
     if (i.bots.has(key)) continue;
-    const row = spent?.helpersOnly.get(key) === true && NUMBERS.every((f) => f === "agentMs" || c[f] === 0) ? HELPERS : REMOVED_BOTS;
-    const g = gone.of(row);
-    for (const f of NUMBERS) g[f] += c[f];
-    for (const ms of bots.asks.get(key) ?? []) gone.ask(row, ms);
+    const { agentMs, ...counted } = c;
+    const others = any({ ...counted, agentMs: 0 });
+    if (agentMs > 0) gone.of(hoursRow(key, others)).agentMs += agentMs;
+    if (!others) continue;
+    const g = gone.of(REMOVED_BOTS);
+    for (const f of NUMBERS) if (f !== "agentMs") g[f] += c[f];
+    for (const ms of bots.asks.get(key) ?? []) gone.ask(REMOVED_BOTS, ms);
   }
   const tokensOf = (key: string) => (spent ? { tokens: spent.bots.out(key) } : {});
   for (const row of [HELPERS, REMOVED_BOTS]) if (spent?.bots.by.has(row) === true) gone.of(row);

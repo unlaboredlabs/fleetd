@@ -30136,7 +30136,7 @@
           "$ref": "#/$defs/WorkspaceUsageCounts"
         },
         "name": {
-          "description": "The bot's name as people read it. Without a `projectRef`: \"Removed bots\" for those removed since, together, and\n\"Helpers\" for fleetd's own short runs that were for no bot.",
+          "description": "The bot's name as people read it. Without a `projectRef`: \"Removed bots\" for those removed since, together, and\n\"Helpers\" for fleetd's own short runs that were for no bot; \"Helpers and removed bots\" has only agent hours, those\nof projects where both worked, as hours aren't kept by run.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",

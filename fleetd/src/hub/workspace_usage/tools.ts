@@ -52,7 +52,7 @@ type HubRollupCache = {
   bot: Map<string, Rows["botMs"]>;
   person: Map<string, Rows["personMs"]>;
 };
-type HubTokenCache = { sig: string; rows: Map<string, { rows: TokenRow[]; since: number | null; billedSince: number | null }> };
+type HubTokenCache = { sig: string; rows: Map<string, { rows: TokenRow[]; ran: NonNullable<Rows["ran"]>; since: number | null; billedSince: number | null }> };
 type HubFallbackCache = {
   fb: number;
   dataVersion: number;

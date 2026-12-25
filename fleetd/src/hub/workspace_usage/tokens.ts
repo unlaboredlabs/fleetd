@@ -79,6 +79,8 @@ export const workKind = (role: string | null | undefined, task: boolean): WorkKi
 /** The rows of the runs of no bot the workspace has: fleetd's own short runs, and those of bots removed since. */
 export const HELPERS = "Helpers";
 export const REMOVED_BOTS = "Removed bots";
+/** Only for agent hours, which are kept by project and not by run: those of a project where both worked. */
+export const SHARED_HOURS = "Helpers and removed bots";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
@@ -255,8 +257,6 @@ export function tallyTokens(
 ) {
   const whole = new Sums<"total" | "previous">();
   const bots = new Sums<string>();
-  /** The projects that are no bot of the workspace, and whether only helpers ran in them. */
-  const helpersOnly = new Map<string, boolean>();
   const members = new Sums<string | null>();
   const work = new Sums<WorkKind>();
   const workModels = new Map<WorkKind, Sums<string>>();
@@ -271,12 +271,7 @@ export function tallyTokens(
     const model = listedId(r.model);
     whole.add("total", r, micro);
     const bot = `${r.m}/${r.p}`;
-    if (on.hasBot(bot)) bots.add(bot, r, micro);
-    else {
-      bots.add(r.kind === "other" ? HELPERS : REMOVED_BOTS, r, micro);
-      if (r.kind !== "other") helpersOnly.set(bot, false);
-      else if (!helpersOnly.has(bot)) helpersOnly.set(bot, true);
-    }
+    bots.add(on.hasBot(bot) ? bot : r.kind === "other" ? HELPERS : REMOVED_BOTS, r, micro);
     members.add(on.person(r.who), r, micro);
     work.add(r.kind, r, micro);
     let kinds = workModels.get(r.kind);
@@ -291,7 +286,6 @@ export function tallyTokens(
     total: whole.out("total"),
     previous: whole.out("previous"),
     bots,
-    helpersOnly,
     members,
     models: models(byModel, on.endpointModel),
     work: work.sorted().map(([kind, sum]): WorkspaceUsageWork => ({ kind, models: models(workModels.get(kind), on.endpointModel), tokens: sum.out() })),
