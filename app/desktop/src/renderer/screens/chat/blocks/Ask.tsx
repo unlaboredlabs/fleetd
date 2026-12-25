@@ -33,7 +33,8 @@ export function ConnectButton({ service, disabled }: { service: Connect; disable
 }
 
 export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | undefined; replyTo: ChatReplyTo | undefined }) {
-  const actions = useBubbleActions();
+  const chat = useBubbleActions();
+  const actions = chat?.closed === true ? undefined : chat;
   const options = ask.options ?? ["Approve", "Deny"];
   return (
     <div className={b.card} data-block="ask">

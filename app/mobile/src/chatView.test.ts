@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
-import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
+import { chatStarters, bubbles, isPutAway, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
+import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
@@ -64,6 +64,19 @@ it("shows an ask for a service as its Connect button until it is connected, and 
   const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
   expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);
   expect(source("screens/manage/SimpleInfo.tsx")).not.toContain("numberOfLines");
+});
+
+it("asks for no words in a chat nobody can write to: no starters, no answers", () => {
+  const shop = { machineId: "devbox", projectId: "shop", title: "Shop" } as ProjectSummary;
+  expect(isPutAway(shop, false)).toBe(false);
+  expect(isPutAway({ ...shop, archivedAt: "2026-12-25T10:00:00Z" }, false)).toBe(true);
+  // Gone from the list: by someone else it stays to be read, before the list has loaded nothing is said of it.
+  expect(isPutAway(undefined, true)).toBe(true);
+  expect(isPutAway(undefined, false)).toBe(false);
+  const source = readFileSync(path.join(import.meta.dirname, "screens/Chat.tsx"), "utf8");
+  expect(source).toContain("putAway ? [] : chatStarters(project)");
+  expect(source).toContain("const hello = !putAway &&");
+  expect(source).toContain("!actions.closed && (canAnswer || bubble.connect) && target");
 });
 
 it("offers a coder's questions only for a bot with a remote repo out of Simple view", () => {

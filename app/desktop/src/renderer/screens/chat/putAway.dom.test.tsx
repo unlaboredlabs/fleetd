@@ -13,6 +13,9 @@ import { ChatScreen } from "./ChatScreen";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
+const ASK = "Which shop first?";
+const SAID = { messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text: "The sale is live", createdAt: AT };
+const ASKED = { ...SAID, messageId: "m2", seq: 2, text: ASK, parts: [{ start: 0, end: ASK.length, block: { v: 1, kind: "ask", question: ASK, options: ["Berlin", "Paris"] } }] };
 const ADA = { personId: "p_ada", name: "Ada" };
 const MAX = { personId: "p_max", name: "Max" };
 let host: HTMLDivElement;
@@ -38,7 +41,7 @@ beforeEach(async () => {
       const output =
         tool === "chat_history"
           ? {
-              messages: forgot ? [] : [{ messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text: "The sale is live", createdAt: AT }],
+              messages: forgot ? [] : [SAID],
               moreBefore: false,
               moreAfter: false,
               state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 1 },
@@ -117,4 +120,22 @@ it("says who deleted it, after the list loses it, in place of the message field"
   expect(host.textContent).toContain("The sale is live");
   expect(host.querySelector("[data-head]")?.textContent).toContain("storefront");
   expect(host.querySelector("[data-composer]")).toBeNull();
+});
+
+const labels = () => [...host.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].map((b) => b.textContent);
+
+it("asks for no words once it is put away: no starters, and its questions take no answer", async () => {
+  const starter = "Draft a launch checklist.";
+  await vi.waitFor(() => expect(labels()).toContain(starter));
+  act(() => send(shows({ archivedAt: AT, archivedBy: ADA })));
+  expect(labels()).not.toContain(starter);
+  act(() => send(shows({})));
+  expect(labels()).toContain(starter);
+  // The hub's frames start over with each snapshot: its next event is 2.
+  act(() => send(event(2, "chat.message", { ...ASKED, message: ASKED })));
+  await vi.waitFor(() => expect(labels()).toEqual(expect.arrayContaining(["Berlin", "Paris", "Dismiss"])));
+  act(() => send(shows({ archivedAt: AT, archivedBy: ADA })));
+  expect(host.textContent).toContain(ASK);
+  for (const gone of ["Berlin", "Paris", "Dismiss"]) expect(labels()).not.toContain(gone);
+  expect(labels()).toContain("Bring back");
 });

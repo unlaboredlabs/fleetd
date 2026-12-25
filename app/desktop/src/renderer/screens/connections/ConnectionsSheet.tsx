@@ -23,7 +23,7 @@ import { SettingsSection } from "../settings/parts";
 import { revealNext } from "../settings/reveal";
 import { useTailnet } from "../settings/Tailscale";
 import { navigate } from "../shell/navigation";
-import { AddPage, DEVELOPERS, MESSAGES, More, USES, useAddables } from "./Add";
+import { AddPage, DEVELOPERS, MESSAGES, More, USES, useAddables, WentWrong } from "./Add";
 import { AgentStep, AppDialogs, appMark, AppPage, AppRow, AppsStep, connectorShown, useConnector, type AppDialog } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
 import { AnotherAccount, Disconnect, TailscaleOff } from "./dialogs";
@@ -346,6 +346,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   // A search of the list goes on in what there is to add; what is in neither is added by its address.
   const hits = found(addables.items, typed);
   const toAdd = hits.length > 0 || shown.length > 0 ? hits : addables.items.filter((i) => i.id === "custom");
+  const tiles = typed !== "" ? toAdd : entries.length > SHORT ? [] : addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS).slice(0, 6);
   // Settings' own page alone says where services send a sign-in back.
   const returns =
     inline && admin && signIns.state !== undefined ? (
@@ -389,23 +390,27 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
         {returns}
       </>
     ) : (
-      <div className={`${c.body} ${c.list}`} data-body="">
-        {shown.length > 0 ? null : (
-          <p className={c.nothing} role="status">
-            Nothing connected is called “{typed}”.
-          </p>
-        )}
-        {[USES, MESSAGES].map((group) => {
-          const rows = shown.filter((e) => e.group === group);
-          return rows.length === 0 ? null : (
-            <Section key={group} title={group} aside={inline && rows[0] === shown[0] ? addButton : null}>
-              {rows.map((e) => e.node)}
-            </Section>
-          );
-        })}
-        {typed !== "" ? <More title="Add" items={toAdd} problem={addables.problem} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS).slice(0, 6)} problem={addables.problem} />}
-        {returns}
-      </div>
+      <>
+        <div className={`${c.body} ${c.list}`} data-body="">
+          {shown.length > 0 ? null : (
+            <p className={c.nothing} role="status">
+              Nothing connected is called “{typed}”.
+            </p>
+          )}
+          {[USES, MESSAGES].map((group) => {
+            const rows = shown.filter((e) => e.group === group);
+            return rows.length === 0 ? null : (
+              <Section key={group} title={group} aside={inline && rows[0] === shown[0] ? addButton : null}>
+                {rows.map((e) => e.node)}
+              </Section>
+            );
+          })}
+          <More title={typed !== "" ? "Add" : "More to connect"} items={tiles} problem={addables.problem} />
+          {returns}
+        </div>
+        {/* A service a chat asked for needn't be among the tiles. */}
+        {addables.problem === null || tiles.some((i) => i.id === addables.problem?.id) ? null : <WentWrong problem={addables.problem} />}
+      </>
     );
   // From the search field or a row, ↑ and ↓ go to the nearest row; Enter in the field presses the first.
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {

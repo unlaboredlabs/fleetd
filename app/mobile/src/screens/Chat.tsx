@@ -40,7 +40,7 @@ import { useBeside, useStrip } from "../ui/pane";
 import { SheetRoom } from "../ui/StripRoom";
 import { linkStatus } from "../link";
 import { chatStatus } from "../chatStatus";
-import { chatStarters } from "../chatView";
+import { chatStarters, isPutAway } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs } from "../prefsStore";
@@ -143,6 +143,8 @@ const INITIAL_ROWS = 8;
  * same object for as long as the chat is open, so rows that didn't change don't draw again.
  */
 interface ThreadActions {
+  /** Nobody can write to it (archived or deleted): its questions take no answer. */
+  readonly closed: boolean;
   readonly reply: (target: { readonly id: string; readonly part: number; readonly who: string; readonly quote: string }) => void;
   readonly selectText: (text: string) => void;
   readonly openImage: (image: OpenedImage) => void;
@@ -377,6 +379,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // nothing is left to show. A tick later, never in the commit that removed it.
   const byOther = deletedBy !== undefined && (me === undefined || deletedBy.personId !== me);
   const gone = slice?.projectsLoaded === true && project === undefined && !byOther;
+  const putAway = isPutAway(project, byOther);
   useEffect(() => {
     if (!gone) return;
     const timer = setTimeout(() => {
@@ -765,6 +768,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
 
   const actions = useMemo(
     (): ThreadActions => ({
+      closed: putAway,
       reply: (r) => {
         haptics.tap();
         changeDraft(now.current.chatKey, (d) => ({ ...d, reply: { id: r.id, part: r.part, who: r.who, quote: r.quote } }));
@@ -851,7 +855,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         }
       },
     }),
-    [navigation, session, canPin],
+    [navigation, session, canPin, putAway],
   );
   const simpleMode = project?.simpleMode === true;
   // The reply streaming in is measured, to know when its first line reaches the bar.
@@ -949,9 +953,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     [session],
   );
   // What to say first: in the empty chat, and under its hello until someone writes.
-  const starters = useMemo(() => chatStarters(project), [project]);
+  const starters = useMemo(() => (putAway ? [] : chatStarters(project)), [putAway, project]);
   const sayStarter = useCallback((text: string) => now.current.send(text), []);
-  const hello = chat.loaded && !chat.hasOlder && win === undefined && !working && items.length > 0 && onlyHello(items);
+  const hello = !putAway && chat.loaded && !chat.hasOlder && win === undefined && !working && items.length > 0 && onlyHello(items);
   const listHeader = useMemo(
     () => (
       <View>
@@ -1184,8 +1188,12 @@ function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured |
   return (
     <View style={styles.emptyThread}>
       <Avatar name={title} size={88} picture={picture} />
-      <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
-      <Starters starters={starters} onPick={onPick} />
+      {starters.length === 0 ? null : (
+        <>
+          <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
+          <Starters starters={starters} onPick={onPick} />
+        </>
+      )}
     </View>
   );
 }
@@ -2029,7 +2037,7 @@ function HeldBubble({
 }) {
   const menu = useMemo<MenuItem[]>(
     () => [
-      ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
+      ...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
       {
         label: "Copy",
         icon: "copy",
@@ -2102,7 +2110,7 @@ function MediaView({
   const session = useSession();
   if (bubble.kind !== "image" && bubble.kind !== "file") return null;
   const menu: MenuItem[] = [
-    ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: bubble.kind === "image" ? `Photo: ${bubble.name}` : bubble.name }) }]),
+    ...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: bubble.kind === "image" ? `Photo: ${bubble.name}` : bubble.name }) }]),
     {
       label: "Share",
       icon: "share",
@@ -2155,7 +2163,7 @@ function StripView({
   said: Said;
 }) {
   const what = `${String(pictures.length)} photos`;
-  const menu: MenuItem[] = [...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: `Photos: ${what}` }) }]), ...(more ?? [])];
+  const menu: MenuItem[] = [...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: `Photos: ${what}` }) }]), ...(more ?? [])];
   const view = (held: boolean) => <ImageStrip chatKey={chatKey} images={pictures} onOpen={held ? () => undefined : actions.openImage} />;
   return (
     <HoldMenu items={menu} title={when} radius={BUBBLE_RADIUS} align={mine ? "right" : "left"} preview={() => view(true)} accessibilityLabel={bubbleLabel(said.who, what, said.at)}>
@@ -2312,7 +2320,7 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect) : "Closed"}</Text> : (canAnswer || bubble.connect) && target ? (
+          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect) : "Closed"}</Text> : !actions.closed && (canAnswer || bubble.connect) && target ? (
             <View style={styles.options}>
               {bubble.connect ? <ConnectButton service={bubble.connect} /> : bubble.options.map((o) => (
                 <Button

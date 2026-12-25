@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, CONNECTS, type Connect, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
+import { botLine, CONNECTS, isArchived, type Connect, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -11,6 +11,9 @@ export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> |
   bot?.simpleMode !== true && bot?.repos?.some((repo) => repo.repoKey !== undefined) === true
     ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"]
     : ["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"];
+
+/** A bot nobody can write to: archived, or deleted by someone else while its chat was open. */
+export const isPutAway = (bot: ProjectSummary | undefined, deletedByOther: boolean): boolean => (bot === undefined ? deletedByOther : isArchived(bot));
 
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting

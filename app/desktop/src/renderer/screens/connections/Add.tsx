@@ -121,7 +121,7 @@ export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; p
 }
 
 /** Under the tiles, so none moves. */
-function WentWrong({ problem }: { problem: AddProblem }) {
+export function WentWrong({ problem }: { problem: AddProblem }) {
   return (
     <div className={c.addProblem} role="alert">
       <Truncate size="sm" lines={2}>{problem.text}</Truncate>
