@@ -20,6 +20,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/web-bundle.yml
+      - .github/release/web-prune.sh
       - app/desktop/scripts/web-bundle.ts
       - app/desktop/src/main/web-bundle.ts
   workflow_dispatch:
@@ -163,23 +164,6 @@ jobs:
             .github/release/replace.sh edge "$dir/web.json"
           fi
           echo "edge serves the web app of $GITHUB_SHA as $archive, contract $contract"
-          # Archives no manifest names go once their successor is 2 days old: a cloud still fetching the one before
-          # finds it.
-          # Manifests go after 30 days: a cloud on a pin that old serves its own build.
-          assets="$(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"')"
-          named=" $archive "
-          while read -r at name; do
-            if [[ "$name" =~ ^web-[0-9a-f]{64}\.json$ ]]; then
-              if [[ "$at" < "$(date -u -d '30 days ago' +%FT%TZ)" && "$name" != "$manifest" ]]; then
-                gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
-              elif gh release download edge -R "$GITHUB_REPOSITORY" -p "$name" -O "$RUNNER_TEMP/m.json" --clobber 2>/dev/null; then
-                named="$named$(jq -r '.payload | fromjson | .file' "$RUNNER_TEMP/m.json") "
-              fi
-            fi
-          done <<< "$assets"
-          . .github/release/pinned.sh
-          while read -r name; do
-            if [[ "$named" != *" $name "* ]]; then
-              gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
-            fi
-          done < <(gh release view edge -R "$GITHUB_REPOSITORY" --json assets | superseded '^web-.+\.bin$' 48)
+          # Manifests stay 3 days and unreferenced archives 2 hours past their successor so edge stays well under
+          # GitHub's 1,000-file release limit while covering fleetd cloud's pin and rollback window.
+          .github/release/web-prune.sh edge "$manifest" "$archive"

@@ -300,7 +300,7 @@ const GH_TRIES = 5;
 const GH_RETRY_MS = Number(process.env.ROLLOUT_GH_RETRY_MS ?? 5000);
 /** One try's longest: a call GitHub never answers is a failure to try again, not a hung ticker or publish. The largest
  * file, the phone's updates (110 MB), takes seconds. As net.sh's, whose GH_CUTS tries of such a call these are too. */
-const GH_TRY_MS = Number(process.env.NET_TRY ?? 90) * 1000;
+export const GH_TRY_MS = Number(process.env.NET_TRY ?? 45) * 1000;
 const GH_CUTS = 3;
 /** gh's words when it never got GitHub's answer. */
 const NETWORK = /connection reset|connection refused|no such host|i\/o timeout|tls handshake timeout|unexpected eof|network is unreachable|ETIMEDOUT/i;
