@@ -253,7 +253,7 @@ test("a change of Ask me before it acts restarts no lead without a connection", 
   }
 });
 
-const PIN = { model: "claude-sonnet-5-5", reasoning: "high" };
+const PIN = { model: "claude-sonnet-5-5", reasoning: "high" } as const;
 const TOLD = "A person pinned this bot's agents to Sonnet 5.5, high reasoning: leave `model` and `reasoning` out of `spawn_agent`, and name another only when the person asks for it.";
 const AUTO = "This bot's agents are on Auto";
 
