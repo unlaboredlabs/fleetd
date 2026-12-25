@@ -332,7 +332,6 @@ describe("Activity and banner redaction for Mac screen writes", () => {
       "Return",
       "Enter",
       "Tab",
-      "space",
       "Escape",
       "Backspace",
       "Delete",
@@ -350,6 +349,9 @@ describe("Activity and banner redaction for Mac screen writes", () => {
       "cmd",
       "shift+tab",
       "cmd+s",
+      "cmd+space",
+      "ctrl+space",
+      "cmd+option+space",
       "ctrl+c",
       "cmd+shift+p",
       "ctrl+alt+Delete",
@@ -361,6 +363,11 @@ describe("Activity and banner redaction for Mac screen writes", () => {
     expect(pcSafeKeyForLog("A")).toEqual({ safe: false, chars: 1 });
     expect(pcSafeKeyForLog("7")).toEqual({ safe: false, chars: 1 });
     expect(pcSafeKeyForLog(" ")).toEqual({ safe: false, chars: 1 });
+    expect(pcSafeKeyForLog("space")).toEqual({ safe: false, chars: 1 });
+    expect(pcSafeKeyForLog("Space")).toEqual({ safe: false, chars: 1 });
+    expect(pcSafeKeyForLog("shift+space")).toEqual({ safe: false, chars: 1 });
+    expect(pcSafeKeyForLog("option+space")).toEqual({ safe: false, chars: 1 });
+    expect(pcSafeKeyForLog("alt+space")).toEqual({ safe: false, chars: 1 });
     expect(pcSafeKeyForLog("shift+a")).toEqual({ safe: false, chars: 1 });
     expect(pcSafeKeyForLog("option+e")).toEqual({ safe: false, chars: 1 });
     expect(pcSafeKeyForLog("alt+3")).toEqual({ safe: false, chars: 1 });
@@ -371,13 +378,17 @@ describe("Activity and banner redaction for Mac screen writes", () => {
     expect(pcSafeKeyForLog("cmd+")).toEqual({ safe: false, chars: 4 });
 
     expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "cmd+s" })).toBe("Press cmd+s in Notes");
+    expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "cmd+space" })).toBe("Press cmd+space in Notes");
     expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "Return" })).toBe("Press Return in Notes");
+    expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "space" })).toBe("Press key in Notes");
     expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "a" })).toBe("Press key in Notes");
     expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "option+e" })).toBe("Press key in Notes");
     expect(pcScreenInputBannerSummary("key", { app: "Notes", key: "hunter2" })).toBe("Press key in Notes");
     expect(pcScreenInputBannerSummary("key_down", { app: "Notes", key: "shift" })).toBe("Hold shift in Notes");
+    expect(pcScreenInputBannerSummary("key_down", { app: "Notes", key: "space" })).toBe("Hold key in Notes");
     expect(pcScreenInputBannerSummary("key_down", { app: "Notes", key: "p" })).toBe("Hold key in Notes");
     expect(pcScreenInputBannerSummary("key_up", { app: "Notes", key: "cmd" })).toBe("Release cmd in Notes");
+    expect(pcScreenInputBannerSummary("key_up", { app: "Notes", key: "space" })).toBe("Release key in Notes");
     expect(pcScreenInputBannerSummary("key_up", { app: "Notes", key: "p" })).toBe("Release key in Notes");
 
     expect(pcScrubSensitiveError('Unrecognized key "hunter2".', "hunter2")).toBe(
@@ -416,10 +427,13 @@ describe("Activity and banner redaction for Mac screen writes", () => {
     await rig.callAsLead({ action: "screen_input", inputKind: "type", app: "Notes", text: "my-pin-9999" });
     await rig.callAsLead({ action: "screen_input", inputKind: "type", text: "x" });
 
-    // 3. screen_input keys: safe names/shortcuts stay, single chars / shift+char / option+char / unknown are hidden
+    // 3. screen_input keys: safe names/shortcuts stay, single chars / space / shift+char / option+char / unknown are hidden
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "Return" });
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "cmd+s" });
+    await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "cmd+space" });
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "a" });
+    await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "space" });
+    await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "shift+space" });
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "shift+a" });
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "option+e" });
     await rig.callAsLead({ action: "screen_input", inputKind: "key", app: "Notes", key: "option+shift+3" });
@@ -469,8 +483,13 @@ describe("Activity and banner redaction for Mac screen writes", () => {
     expect(details).toContain("pointer & keys: type: 1 character");
     expect(details).toContain("pointer & keys: key Return in Notes");
     expect(details).toContain("pointer & keys: key cmd+s in Notes");
+    expect(details).toContain("pointer & keys: key cmd+space in Notes");
     expect(details).toContain("pointer & keys: key in Notes: 1 character");
     expect(details).toContain("pointer & keys: key in Notes: 7 characters");
+    expect(details).not.toContain("pointer & keys: key space in Notes");
+    expect(details).not.toContain("pointer & keys: key shift+space in Notes");
+    // All 6 single-character key presses (a, space, shift+space, shift+a, option+e, option+shift+3) log identically (started + key each).
+    expect(details.filter((d) => d === "pointer & keys: key in Notes: 1 character").length).toBe(12);
 
     // Failed sensitive writes must log bare `failed` status without the helper message; press keeps `failed: ...`.
     const chooseFailEntries = entries.filter((e) => e.detail === "app action: choose s1:e4: 12 characters");
