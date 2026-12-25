@@ -5,8 +5,8 @@
 import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { completedRuns, leadMessages } from "../../src/hub/chat/history.ts";
 import { applyConnectionKey } from "../../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -116,7 +116,7 @@ for (const kind of ["chat", "responses", "messages"] as const)
   test(`${kind}: a lead starts, works, is steered and stopped; its tokens at the endpoint's price, its key nowhere`, async () => {
     const id = `lead-${kind}`;
     const end = endpoint(kind, (a) =>
-      a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.text.includes("Wait.") ? { tool: "bash", input: { command: "sleep 1; echo slept", description: "Wait" } } : a.results ? { text: `Done with ${KEY}.` } : { tool: "bash", input: { command: "echo hello", description: "Say" } },
+      a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.text.includes("Wait.") ? { tool: "shell", input: { command: "sleep 1; echo slept", description: "Wait" } } : a.results ? { text: `Done with ${KEY}.` } : { tool: "shell", input: { command: "echo hello", description: "Say" } },
     );
     devbox.key(end.url);
     expect((await devbox.launch(id, devbox.connection(kind, end.url), "Begin.")).result).toMatchObject({ ok: { kind: "launched" } });
@@ -168,7 +168,7 @@ test("a steer during the lead's final answer keeps both unmarked replies in chat
 });
 
 test("killed with its host in the middle of a tool call, an agent goes on in the same conversation with the next message", async () => {
-  const end = endpoint("chat", (a) => (a.text.includes("Go on.") ? { text: "Went on." } : { tool: "bash", input: { command: "echo begun > begun; sleep 60", description: "Wait" } }));
+  const end = endpoint("chat", (a) => (a.text.includes("Go on.") ? { text: "Went on." } : { tool: "shell", input: { command: "echo begun > begun; sleep 60", description: "Wait" } }));
   devbox.key(end.url);
   expect((await devbox.launch("killed", devbox.connection("chat", end.url), "Begin.", { role: "worker" })).result).toMatchObject({ ok: {} });
   await until("the command runs", () => existsSync(join(devbox.repo, "begun")));
@@ -181,8 +181,25 @@ test("killed with its host in the middle of a tool call, an agent goes on in the
   for (const kept of ["Begin.", "echo begun > begun", "Go on."]) expect(last.text).toContain(kept);
 });
 
+test("a conversation OpenCode no longer has goes on in a new one with what was said, and the chat says so", async () => {
+  const end = endpoint("chat", (a) => ({ text: a.text.includes("Which code?") ? "Heron." : "Noted." }));
+  devbox.key(end.url);
+  await devbox.launch("lost", devbox.connection("chat", end.url), "The code is heron.");
+  expect(await devbox.ended("lost", 1)).toMatchObject({ status: "completed" });
+  const host = readRegistration(join(devbox.dir, "node/hosts/lost"))!;
+  for (const p of [host.hostPid, ...descendants(table(), host.hostPid).map((p) => p.pid)]) process.kill(p, "SIGKILL");
+  await until("its host is gone", () => !table().some((p) => p.pid === host.hostPid));
+  rmSync(dirname(join(devbox.dir, "node/sessions/lost/opencode", opencodeSpec.DATABASE)), { recursive: true });
+  await devbox.send("lost", 2, "Which code?");
+  expect(await devbox.ended("lost", 2)).toMatchObject({ status: "completed" });
+  for (const kept of ["The code is heron.", "Noted.", "Which code?"]) expect(end.asked.at(-1)!.text).toContain(kept);
+  const said = devbox.service.store.newestMessages("lost", 10)[0].map((m) => m.text).join("\n");
+  expect(said).toContain("OpenCode couldn't open this session's earlier conversation, so it goes on in a new one, with the messages so far as context.");
+  await devbox.ok("stop", { sessionId: "lost" });
+});
+
 test("a lead's conversation goes on on another computer, in its folder there, without the bot's values", async () => {
-  const end = endpoint("chat", (a) => (a.text.includes("Which code?") ? { text: "Heron." } : a.results ? { text: "Noted." } : { tool: "bash", input: { command: "echo $DEPLOY_TOKEN; pwd", description: "Say" } }));
+  const end = endpoint("chat", (a) => (a.text.includes("Which code?") ? { text: "Heron." } : a.results ? { text: "Noted." } : { tool: "shell", input: { command: "echo $DEPLOY_TOKEN; pwd", description: "Say" } }));
   for (const m of [devbox, laptop]) m.key(end.url);
   await devbox.launch("moving", devbox.connection("chat", end.url), "The code is heron.");
   expect(await devbox.ended("moving", 1)).toMatchObject({ status: "completed" });
@@ -214,7 +231,7 @@ test("a lead's conversation goes on on another computer, in its folder there, wi
   const asked = end.asked.at(-1)!;
   for (const kept of ["The code is heron.", "Noted.", "Which code?", "***DEPLOY_TOKEN***"]) expect(asked.text).toContain(kept);
   const db = new Database(join(laptop.dir, "node/sessions/moved/opencode", opencodeSpec.DATABASE), { readonly: true });
-  expect(db.query("SELECT directory FROM session").all()).toEqual([{ directory: laptop.repo }]);
+  expect(db.query("SELECT directory FROM session_v2").all()).toEqual([{ directory: laptop.repo }]);
   db.close();
 });
 
@@ -273,7 +290,7 @@ test("on fleetd's computers, where only the variables' file has them, the bot's 
   const [variables, envFile] = [join(dir, "env-vars.sh"), join(dir, "env.sh")];
   writeFileSync(variables, `export DEPLOY_TOKEN='${TOKEN}' # fleetd:secret\n`);
   writeFileSync(envFile, `. '${variables}'\n`);
-  const end = endpoint("chat", (a) => (a.results ? { text: "Done." } : { tool: "bash", input: { command: 'echo "it is $DEPLOY_TOKEN"', description: "Say" } }));
+  const end = endpoint("chat", (a) => (a.results ? { text: "Done." } : { tool: "shell", input: { command: 'echo "it is $DEPLOY_TOKEN"', description: "Say" } }));
   const [cwd, own, file] = [join(dir, "repo"), join(dir, "opencode"), join(dir, "acp.json")];
   const env = { PATH: process.env.PATH!, HOME: dir, TMPDIR: dir };
   writeFileSync(file, JSON.stringify(opencodeSpec.spec({

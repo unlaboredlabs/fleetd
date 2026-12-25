@@ -1,6 +1,7 @@
 // An OpenCode session's conversation: one SQLite database in its home (./opencode_spec.ts `DATABASE`). Copied whole
 // while OpenCode writes it (`snapshot`, also `fleetd opencode-snapshot` in a box), masked (`mask`), and put into another
-// home, where OpenCode resumes it (`place`, also `fleetd opencode-place`).
+// home, where OpenCode resumes it (`place`, also `fleetd opencode-place`). OpenCode 2 keeps it in tables of its own and
+// takes over what a 1.x left in the old ones when it first starts, so a copy may hold either, or both.
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,7 +23,35 @@ function on<T>(path: string, use: (db: Database) => T): T {
   }
 }
 
-/** The first message a shrunk conversation still sends the model: OpenCode keeps all before it, and never reads it. */
+const has = (db: Database, table: string): boolean => db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== null;
+
+/** Whether OpenCode 2 has taken over all that a 1.x left here: until then the old tables are the conversation. */
+const takenOver = (db: Database): boolean =>
+  has(db, "session_v2") && (!has(db, "session") || !db.query("SELECT 1 FROM session LIMIT 1").get() || !!db.query("SELECT 1 FROM kv WHERE key = 'migration.v1-v2' AND json_extract(value, '$.phase') = 'completed'").get());
+
+/** Deletes what a shrunk conversation no longer reads: all before its last summary, but the messages that one keeps. */
+function shorten(db: Database): void {
+  for (const { id } of db.query<{ id: string }, []>("SELECT id FROM session_v2").all()) {
+    const summary = db.query<{ seq: number; kept: string | null }, [string]>("SELECT seq, json_extract(data, '$.metadata.keepID') AS kept FROM session_message WHERE session_id = ? AND type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq DESC LIMIT 1").get(id);
+    if (!summary) continue;
+    const first = db.query<{ seq: number }, [string, string | null]>("SELECT seq FROM session_message WHERE session_id = ? AND id = ?").get(id, summary.kept)?.seq ?? summary.seq;
+    db.query("DELETE FROM session_part WHERE message_id IN (SELECT id FROM session_message WHERE session_id = ?1 AND seq < ?2)").run(id, first);
+    db.query("DELETE FROM session_message WHERE session_id = ?1 AND seq < ?2").run(id, first);
+  }
+}
+
+/** The same of a 1.x's tables. */
+function shortenOld(db: Database): void {
+  for (const { id } of db.query<{ id: string }, []>("SELECT id FROM session").all()) {
+    const first = firstRead(db, id);
+    if (!first) continue;
+    const before = "SELECT id FROM message WHERE session_id = ?1 AND (time_created < ?2 OR (time_created = ?2 AND id < ?3))";
+    db.query(`DELETE FROM part WHERE message_id IN (${before})`).run(id, first.t, first.id);
+    db.query(`DELETE FROM message WHERE id IN (${before})`).run(id, first.t, first.id);
+  }
+}
+
+/** The first message a shrunk 1.x conversation still sends the model: OpenCode keeps all before it, and never reads it. */
 function firstRead(db: Database, session: string): { t: number; id: string } | undefined {
   const messages = db.query<{ id: string; t: number; data: string }, [string]>("SELECT id, time_created AS t, data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC").all(session);
   for (const { data } of messages) {
@@ -45,13 +74,10 @@ export function snapshot(home: string, out: string): boolean {
     on(from, (db) => db.run("VACUUM INTO ?", [beside]));
     on(beside, (db) => {
       db.run("DELETE FROM event");
-      for (const { id } of db.query<{ id: string }, []>("SELECT id FROM session").all()) {
-        const first = firstRead(db, id);
-        if (!first) continue;
-        const before = "SELECT id FROM message WHERE session_id = ?1 AND (time_created < ?2 OR (time_created = ?2 AND id < ?3))";
-        db.query(`DELETE FROM part WHERE message_id IN (${before})`).run(id, first.t, first.id);
-        db.query(`DELETE FROM message WHERE id IN (${before})`).run(id, first.t, first.id);
-      }
+      if (takenOver(db)) {
+        for (const table of ["part", "message", "session"]) if (has(db, table)) db.run(`DELETE FROM ${table}`);
+        shorten(db);
+      } else shortenOld(db);
       // What was deleted leaves the file too, and the file stands alone.
       db.run("PRAGMA journal_mode = DELETE");
       db.run("VACUUM");
@@ -61,6 +87,13 @@ export function snapshot(home: string, out: string): boolean {
   } finally {
     drop(beside);
   }
+}
+
+/** A stored message without its thoughts that `hold` one: OpenCode 2 keeps some in the message itself. */
+function withoutThoughts(message: string, hold: (text: string) => boolean): string {
+  const data = JSON.parse(message) as { content?: { type?: string }[] };
+  if (!Array.isArray(data.content)) return message;
+  return JSON.stringify({ ...data, content: data.content.filter((part) => part?.type !== "reasoning" || !hold(JSON.stringify(part))) });
 }
 
 /** Masks `secrets` in the database at `path`, and in every form a page shows them those `filled` into the session's
@@ -80,9 +113,9 @@ export function mask(path: string, secrets: [string, string][], filled: [string,
         for (const column of db.query<{ name: string }, []>(`PRAGMA table_info(${quoted(name)})`).all()) {
           const [table, col] = [quoted(name), quoted(column.name)];
           for (const { r, v } of db.query<Text, []>(`SELECT rowid AS r, ${col} AS v FROM ${table} WHERE typeof(${col}) = 'text'`).all()) {
-            const next = masked(v);
-            if (next === v) continue;
-            if (name === "part" && v.includes('"type":"reasoning"')) db.query(`DELETE FROM ${table} WHERE rowid = ?`).run(r);
+            if (masked(v) === v) continue;
+            const next = masked(name === "session_message" ? withoutThoughts(v, (text) => masked(text) !== text) : v);
+            if ((name === "part" || name === "session_part") && v.includes('"type":"reasoning"')) db.query(`DELETE FROM ${table} WHERE rowid = ?`).run(r);
             else db.query(`UPDATE ${table} SET ${col} = ? WHERE rowid = ?`).run(next, r);
           }
         }
@@ -101,9 +134,10 @@ export function place(from: string, home: string, cwd: string): string {
   drop(beside);
   copyFileSync(from, beside);
   const id = on(beside, (db) => {
+    const tables = ["session_v2", "session"].filter((table) => has(db, table));
     // It works in the folder kept here, whatever folder it is resumed with.
-    db.query("UPDATE session SET directory = ?, path = NULL").run(cwd);
-    return db.query<{ id: string }, []>("SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1").get()?.id;
+    for (const table of tables) db.query(`UPDATE ${table} SET directory = ?, path = NULL`).run(cwd);
+    return tables.map((table) => db.query<{ id: string }, []>(`SELECT id FROM ${table} WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1`).get()?.id).find((found) => found !== undefined);
   });
   if (id === undefined) throw new Error("the copy holds no conversation");
   drop(to);
