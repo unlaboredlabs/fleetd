@@ -381,7 +381,7 @@ impl Look<'_> {
         if all {
             line = line
                 .child(dot())
-                .child(quiet(&self.bot(x), t.quiet).truncate())
+                .child(quiet(self.bot(x), t.quiet).truncate())
                 .children(place.into_iter().flat_map(|p| [dot(), quiet(&p, t.faint).truncate()]));
         }
         if stands == Stands::Asking && all {
