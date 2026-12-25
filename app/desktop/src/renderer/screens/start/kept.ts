@@ -155,7 +155,7 @@ let returned: { readonly said: GithubReturn; readonly to: Screen } | null | unde
 let setupSeen = false;
 
 /** GitHub's words in the address, once per page load, and the screen they came back to; the address cleaned of them. */
-const readReturn = () => {
+export const readReturn = () => {
   if (returned !== undefined) return returned;
   const said = githubReturnOf(window.location.search);
   if (said !== null) window.history.replaceState(window.history.state, "", `${window.location.pathname}${withoutGithubReturn(window.location.search)}${window.location.hash}`);
@@ -174,7 +174,7 @@ export const takeGithubReturn = (): GithubReturn | null => {
 };
 
 /** Where GitHub's trip comes back to Settings: its GitHub page, and the addresses it had before (Setup, Hub accounts). */
-const GITHUB_TABS: ReadonlySet<string> = new Set(["hub.github", "hub.setup", "hub.accounts"]);
+export const GITHUB_TABS: ReadonlySet<string> = new Set(["hub.github", "hub.setup", "hub.accounts"]);
 
 /** A trip that came back to Settings › Workspace › GitHub, until that page has shown it (sawSetupReturn). */
 export const setupGithubReturn = (): GithubReturn | null => {

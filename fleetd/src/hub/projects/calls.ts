@@ -15,6 +15,7 @@ import type {
   BotShape,
   ChatMessageId,
   EnvVarSet,
+  GitHubRepo,
   Merger,
   MergeMode,
   ProjectIcon,
@@ -47,7 +48,7 @@ import { vault } from "../vault/index.ts";
 import { setUsedBy } from "../vault/items.ts";
 import type { UsedBy } from "../vault/share.ts";
 import * as avatar from "./avatar.ts";
-import { addingGh, projectAt, requireRepoNode } from "./discover.ts";
+import { addingGh, projectAt, requireRepoNode, unreadFix } from "./discover.ts";
 import * as icon from "./icon.ts";
 import { peopleOnly } from "./people_only.ts";
 import * as propose from "./propose.ts";
@@ -181,24 +182,32 @@ async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
   // A clone can end before this call does: its row is written only while it still runs.
   let ended = false;
   let addId: string | undefined;
+  let unread: GitHubRepo | undefined;
   const hooks: AddHooks = {
+    unreached: (_, repo) => {
+      unread = repo;
+    },
     cloned: (repo) => {
       ended = true;
       if (addId !== undefined) cloneDone(hub, addId);
       added(hub, r, repo, true);
       tell(hub, r, "request", `repo_add: ${repo.name} is cloned and is a repo of the bot now, at ${repo.path ?? "its checkout"} on ${m}. spawn_agent takes it with repo. If a fresh computer needs steps before work can start in it, set them with project_setup.`);
     },
-    cloneFailed: (problem: ProjectProblem) => {
+    cloneFailed: (problem: ProjectProblem, repo) => {
       ended = true;
       if (addId !== undefined) cloneDone(hub, addId);
-      tell(hub, r, "request", `repo_add: ${url ?? path} was not added. ${problem.message}${problem.fix ? ` ${problem.fix}.` : ""}`);
+      const fix = problem.code === "gh_no_access" ? unreadFix(hub, repo, problem.fix) : problem.fix;
+      tell(hub, r, "request", `repo_add: ${url ?? path} was not added. ${problem.message}${fix ? ` ${fix}.` : ""}`);
     },
   };
   const out = await addTo(
     hub,
     { machineId: m, projectId: r.projectId, ...(name !== undefined ? { name } : {}), ...(path !== undefined ? { path } : { url: url as string, useExisting: true }) },
     hooks,
-  );
+  ).catch((error: unknown) => {
+    if (unread === undefined || !(error instanceof ToolError)) throw error;
+    throw new ToolError(error.code, error.message, unreadFix(hub, unread, error.fix), error.reason);
+  });
   if (out.repo) {
     added(hub, r, out.repo, created);
     return {

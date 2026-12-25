@@ -6,7 +6,9 @@ import type { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadResultFrame } from "../src/hub/lead_calls/index.ts";
+import { githubApps } from "../src/hub/github_app/index.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { addingGh } from "../src/hub/projects/discover.ts";
 import { registerLeadCalls } from "../src/hub/projects/calls.ts";
 import { PEOPLE_ONLY, type PeopleOnly } from "../src/hub/projects/people_only.ts";
 import { projectSettings } from "../src/hub/projects/settings.ts";
@@ -305,4 +307,38 @@ test("project_setup checks the whole call before it changes anything", async () 
   expect((await refusalOf(k.setup({ title: "Mine", color: "neon" }))).code).toBe("invalid");
   expect([k.shop()?.title, k.lines()]).toEqual(["Shop", []]);
   k.done();
+});
+
+test("a repo GitHub doesn't show the workspace: the lead is told to put Connect GitHub in the chat, not a menu path", async () => {
+  const k = await rig((call) => (call.op === "repo_clone" ? { err: { code: "git", message: "fatal: could not read Username for 'https://github.com'" } } : undefined));
+  const card = '{"v":1,"kind":"ask","connect":"github","repo":"acme/web",';
+  const refused = refusal(await k.send("th-lead", { op: "repo_add", url: "acme/web" }));
+  expect(refused?.fix).toContain(card);
+  expect(refused?.fix).not.toContain("gh auth login");
+  // With no gh login to say so, only the clone finds out.
+  await k.lead({ op: "repo_add", url: "acme/shop" });
+  await settle();
+  expect(k.wakes.at(-1)).toMatchObject({ text: expect.stringContaining('"connect":"github","repo":"acme/shop"') });
+  // A person's own add that failed: the same card, asked of the lead.
+  k.wakes.length = 0;
+  await k.call(ada, "project_repo_add", { ...NOTES, url: "acme/web" });
+  expect(k.wakes).toEqual([expect.objectContaining({ text: expect.stringContaining(card) })]);
+  // GitHub has the whole account already: the name is what is wrong, and no card asks for what is there.
+  githubApps(k.hub).reaches = () => true;
+  const misspelled = refusal(await k.send("th-lead", { op: "repo_add", url: "acme/web" }));
+  expect(misspelled?.fix).toContain("ask the person for the right name");
+});
+
+test("a repo is read as the workspace's GitHub App where it reaches it", async () => {
+  const k = kit();
+  const asked: string[] = [];
+  githubApps(k.hub).tokenFor = async (repo) => void asked.push(repo) as undefined;
+  const path = process.env.PATH;
+  process.env.PATH = "/nowhere";
+  try {
+    await addingGh(k.hub).github().inspectRepo("acme/web", undefined).catch(() => undefined);
+  } finally {
+    process.env.PATH = path;
+  }
+  expect(asked).toContain("acme/web");
 });

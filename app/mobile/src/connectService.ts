@@ -1,6 +1,6 @@
 // The Connect button of a bot's ask, on the phone: signs the team in to the service in the system's own sign-in window,
 // which hands its address back to this app, and this phone finishes it. The hub tells the bot, and the ask says so.
-import { CONNECT_STEP, type Connect, connectOf, CONNECTS, type HubError, NAMED, namedInput, reaches } from "./desktop";
+import { adminWho, CONNECT_STEP, type Connect, connectOf, CONNECTS, type HubError, NAMED, namedInput, reaches } from "./desktop";
 import type { Session } from "./session";
 
 /** Where the sign-in window ends: the phone's own address (hub/mcp_oauth/tools.ts takes this one alone). */
@@ -18,8 +18,18 @@ export interface ConnectPorts {
 
 const words = (e: HubError) => (e.fix === undefined ? e.message : `${e.message} ${e.fix}`);
 
+/**
+ * GitHub's trip goes through a browser that is signed in to the workspace, which this app isn't: where to make it, in
+ * the same chat, or who can. `admins`: the people who may, for one who may not.
+ */
+export const githubLine = (at: { readonly repo?: string | undefined; readonly admin: boolean; readonly admins: readonly string[]; readonly cloud: boolean }): string => {
+  const what = `connect GitHub${at.repo === undefined ? "" : ` for ${at.repo}`}`;
+  if (!at.admin) return `Ask ${adminWho(at.admins)} to ${what}.`;
+  return `Open this chat ${at.cloud ? "at app.fleetd.dev" : "in fleetd on a computer"} to ${what}.`;
+};
+
 /** Connects `service`; why it didn't, or nothing once it is, or was left. */
-export async function connectService({ call, hub, agree, browse }: ConnectPorts, service: Connect): Promise<string | undefined> {
+export async function connectService({ call, hub, agree, browse }: ConnectPorts, service: Exclude<Connect, "github">): Promise<string | undefined> {
   const { label } = CONNECTS[service];
   const read = await call("mcp_servers_get", { allProjects: true });
   if (!read.ok) return words(read.error);

@@ -24,22 +24,12 @@ import { errorText, useHubCall, useLive, useRefetch, useShown } from "../setting
 import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { ConfirmRemove } from "../settings/claudeParts";
 import { when } from "../live/when";
-import { listWords } from "./words";
+import { appName, goToGithub, installUrl, listWords, REQUESTED } from "./words";
 import s from "./github.module.css";
 import { onWeb } from "../../src/web";
 import { sawSetupReturn, setupGithubReturn, writeKept, type GithubReturn } from "../start/kept";
 
 const noInput = {};
-
-/**
- * The default name: `fleetd on <hub>`, as GitHub takes it (34 characters at most), after the hub's label in this app,
- * else its address's first name (`devbox` of `devbox.tailnet.ts.net:4790`).
- */
-export const appName = (label: string, address: string): string => {
-  const host = address.replace(/^[a-z]+:\/\//u, "").split(/[.:/]/u)[0] ?? "";
-  const hub = label.trim() !== "" ? label.trim() : /^\d+$/u.test(host) || host === "" ? "my workspace" : host;
-  return `fleetd on ${hub}`.slice(0, 34).trim();
-};
 
 /** One installation in words: `acme: acme/web and acme/api` or `Solo: all 31 repositories`. */
 export const reachWords = (i: GithubInstallation): string => {
@@ -48,8 +38,6 @@ export const reachWords = (i: GithubInstallation): string => {
   if (names.length > 0 && names.length === i.repositoryCount) return `${i.account}: ${listWords(names)}`;
   return `${i.account}: ${String(i.repositoryCount)} chosen ${i.repositoryCount === 1 ? "repository" : "repositories"}`;
 };
-
-const installUrl = (app: GithubApp): string => `https://github.com/apps/${app.slug}/installations/new`;
 
 /** `title`: the section's, on a page that holds more than GitHub (Connections). */
 export function AdminGithub({ title }: { title?: string } = {}) {
@@ -198,7 +186,7 @@ function CloudApp({ app, me, back }: { app: GithubApp; me: GithubAccount | undef
     setAsked(false);
     if (onWeb()) {
       // The web app's GitHub in one trip: your account, then the install page, and back to this page.
-      const out = await window.fleetd.cloud.connectGithub(hub, { back: `${window.location.pathname}${window.location.hash}`, install: true });
+      const out = await goToGithub(hub);
       if (out.ok) return;
       setBusy(null);
       if (out.connected === true) refetch(["github_app_get"]);
@@ -251,7 +239,7 @@ function CloudApp({ app, me, back }: { app: GithubApp; me: GithubAccount | undef
       <LastTest app={app} />
       {asked && installs.length === 0 ? (
         <div role="status">
-          <Text size="sm">An owner of the organization must approve fleetd on GitHub. Once they do, it&apos;s installed here.</Text>
+          <Text size="sm">{REQUESTED}</Text>
         </div>
       ) : null}
       <ProblemLine text={problem} />

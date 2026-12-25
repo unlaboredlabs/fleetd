@@ -371,6 +371,7 @@
         "connect": {
           "description": "A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it\nthe card says so and the lead is woken; no answer is sent.",
           "enum": [
+            "github",
             "google",
             "notion",
             "paper"
@@ -393,6 +394,10 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/GitHubRepo",
+          "description": "With `connect: \"github\"`, the repository the bot waits for: the card is done once GitHub reaches it."
         }
       },
       "required": [
