@@ -4,7 +4,8 @@
 //   bun bench/node-store.ts run <db> [--seconds 60] [--src <another checkout's fleetd/src>]
 // It means something only on a disk that is slow and busy, and the machine's own must not be made so: do it in a
 // throwaway VM with a throttled disk (qemu -drive …,throttling.bps-total=120000000,throttling.iops-total=3000), on a
-// fresh copy of the seeded file, after `echo 3 > /proc/sys/vm/drop_caches`, beside
+// fresh copy of the seeded file, after `echo 3 > /proc/sys/vm/drop_caches` and `cat $(which bun) > /dev/null` (else
+// what is cold is Bun's own program as well, a hold of its own), beside
 //   fio --directory=<dir> --time_based --runtime=90 --group_reporting --ioengine=psync \
 //     --name=build --rw=write --bs=256k --size=1500m --numjobs=3 --end_fsync=1 \
 //     --name=git --rw=randwrite --bs=8k --size=200m --numjobs=6 --fsync=4 \

@@ -14,6 +14,10 @@ const SPANS_DROP_BATCH = 5_000;
 export const ITEMS_PRUNE_BATCH = 500;
 /** Of a session's messages and of its steps, the newest this many are in the node's memory while it's loaded. */
 export const IN_MEMORY = 200;
+/** Of a session's messages, the newest this many are shown or read again; past them, only what each run was asked. */
+export const SHOWN_MESSAGES = 500;
+/** Sessions the daily prune looks at per read. */
+export const SESSIONS_PRUNE_BATCH = 100;
 
 export const TURN_HISTORY = `json_extract(json, '$.status') IS NOT 'completed'
   OR json_extract(json, '$.joinedTo') IS NOT NULL OR json_extract(json, '$.supersededBy') IS NOT NULL
@@ -34,6 +38,7 @@ CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, summary TEXT NOT NULL, local TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_unsettled ON sessions (id) WHERE ${UNSETTLED};
+CREATE TABLE IF NOT EXISTS prompts (hash TEXT PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
   session_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (session_id, id));
@@ -76,6 +81,15 @@ export type Kept = {
 /** The tables the node keeps whole in memory. */
 export const WHOLE = ["projects", "bench_checkouts", "storage_paths", "storage_leases", "storage_ended", "storage_deferred", "storage_pending", "storage_ignored"] as const;
 
+const hashOf = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/** A session's `local` as its row was written, its prompt back in it if `sharePrompt` took it out. */
+function whole(db: Database, local: string): string {
+  const { promptHash, ...rest } = local.includes('"promptHash":') ? (JSON.parse(local) as Record<string, unknown>) : {};
+  if (typeof promptHash !== "string") return local;
+  return JSON.stringify({ ...rest, systemPrompt: db.query<{ text: string }, [string]>("SELECT text FROM prompts WHERE hash = ?").get(promptHash)?.text });
+}
+
 function kept(db: Database, id: string): Kept | undefined {
   const row = db.query<{ project_id: string; summary: string; local: string }, [string]>("SELECT project_id, summary, local FROM sessions WHERE id = ?").get(id);
   if (!row) return undefined;
@@ -89,7 +103,7 @@ function kept(db: Database, id: string): Kept | undefined {
   const messages = part("messages", `OR NOT (${ASKED_NOW})`);
   const items = part("items");
   return {
-    row: [id, row.project_id, row.summary, row.local],
+    row: [id, row.project_id, row.summary, whole(db, row.local)],
     runs: db.query<{ id: string; ordinal: number; json: string }, [string]>("SELECT id, ordinal, json FROM runs WHERE session_id = ? ORDER BY ordinal").all(id).map((r) => [r.id, r.ordinal, r.json]),
     messages: messages.rows,
     items: items.rows,
@@ -129,7 +143,8 @@ export const reads = {
   },
   /** Sessions after row `after`, a project's if it names one, with `local` when it is asked for. */
   sessions(db: Database, after: number, limit: number, local: boolean, projectId: string | null): { rowid: number; summary: string; local?: string }[] {
-    return db.query<{ rowid: number; summary: string; local?: string }, [number, number, string | null]>(`SELECT rowid, summary${local ? ", local" : ""} FROM sessions WHERE rowid > ?1 AND (?3 IS NULL OR project_id = ?3) ORDER BY rowid LIMIT ?2`).all(after, limit, projectId);
+    return db.query<{ rowid: number; summary: string; local?: string }, [number, number, string | null]>(`SELECT rowid, summary${local ? ", local" : ""} FROM sessions WHERE rowid > ?1 AND (?3 IS NULL OR project_id = ?3) ORDER BY rowid LIMIT ?2`).all(after, limit, projectId)
+      .map((r) => (r.local === undefined ? r : { ...r, local: whole(db, r.local) }));
   },
   /** The items around `itemId` and the messages between them, in time order; with the index of the item. */
   window(db: Database, sessionId: string, itemId: string, before: number, after: number): [WindowEntry[], number | undefined] {
@@ -149,7 +164,7 @@ export const reads = {
     const first = (older[0] ?? focus).startedAt;
     const last = (newer[newer.length - 1] ?? focus).updatedAt;
     const messages = db
-      .query<{ json: string }, [string]>("SELECT json FROM messages WHERE session_id = ? ORDER BY rid DESC LIMIT 500")
+      .query<{ json: string }, [string]>(`SELECT json FROM messages WHERE session_id = ? ORDER BY rid DESC LIMIT ${SHOWN_MESSAGES}`)
       .all(sessionId)
       .map((r) => JSON.parse(r.json) as ThreadMessage)
       .filter((m) => m.createdAt >= first && m.createdAt <= last)
@@ -189,6 +204,29 @@ export const reads = {
     const old = rows.filter((r) => r.at !== null && r.at < before);
     return { old: old.map((r) => [r.rid, r.session, r.id]), next: old.length ? rows.at(-1)!.rid : undefined };
   },
+  /** Of the SESSIONS_PRUNE_BATCH sessions after row `after`: the messages nothing shows or reads any more, the prompts
+   * still in the row of one last changed before `before`, and those kept in `prompts`; and the row to go on after, or
+   * undefined at the end. */
+  spare(db: Database, after: number, before: string): { messages: [rid: number, session: string, id: string][]; own: [id: string, hash: string][]; shared: string[]; next: number | undefined } {
+    const rows = db
+      .query<{ rowid: number; id: string; own: string | null; shared: string | null }, [number, string, number]>(
+        `SELECT rowid, id, IIF(json_extract(summary, '$.updatedAt') < ?2, json_extract(local, '$.systemPrompt'), NULL) AS own,
+           json_extract(local, '$.promptHash') AS shared FROM sessions WHERE rowid > ?1 ORDER BY rowid LIMIT ?3`,
+      )
+      .all(after, before, SESSIONS_PRUNE_BATCH);
+    const unseen = db.query<{ rid: number; id: string }, [string]>(
+      `SELECT rid, id FROM messages WHERE session_id = ?1
+         AND rid < (SELECT rid FROM messages WHERE session_id = ?1 ORDER BY rid DESC LIMIT 1 OFFSET ${SHOWN_MESSAGES - 1})
+         AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.session_id = ?1 AND runs.id = messages.id)`,
+    );
+    return {
+      messages: rows.flatMap((r) => unseen.all(r.id).map((m): [number, string, string] => [m.rid, r.id, m.id])),
+      own: rows.flatMap((r) => (r.own ? [[r.id, hashOf(r.own)] as [string, string]] : [])),
+      shared: rows.flatMap((r) => r.shared ?? []),
+      next: rows.length < SESSIONS_PRUNE_BATCH ? undefined : rows.at(-1)!.rowid,
+    };
+  },
+  promptHashes: (db: Database) => db.query<{ hash: string }, []>("SELECT hash FROM prompts").all().map((r) => r.hash),
   /** Moves the log into the database, on a thread nothing the node sends waits for: its syncs take seconds on a busy disk. */
   checkpoint(db: Database): void {
     db.run("PRAGMA wal_checkpoint(PASSIVE)");
@@ -207,6 +245,14 @@ export const writes = {
     const put = db.query("INSERT INTO spans (session_id, at_ms, json) VALUES (?, ?, ?)");
     for (const span of spans) put.run(span.sessionId, span.endMs, JSON.stringify(span));
     boundSpans(db, nowMs, kept, sent);
+  },
+  /** Moves a session's prompt to `prompts`, where all that have the same one share it, unless it has another by now. A
+   * session that changes again gets its own back in its row. */
+  sharePrompt(db: Database, sessionId: string, hash: string): void {
+    const { systemPrompt, ...rest } = JSON.parse(db.query<{ local: string }, [string]>("SELECT local FROM sessions WHERE id = ?").get(sessionId)?.local ?? "{}") as Record<string, unknown>;
+    if (typeof systemPrompt !== "string" || hashOf(systemPrompt) !== hash) return;
+    db.query("INSERT OR IGNORE INTO prompts VALUES (?, ?)").run(hash, systemPrompt);
+    db.query("UPDATE sessions SET local = ? WHERE id = ?").run(JSON.stringify({ ...rest, promptHash: hash }), sessionId);
   },
   /** Gives back a few pages at a time what a file that can shrink has free. */
   shrink(db: Database): void {

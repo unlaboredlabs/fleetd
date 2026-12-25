@@ -1,13 +1,15 @@
 // A node restart for an update, run on the binary: `fleetd node run` exits right after its own shutdown (no fixed
 // grace on top, which was most of the node's blackout), and the next one re-adopts the hosted session that ran on
-// meanwhile, its host the binary's own `fleetd session-host`. The node's hub is unreachable throughout: neither needs
-// it.
+// meanwhile, its host the binary's own `fleetd session-host`, and masks its conversation once its claude ends. The
+// node's hub is unreachable throughout: none of it needs it.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { sessionFile } from "../../src/node/runner/claude.ts";
 import { hostAlive, killTree, launch, marker, type Registration } from "../../src/node/runner/host.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { tempHome } from "../helpers.ts";
+import { until } from "../node/session-kit.ts";
 import { BIN, cleanEnv, run, script } from "./kit.ts";
 
 setDefaultTimeout(90_000);
@@ -138,6 +140,14 @@ test.skipIf(!BIN || process.platform !== "linux")("a node exits at once on SIGTE
 
   const second = node(m);
   await upWithTheSession(second);
-  await stop(second.child);
   expect(hostAlive(registration)).toBe(true);
+
+  // Its claude ends: the binary's own thread for it masks what the conversation holds of a private key.
+  const work = join(m.root, "work");
+  const file = sessionFile(join(m.root, "user/.claude"), work, SESSION)!;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ type: "user", text: "-----BEGIN PRIVATE KEY-----\nTUFERVVQTUFERVVQTUFERVVQ\n-----END PRIVATE KEY-----" })}\n`);
+  process.kill(registration.pid, "SIGTERM");
+  await until("the conversation to be masked", () => !readFileSync(file, "utf8").includes("TUFERVVQTUFERVVQTUFERVVQ"));
+  await stop(second.child);
 });

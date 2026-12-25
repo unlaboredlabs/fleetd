@@ -15,7 +15,7 @@ import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { BenchState } from "./bench.ts";
 import { Disk } from "./disk.ts";
-import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
+import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SHOWN_MESSAGES, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
 import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
@@ -29,12 +29,14 @@ export { SPANS_KEPT, SPANS_KEPT_MS } from "./disk-ops.ts";
 /** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; its
  * messages, the chat itself, and the steps of a session at work now are kept whatever their age. */
 export const ITEMS_KEPT_MS = 30 * 24 * 3600 * 1000;
+/** A session unchanged this long has its prompt kept with the others' (`pruneSessions`). */
+export const PROMPT_OWN_MS = 24 * 3600 * 1000;
 /** Sessions read at once by `sessions` and `summaries`, so no other call waits long on it. */
 const SESSIONS_BATCH = 32;
 /** Session ids per read as a starting node lists them. */
 const IDS_BATCH = 500;
-/** Steps the prune deletes in one transaction. */
-const ITEMS_DELETED_AT_ONCE = 25;
+/** Rows the prunes change in one transaction: whatever the node stores meanwhile waits for those under way. */
+const PRUNED_AT_ONCE = 25;
 
 /** What the node keeps about a session beyond its summary: everything a respawn needs to resume it in place. Fields
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
@@ -611,8 +613,8 @@ export class NodeStore {
     return this.#newest("items", sessionId, limit);
   }
 
-  /** A session's newest `limit` messages, oldest first, however many. */
-  async lastMessages(sessionId: string, limit: number): Promise<ThreadMessage[]> {
+  /** A session's newest `limit` messages, SHOWN_MESSAGES at most, oldest first. */
+  async lastMessages(sessionId: string, limit = SHOWN_MESSAGES): Promise<ThreadMessage[]> {
     // Also while the disk is full: what the next model is given to go on with would lack the newest.
     await this.flushed();
     return (await this.disk.read("newest", "messages", sessionId, limit)).map((json) => JSON.parse(json) as ThreadMessage);
@@ -643,10 +645,9 @@ export class NodeStore {
   async pruneItems(after: number, before: string): Promise<[number, number | undefined]> {
     const { old, next } = await this.disk.read("oldItems", after, before);
     let gone = 0;
-    // A few at a time: whatever the node stores meanwhile waits for those under way.
-    for (let i = 0; i < old.length && !this.#closed; i += ITEMS_DELETED_AT_ONCE) {
+    for (let i = 0; i < old.length && !this.#closed; i += PRUNED_AT_ONCE) {
       this.tx(() => {
-        for (const [rid, sessionId, id] of old.slice(i, i + ITEMS_DELETED_AT_ONCE)) {
+        for (const [rid, sessionId, id] of old.slice(i, i + PRUNED_AT_ONCE)) {
           // What changed since the file was read is in memory; a session with a run under way always is.
           const now = this.db
             .query<{ kept: number }, [string, number, string]>(
@@ -663,6 +664,36 @@ export class NodeStore {
       await this.flushed();
     }
     return [gone, next];
+  }
+
+  /** Takes out of the file what grows without end and nothing needs: messages no reader reaches (`SHOWN_MESSAGES`), and
+   * the prompt of each session unchanged since `before` (RFC 3339), kept once for all that share it. A batch at a time
+   * with `pause` between. How many messages went. */
+  async pruneSessions(before: string, pause: () => Promise<unknown>): Promise<number> {
+    const used = new Set<string>();
+    let gone = 0;
+    for (let after: number | undefined = 0; after !== undefined; await pause()) {
+      const { messages, own, shared, next }: ReturnType<typeof reads.spare> = await this.disk.read("spare", after, before);
+      for (const hash of [...shared, ...own.map(([, hash]) => hash)]) used.add(hash);
+      for (let i = 0; i < messages.length && !this.#closed; i += PRUNED_AT_ONCE) {
+        this.tx(() => {
+          for (const [rid, sessionId, id] of messages.slice(i, i + PRUNED_AT_ONCE)) {
+            this.#run("DELETE FROM messages WHERE rid = ?", [rid]);
+            this.#older.get(sessionId)?.messages.delete(id);
+            gone++;
+          }
+        });
+        await this.flushed();
+      }
+      for (let i = 0; i < own.length && !this.#closed; i += PRUNED_AT_ONCE) {
+        this.#keep(...own.slice(i, i + PRUNED_AT_ONCE).map((args): Write => ({ op: "sharePrompt", args })));
+        await this.flushed();
+      }
+      after = next;
+    }
+    const unused = (await this.disk.read("promptHashes")).filter((hash) => !used.has(hash));
+    if (unused.length) this.#keep(...unused.map((hash): Write => ["DELETE FROM prompts WHERE hash = ?", [hash]]));
+    return gone;
   }
 
   /** The items around `itemId` and the messages between them, in time order; with the index of the item. */

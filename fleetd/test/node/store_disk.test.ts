@@ -138,7 +138,7 @@ test("a long session comes into memory with its newest part, keeps its order whe
     expect(inMemory()).toEqual([1, 201, 200]);
     expect(store.message("s1", "m1")?.text).toBe("said m1");
     expect([ids(store.newestMessages("s1", 200)[0]), store.newestMessages("s1", 200)[1]]).toEqual([numbered(450, "m").slice(250), true]);
-    expect(ids(await store.lastMessages("s1", 500))).toEqual(numbered(450, "m"));
+    expect(ids(await store.lastMessages("s1"))).toEqual(numbered(450, "m"));
     expect((await store.readItem("s1", "i3"))?.id).toBe("i3");
     expect(store.misses).toBe(0);
 
@@ -162,6 +162,78 @@ test("a long session comes into memory with its newest part, keeps its order whe
     expect(store.item("s1", "i451")).toEqual(item("i451"));
     expect(differ()).toEqual([]);
     expect(store.misses).toBe(1);
+  } finally {
+    await n.done();
+  }
+});
+
+test("a chat's messages past what anything shows go from the file, and what each run was asked stays", async () => {
+  const n = await node();
+  try {
+    const { store } = n;
+    const asked = ["m1", "m40"];
+    store.tx(() => {
+      store.commit(row("long", { updatedAt: at }), asked.map((id, i) => run(id, i + 1)), false);
+      store.commit(row("short", { updatedAt: at }), [], false);
+      for (const id of numbered(560, "m")) store.putMessage("long", message(id));
+      for (const id of numbered(500, "m")) store.putMessage("short", message(id));
+    });
+    const shown = await store.lastMessages("long");
+    expect(await store.pruneSessions("", turns)).toBe(58);
+    await store.flushed();
+    const left = (id: string) => n.outside((db) => db.query("SELECT id FROM messages WHERE session_id = ? ORDER BY rid").values(id).flat());
+    expect([left("long"), left("short")]).toEqual([[...asked, ...numbered(560, "m").slice(60)], numbered(500, "m")]);
+    expect(await store.lastMessages("long")).toEqual(shown);
+    expect([store.message("long", "m40")?.text, store.message("long", "m41")]).toEqual(["said m40", undefined]);
+    expect(await store.pruneSessions("", turns)).toBe(0);
+  } finally {
+    await n.done();
+  }
+});
+
+test("sessions unchanged for a day share one copy of the prompt they have, and each still starts with it", async () => {
+  const n = await node();
+  try {
+    const prompt = "Work in small steps. ".repeat(500);
+    const put = (id: string, updatedAt: string, systemPrompt?: string, projectId = "p1") =>
+      n.store.commit({ summary: { sessionId: id, projectId, updatedAt } as SessionSummary, local: { cwd: `/${id}`, systemPrompt } as never }, [], false);
+    const [old, day, fresh] = ["2026-12-20T06:00:00.000Z", "2026-12-24T06:00:00.000Z", "2026-12-25T06:00:00.000Z"];
+    n.store.tx(() => {
+      for (const id of numbered(120, "s")) put(id, old, prompt);
+      put("other", old, "another", "p2");
+      put("fresh", fresh, prompt);
+      put("none", old);
+    });
+    await n.store.flushed();
+    const size = () => n.outside((db) => db.query<{ n: number }, []>("SELECT sum(length(local)) AS n FROM sessions").get()!.n);
+    const before = size();
+    await n.store.pruneSessions(day, turns);
+    const store = await n.restart();
+    expect(size()).toBeLessThan(before / 20);
+    const prompts = () => n.outside((db) => db.query("SELECT text FROM prompts ORDER BY text").values().flat());
+    expect(prompts()).toEqual([prompt, "another"]);
+
+    const promptsOf = async () => {
+      const all: Record<string, unknown> = {};
+      for await (const { summary, local } of store.sessions()) all[summary.sessionId] = [local.cwd, local.systemPrompt, local.promptHash];
+      return all;
+    };
+    const every = Object.fromEntries([...numbered(120, "s"), "fresh"].map((id) => [id, [`/${id}`, prompt, undefined]]));
+    expect(await promptsOf()).toEqual({ ...every, other: ["/other", "another", undefined], none: ["/none", undefined, undefined] });
+    await store.load("s7");
+    expect(store.session("s7")?.local).toEqual({ cwd: "/s7", systemPrompt: prompt } as never);
+    // One that goes on has its own again.
+    store.commit(store.session("s7")!, [], false);
+    await store.flushed();
+    const own = () => n.outside((db) => db.query("SELECT id FROM sessions WHERE json_extract(local, '$.systemPrompt') IS NOT NULL ORDER BY id").values().flat());
+    expect(own()).toEqual(["fresh", "s7"]);
+    // A prompt goes with the last session that has it.
+    store.forgetSessions("p2", ["other"]);
+    await store.pruneSessions(day, turns);
+    await store.flushed();
+    expect([prompts(), own()]).toEqual([[prompt], ["fresh"]]);
+    expect(await promptsOf()).toEqual({ ...every, none: ["/none", undefined, undefined] });
+    expect(store.misses).toBe(0);
   } finally {
     await n.done();
   }
