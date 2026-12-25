@@ -7,7 +7,8 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from "
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { fleetdDir } from "../../shared/home.ts";
-import { DOWNLOAD_WAIT_MS, type Fetch, sha256File, STAGING, sweepStaging } from "./codex_install.ts";
+import { fileSha256 } from "../../update/index.ts";
+import { DOWNLOAD_WAIT_MS, type Fetch, STAGING, sweepStaging, untar } from "./codex_install.ts";
 import { RELEASE, type Release } from "./opencode_release.ts";
 
 const installRoot = () => join(fleetdDir(), "opencode");
@@ -56,10 +57,9 @@ async function install(root: string, release: Release, get: Fetch): Promise<stri
     const archive = join(staged, "archive");
     await Bun.write(archive, payload);
     // The Mac's is a zip, which its own tar opens as well.
-    const tar = Bun.spawnSync(["tar", "-xf", archive, "-C", staged, release.member], { stdout: "ignore", stderr: "pipe" });
-    if (tar.exitCode !== 0) throw new Error(`unpacking it failed: ${tar.stderr.toString().trim()}`);
+    await untar(["-xf", archive, "-C", staged, release.member], "it");
     const binary = join(staged, release.member);
-    if ((await sha256File(binary)) !== binarySum) throw new Error("the binary in the download doesn't match its checksum");
+    if ((await fileSha256(binary)) !== binarySum) throw new Error("the binary in the download doesn't match its checksum");
     chmodSync(binary, 0o755);
     const printed = await version(binary, staged);
     if (printed !== release.version) throw new Error(`the download ${printed === undefined ? "doesn't run here" : `says ${printed}, not ${release.version}`}`);
@@ -82,7 +82,7 @@ let verified: string | undefined;
 async function intact(path: string, release: Release): Promise<boolean> {
   try {
     if (verified === stamp(path)) return true;
-    return !!(statSync(path).mode & 0o100) && (await sha256File(path)) === release.binarySha256[target()];
+    return !!(statSync(path).mode & 0o100) && (await fileSha256(path)) === release.binarySha256[target()];
   } catch {
     return false;
   }

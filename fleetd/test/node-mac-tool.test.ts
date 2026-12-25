@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import * as fs from "node:fs";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as files from "node:fs/promises";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hubCall } from "../src/node/browser/node.ts";
 import { installWrapper, iosEnv, writeConfig } from "../src/node/device/ios/wrapper.ts";
@@ -84,6 +84,8 @@ test("after a node restart agent-device still reaches the session's Mac simulato
   next.link.answer = link.answer;
   next.node.area("mac_tool.self", () => [process.execPath, join(import.meta.dir, "../src/main.ts")]);
   startMac(next.node);
+  // The forwarder the node before wrote names a pin that is gone; this start points it at `mac`, off its event loop.
+  while (readFileSync(join(forwarderDir(agentHome, "t1"), "agent-device"), "utf8").includes("/pinned/")) await Bun.sleep(1);
   const socket = join(agentHome, "node.sock");
   cleanups.push(await serveLeadSocket(socket, {
     relay: next.node.area("link").relay,
@@ -159,18 +161,18 @@ test("a Mac pull across volumes stages the file beside its destination and repla
   mkdirSync(checkout);
   writeFileSync(part, "new");
   writeFileSync(dest, "old");
-  const rename = fs.renameSync;
-  const move = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+  const rename = files.rename;
+  const move = spyOn(files, "rename").mockImplementation(async (from, to) => {
     if (from === part) throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
     expect(String(from).startsWith(`${checkout}/`)).toBe(true);
     expect(readFileSync(dest, "utf8")).toBe("old");
-    rename(from, to);
+    await rename(from, to);
   });
   try {
     await place(part, dest, false);
     expect(move).toHaveBeenCalledTimes(2);
     expect(readFileSync(dest, "utf8")).toBe("new");
-    expect(fs.readdirSync(checkout)).toEqual(["screen.png"]);
+    expect(readdirSync(checkout)).toEqual(["screen.png"]);
   } finally {
     move.mockRestore();
   }
@@ -202,7 +204,7 @@ test("sim_end and phone_end are never blocked below the disk floor, and sim_end 
   await expect(client.call("t1", wt, { step: "sim_start" })).rejects.toThrow("14.0 GB free");
 
   // sim_end and phone_end still succeed below the floor and clear the agent-device forwarder.
-  installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
+  await installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
   const forwarderPath = join(forwarderDir(agentHome, "t1"), "agent-device");
   expect(existsSync(forwarderPath)).toBe(true);
   expect(await client.call("t1", wt, { step: "sim_end" })).toMatchObject({ step: "sim_end", ended: false });
@@ -210,7 +212,7 @@ test("sim_end and phone_end are never blocked below the disk floor, and sim_end 
   expect(await client.call("t1", wt, { step: "phone_end" })).toMatchObject({ step: "phone_end", ended: false });
 
   // Even when the Mac is offline (mac_where fails), sim_end still removes the forwarder before throwing.
-  installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
+  await installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
   const offline = new MacClient(
     {
       home: agentHome,

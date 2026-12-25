@@ -258,7 +258,7 @@ export async function here(
         return (frame.result ?? {}) as Record<string, unknown>;
       },
     };
-    return { result: { op: "mac", ...(await new MacClient(side).call(thread, worktreeOf(cwd, undefined), step as MacCall)) } };
+    return { result: { op: "mac", ...(await new MacClient(side).call(thread, await worktreeOf(cwd, undefined), step as MacCall)) } };
   } catch (e) {
     return { error: e instanceof ToolError ? e.toJSON() : { code: "failed", message: why(e) } };
   }

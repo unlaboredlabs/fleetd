@@ -818,7 +818,7 @@ export class Updates {
     const failed = await this.withFetching(async () => {
       try {
         const s = await c.sums();
-        if (isBuild(this.kept(), s, asset)) return undefined;
+        if (await isBuild(this.kept(), s, asset)) return undefined;
         await checkedTo(feed, s, asset, this.kept());
         return undefined;
       } catch (e) {
@@ -1199,7 +1199,7 @@ class Drive {
     const kept = this.u.kept();
     const prev = join(this.u.dir, "fleetd.prev");
     await this.u.withFetching(async () => {
-      if (!isBuild(kept, s, asset)) await checkedTo(feed, s, asset, kept);
+      if (!(await isBuild(kept, s, asset))) await checkedTo(feed, s, asset, kept);
       // A Rust session host an older build kept beside it is no longer needed: kept for a rollback only.
       retireHelper(exe, prev);
     });
