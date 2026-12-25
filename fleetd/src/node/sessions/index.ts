@@ -75,7 +75,7 @@ import { buildJobsHere } from "../load/index.ts";
 import { dropOldWork } from "../device/work.ts";
 import { removePartials } from "../repos/index.ts";
 import { applyProjectEnv, clearEnvStale, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, markEnvStale, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, staleEnvProjects, writeSessionEnv } from "../secrets/env.ts";
-import { shellQuote, writeAtomic } from "../secrets/files.ts";
+import { shellQuote, writeAtomic, writeFresh, writeNow } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
@@ -2288,7 +2288,7 @@ export class SessionService {
     if (launch.restore && launch.connection) {
       try {
         const conversation = opencodeDb.place(stagedPath(this.home, id), opencodeHome(dir), cwd);
-        writeAtomic(join(dir, OPENCODE_STATE), conversation);
+        writeNow(join(dir, OPENCODE_STATE), conversation);
       } catch (error) {
         throw invalid(`the copy staged for ${id} can't be put where OpenCode reads it: ${(error as Error).message}`);
       }
@@ -3057,7 +3057,7 @@ export class SessionService {
     if (tools) {
       const marks = join(this.home, "sessions", id, TOOLS_FILE);
       try {
-        if (fresh) writeAtomic(marks, JSON.stringify(toolMarks(tools)));
+        if (fresh) writeNow(marks, JSON.stringify(toolMarks(tools)));
         else rmSync(marks, { force: true });
       } catch (error) {
         console.warn(`${nowIso()} WARN the marks of the session's fleetd tools were not kept {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
@@ -3096,7 +3096,7 @@ export class SessionService {
       env: own,
       ...(envFile ? { envFile } : {}),
     });
-    writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
+    await writeFresh(join(dir, "acp.json"), JSON.stringify(acp));
     return { program, args: opencodeSpec.args(), env: this.#acpEnv(row, opencodeSpec.spawnEnv(own, home), mark) };
   }
 
@@ -3195,7 +3195,7 @@ export class SessionService {
     const auth = antigravity.authOf(authEnv);
     const acp = xai ? grok.spec({ ...options, auth: xai }) : antigravity.spec({ ...options, auth });
     // It holds the MCP servers' secrets, as mcp.json does.
-    writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
+    await writeFresh(join(dir, "acp.json"), JSON.stringify(acp));
     const env = xai ? grok.spawnEnv(spec.env, xai, join(dir, "grok")) : antigravity.spawnEnv(spec.env, auth);
     if (!xai) Object.assign(env, antigravity.compactEnv(row.local.role ?? "plain", env));
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
@@ -3261,7 +3261,7 @@ export class SessionService {
     mkdirPrivate(home);
     const shellHome = this.#agentHome(row);
     const startup = join(dir, ".zshenv");
-    writeAtomic(startup, [
+    await writeFresh(startup, [
       "unset BASH_ENV ZDOTDIR",
       'if [ -n "${ZSH_VERSION:-}" ] && [ -r "$HOME/.zshenv" ]; then . "$HOME/.zshenv"; fi',
       `. ${shellQuote(spec.env[claude.ORDER_ENV_FILE_ENV]!)}`,
@@ -3293,7 +3293,7 @@ export class SessionService {
       shellEnv: { ...(shellHome ? homeVars(shellHome) : {}), BASH_ENV: startup, ZDOTDIR: dir },
     });
     const config = join(dir, "codex.json");
-    writeAtomic(config, JSON.stringify(launch));
+    await writeFresh(config, JSON.stringify(launch));
     const env = codex.spawnEnv(spec.env, auth, home);
     const shellBin = join(dir, "shell");
     writeWrapper(this.home, "sh", `#!/bin/sh
@@ -3399,7 +3399,7 @@ exec /bin/sh "$@"
         console.log(`${nowIso()} WARN MCP server left out of this start: it didn't answer within ${reach.MCP_REACH_MS / 1000} s {"session":"${id}","servers":${JSON.stringify(skipped)}}`);
       }
     }
-    writeAtomic(mcpConfig, mcpJson);
+    await writeFresh(mcpConfig, mcpJson);
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
     Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
@@ -3407,7 +3407,7 @@ exec /bin/sh "$@"
     let systemPrompt: string | undefined;
     if (row.local.systemPrompt) {
       systemPrompt = join(dir, "system-prompt.md");
-      writeAtomic(systemPrompt, row.local.systemPrompt);
+      await writeFresh(systemPrompt, row.local.systemPrompt);
     }
     const prepared = skills.prepare(dir, row.local.cwd);
     env[skills.DIR_ENV] = skills.skillsDir(dir);
@@ -3423,7 +3423,7 @@ exec /bin/sh "$@"
     const held = this.#leadOnly(dir);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), held ? leadOnly.hook(this.config.fleetd, held) : undefined));
+    await writeFresh(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), held ? leadOnly.hook(this.config.fleetd, held) : undefined));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     if (role === "worker" && this.monitorRelay) env.FLEETD_TASK_MONITORS = "1";

@@ -3,7 +3,7 @@
 import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { open, rename, rm, writeFile } from "node:fs/promises";
 
 const beside = (target: string) => join(dirname(target), `.${basename(target)}.fleetd-${randomBytes(6).toString("hex")}`);
 
@@ -21,12 +21,26 @@ export async function writeFresh(target: string, bytes: Uint8Array | string, mod
   }
 }
 
+/** `writeAtomic` for a session's files, which its start and its hub's changes write while others wait for the node: the
+ * next read finds it, and it goes to the disk behind the answer. */
+export function writeNow(target: string, bytes: Uint8Array | string, mode = 0o600): void {
+  replaceWith(target, bytes, mode, false);
+  void open(target)
+    .then((file) => file.sync().finally(() => file.close()))
+    // Written again or gone with its session meanwhile.
+    .catch(() => {});
+}
+
 export function writeAtomic(target: string, bytes: Uint8Array | string, mode = 0o600): void {
+  replaceWith(target, bytes, mode, true);
+}
+
+function replaceWith(target: string, bytes: Uint8Array | string, mode: number, synced: boolean): void {
   const tmp = beside(target);
   const fd = openSync(tmp, "wx", mode);
   try {
     writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes);
-    fsyncSync(fd);
+    if (synced) fsyncSync(fd);
   } finally {
     closeSync(fd);
   }

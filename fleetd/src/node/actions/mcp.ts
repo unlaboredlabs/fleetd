@@ -11,7 +11,7 @@ import type { McpAgentRole, McpField, McpSecretKey, McpSecretSaved, McpSecretSco
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { HARNESS_AUTH_VARS, type Vars } from "../secrets/env.ts";
-import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic } from "../secrets/files.ts";
+import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic, writeNow } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
 import type { Resolved } from "./mcp_probe.ts";
 import { viaHub } from "./mcp_tailnet.ts";
@@ -156,7 +156,7 @@ export type Kept = { role: McpAgentRole; config: McpSessionConfig };
 /** Keeps a session's servers in its directory for its next start. */
 export function keep(dir: string, kept: Kept): void {
   mkdirPrivate(dir);
-  writeAtomic(join(dir, KEPT), JSON.stringify(kept));
+  writeNow(join(dir, KEPT), JSON.stringify(kept));
 }
 
 /** The servers a session was given; none for a plain thread or a session from before MCP servers. */
@@ -294,7 +294,7 @@ export function sessionConfig(
       } else if (resolved.transport.type === "stdio" && stdio?.kind === "wrap") {
         mkdirPrivate(stdio.dir);
         const script = join(stdio.dir, `${wrapped++}.sh`);
-        writeAtomic(script, stdioWrapperScript(resolved.transport.command, resolved.transport.args ?? [], resolved.values, stdio.envFile));
+        writeNow(script, stdioWrapperScript(resolved.transport.command, resolved.transport.args ?? [], resolved.values, stdio.envFile));
         servers[resolved.name] = { type: "stdio", command: "/bin/sh", args: [script], env: {} };
       } else {
         servers[resolved.name] = entry(resolved, stdio?.kind === "env" ? stdio.vars : undefined);
