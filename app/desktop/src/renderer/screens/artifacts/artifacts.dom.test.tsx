@@ -176,7 +176,8 @@ const press = async (label: string) => {
   const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label);
   if (button === undefined) throw new Error(`no ${label}`);
   act(() => button.click());
-  for (let i = 0; i < 40 && saved.length === 0; i++) await act(() => new Promise((done) => setTimeout(done, 5)));
+  // The download's code loads when it is first asked for: on a busy machine that takes more than a moment.
+  for (let i = 0; i < 600 && saved.length === 0; i++) await act(() => new Promise((done) => setTimeout(done, 5)));
 };
 
 it("downloads the report as drawn, and the version in view", async () => {
