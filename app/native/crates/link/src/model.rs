@@ -22,6 +22,8 @@ impl std::fmt::Display for BotId {
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    /// The address it is asked at.
+    pub hub: String,
     /// Another one's bot waits on the person.
     pub needs_you: bool,
     /// What is off with it, in words to show.

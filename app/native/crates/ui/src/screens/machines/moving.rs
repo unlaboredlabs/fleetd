@@ -217,14 +217,10 @@ fn retry(s: &mut App) {
     }
 }
 
-/// The workspace it went into, once this app has it: the one picked, else the account's of that name.
-fn team<'a>(s: &'a App, name: Option<&str>) -> Option<&'a Workspace> {
-    let sheet = s.screens.machines.moving.sheet.as_ref();
-    let picked = sheet.and_then(|sheet| sheet.into.as_ref());
-    s.workspaces.iter().filter(|w| w.cloud).find(|w| match picked {
-        Some(target) => w.id == target.id,
-        None => Some(&*w.name) == name,
-    })
+/// The workspace it went into, once this app has it: by its address, as its name can change.
+fn team<'a>(s: &'a App, it: &Move) -> Option<&'a Workspace> {
+    let at = it.url.as_deref()?;
+    s.workspaces.iter().find(|w| w.cloud && w.hub == at)
 }
 
 /// Moved with nothing left to wait for or to read: the app goes on in the workspace it moved to.
@@ -236,7 +232,7 @@ pub(super) fn tick(s: &mut App) -> bool {
     if left || !mine.sheet.as_ref().is_some_and(|sheet| sheet.began) {
         return false;
     }
-    let Some(id) = team(s, it.team.as_deref()).map(|w| w.id.clone()) else { return false };
+    let Some(id) = team(s, it).map(|w| w.id.clone()) else { return false };
     shut(s);
     s.send(Command::Switch(id));
     true
@@ -492,7 +488,7 @@ fn run_foot(s: &App, cx: &Cx<App>, it: &Move) -> Vec<El> {
             kit::button(cx, "move.retry", "Try again", Kind::Primary, retry).disabled(!live(s)).build(),
         ],
         Phase::Done => {
-            let to = team(s, it.team.as_deref());
+            let to = team(s, it);
             let label = to.map(|w| &*w.name).or(it.team.as_deref()).unwrap_or("the workspace");
             let id = to.map(|w| w.id.clone());
             let gone = id.is_none();
@@ -567,7 +563,7 @@ pub fn moved_banner(s: &App, cx: &Cx<App>) -> Option<El> {
     };
     let wrong = failed(s, |a| *a == Act::MoveUndo);
     let says = wrong.map_or(says, |why| format!("Not undone: {why}"));
-    let team = s.workspaces.iter().find(|w| w.cloud && w.name == *to);
+    let team = team(s, it);
     let mut ways = Vec::new();
     if let Some(team) = team.filter(|_| done || lost) {
         let id = team.id.clone();
@@ -616,7 +612,7 @@ pub(super) fn question(s: &App, cx: &Cx<App>) -> Option<El> {
             )
         }
         Asks::Remove => {
-            let team = s.workspaces.iter().find(|w| w.cloud && w.name == *to)?.id.clone();
+            let team = team(s, it)?.id.clone();
             let stays = if records(it) { " Its screen recordings stay on its machine." } else { "" };
             let id = s.workspace.clone();
             let go = move |s: &mut App| {

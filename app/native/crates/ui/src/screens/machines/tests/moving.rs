@@ -64,9 +64,18 @@ fn into(w: &mut Window) -> Vec<String> {
 }
 
 fn with_team(w: &mut Window) {
-    let one = |id: &str, name: &str, cloud| Workspace { id: id.into(), name: name.into(), cloud, ..Workspace::default() };
+    with_teams(w, &[("empty", "Acme cloud")]);
+}
+
+/// This app has these of the account too, by id and by name.
+fn with_teams(w: &mut Window, all: &[(&str, &str)]) {
+    let one = |id: &str, name: &str, cloud| {
+        let hub = format!("https://{id}.example");
+        Workspace { id: id.into(), name: name.into(), hub, cloud, ..Workspace::default() }
+    };
+    let teams = all.iter().map(|(id, name)| one(id, name, true));
     w.rt.state.apply(Event::Workspaces {
-        all: vec![one("w1", "acme", false), one("empty", "Acme cloud", true)],
+        all: std::iter::once(one("w1", "acme", false)).chain(teams).collect(),
         current: "w1".into(),
         me: Default::default(),
     });
@@ -145,11 +154,11 @@ fn it_goes_into_the_one_picked_once_and_opens_it_at_the_end() {
     assert_eq!(into(&mut w), ["https://empty.example"]);
     assert!(w.shown().contains("Starting…") && !w.there("move.go"));
     with_team(&mut w);
-    w.hears(moves(&format!(r#""phase":"packing","team":"empty",{LAB}"#)));
+    w.hears(moves(&format!(r#""phase":"packing","team":"empty","url":"https://empty.example",{LAB}"#)));
     w.done(Act::MoveInto, None);
     assert!(w.shown().contains("Packing this workspace…") && w.there("move.stop"));
     let says = |w: &mut Window, more: &str, words: &str| {
-        w.hears(moves(&format!(r#""team":"empty",{LAB},{more}"#)));
+        w.hears(moves(&format!(r#""team":"empty","url":"https://empty.example",{LAB},{more}"#)));
         assert!(w.shown().contains(words), "{words} in {}", w.shown());
     };
     says(&mut w, r#""phase":"packing","progress":{"step":"rows","done":3,"total":40}"#, "Packing up this workspace… 3 of 40 parts");
@@ -161,7 +170,7 @@ fn it_goes_into_the_one_picked_once_and_opens_it_at_the_end() {
     // A machine on its way back is waited for; then the app goes on over there.
     says(&mut w, r#""phase":"done""#, "Moved to empty.");
     assert!(sent(&w).is_empty() && w.there("move.team"));
-    w.hears(moves(r#""phase":"done","team":"empty","machines":[{"machineId":"lab","name":"Lab","state":"joined"}]"#));
+    w.hears(moves(r#""phase":"done","team":"empty","url":"https://empty.example","machines":[{"machineId":"lab","name":"Lab","state":"joined"}]"#));
     same(&sent(&w), &[Command::Switch("empty".into())]);
     assert!(!w.there("move.team"));
 }
@@ -171,7 +180,7 @@ fn what_was_left_out_is_read_before_the_app_goes_on() {
     let mut w = picking();
     w.click("move.go");
     with_team(&mut w);
-    let done = r#""phase":"done","team":"empty","machines":[],"skipped":["Screen recordings (3 files) stay here."]"#;
+    let done = r#""phase":"done","team":"empty","url":"https://empty.example","machines":[],"skipped":["Screen recordings (3 files) stay here."]"#;
     w.hears(moves(done));
     assert!(w.shown().contains("Not moved") && w.shown().contains("Screen recordings (3 files) stay here."));
     assert!(sent(&w).is_empty());
@@ -183,11 +192,11 @@ fn what_was_left_out_is_read_before_the_app_goes_on() {
 fn one_begun_elsewhere_is_followed_but_does_not_take_the_app_along() {
     let mut w = offered(true, false);
     with_team(&mut w);
-    w.hears(moves(r#""phase":"uploading","team":"Acme cloud","machines":[]"#));
+    w.hears(moves(r#""phase":"uploading","team":"Acme cloud","url":"https://empty.example","machines":[]"#));
     w.asked();
     w.click("hub.move.open");
     same(&w.asked(), &[Ask::Near(true)]); // It goes already: nothing to pick.
-    w.hears(moves(r#""phase":"done","team":"Acme cloud","machines":[]"#));
+    w.hears(moves(r#""phase":"done","team":"Acme cloud","url":"https://empty.example","machines":[]"#));
     assert!(w.shown().contains("Moved to Acme cloud.") && sent(&w).is_empty());
 }
 
@@ -262,7 +271,7 @@ fn one_made_after_the_sheet_closed_is_not_moved_into() {
 fn a_move_that_failed_is_tried_again_where_it_can_go() {
     let failed = |reason: &str| {
         moves(&format!(
-            r#""phase":"failed","team":"empty","machines":[],"failure":{{"reason":"{reason}","message":"The upload stopped.","fix":"Press Move to start again."}}"#
+            r#""phase":"failed","team":"empty","url":"https://empty.example","machines":[],"failure":{{"reason":"{reason}","message":"The upload stopped.","fix":"Press Move to start again."}}"#
         ))
     };
     let mut w = picking();
@@ -297,7 +306,7 @@ fn a_stop_that_fails_is_said() {
     let mut w = picking();
     w.click("move.go");
     w.done(Act::MoveInto, None);
-    w.hears(moves(r#""phase":"uploading","team":"empty","machines":[]"#));
+    w.hears(moves(r#""phase":"uploading","team":"empty","url":"https://empty.example","machines":[]"#));
     w.asked();
     w.click("move.stop");
     assert_eq!(w.acts(), [Act::MoveStop]);
@@ -317,7 +326,7 @@ fn nothing_begins_while_the_workspace_is_away() {
 
 #[test]
 fn a_moved_copy_says_which_one_is_live_and_what_undo_and_remove_do() {
-    let done = r#""phase":"done","team":"Acme cloud","machines":[],"skipped":["Screen recordings stay."],"paused":{"team":"Acme cloud"}"#;
+    let done = r#""phase":"done","team":"Acme cloud","url":"https://empty.example","machines":[],"skipped":["Screen recordings stay."],"paused":{"team":"Acme cloud"}"#;
     let mut w = offered(true, false);
     settings::close(&mut w.rt.state);
     let id = BotId { machine: "lab".into(), project: "shop".into() };
@@ -355,9 +364,39 @@ fn a_moved_copy_says_which_one_is_live_and_what_undo_and_remove_do() {
 fn the_line_is_everyones_and_undo_is_not() {
     let mut w = offered(false, false);
     with_team(&mut w);
-    let paused = r#""team":"Acme cloud","machines":[],"paused":{"team":"Acme cloud"}"#;
+    let paused = r#""team":"Acme cloud","url":"https://empty.example","machines":[],"paused":{"team":"Acme cloud"}"#;
     w.hears(moves(&format!(r#""phase":"loading",{paused}"#)));
     assert!(w.shown().contains("Moving this workspace to fleetd cloud (Acme cloud)…") && !w.there("moved.open"));
     w.hears(moves(&format!(r#""phase":"failed",{paused}"#)));
     assert!(w.shown().contains("may not have finished") && w.there("moved.open") && !w.there("moved.undo"));
+}
+
+/// Moved into the one at that address, with these in the app: each way there is, and `Remove…`.
+fn leads_to_the_live_one(all: &[(&str, &str)], open: &str) {
+    let mut w = offered(true, false);
+    with_teams(&mut w, all);
+    let to = r#""team":"empty","url":"https://empty.example""#;
+    w.click("hub.move.open");
+    w.hears(moves(&format!(r#""phase":"done",{to},"machines":[],"paused":{{"team":"empty"}}"#)));
+    assert!(!w.off("move.team") && w.shown().contains(open), "{open} in {}", w.shown());
+    w.click("move.team");
+    same(&sent(&w), &[Command::Switch("empty".into())]);
+    settings::close(&mut w.rt.state);
+    w.frames();
+    assert!(w.shown().contains(open), "{open} in {}", w.shown());
+    w.click("moved.open");
+    same(&sent(&w), &[Command::Switch("empty".into())]);
+    w.click("moved.remove");
+    w.click("moved.remove.do");
+    same(&sent(&w), &[Command::Switch("empty".into()), Command::Remove("w1".into())]);
+}
+
+#[test]
+fn the_live_one_is_found_when_its_title_is_not_the_name_it_moved_under() {
+    leads_to_the_live_one(&[("empty", "Acme Studio")], "Open Acme Studio");
+}
+
+#[test]
+fn the_live_one_is_found_after_a_rename_when_another_has_its_old_name() {
+    leads_to_the_live_one(&[("other", "empty"), ("empty", "Shop")], "Open Shop");
 }

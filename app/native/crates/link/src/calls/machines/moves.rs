@@ -28,6 +28,8 @@ wire! {
         phase "phase": Phase,
         /// The workspace it goes into, by name.
         team "team": Option<String>,
+        /// That one's address.
+        url "url": Option<String>,
         /// How far the upload is, and all of it.
         bytes "bytes": Option<u64>,
         total "totalBytes": Option<u64>,

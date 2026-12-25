@@ -110,6 +110,7 @@ impl Book {
         let one = |e: &Entry| Workspace {
             id: e.id.clone(),
             name: e.name.clone(),
+            hub: e.hub.clone(),
             needs_you: needs_you && e.id == self.current,
             trouble: None,
             cloud: e.cloud,
@@ -153,6 +154,7 @@ mod tests {
         let mut book = Book::read(home);
         let shown = book.show(true);
         assert_eq!((&*shown[0].name, &*shown[0].color), ("Storefront", ""));
+        assert_eq!(shown[0].hub, "https://devbox.example");
         assert!(shown[0].cloud && shown[0].needs_you);
         book.save(home);
         let same = std::fs::read_to_string(home.join("workspaces")).unwrap();
