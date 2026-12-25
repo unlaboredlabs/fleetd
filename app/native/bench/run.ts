@@ -2,8 +2,9 @@
  * Start, memory, rest, keys, scrolling and a chat with its bot at work, of the window under test and of the almost empty windows
  * that are its floor: `bun bench/run.ts [--electron] [--rounds N] [--only <name>] [--json FILE]`, from app/native,
  * after `cargo build --release -p bench-window -p probe`. On Linux it needs a display (xvfb-run) and the probe watches
- * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
- * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
+ * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac start,
+ * memory and rest are what the process and the system report; keys and scrolling are `mac.swift`'s, which needs the
+ * rights to press keys and to record the screen.
  */
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,8 +23,6 @@ interface Scene {
    * bench's own window draws (`stream`).
    */
   readonly live?: { readonly env: Record<string, string>; readonly clicks?: string[]; readonly program?: string[]; readonly watch: Record<string, number> };
-  /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
-  readonly click?: string;
   /** Folders whose files leave the system's cache for a cold start. */
   readonly files: string[];
 }
@@ -39,6 +38,15 @@ const TODAY = "today's app";
 
 const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
 const fixture = path.join(scratch, "answers.json");
+/** Today's app's chat-long, whose bots all spoke last at one moment: the long chat a little later, so it opens on that one, as ours does. */
+const longFirst = async () => {
+  const long = await Bun.file(path.join(desktop, "fixtures/chat-long.json")).json();
+  const [chat] = long.frames[0].snapshot.chats;
+  chat.lastMessageAt = new Date(Date.parse(chat.lastMessageAt) + 1000).toISOString();
+  const file = path.join(scratch, "long.json");
+  await Bun.write(file, JSON.stringify(long));
+  return file;
+};
 
 const chat = { BENCH_CHAT: path.join(root, "bench/chat.txt") };
 const ours = (name: string, env: Record<string, string>, stream = false): Scene => ({
@@ -69,11 +77,10 @@ if (values.electron === true) {
   scenes.push({
     name: TODAY,
     program: [path.join(dist, process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
-    env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
+    env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: await longFirst(), FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
     // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest, and
     // `end` to what stands under it.
     live: { env: { FLEETD_FIXTURE: fixture }, clicks: ["click:130,160", "click:666,817", "end"], watch: { working: 12, answers: 20.5 } },
-    click: "click:130,210",
     files: [dist, path.join(desktop, "out")],
   });
 }
@@ -116,13 +123,12 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   await probe(scene, ["start"]);
   const warm = await times(rounds, () => probe(scene, ["start"]));
   const cold = await times(3, async () => (await forget(scene.files), await probe(scene, ["start"])));
-  const click = scene.click === undefined ? [] : [scene.click];
-  const rest = await probe(scene, [...click, "rest"]);
+  const rest = await probe(scene, ["rest"]);
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
   if (scene.live === undefined) return all;
   const { env, watch, clicks = [], program = scene.program } = scene.live;
   const parts = Object.entries(watch).map(([what, from]) => `watch:${String(from)}:3:${what}`);
-  const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
+  const hands = await times(3, () => probe(scene, ["keys", "scroll"]));
   const live = await times(3, () => probe({ ...scene, program }, [...clicks, ...parts], env));
   return { ...all, ...hands, ...live };
 };
@@ -191,9 +197,14 @@ const mac = async (scene: Scene): Promise<Numbers> => {
   };
   await once(false);
   const start = await times(rounds, () => once(false));
-  return { ...(await once(true)), ...start };
+  const all = { ...(await once(true)), ...start };
+  if (scene.live === undefined || values.electron !== true) return all;
+  const picture = values.json === undefined ? path.join(scratch, "mac.png") : `${values.json}.${scene.name.replace(/\W+/gu, "-")}.png`;
+  return { ...all, ...(await times(3, async () => JSON.parse(await sh([hands, picture, "--", ...scene.program], environment(scene.env))))) };
 };
 
+const hands = path.join(scratch, "mac");
+if (process.platform === "darwin" && values.electron === true) await sh(["swiftc", "-O", path.join(root, "bench/mac.swift"), "-o", hands]);
 const results: Record<string, Numbers | string> = {};
 for (const scene of scenes.filter((s) => values.only === undefined || s.name === values.only)) {
   try {
