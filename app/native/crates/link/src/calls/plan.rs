@@ -942,7 +942,6 @@ pub const CALLS: &[&str] = &[
     "decisions_overturn",
     "events_list",
     "memory_get",
-    "chat_nudge_clear",
     "memory_undo",
     "names_get",
     "project_asks",
