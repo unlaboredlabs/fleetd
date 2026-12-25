@@ -257,8 +257,9 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
     expect(await about("gmail_send_draft", { draft_id: "d1" }, data)).toEqual({ about: shown, sent: { tool_slug: "GOOGLESUPER_GET_DRAFT", arguments: { draft_id: "d1", format: "full" } } });
   }
   expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(html))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
-  // Nobody it goes to, or no text to read: the card says it doesn't know.
-  for (const data of [{}, draft({}), { message: { payload: { ...plain, headers: [] } } }]) expect((await about("gmail_send_draft", { draft_id: "d1" }, data)).about).toBeUndefined();
+  // Nobody it goes to, no text to read, or a file with it: the card says it couldn't read all of it.
+  const file = { mimeType: "application/pdf", filename: "offer.pdf", body: { attachmentId: "a1" } };
+  for (const data of [{}, draft({}), draft({ parts: [plain, file] }), { message: { to: "anna@example.com", subject: "Re: Contract", messageText: "Yes" } }, { message: { payload: { ...plain, headers: [] } } }]) expect((await about("gmail_send_draft", { draft_id: "d1" }, data)).about).toBeUndefined();
 
   const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };
   expect(await about("drive_share", share, { id: "1Bxi", name: "Q3 plan", mimeType: "text/plain" })).toEqual({

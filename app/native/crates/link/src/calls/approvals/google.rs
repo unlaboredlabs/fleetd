@@ -561,7 +561,8 @@ pub fn read(
         "gmail_send_draft" => {
             let (fields, text) = match about.and_then(|a| Some((a, a.to.clone()?))) {
                 None => {
-                    let note = "Couldn't look up the draft. Open it in Gmail before you say yes.";
+                    let note =
+                        "Couldn't read all of the draft. Open it in Gmail before you say yes.";
                     (vec![noted("Draft", Vec::new(), note)], None)
                 }
                 Some((about, to)) => (

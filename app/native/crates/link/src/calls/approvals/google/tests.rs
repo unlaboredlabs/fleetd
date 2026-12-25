@@ -101,7 +101,7 @@ fn a_saved_draft_says_who_it_goes_to_and_its_text_or_that_it_could_not_be_looked
     let unknown = ask("gmail_send_draft", draft).unwrap();
     assert_eq!(
         above(&unknown),
-        ["Couldn't look up the draft. Open it in Gmail before you say yes."]
+        ["Couldn't read all of the draft. Open it in Gmail before you say yes."]
     );
     assert_eq!(sheet(&unknown).title, None);
 }

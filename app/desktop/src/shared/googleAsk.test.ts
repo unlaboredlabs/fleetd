@@ -46,7 +46,7 @@ describe("what a call through Google sends", () => {
       text: { label: "Message", value: "Yes.\nSam" },
     });
     expect(askSheet(known)).toEqual({ above: [{ word: "To", people: ["Anna <anna@example.com>", "cy@example.com"], large: true }], title: { text: "Re: Contract" }, lines: [] });
-    expect(askSheet(draft())).toEqual({ above: [{ pieces: [{ own: "Couldn't look up the draft. Open it in Gmail before you say yes.", as: "quiet" }] }], lines: [] });
+    expect(askSheet(draft())).toEqual({ above: [{ pieces: [{ own: "Couldn't read all of the draft. Open it in Gmail before you say yes.", as: "quiet" }] }], lines: [] });
     expect(ask("gmail_send_draft", { draft_id: "d1", to: ["x@example.com"] })).toBeUndefined();
   });
 

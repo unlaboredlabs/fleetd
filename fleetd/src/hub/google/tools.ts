@@ -584,8 +584,9 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       const header = (name: string) => list(payload.headers).flatMap((h) => (str(h.name)?.toLowerCase() === name ? (str(h.value) ?? []) : []));
       const to = ["to", "cc", "bcc"].flatMap(header).flatMap((v) => v.match(/(?:"[^"]*"|[^,"])+/g) ?? []).map((v) => v.trim()).filter((v) => v !== "");
       const text = draftText(payload);
-      // Half of a mail would read as all of it: a card that can't say who gets what says it doesn't know.
-      if (to.length === 0 || to.length > GUESTS_MAX || text === undefined || text.length > DRAFT_MAX) return undefined;
+      // Half of a mail would read as all of it: a card that can't say who gets what, files included, says so.
+      const files = Array.isArray(obj(draft.message).attachmentList) && (obj(draft.message).attachmentList as unknown[]).length > 0;
+      if (files || mailParts(payload).some((p) => str(p.filename) !== undefined) || to.length === 0 || to.length > GUESTS_MAX || text === undefined || text.length > DRAFT_MAX) return undefined;
       return { title: said(header("subject")[0] ?? ""), to: to.map(said), text };
     },
   },
@@ -621,10 +622,10 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
 /** At most what the contract takes of a draft's text. */
 const DRAFT_MAX = 100_000;
 
-/** A mail's text out of Gmail's own parts: its plain one, else its HTML one read as text. */
+const mailParts = (p: Args): Args[] => [p, ...list(p.parts).flatMap(mailParts)];
+/** A draft's text out of Gmail's own parts: its plain one, else its HTML one read as text. */
 function draftText(payload: Args): string | undefined {
-  const parts = (p: Args): Args[] => [p, ...list(p.parts).flatMap(parts)];
-  const of = (type: string) => parts(payload).find((p) => p.mimeType === type && !str(p.filename));
+  const of = (type: string) => mailParts(payload).find((p) => p.mimeType === type);
   const read = (p: Args) => Buffer.from(str(obj(p.body).data) ?? "", "base64url").toString("utf8");
   const plain = of("text/plain");
   if (plain !== undefined) return read(plain).trim();

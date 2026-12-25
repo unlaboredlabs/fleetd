@@ -234,7 +234,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         app: "Gmail",
         ...send,
         ...(about?.to === undefined
-          ? { fields: [{ label: "Draft", values: [], note: "Couldn't look up the draft. Open it in Gmail before you say yes." }] }
+          ? { fields: [{ label: "Draft", values: [], note: "Couldn't read all of the draft. Open it in Gmail before you say yes." }] }
           : {
               fields: [
                 { label: "To", values: about.to },
