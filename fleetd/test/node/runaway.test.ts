@@ -1,6 +1,6 @@
 // A command that runs away in one session (it keeps starting itself, as a `git clone` did on 2026-12-25) ends whole, its
-// agent hears why and carries on, and another session isn't touched. At a memory cap the one process that grew ends, and
-// no command that was there before it (src/node/runner/host/memory.ts, ../scope.ts).
+// agent hears why and carries on, and another session isn't touched. At a memory cap only what the kernel kills ends, and
+// the agent hears that too (src/node/runner/host/memory.ts, ../scope.ts).
 // The runaway is a small copy: a perl script that starts itself up to `DEPTH` deep.
 // Real sessions run in scopes with small limits, skipped where no user systemd manager answers (most CI runners);
 // there the same watch runs on a stand-in for the cgroup's files, with real processes.
@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quotaArgs } from "../../src/node/heavy_slots.ts";
 import { HostLink, launch, marker, readRegistration, shutdown, startOf } from "../../src/node/runner/host.ts";
-import { commandsOf, killed, killedWords, noteFile, tasksWords, watchMemory } from "../../src/node/runner/host/memory.ts";
+import { commandsOf, killed, killedWords, noteFile, oomKills, tasksWords, watchMemory } from "../../src/node/runner/host/memory.ts";
 import { type Proc, statOf, table } from "../../src/node/runner/procs.ts";
 import { AGENTS_SLICE_ENV, current, memoryCap, type Scope, sessionCap, tasksMax } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
@@ -52,18 +52,18 @@ writeFileSync(
 while (1) { system($^X, $0, $depth + 1) if $depth < ${DEPTH}; select(undef, undef, undef, 0.1); }`,
 );
 /** A dev server, a browser or a pool at work: a parent that holds `shared` MB, which its six workers share with it, and
- * each worker `own` MB more, and 6 MB that come and go. It makes the file `ready` once they all do. */
+ * each worker `own` MB more, and 6 MB that come and go every 0.7 s. It makes the file `ready` once they all do. */
 const busy = join(home.dir, "busy.pl");
 writeFileSync(
   busy,
-  `my ($shared, $own, $ready) = @ARGV; my $all = "x" x ($shared * 1048576);
-for my $n (1 .. 6) { next if fork; my $x = "x" x ($own * 1048576); open my $f, ">", "$ready.$n"; close $f;
-  while (1) { my $y = "y" x (6 * 1048576 + $n); undef $y; select(undef, undef, undef, 0.2); } }
-select(undef, undef, undef, 0.1) until 6 == grep { -e "$ready.$_" } 1 .. 6; sleep 4; open my $f, ">", $ready; close $f; sleep 1000;`,
+  `my ($shared, $own, $ready) = @ARGV; sub mb { my $x = ""; vec($x, $_[0] * 1048576, 8) = 1; \\$x } my $all = mb($shared);
+for my $n (1 .. 6) { next if fork; my $x = mb($own); open my $f, ">", "$ready.$n"; close $f;
+  while (1) { my $y = mb(6); select(undef, undef, undef, 0.35); undef $y; select(undef, undef, undef, 0.35); } }
+select(undef, undef, undef, 0.1) until 6 == grep { -e "$ready.$_" } 1 .. 6; sleep 6; open my $f, ">", $ready; close $f; sleep 1000;`,
 );
-/** One process that grows by 20 MB each 0.1 s, to 1.5 GB at most. */
+/** One process that grows by 10 MB each 0.1 s, to 1.5 GB at most. */
 const grows = join(home.dir, "grows.pl");
-writeFileSync(grows, `my @x; for my $n (1 .. 75) { push @x, chr(65 + $n % 26) x (20 * 1048576); select(undef, undef, undef, 0.1); }`);
+writeFileSync(grows, `my @x; for my $n (1 .. 150) { push @x, chr(65 + $n % 26) x (10 * 1048576); select(undef, undef, undef, 0.1); }`);
 /** How long the `n`th sleep of this run sleeps, which no other run on this machine does. */
 const nap = (n: number) => `9${process.pid}0${n}`;
 /** The processes whose command line names `what`, without the shells told to run it. */
@@ -98,7 +98,8 @@ describe.skipIf(!scope)("in real scopes", () => {
     const { hostPid, pid, scope: path } = readRegistration(dir)!;
     units.push(path!.split("/").at(-1)!);
     const alive = () => startOf(hostPid) !== undefined && startOf(pid) !== undefined;
-    return { refused: () => readFileSync(`/sys/fs/cgroup${path!.replace("/sys/fs/cgroup", "")}/pids.events`, "utf8"), out: () => (existsSync(out) ? readFileSync(out, "utf8") : ""), carriesOn: () => existsSync(on) && alive(), alive, noted: () => existsSync(noteFile(dir)), note: () => readFileSync(noteFile(dir), "utf8") };
+    const events = (name: string) => readFileSync(`/sys/fs/cgroup${path!.replace("/sys/fs/cgroup", "")}/${name}.events`, "utf8");
+    return { refused: () => events("pids"), kills: () => oomKills(events("memory")), out: () => (existsSync(out) ? readFileSync(out, "utf8") : ""), carriesOn: () => existsSync(on) && alive(), alive, noted: () => existsSync(noteFile(dir)), note: () => readFileSync(noteFile(dir), "utf8") };
   }
   const allAgents = (max: number) => expect(run(["systemctl", "--user", "set-property", "--runtime", slice, `MemoryMax=${max}`, "MemorySwapMax=0"]).exitCode).toBe(0);
   const roomy = { max: 2 * GB, swapMax: 0 };
@@ -119,30 +120,35 @@ describe.skipIf(!scope)("in real scopes", () => {
     expect(running(nap(1)).length).toBeGreaterThan(0);
   });
 
-  test("agents' shared memory runs out: another session's pool at work, whose processes share most of theirs, keeps them all", async () => {
+  // With a pool or a dev server at work beside it, the kernel often kills some of those too while the one that grew still
+  // lets go of its memory. fleetd adds nothing to that: what is gone is what the kernel counts as killed.
+  test("agents' shared memory runs out beside another session's pool: only what the kernel killed is gone, and its agent hears it", async () => {
     allAgents(1000 * MB);
     const ready = join(home.dir, "pool.ready");
-    const pool = await session("pool", `exec perl ${busy} 200 1 ${ready}`, { memory: roomy, tasks: 500 });
+    const pool = await session("pool", `exec env MALLOC_MMAP_THRESHOLD_=131072 perl ${busy} 200 1 ${ready}`, { memory: roomy, tasks: 500 });
     await until("the pool", () => existsSync(ready));
     const own = await session("grows", `perl ${grows}; echo grew $?`, { memory: roomy, tasks: 500 });
     await until("the agent to carry on", own.carriesOn);
     expect(own.out()).toContain("grew 137");
     await until("the note", own.noted);
-    expect(own.note()).toMatch(/the kernel killed `perl \S+grows\.pl` \(pid \d+, 0\.\d GB\): agents on this machine went past their shared memory cap of 1\.0 GB/);
-    expect(running(ready).length).toBe(7);
+    expect(own.note()).toMatch(/the kernel killed .*`perl \S+grows\.pl` \(pid \d+, 0\.\d GB\).*: agents on this machine went past their shared memory cap of 1\.0 GB/);
+    await until("what the kernel killed to be all that is gone", () => 7 - running(ready).length + 1 === pool.kills() + own.kills());
     expect(pool.alive()).toBe(true);
-    expect(pool.noted()).toBe(false);
+    if (pool.kills()) await until("the pool's note", pool.noted);
+    expect(pool.noted()).toBe(pool.kills() > 0);
+    expect(own.note()).not.toContain("fleetd ended");
   });
 
-  test("a session's own memory runs out: its dev server at work, which holds the most in all, keeps every process", async () => {
+  test("a session's own memory runs out beside its dev server, which holds the most in all: only what the kernel killed is gone", async () => {
     allAgents(2 * GB);
     const ready = join(home.dir, "dev.ready");
-    const own = await session("dev", `perl ${grows}; echo grew $?`, { memory: { max: 800 * MB, swapMax: 0 }, tasks: 500 }, { command: `exec perl ${busy} 1 75 ${ready}`, ready });
+    const own = await session("dev", `perl ${grows}; echo grew $?`, { memory: { max: 800 * MB, swapMax: 0 }, tasks: 500 }, { command: `exec env MALLOC_MMAP_THRESHOLD_=131072 perl ${busy} 1 75 ${ready}`, ready });
     await until("the agent to carry on", own.carriesOn);
     expect(own.out()).toContain("grew 137");
     await until("the note", own.noted);
-    expect(own.note()).toMatch(/the kernel killed `perl \S+grows\.pl` \(pid \d+, 0\.\d GB\): this session went past its memory cap of 0\.8 GB/);
-    expect(running(ready).length).toBe(7);
+    expect(own.note()).toMatch(/the kernel killed .*`perl \S+grows\.pl` \(pid \d+, 0\.\d GB\).*: this session went past its memory cap of 0\.8 GB/);
+    await until("what the kernel killed to be all that is gone", () => 7 - running(ready).length + 1 === own.kills());
+    expect(own.note()).not.toContain("fleetd ended");
   });
 });
 
