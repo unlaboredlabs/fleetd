@@ -6,6 +6,7 @@ use rune::Cx;
 use super::parts::Leaf;
 use super::{account, general};
 use crate::State as App;
+use crate::screens::signin::account as fleetd;
 use crate::screens::{admin, automations, bots, connections, machines, models, vault};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,9 +106,17 @@ pub struct Find {
     pub about: &'static str,
     pub also: &'static [&'static str],
     pub shows: fn(&App) -> bool,
+    /// Its control is a `choice`: the keyboard goes to the one chosen, not to its first.
+    pub choice: bool,
 }
 
-const fn page(page: Page, name: &'static str, at: At, shows: fn(&App) -> bool, view: View) -> Entry {
+const fn page(
+    page: Page,
+    name: &'static str,
+    at: At,
+    shows: fn(&App) -> bool,
+    view: View,
+) -> Entry {
     Entry {
         page,
         name,
@@ -156,10 +165,14 @@ const fn find(key: &'static str, label: &'static str, also: &'static [&'static s
         about: "",
         also,
         shows: all,
+        choice: false,
     }
 }
 
 impl Find {
+    const fn choice(self) -> Self {
+        Self { choice: true, ..self }
+    }
     const fn about(self, about: &'static str) -> Self {
         Self { about, ..self }
     }
@@ -185,6 +198,14 @@ fn cloud_admin(s: &App) -> bool {
 fn own(s: &App) -> bool {
     !cloud(s)
 }
+/// The app is in one workspace alone.
+fn one(s: &App) -> bool {
+    s.workspaces.len() == 1
+}
+/// The workspace knows the person by a name.
+fn named(s: &App) -> bool {
+    !s.me.name.is_empty()
+}
 fn with_vault(s: &App) -> bool {
     s.features.iter().any(|f| f == "vault")
 }
@@ -203,7 +224,7 @@ pub static PAGES: [Entry; 24] = [
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
-            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]),
+            find("general.appearance", "Appearance", &["theme", "dark", "light", "mode", "match system"]).choice(),
             find("general.presence", "Time in the app", &["tell the workspace", "presence", "focus", "activity", "privacy", "minutes", "tracking"]),
             find("notifications", "Notifications", &["notify me when", "alerts", "mute", "finished", "done", "needs me", "machine offline"]).about("What alerts you"),
             find("notifications.test", "Send a test", &["test notification", "try", "alerts"]),
@@ -214,11 +235,14 @@ pub static PAGES: [Entry; 24] = [
         .about("Your name, workspaces and devices")
         .also(&["accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"])
         .finds(&[
-            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]),
+            find("general.name", "Name", &["your name", "rename", "display name", "profile", "account", "who you are"]).only(named),
+            find("hubs.account.signin", "fleetd account", &["sign in", "sign out", "log in", "login", "logout", "fleetd cloud", "account", "email"]).only(fleetd::offered),
+            find("hubs.account.delete", "Delete account", &["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"]).only(fleetd::deletable),
+            find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
+            find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Memory, "Memory", At::Index(Section::Personal), all, bots::memory)
         .about("How you work, as the leads remember it: yours alone")
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
@@ -231,7 +255,11 @@ pub static PAGES: [Entry; 24] = [
         .unwritten(),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
-        .also(&["every bot", "all bots", "defaults", "workspace-wide", "skills", "prompts"])
+        .also(&["every bot", "all bots", "defaults", "workspace-wide"])
+        .finds(&[
+            find("hub.tools", "Skills of every bot", &["skill", "SKILL.md", "skills.sh", "workspace-wide", "global"]),
+            find("builtin-prompts", "Built-in prompts of every bot", &["prompt", "templates", "system prompt", "workspace-wide", "global"]),
+        ])
         .unwritten(),
     page(Page::Models, "AI & models", At::Index(Section::Bots), all, models::page)
         .about("What leads and agents think with, and how hard they reason")
@@ -344,7 +372,7 @@ pub static PAGES: [Entry; 24] = [
         .also(&["vault", "env", ".env", "secrets", "api key", "token"])
         .unwritten(),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
-        .also(&["bot memory", "rules", "project", "review", "reviewer", "skills"])
+        .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[
             find("memory", "Bot memory", &["remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"]),
             find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]),
@@ -360,16 +388,16 @@ pub static PAGES: [Entry; 24] = [
     page(Page::Automations, "Automations", At::Bot, has_bot, |s, cx| automations::page(s, cx).into())
         .also(&["schedule", "cron", "webhook", "recurring", "run now", "trigger"])
         .finds(&[
-            find("automations.checkin", "Daily check-in", &["check in", "morning", "offer", "preset"]),
+            find("automations.list", "Daily check-in", &["check in", "morning", "offer", "preset"]),
         ])
         .unwritten(),
     page(Page::Rules, "Rules & access", At::Bot, has_bot, bots::rules)
         .also(&["bot rules", "permissions"])
         .finds(&[
-            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]),
-            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]),
+            find("projects.merges", "Who merges", &["merge train", "pull request", "pr", "manual", "risk"]).choice(),
+            find("projects.merge_mode", "How it merges", &["merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"]).choice(),
             find("projects.proof", "Check changes on screens before merge", &["proof", "qa", "test", "user steps", "clip", "try"]),
-            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]),
+            find("projects.approvals", "Ask me before it acts", &["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"]).choice(),
             find("projects.mcp", "Bot connections", &["what this bot uses", "this bot's connections"]),
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
@@ -393,7 +421,10 @@ pub fn entry(page: Page) -> &'static Entry {
 /// The page of `page` that the sidebar has.
 pub fn row_of(page: Page) -> &'static Entry {
     match entry(page) {
-        Entry { at: At::Under(over), .. } => entry(*over),
+        Entry {
+            at: At::Under(over),
+            ..
+        } => entry(*over),
         entry => entry,
     }
 }
@@ -437,11 +468,13 @@ impl Hit {
 /// All this person may open, in the pages' order. A page to come is there; its settings aren't yet.
 pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
     let pages = PAGES.iter().filter(move |e| (e.shows)(s));
-    let elsewhere = |e: &Entry| e.at == At::Elsewhere;
     let has = crate::screens::has(&crate::screens::Place::Connections);
-    let pages = pages.filter(move |e| has || !elsewhere(e));
+    let pages = pages.filter(move |e| has || e.page != Page::Connections);
     pages.flat_map(move |entry| {
-        let finds = entry.finds.iter().filter(move |f| !entry.to_come && (f.shows)(s));
+        let finds = entry
+            .finds
+            .iter()
+            .filter(move |f| !entry.to_come && (f.shows)(s));
         let page = Hit { entry, find: None };
         let of = move |find| Hit {
             entry,
