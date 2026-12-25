@@ -194,6 +194,67 @@ test("a Connect ask waits until the service is connected, then says so and wakes
   done();
 });
 
+test("a Connect card still offered after the person wrote something else can be dismissed, and the lead can take it back", async () => {
+  const { hub, call, done } = withFlow();
+  try {
+    const c = chat(hub);
+    const offer = (question: string) => c.add(PROJECT, { author: "lead", text: `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question })}\n\`\`\`` }).message;
+    const part = (messageId: string) => c.byId(messageId)?.parts?.[0];
+    const first = offer("To find the mail");
+    const second = offer("To save the file");
+    await call(human, "chat_send", { projectRef: PROJECT, text: "I found the mail myself", clientRequestId: "found" });
+    // Answered in words: neither waits on the person any more, and both still show their button.
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    expect([part(first.messageId)?.dismissed, part(second.messageId)?.dismissed]).toEqual([undefined, undefined]);
+
+    await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: first.messageId, part: 0 });
+    expect(part(first.messageId)?.dismissed).toBe(true);
+    const state = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(state).toContain(`- ${second.messageId} To save the file`);
+    expect(state).not.toContain("To find the mail");
+    c.add(PROJECT, { author: "lead", text: `[closes ${second.messageId}] No need to connect Google.` });
+    expect(part(second.messageId)?.dismissed).toBe(true);
+  } finally {
+    done();
+  }
+});
+
+test("a question answered beside a Connect card keeps its answer, and the card is dismissed on its own however old it is", () => {
+  const { hub, done } = withFlow();
+  try {
+    const c = chat(hub);
+    const connect = `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question: "To send the report" })}\n\`\`\``;
+    const lead = (...cards: string[]) => c.add(PROJECT, { author: "lead", text: cards.join("\n\n") }).message;
+    const dismissed = (messageId: string) => c.byId(messageId)?.parts?.map((p) => p.dismissed === true);
+
+    // Answered with no reply target: only the Connect card is still open.
+    const both = lead(askCard("Weekly or monthly?"), connect);
+    c.add(PROJECT, { author: "human", text: "Weekly, I'll send it myself" });
+    const state = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(state).toContain(`- ${both.messageId} To send the report`);
+    expect(state).not.toContain("Weekly or monthly?");
+    expect(c.dismissAsk(both, 0)).toBe(false);
+    lead(`[closes ${both.messageId}] No need to connect Google.`);
+    expect(dismissed(both.messageId)).toEqual([false, true]);
+
+    // The Connect card answered in words, its sibling still waiting.
+    const beside = lead(connect, askCard("Which day?"));
+    c.add(PROJECT, { author: "human", text: "I'll mail it myself", replyTo: { messageId: beside.messageId, part: 0 } });
+    expect(c.dismissAsk(beside, 0)).toBe(true);
+    expect(dismissed(beside.messageId)).toEqual([true, false]);
+
+    const old = lead(connect);
+    for (let i = 0; i < 50; i++) {
+      c.add(PROJECT, { author: "human", text: `More ${i}` });
+      lead(`Done ${i}`);
+    }
+    expect(c.dismissAsk(old, 0)).toBe(true);
+    expect(dismissed(old.messageId)).toEqual([true]);
+  } finally {
+    done();
+  }
+});
+
 test("only a human can dismiss a card and a sibling stays open", async () => {
   const { call, hub, done } = withFlow();
   const { message } = chat(hub).add(PROJECT, { author: "lead", text: [askCard("First?"), askCard("Second?")].join("\n\n") });
