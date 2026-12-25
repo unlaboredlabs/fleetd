@@ -9,7 +9,7 @@
 import type { SpanExtra, SpanKind, SpanStatus } from "../../../shared/contracts.ts";
 import type { RunUsage } from "../../../shared/sessions.ts";
 import { exclusive, tile, type Claim } from "../../../shared/tiles.ts";
-import { rank } from "../../../hub/time/model.ts";
+import { LEFTOVER, rank } from "../../../hub/time/model.ts";
 import { program } from "../../../hub/time/store.ts";
 import { headUtf16 } from "../../util.ts";
 import type { DecidedBy } from "./events.ts";
@@ -104,6 +104,8 @@ export class SpanBuilder {
   #retry: OpenWait | undefined;
   #compaction: OpenWait | undefined;
   #seq = 0;
+  /** The last run that ended. */
+  #last: { run: string; start: number } | undefined;
 
   constructor(readonly session: string) {}
 
@@ -301,7 +303,16 @@ export class SpanBuilder {
     }
     if (isActive) this.#active = undefined;
     this.#runs.delete(run);
+    this.#last = { run, start: open.start };
     return finish(this.session, run, open, status, durations, ms, usage, model, long);
+  }
+
+  /** The process ended with `usage` no run took: a run span of its own holds it. It has the start of the run it
+   * followed (`ms` when none ended here) and no length, so it adds no work time. Its id is its own, as the hosted
+   * runner keys a run's span by that: under the run's it would be taken for that one sent again. */
+  leftover(usage: RunUsage, model: string | undefined, ms: number): SpanWire[] {
+    const { run, start } = this.#last ?? { run: String(ms), start: ms };
+    return finish(this.session, `${run}${LEFTOVER}`, { start, leaves: [], dropped: 0 }, "ok", [undefined, undefined], start, usage, model);
   }
 }
 

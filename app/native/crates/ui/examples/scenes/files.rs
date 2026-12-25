@@ -376,6 +376,17 @@ pub const ALL: &[Scene] = &[
             std::fs::read(page).expect("the picture"),
         );
     }),
+    ("files-pdf", |s| {
+        let handbook = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/handbook.pdf");
+        read(
+            s,
+            "handbook.pdf",
+            std::fs::read(handbook).expect("the handbook"),
+        );
+    }),
+    ("files-pdf-broken", |s| {
+        read(s, "handbook.pdf", b"%PDF-1.7 cut short".into())
+    }),
     ("files-reading", |s| file(s, "deploy.log", None)),
     ("files-unread", |s| {
         file(s, "deploy.log", Some(Err(Trouble::Says(DOWN.into()))))
