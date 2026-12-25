@@ -247,7 +247,7 @@ impl Act {
             Act::Require(None) => cloud(SIGN_IN, o.raw("require", "null")),
             Act::DomainJoin(on) => cloud(SIGN_IN, o.bool("domainJoin", *on)),
             Act::Domain => cloud(DOMAIN, o),
-            Act::Delete(name) => cloud(DELETE, o.str("name", name)),
+            Act::Delete(name) => cloud(DELETE, o.str("name", name.trim())),
             Act::Route(None) => hub("browser_egress_set", o.str("mode", "off")),
             Act::Route(Some(machine)) => {
                 hub("browser_egress_set", o.str("mode", "machine").str("machineId", machine))

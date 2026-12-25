@@ -134,6 +134,7 @@ fn what_fleetd_cloud_is_asked() {
         ),
         (Act::Portal, "/billing/v1/portal", "{}"),
         (Act::Require(None), SIGN_IN, r#"{"require":null}"#),
+        (Act::Delete(" Side project\n".into()), DELETE, r#"{"name":"Side project"}"#),
     ];
     for (act, path, body) in want {
         assert_eq!(way(act), (path.to_owned(), body.to_owned()));
