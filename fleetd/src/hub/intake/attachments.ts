@@ -918,10 +918,15 @@ export async function place(
 ): Promise<string[]> {
   const lines: string[] = [];
   const used = new Set<string>();
+  // Another file the bot already has under this name keeps its place: an iPhone's camera calls every photo image.jpg.
+  const had = hub.db.conn.query<{ n: number }, [string, number, string, string]>(
+    "SELECT n FROM attachments WHERE project = ? AND n < ? AND sha256 <> ? AND lower(name) = lower(?)",
+  );
   for (const id of ids) {
     const r = row(hub, id);
     if (!r) continue;
-    const base = listedName(r.name);
+    const taken = had.all(projectKey(project), numberOf(id), r.sha256, r.name).some(({ n }) => !ids.some((i) => numberOf(i) === n));
+    const base = listedName(taken ? `${id}-${r.name}` : r.name);
     let name = base;
     for (let k = 1; used.has(name); ) {
       k++;

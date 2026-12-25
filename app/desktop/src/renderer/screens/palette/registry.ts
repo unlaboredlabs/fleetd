@@ -60,7 +60,10 @@ export interface Source {
   /** Called when the palette opens, and again after `subscribe` reports a change while it is open. */
   readonly items: () => readonly Command[];
   readonly subscribe?: (onChange: () => void) => () => void;
+  /** Why `items` may not be everything: still asked for, or a line saying what couldn't be read. */
+  readonly missing?: () => Missing | undefined;
 }
+export type Missing = "asking" | { readonly note: string };
 
 type Listener = () => void;
 
@@ -139,6 +142,8 @@ export const snapshotItems = (): Command[] => {
   return out;
 };
 
+/** What the sources can't list now, and why. */
+export const snapshotMissing = (): Missing[] => [...sources.values()].flatMap((source) => source.missing?.() ?? []);
 
 /** Calls `onChange` when any registered source reports new data. */
 export const subscribeSources = (onChange: () => void): (() => void) => {

@@ -122,6 +122,8 @@ export const PC_REFUSE = {
   ambiguousComputer: (names: readonly string[]) =>
     `More than one personal computer is linked for this person (${names.join(", ")}). Pass computer with a name or id to pick one.`,
   switchOff: "That computer's switch was turned off.",
+  switchedOff: (name: string) =>
+    `"Let bots use this computer" was switched off on ${name}, so no bot can use it. Only the person can switch it on again, in the fleetd app there (Settings › General).`,
   offline: (name: string) => `${name} is offline (the fleetd app isn't running there with the switch on).`,
   stoppedByPerson: "Stopped by the person at the computer.",
   stoppedByLead: "Stopped by a lead.",
@@ -139,18 +141,18 @@ export function pcMissingPermissionMessage(computerName: string, missing: readon
   if (hasAx && hasSr) {
     return (
       `Accessibility and Screen Recording permissions aren't turned on for fleetd on ${computerName}. ` +
-      "Ask the person to allow them in fleetd's permissions prompt (or System Settings › Privacy & Security) and try again."
+      "Ask the person to allow them in fleetd's permissions prompt (or System Settings › Privacy & Security, where macOS 27 names them Device Control and Data Access and Screen & System Audio Recording) and try again."
     );
   }
   if (hasSr) {
     return (
       `Screen Recording permission isn't turned on for fleetd on ${computerName}. ` +
-      "Ask the person to allow Screen Recording in fleetd's permissions prompt (or System Settings › Privacy & Security › Screen Recording) and try again."
+      "Ask the person to allow Screen Recording in fleetd's permissions prompt (or System Settings › Privacy & Security › Screen Recording, named Screen & System Audio Recording since macOS 15) and try again."
     );
   }
   return (
     `Accessibility permission isn't turned on for fleetd on ${computerName}. ` +
-    "Ask the person to allow Accessibility in fleetd's permissions prompt (or System Settings › Privacy & Security › Accessibility) and try again."
+    "Ask the person to allow Accessibility in fleetd's permissions prompt (or System Settings › Privacy & Security › Accessibility, named Device Control and Data Access since macOS 27) and try again."
   );
 }
 /** What the person's computer is actively running right now, shown in the app's indicator and Stop control. */
@@ -372,12 +374,19 @@ export function selectPersonalComputer<T extends PcCandidate>(
   ownerPersonId: string,
   requested: string | undefined,
   allWorkspaceComputers: readonly T[],
-  options: { requireOnline?: boolean } = {},
+  /** `switchedOff`: names of the owner's computers whose switch was turned off, newest first, to say so instead of "none". */
+  options: { requireOnline?: boolean; switchedOff?: readonly string[] } = {},
 ): PcSelectResult<T> {
   const requireOnline = options.requireOnline !== false;
+  const switchedOff = options.switchedOff ?? [];
   const mine = allWorkspaceComputers.filter((c) => c.personId === ownerPersonId);
   const query = requested?.trim();
   let chosen: T | undefined;
+  const none = (): PcSelectResult<T> => ({
+    ok: false,
+    code: "forbidden",
+    message: switchedOff[0] === undefined ? PC_REFUSE.noComputer : PC_REFUSE.switchedOff(switchedOff[0]),
+  });
 
   if (query) {
     const lower = query.toLowerCase();
@@ -395,15 +404,17 @@ export function selectPersonalComputer<T extends PcCandidate>(
       }
     }
     if (!chosen) {
+      const off = switchedOff.find((name) => name.toLowerCase() === lower);
+      if (off !== undefined) return { ok: false, code: "forbidden", message: PC_REFUSE.switchedOff(off) };
       const others = allWorkspaceComputers.some(
         (c) => c.personId !== ownerPersonId && (c.computerId === query || c.name.toLowerCase() === lower),
       );
       if (others) return { ok: false, code: "forbidden", message: PC_REFUSE.notOwner };
-      if (mine.length === 0) return { ok: false, code: "forbidden", message: PC_REFUSE.noComputer };
+      if (mine.length === 0) return none();
       return { ok: false, code: "not_found", message: PC_REFUSE.notFound(query) };
     }
   } else {
-    if (mine.length === 0) return { ok: false, code: "forbidden", message: PC_REFUSE.noComputer };
+    if (mine.length === 0) return none();
     if (mine.length > 1) {
       return {
         ok: false,

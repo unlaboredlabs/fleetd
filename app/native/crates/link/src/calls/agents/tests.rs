@@ -56,6 +56,26 @@ fn nothing_is_read_or_fed_that_is_not_on_show() {
 }
 
 #[test]
+fn another_page_has_the_feed_without_a_bot_on_show() {
+    const ON: &str = r#"{"t":"live","board":true}"#;
+    const OFF: &str = r#"{"t":"live","board":false}"#;
+    let mut t = T::default();
+    t.ask(Ask::Feed(true));
+    t.connected(false);
+    assert_eq!(t.table.sent, [ON, ON], "and after each reconnect");
+    assert!(t.table.calls.is_empty());
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Show(None));
+    assert_eq!(t.table.sent.last().unwrap(), ON, "the page still follows it");
+    t.ask(Ask::Feed(false));
+    assert_eq!(t.table.sent.last().unwrap(), OFF);
+    let mut t = showing();
+    t.ask(Ask::Feed(true));
+    t.ask(Ask::Feed(false));
+    assert!(t.table.sent.iter().all(|it| it == ON), "the bot on show still follows it");
+}
+
+#[test]
 fn the_feed_speaks_over_the_list_until_an_agent_is_over() {
     let mut t = showing();
     assert_eq!(said(&mut t)[0].1, Status::Working);
@@ -99,6 +119,144 @@ fn a_burst_is_one_read_and_another_bot_none() {
     // With every bot on show, another bot's counts too.
     t.ask(Ask::Show(Some((bot(), true))));
     assert_eq!(t.answer("agents_list", &list(&[])), "{}");
+}
+
+#[test]
+fn what_agents_wrote_is_counted_while_the_count_shows() {
+    let mut t = showing();
+    t.event(r#"{"type":"agent.messaged","machineId":"m","projectId":"p","data":{}}"#);
+    assert!(t.table.later.is_empty(), "nobody looks");
+    t.ask(Ask::Letters(true));
+    let asked = t.answer("agent_messages", r#"{"messages":[],"total":8}"#);
+    assert_eq!(asked, r#"{"projectRef":{"machineId":"m","projectId":"p"},"limit":1}"#);
+    assert_eq!(t.table.said.pop(), Some(Heard::Letters(bot(), 8)));
+    t.event(r#"{"type":"agent.messaged","machineId":"m","projectId":"p","data":{}}"#);
+    assert_eq!(t.table.later.len(), 1);
+}
+
+#[test]
+fn pins_are_read_while_the_chat_shows_and_kept_for_the_next_start() {
+    let one = |id: &str| {
+        format!(
+            r#"{{"pins":[{{"messageId":"{id}","author":"lead","text":"Ship on Friday","createdAt":"2026-01-01T00:00:00Z","pinnedAt":"2026-01-02T00:00:00Z","pinnedBy":{{"personId":"ada","name":"Ada"}},"seq":4}}]}}"#
+        )
+    };
+    let said = |t: &mut T| match t.table.said.pop() {
+        Some(Heard::Pins(of, Ok(pins))) if of == bot() => {
+            pins.into_iter().map(|p| p.message).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut t = showing();
+    let changed = r#"{"type":"chat.message_pins","machineId":"m","projectId":"p","data":{}}"#;
+    t.event(changed);
+    assert!(t.table.later.is_empty() && t.table.calls.is_empty(), "an older hub has none");
+    t.ask(Ask::Pins(true));
+    let asked = t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(asked, r#"{"projectRef":{"machineId":"m","projectId":"p"}}"#);
+    assert_eq!(said(&mut t), ["m1"]);
+    t.ask(Ask::Pin { bot: bot(), message: "m2".into(), pinned: true });
+    let asked = t.answer("chat_message_pin", &one("m2"));
+    assert!(asked.ends_with(r#","messageId":"m2","pinned":true}"#));
+    assert_eq!(said(&mut t), ["m2"]);
+    // Somebody else changed it back: what the read before said is new again.
+    t.event(changed);
+    t.back();
+    t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(said(&mut t), ["m1"]);
+    t.ask(Ask::Pin { bot: bot(), message: "m3".into(), pinned: true });
+    let why = CallError {
+        code: "conflict".into(),
+        message: "This chat already has 50 pinned messages.".into(),
+        fix: None,
+        reason: None,
+    };
+    t.refuse("chat_message_pin", why.clone());
+    assert_eq!(t.table.said.pop(), Some(Heard::NotPinned { pinned: true, why }));
+    // Pinned here, answered with another bot on show: that one's pins stay on screen and in the store.
+    t.ask(Ask::Pin { bot: bot(), message: "m4".into(), pinned: true });
+    let other = BotId { machine: "m".into(), project: "q".into() };
+    t.ask(Ask::Show(Some((other, false))));
+    t.answer("chat_message_pins", &one("n1"));
+    let kept = t.table.kept.clone();
+    t.table.said.clear();
+    t.answer("chat_message_pin", &one("m4"));
+    assert_eq!(t.table.said, []);
+    assert_eq!(t.table.kept, kept);
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(said(&mut t), ["m1"]);
+    // The next start shows them before the hub answers.
+    let kept = std::mem::take(&mut t.table.kept);
+    let mut t = T::default();
+    t.table.kept = kept;
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Pins(true));
+    assert_eq!(said(&mut t), ["m1"]);
+}
+
+#[test]
+fn a_simple_bots_page_reads_what_waits_and_what_is_coming_up() {
+    let message = |id: &str, seq: u64, more: &str| {
+        format!(
+            r#"{{"messageId":"{id}","seq":{seq},"author":"lead","state":"final","createdAt":"2026-01-01T00:00:00Z",{more}}}"#
+        )
+    };
+    let page = |all: &[String], more: bool| {
+        format!(
+            r#"{{"messages":[{}],"moreBefore":{more},"moreAfter":false,"state":{{"projectRef":{{"machineId":"m","projectId":"p"}},"lastSeq":9}}}}"#,
+            all.join(",")
+        )
+    };
+    let asks = message(
+        "m7",
+        7,
+        r#""for":{"personId":"ada","name":"Ada"},"text":"Two things. Which seat? Fine.","parts":[{"start":0,"end":11,"reply":"info"},{"start":12,"end":23,"reply":"ask"},{"start":24,"end":29}]"#,
+    );
+    let import = message("m3", 3, r#""text":"","vaultImport":{"state":"open"}"#);
+    let over = message("m2", 2, r#""text":"","vaultImport":{"state":"done"}"#);
+    let words = |t: &mut T| match t.table.said.pop() {
+        Some(Heard::Waiting(of, Ok(all))) if of == bot() => all,
+        other => panic!("{other:?}"),
+    };
+    let mut t = showing();
+    let event = |kind: &str| format!(r#"{{"type":"{kind}","machineId":"m","projectId":"p","data":{{}}}}"#);
+    t.event(&event("chat.message"));
+    t.event(&event("automation.changed"));
+    assert!(t.table.later.is_empty() && t.table.calls.is_empty(), "only for a simple bot");
+    t.table.said.clear();
+    t.ask(Ask::Simple(true));
+    let asked = t.answer("chat_history", &page(std::slice::from_ref(&asks), true));
+    assert_eq!(asked, r#"{"projectRef":{"machineId":"m","projectId":"p"},"waiting":true,"limit":100}"#);
+    assert!(t.table.said.is_empty(), "not before all of them are here");
+    let asked = t.answer("chat_history", &page(&[over, import], false));
+    assert!(asked.ends_with(r#""before":7}"#));
+    let all = words(&mut t);
+    assert_eq!(all.iter().map(|w| &*w.message).collect::<Vec<_>>(), ["m3", "m7"]);
+    assert_eq!((&all[0].what, all[1].whom.as_deref()), (&What::Import, Some("ada")));
+    let What::Says(parts) = &all[1].what else { panic!("{all:?}") };
+    let parts: Vec<_> = parts.iter().map(|(p, asks)| (&*p.text, *asks)).collect();
+    assert_eq!(parts, [("Two things.", Some(false)), ("Which seat?", Some(true)), ("Fine.", None)]);
+    t.answer(
+        "automation_list",
+        r#"{"automations":[{"automationId":"a1","name":"Bins","prompt":"Bins out","nextRunAt":"2026-01-02T18:00:00Z"}]}"#,
+    );
+    assert!(matches!(t.table.said.pop(), Some(Heard::Coming(_, Ok(all))) if all[0].name == "Bins"));
+    // The same again is nothing new; a question put away is gone with the next read.
+    t.event(&event("chat.waiting"));
+    t.back();
+    t.answer("chat_history", &page(std::slice::from_ref(&asks), true));
+    let asked = Ask::Dismiss { bot: bot(), message: "m7".into(), part: 1 };
+    t.ask(asked);
+    let gone = r#"{"projectRef":{"machineId":"m","projectId":"p"},"messageId":"m7","part":1}"#;
+    assert_eq!(t.answer("chat_ask_dismiss", r#"{"ok":true}"#), gone);
+    // The next start shows what waited then.
+    let kept = std::mem::take(&mut t.table.kept);
+    let mut t = T::default();
+    t.table.kept = kept;
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Simple(true));
+    assert_eq!(words(&mut t).len(), 2);
 }
 
 #[test]
@@ -148,7 +306,7 @@ fn an_agents_page_reads_only_what_is_about_it() {
 fn a_retry_that_finds_the_same_as_before_says_so() {
     let mut t = showing();
     let same = list(&[agent("a", "working"), agent("b", "queued")]);
-    let order = r#"{"order":{"workstreamId":"W-1","projectRef":{"machineId":"m","projectId":"p"},"title":"One","phase":"running",
+    let order = r#"{"order":{"workstreamId":"W-1","projectRef":{"machineId":"m","projectId":"p"},"title":"One","state":"open","phase":"running",
         "lanes":[],"prs":[],"settled":0,"total":1,"needsYou":0},"doneLanes":[],"steers":[]}"#;
     t.ask(Ask::Open(Some(Page::Order("W-1".into()))));
     t.answer("order_get", order);

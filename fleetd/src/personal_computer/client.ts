@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   PC_REFUSE,
   pcActionSummary,
+  pcCharCountLabel,
   pcScreenInputBannerSummary,
   type PcActiveWork,
   type PcInputMode,
@@ -35,7 +36,10 @@ import {
   writePersonalFile,
 } from "./exec.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
-import { MacScreenController, type PcScreenHubFrame } from "./mac_screen.ts";
+import { MacScreenController, type PcScreenHubFrame, resultTypeForFrame } from "./mac_screen.ts";
+
+/** Later than this, a bot's next action is a new try, not the one the person stopped. */
+const TELL_STOP_MS = 30_000;
 
 /** Minimal WebSocket interface compatible with both `ws` (Electron/Node) and WHATWG `WebSocket` (Bun/Node). */
 export interface PcWebSocketLike {
@@ -61,6 +65,8 @@ export type PersonalComputerClientOptions = {
   reconnectMaxMs?: number;
   /** Optional macOS screen controller override (used by tests to inject a stub helper transport). */
   macScreen?: MacScreenController;
+  /** Override idle release timeout for held mouse buttons / keys (ms). Default 30_000. */
+  heldIdleMs?: number;
   onState?: (state: { connected: boolean; runs: PcActiveWork[]; error?: string }) => void;
   onRevoked?: (reason: string) => void;
   /** After a Stop by the person: something these bots started may still be running. */
@@ -196,6 +202,8 @@ export class PersonalComputerClient {
   private macScreen: MacScreenController | undefined;
   /** The key or button a bot holds down between actions, under the id of the action that began it. */
   private heldInputMeta: { runId: string; botTitle: string; startedAt: string; target?: string } | undefined;
+  /** The bot whose held key or button the person's Stop let go of between two actions: its next one, if soon, says so. */
+  private untoldStop: { botTitle: string; until: number } | undefined;
   private lastScreenTarget: string | undefined;
 
   constructor(
@@ -221,8 +229,15 @@ export class PersonalComputerClient {
         platform: this.config.platform,
         computerName: this.config.name,
         ...(this.config.macScreenHelperPath !== undefined ? { helperPath: this.config.macScreenHelperPath } : {}),
+        ...(this.config.parentPid > 1 ? { selfPid: this.config.parentPid } : {}),
+        ...(this.config.selfBundleId !== undefined ? { selfBundleId: this.config.selfBundleId } : {}),
+        ...(this.opts.heldIdleMs !== undefined ? { heldIdleMs: this.opts.heldIdleMs } : {}),
         onPermissionNeeded: (missing, botTitle, action) => {
           this.opts.onPermissionNeeded?.({ missing, botTitle, action });
+        },
+        onHeldReleased: () => {
+          this.heldInputMeta = undefined;
+          this.publishState();
         },
       });
     }
@@ -261,26 +276,33 @@ export class PersonalComputerClient {
     }
     // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
     // A command accepted meanwhile starts after it, as it could not always be told from what must end.
-    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
+    // So does the Stop of the only command running: what may be its own or an ended one's is no other's.
+    const only = runId !== undefined && targets.length === 1 && this.activeRuns.size === 1;
+    const sweep = runId === undefined || only ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
     this.sweeps = Promise.all([this.sweeps, sweep]);
     const unsure: ActiveRun[] = [];
-    await Promise.all(
-      targets.map(async (run) => {
-        const ended = await run.stop(byPerson).catch(() => undefined);
-        const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
-        if (!sure) unsure.push(run);
-      }),
-    );
+    const ending = targets.map(async (run) => {
+      const ended = await run.stop(byPerson).catch(() => undefined);
+      const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
+      if (!sure) unsure.push(run);
+    });
+    // Keys and buttons go up now, not once the commands are over.
+    const holds = runId === undefined || this.heldInputMeta?.runId === runId;
+    // A bot with something running hears of the Stop from that.
+    const holder = byPerson && holds ? this.heldInputMeta?.botTitle : undefined;
+    if (holder !== undefined && !targets.some((run) => run.botTitle === holder)) {
+      this.untoldStop = { botTitle: holder, until: Date.now() + TELL_STOP_MS };
+    }
+    const letGo = holds ? this.macScreen?.releaseHeld().catch(() => false) : undefined;
+    await Promise.all(ending);
     // Before the commands are over: one that can't be ended may stay for long. Once, though the workspace may pass on the same Stop.
     const untold = byPerson ? unsure.filter((run) => run.mayRemain !== true) : [];
     for (const run of untold) run.mayRemain = true;
     if (untold.length > 0) this.opts.onMayRemain?.([...new Set(untold.map((run) => run.botTitle))].join(" and "));
     await Promise.all(targets.map((run) => run.done.catch(() => {})));
-    let releasedScreen = false;
-    if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
-      releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
-    } else if (this.macScreen && (runId === undefined || targets.length === 0)) {
-      releasedScreen = await this.macScreen.stop(runId, byPerson).catch(() => false);
+    let releasedScreen = (await letGo) ?? false;
+    if (this.macScreen && (runId === undefined || (targets.length === 0 && !holds))) {
+      releasedScreen = (await this.macScreen.stop(runId, byPerson).catch(() => false)) || releasedScreen;
     }
     if (!this.macScreen?.hasHeldInput()) {
       this.heldInputMeta = undefined;
@@ -488,6 +510,18 @@ export class PersonalComputerClient {
           this.opts.onRevoked?.(reason || "personal computer access revoked");
         });
         return;
+      }
+
+      // The workspace gives up every screen call with the link, so none runs on here, queued ones included, and no
+      // mouse button or key stays down.
+      if (this.macScreen) {
+        this.heldInputMeta = undefined;
+        void this.macScreen
+          .stop(undefined, false)
+          .then((released) => {
+            if (released && !this.stopped) this.publishState();
+          })
+          .catch(() => {});
       }
 
       this.opts.onState?.({
@@ -772,6 +806,14 @@ export class PersonalComputerClient {
   }
 
   private handleScreenFrame(frame: PcScreenHubFrame): void {
+    if (this.untoldStop?.botTitle === frame.botTitle) {
+      const soon = Date.now() < this.untoldStop.until;
+      this.untoldStop = undefined;
+      if (soon) {
+        this.send({ t: resultTypeForFrame(frame), id: frame.id, runId: frame.runId, stoppedByPerson: true } as PcClientFrame);
+        return;
+      }
+    }
     const startedAt = new Date().toISOString();
     const action: PersonalComputerScreenAction =
       frame.t === "pc_screenshot"
@@ -799,7 +841,11 @@ export class PersonalComputerClient {
               ? [frame.app, frame.windowTitle].filter(Boolean).join(" · ")
               : frame.t === "pc_screen_tree"
                 ? [frame.app, frame.windowTitle, frame.root].filter(Boolean).join(" · ")
-                : `${frame.act} ${frame.ref}${frame.option ? ` (${frame.option})` : ""}`,
+                : frame.act === "choose" && frame.option !== undefined
+                  ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.option).length)}`
+                  : frame.act === "type" && frame.text !== undefined
+                    ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.text).length)}`
+                    : `${frame.act} ${frame.ref}`,
           );
     const inputMode: PcInputMode = frame.t === "pc_screen_input" ? "pointer_keys" : "screen";
     const controller = this.getMacScreen();

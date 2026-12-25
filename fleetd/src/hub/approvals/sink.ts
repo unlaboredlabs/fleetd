@@ -1,6 +1,7 @@
 // Secret sinks and variable names (project_settings.rs `env_name_reserved`, and
 // approvals' own `parse_secret_sink`).
 
+import type { HumanRequest } from "../../shared/contracts.ts";
 import { SEAL_OVERHEAD } from "../../shared/sealed_box_core.ts";
 
 export { SEAL_OVERHEAD };
@@ -43,6 +44,9 @@ export function parseSecretSink(sink: string): ParsedSink | undefined {
   if (parsed.kind === "order") return { machineId: parsed.machineId, order: parsed.path };
   return { machineId: parsed.machineId };
 }
+
+/** The order whose variables a form's value goes to; undefined for any other request. */
+export const formOrder = (r: Pick<HumanRequest, "secret">): string | undefined => (r.secret ? parseSecretSink(r.secret.sink)?.order : undefined);
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 

@@ -13,6 +13,7 @@ import {
   dir,
   get,
   part,
+  place,
   put,
   safeName,
   show,
@@ -72,6 +73,23 @@ test("names cannot leave the attachments directory", () => {
   expect(safeName("screenshot 1.png")).toBe("screenshot 1.png");
   expect(safeName("...")).toBe("file");
   expect(safeName("Café ünï 東京.pdf")).toBe("Café ünï 東京.pdf");
+});
+
+test("a second photo with the first one's name gets a place of its own; a retry keeps it", async () => {
+  const { hub } = rig();
+  const PROJECT = { machineId: "devbox", projectId: "storefront" };
+  const wrote: string[] = [];
+  executors(hub).call = (_machine, _kind, input) => {
+    if (input.op === "put_file") wrote.push(input.relPath);
+    return Promise.resolve({ kind: "done" });
+  };
+  const photo = (words: string) => put(hub, me, { name: "image.txt", dataB64: b64(words), mime: "text/plain" });
+  const [first, second, third] = [await photo("one"), await photo("two"), await photo("three")];
+  await place(hub, [first.attachmentId], PROJECT, "chat");
+  for (let turn = 0; turn < 2; turn++) await place(hub, [second.attachmentId, third.attachmentId], PROJECT, "chat");
+  const at = (name: string) => `.fleetd/attachments/chat/${name}`;
+  const later = [at(`${second.attachmentId}-image.txt`), at(`${third.attachmentId}-image.txt`)];
+  expect(wrote).toEqual([at("image.txt"), ...later, ...later]);
 });
 
 test("a file is kept only as the type its bytes are, text as UTF-8, named with an extension of its type", async () => {

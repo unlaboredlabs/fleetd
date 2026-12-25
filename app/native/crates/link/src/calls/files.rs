@@ -31,6 +31,7 @@ pub use kind::Show;
 use source::{FIRST, Fault, Fetch, Held, Ranged, TIMEOUT, down};
 pub use table::Table;
 pub use take::To;
+pub(super) use take::downloads;
 use take::{End, Part, Shared};
 use xlsx::Workbook;
 
@@ -180,6 +181,8 @@ const TABLE_MOST: u64 = 4 * 1024 * 1024;
 const JSON_MOST: u64 = 8 * 1024 * 1024;
 /// The bots whose lists are kept fresh.
 const LISTS: usize = 4;
+/// A longer artifact isn't kept for when the link is down.
+const KEEP_MOST: usize = 256 * 1024;
 /// How often the window hears how far a file is.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -282,6 +285,41 @@ fn trouble(e: &CallError) -> Trouble {
 fn unread<T>() -> Result<T, Trouble> {
     let says = "The workspace sent something this app can’t read. Update it.";
     Err(Trouble::Says(says.into()))
+}
+
+/// What was read last, to be shown while the link is down and until the next answer.
+fn last<T: Wire>(desk: Mine<'_>, name: &str) -> Option<T> {
+    T::wire(Json::parse_str(&desk.kept(name)?)?)
+}
+
+/// Keeps it, or drops what was kept of one that is gone or no longer for this person.
+fn keep(desk: Mine<'_>, name: &str, answer: &Result<Json<'_>, CallError>) {
+    match answer {
+        Ok(json) if json.raw().len() <= KEEP_MOST => desk.keep(name, json.raw()),
+        Err(e) if matches!(&*e.code, "not_found" | "forbidden") => desk.keep(name, ""),
+        _ => {}
+    }
+}
+
+fn list_name(bot: &BotId) -> String {
+    format!("list/{}/{}", bot.machine, bot.project)
+}
+
+impl Open {
+    /// Only the newest version is kept.
+    fn kept(&self) -> Option<String> {
+        let BotId { machine, project } = &self.bot;
+        self.version.is_none().then(|| format!("artifact/{machine}/{project}/{}", self.name))
+    }
+
+    fn say(&self, desk: Mine<'_>, got: Result<Arc<Artifact>, Trouble>) {
+        desk.say(Heard::Artifact {
+            bot: self.bot.clone(),
+            name: self.name.clone(),
+            version: self.version,
+            got,
+        });
+    }
 }
 
 fn read_list(desk: Mine<'_>, bot: &BotId) {
@@ -649,6 +687,12 @@ impl super::Area for Area {
             Ask::List(bot) => {
                 let had = self.lists.iter().position(|l| l.bot == bot);
                 let list = had.map(|i| self.lists.remove(i));
+                if list.is_none()
+                    && let Some(all) = last(desk, &list_name(&bot))
+                {
+                    let (bot, all) = (bot.clone(), Ok(Arc::new(all)));
+                    desk.say(Heard::Listed { bot, all });
+                }
                 self.lists.push(list.unwrap_or_else(|| List {
                     bot: bot.clone(),
                     reading: Reading::default(),
@@ -667,6 +711,9 @@ impl super::Area for Area {
                     reading: self.open.take().map_or_else(Reading::default, |o| o.reading),
                     good: false,
                 };
+                if let Some(of) = open.kept().and_then(|name| last(desk, &name)) {
+                    open.say(desk, Ok(Arc::new(of)));
+                }
                 // One still on its way for another is answered first, and nobody's then.
                 if open.reading.want() {
                     read_artifact(desk, &open);
@@ -757,6 +804,7 @@ impl super::Area for Area {
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, answer: Result<Json<'_>, CallError>) {
         match tag {
             Tag::List(bot) => {
+                keep(desk, &list_name(&bot), &answer);
                 let all = match answer.map(Listing::wire) {
                     Ok(Some(all)) => Ok(Arc::new(all)),
                     Ok(None) => unread(),
@@ -784,18 +832,16 @@ impl super::Area for Area {
                 if open.name.is_empty() {
                     return;
                 }
+                if let Some(name) = open.kept() {
+                    keep(desk, &name, &answer);
+                }
                 let got = match answer.map(Artifact::wire) {
                     Ok(Some(got)) => Ok(Arc::new(got)),
                     Ok(None) => unread(),
                     Err(e) => Err(trouble(&e)),
                 };
                 open.good = !matches!(got, Err(Trouble::Offline));
-                desk.say(Heard::Artifact {
-                    bot: open.bot.clone(),
-                    name: open.name.clone(),
-                    version: open.version,
-                    got,
-                });
+                open.say(desk, got);
             }
             Tag::Look(n, part) => self.looked(desk, n, part, answer),
             Tag::Link(n) => self.linked(desk, n, answer),

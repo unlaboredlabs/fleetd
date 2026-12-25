@@ -78,6 +78,26 @@ describe("the hub client over the browser's WebSocket", () => {
     leave();
   });
 
+  it("dials a lost link at once as the page comes back into view, and leaves one that dials as it is hidden", () => {
+    vi.useFakeTimers();
+    FakeSocket.made = [];
+    const hub = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined);
+    const leave = hub.subscribe(() => undefined);
+    const first = FakeSocket.made[0];
+    first?.open();
+    first?.onmessage?.({ data: JSON.stringify({ t: "ready", protocol: 1 }) });
+    // A phone: its photo picker covers the page, and the link goes with it.
+    hub.shown(false);
+    first?.onclose?.({ code: 1006, reason: "" });
+    expect(hub.state.phase).toBe("retrying");
+    expect(FakeSocket.made).toHaveLength(1);
+    hub.shown(true);
+    expect(FakeSocket.made).toHaveLength(2);
+    // Quiet, as after a wake (wakeQuiet): no banner while it is about to be back.
+    expect(hub.state).toMatchObject({ waking: Date.now() });
+    leave();
+  });
+
   /** A web client on a fake socket, opened and `ready`: what it shows, and the socket's frames from the hub. */
   const live = () => {
     vi.useFakeTimers();

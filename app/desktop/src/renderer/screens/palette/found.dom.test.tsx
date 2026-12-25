@@ -64,7 +64,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const open = async (query: string) => {
+const open = async (query: string, wait = 200) => {
   const layer = createDataLayer(hub);
   act(() =>
     root.render(
@@ -79,7 +79,7 @@ const open = async (query: string) => {
     send(live(features));
     send(snapshot);
   });
-  await act(() => new Promise((done) => setTimeout(done, 200)));
+  await act(() => new Promise((done) => setTimeout(done, wait)));
 };
 const rows = () => [...document.querySelectorAll<HTMLElement>("[role=option]")];
 
@@ -112,6 +112,11 @@ it("asks nothing of a workspace that can't search them, nor for one letter", asy
   features = ["workspace_find"];
   await open("l");
   expect(calls).toEqual([]);
+});
+
+it("asks on the key itself, without waiting for a pause", async () => {
+  await open("landlord", 0);
+  expect(calls).toHaveLength(1);
 });
 
 it("says so when the search fails, rather than that nothing matches", async () => {

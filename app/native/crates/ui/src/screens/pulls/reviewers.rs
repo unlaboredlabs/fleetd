@@ -342,7 +342,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             }
             s.send(Ask::Read(Read::One(pull.clone())).into());
         };
-        button(cx, "pull.reviewers.reload", "Reload", Kind::Quiet, again).build()
+        button(cx, "pull.reviewers.reload", "Reload", Kind::Ghost, again).build()
     });
     let body = vec![
         col()
@@ -376,7 +376,7 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
     ];
     let of = words::full_ref(&a.pull.repo, a.pull.number);
     let foot = vec![
-        button(cx, "pull.reviewers.cancel", "Cancel", Kind::Quiet, close)
+        button(cx, "pull.reviewers.cancel", "Cancel", Kind::Ghost, close)
             .disabled(a.going)
             .build(),
         button(cx, "pull.reviewers.go", "Confirm change", Kind::Primary, confirm)

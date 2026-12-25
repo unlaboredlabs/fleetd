@@ -4,9 +4,10 @@
 //!
 //! X25519 is `ring`'s; the box itself is in `sealed_box.rs`, since `ring` has none of its parts.
 
+pub mod open;
 mod sealed_box;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::hint::black_box;
@@ -31,8 +32,8 @@ impl Secret {
         &self.0
     }
 
-    /// The words, for the one place that sends them.
-    pub(crate) fn words(&self) -> &str {
+    /// The words, for the one place that sends them, or shows them once the person has said yes.
+    pub fn words(&self) -> &str {
         std::str::from_utf8(&self.0).unwrap_or_default()
     }
 
@@ -73,7 +74,7 @@ pub struct Refused {
     pub fix: &'static str,
 }
 
-const EMPTY: Refused = Refused {
+pub(crate) const EMPTY: Refused = Refused {
     message: "The secret is empty.",
     fix: "Type or paste the value, then send it.",
 };

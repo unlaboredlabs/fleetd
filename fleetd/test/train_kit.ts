@@ -885,9 +885,19 @@ export class FakeHost implements TrainHost {
   orderBusy(_projectRef: ProjectRef, id: string): boolean {
     return [...this.tasks.values()].some(task => task.workstreamId === id && ["queued", "running", "idle"].includes(task.state));
   }
+  /** Fix/scheduled orders (`this.orders`) closed via `closeOrder`, by id -> reason. */
+  readonly closedOrders = new Map<string, string>();
   workstream(id: string): WorkstreamView | undefined {
     const n = Number(id.slice(1));
-    if (n >= 100 && n - 100 < this.orders.length) return { workstreamId: id, projectRef: PROJECT, hasBrief: true, open: true };
+    if (n >= 100 && n - 100 < this.orders.length) {
+      return {
+        workstreamId: id,
+        projectRef: PROJECT,
+        hasBrief: true,
+        open: !this.closedOrders.has(id),
+        fromFix: this.orders[n - 100]![0].startsWith("train-fix:"),
+      };
+    }
     const briefed = this.briefed.get(id);
     if (briefed) return { workstreamId: id, projectRef: PROJECT, hasBrief: true, open: briefed.closed === undefined, fromLabel: isLabelBrief(briefed.brief) };
     return id === WS ? { workstreamId: WS, projectRef: PROJECT, hasBrief: true, open: !this.wsClosed } : undefined;
@@ -971,8 +981,16 @@ export class FakeHost implements TrainHost {
   }
   async closeOrder(_r: ProjectRef, workstreamId: string, reason: string) {
     const o = this.briefed.get(workstreamId);
-    if (!o) throw new Error(`no order ${workstreamId}`);
-    o.closed = reason;
+    if (o) {
+      o.closed = reason;
+      return;
+    }
+    const n = Number(workstreamId.slice(1));
+    if (n >= 100 && n - 100 < this.orders.length) {
+      this.closedOrders.set(workstreamId, reason);
+      return;
+    }
+    throw new Error(`no order ${workstreamId}`);
   }
   async openOrder(_r: ProjectRef, text: string, requestId: string) {
     let n = this.orders.findIndex(([r]) => r === requestId);

@@ -1,29 +1,64 @@
 // sessions.sqlite's growth (node/store.rs): steps older than 30 days pruned in batches, never the chat nor the steps of
 // a session at work; the span outbox held to its bounds while the hub is away, with a `gap` span saying what went.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import type { Write } from "../../src/node/sessions/disk-ops.ts";
+import type { DiskReply, DiskRequest } from "../../src/node/sessions/disk-worker.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { ending, settle } from "../../src/node/sessions/state.ts";
 import type { RunInfo, SessionSummary, ThreadItem } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 
-const open = () => {
+const open = async () => {
   const home = tempHome();
-  return { store: new NodeStore(join(home.dir, "sessions.sqlite")), home };
+  return { store: await NodeStore.open(join(home.dir, "sessions.sqlite")), home };
 };
 
-test("new node databases support incremental space reclamation", () => {
-  const { store, home } = open();
+test("new node databases support incremental space reclamation", async () => {
+  const { store, home } = await open();
   try {
-    expect(store.db.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
+    await store.close();
+    const file = new Database(store.path, { readonly: true });
+    // A read still under way as it closed isn't waited for, and holds the file for a moment as it ends.
+    file.run("PRAGMA busy_timeout = 5000");
+    expect(file.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
+    file.close();
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("turn updates skip old completions without losing replays, ordering or input attribution", () => {
-  const { store, home } = open();
+test("both threads ask a Mac's disk to keep what it was given, not just to take it", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  const threads: Worker[] = [];
+  const say = (worker: Worker, message: DiskRequest) =>
+    new Promise<DiskReply>((resolve) => {
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.postMessage(message);
+    });
+  try {
+    for (const writes of [true, false]) {
+      const thread = new Worker(new URL("../../src/node/sessions/disk-worker.ts", import.meta.url).href);
+      threads.push(thread);
+      expect(await say(thread, { open: path, writes })).toEqual({ opened: true });
+      const batch: Write[] = [["CREATE TABLE IF NOT EXISTS asked (said)", []], ["INSERT INTO asked SELECT fullfsync FROM pragma_fullfsync", []]];
+      expect(await say(thread, { seq: 1, batch })).toEqual({ stored: 1 });
+    }
+    for (const thread of threads) await say(thread, { close: true });
+    const file = new Database(path, { readonly: true });
+    expect(file.query("SELECT said FROM asked").values()).toEqual([[1], [1]]);
+    file.close();
+  } finally {
+    for (const thread of threads) thread.terminate();
+    home.done();
+  }
+});
+
+test("turn updates skip old completions without losing replays, ordering or input attribution", async () => {
+  const { store, home } = await open();
   try {
     const put = store.db.query("INSERT INTO runs (session_id, id, ordinal, json) VALUES ('thread', ?, ?, ?)");
     const add = (run: RunInfo) => put.run(run.id, run.ordinal, JSON.stringify(run));
@@ -53,13 +88,13 @@ test("turn updates skip old completions without losing replays, ordering or inpu
     add({ id: "live", ordinal: 505, status: "failed", failure: { class: "usage_limit", message: "limit", retries: 0 } });
     expect(summary(check()).turnRunIds).toContain("old2");
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("transcript windows seek by session in insertion order without sorting the thread", () => {
-  const { store, home } = open();
+test("transcript windows seek by session in insertion order without sorting the thread", async () => {
+  const { store, home } = await open();
   try {
     for (const table of ["messages", "items"]) {
       const plan = store.db.query(`EXPLAIN QUERY PLAN SELECT json FROM ${table} WHERE session_id = ? ORDER BY rid DESC LIMIT ?`).values("thread", 201);
@@ -67,13 +102,13 @@ test("transcript windows seek by session in insertion order without sorting the 
       expect(plan.flat().join(" ")).not.toContain("TEMP B-TREE");
     }
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("the items prune takes old steps in batches, but no chat nor a working session's", () => {
-  const { store, home } = open();
+test("the items prune takes old steps in batches, but no chat nor a working session's", async () => {
+  const { store, home } = await open();
   try {
     const item = (id: string, at: string) =>
       ({ id, runId: "r1", status: "completed", title: "", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command: "npm test", output: "ok", exitCode: 0 } }) as ThreadItem;
@@ -84,12 +119,12 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     });
     store.putItem("s2", item("i0", old));
     for (let n = 0; n < 3; n++) store.putItem("s1", item(`new${n}`, fresh));
-    store.db.query("INSERT INTO sessions (id, project_id, summary, local) VALUES ('s2', 'p1', '{\"activeRunId\":\"r1\"}', '{}')").run();
+    store.commit({ summary: { sessionId: "s2", projectId: "p1", activeRunId: "r1" }, local: {} } as never, [], false);
     store.putMessage("s1", { id: "m1", role: "user", text: "hi", createdAt: old });
     const before = "2026-10-04T10:00:00.000Z";
     let [gone, batches, after]: [number, number, number | undefined] = [0, 0, 0];
     while (after !== undefined) {
-      const [n, next] = store.pruneItems(after, before);
+      const [n, next] = await store.pruneItems(after, before);
       [gone, batches, after] = [gone + n, batches + 1, next];
     }
     expect([gone, batches]).toEqual([1_500, 5]);
@@ -97,7 +132,39 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     expect(store.item("s2", "i0")).toBeDefined();
     expect(store.message("s1", "m1")).toBeDefined();
   } finally {
-    store.close();
+    await store.close();
+    home.done();
+  }
+});
+
+test("the newest events are kept by count, those from before a restart among them", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  let store = await NodeStore.open(path, 20);
+  const say = (from: number, to: number) => {
+    const seqs: number[] = [];
+    for (let i = from; i <= to; i++) seqs.push(store.appendEvent({ type: "project_removed", projectId: `p${i}` }).seq);
+    return seqs;
+  };
+  const told = async (after: number) => (await store.eventsAfter(after))?.map(({ event }) => (event as { projectId: string }).projectId);
+  try {
+    const seqs = say(1, 14);
+    for (const from of [15, 19]) {
+      await store.close();
+      store = await NodeStore.open(path, 20);
+      seqs.push(...say(from, from + 3));
+    }
+    expect(await told(seqs[4]!)).toEqual(Array.from({ length: 17 }, (_, i) => `p${i + 6}`));
+    seqs.push(...say(23, 60));
+    expect(await told(seqs[4]!)).toBeUndefined();
+    expect(await told(seqs[39]!)).toEqual(Array.from({ length: 20 }, (_, i) => `p${i + 41}`));
+    await store.close();
+    const file = new Database(path, { readonly: true });
+    file.run("PRAGMA busy_timeout = 5000");
+    expect(file.query("SELECT COUNT(*) FROM machine_events").values()[0]![0]).toBeLessThanOrEqual(22);
+    file.close();
+  } finally {
+    await store.close();
     home.done();
   }
 });

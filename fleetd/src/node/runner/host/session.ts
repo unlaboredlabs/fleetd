@@ -118,6 +118,8 @@ class Lines {
 export type Session = {
   pid: number;
   command(cmd: SessionCommand): void;
+  /** Tells the agent why its command ended, where its tool reads no note of that (./memory.ts): claude's hook does. */
+  tell(words: string): void;
   /** Nobody will read its events any more: end it, sweep included. */
   close(): void;
 };
@@ -368,7 +370,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     });
   });
   live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent, record);
-  return live.handle();
+  return live.handle(!codex && !spec);
 }
 
 class Live {
@@ -446,9 +448,9 @@ class Live {
     child.once("exit", (code, sig) => void this.#exited(code, sig));
   }
 
-  handle(): Session {
+  handle(readsNote: boolean): Session {
     this.#take(this.mapper.start());
-    return { pid: this.pid, command: (cmd) => this.#command(cmd), close: () => this.#close() };
+    return { pid: this.pid, command: (cmd) => this.#command(cmd), tell: (words) => readsNote || this.wakeFromMonitor(words), close: () => this.#close() };
   }
 
   #stdout(lines: string[]): void {

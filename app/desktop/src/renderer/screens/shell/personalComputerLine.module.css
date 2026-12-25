@@ -9,6 +9,23 @@
   border-bottom: 1px solid var(--hairline);
 }
 
+.line[data-input-mode="pointer_keys"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--warning) 24%, var(--hairline));
+}
+
+.indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--quiet);
+}
+
+.line[data-input-mode="pointer_keys"] .indicator {
+  color: var(--warning);
+}
+
 .dot {
   width: 7px;
   height: 7px;

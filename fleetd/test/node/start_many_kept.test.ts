@@ -22,7 +22,7 @@ const scratchName = (name: string) => createHash("sha256").update(name).digest("
 const id = (n: number) => `old-${String(n).padStart(4, "0")}`;
 
 /** A node's home as a stopped one left it: a bot and KEPT ended sessions with their folders, no folder claimed yet. */
-function keptHome(root: string) {
+async function keptHome(root: string) {
   const home = join(root, "node");
   const project = join(root, "project");
   mkdirSync(home, { recursive: true });
@@ -30,8 +30,9 @@ function keptHome(root: string) {
   const scratch = (n: number) => join(home, "tmp", scratchName(id(n)));
   const work = (n: number) => join(home, "sessions", id(n), "device-work");
   const env = (n: number) => join(home, "sessions", id(n), "env.sh");
-  const db = new NodeStore(join(home, "sessions.sqlite"));
+  const db = await NodeStore.open(join(home, "sessions.sqlite"));
   db.upsertProject({ projectId: "p1", title: "Demo", workspaceRoot: project, updatedAt: "2026-12-01T10:00:00.000Z" });
+  await db.sessionIds();
   db.tx(() => {
     for (let n = 0; n < KEPT; n++) {
       const summary = { sessionId: id(n), projectId: "p1", title: `Task ${n}`, status: "idle", model: "claude-opus-5-5", effort: "high", runtimeMode: "full-access",
@@ -42,7 +43,7 @@ function keptHome(root: string) {
       writeFileSync(env(n), "", { mode: 0o600 });
     }
   });
-  db.close();
+  await db.close();
   return { home, scratch, work, env };
 }
 
@@ -65,7 +66,7 @@ test("a node with hundreds of kept folders and sessions links first and goes thr
   const server = serve(hub, tools, 0);
   const root = tempHome();
   cleanups.push(hubDir.done, root.done, () => hub.db.close(), () => stop(server), () => hub.shutdown.abort());
-  const { home, scratch, work } = keptHome(root.dir);
+  const { home, scratch, work } = await keptHome(root.dir);
   const { token } = hub.auth.nodes.createEnrollToken("devbox", "test");
   const child = Bun.spawn([process.execPath, "-e", `
     globalThis.fetch = async () => { throw new Error("no downloads in tests"); };
@@ -89,7 +90,7 @@ test("a node with hundreds of kept folders and sessions links first and goes thr
 test("the node answers while it reads its sessions for the workspace, and what changes meanwhile isn't lost", async () => {
   const root = tempHome();
   cleanups.push(root.done);
-  keptHome(root.dir);
+  await keptHome(root.dir);
   const service = await SessionService.start(sessionConfig(root.dir));
   cleanups.push(() => service.shutdown());
   const { ok } = hubCalls(() => service);
@@ -109,18 +110,19 @@ test("the node answers while it reads its sessions for the workspace, and what c
   await until("the snapshot", () => said("caught_up").length > 0);
   expect(frames.map((f) => f.event.type).filter((type) => type !== "runner_info")).toEqual(["snapshot", "image", "caught_up"]);
   const { sessions } = said("snapshot")[0]!.event as { sessions: SessionSummary[] };
-  expect(sessions).toEqual(service.store.sessions().map((row) => row.summary));
+  expect(sessions).toEqual((await Array.fromAsync(service.store.summaries())));
   expect(sessions).toHaveLength(KEPT + 1);
   expect(sessions[0]!.title).toBe("Renamed");
   // Events go as they come again.
   service.update(id(3), (c) => void (c.row.summary.title = "Later"));
+  await service.store.flushed();
   expect(frames.at(-1)!.event).toMatchObject({ type: "session_updated", title: "Later" });
 }, 60_000);
 
 test("a link that drops while the sessions are read gets no snapshot, and the next one gets one", async () => {
   const root = tempHome();
   cleanups.push(root.done);
-  keptHome(root.dir);
+  await keptHome(root.dir);
   const service = await SessionService.start(sessionConfig(root.dir));
   cleanups.push(() => service.shutdown());
   const { ok } = hubCalls(() => service);
@@ -140,7 +142,7 @@ test("a link that drops while the sessions are read gets no snapshot, and the ne
 test("housekeeping and a bot's changed variables leave the node its turns", async () => {
   const root = tempHome();
   cleanups.push(root.done);
-  const { scratch, env } = keptHome(root.dir);
+  const { scratch, env } = await keptHome(root.dir);
   const service = await SessionService.start(sessionConfig(root.dir));
   cleanups.push(() => service.shutdown());
   const { ok } = hubCalls(() => service);
@@ -158,7 +160,7 @@ test("housekeeping and a bot's changed variables leave the node its turns", asyn
 test("a node that stops before every stopped session has a bot's changed variables finishes it at its next start", async () => {
   const root = tempHome();
   cleanups.push(root.done);
-  const { env } = keptHome(root.dir);
+  const { env } = await keptHome(root.dir);
   const holding = () => Array.from({ length: KEPT }, (_, n) => env(n).replace(/\.sh$/, "-vars.sh")).filter((path) => existsSync(path) && readFileSync(path, "utf8").includes("made-up-value")).length;
   const first = await SessionService.start(sessionConfig(root.dir));
   const { ok } = hubCalls(() => first);

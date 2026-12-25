@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { killTree, marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
 import { tempHome } from "../helpers.ts";
+import { sessionConfig } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const linux = process.platform === "linux";
@@ -61,12 +63,29 @@ describe.if(linux)("on Linux", () => {
     const unknown = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker("unknown") }, "");
     const ours = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker(session) }, "setsid", [], true);
     try {
-      const killed = await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      const killed = await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: async () => new Set([session]) });
       expect(await goneSoon([ours.child.pid, ours.sleep])).toEqual([]);
       expect([other.child.pid, other.sleep, unknown.child.pid, unknown.sleep].every(alive)).toBe(true);
       expect(killed).toBe(2);
     } finally {
       cleanup(other, unknown, ours);
+      home.done();
+    }
+  });
+
+  test("a machine its workspace removed ends what its idle sessions left running", async () => {
+    const home = tempHome();
+    const session = `idle-${process.pid}`;
+    const service = await SessionService.start(sessionConfig(home.dir));
+    service.store.commit({ summary: { sessionId: session, projectId: "p1" }, local: { cwd: home.dir } } as never, [], false);
+    const ours = await leftover({ TMPDIR: join(home.dir, "node", "tmp", "scratch"), FLEETD_RUNNER_SESSION: marker(session) }, "setsid", [], true);
+    try {
+      await service.store.flushed();
+      service.store.unload(() => false, Infinity);
+      await service.leave();
+      expect(await goneSoon([ours.child.pid, ours.sleep])).toEqual([]);
+    } finally {
+      cleanup(ours);
       home.done();
     }
   });
@@ -116,7 +135,7 @@ describe.if(linux)("on Linux", () => {
     const build = await leftover(env, `${scope} --description='fleetd heavy run'`, [], true);
     try {
       expect(statOf(other.sleep)?.pgid).toBe(other.child.pid);
-      await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: async () => new Set([session]) });
       expect(await goneSoon([other.child.pid, ours.child.pid, ours.sleep, build.child.pid, build.sleep])).toEqual([]);
       expect(alive(other.sleep)).toBe(true);
       await killRecorded(other.child.pid, "0", session, SOCK, 100);
@@ -150,7 +169,7 @@ describe.if(linux)("on Linux", () => {
     const marked = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-adopted") }, "");
     const gone = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-gone") }, "");
     try {
-      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]), known: new Set(["s-adopted", "s-gone"]) })).toBe(2);
+      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]), known: async () => new Set(["s-adopted", "s-gone"]) })).toBe(2);
       await gone.child.exited;
       expect(gone.child.signalCode).toBe("SIGTERM");
       for (const p of [host.pid, late, marked.child.pid, marked.sleep]) expect(alive(p)).toBe(true);

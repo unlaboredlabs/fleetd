@@ -7,11 +7,13 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEve
 import { display, isShortcutId, shortcutFor } from "../../../shared/shortcuts";
 import { Button, Kbd, Text, Truncate } from "../../ui";
 import { marked } from "../chat/find/marked";
+import { useHubSet } from "../../src/data/react";
 import { useCanFind, useFound, type FoundRow } from "./found";
 import { match, rank, type Frecency } from "./rank";
-import { GROUP_LABELS, snapshotItems, subscribeRegistry, subscribeSources, type Action, type Command } from "./registry";
+import { GROUP_LABELS, snapshotItems, snapshotMissing, subscribeRegistry, subscribeSources, useSource, type Action, type Command } from "./registry";
 import { useReturnFocus } from "./focus";
 import { currentProjectItem } from "./projects";
+import { pullSource } from "./pulls";
 import { closeOverlay, noteRun, openShortcuts, readFrecency } from "./state";
 import s from "./Palette.module.css";
 
@@ -23,10 +25,12 @@ interface Row {
   readonly found?: FoundRow;
 }
 
-const useItems = (): Command[] => {
-  const [items, setItems] = useState(snapshotItems);
+const snapshot = () => ({ items: snapshotItems(), missing: snapshotMissing() });
+
+const useItems = () => {
+  const [items, setItems] = useState(snapshot);
   useEffect(() => {
-    const refresh = () => setItems(snapshotItems());
+    const refresh = () => setItems(snapshot());
     let offSources = subscribeSources(refresh);
     // A source registered while the palette is open (a screen mounting) is followed too.
     const offRegistry = subscribeRegistry(() => {
@@ -101,9 +105,15 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
   const listId = useId();
   const [query, setQuery] = useState(initialQuery);
   const [frecency] = useState(() => readFrecency());
-  const items = useItems();
+  // Its own source, before the items are followed: only here are pull requests listed (PaletteHost has the rest).
+  const hubs = useHubSet();
+  useSource(useMemo(() => (hubs === undefined ? null : pullSource(hubs)), [hubs]));
+  const { items, missing } = useItems();
   const found = useFound(query);
   const canFind = useCanFind();
+  const typed = query.trim() !== "";
+  const asking = found.asking || missing.includes("asking");
+  const notes = [found.note, ...missing.map((m) => (typed && m !== "asking" ? m.note : undefined))].filter((n) => n !== undefined);
   const rows = useMemo(() => buildRows(query, items, frecency, found.rows), [query, items, frecency, found.rows]);
   // Opens on the project you're in, so Enter stays put and ⌘K acts on it; until the user moves, the selection
   // follows that project as rows arrive.
@@ -230,7 +240,7 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                   setActionAt(0);
                 }
               }}
-              placeholder={actionsOf === null ? canFind ? "Search messages, files and reports, or go to a bot or a setting" : "Go to a bot, a setting, Status or Time" : "Search actions"}
+              placeholder={actionsOf === null ? canFind ? "Search messages, files and reports, or go to a bot or a setting" : "Go to a bot, a setting, a pull request, Factory or Agent time" : "Search actions"}
               aria-label="Search"
               role="combobox"
               aria-expanded
@@ -276,9 +286,9 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                 )}
               </>
             ) : rows.length === 0 ? (
-              found.note === undefined ? (
+              notes.length === 0 ? (
                 <div className={s.empty}>
-                  <Text tone="quiet">{found.asking ? "Searching…" : "Nothing matches."}</Text>
+                  <Text tone="quiet">{asking ? "Searching…" : "Nothing matches."}</Text>
                 </div>
               ) : null
             ) : (
@@ -324,12 +334,15 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                 );
               })
             )}
-            {actionsOf === null && found.note !== undefined ? (
-              <div className={s.empty} role="status">
-                <Text tone="quiet">{found.note}</Text>
-              </div>
-            ) : null}
           </div>
+          {/* Under the list, not at its end: said however many rows there are. */}
+          {actionsOf === null
+            ? notes.map((note) => (
+                <div key={note} className={rows.length === 0 ? s.empty : s.note} role="status">
+                  <Text tone="quiet" size={rows.length === 0 ? "md" : "sm"}>{note}</Text>
+                </div>
+              ))
+            : null}
 
           <div className={s.footer}>
             <Text size="xs" tone="quiet">

@@ -21,7 +21,6 @@ import { type Route, type Socket, type SocketHandler, upgrade } from "../http/ro
 import { hubId } from "../link/server.ts";
 import { getOn } from "../people/store.ts";
 import {
-  countEnabled,
   getPersonalComputer,
   revokePersonalComputer,
   touchPersonalComputerSeen,
@@ -429,7 +428,6 @@ export class PersonalComputerLink {
           const revoked = revokePersonalComputer(this.hub.db.conn, computerId, this.hub.clock.now());
           this.disconnectRevoked(computerId, "personal computer turned off by owner");
           if (revoked) {
-            if (countEnabled(this.hub.db.conn) === 0) runtimeHooks(this.hub).notifyPresenceChanged(false);
             emitPersonalComputerChanged(
               this.hub,
               { personId, computerId, change: "disabled" },

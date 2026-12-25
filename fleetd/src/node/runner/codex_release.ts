@@ -7,7 +7,7 @@
 // binary as `bin/codex` in npm's `@openai/codex@<TESTED>-<platform>`). Moving the pin moves all of them together.
 
 /** The Codex fleetd was tested with, and installs (what a box pins). `codex --version` prints `codex-cli <TESTED>`. */
-export const TESTED = "0.179.0";
+export const TESTED = "0.180.0";
 /** Its release's tag on github.com/openai/codex. */
 export const TAG = `rust-v${TESTED}`;
 
@@ -30,32 +30,32 @@ export const RELEASE = {
   member: (triple: string) => `codex-${triple}`,
   /** sha256 of each archive. */
   sha256: {
-    "x86_64-unknown-linux-musl": "8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74",
-    "aarch64-unknown-linux-musl": "822d7addc8c196cb61a6e34a6f5f95bbd8a60932c348784e70d6535582097a04",
-    "x86_64-apple-darwin": "f5fc19594f8154963cb3f38eb9fd1f98c2f5288a6c7f2b3a6ae5b76aab0011ff",
-    "aarch64-apple-darwin": "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60",
+    "x86_64-unknown-linux-musl": "5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008",
+    "aarch64-unknown-linux-musl": "4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c",
+    "x86_64-apple-darwin": "5254d568880ea6a8d255db68bd43d8e31e92a99e8b48514e23c5f3229a8beb9b",
+    "aarch64-apple-darwin": "831d567bcae971710c6f8ea876dc25c386d25b1f4c9149fad421e506ab5ade8a",
   } as Readonly<Record<string, string>>,
   /** sha256 of the binary each archive unpacks: what an installed copy is checked against. */
   binarySha256: {
-    "x86_64-unknown-linux-musl": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
-    "aarch64-unknown-linux-musl": "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac",
-    "x86_64-apple-darwin": "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b",
-    "aarch64-apple-darwin": "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
+    "x86_64-unknown-linux-musl": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
+    "aarch64-unknown-linux-musl": "d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e",
+    "x86_64-apple-darwin": "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa",
+    "aarch64-apple-darwin": "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c",
   } as Readonly<Record<string, string>>,
   codeModeHost: {
     url: (triple: string) => `https://github.com/openai/codex/releases/download/${TAG}/codex-code-mode-host-${triple}.tar.gz`,
     member: (triple: string) => `codex-code-mode-host-${triple}`,
     sha256: {
-      "x86_64-unknown-linux-musl": "38d6eed0a9bd7c7aad9d038c9a9c3bad36edf669b9523aec4723abef11b3763a",
-      "aarch64-unknown-linux-musl": "7dd644f82480a0b45ea7e0591b2a5153d3052d8493d952ef2dbd4d8562b20d35",
-      "x86_64-apple-darwin": "3efffce96a5bfdea532ded936b0d626e82b999a6f51a9dd13e6cc7d8a5b6763d",
-      "aarch64-apple-darwin": "46ae079ac2362fe08aa1d9b54fc14e72c90f7986a7933665a67f1b1f963b7839",
+      "x86_64-unknown-linux-musl": "2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98",
+      "aarch64-unknown-linux-musl": "e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b92590e8",
+      "x86_64-apple-darwin": "f9e52f39d3da0b3c915eeb908d3e9303f2a4212d2df35ce7cdc9a3e075a0e6b6",
+      "aarch64-apple-darwin": "b8dc20675bfee798e749282fdafda71fb7a8c0344c827e17ae51b522b97ce602",
     } as Readonly<Record<string, string>>,
     binarySha256: {
-      "x86_64-unknown-linux-musl": "f7d8d2508f4c757b712ba736579b95d3249b602245136760cd95770cd21d9fec",
-      "aarch64-unknown-linux-musl": "daaa67b565c1e8480b94f6f23565c1d7e4cb349f11cb8f63fff37f8cee8e6e84",
-      "x86_64-apple-darwin": "f8f8c538e8313af9db7c3957c24e0944ba393f961e011e61db2f7f8338d9bf0e",
-      "aarch64-apple-darwin": "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf",
+      "x86_64-unknown-linux-musl": "9bfdaf2e6b076332cef23bc463e7546688400a5cb2ea9ccce45d31c0be907012",
+      "aarch64-unknown-linux-musl": "5b04ca9d454276596cfe9eae0b86122f6ce48cf999162dd72de374df59745773",
+      "x86_64-apple-darwin": "bb3f80ed65793296411add88f6a63786db9e0f8032cf254c5351b68b69edbeac",
+      "aarch64-apple-darwin": "00038cc642d3e9ffe1d0418f984aa3c2947639db734116958d767293149fecad",
     } as Readonly<Record<string, string>>,
   },
 } as const;

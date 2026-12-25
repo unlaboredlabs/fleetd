@@ -8,6 +8,7 @@
 //  - Clears immediately when the run ends, Stop is clicked, the switch turns off, or the child crashes/exits.
 import type { Menu, MenuItemConstructorOptions, Tray } from "electron";
 import type { HubId } from "../shared/hubs";
+import { personalComputerMenuBarTitle } from "../shared/macPersonalScreen";
 import { truncateCommand, type PersonalComputerActive, type PersonalComputerRun } from "../shared/personalComputer";
 
 export interface TrayLike {
@@ -35,6 +36,11 @@ export interface PersonalComputerTrayState {
 /** A menu's label shows a lone `&` as nothing: it marks the next letter as a shortcut. */
 const menuText = (text: string): string => text.replaceAll("&", "&&");
 
+const runHeadline = (run: PersonalComputerRun): string =>
+  run.inputMode === "pointer_keys"
+    ? `${run.bot} is using your pointer and keyboard`
+    : `${run.bot} is using this computer`;
+
 /** Builds the native menu entries shown in the macOS menu bar or Linux system tray while a bot is active. */
 export function buildTrayTemplate(
   runs: readonly PersonalComputerRun[],
@@ -43,7 +49,7 @@ export function buildTrayTemplate(
   const items: MenuItemConstructorOptions[] = [];
   for (const [i, run] of runs.entries()) {
     if (i > 0) items.push({ type: "separator" });
-    items.push({ label: menuText(`${run.bot} is using this computer`), enabled: false });
+    items.push({ label: menuText(runHeadline(run)), enabled: false });
     items.push({ label: menuText(truncateCommand(run.command, 52)), enabled: false });
     items.push({
       label: runs.length > 1 ? menuText(`Stop ${run.bot}`) : "Stop",
@@ -79,21 +85,24 @@ export class PersonalComputerTray {
   /** Updates the tray to match currently running commands; removes it immediately when idle. */
   update(active: PersonalComputerActive): void {
     const runs = active.runs;
-    const primary = runs[0];
+    const primary = runs.find((run) => run.inputMode === "pointer_keys") ?? runs[0];
     if (primary === undefined) {
       this.#clear();
       return;
     }
+    const baseTitle = personalComputerMenuBarTitle(primary.bot, primary.inputMode ?? "command");
     const title =
       this.#deps.platform === "darwin"
         ? runs.length > 1
-          ? ` ${primary.bot} +${String(runs.length - 1)}`
-          : ` ${primary.bot}`
+          ? `${baseTitle} +${String(runs.length - 1)}`
+          : baseTitle
         : "";
     const tooltip =
       runs.length > 1
-        ? `${primary.bot} and ${String(runs.length - 1)} more using this computer`
-        : `${primary.bot} is using this computer — ${truncateCommand(primary.command, 60)}`;
+        ? primary.inputMode === "pointer_keys"
+          ? `${primary.bot} is using your pointer and keyboard (+${String(runs.length - 1)} more)`
+          : `${primary.bot} and ${String(runs.length - 1)} more using this computer`
+        : `${runHeadline(primary)} — ${truncateCommand(primary.command, 60)}`;
     const template = buildTrayTemplate(runs, {
       stop: (hub, runId) => void this.#deps.stop(hub, runId),
       openSettings: () => this.#deps.openSettings(),

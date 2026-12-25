@@ -8,7 +8,7 @@ import { processPlace } from "../../src/node/place/process.ts";
 import { exchange, OFFLINE, PRIVATE_GIT, type BenchConfig } from "../../src/node/sessions/bench.ts";
 import { type SessionConfig, SessionService } from "../../src/node/sessions/index.ts";
 import { git } from "../../src/node/worktree/index.ts";
-import { tempHome } from "../helpers.ts";
+import { refusal, tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
@@ -101,8 +101,8 @@ test("offline Bench isolates reviews and starts a fresh protected host per wake 
   mkdirSync(join(root, ".fleetd"), { recursive: true });
   writeFileSync(join(root, path), "version: 1\n");
   expect(await ok("read_file", { projectId, path })).toEqual({ kind: "file", contents: "version: 1\n" });
-  await expect(ok("read_file", { projectId, path: ".git/config" })).rejects.toThrow("offline Bench");
-  await expect(ok("default_branch", { projectId: "other" })).rejects.toThrow("offline Bench");
+  expect(await refusal(ok("read_file", { projectId, path: ".git/config" }))).toThrow("offline Bench");
+  expect(await refusal(ok("default_branch", { projectId: "other" }))).toThrow("offline Bench");
   expect(await ok("default_branch", { projectId })).toEqual({ kind: "default_branch", branch: "main" });
   await ok("launch", protectedLaunch);
   await done();
@@ -280,7 +280,7 @@ test("offline Bench disposes a kept checkout exactly once, including at shutdown
   await ok("launch", protectedLaunch);
   await done();
   writeFileSync(join(path, "dirty.txt"), "keep this");
-  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow("uncommitted changes");
+  expect(await refusal(ok("stop", { sessionId: "writer", removeWorktree: true }))).toThrow("uncommitted changes");
   await service.shutdown();
   expect(events.filter(event => event.event === "retained")).toHaveLength(1);
 });
@@ -288,14 +288,14 @@ test("offline Bench disposes a kept checkout exactly once, including at shutdown
 test("offline Bench can shut down after a refused pre-commit verification", async () => {
   const { ok, qa, events, service } = await protectedFixture(true);
   qa.verify = async () => ({ ok: false });
-  await expect(ok("launch", protectedLaunch)).rejects.toThrow("verification refused");
+  expect(await refusal(ok("launch", protectedLaunch))).toThrow("verification refused");
   await service.shutdown();
   expect(events.filter(event => event.event === "retained")).toHaveLength(1);
 });
 
 test("offline Bench refuses even an apparent Codex completion without the protected post-send witness", async () => {
   const { ok, service, requests } = await protectedFixture(false);
-  await expect(ok("launch", protectedLaunch)).rejects.toThrow("turn acceptance");
+  expect(await refusal(ok("launch", protectedLaunch))).toThrow("turn acceptance");
   expect(requests).toHaveLength(1);
   expect(service.store.session("writer")?.local.bench?.ready).not.toBe(true);
 });
@@ -310,9 +310,9 @@ test("private Git hands off the distinct protected profile", async () => {
 
 test("offline Bench never falls back to ordinary projects, setup, or non-Codex hosts", async () => {
   const { ok, hosts, root } = await protectedFixture(true);
-  await expect(ok("project_upsert", { projectId: "other", workspaceRoot: root, title: "other" })).rejects.toThrow("offline Bench");
-  await expect(ok("launch", { ...launch, setup })).rejects.toThrow("staged project");
-  await expect(ok("launch", launch)).rejects.toThrow("supports only assigned Codex");
+  expect(await refusal(ok("project_upsert", { projectId: "other", workspaceRoot: root, title: "other" }))).toThrow("offline Bench");
+  expect(await refusal(ok("launch", { ...launch, setup }))).toThrow("staged project");
+  expect(await refusal(ok("launch", launch))).toThrow("supports only assigned Codex");
   expect(hosts).toEqual([]);
 });
 
@@ -322,7 +322,7 @@ test("the pre-commit intent survives a refusal; incomplete and mismatched approv
   for (const [index, reply] of [{ ok: false }, { head: "b".repeat(40) }, { gitlinksUnchanged: false }, { treeDigest: "" }].entries()) {
     const sessionId = `writer-${index}`;
     qa.verify = async event => ({ ...approved(event), ...reply });
-    await expect(ok("launch", { ...launch, sessionId, setup, workspace: { ...workspace, branch: sessionId } })).rejects.toThrow("verification refused");
+    expect(await refusal(ok("launch", { ...launch, sessionId, setup, workspace: { ...workspace, branch: sessionId } }))).toThrow("verification refused");
     const records = events.filter(event => event.sessionId === sessionId);
     expect(records.map(event => event.event)).toEqual(["intent", "check", "failed", "retained"]);
     expect(records[0]).toMatchObject({ trialId: "trial", repoId: "repo", runId: "first", ...task });
@@ -332,7 +332,7 @@ test("the pre-commit intent survives a refusal; incomplete and mismatched approv
     await ok("stop", { sessionId, removeWorktree: true });
     expect(events.at(-1)).toMatchObject({ event: "removed", generation: records[0]!.generation });
   }
-  await expect(ok("launch", { ...launch, workspace: { ...workspace, branch: "invalid branch" } })).rejects.toThrow();
+  expect(await refusal(ok("launch", { ...launch, workspace: { ...workspace, branch: "invalid branch" } }))).toThrow();
   expect(events.slice(-2).map(event => event.event)).toEqual(["intent", "failed"]);
 });
 
@@ -345,10 +345,10 @@ test("exclusive pre-dispatch hold can be aborted before session commit", async (
   const starting = ok("launch", first);
   await entered.promise;
   expect(events[1]?.request).toMatchObject({ path: root, taskId: null, attempt: null, parentTaskId: null });
-  await expect(ok("launch", { ...first, sessionId: "other" })).rejects.toThrow("in progress");
+  expect(await refusal(ok("launch", { ...first, sessionId: "other" }))).toThrow("in progress");
   await ok("interrupt", { sessionId: "writer", runId: "first" });
   release.resolve();
-  await expect(starting).rejects.toThrow();
+  expect(await refusal(starting)).toThrow();
   expect(events.at(-1)?.event).toBe("aborted");
   expect(service.store.session("writer")).toBeUndefined();
 });
@@ -357,14 +357,14 @@ test("no intent acknowledgment means no checkout; a stale acknowledgment cannot 
   const { bench, qa, service, ok, path } = await fixture();
   const journal = bench.exchange;
   bench.exchange = async () => ({});
-  await expect(ok("launch", launch)).rejects.toThrow("journal refused");
+  expect(await refusal(ok("launch", launch))).toThrow("journal refused");
   expect(existsSync(path)).toBe(false);
   bench.exchange = journal;
   qa.verify = async event => {
     await git(path, ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "moved"]);
     return approved(event);
   };
-  await expect(ok("launch", { ...launch, setup })).rejects.toThrow("verification refused");
+  expect(await refusal(ok("launch", { ...launch, setup }))).toThrow("verification refused");
   expect(existsSync(join(path, "setup-ran"))).toBe(false);
   expect(service.store.session("writer")).toBeUndefined();
 });
@@ -376,9 +376,9 @@ test("a silent verifier times out and never releases setup", async () => {
   await new Promise<void>(resolve => server.listen(socket, resolve));
   try {
     qa.verify = event => exchange(event, socket, 20);
-    await expect(ok("launch", { ...launch, setup })).rejects.toThrow("timed out");
-    await expect(ok("launch", launch)).rejects.toThrow("verification already in progress");
-    await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow("in use");
+    expect(await refusal(ok("launch", { ...launch, setup }))).toThrow("timed out");
+    expect(await refusal(ok("launch", launch))).toThrow("verification already in progress");
+    expect(await refusal(ok("stop", { sessionId: "writer", removeWorktree: true }))).toThrow("in use");
     expect(events.at(-1)?.event).toBe("failed");
     expect(existsSync(join(path, "setup-ran"))).toBe(false);
   } finally { server.close(); }
@@ -395,7 +395,7 @@ test("duplicate sends share the refusal and preview restart cannot bypass pendin
   const first = call("send", send);
   await entered.promise;
   const retry = call("send", send);
-  await expect(ok("preview_serve", { thread: "writer", port: 59439, command: "touch preview-test", start: true })).rejects.toThrow("Bench previews");
+  expect(await refusal(ok("preview_serve", { thread: "writer", port: 59439, command: "touch preview-test", start: true }))).toThrow("Bench previews");
   release.resolve();
   for (const reply of await Promise.all([first, retry])) expect(reply.result).toMatchObject({ err: { message: "Bench verification refused" } });
   expect(reasons()).toEqual(["fresh", "handoff", "reuse"]);
@@ -406,7 +406,7 @@ test("a failed ready receipt stops the newly started host", async () => {
   const { service, bench, ok, events } = await fixture();
   const journal = bench.exchange;
   bench.exchange = async event => event.event === "ready" ? { ok: false } : journal(event);
-  await expect(ok("launch", launch)).rejects.toThrow("journal refused");
+  expect(await refusal(ok("launch", launch))).toThrow("journal refused");
   expect(service.places()).toEqual({});
   expect(events.at(-1)?.event).toBe("failed");
 });
@@ -475,8 +475,8 @@ test("setup follows approval; handoff is a second veto before the host starts", 
     expect(existsSync(join(path, "setup-ran"))).toBe(handoff);
     return handoff ? { ok: false } : approved(event);
   };
-  await expect(ok("launch", { ...launch, setup })).rejects.toThrow();
-  await expect(ok("launch", { ...launch, setup })).rejects.toThrow("did not reach handoff");
+  expect(await refusal(ok("launch", { ...launch, setup }))).toThrow();
+  expect(await refusal(ok("launch", { ...launch, setup }))).toThrow("did not reach handoff");
   expect(reasons()).toEqual(["fresh", "handoff"]);
   expect(events.at(-1)?.event).toBe("failed");
   expect(service.places()).toEqual({});
@@ -492,7 +492,7 @@ test("live reuse and takeover recheck the same generation and preserve edits", a
   await done();
   expect(events.find(event => event.event === "ready" && event.runId === "again")).toMatchObject({ ...task, attempt: 2 });
   qa.verify = async event => event.request?.reason === "handoff" ? { ok: false } : approved(event);
-  await expect(ok("send", { sessionId: "writer", runId: "refused", text: "blocked" })).rejects.toThrow("verification refused");
+  expect(await refusal(ok("send", { sessionId: "writer", runId: "refused", text: "blocked" }))).toThrow("verification refused");
   expect(service.store.session("writer")?.summary.latestRun?.status).toBe("failed");
   await ok("stop", { sessionId: "writer" });
   qa.verify = async event => approved(event);
@@ -512,7 +512,7 @@ test("confirmed removal and restore have different generations; restore refusal 
   expect(events.at(-1)?.event).toBe("removed");
   expect(existsSync(path)).toBe(false);
   qa.verify = async () => ({ ok: false });
-  await expect(ok("send", { sessionId: "writer", runId: "restore", text: "again" })).rejects.toThrow("verification refused");
+  expect(await refusal(ok("send", { sessionId: "writer", runId: "restore", text: "again" }))).toThrow("verification refused");
   expect(reasons().at(-1)).toBe("restore");
   expect(events.at(-1)?.generation).not.toBe(events[0]?.generation);
   expect(existsSync(join(path, "setup-ran"))).toBe(false);
@@ -524,16 +524,16 @@ test("a refused gitlink checkout remains owned for safe cleanup and verified ret
   await git(root, ["update-index", "--add", "--cacheinfo", `160000,${head},dependency`]);
   await git(root, ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "dependency"]);
   qa.verify = async () => ({ ok: false });
-  await expect(ok("launch", launch)).rejects.toThrow("verification refused");
+  expect(await refusal(ok("launch", launch))).toThrow("verification refused");
   expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });
-  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow();
+  expect(await refusal(ok("stop", { sessionId: "writer", removeWorktree: true }))).toThrow();
   expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });
   qa.verify = async event => approved(event);
   await ok("launch", launch);
   await done();
   expect(reasons()).toEqual(["fresh", "reuse", "handoff"]);
   expect(new Set(events.map(event => event.generation)).size).toBe(1);
-  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow();
+  expect(await refusal(ok("stop", { sessionId: "writer", removeWorktree: true }))).toThrow();
   expect(existsSync(path)).toBe(true);
   expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });
 });

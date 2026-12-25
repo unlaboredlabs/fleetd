@@ -365,6 +365,65 @@ fn a_choice_that_is_off_shows_the_chosen_one_and_takes_no_press() {
     assert!(rt.elements().iter().all(|e| !e.focused));
 }
 
+/// A choice of a page that has read which one is chosen, or not yet; and what was picked.
+#[derive(Default)]
+struct Read {
+    chosen: Option<u8>,
+    picked: Vec<u8>,
+}
+
+fn reading() -> Runtime<Read> {
+    let view = |s: &Read, cx: &mut rune::Cx<Read>| {
+        let all = [(1, "One"), (2, "Two"), (3, "Three")];
+        let pick = |s: &mut Read, to| {
+            s.chosen = Some(to);
+            s.picked.push(to);
+        };
+        let now = s.chosen.unwrap_or(0);
+        let choice = parts::choice_if(cx, "pick", "Pick", &all, now, s.chosen.is_some(), pick);
+        let held = rune::el().key("held").size(1.0, 1.0).focusable(true);
+        rune::col().child(held).child(rune::col().key("card").child(choice))
+    };
+    let mut rt = Runtime::new(Read::default(), view, (400.0, 100.0), Env::new(false, 1.0));
+    rt.frame(0.1);
+    rt.update(|_, tx| tx.focus("held", false));
+    rt.frame(0.1);
+    rt.update(|_, tx| tx.focus_when_shown("card", true));
+    rt.frame(0.1);
+    rt
+}
+
+fn has(rt: &Runtime<Read>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(key))
+}
+
+fn key(rt: &mut Runtime<Read>, key: Key) {
+    rt.key(KeyEvent { key, mods: Default::default() });
+    rt.frame(0.1);
+}
+
+#[test]
+fn what_the_search_found_has_the_keyboard_once_it_is_read_and_an_arrow_picks_once() {
+    let mut rt = reading();
+    assert!(has(&rt, "held"));
+    rt.update(|s, _| s.chosen = Some(2));
+    rt.frame(0.1);
+    assert!(has(&rt, "pick.Two"));
+    assert!(rt.state.picked.is_empty(), "the keyboard's coming picks nothing");
+    key(&mut rt, Key::Right);
+    assert!(has(&rt, "pick.Three"));
+    assert_eq!(rt.state.picked, [3]);
+}
+
+#[test]
+fn what_the_search_found_takes_no_keyboard_from_who_went_on() {
+    let mut rt = reading();
+    key(&mut rt, Key::Text("a".into()));
+    rt.update(|s, _| s.chosen = Some(2));
+    rt.frame(0.1);
+    assert!(has(&rt, "held"));
+}
+
 #[test]
 fn an_update_shows_only_while_it_has_something_to_say() {
     use crate::screens::updates::Step;

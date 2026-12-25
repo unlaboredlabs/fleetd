@@ -188,10 +188,8 @@ wire! {
         note "lastError": Option<String>,
     }
     Changes = "ChangesListOutput" { changes "changes": Vec<Change> }
-    Agent = "AgentRow" { id "laneId": String, title "title": String, role "role": String, status "status": String, model "modelName": Option<String>, pr "pr": Option<Pull> }
     /// Which one: its repo as the hub names it, and its number there.
     Pull = "PrRef" { repo "repo": String, number "number": u32 }
-    Agents = "AgentsListOutput" { agents "agents": Vec<Agent> }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +276,6 @@ pub enum Read {
     Train(BotId),
     One(Pull),
     /// The agents of a bot at work on it.
-    Agents(BotId, Pull),
     /// Its files from this one on.
     Files(Pull, u32),
     /// A page of a file's diff, from this line on.
@@ -309,6 +306,8 @@ pub enum Ask {
     Watch(Option<BotId>),
     /// This one is on show in its bot, with its changes or without, or none is. The same goes for it.
     Open(Option<(BotId, Pull)>, bool),
+    /// These show as cards elsewhere: each is read now unless it was among them, and again when one of them moved.
+    Cards(Vec<Pull>),
     Read(Read),
     Act(Pull, Act),
 }
@@ -321,7 +320,6 @@ pub enum Heard {
     List(BotId, Option<String>, Answer<List>),
     Train(BotId, Answer<Vec<Change>>),
     One(Pull, Answer<Box<One>>),
-    Agents(Pull, Answer<Vec<Agent>>),
     Files(Pull, u32, Answer<Files>),
     Diff(Pull, String, u32, Answer<Diff>),
     /// The person's act went through, or why it didn't.
@@ -346,6 +344,7 @@ struct Moved {
     list: bool,
     one: bool,
     changes: bool,
+    cards: bool,
 }
 
 /// A bot's train while it is read: how many of its states are still to come, and what the others said.
@@ -361,6 +360,7 @@ pub struct Area {
     list: Option<BotId>,
     open: Option<(BotId, Pull)>,
     changes: bool,
+    cards: Vec<Pull>,
     moved: Moved,
     resting: bool,
     /// On their way, and whether each was wanted again meanwhile.
@@ -411,10 +411,6 @@ impl Area {
                 return;
             }
             Read::One(pull) => ("pr_get", of(pull)),
-            Read::Agents(bot, _) => (
-                "agents_list",
-                Obj::new().raw("projectRef", &id_json(bot)),
-            ),
             Read::Files(pull, from) => {
                 let from = (*from > 0).then_some(*from);
                 (
@@ -449,11 +445,18 @@ impl Area {
                 self.read(desk, Read::Train(bot), again);
             }
         }
-        if let Some((bot, pull)) = self.open.clone().filter(|_| moved.one) {
+        if let Some((_, pull)) = self.open.clone().filter(|_| moved.one) {
             self.read(desk, Read::One(pull.clone()), again);
-            self.read(desk, Read::Agents(bot, pull.clone()), again);
             if self.changes && moved.changes {
                 self.read(desk, Read::Files(pull, 0), again);
+            }
+        }
+        if moved.cards {
+            for pull in self.cards.clone() {
+                let open = moved.one && self.open.as_ref().is_some_and(|o| o.1 == pull);
+                if !open {
+                    self.read(desk, Read::One(pull), again);
+                }
             }
         }
     }
@@ -474,6 +477,7 @@ const ALL: Moved = Moved {
     list: true,
     one: true,
     changes: true,
+    cards: true,
 };
 
 impl super::Area for Area {
@@ -485,7 +489,7 @@ impl super::Area for Area {
         match ask {
             Ask::Watch(bot) => {
                 self.list = bot;
-                self.show(desk, Moved { one: false, ..ALL }, false);
+                self.show(desk, Moved { one: false, cards: false, ..ALL }, false);
             }
             Ask::Open(open, changes) => {
                 let more = self.open == open && changes && !self.changes;
@@ -497,8 +501,16 @@ impl super::Area for Area {
                         let files = Read::Files(pull.clone(), 0);
                         self.read(desk, files, false);
                     }
-                    Some(_) if !same => self.show(desk, Moved { list: false, ..ALL }, false),
+                    Some(_) if !same => self.show(desk, Moved { list: false, cards: false, ..ALL }, false),
                     _ => {}
+                }
+            }
+            Ask::Cards(cards) => {
+                let had = std::mem::replace(&mut self.cards, cards);
+                for pull in self.cards.clone() {
+                    if !had.contains(&pull) {
+                        self.read(desk, Read::One(pull), false);
+                    }
                 }
             }
             Ask::Read(read) => self.read(desk, read, false),
@@ -537,16 +549,6 @@ impl super::Area for Area {
                 let heard = match read.clone() {
                     Read::List(bot, next) => Heard::List(bot, next, take(answer)),
                     Read::One(pull) => Heard::One(pull, take(answer).map(Box::new)),
-                    Read::Agents(_, pull) => {
-                        let mut out = take::<Agents>(answer).map(|all| all.agents);
-                        if let Ok(all) = &mut out {
-                            let over = |a: &Agent| {
-                                matches!(a.status.as_str(), "done" | "failed" | "cancelled")
-                            };
-                            all.retain(|a| a.pr.as_ref() == Some(&pull) && !over(a));
-                        }
-                        Heard::Agents(pull, out)
-                    }
                     Read::Files(pull, from) => Heard::Files(pull, from, take(answer)),
                     Read::Diff(pull, path, from) => Heard::Diff(pull, path, from, take(answer)),
                     // Each of its states has a tag of its own.
@@ -578,9 +580,13 @@ impl super::Area for Area {
             }
             Tag::Act(pull, act) => {
                 let out = answer.map(drop).map_err(|e| words(&e));
-                desk.say(Heard::Did(pull, act, out));
+                desk.say(Heard::Did(pull.clone(), act, out));
                 // What it did shows at once, or what is true instead.
-                self.show(desk, Moved { changes: false, ..ALL }, true);
+                let on = Moved { changes: false, cards: false, ..ALL };
+                self.show(desk, on, true);
+                if self.cards.contains(&pull) && self.open.as_ref().is_none_or(|o| o.1 != pull) {
+                    self.read(desk, Read::One(pull), true);
+                }
             }
             Tag::Rested => {}
         }
@@ -596,6 +602,8 @@ impl super::Area for Area {
         self.moved.list |= self.list.as_ref().is_some_and(here);
         self.moved.one |= self.open.as_ref().is_some_and(|o| here(&o.0));
         self.moved.changes |= pull && (self.moved.list || self.moved.one);
+        // Agents say something all the time; a card shows none of it.
+        self.moved.cards |= (pull || review) && !self.cards.is_empty();
         self.stir(desk);
     }
 
@@ -659,7 +667,6 @@ fn words(e: &CallError) -> String {
 
 /// The hub's calls made here; tests/schema.rs knows them.
 pub const CALLS: &[&str] = &[
-    "agents_list",
     "changes_list",
     "pr_diff",
     "pr_files",
@@ -678,7 +685,6 @@ pub fn shapes() -> Vec<Shape> {
         Files::shape(),
         Diff::shape(),
         Changes::shape(),
-        Agents::shape(),
     ]
 }
 

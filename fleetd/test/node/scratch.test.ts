@@ -105,7 +105,7 @@ test("startup claims a pre-upgrade Bun cache even after the last worktree is gon
     await kit.service.housekeep();
     expect(kit.service.storage.entry(cache)?.kind).toBe("bun-cache");
     expect(kit.service.storage.entry(unknown)).toBeNull();
-    await kit.service.storage.pruneBunCaches(() => false, 1);
+    await kit.service.storage.pruneBunCaches(async () => false, 1);
     expect(existsSync(cache)).toBe(false);
   } finally {
     mounted.mockRestore();

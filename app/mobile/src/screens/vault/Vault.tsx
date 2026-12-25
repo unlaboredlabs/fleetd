@@ -11,6 +11,7 @@ import { ActionSheetIOS, ActivityIndicator, Alert, Platform, Pressable, RefreshC
 import { shallowEqual, useHubSelect, useSession } from "../../hubContext";
 import { refOf } from "../../store";
 import { shape, space, type, useTheme } from "../../theme";
+import { searchColors } from "../../ui/searchColors";
 import { haptics } from "../../ui/haptics";
 import { HoldMenu } from "../../ui/HoldMenu";
 import type { MenuItem } from "../../ui/Menu";
@@ -75,7 +76,7 @@ export function Vault() {
         onChangeText: (e) => setQuery(e.nativeEvent.text),
         onCancelButtonPress: () => setQuery(""),
         onFocus: swipes.close,
-        tintColor: t.accent,
+        ...searchColors(t),
       },
       ...(Platform.OS === "ios"
         ? {
@@ -118,7 +119,7 @@ export function Vault() {
           }),
     });
     // `add` and `importFrom` read only `key` and `navigation`.
-  }, [navigation, t.accent, live, key, swipes.close]);
+  }, [navigation, t, live, key, swipes.close]);
 
   const setAsideOf = (item: VaultItemSummary) => list.value?.ok === true && list.value.value.setAside.some((i) => i.itemId === item.itemId);
   const remove = (item: VaultItemSummary) =>

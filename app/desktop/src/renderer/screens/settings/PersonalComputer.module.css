@@ -13,6 +13,23 @@
   min-width: 0;
 }
 
+.activeBar[data-input-mode="pointer_keys"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--inset));
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--group-edge));
+}
+
+.indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--quiet);
+}
+
+.activeBar[data-input-mode="pointer_keys"] .indicator {
+  color: var(--warning);
+}
+
 .dot {
   width: 7px;
   height: 7px;
@@ -20,6 +37,24 @@
   background: var(--success);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 16%, transparent);
   flex: none;
+}
+
+.macPermissionsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-2) 0;
+  padding: 10px 12px;
+  border: 1px solid var(--group-edge);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+  min-width: 0;
+}
+
+.macPermissionsText {
+  flex: 1;
+  min-width: 0;
 }
 
 .activeRuns {

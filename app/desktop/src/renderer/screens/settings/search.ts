@@ -100,7 +100,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hubs.account.delete", label: "Delete account", tab: "accounts", keywords: ["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"] },
   { key: "hubs.add", label: "Add a workspace", tab: "accounts", keywords: ["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"] },
   { key: "devices", label: PAGE_LABEL.devices, tab: "accounts", keywords: ["devices", "phone", "signed in", "keys"] },
-  { key: "devices.pair", label: "Pair a phone", tab: "accounts", keywords: ["phone", "iphone", "android", "mobile", "pair", "qr", "scan", "code"] },
+  { key: "devices.pair", label: "Open on your phone", tab: "accounts", keywords: ["phone", "iphone", "android", "mobile", "pair", "qr", "scan", "code"] },
   page("projects", ["bot settings", "all bots", "repo", "repository"]),
   page("rules", ["bot rules", "access", "permissions"]),
   { key: "projects.picture", label: "Bot icon", tab: "projects", keywords: ["avatar", "photo", "image", "picture", "face"] },

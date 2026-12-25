@@ -1,15 +1,13 @@
-// The first ring's self-check (D701), run by first-ring.yml after each edge build: a throwaway workspace and node on a
-// GitHub runner (first-ring.sh sets them up from the build everyone may run) update themselves to the newest build the
+// The first ring's self-check (D701), run by first-ring.yml after each Edge run: a throwaway workspace and node on a
+// GitHub runner (first-ring.sh sets them up from the build everyone may run) update themselves to a listed build the
 // way every workspace does (`hub_update`), and the build passes (`rollout.yml action=pass`) once the workspace came up
 // healthy on it and passed its self-check, and its node took it too. Nothing here is a machine of ours: no build waits
-// on one that is off. A build that fails stays held, and the next build is checked by its own run. Run with bun from the
-// repo root:
+// on one that is off. A build that fails stays held. Run with bun from the repo root:
 //
-//   first-ring.ts plan <rollout.json> [build]
-//       the build to check (the one named, else the newest listed that isn't halted or pulled; nothing when that one
-//       already passed, unless FIRST_RING_DRY_RUN=1, a pull request's or a drill's run) and the build the workspace
-//       starts on (the newest older one that passed the first ring and still may be run), as `key=value` lines for
-//       $GITHUB_OUTPUT
+//   first-ring.ts plan <rollout.json> <failed steps> [build]
+//       the builds to check (`plan`; the one named alone, or with FIRST_RING_DRY_RUN=1, a pull request's or a drill's
+//       run, the newest alone), each with the build its workspace starts on, as `checks=<JSON list>` for $GITHUB_OUTPUT.
+//       <failed steps> is a file of the last day's failed runs' failed steps, one name a line
 //   first-ring.ts check <workspace url> <key file> <version>
 //       starts the workspace's update with an Admin key, follows it to its end across the restart, and exits 0 when it
 //       passed (`judge`); what it found goes to $GITHUB_STEP_SUMMARY too
@@ -26,42 +24,50 @@ const POLL_MS = 1_000;
 
 const usable = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
 
-export type Plan =
-  | { kind: "check"; build: RolloutBuild; from: RolloutBuild }
-  | { kind: "none"; why: string };
+/** How long after its publish a build nobody has checked still gets its check by itself: what waits for one (a pin of
+ * the cloud on its commit) has long moved on by then. */
+export const CATCH_UP_MS = 24 * 3_600_000;
+/** The most builds one run checks; the next run takes the rest. */
+export const AT_ONCE = 5;
+
+/** One check: the build, and the one its workspace starts on, with that one's file and SHA-256. */
+export type Check = { build: string; version: string; from: string; from_asset: string; from_sha256: string };
+export type Plan = { checks: Check[]; why: string[] };
+
+/** The builds a check found bad, out of the last day's failed runs' failed steps (first-ring.yml names the step). A run
+ * that failed before or after it, or a dry run, says nothing about the build. */
+export const failedIn = (steps: string[]): Set<string> => new Set(steps.flatMap((s) => /^Update them to (\S+) and check$/.exec(s)?.[1] ?? []));
 
 /**
- * What a run checks in `r` (newest first): `named`, else the newest build anyone may take. A build already passed is
- * nothing to do unless `again` (a dry run checks the newest build all the same). It starts from the newest older build
- * that passed the first ring and may still be run, what most workspaces update from; else the newest older one at all.
+ * What a run checks in `r` (newest first): `named` alone; the newest alone for a dry run; else each build of the last
+ * day that may be taken and that no check has passed or failed yet, newest first. Not only the newest: a build whose
+ * own run ended badly, or that a newer one overtook, is out all the same, and the cloud's pin may be on it (0.9.851 on
+ * Dec 25). One that failed is checked again only by hand. Each starts from the newest older build that passed the first
+ * ring and may still be run, what most workspaces update from; else the newest older one at all.
  */
-export function plan(r: Rollout, named: string | undefined, again: boolean): Plan {
-  const build = named === undefined ? r.builds.find(usable) : r.builds.find((b) => b.build === named);
-  if (build === undefined) return { kind: "none", why: named === undefined ? "no listed build may be taken" : `${named} isn't in rollout.json` };
-  if (!usable(build)) return { kind: "none", why: `${build.build} is ${build.pulledAt !== undefined ? "pulled" : "halted"}` };
-  if (build.hubPassedAt !== undefined && !again) return { kind: "none", why: `${build.build} already passed the first ring's self-check` };
-  if (build.sha256[ASSET] === undefined) return { kind: "none", why: `${build.build} has no ${ASSET}` };
-  const older = r.builds.slice(r.builds.indexOf(build) + 1).filter((b) => usable(b) && b.sha256[ASSET] !== undefined);
-  const from = older.find((b) => b.passedAt !== undefined) ?? older[0];
-  if (from === undefined) return { kind: "none", why: `no build before ${build.build} to update from` };
-  return { kind: "check", build, from };
-}
-
-/** `plan` as $GITHUB_OUTPUT lines. */
-export function planLines(p: Plan): string {
-  if (p.kind === "none") return `check=false\nwhy=${p.why}\n`;
-  const pinned = (b: RolloutBuild) => `${ASSET}-${b.sha256[ASSET]!.slice(0, 16)}`;
-  return [
-    "check=true",
-    `build=${p.build.build}`,
-    `version=${p.build.version}`,
-    `commit=${p.build.commit}`,
-    `from=${p.from.build}`,
-    `from_version=${p.from.version}`,
-    `from_asset=${pinned(p.from)}`,
-    `from_sha256=${p.from.sha256[ASSET]}`,
-    "",
-  ].join("\n");
+export function plan(r: Rollout, how: { named?: string; dry?: boolean; failed?: Set<string>; now: number }): Plan {
+  const checks: Check[] = [];
+  const why: string[] = [];
+  const listed = r.builds.filter(usable);
+  const wanted =
+    how.named !== undefined
+      ? r.builds.filter((b) => b.build === how.named)
+      : how.dry
+        ? listed.slice(0, 1)
+        : listed.filter((b) => how.now - Date.parse(b.publishedAt) < CATCH_UP_MS);
+  if (wanted.length === 0) why.push(how.named !== undefined ? `${how.named} isn't in rollout.json` : "no build of the last day may be taken");
+  for (const b of wanted) {
+    const older = r.builds.slice(r.builds.indexOf(b) + 1).filter((o) => usable(o) && o.sha256[ASSET] !== undefined);
+    const from = older.find((o) => o.passedAt !== undefined) ?? older[0];
+    if (!usable(b)) why.push(`${b.build} is ${b.pulledAt !== undefined ? "pulled" : "halted"}`);
+    else if (b.hubPassedAt !== undefined && !how.dry) why.push(`${b.build} already passed the first ring's self-check`);
+    else if (how.named === undefined && how.failed?.has(b.build)) why.push(`${b.build} failed the first ring's self-check, and stays held`);
+    else if (b.sha256[ASSET] === undefined) why.push(`${b.build} has no ${ASSET}`);
+    else if (from === undefined) why.push(`no build before ${b.build} to update from`);
+    else if (checks.length === AT_ONCE) why.push(`${b.build} is left to the next run`);
+    else checks.push({ build: b.build, version: b.version, from: from.build, from_asset: `${ASSET}-${from.sha256[ASSET]!.slice(0, 16)}`, from_sha256: from.sha256[ASSET]! });
+  }
+  return { checks, why };
 }
 
 export type Judged = { pass: true; words: string } | { pass: false; words: string };
@@ -165,13 +171,19 @@ async function check(url: string, keyFile: string, version: string): Promise<num
 
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
-  if (command === "plan" && args[0] !== undefined) {
-    const p = plan(parseRollout(readFileSync(args[0], "utf8")), args[1] || undefined, process.env.FIRST_RING_DRY_RUN === "1");
-    process.stdout.write(planLines(p));
+  if (command === "plan" && args[0] !== undefined && args[1] !== undefined) {
+    const p = plan(parseRollout(readFileSync(args[0], "utf8")), {
+      named: args[2] || undefined,
+      dry: process.env.FIRST_RING_DRY_RUN === "1",
+      failed: failedIn(readFileSync(args[1], "utf8").split("\n")),
+      now: Date.now(),
+    });
+    for (const w of p.why) console.error(w);
+    process.stdout.write(`checks=${JSON.stringify(p.checks)}\n`);
   } else if (command === "check" && args.length === 3) {
     process.exit(await check(args[0]!, args[1]!, args[2]!));
   } else {
-    console.error("usage: first-ring.ts plan <rollout.json> [build] | check <workspace url> <key file> <version>");
+    console.error("usage: first-ring.ts plan <rollout.json> <failed steps> [build] | check <workspace url> <key file> <version>");
     process.exit(2);
   }
 }

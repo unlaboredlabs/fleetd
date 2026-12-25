@@ -12,12 +12,12 @@ import {
   personalComputerCall,
 } from "./calls.ts";
 import { personalComputerLinkArea, personalComputerLinkRoute } from "./link.ts";
-import { countEnabled, listEnabledForPerson, revokeAllForPerson } from "./store.ts";
+import { hasPersonalComputers, listEnabledForPerson, revokeAllForPerson } from "./store.ts";
 import { emitPersonalComputerChanged, setRuntimeHooks } from "./tools.ts";
 
 export { personalComputerTurnOwner } from "./auth.ts";
 export { personalComputerLinkArea, personalComputerLinkRoute } from "./link.ts";
-export { countEnabled, listAllEnabled, listEnabledForPerson } from "./store.ts";
+export { listAllEnabled, listEnabledForPerson } from "./store.ts";
 export { register } from "./tools.ts";
 
 function notifyNodes(hub: Hub, enabled: boolean): void {
@@ -70,7 +70,7 @@ export function forgetPersonPersonalComputers(hub: Hub, personId: string): void 
       "Disabled personal computer after person left workspace",
     );
   }
-  if (ids.length > 0 && countEnabled(hub.db.conn) === 0) {
+  if (!hasPersonalComputers(hub.db.conn)) {
     notifyNodes(hub, false);
   }
 }
@@ -100,9 +100,6 @@ export function disablePersonPersonalComputersForInvite(
   for (const computerId of ids) {
     pcLink.disconnectRevoked(computerId, closeReason);
     emitPersonalComputerChanged(hub, { personId: person.personId, computerId, change: "disabled" }, reason);
-  }
-  if (countEnabled(hub.db.conn) === 0) {
-    notifyNodes(hub, false);
   }
   return { count: ids.length, reason };
 }

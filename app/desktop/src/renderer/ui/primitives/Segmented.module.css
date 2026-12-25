@@ -45,6 +45,17 @@
   cursor: default;
 }
 
+/* Under a finger: tall enough to hit, the words on one line, and a second row where a phone is too narrow for one. */
+:root[data-touch] .segmented {
+  flex-wrap: wrap;
+}
+:root[data-touch] .segmented > .segment[aria-pressed] {
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
 /* High contrast (Windows' forced colours): the chosen segment's fill is dropped, so it draws in Highlight. */
 @media (forced-colors: active) {
   .segmented {

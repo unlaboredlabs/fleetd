@@ -143,3 +143,12 @@ export async function deflateBomb(mib: number): Promise<Buffer> {
   d.close();
   return Buffer.concat(parts);
 }
+
+/** How `promise` failed, for `expect(…).toThrow(…)`. The runner's own `rejects` holds the thread while it waits, and what
+ * a worker posts back (the node's database thread, src/node/sessions/disk.ts) doesn't arrive meanwhile. */
+export async function refusal(promise: Promise<unknown>): Promise<() => void> {
+  const [error] = await promise.then(() => [], (error: unknown) => [error]);
+  return () => {
+    if (error) throw error;
+  };
+}

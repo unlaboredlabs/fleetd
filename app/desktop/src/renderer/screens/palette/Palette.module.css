@@ -162,6 +162,12 @@
   padding: var(--space-4);
 }
 
+.note {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--hairline);
+}
+
 .footer {
   flex: none;
   display: flex;
@@ -171,6 +177,11 @@
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   border-top: 1px solid var(--hairline);
+}
+
+/* Its keys are no use to a finger, and the keyboard needs the footer's room. */
+:root[data-touch] :is(.footer, .list kbd) {
+  display: none;
 }
 
 /* The shortcuts sheet */

@@ -2,11 +2,13 @@
 //! and at the other bots.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::rc::Rc;
 
 use link::calls::agents::{Agent, Ask, Item, Lane, Role, Status, lead_id};
 use link::model::{BotId, Conn};
 use rune::{
-    Align, Cx, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
+    Align, Cx, El, GrowthSpec, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text,
 };
 
 use super::look::Look;
@@ -64,7 +66,7 @@ impl Agents {
         }
     }
 
-    fn know(&self, bot: &BotId) -> bool {
+    pub fn know(&self, bot: &BotId) -> bool {
         self.all || self.by.contains_key(bot)
     }
 
@@ -195,10 +197,33 @@ fn agent_menu(s: &App, bot: &BotId, id: &str) -> Vec<kit::Item> {
     let place = Place::Agent(bot.clone(), id.into());
     let mut out = vec![item("Open", move |s, tx| go(s, place.clone(), tx)).into()];
     let agent = s.screens.panel.agents.find(bot, id);
+    let steers = agent.is_some_and(|a| {
+        let l = &a.lane;
+        l.task.is_some() && l.thread.is_some() && a.of.order.is_some() && !l.status.settled()
+    });
+    if steers {
+        let place = Place::Agent(bot.clone(), id.into());
+        out.push(
+            item("Steer", move |s, tx| {
+                go(s, place.clone(), tx);
+                tx.focus(super::steer::FIELD, false);
+            })
+            .into(),
+        );
+    }
     if let Some(branch) = agent.and_then(|a| a.lane.branch.clone()) {
         out.push(item("Copy branch", move |_, tx| tx.copy(branch.clone())).into());
     }
     out
+}
+
+/// Changes with what its row shows: for a version of what the row stands in.
+pub fn agent_seen(s: &App, agent: &Agent, now: i64) -> impl Hash + use<> {
+    let lane = &agent.lane;
+    let line = line(s, lane).at(now);
+    let mark = mark(&lane.status, line.thinking, offline(s, lane)) as u8;
+    let model = words::model(lane).map(|m| (m.name, m.level));
+    (lane.title.clone(), mark, line, model, detail(lane))
 }
 
 /// One agent: its state as a mark, its title and the model it thinks with, and under them what it does now.
@@ -289,6 +314,26 @@ pub fn agent_row(s: &App, look: &Look, agent: &Agent) -> El {
                     ),
             )
     })
+}
+
+/// A bot's agents, a busy one's by the hundred: only the rows in sight are made.
+fn many(key: &str, look: &Look, bot: &BotId, agents: &[&Agent]) -> El {
+    let ids: Rc<[String]> = agents.iter().map(|a| a.lane.id.clone()).collect();
+    let (look, bot, of) = (*look, bot.clone(), ids.clone());
+    col()
+        .key(key)
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(&ids)
+        .virtual_rows(
+            ids.len(),
+            45.0,
+            move |_: &App, i| format!("a.{}", ids[i]).into(),
+            move |s: &App, i| {
+                let agent = s.screens.panel.agents.find(&bot, &of[i]);
+                agent.map_or_else(el, |a| agent_row(s, &look, a))
+            },
+        )
 }
 
 /// "40 min", "9 h", "2 days": to come, at least a minute.
@@ -442,7 +487,7 @@ fn bones(look: &Look, busy: bool) -> El {
 }
 
 /// The one line that may stand over the rows: that they aren't live, or couldn't be read.
-fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
+pub fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
     let live = matches!(s.conn, Conn::Live { .. });
     let failed = live && s.screens.panel.agents.failed;
     if !failed && (live || !known) {
@@ -504,12 +549,12 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         .w_full()
         .focus_group()
         .focus_group_memory(true);
-    if agents.is_empty() {
-        rows = rows.child(note(look.t, "No agents are working."));
-    }
-    rows = rows
-        .children(agents.iter().map(|a| agent_row(s, &look, a)))
-        .children(screens);
+    rows = if agents.is_empty() {
+        rows.child(note(look.t, "No agents are working."))
+    } else {
+        rows.child(many("panel.own", &look, bot, &agents))
+    };
+    rows = rows.children(screens);
     if !also.is_empty() {
         let open = held.open.contains("repo");
         rows = rows.child(fold(
@@ -531,9 +576,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         if open {
             for (id, agents) in others {
                 let label = group(look.t, &agents[0].of.bot_title, agents.len(), None);
-                rows = rows
-                    .child(label.key(format!("bot.{}/{}", id.machine, id.project)))
-                    .children(agents.iter().map(|a| agent_row(s, &look, a)));
+                let key = format!("bot.{}/{}", id.machine, id.project);
+                let own = many(&format!("{key}.own"), &look, id, &agents);
+                rows = rows.child(label.key(key)).child(own);
             }
         }
     }

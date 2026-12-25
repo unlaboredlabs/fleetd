@@ -300,7 +300,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         // Ignore 0x0 reports from content-visibility: hidden pooled chats so cached rows stay mounted and laid out.
         if (rw <= 0 || rh <= 0) return;
         if (rw !== widthRef.current || rh !== heightRef.current) {
+          // A phone's keyboard takes the view's foot, and turning it all of the view: a reader at the end stays there.
+          const stays = followRef.current === true && instance.options.scrollEndThreshold >= 0 && !wasFarAway.current;
           apply(rw, rh, true);
+          if (stays) {
+            el.scrollTop = el.scrollHeight;
+            holdScroll(instance);
+          }
         } else if (rectKey !== "") {
           lastViewportRects.set(rectKey, { width: rw, height: rh });
         }
@@ -330,7 +336,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         scrolledWas.current = now;
         if (followRef.current === true && was !== null) {
           const left = readerLeft(was, now);
-          if (left !== undefined) {
+          // A view that just grew (a phone's keyboard went) moves the end too, before the list hears of its height.
+          if (left === false || (left === true && (instance.options.scrollEndThreshold < 0 || el.clientHeight === view))) {
             instance.options.scrollEndThreshold = endThreshold(left);
             setAway(left);
           }

@@ -30,7 +30,7 @@ import { isProject } from "../project_lead/bridge.ts";
 import { store } from "../store/hub_store.ts";
 import { buildPersonalComputerTurnContext, personalComputerTurnOwner } from "./auth.ts";
 import { PcLinkError, personalComputerLinkArea } from "./link.ts";
-import { getPersonalComputer, listAllEnabled, listEnabledForPerson, toWireComputer } from "./store.ts";
+import { getPersonalComputer, listAllEnabled, listEnabledForPerson, listSwitchedOff, toWireComputer } from "./store.ts";
 
 const mask = new Masker();
 const MAX_BG_JOBS = 128;
@@ -306,10 +306,12 @@ export async function personalComputerCall(
 
   if (parsed.action === "list") {
     const owned = listEnabledForPerson(hub.db.conn, ownerPersonId);
+    const [off] = listSwitchedOff(hub.db.conn, ownerPersonId);
     return {
       mineToUseNow: true,
       ownerPersonId,
       computers: owned.map((c) => toWireComputer(c, pcLink.liveState(c.computerId))),
+      ...(owned.length === 0 && off !== undefined ? { notice: PC_REFUSE.switchedOff(off) } : {}),
     };
   }
 
@@ -331,7 +333,7 @@ export async function personalComputerCall(
       platform: c.platform,
       online: pcLink.isOnline(c.computerId),
     }));
-    const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled);
+    const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled, { switchedOff: listSwitchedOff(hub.db.conn, ownerPersonId) });
     if (!selected.ok) {
       throw new ToolError(selected.code, selected.message);
     }
@@ -350,7 +352,7 @@ export async function personalComputerCall(
     platform: c.platform,
     online: pcLink.isOnline(c.computerId),
   }));
-  const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled);
+  const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled, { switchedOff: listSwitchedOff(hub.db.conn, ownerPersonId) });
   if (!selected.ok) {
     throw new ToolError(selected.code, selected.message);
   }

@@ -11,8 +11,9 @@ Agents run directly on your own machines, as plain processes of your user, with 
 network. On fleetd cloud, a workspace can also run them on [fleetd's computers](/docs/cloud-machines).
 
 A machine needs Linux or macOS, on x64 or arm64, and the `claude` CLI. Only the workspace's owners and admins add, fix or remove
-machines. To let your bots' leads run commands and use files on your own laptop without adding it as a machine, use
-[Let bots use this computer](/docs/desktop-app#this-computer) in the desktop app instead.
+machines. To let your bots' leads run commands, use files, and (on a Mac) see your screen and use apps on your own
+laptop without adding it as a machine, use [Let bots use this computer](/docs/desktop-app#this-computer) in the desktop
+app instead.
 
 ## The Machines page {#page}
 
@@ -195,8 +196,12 @@ Agents on one machine share its CPUs, memory and disk:
   in all on that machine), so a run that starts more work than it should slows only itself. An agent's own small test
   runs never wait, unless each one starts an app or a browser (UI screens, end-to-end runs): those wait their turn even
   for one test. Set `heavySlots` to change it.
-- **Memory cap** (Linux): each agent's processes are kept apart, so one runaway process is stopped without taking the
-  machine down.
+- **Runaway commands** (Linux): one agent may use at most half of the machine's memory (at least 12 GB, where the
+  machine has it) and 4,096 processes and threads, or 128 for each core if that is more. All agents together leave the
+  machine a quarter of its memory. A command that keeps starting processes until it reaches that limit is ended with
+  everything it started; at a memory limit, the largest process is. The agent is told why and carries on, unless that
+  process was its own, and so does everything else. This needs systemd. macOS has no such limit for a group of processes, so there a runaway command is
+  held back only by the turns builds and heavy runs take.
 - **Scratch space**: each agent's `TMPDIR` is on disk, never in `/tmp`.
 
 ## Keep the services running {#service-manager}
