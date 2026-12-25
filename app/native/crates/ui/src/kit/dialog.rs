@@ -41,7 +41,8 @@ pub fn dialog<S: 'static, M>(
         text(d.title.clone())
             .font(theme::md().strong())
             .color(t.text)
-            .role("heading"),
+            .role("heading")
+            .wrap(),
     );
     if let Some(words) = d.words {
         titles = titles.child(text(words).font(theme::md()).color(t.quiet).wrap());
@@ -143,4 +144,50 @@ pub fn popover<S: 'static, M>(
         .focus_return(anchor.to_string())
         .transition(theme::pop(cx.is_reduced_motion()));
     [over, t.menu_lift(card)]
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    /// Its title and how tall what it holds is.
+    type Ask = (&'static str, Option<f32>);
+
+    /// How tall a dialog 440 wide stands.
+    fn tall(ask: Ask) -> f32 {
+        let view = |ask: &Ask, cx: &mut Cx<Ask>| {
+            let d = Dialog {
+                title: ask.0.into(),
+                words: None,
+                body: ask.1.iter().map(|h| el().h(*h)).collect(),
+                foot: vec![el().w(80.0).h(28.0)],
+                width: 440.0,
+            };
+            dialog(cx, "ask", d, |_: &mut Ask| {})
+        };
+        let mut rt = Runtime::new(ask, view, (900.0, 600.0), Env::new(false, 1.0));
+        for _ in 0..5 {
+            rt.frame(0.1);
+        }
+        let [_, _, w, h] = rt.presented("ask").unwrap().0;
+        assert_eq!(w, 440.0);
+        h
+    }
+
+    #[test]
+    fn a_long_title_goes_on_in_a_second_line() {
+        let one = tall(("Reset?", None));
+        let two = tall((
+            "Reset the words for reviewing a pull request to the built-in ones?",
+            None,
+        ));
+        assert!(two >= one + 16.0, "{one} and {two}");
+    }
+
+    #[test]
+    fn without_a_body_the_buttons_follow_the_title() {
+        assert_eq!(tall(("Reset?", Some(20.0))) - tall(("Reset?", None)), 36.0);
+    }
 }
