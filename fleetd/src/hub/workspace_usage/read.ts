@@ -25,7 +25,7 @@ import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
-import { microOf, modelOf, profileModelOf, runRows, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
+import { HELPERS, microOf, modelOf, profileModelOf, REMOVED_BOTS, runRows, SHARED_HOURS, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -555,7 +555,7 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
       since,
       dayOf,
       days: dates.length,
-      bot: (key) => (i.bots.has(key) ? key : ""),
+      hasBot: (key) => i.bots.has(key),
       person: (id) => (id !== null && known.has(id) ? id : null),
       endpointModel: (model) => i.endpointModel?.(model) ?? unknownEndpointModel(model),
     });
@@ -621,23 +621,27 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
   const unattributed: WorkspaceUsageCounts = { ...zero(), ...(spent ? { tokens: spent.members.out(null) } : {}) };
   for (const f of NUMBERS) unattributed[f] = Math.max(0, total[f] - members.reduce((s, m) => s + m.counts[f], 0));
 
-  // Bots removed since are one row: their names went with them.
+  // Bots removed since are one row: their names went with them. Helpers can run in a project that never was a bot.
+  // Hours are kept by the project and machine a run worked in, not by run, so no one can say which of the two they are.
   const gone = new Tally();
   for (const [key, c] of bots.by) {
     if (i.bots.has(key)) continue;
-    const g = gone.of("");
-    for (const f of NUMBERS) g[f] += c[f];
-    for (const ms of bots.asks.get(key) ?? []) gone.ask("", ms);
+    const { agentMs, ...counted } = c;
+    if (agentMs > 0) gone.of(SHARED_HOURS).agentMs += agentMs;
+    if (!any({ ...counted, agentMs: 0 })) continue;
+    const g = gone.of(REMOVED_BOTS);
+    for (const f of NUMBERS) if (f !== "agentMs") g[f] += c[f];
+    for (const ms of bots.asks.get(key) ?? []) gone.ask(REMOVED_BOTS, ms);
   }
   const tokensOf = (key: string) => (spent ? { tokens: spent.bots.out(key) } : {});
-  if (spent?.bots.by.has("") === true) gone.of("");
+  for (const row of [HELPERS, REMOVED_BOTS]) if (spent?.bots.by.has(row) === true) gone.of(row);
   const usage: WorkspaceUsageBot[] = [...new Set([...bots.by.keys(), ...(spent?.bots.by.keys() ?? [])])]
     .filter((key) => i.bots.has(key))
     .map((key): WorkspaceUsageBot => {
       const slash = key.indexOf("/");
       return { counts: { ...bots.done(key), ...tokensOf(key) }, name: i.bots.get(key) ?? key, projectRef: { machineId: key.slice(0, slash), projectId: key.slice(slash + 1) } };
     })
-    .concat(gone.by.size === 0 ? [] : [{ counts: { ...gone.done(""), ...tokensOf("") }, name: "Removed bots" }])
+    .concat([...gone.by.keys()].map((name) => ({ counts: { ...gone.done(name), ...tokensOf(name) }, name })))
     .filter((b) => any(b.counts))
     .sort((a, b) => most(a.counts, b.counts) || a.name.localeCompare(b.name));
 

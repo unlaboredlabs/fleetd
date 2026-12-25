@@ -598,6 +598,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_margin(TOP + PAD)
+        .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
         .on_key(keys::key)

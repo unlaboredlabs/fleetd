@@ -76,6 +76,12 @@ export type FinishedRun = {
 export const workKind = (role: string | null | undefined, task: boolean): WorkKind =>
   role === "lead" ? "lead" : role === "reviewer" || role === "qa" ? "review" : role === "implementer" || role === "reader" || task ? "agent" : "other";
 
+/** The rows of the runs of no bot the workspace has: fleetd's own short runs, and those of bots removed since. */
+export const HELPERS = "Helpers";
+export const REMOVED_BOTS = "Removed bots";
+/** Only for agent hours, which are kept by project and not by run: those of the projects that are no bot. */
+export const SHARED_HOURS = "Helpers and removed bots";
+
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
 /** A run's model: what its span says, else its profile's. Runners once cut an id at 120 characters, where the profile
@@ -242,8 +248,9 @@ export function tallyTokens(
     /** Which of the period's days a moment falls on. */
     dayOf: (at: number) => number;
     days: number;
-    /** The bot and the person a row is shown under: one the workspace no longer has goes with "" or null. */
-    bot: (key: string) => string;
+    /** Whether the workspace has a bot, by "<machine>/<project>". */
+    hasBot: (key: string) => boolean;
+    /** The person a row is shown under: one the workspace no longer has goes with null. */
     person: (id: string | null) => string | null;
     endpointModel: EndpointModelOf;
   },
@@ -263,7 +270,8 @@ export function tallyTokens(
     }
     const model = listedId(r.model);
     whole.add("total", r, micro);
-    bots.add(on.bot(r.m === "" && r.p === "" ? "" : `${r.m}/${r.p}`), r, micro);
+    const bot = `${r.m}/${r.p}`;
+    bots.add(on.hasBot(bot) ? bot : r.kind === "other" ? HELPERS : REMOVED_BOTS, r, micro);
     members.add(on.person(r.who), r, micro);
     work.add(r.kind, r, micro);
     let kinds = workModels.get(r.kind);

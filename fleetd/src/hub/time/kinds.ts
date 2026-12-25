@@ -25,6 +25,7 @@ export const KINDS: [kind: SpanKind, code: number, cat: Category][] = [
   ["compaction", 23, "machine"],
   ["runner.other", 24, "machine"],
   ["wait.offline", 25, "machine"],
+  ["run.unsplit", 26, "machine"],
   ["queue.slot", 30, "queue"],
   ["queue.lease", 31, "queue"],
   ["queue.usage", 32, "queue"],

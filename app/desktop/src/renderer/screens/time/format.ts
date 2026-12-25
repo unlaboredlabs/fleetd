@@ -171,6 +171,7 @@ const KIND_WORD: Record<SpanKind, string> = {
   "run.startup": "startup",
   compaction: "compaction",
   "runner.other": "agent overhead",
+  "run.unsplit": "whole run",
   "wait.offline": "machine offline",
   // The hub files every queue wait it has no more specific kind for here (a full machine, but also a node update, a
   // sign-in, a stop still in progress), so the word stays general and the span's reason says which.
