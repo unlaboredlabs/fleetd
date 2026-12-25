@@ -91,3 +91,7 @@ export type PathInput = {
 
 /** The inputs of the insight rules over one period. */
 export type RuleInput = { rows: Row[]; taskTitles: Map<string, string>; editsByThread?: Map<string, number[]> };
+
+/** Ends the id of a run span that holds what a session used after its last run, before its process ended: the rest is
+ * that run's id (node/runner/host/spans.ts `leftover`). */
+export const LEFTOVER = "-leftover";

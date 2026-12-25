@@ -94,7 +94,7 @@ export class StreamMapper {
   /** Of `#usageDone`, the messages at the model's long-context price. */
   #usageLong = emptyUsage();
   /** What turns that end no run of fleetd's took (a cold wake's `/compact`, claude's own for a background notice): the
-   * next run to end with a usage counts it. */
+   * next run to end with a usage counts it, or the process's exit. */
   #usageAside: RunUsage | undefined;
   /** When the active run started or its usage last went out (`ALIVE_MS`). */
   #usageSentMs = 0;
@@ -474,6 +474,10 @@ export class StreamMapper {
         };
       }
       this.#endRun(runId, outcome, undefined, [undefined, undefined], now, events);
+    }
+    if (this.#usageAside) {
+      events.push({ Spans: this.#spans.leftover(this.#usageAside, this.#model, now.ms) });
+      this.#usageAside = undefined;
     }
     events.push({ Exited: exit });
     return events;

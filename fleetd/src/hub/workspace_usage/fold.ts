@@ -8,6 +8,7 @@ import type { Database } from "bun:sqlite";
 import type { Hub } from "../api/hub.ts";
 import { tableVersion } from "../store/table_version.ts";
 import { parseMs } from "../store/time.ts";
+import { LEFTOVER } from "../time/model.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import type { SpanExtra } from "../../shared/contracts.ts";
 import type { Kind } from "./read.ts";
@@ -240,11 +241,12 @@ function turnFor(c: Database, r: RunRow, m: string | null, p: string | null): (s
     )
     .all(r.m, r.thread, r.run);
   if (starters.length > 0) return starters.map((s) => s.person);
+  // For what a session used after a turn, not that turn: its start can be a clock's drift earlier.
   const prev = c
-    .query<{ at: number | null }, [string | null, string | null, number]>(
-      "SELECT MAX(start_ms) AS at FROM time_spans WHERE machine_id = ?1 AND thread_id = ?2 AND start_ms < ?3 AND kind = 1",
+    .query<{ at: number | null }, [string | null, string | null, number, string | null]>(
+      "SELECT MAX(start_ms) AS at FROM time_spans WHERE machine_id = ?1 AND thread_id = ?2 AND start_ms < ?3 AND kind = 1 AND run_id IS NOT ?4",
     )
-    .get(r.m, r.thread, r.startMs)?.at;
+    .get(r.m, r.thread, r.startMs, r.run?.endsWith(LEFTOVER) ? r.run.slice(0, -LEFTOVER.length) : null)?.at;
   const wrote = c
     .query<{ person: string | null }, [number, number, string | null, string | null]>(
       `SELECT person_id AS person FROM usage_facts INDEXED BY usage_facts_by_time
