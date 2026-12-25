@@ -20,7 +20,7 @@ fn bare(s: &mut State, name: &str) {
     *s = fixture::load(&name, "storefront");
 }
 
-fn answers(s: &State, name: &str) -> Vec<Heard> {
+pub fn answers(s: &State, name: &str) -> Vec<Heard> {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or(name.into());
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");

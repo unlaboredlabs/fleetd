@@ -22,6 +22,7 @@ use crate::wire::Shape;
 
 pub mod alerts;
 pub mod approvals;
+pub mod shown;
 #[cfg(test)]
 pub mod trial;
 
@@ -306,4 +307,6 @@ areas! {
     factory: Factory,
     time: Time,
     screens: Screens,
+    names: Names,
+    blocks: Blocks,
 }

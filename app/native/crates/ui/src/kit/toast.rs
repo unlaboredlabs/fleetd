@@ -65,13 +65,13 @@ impl Drop for Toast {
 }
 
 impl Toast {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// Whether something is to happen once it is gone: an Undo, of the workspace it was made in.
     pub(crate) fn waits(&self) -> bool {
         self.gone.is_some()
-    }
-
-    pub fn title(&self) -> &str {
-        &self.title
     }
 
     pub fn new(title: impl Into<String>, more: impl Into<String>) -> Toast {

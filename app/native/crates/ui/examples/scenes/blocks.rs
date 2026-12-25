@@ -1,6 +1,9 @@
 //! A conversation with one of everything a message can hold, none of which today's fixtures have.
 
+use link::calls;
+use link::json::Json;
 use link::model::*;
+use link::wire::Wire;
 use rune::{Cx, El, col};
 use ui::{State, theme};
 
@@ -60,6 +63,128 @@ fn chat(messages: impl Fn(&State) -> Vec<Message>) -> State {
         more: false,
     });
     s
+}
+
+/// Messages that name others, and what the composer can name.
+fn names(s: &mut State) {
+    let bots = s
+        .bots
+        .iter()
+        .filter(|b| s.open.as_ref() != Some(&b.id))
+        .map(|b| Mention {
+            who: Named::Bot(b.id.clone()),
+            name: b.title.clone(),
+        });
+    let bots: Vec<Mention> = bots.collect();
+    let person = |id: &str, name: &str| Mention {
+        who: Named::Person(id.into()),
+        name: name.into(),
+    };
+    let me = person("noor", "Noor");
+    let (first, second) = (bots[0].clone(), bots[1].clone());
+    *s = chat(|s| {
+        let human = |before, text: &str| Message {
+            author: Author::Human,
+            person: Some(Person {
+                id: "mira".into(),
+                name: "Mira Sol".into(),
+                picture: None,
+            }),
+            ..says(s, before, text)
+        };
+        let named = |all: &[&Mention], m: Message| Message {
+            mentions: all.iter().map(|m| (*m).clone()).collect(),
+            ..m
+        };
+        let words = format!(
+            "@{} and @{}: the receipts change today. @Mira Sol knows why.",
+            first.name, second.name
+        );
+        let Named::Bot(from) = &first.who else {
+            return Vec::new();
+        };
+        let origin = Origin {
+            bot: from.clone(),
+            title: first.name.clone(),
+            message: "m1".into(),
+        };
+        vec![
+            named(
+                &[&first, &second, &person("mira", "Mira Sol")],
+                mine(s, 9, &words),
+            ),
+            named(
+                &[&me],
+                human(
+                    8,
+                    &format!("@{} can you look at the totals before we ship?", me.name),
+                ),
+            ),
+            named(
+                &[&first],
+                human(
+                    7,
+                    &format!(
+                        "I asked @{} as well, `@{}` in code stays words.",
+                        first.name, first.name
+                    ),
+                ),
+            ),
+            says(
+                s,
+                6,
+                "T5 finished and `T9` reviews it now. **W8** has one agent left, T41 waits for the totals.",
+            ),
+            Message {
+                from: Some(Box::new(origin.clone())),
+                ..human(2, "Is the new date format live for receipts?")
+            },
+            Message {
+                from: Some(Box::new(origin)),
+                by: Some(format!("Lead of {}", first.name)),
+                author: Author::Agent,
+                ..says(s, 1, "It is on the order page too.")
+            },
+        ]
+    });
+    s.me.id = "noor".into();
+    s.features.push("chat_mentions".into());
+    let titles = [
+        ("T5", "Write the share route and its tests"),
+        ("T9", "Review the share route"),
+        ("W8", "Receipts in the new date format"),
+        ("T41", "Recount the totals of orders in two currencies"),
+    ];
+    let titles = titles.map(|(id, title)| (id.into(), title.into())).to_vec();
+    s.apply(Event::Heard(calls::Heard::Plan(calls::plan::Heard::Names(
+        titles,
+    ))));
+    let bot = s.open.clone().unwrap();
+    let one = |is: Mention| calls::names::One { is, picture: None };
+    let people = ["Ada Lovelace", "Bao Nguyen", "Mira Sol"].map(|n| person(n, n));
+    let all = bots.into_iter().chain(people).map(one).collect();
+    s.apply(Event::Heard(calls::Heard::Names(
+        calls::names::Heard::Names(bot.clone(), all),
+    )));
+    let skill = |(name, about): (&str, &str)| calls::names::Skill {
+        name: name.into(),
+        about: about.into(),
+    };
+    let skills = [
+        (
+            "release-notes",
+            "Turns merged pull requests into notes a customer can read",
+        ),
+        (
+            "receipts",
+            "How receipts are numbered, dated and sent, with the rules for refunds and for orders in two currencies",
+        ),
+        ("tone", "How we write"),
+    ];
+    let skills = skills.map(skill).to_vec();
+    s.apply(Event::Heard(calls::Heard::Names(
+        calls::names::Heard::Skills(bot, skills),
+    )));
 }
 
 const WORDS: &str = "## What changed\nThe **receipt** job now reads `STORE_TZ` and *falls back* to UTC, \
@@ -158,11 +283,6 @@ fn cards(s: &State) -> Vec<Message> {
         mime: "text/csv".into(),
         bytes,
     };
-    let agent = |title: &str, state: &str| Block::Agent {
-        id: title.into(),
-        title: title.into(),
-        state: state.into(),
-    };
     vec![
         Message {
             files: vec![sheet("orders.csv", 4_310)],
@@ -175,10 +295,13 @@ fn cards(s: &State) -> Vec<Message> {
                 Block::Pr {
                     repo: "acme/storefront".into(),
                     number: 42,
+                    changes: false,
                     title: "Receipts use the store's own time zone".into(),
-                    state: "open".into(),
                 },
-                agent("Invoice email in the new format", "working"),
+                Block::Agent {
+                    id: "T701".into(),
+                    thread: false,
+                },
                 Block::File {
                     file: sheet("receipts-december.csv", 48_200),
                     caption: String::new(),
@@ -289,6 +412,125 @@ fn charts(s: &State) -> Vec<Message> {
     ]
 }
 
+/// Pictures one after the other, from the bot and from the person.
+fn strips(s: &State) -> Vec<Message> {
+    let picture = |i: u8| Image {
+        attachment: format!("p{i}"),
+        name: format!("receipt-{i}.png"),
+        width: 900,
+        height: 600,
+    };
+    let blocks = |of: std::ops::Range<u8>| {
+        let one = |i| Block::Image {
+            image: picture(i),
+            caption: format!("Receipt {i}"),
+        };
+        of.map(one).collect()
+    };
+    let mut mine = says(s, 4, "These two look off on my phone");
+    mine.mine = true;
+    mine.author = Author::Human;
+    mine.images = (0..2).map(picture).collect();
+    vec![mine, sends(s, 3, blocks(2..4)), sends(s, 2, blocks(4..10))]
+}
+
+/// The blocks both apps are pictured with: as the hub sends them, a message of them to a line.
+fn blocks(s: &State) -> Vec<Message> {
+    let json = Json::parse_str(include_str!("blocks.json")).unwrap();
+    let code = says(
+        s,
+        1,
+        "How a cart is summed:\n\n```ts\nexport async function total(cart: Cart) {\n  // Tax is added at checkout\n  \
+const sum = cart.items.reduce((a, i) => a + i.price * i.count, 0);\n  return { sum, currency: \"EUR\" };\n}\n```\n\n| Check | Before | \
+After |\n|---|---:|---:|\n| Unit | 41 s | 12 s |\n| e2e (webkit) | 362 s | 108 s |",
+    );
+    json.items()
+        .unwrap()
+        .map(|m| sends(s, 3, read(m)))
+        .chain([code])
+        .collect()
+}
+
+fn read(blocks: Json) -> Vec<Block> {
+    let all = blocks.items().unwrap();
+    all.map(|b| link::blocks::read(b).unwrap()).collect()
+}
+
+/// The cards of what goes on elsewhere, and what the workspace answers of it.
+const LIVE: &str = include_str!("elsewhere.json");
+
+fn live(s: &State) -> Vec<Message> {
+    let chat = Json::parse_str(LIVE).and_then(|j| j.get("chat")?.items());
+    let chat = chat.unwrap().enumerate();
+    chat.map(|(i, m)| sends(s, 60 - 10 * i as i64, read(m)))
+        .collect()
+}
+
+/// Those answers come.
+fn answered(s: &mut State) {
+    use link::calls::blocks::{Heard as Of, LinksOut, OpenOut, TaskOut, Way};
+    use link::calls::{Heard, agents, pulls};
+    let calls = Json::parse_str(LIVE).and_then(|j| j.get("calls")?.items());
+    for call in calls.unwrap() {
+        let input = |name: &str| call.get("input").and_then(|i| i.get(name));
+        let word = |name: &str| {
+            input(name)
+                .and_then(Json::str)
+                .unwrap_or_default()
+                .into_owned()
+        };
+        let output = call.get("outcome").and_then(|o| o.get("output"));
+        let heard = match &*call.get("tool").and_then(Json::str).unwrap() {
+            "pr_get" => {
+                let pull = pulls::Pull {
+                    repo: word("repo"),
+                    number: input("number").and_then(Json::u64).unwrap() as u32,
+                };
+                let one = output.and_then(pulls::One::wire).map(Box::new);
+                Heard::Pulls(pulls::Heard::One(pull, one.ok_or("Not now.".into())))
+            }
+            "task_get" => {
+                let task = output.and_then(TaskOut::wire).map(|out| out.task.into());
+                let lost = call
+                    .get("outcome")
+                    .is_some_and(|o| o.raw().contains("not_found"));
+                let trouble = Trouble::default();
+                let got = if task.is_some() || lost {
+                    Ok(task)
+                } else {
+                    Err(trouble)
+                };
+                Heard::Blocks(Of::Task(word("taskId"), got))
+            }
+            "agents_list" => {
+                let rows = output.and_then(agents::AgentsIn::wire).unwrap().agents;
+                Heard::Agents(agents::Heard::Agents {
+                    of: None,
+                    rows,
+                    old: false,
+                    ahead: 0,
+                })
+            }
+            "share_links_list" => {
+                // Of a page whose card isn't on show yet they don't say that it ended.
+                let links = output.and_then(LinksOut::wire).unwrap().links;
+                let said = Event::Heard(Heard::Blocks(Of::Links(links)));
+                fixture::answers(vec![(100.0, said)]);
+                continue;
+            }
+            _ => {
+                let restartable = output.and_then(OpenOut::wire).unwrap().restartable;
+                let way = Way::Stopped {
+                    restartable,
+                    why: None,
+                };
+                Heard::Blocks(Of::Opened(word("name"), Ok(way)))
+            }
+        };
+        s.apply(Event::Heard(heard));
+    }
+}
+
 /// A made-up photograph as a PNG, stored without compression.
 fn png(seed: u8) -> Vec<u8> {
     const W: usize = 300;
@@ -366,8 +608,8 @@ fn story() -> State {
                 vec![Block::Pr {
                     repo: "acme/storefront".into(),
                     number: 42,
+                    changes: false,
                     title: "Take the gift card off after tax".into(),
-                    state: "merged".into(),
                 }],
             ),
             mine(s, 8, "Nice. Ship it once the tests pass"),
@@ -484,6 +726,12 @@ fn viewer(s: &mut State, at: &str) {
     ui::screens::files::picture::wait(s);
 }
 
+fn simple(s: &mut State) {
+    let mut bots = s.bots.clone();
+    bots.iter_mut().for_each(|b| b.simple = true);
+    s.apply(Event::Bots(bots));
+}
+
 /// One of every block, as today's app draws them in the same report.
 const REPORT: &str = include_str!("report.md");
 
@@ -501,13 +749,44 @@ pub const ALL: &[crate::Scene] = &[
     ("report", |_| crate::parts::ON.set("report")),
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
-    ("cards", |s| *s = chat(cards)),
+    ("names", |s| {
+        *s = fixture::load("typical", "storefront");
+        names(s);
+    }),
+    ("cards", |s| {
+        *s = chat(cards);
+        answered(s);
+    }),
+    ("simple", |s| {
+        *s = chat(blocks);
+        simple(s);
+    }),
+    ("simple-empty", |s| {
+        *s = chat(|_| Vec::new());
+        simple(s);
+    }),
+    ("blocks", |s| *s = chat(blocks)),
+    ("elsewhere", |s| {
+        *s = chat(live);
+        answered(s);
+    }),
+    ("elsewhere-reading", |s| *s = chat(live)),
     ("charts", |s| {
         *s = chat(charts);
         for i in 0..3 {
             s.apply(Event::Image {
                 attachment: format!("p{i}"),
                 bytes: png(i),
+            });
+        }
+        s.screens.chat.pictures.wait();
+    }),
+    ("strips", |s| {
+        *s = chat(strips);
+        for i in 0..10 {
+            s.apply(Event::Image {
+                attachment: format!("p{i}"),
+                bytes: png(i % 3),
             });
         }
         s.screens.chat.pictures.wait();

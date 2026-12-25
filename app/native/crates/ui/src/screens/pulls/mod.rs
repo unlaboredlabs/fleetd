@@ -10,15 +10,17 @@ mod one;
 mod reviewers;
 #[cfg(test)]
 mod tests;
-mod words;
+pub(crate) mod words;
 
 use std::collections::HashMap;
 
-use link::calls::pulls::{Act, Agent, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
+use link::calls::pulls::{Act, Answer, Ask, Change, Heard, List, One, Pull, Read, Row};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
 use self::changes::Changes;
+pub(crate) use self::changes::colours;
+pub(crate) use self::diff::{code_line, hunk_line};
 pub use self::diff::{diff, want_diff};
 use self::diff::Of;
 use self::model::{Item, Moving, same};
@@ -147,7 +149,6 @@ impl Held {
 struct Kept {
     one: Option<Box<One>>,
     failed: Option<String>,
-    agents: Vec<Agent>,
     /// Its description and each review's words, as they are set.
     body: Vec<Block>,
     reviews: Vec<Vec<Block>>,
@@ -188,7 +189,9 @@ impl Kept {
 }
 
 /// Reads kept before the longest unused goes: a diff can be megabytes.
-const KEEP: usize = 24;
+const KEEP: usize = CARDS + 16;
+/// Cards of a chat that are kept as they are now: more than are in view at once.
+const CARDS: usize = 32;
 /// Of so many of them the changes are kept too.
 const KEEP_CHANGES: usize = 4;
 
@@ -205,6 +208,8 @@ pub struct State {
     /// Marked urgent or put back, and not answered yet.
     acting: Vec<Pull>,
     amend: Option<reviewers::Amend>,
+    /// Shown as cards in the open chat, the newest last.
+    cards: Vec<Pull>,
     /// Changes stand side by side, for as long as the app runs: each opens the way the last was read.
     side: bool,
     /// The file last gone to from the list of files.
@@ -224,7 +229,8 @@ impl State {
         };
         let open = self.opened.0.as_ref().map(|o| &o.1);
         if self.kept.len() >= KEEP {
-            let old = self.kept.iter().position(|k| Some(&k.0) != open);
+            let shown = |p: &Pull| Some(p) == open || self.cards.contains(p);
+            let old = self.kept.iter().position(|k| !shown(&k.0));
             self.kept.remove(old.unwrap_or(0));
         }
         // Newest first, after the one that is asked for.
@@ -246,6 +252,9 @@ pub fn count(s: &App) -> Option<usize> {
 
 impl Part for State {
     fn bot(s: &mut App) {
+        if !std::mem::take(&mut s.screens.pulls.cards).is_empty() {
+            s.send(Ask::Cards(Vec::new()).into());
+        }
         sync(s);
     }
 
@@ -363,6 +372,32 @@ pub fn changes(s: &mut App, on: bool, side: bool) {
     sync(s);
 }
 
+/// What was read last of a pull request, or why it couldn't be; none before its first answer.
+pub(crate) fn known<'a>(s: &'a App, repo: &str, number: u32) -> Option<Result<&'a One, &'a str>> {
+    let mut all = s.screens.pulls.kept.iter();
+    let kept = &all.find(|k| k.0.number == number && k.0.repo == repo)?.1;
+    let failed = || kept.failed.as_deref().map(Err);
+    kept.one.as_deref().map(Ok).or_else(failed)
+}
+
+/// Shows as a card in the open chat: read now, and again when it moved, until another chat opens.
+pub(crate) fn want(s: &mut App, repo: &str, number: u32) {
+    let pull = Pull {
+        repo: repo.into(),
+        number,
+    };
+    let cards = &mut s.screens.pulls.cards;
+    if cards.contains(&pull) {
+        return;
+    }
+    if cards.len() == CARDS {
+        cards.remove(0);
+    }
+    cards.push(pull);
+    let all = cards.clone();
+    s.send(Ask::Cards(all).into());
+}
+
 /// Changes what is kept of the one on show.
 fn with_open(s: &mut App, set: impl FnOnce(&mut Kept)) {
     let p = &mut s.screens.pulls;
@@ -442,11 +477,6 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             let page = matches!(&p.opened, (Some(o), false) if o.1 == pull);
             if new && page {
                 s.send(Ask::Read(Read::Files(pull, 0)).into());
-            }
-        }
-        Heard::Agents(pull, answer) => {
-            if let Ok(all) = answer {
-                p.keep(&pull).agents = all;
             }
         }
         Heard::Files(pull, from, answer) => {

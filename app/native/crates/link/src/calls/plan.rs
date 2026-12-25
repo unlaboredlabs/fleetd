@@ -144,6 +144,8 @@ pub enum Ask {
     Show(Option<Show>),
     /// Reads again what failed.
     Again(BotId),
+    /// What these agents and orders are called: ids that another part's words hold.
+    Name(Vec<String>),
     /// What happened before this event.
     Before(u64),
     /// The messages before this one, by its id.
@@ -376,9 +378,12 @@ impl Area {
 
     /// Asks the names of the ids in `texts` that weren't asked for yet.
     fn names<'a>(&mut self, desk: At, texts: impl IntoIterator<Item = &'a str>) {
-        if !self.show.as_ref().is_some_and(|s| s.names) {
-            return;
+        if self.show.as_ref().is_some_and(|s| s.names) {
+            self.ask_names(desk, texts);
         }
+    }
+
+    fn ask_names<'a>(&mut self, desk: At, texts: impl IntoIterator<Item = &'a str>) {
         let mut new: Vec<String> = Vec::new();
         for id in texts.into_iter().flat_map(refs::asks) {
             if self.named.insert(id.into()) {
@@ -474,7 +479,14 @@ impl Area {
 
     /// Lines to be shown: what else has to be read for them.
     fn met(&mut self, desk: At, lines: &[feed::Line]) {
-        let said = lines.iter().flat_map(|l| [&*l.text, &*l.detail]);
+        let said = lines.iter().flat_map(|l| {
+            // A line says one of several it went to; the run it is folded into says all.
+            let all = match &l.run {
+                Some(feed::Run::Messages(all)) => &all[..],
+                _ => &[],
+            };
+            [&*l.text, &*l.detail].into_iter().chain(all.iter().map(|id| &**id))
+        });
         self.names(desk, said);
         let rule = |l: &feed::Line| match &l.undo {
             Some(undo) => undo.of != feed::Undoes::Setup,
@@ -616,6 +628,7 @@ impl super::Area for Area {
                 PARTS[..5].iter().for_each(|p| self.read(desk, *p));
             }
             Ask::Again(_) => {}
+            Ask::Name(ids) => self.ask_names(desk, ids.iter().map(|id| &**id)),
             Ask::Before(seq) => {
                 if let Some(show) = self.show.clone().filter(|s| s.history.is_some()) {
                     let input = events(&show, Some(seq));

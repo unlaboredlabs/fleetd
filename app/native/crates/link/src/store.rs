@@ -49,6 +49,12 @@ impl Page {
             .iter()
             .map(|(seq, from, to)| (*seq, &self.text[*from as usize..*to as usize]))
     }
+
+    /// Without its oldest `n`.
+    pub fn skip(&mut self, n: usize) {
+        self.rows.drain(..n);
+        self.more |= n > 0;
+    }
 }
 
 /// A file name for a name the hub gave: it could hold anything.

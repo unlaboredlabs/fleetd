@@ -29,3 +29,20 @@ pub fn group(_: &App, _: &mut Cx<App>) -> Option<El> {
 pub fn pane(_: &App, _: &mut Cx<App>) -> Option<El> {
     None
 }
+
+/// A screen that waits for this person: when it asked, and which it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub session: String,
+    pub at: i64,
+}
+
+/// Those in the open chat.
+pub fn asks(_: &App) -> Vec<Asked> {
+    Vec::new()
+}
+
+/// One of them, as a card in the chat.
+pub fn ask(_: &App, _: &str, _: &mut Cx<App>) -> Option<El> {
+    None
+}
