@@ -1,17 +1,24 @@
 // Opening a share link signed in, and what is said of one: for its card in a chat (PreviewCard.tsx), a link's sign-in
 // page and the admins' list. Apart from the card, which loads once the first chat has shown.
-import type { ShareLinkOpenInput, ShareLinkOpenOutput } from "../../../../shared/contracts";
+import type { ShareLink, ShareLinkOpenInput, ShareLinkOpenOutput } from "../../../../shared/contracts";
 import { useData, useDataLayer } from "../../../src/data/react";
 import { selectMachines } from "../../../src/data/selectors";
 import { FLEETD_COMPUTERS, RUNNER_ID } from "../../../../shared/providers";
 import { toast } from "../../../ui";
 
 /** "until 4:30 PM", or "until Tue 4:30 PM" past today. */
-export function untilText(at: string, now = Date.now()): string {
+function untilText(at: string, now = Date.now()): string {
   const d = new Date(at);
   const today = new Date(now).toDateString() === d.toDateString();
   const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   return today ? `until ${time}` : `until ${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+}
+
+/** When a link ends, after "open" or, for its card, as "ends …". An agent's ends with its work when that closes first,
+ * so its time is said as the latest. */
+export function endText(l: Pick<ShareLink, "expiresAt" | "createdBy">, card = false, now = Date.now()): string {
+  const until = untilText(l.expiresAt, now);
+  return `${card ? until.replace(/^until/, "ends") : until}${l.createdBy.kind === "agent" ? ", sooner if its work closes" : ""}`;
 }
 
 type Call = (tool: "share_link_open", input: ShareLinkOpenInput) => Promise<{ ok: true; output: ShareLinkOpenOutput } | { ok: false; error: { message: string } }>;
