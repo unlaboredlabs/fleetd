@@ -155,6 +155,7 @@ export const CARRIED = [
   "tool_options",
   "train_base_configs",
   "train_fix_orders",
+  "train_main_passed",
   "train_main_red",
   "train_reverts",
   "train_waits",
