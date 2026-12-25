@@ -229,6 +229,9 @@ export function stored(a: Automation): Automation {
     ...(a.lastRun === undefined ? {} : { lastRun: a.lastRun }),
     ...(a.watch === undefined ? {} : { watch: a.watch }),
     ...(a.lastDay === undefined ? {} : { lastDay: a.lastDay }),
+    ...(a.mail === undefined ? {} : { mail: a.mail }),
+    ...(a.lastMail === undefined ? {} : { lastMail: a.lastMail }),
+    ...(a.note === undefined ? {} : { note: a.note }),
     createdBy: a.createdBy,
     ...(a.askedBy === undefined ? {} : { askedBy: a.askedBy }),
     confirmed: a.confirmed === true,
@@ -246,7 +249,7 @@ export function firstLine(text: string): string {
 /** The run as its row's `data` holds it, keys in the Rust struct's order. */
 export function storedRun(r: AutomationRun): AutomationRun {
   const o: Record<string, unknown> = { runId: r.runId, automationId: r.automationId, trigger: r.trigger, at: r.at, state: r.state };
-  for (const k of ["workstreamId", "scheduledAt", "lateMin", "payloadBytes", "why", "by", "endedAt", "said", "messageId", "costUsd", "noPrice"] as const) {
+  for (const k of ["workstreamId", "scheduledAt", "lateMin", "payloadBytes", "why", "by", "endedAt", "said", "messageId", "costUsd", "noPrice", "mails"] as const) {
     if (r[k] !== undefined) o[k] = r[k];
   }
   return o as AutomationRun;

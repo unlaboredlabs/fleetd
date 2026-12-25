@@ -336,6 +336,8 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
         user_id: c.userId,
         connected_account_id: c.accountId,
         trigger_config: { query: c.query },
+        // Minutes, where the service looks at Gmail by itself instead of being told: the least it takes, at the same price.
+        polling_interval: 1,
         ...(c.url === undefined ? {} : { egress_url: c.url }),
       });
       return { triggerId: need(r.trigger_id), pushed: r.type === "webhook" };

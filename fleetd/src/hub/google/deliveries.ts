@@ -9,7 +9,7 @@ export const MAIL_EVENT = "composio.trigger.message";
 export const ENDED_EVENT = "composio.trigger.disabled";
 /** A delivery this old, or as far ahead, is refused: someone may be sending it again. */
 export const DELIVERY_AGE_MS = 5 * 60_000;
-/** The largest delivery taken: a mail's text, not its attachments. */
+/** The largest delivery taken; it carries the whole mail. A larger one is found by the look for missed mail. */
 export const DELIVERY_MAX = 10 * 1024 * 1024;
 
 /** A mail as the service tells of it. Its text is for the reader alone and never kept. */

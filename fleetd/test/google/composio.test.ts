@@ -297,7 +297,7 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
 test("a watch is made for one account and one search, and ending one that's gone is no failure", async () => {
   const s = service({ status: 201, body: { trigger_id: "ti_1", type: "webhook" } });
   expect(await s.api.watchMail({ userId: "u1", accountId: "ca_1", query: "in:inbox", url: "https://hub.example/hooks/google" })).toEqual({ triggerId: "ti_1", pushed: true });
-  expect(s.calls[0]).toMatchObject({ method: "POST", path: "/trigger_instances/GOOGLESUPER_NEW_MESSAGE/upsert", body: { user_id: "u1", connected_account_id: "ca_1", trigger_config: { query: "in:inbox" }, egress_url: "https://hub.example/hooks/google" } });
+  expect(s.calls[0]).toMatchObject({ method: "POST", path: "/trigger_instances/GOOGLESUPER_NEW_MESSAGE/upsert", body: { user_id: "u1", connected_account_id: "ca_1", trigger_config: { query: "in:inbox" }, polling_interval: 1, egress_url: "https://hub.example/hooks/google" } });
   expect((await service({ body: { trigger_id: "ti_1", type: "poll" } }).api.watchMail({ userId: "u1", accountId: "ca_1", query: "q" })).pushed).toBe(false);
   for (const status of [200, 404, 409, 410]) {
     const e = service({ status });
