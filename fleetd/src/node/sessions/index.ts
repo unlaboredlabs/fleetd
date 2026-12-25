@@ -23,7 +23,7 @@ import { modelAccountKey } from "../../shared/account_key.ts";
 import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
 import { withFlags, withVariables } from "../../shared/tool_options.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
-import { diskFull } from "../../shared/errors.ts";
+import { diskFull, refusedForNow } from "../../shared/errors.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
@@ -162,8 +162,8 @@ const readsOnly = (row: SessionRow): boolean => row.local.repoAccess === "read";
 
 const SNAPSHOT_WINDOW = 200;
 const DELTA_EVERY_MS = 100;
-/** How soon a write a full disk refused is tried again. */
-const DISK_FULL_RETRY_MS = 250;
+/** How soon a write a full disk, or another process holding the database, refused is tried again. */
+const REFUSED_RETRY_MS = 250;
 const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 /** Then how long an interrupt waits for that process to go: with the grace before it, inside the hub's wait for the answer
@@ -705,6 +705,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
+  /** The wait under way for another process to let go of the database (`#databaseHeld`). */
+  #heldWait: Promise<void> | undefined;
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
@@ -2838,7 +2840,8 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing && !current.died && !this.#bench?.offlineSocket) {
+    // `ending`: its process is gone, and the pump has yet to come to the exit.
+    if (current && !current.closing && !current.died && !current.link.ending && !this.#bench?.offlineSocket) {
       if (turn) await turn.check("handoff");
       return [current, undefined];
     }
@@ -3476,6 +3479,18 @@ exec /bin/sh "$@"
     };
   }
 
+  /** While another process holds the database: the wait until it is asked again, one for all sessions, so however many
+   * wait, the node stands still for one short try at a time and goes on answering the hub. */
+  #databaseHeld(): Promise<void> | undefined {
+    if (this.#heldWait || this.store.writable()) return this.#heldWait;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(() => {
+      this.#heldWait = undefined;
+      resolve();
+    }, REFUSED_RETRY_MS);
+    return (this.#heldWait = promise);
+  }
+
   /** Applies one process's events in order until it exits. Text deltas go only to followers, at most one frame per
    * DELTA_EVERY_MS. */
   async #pump(id: string, live: Live, startRun: string | undefined, stoppedRetryIds?: Set<string>): Promise<void> {
@@ -3496,7 +3511,7 @@ exec /bin/sh "$@"
       delta = keep ? { messageId, text: kept } : undefined;
       if (out) this.#thread(id, { type: "delta", messageId, ...(runId ? { runId } : {}), append: masker.text(out) });
     };
-    // An event a full disk refused: applied again until there is room, before the ones after it.
+    // An event a full disk or a locked database refused: applied again until it is stored, before the ones after it.
     let refused: RunnerEvent | undefined;
     for (;;) {
       let raw = refused ?? (await live.link.next());
@@ -3506,6 +3521,14 @@ exec /bin/sh "$@"
         // A hosted session's box that stopped says so, in place of the link's silence.
         const why = boxEnd(id);
         raw = { Exited: { code: null, signal: null, stderr_tail: why ?? "the runner stopped reporting on claude", ...(why ? { why } : {}) } };
+      }
+      // Asked before the event changes anything the node only remembers: one told again finds that as it was.
+      const held = !(typeof raw === "object" && raw !== null && "Delta" in raw) && this.#databaseHeld();
+      if (held) {
+        refused = raw;
+        await held;
+        if (live.link.detached) break;
+        continue;
       }
       const more = this.screens?.filledSince(id, filled.length);
       if (more || live.secrets !== secrets) {
@@ -3713,12 +3736,13 @@ exec /bin/sh "$@"
             break;
         }
       } catch (error) {
-        if (diskFull(error)) {
+        if (refusedForNow(error)) {
           // Not acknowledged either: a node that stops meanwhile gets it again from the host.
           refused = raw;
-          live.diskFull = true;
+          if (diskFull(error)) live.diskFull = true;
+          else console.warn(`${nowIso()} WARN session event waits {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
           live.link.applied--;
-          await new Promise((resolve) => setTimeout(resolve, DISK_FULL_RETRY_MS));
+          await new Promise((resolve) => setTimeout(resolve, REFUSED_RETRY_MS));
           if (live.link.detached) break;
           continue;
         }
@@ -3949,7 +3973,7 @@ exec /bin/sh "$@"
       });
     } catch (error) {
       // The pump tells of this exit again; until then a new message waits for it.
-      if (diskFull(error)) {
+      if (refusedForNow(error)) {
         live.closing = true;
         this.#live.set(id, live);
         throw error;
@@ -4697,6 +4721,7 @@ exec /bin/sh "$@"
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
+      if (this.#databaseHeld()) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
       const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
@@ -4714,7 +4739,7 @@ exec /bin/sh "$@"
         // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
         if (uncounted) this.#retries.delete(runId);
       } catch (error) {
-        if (diskFull(error)) return this.#resend(id, runId, DISK_FULL_RETRY_MS, unread, instead, uncounted);
+        if (refusedForNow(error)) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
       }
@@ -4725,7 +4750,8 @@ exec /bin/sh "$@"
   /** Each of the session's runs waiting out a node retry goes again now: someone wrote to it (a message, a wake), so
    * nobody waits out a delay Claude may be back well before. One that fails again waits its next delay. */
   #retryNow(id: string): void {
-    for (const [runId, wait] of this.#retryWaits) {
+    // A copy: one that can't be stored yet is set to wait again at once.
+    for (const [runId, wait] of [...this.#retryWaits]) {
       if (wait.sessionId !== id) continue;
       clearTimeout(wait.timer);
       this.#retryWaits.delete(runId);

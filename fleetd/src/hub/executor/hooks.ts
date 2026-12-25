@@ -1,10 +1,11 @@
 // Where later areas plug into the executor's tools: leads,
 // workstreams, tasks and trains add fields to project_get, the slot board to fleetd_status.
 import type { ProjectRef } from "../../shared/contracts.ts";
-import type { McpStartChange } from "../../shared/sessions.ts";
+import type { McpStartChange, ThreadItem } from "../../shared/sessions.ts";
 import type { ToolOptionsStart } from "../../shared/tool_options.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
+import { type Push, pushesOf } from "./pushes.ts";
 
 /** What an area adds to one project's project_get outcome. */
 export type ProjectExtra = {
@@ -21,6 +22,9 @@ export type StatusHook = (hub: Hub, caller: Caller) => Promise<Record<string, un
 /** A session's finished command named a GitHub PR (executor/mod.rs `pr_sink`). */
 export type PrFoundHook = (thread: { machineId: string; threadId: string }) => void;
 
+/** A session's finished commands pushed to branches; told again when the session is followed afresh. */
+export type PushedHook = (thread: { machineId: string; threadId: string }, pushes: Push[]) => void;
+
 /** A session's computer went to sleep or woke (its summary's `asleep`), with no change of status to say so. */
 export type AsleepHook = (thread: { machineId: string; threadId: string; projectId: string }) => void;
 
@@ -36,6 +40,7 @@ export class ToolHooks {
   readonly project: ProjectHook[] = [];
   readonly status: StatusHook[] = [];
   readonly prFound: PrFoundHook[] = [];
+  readonly pushed: PushedHook[] = [];
   readonly asleep: AsleepHook[] = [];
   readonly mcpSkipped: McpSkippedHook[] = [];
   readonly toolOptions: ToolOptionsHook[] = [];
@@ -100,6 +105,24 @@ export class ToolHooks {
         hook(thread);
       } catch (error) {
         console.warn("executor: a PR hook failed:", error);
+      }
+    }
+  }
+
+  /** Told which branches a session's finished commands pushed to: who works on a PR now. */
+  onPushed(hook: PushedHook): void {
+    this.pushed.push(hook);
+  }
+
+  /** Each `onPushed` hook with what `items` pushed to, if anything; a throwing one logged. */
+  foundPushes(thread: { machineId: string; threadId: string }, items: readonly ThreadItem[]): void {
+    const pushes = items.flatMap(pushesOf);
+    if (pushes.length === 0) return;
+    for (const hook of this.pushed) {
+      try {
+        hook(thread, pushes);
+      } catch (error) {
+        console.warn("executor: a push hook failed:", error);
       }
     }
   }

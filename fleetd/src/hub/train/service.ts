@@ -64,7 +64,9 @@ import {
   unlinked,
 } from "./rules.ts";
 import { scheduledPass } from "./scheduled.ts";
+import { pusher } from "./pushes.ts";
 import { observeStranded, STRANDED } from "./stranded.ts";
+import { observeUnstarted, WRITER_UNSTARTED } from "./unstarted.ts";
 import { rerunStale, type StaleHead } from "./stale.ts";
 import { onlyAlone, stalled, stallWhy, timeAlone } from "./stall.ts";
 import { wontRerun } from "./rerun.ts";
@@ -73,7 +75,7 @@ import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
 import { dropHealed, repoVerifying, verifying } from "./verify.ts";
-import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
+import { fixing, healFixOrders, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { writersBranch } from "../tasks/pr.ts";
 import { openBlocking } from "../reviews/read.ts";
@@ -367,7 +369,7 @@ export class Train {
   readonly pullFiles = new Map<string, [string, MergeFile[] | undefined]>();
   readonly patchBases = new Map<string, { base: string; headSha: string; patchId: string }>();
   readonly nextLabels = new next.NextLabels();
-  readonly sync = new GithubSync();
+  readonly sync: GithubSync;
   readonly mainRed = new MainRed(this);
   readonly scheduledReads = new Map<string, number>();
   readonly scheduledSeen = new Set<string>();
@@ -397,6 +399,7 @@ export class Train {
   ) {
     this.options = { ...defaultOptions(this.stopped.signal), ...options };
     this.records = new ChangeRecords(db);
+    this.sync = new GithubSync(this.records);
     // A regeneration running when the hub stopped stopped with it: it is tried again.
     this.records.endWaitsIn(WAIT_REGEN, REGEN_RUNNING);
     this.github = hostReaders(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep).github;
@@ -781,14 +784,25 @@ export class Train {
     }
   }
 
-  newerWriter(change: Change, after: string, displaced?: string[]) {
-    const key = prKey(change.prUrl);
+  /** The number of the newest agent there was when the lead named the Change's writer: only one started later takes over. */
+  private namedAt(change: Change): number {
     const override = this.records.wait(change.changeId, WRITER_OVERRIDE);
-    const cutoff = override && override.head === change.taskId ? numberOf(override.state) : 0;
+    return override && override.head === change.taskId ? numberOf(override.state) : 0;
+  }
+
+  /** The agent that last pushed to the Change's branch, and when, once another than its opener has. */
+  pusher(change: Change) {
+    return change.taskId === undefined ? undefined : pusher(this.records.db, change, this.namedAt(change));
+  }
+
+  /** The newest agent started for the Change's PR after the agent `after`, and after `sinceMs` when given. */
+  newerWriter(change: Change, after: string, displaced?: string[], sinceMs?: number) {
+    const key = prKey(change.prUrl);
+    const cutoff = this.namedAt(change);
     let current = after;
     for (;;) {
       const matches = this.host.prWriters(change, numberOf(current)).filter(writer =>
-        numberOf(writer.taskId) > cutoff && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
+        numberOf(writer.taskId) > cutoff && (sinceMs === undefined || Date.parse(writer.createdAt ?? "") > sinceMs) && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
       const next = matches[0];
       if (!next) return current === after ? undefined : current;
       for (const other of matches.slice(1)) {
@@ -807,7 +821,7 @@ export class Train {
       if (explicit) {
         this.records.endWait(changeId, WRITER_OVERRIDE);
         const newest = this.host.prWriters(assigned, numberOf(taskId))[0];
-        if (newest) this.records.startWait(assigned, WRITER_OVERRIDE, taskId, this.nowMs(), newest.taskId);
+        this.records.startWait(assigned, WRITER_OVERRIDE, taskId, this.nowMs(), newest?.taskId ?? taskId);
       }
       if (previous && previous !== taskId) {
         for (const former of [previous, ...displaced]) {
@@ -842,12 +856,18 @@ export class Train {
     });
   }
 
+  /**
+   * The Change with the agent that works on its PR now, which everything the train says about it goes to: the one that
+   * opened it until another pushes to its branch, is started for it (`pr`), or is named by the lead.
+   */
   withWriter(change: Change): Change {
     const current = this.records.get(change.changeId) ?? change;
     const displaced: string[] = [];
-    const writer = current.taskId && this.newerWriter(current, current.taskId, displaced);
-    if (writer) this.assignWriter(current, writer, false, displaced);
-    return { ...change, taskId: writer ?? current.taskId };
+    const last = this.pusher(current);
+    const from = last?.taskId ?? current.taskId;
+    const writer = from && (this.newerWriter(current, from, displaced, last?.atMs) ?? from);
+    if (writer && writer !== current.taskId) this.assignWriter(current, writer, false, displaced);
+    return { ...change, taskId: writer };
   }
 
   /** The `pr.fix` prompt with `problem` to the task that wrote the PR, else to the lead as an event line. */
@@ -2546,7 +2566,7 @@ export class Train {
   async refresh(repo: string): Promise<void> {
     const changes = this.records.inTrain(repo, ["queued", "reviewing", "ready", "needs_rebase", "ci_failed"]);
     const ids = new Set(changes.map((c) => c.changeId));
-    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WAIT_HOLD], [...ids]);
+    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WRITER_UNSTARTED, WAIT_HOLD], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     const taken = this.records.inTrain(repo, ["rebasing", "ci", "merging"]).map((c) => c.changeId);
     person.forget(this, repo, ids, new Set(taken));
@@ -2628,6 +2648,7 @@ export class Train {
         const current = this.records.get(change.changeId);
         if (current?.headSha === change.headSha) await observeStranded(this, current, pull, blocked);
       }
+      await observeUnstarted(this, change.changeId, pull, blocked && !moved && !pull.merged && pull.state === "open");
     }
   }
 
@@ -3211,6 +3232,7 @@ export class Train {
       }
     }
     let runs: CheckRun[];
+    const readAt = this.nowMs();
     try {
       const host = hostApi(this, repo);
       // GitHub takes the branch's name for its last commit; the other hosts only a commit's id.
@@ -3231,7 +3253,9 @@ export class Train {
       }
     }
     const [state, failing] = ciState(runs);
-    if (this.sync.record(repo, sha, state, failing, this.nowMs(), runs)) {
+    const watched = sha !== "" ? this.records.watches(repo).find((w) => w.sha === sha && w.base === base) : undefined;
+    const observedMs = watched ? Math.min(readAt, watched.sinceMs) : readAt;
+    if (this.sync.record(repo, sha, state, failing, this.nowMs(), runs, observedMs)) {
       const failingText = failing.length === 0 ? "" : `: ${failing.join(", ")}`;
       this.emit(projectRef, "ci.main", `main CI ${state} on ${repo}${failingText}`, {
         repo,
@@ -3239,6 +3263,11 @@ export class Train {
         state,
         failing: failing.map((f) => [...f].slice(0, 120).join("")).filter((f) => f !== ""),
       });
+    }
+    try {
+      await healFixOrders(this, repo, base);
+    } catch (error) {
+      this.warnHourly(["train.heal_fix_orders", repo], ghMessage(error), `train: fix order healing for ${repo} deferred: ${ghMessage(error)}`);
     }
     try {
       await this.mainRed.observe(repo, base, sha, runs, pushes);

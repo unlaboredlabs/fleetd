@@ -2,7 +2,8 @@
 // per train repo, read in the train's pass at most once a minute.
 import type { CiState } from "../../shared/contracts.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
-import { checks } from "./rules.ts";
+import { checks, isRed } from "./rules.ts";
+import { TRAIN_CONTEXT } from "./text.ts";
 
 export const MAIN_CI_EVERY_MS = 60_000;
 
@@ -53,10 +54,76 @@ export function ciState(runs: CheckRun[]): [CiState, string[]] {
   return ["pending", []];
 }
 
-type RepoCi = { base?: string; lastTryMs?: number; latest?: MainCi };
+/** The newest commit on the default branch where a check passed, and when that commit was observed. */
+export type PassedCheck = { sha: string; atMs: number };
+export type PassedMap = Record<string, PassedCheck>;
+/** Checks still queued or running on the default branch's latest commit. */
+export type PendingChecks = { sha: string; atMs: number; checks: string[] };
+export type NewerCheckStatus = "passed" | "pending" | "none";
+
+/**
+ * Splits a commit's check runs into checks that passed, finished red, or are still queued or running.
+ * A check with any unfinished run counts as pending (not passed). Path-filtered `skipped` checks
+ * do not count as passed because they did not run.
+ */
+export function checkOutcomes(runs: readonly CheckRun[]): { passed: string[]; pending: string[]; failed: string[] } {
+  const byName = new Map<string, CheckRun[]>();
+  for (const r of runs) {
+    if (r.name === TRAIN_CONTEXT) continue;
+    let group = byName.get(r.name);
+    if (!group) {
+      group = [];
+      byName.set(r.name, group);
+    }
+    group.push(r);
+  }
+  const passed: string[] = [];
+  const pending: string[] = [];
+  const failed: string[] = [];
+  for (const [name, group] of byName) {
+    if (group.some((r) => r.status !== "completed")) {
+      pending.push(name);
+      continue;
+    }
+    let latest = group[0]!;
+    for (const r of group) {
+      if (r.id > latest.id) latest = r;
+    }
+    if (isRed(latest) && latest.conclusion !== "cancelled") failed.push(name);
+    else if (!isRed(latest) && latest.conclusion !== "skipped") passed.push(name);
+  }
+  return { passed, pending, failed };
+}
+
+/**
+ * Merges `names` that passed on `sha` at `atMs` into `prev`, keeping the newest commit per check.
+ * Re-reading the same `sha` never bumps its timestamp; an older commit never overwrites a newer one.
+ */
+export function mergePassed(prev: PassedMap | undefined, sha: string, atMs: number, names: readonly string[]): { next: PassedMap; changed: boolean } {
+  const norm = sha.toLowerCase();
+  const base = prev ?? {};
+  if (norm === "" || names.length === 0) return { next: base, changed: false };
+  let next: PassedMap | undefined;
+  for (const name of names) {
+    const cur = base[name];
+    if (cur && (cur.sha === norm || cur.atMs > atMs)) continue;
+    next ??= { ...base };
+    next[name] = { sha: norm, atMs };
+  }
+  return next ? { next, changed: true } : { next: base, changed: false };
+}
+
+type RepoCi = { base?: string; lastTryMs?: number; latest?: MainCi; passed?: PassedMap; failed?: PassedMap; pending?: PendingChecks };
+
+export type PassedStore = {
+  passedChecks(repo: string): PassedMap;
+  putPassedChecks(repo: string, sha: string, atMs: number, names: readonly string[]): boolean;
+};
 
 export class GithubSync {
   private readonly ci = new Map<string, RepoCi>();
+
+  constructor(private readonly store?: PassedStore) {}
 
   private entry(repo: string): RepoCi {
     let e = this.ci.get(repo);
@@ -65,6 +132,13 @@ export class GithubSync {
       this.ci.set(repo, e);
     }
     return e;
+  }
+
+  private loadPassed(repo: string, e: RepoCi): PassedMap | undefined {
+    if (e.passed === undefined && this.store) {
+      e.passed = this.store.passedChecks(repo);
+    }
+    return e.passed;
   }
 
   /** Whether this pass reads main CI; marks the try when it does. */
@@ -83,13 +157,64 @@ export class GithubSync {
     this.entry(repo).base = base;
   }
 
-  /** Keeps a read; true when the state changed. */
-  record(repo: string, sha: string, state: CiState, failing: string[], nowMs: number, runs: CheckRun[] = []): boolean {
+  /** Keeps a read; true when the state changed. `observedMs` is captured before the read so concurrent merges are never stamped older. */
+  record(repo: string, sha: string, state: CiState, failing: string[], nowMs: number, runs: CheckRun[] = [], observedMs = nowMs): boolean {
     const e = this.entry(repo);
     const changed = e.latest === undefined || e.latest.state !== state;
     const sinceMs = e.latest && !changed ? e.latest.sinceMs : nowMs;
     e.latest = { sha, state, failing, runs, sinceMs, asOfMs: nowMs };
+    const norm = sha.toLowerCase();
+    if (norm !== "") {
+      const stampMs = Math.min(observedMs, nowMs);
+      const outcomes = checkOutcomes(runs);
+      const merged = mergePassed(this.loadPassed(repo, e), norm, stampMs, outcomes.passed);
+      if (merged.changed) {
+        e.passed = merged.next;
+        this.store?.putPassedChecks(repo, norm, stampMs, outcomes.passed);
+      }
+      const mergedFailed = mergePassed(e.failed, norm, stampMs, outcomes.failed);
+      if (mergedFailed.changed) e.failed = mergedFailed.next;
+      if (outcomes.pending.length > 0) {
+        const atMs = e.pending?.sha === norm ? Math.min(e.pending.atMs, stampMs) : stampMs;
+        e.pending = { sha: norm, atMs, checks: outcomes.pending };
+      } else {
+        e.pending = undefined;
+      }
+    }
     return changed;
+  }
+
+  /** Records checks that passed on a default-branch commit (e.g. a watched merge); true if any entry advanced. */
+  recordPassed(repo: string, sha: string, atMs: number, names: readonly string[]): boolean {
+    const e = this.entry(repo);
+    const merged = mergePassed(this.loadPassed(repo, e), sha, atMs, names);
+    if (merged.changed) {
+      e.passed = merged.next;
+      this.store?.putPassedChecks(repo, sha, atMs, names);
+    }
+    return merged.changed;
+  }
+
+  /** Newest known passing commit per check on the default branch. */
+  passedChecks(repo: string): PassedMap {
+    const e = this.entry(repo);
+    return this.loadPassed(repo, e) ?? {};
+  }
+
+  /** Whether a strictly newer default-branch commit than `sha` (watched since `sinceMs`) passed or is still running `check`. */
+  newerCheckStatus(repo: string, check: string, sha: string, sinceMs: number): NewerCheckStatus {
+    const e = this.entry(repo);
+    const passed = this.loadPassed(repo, e);
+    const norm = sha.toLowerCase();
+    const hit = passed?.[check];
+    if (hit && hit.sha !== norm && hit.atMs > sinceMs) return "passed";
+    const pending = e.pending;
+    if (pending && pending.sha !== norm && pending.atMs > sinceMs && pending.checks.includes(check)) {
+      const red = e.failed?.[check];
+      if (red && red.sha !== norm && red.atMs > sinceMs) return "none";
+      return "pending";
+    }
+    return "none";
   }
 
   mainCi(repo: string): MainCi | undefined {

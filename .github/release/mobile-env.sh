@@ -9,6 +9,13 @@
 # certificate; GOOGLE_SERVICES_JSON, the Firebase project's google-services.json, for FCM on Android (the Android
 # fingerprint hashes its contents).
 #
+# No released phone app sends usage or errors to fleetd's makers (app/mobile/src/metrics.ts) while this script doesn't
+# say so: both stores' privacy answers say the app collects none, and must change first. Then these two lines, before
+# the runtime versions are resolved below, turn it on for every build and update made after them, with the iOS privacy
+# manifest to match (app/mobile/app.config.ts); the `release` environment needs the POSTHOG_API_KEY secret:
+#   export EXPO_PUBLIC_FLEETD_SHARE_USAGE=1
+#   echo "EXPO_PUBLIC_FLEETD_SHARE_USAGE=1" >> "$GITHUB_ENV"
+#
 # mobile-env.sh check <fingerprint file> <runtime version>: fails when the runtime version a native build embedded
 # (the `fingerprint` resource expo-updates writes into the app while it builds) isn't the one given, which is what
 # the update job resolves on Linux for the same commit. Its updates would then never reach that build.

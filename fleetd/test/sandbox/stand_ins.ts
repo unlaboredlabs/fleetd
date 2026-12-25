@@ -33,6 +33,8 @@ export type StandIn = {
   /** boat's saved snapshots by name: how many times each was asked after (ready from the second), when it was saved,
    * and one that failed. A test puts one in as another machine (or an older release) saved it. */
   saved?: Map<string, SavedSnapshot>;
+  /** boat's refusal of a create that names a network policy (`network`), while set: one without it is taken. */
+  refuseNetwork?: { status: number; body: unknown };
   stop(): void;
 };
 
@@ -165,6 +167,7 @@ export function boatStandIn(runner?: Runner, step?: Step): StandIn {
         // A saved snapshot that was deleted: boat's own refusal.
         const from = String(c.body?.from ?? "");
         if (deleted.has(from) && !saved.has(from)) return Response.json({ ok: false, code: "snapshot_not_found", message: "Saved snapshot not found" }, { status: 404 });
+        if (c.body?.network && s.refuseNetwork) return Response.json(s.refuseNetwork.body, { status: s.refuseNetwork.status });
         const k = c.headers.get("idempotency-key");
         let id = k ? idem.get(k) : undefined;
         if (!id) {
