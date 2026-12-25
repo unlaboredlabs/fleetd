@@ -70,7 +70,8 @@ function ActivityStatus({ project, status }: { project: ProjectRef; status: Tran
         <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={pose} color={summary?.avatarColor} shape={summary?.avatarShape} />
       </span>
       <span className={toneClass === undefined ? s.reason : `${s.reason} ${toneClass}`}>
-        <Swap id={`activity:${String(status.seq)}`}>{status.label}</Swap>
+        {/* A warning says why and what to do about it: it wraps, where a passing word gives way on one line. */}
+        {toneClass === undefined ? <Swap id={`activity:${String(status.seq)}`}>{status.label}</Swap> : status.label}
       </span>
     </div>
   );

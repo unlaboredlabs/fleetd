@@ -12,7 +12,7 @@
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
 import type { Activity, ChatMessage, StartFailed, StartStep } from "./contracts";
-import { clockAt, startsAgain } from "./startsAgain";
+import { clockAt } from "./startsAgain";
 
 export type Wake =
   /** Its computer sleeps, and nothing runs: the next message starts it. */
@@ -165,10 +165,19 @@ export const blockedStatus = (activity: Activity | undefined): string | undefine
 export const leadRun = (working: boolean, activity: Activity | undefined): "idle" | "working" | "blocked" =>
   !working ? "idle" : heldStartReason(activity) === undefined ? "working" : "blocked";
 
+/** A lead in line for one of fleetd's computers: it starts by itself. */
+export const WAITS_FOR_COMPUTER = "Waiting for a computer";
+
+/** Where a lead's start stands; "waiting": in line until fleetd's computers start more (`freeAt`), nothing failed. */
+export type LeadStart = "starting" | "waiting" | "failed";
+
 /** Where the start of a lead at work (`working`) stands, for its line in the list and under its chat's name; undefined
  * when it runs, or something holds it (leadRun's "blocked"). */
-export const leadStart = (working: boolean, activity: Activity | undefined): "starting" | "failed" | undefined =>
-  activity?.kind !== "starting" || leadRun(working, activity) !== "working" ? undefined : startFailed(activity) === undefined ? "starting" : "failed";
+export const leadStart = (working: boolean, activity: Activity | undefined): LeadStart | undefined => {
+  if (activity?.kind !== "starting" || leadRun(working, activity) !== "working") return undefined;
+  const failed = startFailed(activity);
+  return failed === undefined ? "starting" : failed.freeAt === undefined ? "failed" : "waiting";
+};
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
 export const wakeOf = (i: WakeIn): Wake | undefined => {
@@ -251,9 +260,10 @@ export const chatWake = (i: WakeIn): Wake | undefined => {
  */
 export const lineKey = (w: Wake, words: string): string => (w.phase === "writing" ? "Writing" : words);
 
-/** What the bot shows of its lead's start (botStateOf's `start`): starting, a failed try, or held by the team's billing. */
+/** What the bot shows of its lead's start (botStateOf's `start`): starting, a failed try, or held by the team's billing or
+ * in line for a computer. */
 export const startOf = (w: Wake | undefined): "waking" | "failed" | "held" | undefined =>
-  w?.phase === "waking" ? "waking" : w?.phase === "failed" ? "failed" : w?.phase === "held" && w.start === true ? "held" : undefined;
+  w?.phase === "waking" ? "waking" : w?.phase === "failed" ? (w.freeAt === undefined ? "failed" : "held") : w?.phase === "held" && w.start === true ? "held" : undefined;
 
 /** The wait shows in the reply's place: from the start until the lead's reply lands, its first words included. */
 export const wakeShown = (w: Wake | undefined): boolean => w !== undefined && w.phase !== "asleep";
@@ -296,7 +306,7 @@ export const wakePose = (w: Wake, stirred: boolean): BotState => {
     case "waking":
       return w.step === "files" || w.step === "session" || w.step === "message" ? "idle" : "waking";
     case "failed":
-      return "error";
+      return w.freeAt === undefined ? "error" : "idle";
     case "held":
     case "unstarted":
       return "idle";
@@ -339,9 +349,11 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
       const reason = w.reason.trim().replace(/[.\s]+$/u, "");
       // fleetd's own name keeps its lower case at a sentence's start, as everywhere.
       const said = reason.startsWith("fleetd") ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-      // One time, on the clock: when the computers are free again, else when the start tries again by itself.
-      const again = w.freeAt !== undefined || w.retryAt === undefined ? "" : w.retryAt - nowMs > 60_000 ? ` It tries again by itself at ${clockAt(w.retryAt, timeZone)}.` : " It tries again by itself in a moment.";
-      return { words: `Couldn’t start.${reason === "" ? "" : ` ${said}${startsAgain(w.freeAt, timeZone)}.`}${again}` };
+      const why = reason === "" ? "" : ` ${said}.`;
+      // In line for a computer, nothing failed: it goes on by itself. The time is the earliest: others in line go first.
+      if (w.freeAt !== undefined) return { words: `${WAITS_FOR_COMPUTER}.${why} It starts by itself once one is free${w.freeAt > nowMs ? `, at ${clockAt(w.freeAt, timeZone)} at the earliest` : ""}.` };
+      const again = w.retryAt === undefined ? "" : ` It tries again by itself ${w.retryAt - nowMs > 60_000 ? `at ${clockAt(w.retryAt, timeZone)}` : "in a moment"}.`;
+      return { words: `Couldn’t start.${why}${again}` };
     }
     case "held":
       return { words: w.reason === `${CONNECT_MODEL_LINE}.` ? `${w.reason} Your message will send automatically.` : w.reason };
