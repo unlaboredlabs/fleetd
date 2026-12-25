@@ -12,6 +12,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { Palette } from "./Palette";
+import { registerCommands } from "./registry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
@@ -144,6 +145,27 @@ it("puts the words in a row first, whatever kind holds them, so Enter opens that
   expect(rows().map((r) => r.textContent.slice(0, 12))).toEqual(["Our lantern ", "The lantern ", "A festival w", "Festival sta"]);
   act(() => void document.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(window.location.hash).toBe("#/project/devbox/club?message=ours");
+});
+
+it("runs the command just typed, not what the words before it found, while the answer is on its way", async () => {
+  const run = vi.fn();
+  const off = registerCommands([{ id: "go.settings", title: "Settings", group: "go-to", run }]);
+  answer = () => {
+    const messages = calls.at(-1)?.["words"] === "lantern festival" ? [message("club", "ours", "Our lantern festival is on")] : [];
+    return new Promise((done) => setTimeout(() => done({ ok: true, output: { reports: [], files: [], messages } }), 180));
+  };
+  await open("lantern festival", 400);
+  expect(rows()[0]?.textContent).toContain("Our lantern festival");
+  const input = document.querySelector("input");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "settings");
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The last answer is still listed, under the command.
+  expect(rows().map((r) => r.textContent.slice(0, 12))).toEqual(["Settings", "Our lantern "]);
+  act(() => void input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(run).toHaveBeenCalledOnce();
+  off();
 });
 
 it("among equals, puts the open workspace's before another's", async () => {
