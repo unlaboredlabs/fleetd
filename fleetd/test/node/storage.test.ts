@@ -130,6 +130,28 @@ test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup
   }
 });
 
+test("a worktree put off before the update is due once after it, and one put off since waits its time", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const path = join(home.dir, "tree");
+  mkdirSync(path);
+  db.run("CREATE TABLE storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)");
+  db.run("INSERT INTO storage_retry VALUES ('session:old', ?)", [Date.now() + 60 * 60_000]);
+  try {
+    let storage = new Storage(home.dir, db);
+    storage.db.run("INSERT INTO storage_paths(path, owner, kind, identity) VALUES (?, 'session:old', 'worktree', 'x')", [path]);
+    expect(storage.sessions()).toEqual(["old"]);
+    storage.deferScan("session:old", Date.now());
+    await storage.close();
+    storage = new Storage(home.dir, db);
+    expect(storage.sessions()).toEqual([]);
+    await storage.close();
+  } finally {
+    db.close();
+    home.done();
+  }
+});
+
 /** What an agent's own installs, builds and tools leave in a worktree, all ignored by git. */
 const REMADE = [
   "node_modules/left/index.js", "node_modules/left/package.json", "node_modules/left/dist/main.js", "node_modules/@scope/pkg/lib/a.js", "node_modules/left/node_modules/deep/index.js", "node_modules/.bin/left",
