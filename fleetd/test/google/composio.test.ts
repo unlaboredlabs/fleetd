@@ -293,3 +293,48 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
     expect(s.calls).toEqual([]);
   }
 });
+
+test("a watch is made for one account and one search, and ending one that's gone is no failure", async () => {
+  const s = service({ status: 201, body: { trigger_id: "ti_1", type: "webhook" } });
+  expect(await s.api.watchMail({ userId: "u1", accountId: "ca_1", query: "in:inbox", url: "https://hub.example/hooks/google" })).toEqual({ triggerId: "ti_1", pushed: true });
+  expect(s.calls[0]).toMatchObject({ method: "POST", path: "/trigger_instances/GOOGLESUPER_NEW_MESSAGE/upsert", body: { user_id: "u1", connected_account_id: "ca_1", trigger_config: { query: "in:inbox" }, egress_url: "https://hub.example/hooks/google" } });
+  expect((await service({ body: { trigger_id: "ti_1", type: "poll" } }).api.watchMail({ userId: "u1", accountId: "ca_1", query: "q" })).pushed).toBe(false);
+  for (const status of [200, 404, 409, 410]) {
+    const e = service({ status });
+    await e.api.unwatchMail("ti_1");
+    expect(e.calls[0]).toMatchObject({ method: "DELETE", path: "/trigger_instances/manage/ti_1" });
+  }
+  expect((await failure(service({ status: 500 }).api.unwatchMail("ti_1"))).kind).toBe("failed");
+  // A key that can't watch still reads mail: it isn't a bad key.
+  const no = { status: 403, body: { error: { code: 812 } } };
+  expect((await failure(service(no).api.watchMail({ userId: "u1", accountId: "ca_1", query: "q" }))).kind).toBe("refused");
+  expect((await failure(service(no).api.unwatchMail("ti_1"))).kind).toBe("refused");
+});
+
+test("the project's one deliveries setting is made once, and someone else's is left as it is", async () => {
+  const url = "https://hub.example/hooks/google";
+  const events = ["composio.trigger.message", "composio.trigger.disabled"];
+  const row = (more: object = {}) => ({ id: "ws_1", webhook_url: url, secret: "s", version: "V3", enabled_events: events, ...more });
+  const none = service({ body: { items: [] } }, { status: 201, body: row() });
+  expect(await none.api.deliveries(url)).toEqual({ id: "ws_1", url, secret: "s" });
+  expect(none.calls[1]).toMatchObject({ method: "POST", body: { webhook_url: url, enabled_events: events, version: "V3" } });
+  const has = service({ body: { items: [row()] } });
+  await has.api.deliveries(url);
+  expect(has.calls).toHaveLength(1);
+  const less = service({ body: { items: [row({ enabled_events: ["composio.connected_account.expired"] })] } }, { body: row() });
+  await less.api.deliveries(url);
+  expect(less.calls[1]).toMatchObject({ method: "PATCH", path: "/webhook_subscriptions/ws_1", body: { enabled_events: ["composio.connected_account.expired", ...events] } });
+  const other = service({ body: { items: [row({ webhook_url: "https://other.example/x" })] } });
+  expect((await other.api.deliveries(url)).url).toBe("https://other.example/x");
+  expect(other.calls).toHaveLength(1);
+  expect((await failure(service({ body: { items: [row({ webhook_url: "https://other.example/x", enabled_events: [] })] } }).api.deliveries(url))).kind).toBe("refused");
+});
+
+test("a look is one call: the mails newest first with the start of their text, no drafts, and where older ones are", async () => {
+  const mail = (id: string, at: string, more: object = {}) => ({ messageId: id, threadId: "t", sender: "Ana <ana@example.com>", subject: "Lunch", messageTimestamp: at, messageText: "x".repeat(9000), labelIds: ["INBOX"], ...more });
+  const s = service(session, { body: { result_type: "completed", error: null, data: { messages: [mail("a", "2026-12-25T09:00:00Z"), mail("b", "2026-12-25T10:00:00Z"), mail("c", "2026-12-25T10:00:00Z", { labelIds: ["DRAFT"] })], nextPageToken: "2" } } });
+  const look = await s.api.mailSince({ authConfigId: "ac_1", userId: "u1", accountId: "ca_1" }, "in:inbox", 1_766_650_000_123);
+  expect([look.mails.map((m) => m.messageId), look.page, look.mails[0]?.text?.length, look.session]).toEqual([["b", "a"], "2", 4000, "s1"].map((x, i) => (i === 3 ? expect.stringMatching(/:s1$/) : x)));
+  expect(s.calls[1]?.body).toMatchObject({ tool_slug: "GOOGLESUPER_FETCH_EMAILS", arguments: { query: "in:inbox after:1766650000", max_results: 50, include_payload: false } });
+  expect(s.calls).toHaveLength(2);
+});

@@ -4,7 +4,8 @@
 // nothing else.
 import { createHash } from "node:crypto";
 import type { ToolAbout } from "../../shared/contracts.ts";
-import { GOOGLE_SLUGS, googleAbout, googleAction, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
+import { ENDED_EVENT, type Mail, MAIL_EVENT, MAIL_TRIGGER, mailOf } from "./deliveries.ts";
+import { GOOGLE_SLUGS, googleAbout, googleAction, googleCall, googleFile, googleResult, type GoogleApp, MAIL_LOOK, mailText } from "./tools.ts";
 
 /** Composio's API, in its US region: its shared Google app is offered nowhere else. */
 export const COMPOSIO_URL = "https://backend.composio.dev/api/v3.1";
@@ -54,6 +55,12 @@ export class ComposioError extends Error {
 const KEY_LACKS =
   "The Composio key is missing a permission. Create one with read and write access to Auth configs and Connected accounts, and write access to Session management and Session tool execution.";
 
+/** What new mail as it comes needs besides: a key without it still reads mail, so the caller looks on a timer. */
+export const KEY_CANT_WATCH = "The Composio key can't hear of new mail as it comes. That takes one with read and write access to Triggers and Webhook subscriptions as well.";
+
+/** What one look brings, and of each mail's text. */
+export const MAIL_PAGE = 50;
+export const MAIL_TEXT_MAX = 4000;
 const TIMEOUT_MS = 30_000;
 const RUN_TIMEOUT_MS = 90_000;
 /** For a call that changes something and has no clear answer. */
@@ -67,6 +74,13 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v !== 
 export type GoogleAccount = { userId: string; active: boolean; missing: GoogleApp[] };
 /** `session`: what the last run gave back, kept beside the connection; it spares a call when it still fits. */
 export type GoogleRun = { authConfigId: string; userId: string; accountId: string; session?: string; tool: string; arguments: unknown };
+
+/** The connection a call runs as. */
+export type GoogleAs = Omit<GoogleRun, "tool" | "arguments">;
+/** A watch for new mail. `pushed`: Google tells the service at once; else the service looks on a timer of minutes. */
+export type MailWatch = { triggerId: string; pushed: boolean };
+/** Where the project's deliveries go and what signs them. */
+export type Deliveries = { id: string; url: string; secret: string };
 
 /** The service's codes for an account that isn't signed in (4302), or isn't there or isn't this person's (4306). */
 const ENDED = [4302, 4306];
@@ -146,6 +160,13 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
 
   async function call(method: string, path: string, body?: Json, timeoutMs?: number): Promise<Json> {
     const r = await send(method, path, body, timeoutMs);
+    if (r.status < 200 || r.status > 299) throw errorOf(r);
+    return r.body;
+  }
+  /** A call of the service's triggers and deliveries: a 403 is a permission the rest of the connection does without. */
+  async function trigger(method: string, path: string, body?: Json): Promise<Json> {
+    const r = await send(method, path, body);
+    if (r.status === 403) throw new ComposioError("refused", KEY_CANT_WATCH);
     if (r.status < 200 || r.status > 299) throw errorOf(r);
     return r.body;
   }
@@ -307,6 +328,55 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
       const { data, session } = await exec({ ...c, tool: look.slug }, { ...look, app: made.app }, true);
       const about = look.shape(data);
       return { session, ...(about === undefined ? {} : { about }) };
+    },
+    /** Has the service tell of new mail that matches `query`, at `url` or else where the project's deliveries go. The
+     * same account and query may give the watch there already is: it ends for all who hold it. */
+    async watchMail(c: { userId: string; accountId: string; query: string; url?: string }): Promise<MailWatch> {
+      const r = await trigger("POST", `/trigger_instances/${MAIL_TRIGGER}/upsert`, {
+        user_id: c.userId,
+        connected_account_id: c.accountId,
+        trigger_config: { query: c.query },
+        ...(c.url === undefined ? {} : { egress_url: c.url }),
+      });
+      return { triggerId: need(r.trigger_id), pushed: r.type === "webhook" };
+    },
+    /** Ends a watch; one already gone has ended. */
+    async unwatchMail(triggerId: string): Promise<void> {
+      const r = await send("DELETE", `/trigger_instances/manage/${encodeURIComponent(triggerId)}`);
+      if ((r.status < 200 || r.status > 299) && ![404, 409, 410].includes(r.status)) throw r.status === 403 ? new ComposioError("refused", KEY_CANT_WATCH) : errorOf(r);
+    },
+    /** The project's one deliveries setting: made for `url` when there is none. One made for something else is used as
+     * it is, its address left alone (each watch names its own); without mail among its events it can't be. */
+    async deliveries(url: string): Promise<Deliveries> {
+      const wanted = [MAIL_EVENT, ENDED_EVENT];
+      const read = (r: Json): Deliveries => ({ id: need(r.id), url: need(r.webhook_url), secret: need(r.secret) });
+      const listed = await trigger("GET", "/webhook_subscriptions?limit=50");
+      const found = Array.isArray(listed.items) ? listed.items.map(obj) : [];
+      const has = found.find((s) => s.webhook_url === url) ?? found[0];
+      if (has === undefined) return read(await trigger("POST", "/webhook_subscriptions", { webhook_url: url, enabled_events: wanted, version: "V3" }));
+      const events = Array.isArray(has.enabled_events) ? has.enabled_events.map(String) : [];
+      if (has.webhook_url === url && (!wanted.every((e) => events.includes(e)) || has.version !== "V3")) {
+        return read(await trigger("PATCH", `/webhook_subscriptions/${encodeURIComponent(need(has.id))}`, { enabled_events: [...new Set([...events, ...wanted])], version: "V3" }));
+      }
+      if (!events.includes(MAIL_EVENT) || has.version !== "V3") throw new ComposioError("refused", "The Composio project already sends its events elsewhere, without new mail among them.");
+      return read(has);
+    },
+    /** The mails that match `query` and came at `sinceMs` or later, newest first, each with the start of its text. One
+     * call of Google's; `page` gives the older ones of the same look, when there are more. */
+    async mailSince(c: GoogleAs, query: string, sinceMs: number, page?: string): Promise<{ mails: Mail[]; page?: string; session: string }> {
+      const { data, session } = await exec(
+        { ...c, tool: MAIL_LOOK, arguments: {} },
+        { slug: MAIL_LOOK, app: "Gmail", arguments: { query: `${query} after:${Math.floor(sinceMs / 1000)}`, max_results: MAIL_PAGE, verbose: true, include_payload: false, ...(page === undefined ? {} : { page_token: page }) } },
+        true,
+      );
+      const listed = obj(data).messages;
+      const mails = (Array.isArray(listed) ? listed : []).filter((m) => !(Array.isArray(obj(m).labelIds) && (obj(m).labelIds as unknown[]).includes("DRAFT"))).flatMap((m) => mailOf(m) ?? []);
+      const next = str(obj(data).nextPageToken);
+      return {
+        mails: mails.map((m) => ({ ...m, text: mailText(m.text ?? "").slice(0, MAIL_TEXT_MAX) })).sort((x, y) => y.atMs - x.atMs),
+        ...(next === undefined ? {} : { page: next }),
+        session,
+      };
     },
     /** Ends the access at Google, for the whole Google account: only when no other connection uses it. False when
      * there was nothing left to end. */

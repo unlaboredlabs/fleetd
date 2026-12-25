@@ -897,9 +897,41 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher.",
+   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail: say which mail in one line; it drafts, never sends.",
    "inputSchema": {
     "properties": {
+     "mail": {
+      "description": "Start it on new mail, only when a person asked: {} is the primary inbox, else from or search. No schedule or watch.",
+      "properties": {
+       "account": {
+        "description": "google or google-2, when you have several.",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]*$",
+        "type": "string"
+       },
+       "from": {
+        "description": "Addresses or domains.",
+        "items": {
+         "maxLength": 254,
+         "minLength": 3,
+         "pattern": "^[^\\s]*$",
+         "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "type": "array"
+       },
+       "search": {
+        "description": "Gmail search, such as label:invoices.",
+        "maxLength": 300,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]*$",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
      "name": {
       "maxLength": 80,
       "minLength": 1,
@@ -1009,12 +1041,44 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Change an automation's name, prompt or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
+   "description": "Change an automation's name, prompt, mail or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
    "inputSchema": {
     "properties": {
      "automationId": {
       "pattern": "^au_[A-Za-z0-9_-]{6,40}$",
       "type": "string"
+     },
+     "mail": {
+      "description": "Which mail it hears about now, whole.",
+      "properties": {
+       "account": {
+        "description": "google or google-2, when you have several.",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]*$",
+        "type": "string"
+       },
+       "from": {
+        "description": "Addresses or domains.",
+        "items": {
+         "maxLength": 254,
+         "minLength": 3,
+         "pattern": "^[^\\s]*$",
+         "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "type": "array"
+       },
+       "search": {
+        "description": "Gmail search, such as label:invoices.",
+        "maxLength": 300,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]*$",
+        "type": "string"
+       }
+      },
+      "type": "object"
      },
      "name": {
       "maxLength": 80,
@@ -3945,6 +4009,23 @@
    }
   },
   "automation_create": {
+   "/mail": {
+    "expected": "struct AutomationMail",
+    "fields": [
+     "account",
+     "from",
+     "search"
+    ]
+   },
+   "/mail/account": {
+    "expected": "a string"
+   },
+   "/mail/from": {
+    "expected": "a sequence"
+   },
+   "/mail/search": {
+    "expected": "a string"
+   },
    "/name": {
     "expected": "a string"
    },
@@ -4002,6 +4083,23 @@
    "/automationId": {
     "expected": "a string",
     "pattern": "expected a string matching ^au_[A-Za-z0-9_-]{6,40}$, got {got}"
+   },
+   "/mail": {
+    "expected": "struct AutomationMail",
+    "fields": [
+     "account",
+     "from",
+     "search"
+    ]
+   },
+   "/mail/account": {
+    "expected": "a string"
+   },
+   "/mail/from": {
+    "expected": "a sequence"
+   },
+   "/mail/search": {
+    "expected": "a string"
    },
    "/name": {
     "expected": "a string"

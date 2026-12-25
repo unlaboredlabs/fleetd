@@ -46,7 +46,7 @@ const cut = (text: string, max: number) => (text.length <= max ? text : `${text.
 const MAIL_DIV = '<div style="white-space:pre-wrap">';
 /** Composio returns HTML in messageText for replies, even in plain text mode. Only undo our own
  * formatting or a reply with its trailing Gmail quote. Plain text can itself discuss HTML. */
-function mailText(message: string): string {
+export function mailText(message: string): string {
   const text = message.trim();
   const quote = text.search(/<div class="gmail_quote">\s*<div class="gmail_attr">/i);
   const quoted = quote > 0 && /<\/blockquote>\s*<\/div>$/i.test(text);
@@ -198,6 +198,15 @@ const TOOLS: Record<string, Tool> = {
     fields: { thread_id: { type: "string", description: "From gmail_search", required: true }, to: TO, cc: CC, bcc: BCC, body: BODY },
     slug: "GOOGLESUPER_REPLY_TO_THREAD",
     map: (a) => some({ thread_id: a.thread_id, ...to(a), ...mailBody(a, "message_body") }),
+    shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
+  },
+  gmail_send_draft: {
+    app: "Gmail",
+    action: "send",
+    description: "Send a draft as it is saved in Gmail, with any change the person made to it. For their yes to a draft you showed them.",
+    fields: { draft_id: { type: "string", description: "From gmail_draft", required: true } },
+    slug: "GOOGLESUPER_SEND_DRAFT",
+    map: (a) => ({ draft_id: a.draft_id }),
     shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
   },
   calendar_events: {
@@ -605,6 +614,9 @@ export function googleAbout(name: string, args: unknown): { slug: string; argume
   const about = Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined;
   return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data), given(args)) };
 }
+
+/** What new mail looks with: the server's own call, and no agent's. */
+export const MAIL_LOOK = "GOOGLESUPER_FETCH_EMAILS";
 
 /** Every tool of the service's a call of this list, or the look-up beside one, runs. */
 export const GOOGLE_SLUGS: ReadonlyArray<string> = [
