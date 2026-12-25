@@ -32,6 +32,9 @@ export interface PersonalComputerTrayState {
   readonly labels: readonly string[];
 }
 
+/** A menu's label shows a lone `&` as nothing: it marks the next letter as a shortcut. */
+const menuText = (text: string): string => text.replaceAll("&", "&&");
+
 /** Builds the native menu entries shown in the macOS menu bar or Linux system tray while a bot is active. */
 export function buildTrayTemplate(
   runs: readonly PersonalComputerRun[],
@@ -40,10 +43,10 @@ export function buildTrayTemplate(
   const items: MenuItemConstructorOptions[] = [];
   for (const [i, run] of runs.entries()) {
     if (i > 0) items.push({ type: "separator" });
-    items.push({ label: `${run.bot} is using this computer`, enabled: false });
-    items.push({ label: truncateCommand(run.command, 52), enabled: false });
+    items.push({ label: menuText(`${run.bot} is using this computer`), enabled: false });
+    items.push({ label: menuText(truncateCommand(run.command, 52)), enabled: false });
     items.push({
-      label: runs.length > 1 ? `Stop ${run.bot}` : "Stop",
+      label: runs.length > 1 ? menuText(`Stop ${run.bot}`) : "Stop",
       click: () => actions.stop(run.hub, run.runId),
     });
   }
