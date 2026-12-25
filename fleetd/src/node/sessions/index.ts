@@ -1438,7 +1438,7 @@ export class SessionService {
       for (const id of [c.sessionId, c.thread, c.workspace?.fromSession, c.benchAdvance?.sessionId]) if (this.store.away(id)) await this.store.load(id);
       const ok = await this.#call(frame.call);
       // What it did is stored before the hub counts on it.
-      if (!READS.has(frame.call.op)) await this.store.flushed();
+      if (!READS.has(c.op) || c.pushed || c.resumeAutoPush) await this.store.flushed();
       return { id: frame.id, result: { ok } };
     } catch (error) {
       const refusal =
@@ -2821,7 +2821,8 @@ export class SessionService {
   /** Ends the running turn, and with it the messages that wait on it. A host's stop withdraws those itself, except the
    * ones an older host got as `plain` (`#cutsForBoundary`): the node withdraws them. */
   #stopTurn(id: string, live: Live): void {
-    live.link.send("Interrupt");
+    // A full disk stores nothing until somebody makes room: the agent stops before that.
+    live.link.send("Interrupt", !!this.store.disk.refused);
     if (!this.#cutsForBoundary(id, live)) return;
     const steers = this.#session(id).local.queuedSteers ?? [];
     for (const run of this.store.runs(id)) {
@@ -4842,7 +4843,7 @@ exec /bin/sh "$@"
     if (await within(ended, INTERRUPT_GRACE_MS)) return { kind: "done" };
     if (this.#live.get(id) === live) {
       live.closing = true;
-      live.link.send(shutdown(0));
+      live.link.send(shutdown(0), true);
     }
     if (await within(ended, INTERRUPT_KILL_MS)) return { kind: "done" };
     throw new Refusal("internal", "the agent did not stop");
@@ -5586,13 +5587,12 @@ exec /bin/sh "$@"
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);
     for (const wait of this.#retryWaits.values()) clearTimeout(wait.timer);
-    await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
+    await Promise.all([...this.#live.values()].map((live) => live.link.detach(() => this.store.disk.settle())));
     this.#live.clear();
     for (const turn of this.#offlinePending.values()) await this.#teardown(turn);
     clearInterval(this.#storageTimer);
     await this.#storageScan;
-    await this.storage.close();
-    await this.store.close();
+    await this.#close();
   }
 
   /** Where each live session runs now (its id → "local" or a hosted provider), for the hub's slot board: a claude
@@ -5609,14 +5609,25 @@ exec /bin/sh "$@"
    * included. How many agents were stopped. */
   async leave(): Promise<number> {
     const stopped = this.#live.size;
-    await this.stopAll();
+    await this.#endAll();
     await new Keeper(join(this.home, "hosts"), { now: Date.now, boxed: () => false }).sync([]);
     await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: (ids) => this.store.known(ids) });
+    await this.#close();
     return stopped;
   }
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
   async stopAll(): Promise<void> {
+    await this.#endAll();
+    await this.#close();
+  }
+
+  async #close(): Promise<void> {
+    await this.storage.close();
+    await this.store.close();
+  }
+
+  async #endAll(): Promise<void> {
     for (const turn of this.#verifying.values()) turn.abort.abort();
     clearInterval(this.#storageTimer);
     this.#stopping = true;
@@ -5634,7 +5645,5 @@ exec /bin/sh "$@"
       await placeAt(dir).stop(dir);
     }
     await Promise.all(this.#scrubs);
-    await this.storage.close();
-    await this.store.close();
   }
 }

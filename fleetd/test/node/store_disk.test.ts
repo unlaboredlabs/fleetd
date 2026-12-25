@@ -2,13 +2,13 @@
 // stores what it changed, and nothing that rests on a change leaves before the file has it. Another connection holding
 // the file stands for a disk that never answers.
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import type { RunInfo, SessionSummary, ThreadItem, ThreadMessage } from "../../src/node/sessions/types.ts";
-import { tempHome } from "../helpers.ts";
+import { refusal, tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
 const at = "2026-12-25T06:30:00.000Z";
@@ -40,6 +40,7 @@ async function node() {
   await store.sessionIds();
   const outside = <T>(read: (db: Database) => T): T => {
     const db = new Database(path);
+    db.run("PRAGMA busy_timeout = 5000");
     try {
       return read(db);
     } finally {
@@ -186,7 +187,7 @@ test("a node starts with what is under way, and finds every other session before
   const n = await node();
   try {
     n.store.tx(() => {
-      for (const id of numbered(1_200, "s")) n.store.commit(row(id, id === "s700" ? { activeRunId: "r1" } : {}), [], false);
+      for (const id of numbered(1_200, "s")) n.store.commit(row(id, id === "s700" ? { activeRunId: "r1" } : id === "s5" ? { projectId: "p2" } : {}), [], false);
     });
     const store = await n.restart();
     expect(store.unsettled().map((r) => r.summary.sessionId)).toEqual(["s700"]);
@@ -198,9 +199,101 @@ test("a node starts with what is under way, and finds every other session before
     expect([store.loaded("s999"), store.loaded("nobody"), store.loaded("s5")]).toEqual([true, false, false]);
     expect([store.session("s999")?.summary.sessionId, store.session("nobody")]).toEqual(["s999", undefined]);
     store.commit(row("new"), [], false);
-    expect((await store.sessionIds()).sort()).toEqual([...numbered(1_200, "s"), "new"].sort());
+    expect((await store.sessionIds()).sort()).toEqual([...numbered(1_200, "s").filter((id) => id !== "s5"), "new"].sort());
     expect(store.misses).toBe(0);
   } finally {
+    await n.done();
+  }
+});
+
+test("a session deleted while the node still lists what its file has doesn't come back from the file", async () => {
+  const n = await node();
+  try {
+    for (const id of ["s1", "s2"]) n.store.commit(row(id), [], false);
+    const store = await n.restart();
+    const free = n.hold();
+    store.forgetSessions("p1", ["s1", "s2"]);
+    expect([store.session("s1"), store.misses]).toEqual([undefined, 0]);
+    const listed = store.sessionIds();
+    free();
+    expect(await listed).toEqual([]);
+    expect(await store.known(["s1", "s2"])).toEqual(new Set());
+    expect(store.session("s2")).toBeUndefined();
+  } finally {
+    await n.done();
+  }
+});
+
+test("a session that grew long since the node started keeps its older messages and steps alike", async () => {
+  const n = await node();
+  try {
+    const { store } = n;
+    store.commit(row("s1", { activeRunId: "r1" }), [run("r1", 1, "running")], false);
+    store.tx(() => {
+      for (const id of numbered(205, "m")) store.putMessage("s1", message(id));
+      for (const id of numbered(205, "i")) store.putItem("s1", item(id));
+    });
+    await store.flushed();
+    store.unload(() => false, 0);
+    expect([store.newestMessages("s1", 200)[1], store.newestItems("s1", 200)[1]]).toEqual([true, true]);
+    expect([store.message("s1", "m1")?.id, store.item("s1", "i1")?.id]).toEqual(["m1", "i1"]);
+    expect(store.misses).toBe(2);
+  } finally {
+    await n.done();
+  }
+});
+
+/** The file can't grow, so what `max_page_count` refuses is refused as on a full disk, until the function it gives is
+ * called. */
+async function fill(n: Awaited<ReturnType<typeof node>>) {
+  n.store.ledger.run("INSERT INTO projects VALUES ('large', ?)", [JSON.stringify("x".repeat(2_000_000))]);
+  await n.store.flushed();
+  n.store.disk.write([[`PRAGMA max_page_count = ${n.outside((db) => db.query("PRAGMA page_count").values()[0]![0])}`, []]]);
+  return () => n.outside((db) => db.run("DELETE FROM projects WHERE id = 'large'"));
+}
+
+test("what is read for the workspace while the disk is full has the changes still to be stored", async () => {
+  const n = await node();
+  try {
+    const { store } = n;
+    store.commit(row("s1", { title: "before" }), [], true);
+    const free = await fill(n);
+    const after = store.latestSeq();
+    store.putItem("s1", item("big", "x".repeat(1_000_000)));
+    store.commit(row("s1", { title: "after" }), [], true);
+    while (!store.disk.refused) await turns(1);
+    const events = store.eventsAfter(after);
+    const snapshot = store.snapshot(() => true);
+    await turns();
+    free();
+    expect((await events)?.map(({ event }) => (event as { title?: string }).title)).toEqual(["after"]);
+    expect((await snapshot)?.sessions.map((s) => s.title)).toEqual(["after"]);
+  } finally {
+    await n.done();
+  }
+});
+
+test("a node that stops with something it could not store leaves none of it for later, and says so", async () => {
+  const n = await node();
+  const free = n.hold();
+  jest.useFakeTimers();
+  try {
+    const { store } = n;
+    store.commit(row("s1"), [], false);
+    let sent = false;
+    store.saved(() => (sent = true));
+    const waiting = refusal(store.flushed());
+    const settled = store.disk.settle();
+    jest.advanceTimersByTime(10_000);
+    expect(await settled).toBe(false);
+    expect(await waiting).toThrow("stopped before");
+    store.commit(row("s2"), [], false);
+    jest.useRealTimers();
+    free();
+    expect(await (await n.restart()).sessionIds()).toEqual([]);
+    expect(sent).toBe(false);
+  } finally {
+    jest.useRealTimers();
     await n.done();
   }
 });
@@ -210,11 +303,7 @@ test("a full disk refuses a change whole, and takes the next once there is room"
   try {
     const { store } = n;
     store.commit(row("s1"), [], false);
-    store.ledger.run("INSERT INTO projects VALUES ('large', ?)", ["x".repeat(2_000_000)]);
-    await store.flushed();
-    const pages = n.outside((db) => db.query<{ page_count: number }, []>("PRAGMA page_count").get()!.page_count);
-    // As small as it can be from here on: what `max_page_count` refuses is refused as a full disk is.
-    store.disk.write([[`PRAGMA max_page_count = ${pages}`, []]]);
+    const free = await fill(n);
     const told: string[] = [];
     store.putItem("s1", item("big", "x".repeat(1_000_000)));
     store.saved(() => told.push("big"));
@@ -224,7 +313,7 @@ test("a full disk refuses a change whole, and takes the next once there is room"
     expect(told).toEqual([]);
     // Reading goes on.
     expect(await store.disk.read("known", ["s1", "s2"])).toEqual(["s1"]);
-    n.outside((db) => db.run("DELETE FROM projects"));
+    free();
     await store.flushed();
     expect(told).toEqual(["big"]);
     store.putItem("s1", item("i2"));

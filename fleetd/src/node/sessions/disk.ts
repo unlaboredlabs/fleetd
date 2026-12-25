@@ -8,9 +8,11 @@ import type { Args, Reads, Write } from "./disk-ops.ts";
 const WORKER = Bun.main.startsWith("/$bunfs/") ? "./src/node/sessions/disk-worker.ts" : new URL("./disk-worker.ts", import.meta.url).href;
 /** Writes between two checkpoints: about the thousand pages SQLite itself waits for. */
 const CHECKPOINT_EVERY = 300;
-/** How long a stopping node waits for its last writes, then for the file to close. What a full or stuck disk keeps
+/** How long a stopping node waits for its last writes, and again for the file to close. What a full or stuck disk keeps
  * from being stored was told to nobody (`saved`). */
 const CLOSE_MS = 10_000;
+
+const unstored = () => new Error("the node stopped before its database had this");
 
 type Waiting = { resolve: (value: never) => void; reject: (e: Error) => void };
 
@@ -22,13 +24,15 @@ export class Disk {
   /** The last batch handed over, and the last one stored. */
   #posted = 0;
   #stored = 0;
-  readonly #waiting: { seq: number; fn: () => void }[] = [];
+  readonly #waiting: { seq: number; fn: () => void; lost?: (e: Error) => void }[] = [];
   #sinceCheckpoint = 0;
   #checkpointing = false;
   /** Why nothing is stored now: the disk is full or the database damaged. Cleared once a write goes through. */
   #refused: (Error & { code: string }) | undefined;
   #closed = false;
-  #writerClosed: (() => void) | undefined;
+  #settling: Promise<void> | undefined;
+  /** The node stops and stores nothing more, so what waits for it never comes. */
+  #gaveUp = false;
 
   private constructor() {}
 
@@ -70,7 +74,7 @@ export class Disk {
   }
 
   write(batch: Write[]): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#gaveUp) return;
     if (this.#posted === this.#stored) this.#writer.ref();
     this.#writer.postMessage({ seq: ++this.#posted, batch } satisfies DiskRequest);
     this.#sinceCheckpoint += batch.length;
@@ -82,7 +86,6 @@ export class Disk {
       this.#refused = Object.assign(new Error(reply.refused.message), { code: reply.refused.code });
       return;
     }
-    if ("closed" in reply) return this.#writerClosed?.();
     if (!("stored" in reply)) return;
     this.#refused = undefined;
     this.#stored = reply.stored;
@@ -112,16 +115,17 @@ export class Disk {
   }
 
   /** Runs `fn` once everything handed over is stored, in the order asked; at once when it is. `more`: a change is still
-   * to be handed over that it rests on too. */
-  saved(fn: () => void, more = false): void {
+   * to be handed over that it rests on too. `lost`: the node stopped before that. */
+  saved(fn: () => void, more = false, lost?: (e: Error) => void): void {
+    if (this.#gaveUp) return lost?.(unstored());
     const seq = this.#posted + (more ? 1 : 0);
     if (this.#closed || (seq <= this.#stored && !this.#waiting.length)) fn();
-    else this.#waiting.push({ seq, fn });
+    else this.#waiting.push({ seq, fn, lost });
   }
 
   /** One read, of the file as it is once everything handed over before it is stored; without that while nothing is. */
   read<K extends keyof Reads>(name: K, ...args: Args<Reads[K]>): Promise<ReturnType<Reads[K]>> {
-    return new Promise<void>((resolve) => (this.#refused ? resolve() : this.saved(resolve))).then(() => this.#ask(name, args) as Promise<ReturnType<Reads[K]>>);
+    return new Promise<void>((resolve, reject) => (this.#refused ? resolve() : this.saved(resolve, false, reject))).then(() => this.#ask(name, args) as Promise<ReturnType<Reads[K]>>);
   }
 
   #ask(name: string, args: unknown[]): Promise<unknown> {
@@ -143,24 +147,51 @@ export class Disk {
     else read?.resolve(reply.value as never);
   }
 
+  /** For a node that stops: whether everything handed over is stored. After CLOSE_MS it gives up: from then on nothing
+   * more is, so the next node doesn't find as sent what this one held back. */
+  async settle(): Promise<boolean> {
+    this.#settling ??= new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.#settling = undefined;
+        if (!this.#closed && (!this.idle || this.#waiting.length)) {
+          this.#gaveUp = true;
+          this.#writer.terminate();
+          this.#drop();
+        }
+        resolve();
+      }, CLOSE_MS);
+      timer.unref();
+    });
+    if (!this.#gaveUp && !this.#closed) await Promise.race([new Promise<void>((resolve) => this.saved(resolve)), this.#settling]);
+    return !this.#gaveUp;
+  }
+
+  #drop(): void {
+    for (const { lost } of this.#waiting.splice(0)) lost?.(unstored());
+  }
+
   /** Stores what is left and lets go of the file. */
   async close(): Promise<void> {
     if (this.#closed) return;
+    const stored = await this.settle();
+    this.#closed = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, CLOSE_MS)));
-    await Promise.race([new Promise<void>((resolve) => this.saved(resolve)), late]);
-    this.#closed = true;
     // What waits for a write that never went through isn't told it did.
-    this.#waiting.length = 0;
+    this.#drop();
+    const reading = this.#reads.size > 0;
     for (const read of this.#reads.values()) read.reject(new Error("the node's database is closed"));
     this.#reads.clear();
-    this.#reader.postMessage({ close: true } satisfies DiskRequest);
+    const closed = (worker: Worker) =>
+      new Promise<void>((resolve) => {
+        worker.onmessage = ({ data }: MessageEvent<DiskReply>) => void ("closed" in data && resolve());
+        worker.ref();
+        worker.postMessage({ close: true } satisfies DiskRequest);
+      });
     // The last connection to close moves the log into the database, which a busy disk can make long: the next node reads
-    // the log as well as this one would have.
-    const closed = new Promise<void>((resolve) => (this.#writerClosed = resolve));
-    this.#writer.ref();
-    this.#writer.postMessage({ close: true } satisfies DiskRequest);
-    await Promise.race([closed, late]);
+    // the log as well as this one would have. Nor is a read still under way waited for.
+    const all = [closed(this.#reader), closed(this.#writer)];
+    if (stored) await Promise.race([reading ? all[1] : Promise.all(all), late]);
     clearTimeout(timer);
     this.#reader.terminate();
     this.#writer.terminate();

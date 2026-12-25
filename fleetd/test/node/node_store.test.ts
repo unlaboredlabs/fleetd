@@ -18,6 +18,8 @@ test("new node databases support incremental space reclamation", async () => {
   try {
     await store.close();
     const file = new Database(store.path, { readonly: true });
+    // A read still under way as it closed isn't waited for, and holds the file for a moment as it ends.
+    file.run("PRAGMA busy_timeout = 5000");
     expect(file.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
     file.close();
   } finally {

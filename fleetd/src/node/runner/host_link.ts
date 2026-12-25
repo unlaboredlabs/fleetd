@@ -58,6 +58,8 @@ export class HostLink {
   /** What the socket hasn't taken yet: Bun's sockets don't buffer, so a write past what the kernel takes at once goes
    * when it drains (a long message, a pasted image, went cut otherwise). */
   #out: Uint8Array | undefined;
+  /** Commands `gate` holds. */
+  #waiting = 0;
   #buf = "";
   #handed: number[] = [];
   #acked = 0;
@@ -175,9 +177,17 @@ export class HostLink {
     this.#out = wrote < 0 || wrote >= out.length ? undefined : out.subarray(wrote);
   }
 
-  send(command: SessionCommand): boolean {
+  /** `now`: ahead of what waits for the disk, for a stop, which rests on nothing stored. */
+  send(command: SessionCommand, now = false): boolean {
     if (this.#ended || !this.#socket) return false;
-    this.gate(() => this.#write({ command }));
+    if (now) this.#write({ command });
+    else {
+      this.#waiting++;
+      this.gate(() => {
+        this.#waiting--;
+        this.#write({ command });
+      });
+    }
     return true;
   }
 
@@ -190,17 +200,18 @@ export class HostLink {
     if (upto !== undefined) this.gate(() => this.#write({ ack: upto }));
   }
 
-  /** Lets go of the host without ending its session, once the service applied what it was handed. */
-  async detach(): Promise<void> {
+  /** Lets go of the host without ending its session, once the service applied what it was handed. `stored` waits until
+   * `gate` has let through all it was given; false: it never will. */
+  async detach(stored: () => Promise<boolean> = async () => true): Promise<void> {
     if (this.#ended) return;
     this.detached = true;
     const total = this.#acked + this.#handed.length;
-    const deadline = Date.now() + DRAIN_MS;
+    let deadline = Date.now() + DRAIN_MS;
     while (this.applied < total && Date.now() < deadline) await Bun.sleep(10);
     this.#ack();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([new Promise<void>((through) => this.gate(through)), new Promise((late) => (timer = setTimeout(late, deadline - Date.now())))]);
-    clearTimeout(timer);
+    // A run stored as sent whose message never went out would wait for its answer for ever.
+    while ((await stored()) && this.#waiting) {}
+    deadline = Date.now() + DRAIN_MS;
     while (this.#out && Date.now() < deadline) await Bun.sleep(10);
     this.#socket?.end();
     await Promise.race([this.#closed, Bun.sleep(CLOSE_MS)]);

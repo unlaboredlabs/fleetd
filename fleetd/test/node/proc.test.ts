@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { killTree, marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
 import { tempHome } from "../helpers.ts";
+import { sessionConfig } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const linux = process.platform === "linux";
@@ -67,6 +69,23 @@ describe.if(linux)("on Linux", () => {
       expect(killed).toBe(2);
     } finally {
       cleanup(other, unknown, ours);
+      home.done();
+    }
+  });
+
+  test("a machine its workspace removed ends what its idle sessions left running", async () => {
+    const home = tempHome();
+    const session = `idle-${process.pid}`;
+    const service = await SessionService.start(sessionConfig(home.dir));
+    service.store.commit({ summary: { sessionId: session, projectId: "p1" }, local: { cwd: home.dir } } as never, [], false);
+    const ours = await leftover({ TMPDIR: join(home.dir, "node", "tmp", "scratch"), FLEETD_RUNNER_SESSION: marker(session) }, "setsid", [], true);
+    try {
+      await service.store.flushed();
+      service.store.unload(() => false, Infinity);
+      await service.leave();
+      expect(await goneSoon([ours.child.pid, ours.sleep])).toEqual([]);
+    } finally {
+      cleanup(ours);
       home.done();
     }
   });

@@ -153,6 +153,8 @@ export class NodeStore {
   #closed = false;
   /** The sessions only the file has; while `#listing`, those found so far. */
   readonly #away = new Set<string>();
+  /** The sessions deleted while `#listing`, which may still find them in the file. */
+  readonly #forgotten = new Set<string>();
   /** Reading which sessions the file has, which a node doesn't wait for as it starts: many seconds' work on a busy disk. */
   #listing: Promise<void> | undefined;
   readonly #loading = new Map<string, Promise<void>>();
@@ -184,7 +186,10 @@ export class NodeStore {
     })();
     store.#seq = seqs.machine_events;
     for (const kept of unsettled) store.#take(kept.row[0], kept);
-    store.#listing = store.#list().finally(() => (store.#listing = undefined));
+    store.#listing = store.#list().finally(() => {
+      store.#listing = undefined;
+      store.#forgotten.clear();
+    });
     return store;
   }
 
@@ -198,7 +203,7 @@ export class NodeStore {
         await Bun.sleep(1_000);
         continue;
       }
-      for (const id of ids) if (!this.#held(id)) this.#away.add(id);
+      for (const id of ids) if (!this.#held(id) && !this.#forgotten.has(id)) this.#away.add(id);
       if (ids.length < IDS_BATCH) return;
       after = ids.at(-1)!;
     }
@@ -235,8 +240,9 @@ export class NodeStore {
     this.disk.saved(fn, this.#log.length > 0);
   }
 
+  /** `saved`, awaited. It throws once the node stops without that. */
   flushed(): Promise<void> {
-    return new Promise((resolve) => this.saved(resolve));
+    return new Promise((resolve, reject) => this.disk.saved(resolve, this.#log.length > 0, reject));
   }
 
   /** A statement run here and in the file. */
@@ -268,7 +274,7 @@ export class NodeStore {
 
   /** Whether only the file has the session, or may have. */
   away(id: unknown): id is string {
-    return typeof id === "string" && (this.#away.has(id) || (!!this.#listing && !this.#held(id)));
+    return typeof id === "string" && (this.#away.has(id) || (!!this.#listing && !this.#held(id) && !this.#forgotten.has(id)));
   }
 
   /** Those of `ids` there is a session of. */
@@ -333,7 +339,6 @@ export class NodeStore {
     // Else the file lacks some of it.
     if (!this.disk.idle || this.#closed) return;
     for (const { id, idle } of this.db.query<{ id: string; idle: number }, []>(`SELECT id, (${UNSETTLED}) IS NOT TRUE AS idle FROM sessions`).all()) {
-      const older = this.#older.get(id);
       if (idle && !inUse(id) && (this.#used.get(id) ?? 0) < before) {
         for (const table of ["runs", "messages", "items"]) this.db.query(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
         this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
@@ -350,8 +355,9 @@ export class NodeStore {
           )
           .all(id);
         if (!gone.length) continue;
-        if (older) for (const row of gone) older[table].add(row.id);
-        else this.#older.set(id, { messages: new Set(), items: new Set(), [table]: new Set(gone.map((row) => row.id)) });
+        const older = this.#older.get(id) ?? { messages: new Set(), items: new Set() };
+        for (const row of gone) older[table].add(row.id);
+        this.#older.set(id, older);
       }
     }
   }
@@ -395,6 +401,7 @@ export class NodeStore {
       this.#keep(["DELETE FROM machine_events WHERE json_extract(json, '$.type') = 'session_updated' AND json_extract(json, '$.projectId') = ?", [projectId]]);
     });
     for (const id of ids) {
+      if (this.#listing) this.#forgotten.add(id);
       this.#away.delete(id);
       this.#loading.delete(id);
       this.#older.delete(id);
@@ -461,6 +468,8 @@ export class NodeStore {
     const changed = new Set<string>();
     this.#readers.add(changed);
     try {
+      // What changed before is in the file then, also while the disk is full: `latestSeq` counts it.
+      await this.flushed();
       const sessions = new Map<string, SessionSummary>();
       for await (const summary of this.summaries()) {
         if (!wanted()) return undefined;
@@ -659,13 +668,17 @@ export class NodeStore {
   }
 
   /** The steer receipts stored past `after` that are still kept, oldest first. */
-  steerEventsAfter(after: number): Promise<MachineEventFrame[]> {
+  async steerEventsAfter(after: number): Promise<MachineEventFrame[]> {
+    await this.flushed();
     return this.disk.read("steerEventsAfter", after);
   }
 
   /** The events after `after`, or undefined when some are no longer kept (or `after` is from another database). */
   async eventsAfter(after: number): Promise<MachineEventFrame[] | undefined> {
     if (after > this.#seq) return undefined;
-    return after === this.#seq ? [] : await this.disk.read("eventsAfter", after);
+    if (after === this.#seq) return [];
+    // Also while the disk is full: the subscriber goes on from the newest, and would never be told what is left out.
+    await this.flushed();
+    return await this.disk.read("eventsAfter", after);
   }
 }
