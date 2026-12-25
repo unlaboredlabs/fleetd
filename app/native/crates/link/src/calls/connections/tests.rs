@@ -319,6 +319,9 @@ fn tailscale_is_read_again_while_someone_signs_in() {
     t.answer("tailnet_get", r#"{"status":"off"}"#);
     assert!(t.table.later.is_empty());
     t.ask(Ask::TailnetOn);
+    t.answer("tailnet_connect", r#"{"status":"login","loginUrl":"file:///usr/bin/made-up"}"#);
+    assert!(OPENED.with_borrow(Vec::is_empty), "a web address or nothing");
+    t.ask(Ask::TailnetOn);
     t.answer("tailnet_connect", r#"{"status":"login","loginUrl":"https://login.tailscale.com/a/x"}"#);
     assert_eq!(opened(), "https://login.tailscale.com/a/x");
     t.answer("tailnet_get", r#"{"status":"login","loginUrl":"https://login.tailscale.com/a/x"}"#);

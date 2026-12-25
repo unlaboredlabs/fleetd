@@ -466,6 +466,10 @@ pub fn block(finds: &Finds, to: Option<&Worker>, repos: &[Repo], text: Option<&s
         if finds.workers.is_empty() {
             return Some(Block::Nothing);
         }
+        if finds.workers.iter().all(|w| super::ours(&w.id)) {
+            let words = "fleetd's computers aren't answering. Try again in a few minutes.";
+            return Some(Block::Says(words.into()));
+        }
         let names: Vec<_> = finds.workers.iter().map(|w| w.name.as_str()).collect();
         let names = listed(&names, "or");
         return Some(Block::Says(format!("No machine is online: start fleetd on {names}.")));
@@ -732,6 +736,10 @@ mod tests {
         f.workers[0].online = false;
         let says = "No machine is online: start fleetd on devbox or spare.";
         assert_eq!(block(&f, None, &[], None), Some(Block::Says(says.into())));
+        let mut ours = Finds { workers: f.workers[..1].to_vec(), ..Finds::default() };
+        ours.workers[0].id = "hosted".into();
+        let says = "fleetd's computers aren't answering. Try again in a few minutes.";
+        assert_eq!(block(&ours, None, &[], None), Some(Block::Says(says.into())));
         f.workers[0].makes = false;
         let to = f.workers[0].clone();
         assert!(block(&f, Some(&to), &[], Some("acme/api")).is_some());

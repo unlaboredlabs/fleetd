@@ -403,3 +403,71 @@ fn a_bot_is_deleted_only_once_it_is_known_what_goes_with_it() {
     assert!(!w.sees("bot.go"));
     assert_eq!(w.toast(), "Shop deleted");
 }
+
+#[test]
+fn a_bot_on_fleetds_computers_has_no_path_and_leaves_no_folder() {
+    let mut w = Window::new(true);
+    let atlas = BotId {
+        machine: "hosted".into(),
+        project: "atlas".into(),
+    };
+    let one = Bot {
+        id: atlas.clone(),
+        title: "Atlas".into(),
+        ..Bot::default()
+    };
+    w.rt.update(|s, _| s.apply(Event::Bots(vec![one, bot("shop", "Shop")])));
+    w.pass();
+    let (x, y) = w.middle("row.hosted/atlas");
+    w.rt.secondary_down(x, y);
+    w.rt.secondary_up(x, y);
+    w.pass();
+    // Its menu has no path, so its delete is a row higher.
+    w.press(&format!("menu-{}", DELETE - 1));
+    assert_eq!(w.asked(), [Ask::Holds(atlas.clone())]);
+    let holds = Holds {
+        path: "/work/atlas".into(),
+        plain: false,
+        unsaved: Ok(Vec::new()),
+    };
+    w.hear(Heard::Holds {
+        bot: atlas.clone(),
+        holds: Ok(holds),
+    });
+    assert!(w.sees("bot.go") && !w.sees("bot.folder"));
+    w.press("bot.go");
+    assert_eq!(
+        w.asked(),
+        [Ask::Remove {
+            bot: atlas.clone(),
+            folder: false
+        }]
+    );
+    w.hear(Heard::Did {
+        bot: atlas,
+        act: Act::Removed { folder: false },
+        out: Ok(()),
+    });
+    assert_eq!(w.toast(), "Atlas deleted");
+    assert!(!w.sees("toast.act"), "there is no folder to add again");
+}
+
+#[test]
+fn only_what_a_chat_takes_is_offered_to_it() {
+    let mut w = Window::new(true);
+    let mut over = |what: &str| {
+        w.rt.drag_files(vec![what.into()], Some((600.0, 300.0)));
+        w.pass();
+        let says = |words: &str| {
+            w.rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(words))
+        };
+        let seen = says("Drop it to attach it");
+        w.rt.drag_files_leave();
+        w.pass();
+        seen
+    };
+    assert!(over("/made-up/notes.txt"));
+    assert!(!over("/"), "a folder is for a new bot");
+}

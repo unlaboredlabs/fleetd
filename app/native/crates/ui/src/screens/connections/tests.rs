@@ -435,6 +435,27 @@ fn a_form_says_what_to_mend_before_it_asks_anything() {
     assert!(w.asks().is_empty() && w.shown().contains("paper is already there."));
 }
 
+/// The words under its values once its address is another, and what Save would send or why it doesn't.
+fn moved(json: &str) -> (Option<String>, Result<Set, String>) {
+    let mut form = form::Form::new(Some(one(json)));
+    assert!(form.set(&[]).is_ok() && form.moved_line().is_none(), "as it was saved");
+    form.url = TextEdit::new("https://elsewhere.example/mcp");
+    (form.moved_line(), form.set(&[]))
+}
+
+#[test]
+fn a_saved_value_stays_with_the_address_it_was_saved_for() {
+    let secret = |name: &str| format!(r#""headers":[{{"name":"{name}","kind":"secret"}}]"#);
+    let with = |json: String, name: &str| json.replace(r#""headers":[]"#, &secret(name));
+    let (line, set) = moved(&with(crm(), "X-Key"));
+    assert!(line.unwrap().starts_with("The address changed. A saved value stays with the address"));
+    assert_eq!(set.unwrap_err(), "Paste X-Key's value again: the address changed.");
+    // The token of a sign-in is no more for another address than a key is.
+    let (line, set) = moved(&with(paper(), "Authorization"));
+    assert_eq!(line.unwrap(), "The address changed: you sign in again at the new one.");
+    assert!(set.unwrap().headers.is_empty());
+}
+
 #[test]
 fn a_member_gives_an_address_and_nothing_that_runs_or_opens() {
     let mut w = window(&[paper()], false);
@@ -537,6 +558,21 @@ fn a_hosts_key_keeps_its_lines_and_shows_none_of_them() {
     assert!(!words.contains("bWFk") && !words.contains("BEGIN"), "{words}");
     w.click("settings.back");
     assert!(w.state().hosted.typed.key.text.is_empty(), "left, nothing of it stays");
+}
+
+#[test]
+fn a_host_left_on_fleetd_cloud_goes_back_to_its_card() {
+    let host = |state: &str| format!(r#"{{"apps":[{{"host":"gitcafe","name":"fleetd","appId":"42","state":"{state}"}}]}}"#);
+    let mut w = page(NONE, &host("connected"));
+    let without = vec!["machines".into()];
+    let about = About { version: "0.9.4".into(), admin: true, without };
+    settings::heard(&mut w.rt.state, Said::About(about));
+    w.frames();
+    w.click("connections.host.gitcafe");
+    w.tell(What::Hosts, &host("disconnecting"));
+    assert!(matches!(w.state().nav.view, View::Host(_)), "until it is gone");
+    w.tell(What::Hosts, &host("setup"));
+    assert!(w.state().nav.view == View::List && w.shown().contains("Connect GitCafe"));
 }
 
 #[test]

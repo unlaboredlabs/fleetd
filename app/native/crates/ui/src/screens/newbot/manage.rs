@@ -7,7 +7,7 @@ use link::model::{BotId, Trouble};
 use rune::{Cx, El, TextEdit, Tx, col, text};
 
 use super::discovery::problem;
-use super::{Prefill, ask, name_problem};
+use super::{Prefill, ask, name_problem, ours};
 use crate::State as App;
 use crate::kit::field::field;
 use crate::kit::menu::{Item, item};
@@ -101,10 +101,13 @@ pub fn items(s: &App, bot: &BotId) -> Vec<Item> {
     let mut out: Vec<Item> = vec![
         does("Rename…", rename).into(),
         does("Open settings", to_settings).into(),
-        does("Copy path", |s, bot| ask(s, Ask::Path(bot.clone()))).into(),
-        Item::Line,
-        does("Archive", |s, bot| archive(s, bot, true)).into(),
     ];
+    // A path says nothing of fleetd's computers.
+    if !ours(&bot.machine) {
+        out.push(does("Copy path", |s, bot| ask(s, Ask::Path(bot.clone()))).into());
+    }
+    out.push(Item::Line);
+    out.push(does("Archive", |s, bot| archive(s, bot, true)).into());
     // Only an admin deletes a bot.
     if settings::admin(s) {
         out.push(Item::Line);
@@ -211,7 +214,7 @@ fn removed(now: Dialogs, folder: bool) -> Toast {
     let What::Remove { holds: Some(Ok(holds)), .. } = now.what else {
         return Toast::new(title, "");
     };
-    if folder {
+    if folder || ours(&now.bot.machine) {
         return Toast::new(title, "Its folder is gone too.");
     }
     let more = if holds.plain { "Its folder stays." } else { "Its checkout and branches stay." };
@@ -250,9 +253,13 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
         What::Remove { folder, holds } => (
             format!("Delete {}?", now.title),
             format!(
-                "{}'s chats, agents and settings are deleted, with everything else fleetd keeps for it. Its folder \
-                 stays unless you tick below. This can't be undone.",
-                now.title
+                "{}'s chats, agents and settings are deleted, with everything else fleetd keeps for it. {} This can't \
+                 be undone.",
+                now.title,
+                match ours(&now.bot.machine) {
+                    true => "Its folder is deleted too, with every file in it, uncommitted work included.",
+                    false => "Its folder stays unless you tick below.",
+                }
             ),
             removes(now, *folder, holds.as_ref(), cx),
             foot("Delete", "Deleting…", Kind::Danger),
@@ -325,7 +332,10 @@ fn removes(now: &Dialogs, folder: bool, holds: Option<&Result<Holds, Trouble>>, 
             *folder = !*folder;
         }
     };
-    body.push(kit::check(cx, "bot.folder", label, Some(more), folder, now.busy, toggle));
+    // On fleetd's computers the folder always goes.
+    if !ours(&now.bot.machine) {
+        body.push(kit::check(cx, "bot.folder", label, Some(more), folder, now.busy, toggle));
+    }
     if let Some(why) = &now.error {
         let says = kit::said(t, &why.message, theme::md(), t.danger).wrap();
         let fix = why.fix.as_deref().map(|f| kit::said(t, f, theme::md(), t.quiet).wrap());

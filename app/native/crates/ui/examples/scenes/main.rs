@@ -82,6 +82,7 @@ fn main() {
         return;
     }
     rune::text::set_pretty_wrap(true);
+    let (age, main_at) = (rune::process_age(), std::time::Instant::now());
     let app = App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
@@ -125,5 +126,19 @@ fn main() {
         ui::screens::files::settled,
     );
     pages::WINDOW.set(app.handle()).ok();
-    app.run();
+    app.on_ready(move |_| {
+        // As the bench's own window: the first frames, for a system nothing can watch from outside.
+        if std::env::var_os("BENCH_MARKS").is_none() {
+            return;
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            for (name, at) in rune::marks::marks() {
+                let age = age.unwrap_or_default() + at.saturating_duration_since(main_at);
+                println!("mark {name} {:.1}", age.as_secs_f64() * 1000.0);
+            }
+            println!("marks done");
+        });
+    })
+    .run();
 }

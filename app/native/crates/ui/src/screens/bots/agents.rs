@@ -291,6 +291,11 @@ pub(super) fn leave(s: &mut App, bot: &BotId) {
     }
 }
 
+/// The workspace said no: the slider goes back to what holds.
+pub(super) fn undone(s: &mut App) {
+    mine(s).draft = None;
+}
+
 pub(super) fn did(s: &mut App, stopped: usize) {
     let state = mine(s);
     state.draft = None;

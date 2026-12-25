@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { parsePs, tree } from "../../desktop/perf/memory";
 import { answers } from "./answers";
 
 interface Scene {
@@ -33,6 +34,8 @@ const release = path.join(root, "target/release");
 const desktop = path.resolve(root, "../desktop");
 const { values } = parseArgs({ options: { electron: { type: "boolean" }, rounds: { type: "string", default: "5" }, only: { type: "string" }, json: { type: "string" } } });
 const rounds = Number(values.rounds);
+
+const TODAY = "today's app";
 
 const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
 const fixture = path.join(scratch, "answers.json");
@@ -64,8 +67,8 @@ if (existsSync(look)) {
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");
   scenes.push({
-    name: "today's app",
-    program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
+    name: TODAY,
+    program: [path.join(dist, process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
     env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
     // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest, and
     // `end` to what stands under it.
@@ -124,32 +127,63 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   return { ...all, ...hands, ...live };
 };
 
+/** Every process of the program at once: memory (the footprint the Activity Monitor shows), processor time and wake-ups. */
+const top = async (root: number) => {
+  const rows = await sh(["top", "-l", "1", "-stats", "pid,mem,time,idlew,csw"]);
+  const all = tree(parsePs(await sh(["ps", "-A", "-o", "pid=,ppid=,rss=,args="])), root).map((p) => String(p.pid));
+  const sum = { processes: 0, mb: 0, cpu: 0, wakes: 0, switches: 0 };
+  for (const row of rows.split("\n")) {
+    const [pid = "", mem = "", time = "", idle = "", switches = ""] = row.trim().split(/\s+/u);
+    if (!all.includes(pid)) continue;
+    const unit = { K: 1 / 1024, M: 1, G: 1024 }[/[KMG]/u.exec(mem)?.[0] ?? "M"] ?? 1;
+    const [s = 0, m = 0, h = 0] = time.split(":").map(Number).reverse();
+    sum.processes += 1;
+    sum.mb += Number.parseFloat(mem) * unit;
+    sum.cpu += (h * 3600 + m * 60 + s) * 1000;
+    sum.wakes += Number.parseInt(idle, 10);
+    sum.switches += Number.parseInt(switches, 10);
+  }
+  return sum;
+};
+
+/** What the program says of its own first pictures, in ms from its start: ours in Rune's marks, today's app as its budgets read it. */
+const said = async (app: Bun.Subprocess<"ignore", "pipe", "pipe">, today: boolean): Promise<Numbers> => {
+  const spawned = Date.now();
+  const text = await new Promise<string>((resolve, reject) => {
+    let all = "";
+    const late = setTimeout(() => reject(new Error(`it never said when its chat was shown: ${all.slice(-400)}`)), 60_000);
+    // Read to its end, as today's app takes a closed pipe for a crash.
+    void (async () => {
+      for await (const chunk of today ? app.stderr : app.stdout) {
+        all += new TextDecoder().decode(chunk);
+        if (today ? /words_epoch_ms=.*\n/u.test(all) && /ready_to_show_epoch_ms=.*\n/u.test(all) : all.includes("marks done\n")) {
+          clearTimeout(late);
+          resolve(all);
+        }
+      }
+    })();
+  });
+  if (today) {
+    const at = (name: string) => Number(new RegExp(`${name}_epoch_ms=([\\d.]+)`, "u").exec(text)?.[1]) - spawned;
+    return { firstMs: Math.max(at("first_contentful_paint"), at("ready_to_show")), chatMs: at("words") };
+  }
+  const marks = Object.fromEntries([...text.matchAll(/^mark (\S+) ([\d.]+)$/gmu)].map(([, name = "", ms = ""]) => [name, Number(ms)]));
+  const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
+  if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
+  return { firstMs: shown };
+};
+
 const mac = async (scene: Scene): Promise<Numbers> => {
   const once = async (rest: boolean): Promise<Numbers> => {
-    const app = Bun.spawn(scene.program, { env: environment({ ...scene.env, BENCH_MARKS: "1" }), stdout: "pipe", stderr: "ignore" });
+    const app = Bun.spawn(scene.program, { env: environment({ ...scene.env, BENCH_MARKS: "1", FLEETD_PERF: "1" }), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     try {
-      const marks: Numbers = {};
-      let said = "";
-      for await (const chunk of app.stdout) {
-        said += new TextDecoder().decode(chunk);
-        if (said.includes("marks done\n")) break;
-      }
-      for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
-      const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
-      if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
-      if (!rest) return { firstMs: shown };
+      const first = await said(app, scene.name === TODAY);
+      if (!rest) return first;
       await Bun.sleep(10_000);
-      const top = async () => {
-        const row = (await sh(["top", "-l", "1", "-pid", String(app.pid), "-stats", "pid,mem,time,idlew,csw"])).trim().split("\n").at(-1)?.trim().split(/\s+/u) ?? [];
-        const [, mem = "", time = "", idle = "", switches = ""] = row;
-        const unit = { K: 1 / 1024, M: 1, G: 1024 }[/[KMG]/u.exec(mem)?.[0] ?? "M"] ?? 1;
-        const [s = 0, m = 0, h = 0] = time.split(":").map(Number).reverse();
-        return { mb: Number.parseFloat(mem) * unit, cpu: (h * 3600 + m * 60 + s) * 1000, wakes: Number.parseInt(idle, 10), switches: Number.parseInt(switches, 10) };
-      };
-      const before = await top();
+      const before = await top(app.pid);
       await Bun.sleep(10_000);
-      const after = await top();
-      return { firstMs: shown, pssMb: after.mb, restCpuMs: after.cpu - before.cpu, restWakes: after.wakes - before.wakes, restSwitches: after.switches - before.switches };
+      const after = await top(app.pid);
+      return { ...first, processes: after.processes, pssMb: after.mb, restCpuMs: after.cpu - before.cpu, restWakes: after.wakes - before.wakes, restSwitches: after.switches - before.switches };
     } finally {
       app.kill();
       await app.exited;

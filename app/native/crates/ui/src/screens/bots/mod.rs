@@ -151,8 +151,10 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
                 // Only what a save would be warned of. A hub without it says so when it saves.
                 Err(_) if matches!(&*act, Act::Prompt(it) if it.check) => {}
                 Err(why) => {
-                    if let Act::Prompt(words) = &*act {
-                        prompts::undone(s, words);
+                    match &*act {
+                        Act::Prompt(words) => prompts::undone(s, words),
+                        Act::Agents(..) => agents::undone(s),
+                        _ => {}
                     }
                     if on_show(s, &act) {
                         s.screens.bots.failed.push((*act, why));

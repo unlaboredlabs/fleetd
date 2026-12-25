@@ -150,9 +150,9 @@ screens! {
         plan,
         files,
         blocks,
-        newbot,
         settings,
-        // Its dialogs open over Settings.
+        // Their dialogs open over Settings.
+        newbot,
         automations,
         connections,
         machines,

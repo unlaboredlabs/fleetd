@@ -521,7 +521,7 @@ impl Part for State {
 // What the link says
 
 /// A page whose thing is gone gives way to the list.
-fn tidy(me: &mut State) {
+fn tidy(me: &mut State, cloud: bool) {
     // Its first sign-in made a bot's own server the team's: its form goes on with it.
     if let View::Custom(Some(at)) = &me.nav.view {
         let to = Place::team(&at.name);
@@ -537,6 +537,10 @@ fn tidy(me: &mut State) {
         }
         View::Tailscale => me.tailscale().is_none_or(|t| t.status == TailnetIs::Off),
         View::App(id) => me.agents.last.is_some() && me.agent(id).is_none(),
+        // fleetd's own app there has nothing to set up: once it is gone, its card connects it again.
+        View::Host(host) if cloud => me.hosts.last.as_ref().is_some_and(|all| {
+            all.iter().find(|a| a.host == *host).is_none_or(|a| a.state == link::calls::connections::HostIs::Setup)
+        }),
         _ => false,
     };
     if gone {
@@ -601,7 +605,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::AccountLeft(revoked) => me.hosted.account_kept = !revoked,
         Heard::Agent(ask, got) => outside::heard(me, ask, got),
     }
-    tidy(mine(s));
+    let cloud = settings::cloud(s);
+    tidy(mine(s), cloud);
 }
 
 fn saved(s: &mut App, at: Place, got: Result<Box<Server>, Trouble>) {

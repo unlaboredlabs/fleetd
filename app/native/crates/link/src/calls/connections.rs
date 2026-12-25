@@ -780,6 +780,11 @@ impl Area {
         let Some(f) = &self.sign_in else { return };
         let own = f.to.as_ref().and_then(|to| self.returns.start(to, &f.url));
         let page = own.as_deref().unwrap_or(&f.url);
+        self.browse(page);
+    }
+
+    /// A page the workspace names, in the browser: a web address and nothing else that would start a program.
+    fn browse(&self, page: &str) {
         if page.starts_with("https://") || page.starts_with("http://") {
             (self.open)(page);
         }
@@ -1360,7 +1365,7 @@ impl Area {
         match (&act, &got) {
             (Act::TailnetOn, Ok(json)) => {
                 if let Some(url) = Tailnet::wire(*json).and_then(|t| t.login) {
-                    (self.open)(&url);
+                    self.browse(&url);
                 }
             }
             (Act::GitHubOff, Ok(json)) => {

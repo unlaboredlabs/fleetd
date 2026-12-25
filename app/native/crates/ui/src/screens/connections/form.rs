@@ -45,6 +45,8 @@ pub struct Entry {
     label: Option<String>,
     prefix: String,
     keep: bool,
+    /// As the server was saved with it, not given here.
+    saved: bool,
 }
 
 impl Entry {
@@ -57,6 +59,7 @@ impl Entry {
             label: None,
             prefix: prefix.into(),
             keep: false,
+            saved: false,
         }
     }
 
@@ -64,12 +67,12 @@ impl Entry {
         let mut out = Entry::paste(&value.name, value.prefix.as_deref().unwrap_or_default());
         match value.kind.as_str() {
             "vault" => {
-                out.mode = Mode::Set;
+                (out.mode, out.saved) = (Mode::Set, true);
                 out.item = value.item.clone().unwrap_or_default();
                 out.label = value.label.clone();
             }
             "secret" => {
-                out.mode = Mode::Set;
+                (out.mode, out.saved) = (Mode::Set, true);
                 out.keep = true;
             }
             _ => {
@@ -92,7 +95,7 @@ impl Entry {
             Mode::Paste => TextEdit::new("").secure(),
             _ => TextEdit::new(""),
         };
-        self.keep = false;
+        (self.keep, self.saved) = (false, false);
         self.item.clear();
         self.label = None;
     }
@@ -112,7 +115,7 @@ enum Phase {
 #[derive(Default)]
 pub struct Form {
     kind: Kind,
-    url: TextEdit,
+    pub url: TextEdit,
     command: TextEdit,
     name: TextEdit,
     /// The name was typed: before, it follows the address.
@@ -148,6 +151,39 @@ impl Form {
 
     fn command(&self) -> bool {
         self.kind == Kind::Command
+    }
+
+    /// What is no longer what the workspace saved it with, its address or its command. A saved value stays with the one
+    /// it was saved for: after a change each is given again, and a sign-in is made again.
+    fn moved_from(&self) -> Option<&'static str> {
+        let old = self.saved.as_deref()?;
+        if old.stdio() {
+            let was = old.transport.command.iter().chain(&old.transport.args);
+            let same = self.command() && split(&self.command.text).iter().eq(was);
+            return (!same).then_some("command");
+        }
+        let same = !self.command() && old.url() == Some(self.url.text.trim());
+        (!same).then_some("address")
+    }
+
+    /// The token a server that signed in holds.
+    fn signed_in(&self, entry: &Entry) -> bool {
+        let oauth = self.saved.as_ref().is_some_and(|s| s.oauth.is_some());
+        oauth && entry.keep && is_key(&entry.name.text)
+    }
+
+    /// Under the values, while a saved one waits to be given again: why.
+    pub fn moved_line(&self) -> Option<String> {
+        let what = self.moved_from()?;
+        let waits = |e: &&Entry| e.saved && e.value.text.trim().is_empty();
+        let mut waiting = self.entries.iter().filter(waits).peekable();
+        waiting.peek()?;
+        Some(match waiting.all(|e| self.signed_in(e)) {
+            true => "The address changed: you sign in again at the new one.".into(),
+            false => format!(
+                "The {what} changed. A saved value stays with the {what} it was saved for: paste or pick it again."
+            ),
+        })
     }
 
     fn suggested(&self) -> String {
@@ -243,6 +279,7 @@ impl Form {
 
     fn gives(&self) -> Result<Vec<Give>, String> {
         let command = self.command();
+        let moved = self.moved_from();
         let mut out = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         for entry in self.entries.iter().filter(|e| !e.empty()) {
@@ -265,6 +302,13 @@ impl Form {
             };
             if value.contains('\0') || (!command && value.contains(['\r', '\n'])) {
                 return Err(format!("{name}'s value can't hold a line break or NUL."));
+            }
+            if let Some(what) = moved.filter(|_| entry.saved && value.is_empty()) {
+                // A sign-in's token stays behind: the new address asks for its own.
+                if self.signed_in(entry) {
+                    continue;
+                }
+                return Err(format!("Paste {name}'s value again: the {what} changed."));
             }
             let own = name.to_owned();
             out.push(match entry.mode {
@@ -690,7 +734,9 @@ fn entries(s: &App, cx: &Cx<App>, boss: bool) -> El {
     let head = row().w_full().mb(-2.0).items_center().justify_between().child(name).child(add);
     let all = form.entries.iter().enumerate();
     let out = col().w_full().gap(8.0).role("group").label(title).child(head);
-    out.children(all.map(|(ix, e)| entry(s, cx, ix, e)))
+    let out = out.children(all.map(|(ix, e)| entry(s, cx, ix, e)));
+    let why = form.moved_line().map(|w| kit::said(t, &w, theme::sm(), t.quiet).role("status"));
+    out.children(why)
 }
 
 fn entry(s: &App, cx: &Cx<App>, ix: usize, e: &Entry) -> El {

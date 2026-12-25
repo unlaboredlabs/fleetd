@@ -25,6 +25,11 @@ use crate::kit::Toast;
 
 const NAME_MOST: usize = 80;
 
+/// Whether it is fleetd's computers, not a machine of the team's.
+pub(crate) fn ours(machine: &str) -> bool {
+    machine == "hosted"
+}
+
 #[derive(Default)]
 pub struct State {
     open: bool,

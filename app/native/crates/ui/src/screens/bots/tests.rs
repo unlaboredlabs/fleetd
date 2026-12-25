@@ -281,11 +281,32 @@ fn agents_at_once_change_when_the_arrows_rest_or_the_page_closes() {
     w.frames();
     w.frames();
     assert_eq!(w.acts(), [Act::Agents(id("shop"), Some(at - 2), false)]);
+    let shows = |w: &Window, n: u64| w.rt.elements().iter().any(|e| e.text.as_deref() == Some(&n.to_string()));
+    assert!(shows(&w, at - 2) && !shows(&w, at));
     w.did(Act::Agents(id("shop"), Some(at - 2), false), Err(trouble("no")));
+    assert!(shows(&w, at) && !shows(&w, at - 2), "it goes back to what holds");
     w.press(Key::Left);
     w.rt.update(|s, _| settings::close(s));
     w.frames();
     assert_eq!(w.acts().len(), 1, "what the arrows chose counts");
+}
+
+/// There it has no machine of its own to keep to, but for one left on by a machine that was removed.
+#[test]
+fn a_bot_on_fleetds_computers_isnt_asked_to_keep_to_its_machine() {
+    for (on, there) in [("false", false), ("true", true)] {
+        let mut w = asked(Page::Bot, true, (1180.0, 820.0));
+        let atlas = BotId { machine: "hosted".into(), project: "atlas".into() };
+        let one = Listed { id: atlas.clone(), title: "Atlas".into(), ..Listed::default() };
+        w.rt.update(|s, _| {
+            s.apply(Event::Bots(vec![one]));
+            settings::open_bot(s, atlas.clone(), Page::Bot);
+        });
+        w.frames();
+        let own = format!(r#""ownMachinesOnly":{on}"#);
+        w.hear(read(&Read::Settings(atlas), &SETTINGS.replace(r#""ownMachinesOnly":false"#, &own)));
+        assert_eq!(w.there("own-machine.switch"), there);
+    }
 }
 
 #[test]

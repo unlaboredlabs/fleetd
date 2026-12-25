@@ -123,8 +123,10 @@ fn an_empty_text_is_neither_checked_nor_saved() {
     w.rest();
     w.click("prompt.save");
     assert!(w.acts().is_empty());
+    let says = |w: &Window| w.rt.elements().iter().any(|e| e.text.as_deref() == Some("An empty prompt can't be saved."));
+    assert!(says(&w));
     w.click("prompt.discard");
-    assert_eq!(typed(&w), "Lead it well.");
+    assert!(typed(&w) == "Lead it well." && !says(&w));
 }
 
 #[test]
@@ -181,6 +183,22 @@ fn an_edit_fleetd_overtook_shows_both_changes_and_takes_either() {
     w.did(mine, saved(Vec::new()));
     assert_eq!(typed(&w), "Lead it well.");
     assert!(!w.there("prompt.theirs"));
+}
+
+/// It is written against the new built-in text, whatever it was typed on: else the workspace keeps it out of date.
+#[test]
+fn an_edit_fleetd_overtakes_while_words_are_typed_is_kept_against_the_new_text() {
+    let mut w = editor();
+    write(&mut w, "Unsaved.");
+    w.hear(read(&lead(), STALE));
+    w.click("prompt.mine");
+    let mine = words(Some("Lead it well."), Some("b2"), false);
+    assert!(w.acts().contains(&mine));
+    became(&mut w, r#""default":{"ref":"b1""#, r#""default":{"ref":"b2""#);
+    w.did(mine, saved(Vec::new()));
+    assert_eq!(typed(&w), "Unsaved.", "what was typed isn't what was kept");
+    w.click("prompt.save");
+    assert!(w.acts().contains(&words(Some("Unsaved."), Some("b2"), false)));
 }
 
 #[test]

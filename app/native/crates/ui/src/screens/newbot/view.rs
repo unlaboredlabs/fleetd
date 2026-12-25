@@ -468,7 +468,9 @@ fn failed(cx: &Cx<App>, t: &'static Theme, message: &str, fix: Option<&str>) -> 
 fn progress(mine: &State, cx: &Cx<App>, t: &'static Theme) -> Vec<El> {
     let running = mine.flow.busy();
     let mut body = body(cx);
-    if let Phase::Made(bot) = &mine.flow.phase {
+    if let Phase::Made(bot) = &mine.flow.phase
+        && !super::ours(&bot.id.machine)
+    {
         let at = text(format!("In {}", tilde(&bot.path))).font(theme::sm()).color(t.quiet);
         body = body.child(at.truncate().help_when_truncated(tilde(&bot.path)).px(8.0).pb(4.0));
     }

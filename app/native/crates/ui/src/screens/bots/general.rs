@@ -5,7 +5,7 @@ use link::model::BotId;
 use rune::{Cx, El, Tx, el, text};
 
 use super::super::models;
-use super::super::newbot::manage;
+use super::super::newbot::{self, manage};
 use super::super::settings::parts::{
     Leaf, Row, card, leaf, live, plain_card, setting,
 };
@@ -200,6 +200,11 @@ fn models(s: &App, cx: &mut Cx<App>, id: &BotId) -> El {
     let Some(kept) = settings_of(s, id).and_then(|it| it.own_machines) else {
         return out.into();
     };
+    // On fleetd's computers there is no machine to keep to, but for one left on by a machine that was removed.
+    let ours = newbot::ours(&id.machine);
+    if ours && !kept {
+        return out.into();
+    }
     let of = fleet(s).and_then(|f| f.machines.iter().find(|m| m.id == id.machine));
     let machine = of.map_or(&id.machine, |m| &m.name);
     let now = setting_to(s, id, |set| match set {
@@ -212,10 +217,13 @@ fn models(s: &App, cx: &mut Cx<App>, id: &BotId) -> El {
     let row = switch(s, cx, "own-machine", title, on, may && now.is_none(), move |s, on| {
         set(s, &bot, Set::OwnMachines(on));
     });
-    let row = row.hint(format!(
-        "Agents wait for {machine} when it's full instead of running on fleetd's computers. The lead can use machine \
-         tools only on {machine}."
-    ));
+    let row = row.hint(match ours {
+        true => "Its machine was removed. Turn this off to run it on fleetd's computers.".into(),
+        false => format!(
+            "Agents wait for {machine} when it's full instead of running on fleetd's computers. The lead can use \
+             machine tools only on {machine}."
+        ),
+    });
     let row = if may { row } else { row.line(ADMINS) };
     out.child(with(row, unset(s, cx, |set| matches!(set, Set::OwnMachines(_))))).into()
 }

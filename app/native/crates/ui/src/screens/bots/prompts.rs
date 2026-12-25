@@ -337,6 +337,14 @@ pub(super) fn tick(s: &mut App, now: f64, tx: &mut Tx) {
         return;
     };
     let text = &draft.edit.text;
+    if text.trim().is_empty() && !(draft.warned.is_empty() && draft.asked.is_empty()) {
+        // What was said of the text that is gone goes with it.
+        if let Some(draft) = mine(s).drafts.get_mut(&place) {
+            (draft.warned, draft.asked) = (Vec::new(), String::new());
+        }
+        mine(s).rests = None;
+        return;
+    }
     if *text == draft.asked || text.trim().is_empty() || draft.sent.is_some() {
         mine(s).rests = None;
         return;
@@ -366,12 +374,16 @@ pub(super) fn tick(s: &mut App, now: f64, tx: &mut Tx) {
 /// Saves `text` of the open one, or its built-in text again for none.
 fn change(s: &mut App, text: Option<String>) {
     let Some(place) = at(s).filter(|place| !saving(s, place)) else { return };
+    // Both changes are on show, or were: whatever is saved now is written against the new built-in text.
+    let new = detail(s, &place).and_then(|it| stale(it, place.0.as_ref())).map(|it| it.now.id.clone());
     let mine = mine(s);
     mine.went = None;
     let mut base = None;
     if let Some(draft) = mine.drafts.get_mut(&place) {
-        draft.sent = Some(draft.edit.text.clone());
-        base = text.is_some().then(|| draft.base.clone());
+        // An edit kept as it was leaves what is typed and not saved.
+        let sent = text.as_ref().filter(|_| draft.dirty()).unwrap_or(&draft.edit.text);
+        draft.sent = Some(sent.clone());
+        base = text.is_some().then(|| new.unwrap_or_else(|| draft.base.clone()));
     }
     let (bot, id) = place;
     act(s, Act::Prompt(Words { bot, id, text, base, check: false }));
@@ -634,7 +646,11 @@ fn editor(s: &App, cx: &Cx<App>, place: &Place, it: &Text, draft: &Draft) -> Vec
         field.placeholder("An empty prompt can't be saved.", t.quiet)
     });
     out.push(field);
-    out.extend(warnings(cx, &draft.warned));
+    if draft.edit.text.trim().is_empty() {
+        out.push(text("An empty prompt can't be saved.").font(theme::xs()).color(t.warning).role("status"));
+    } else {
+        out.extend(warnings(cx, &draft.warned));
+    }
     out.extend(failed(s, cx, |act| matches!(act, Act::Prompt(it) if !it.check && of_(it, place))));
     out.extend(foot(s, cx, place, it, draft));
     let went = state(s).went.as_ref();
