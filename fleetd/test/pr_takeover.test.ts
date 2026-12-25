@@ -163,7 +163,7 @@ test("an agent's push on its machine's stream makes it the PR's writer, until an
   push(opener.threadId, later(9));
   expect(writerOf(train, change.prUrl)).toBe(opener.taskId);
   // One started for the PR since then takes it from the one that last pushed.
-  const named = writer("running", { pr: change.prUrl });
+  const named = writer("running", { pr: change.prUrl, createdAt: later(12) });
   expect(writerOf(train, change.prUrl)).toBe(named.taskId);
   expect(rows()).toHaveLength(1);
 });
@@ -176,6 +176,41 @@ test("an agent started before the PR's opener takes it over by a push too", () =
   keepPushes(hub.db, { machineId: projectRef.machineId, threadId: older.threadId }, pushesOf(pushItem(opener.branch, later(5))));
   expect(writerOf(train, change.prUrl)).toBe(older.taskId);
   expect(writerOf(train, change.prUrl)).toBe(older.taskId);
+  // So does it from an opener whose branch isn't named after it.
+  const second = park(8, { taskId: opener.taskId, branch: "fix/login" });
+  keepPushes(hub.db, { machineId: projectRef.machineId, threadId: older.threadId }, pushesOf(pushItem("fix/login", later(5))));
+  TaskRecords.put(hub.db.conn, { task: { ...TaskRecords.get(hub.db.conn, opener.taskId)!.task, result: { prUrl: second.prUrl } } as Task });
+  expect(writerOf(train, second.prUrl)).toBe(older.taskId);
+});
+
+test("an agent started for a PR loses it to one that pushes to its branch later, whichever was started first", () => {
+  const { hub, projectRef, train, writer, park } = rig();
+  const opener = writer("running");
+  const change = park(7, opener);
+  const helper = writer("done", { pr: change.prUrl, createdAt: later(2) });
+  const push = (threadId: string, at: string) => keepPushes(hub.db, { machineId: projectRef.machineId, threadId }, pushesOf(pushItem(opener.branch, at)));
+  push(helper.threadId, later(5));
+  expect(writerOf(train, change.prUrl)).toBe(helper.taskId);
+  push(opener.threadId, later(20));
+  expect(writerOf(train, change.prUrl)).toBe(opener.taskId);
+});
+
+test("a push counts from an agent on another machine than its project's, and from a thread it had before a fresh restart", () => {
+  const { hub, train, writer, park } = rig();
+  start(hub);
+  const opener = writer("running");
+  const change = park(7, opener);
+  const push = (machineId: string, threadId: string, at: string) =>
+    executors(hub).handleFrame(machineId, { t: "thread_event", sessionId: threadId, at, event: { type: "item", ...pushItem(opener.branch, at) } });
+  const { threadId: _, ...away } = writer("running");
+  TaskRecords.put(hub.db.conn, { task: { ...away, threadRef: { machineId: "lab-b", threadId: "thread-away" } } });
+  push("lab-b", "thread-away", later(5));
+  expect(writerOf(train, change.prUrl)).toBe(away.taskId);
+  const { threadId: earlier, ...restarted } = writer("running");
+  const previous = restarted.threadRef!;
+  TaskRecords.put(hub.db.conn, { task: { ...restarted, threadRef: { ...previous, threadId: "thread-fresh" }, previousThreads: [previous] } as Task });
+  push(previous.machineId, earlier, later(9));
+  expect(writerOf(train, change.prUrl)).toBe(restarted.taskId);
 });
 
 test("when the agent that should fix a PR hasn't started for five minutes its lead hears once why, and what to do; one at work is left alone", async () => {

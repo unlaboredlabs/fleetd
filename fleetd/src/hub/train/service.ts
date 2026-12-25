@@ -789,19 +789,19 @@ export class Train {
     return override && override.head === change.taskId ? numberOf(override.state) : 0;
   }
 
-  /** The agent that last pushed to the Change's branch, once another than its opener has. */
-  pusher(change: Change): string | undefined {
-    return change.taskId && pusher(this.records.db, change, this.namedAt(change));
+  /** The agent that last pushed to the Change's branch, and when, once another than its opener has. */
+  pusher(change: Change) {
+    return change.taskId === undefined ? undefined : pusher(this.records.db, change, this.namedAt(change));
   }
 
-  /** The newest agent started for the Change's PR after the agent `after`; `opened: false` leaves out the one that opened it. */
-  newerWriter(change: Change, after: string, displaced?: string[], opened = true) {
+  /** The newest agent started for the Change's PR after the agent `after`, and after `sinceMs` when given. */
+  newerWriter(change: Change, after: string, displaced?: string[], sinceMs?: number) {
     const key = prKey(change.prUrl);
     const cutoff = this.namedAt(change);
     let current = after;
     for (;;) {
       const matches = this.host.prWriters(change, numberOf(current)).filter(writer =>
-        numberOf(writer.taskId) > cutoff && (opened || !writer.branch || !writersBranch(writer.taskId, writer.branch, change.branch)) && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
+        numberOf(writer.taskId) > cutoff && (sinceMs === undefined || Date.parse(writer.createdAt ?? "") > sinceMs) && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
       const next = matches[0];
       if (!next) return current === after ? undefined : current;
       for (const other of matches.slice(1)) {
@@ -863,8 +863,8 @@ export class Train {
     const current = this.records.get(change.changeId) ?? change;
     const displaced: string[] = [];
     const last = this.pusher(current);
-    const from = last ?? current.taskId;
-    const writer = from && (this.newerWriter(current, from, displaced, last === undefined) ?? from);
+    const from = last?.taskId ?? current.taskId;
+    const writer = from && (this.newerWriter(current, from, displaced, last?.atMs) ?? from);
     if (writer && writer !== current.taskId) this.assignWriter(current, writer, false, displaced);
     return { ...change, taskId: writer };
   }

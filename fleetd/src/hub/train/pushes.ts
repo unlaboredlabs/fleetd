@@ -4,17 +4,18 @@
 // branch (`train_waits` of kind `pushed`: its writer in `head`, the branch in `state`), which `Train.withWriter` reads.
 //
 // An agent's pushes to its own branch write nothing, unless another pushed there since: a PR with one writer has no row.
-import type { Change, Task, ThreadRef } from "../../shared/contracts.ts";
+import type { Change, ThreadRef } from "../../shared/contracts.ts";
 import type { Push } from "../executor/pushes.ts";
 import type { HubDb } from "../store/db.ts";
 import { writersBranch } from "../tasks/pr.ts";
+import { TaskRecords } from "../tasks/records.ts";
 
 const PUSHED = "pushed";
 
 /** Keeps the thread's writer as the one who last pushed to each branch; read again, or out of order, a push changes nothing. */
 export function keepPushes(db: HubDb, r: ThreadRef, pushes: readonly Push[]): void {
-  const [row] = db.all<{ data: string }>("SELECT data FROM tasks WHERE machine_id = ? AND thread_id = ?", [r.machineId, r.threadId]);
-  const task = row && (JSON.parse(row.data) as Task);
+  // By its thread, on whichever machine it runs: `tasks.machine_id` is its project's.
+  const task = TaskRecords.byThread(db.conn, r)?.task;
   if (task?.kind !== "write" || task.integrationOwner) return;
   for (const { branch, repo = "", atMs } of pushes) {
     if (task.branch && writersBranch(task.taskId, task.branch, branch) &&
@@ -26,13 +27,13 @@ export function keepPushes(db: HubDb, r: ThreadRef, pushes: readonly Push[]): vo
   }
 }
 
-/** The live writer of the PR's order that last pushed to its branch, when it was started after `after` (its number). */
-export function pusher(db: HubDb, change: Change, after: number): string | undefined {
+/** The live writer of the PR's order that last pushed to its branch, and when, if it was started after `after` (its number). */
+export function pusher(db: HubDb, change: Change, after: number): { taskId: string; atMs: number } | undefined {
   const { machineId, projectId } = change.projectRef;
-  const [row] = db.all<{ data: string }>(
-    `SELECT data FROM tasks WHERE n = CAST(substr((SELECT head FROM train_waits WHERE kind = ?1 AND repo IN ('', ?2) AND state = ?3
-       ORDER BY since_ms DESC LIMIT 1), 2) AS INTEGER) AND n > ?4 AND machine_id = ?5 AND project_id = ?6 AND workstream_id = ?7
+  const [row] = db.all<{ taskId: string; atMs: number }>(
+    `SELECT head AS taskId, since_ms AS atMs FROM (SELECT head, since_ms FROM train_waits WHERE kind = ?1 AND repo IN ('', ?2) AND state = ?3
+       ORDER BY since_ms DESC LIMIT 1) JOIN tasks ON n = CAST(substr(head, 2) AS INTEGER) WHERE n > ?4 AND machine_id = ?5 AND project_id = ?6 AND workstream_id = ?7
        AND state NOT IN ('failed', 'cancelled')`,
     [PUSHED, change.repo.toLowerCase(), change.branch, after, machineId, projectId, change.workstreamId]);
-  return row && (JSON.parse(row.data) as Task).taskId;
+  return row;
 }

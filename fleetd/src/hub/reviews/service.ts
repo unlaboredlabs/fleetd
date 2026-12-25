@@ -1057,7 +1057,7 @@ export class Reviews implements ReviewGate {
 
   private withWriter(change: Change, run: Run) {
     const current = this.train.withWriter(change);
-    if (run.writer && current.taskId !== run.writer && [this.train.pusher(current), this.train.newerWriter(current, run.writer)].includes(current.taskId)) {
+    if (run.writer && current.taskId !== run.writer && [this.train.pusher(current)?.taskId, this.train.newerWriter(current, run.writer)].includes(current.taskId)) {
       this.bindWriter(current, run);
     }
     return current;

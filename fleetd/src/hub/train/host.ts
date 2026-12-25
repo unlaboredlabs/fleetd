@@ -93,7 +93,7 @@ export interface TrainHost {
   /** The project's write tasks that are running or done, with their branches. */
   writers(projectRef: ProjectRef): [string, string][];
   handoffBranch?(projectRef: ProjectRef, repo: string, branch: string): boolean;
-  prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null; branch?: string | null }[];
+  prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null; createdAt?: string }[];
   /** Why the agent hasn't begun what it was last told, and its title: queued, or its computer not up; undefined once it runs. */
   notStarted?(taskId: string): { title: string; why: string } | undefined;
   /** Tasks.message from `by`; throws its message. */
