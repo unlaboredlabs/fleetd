@@ -625,19 +625,26 @@ export const goneLine = (deletedMs: number, nowMs: number): string => {
 };
 
 /**
- * A pasted .env that stopped at one variable, each saved on its own: which one failed and why, which are saved
- * already, and which aren't yet. `names` in the order they were saved; `failed` is the index it stopped at.
+ * The bot's own variable of `name`, which a pasted `.env` updates in place: never an order's, never a file sink,
+ * never in the trash, and never another bot's variable shared with this one.
  */
-export const pasteStopped = (names: readonly string[], failed: number, why: string): string => {
-  const saved = names.slice(0, failed);
-  const left = names.slice(failed + 1);
-  return [
-    `${names[failed] ?? ""} wasn't saved: ${/[.!?]$/u.test(why) ? why : `${why}.`}`,
-    saved.length === 0 ? "Nothing was saved." : `Saved: ${list(saved)}.`,
-    left.length === 0 ? undefined : `Not saved yet: ${list(left)}.`,
-  ]
-    .filter((x) => x !== undefined)
-    .join(" ");
+export const ownEnvItem = (whose: Whose, items: readonly VaultItemSummary[], name: string): VaultItemSummary | undefined =>
+  whose.kind === "project" ? items.find((i) => shareable(i) && sharedFrom(whose, i) === undefined && i.envName === name) : undefined;
+
+/**
+ * A pasted .env where some variables didn't go through, each saved on its own: which failed and why (those with the
+ * same reason together), and how many were saved.
+ */
+export const pasteFailed = (failed: ReadonlyArray<{ readonly name: string; readonly why: string }>, saved: number): string => {
+  const whys = new Map<string, string[]>();
+  for (const { name, why } of failed) {
+    const names = whys.get(why);
+    if (names === undefined) whys.set(why, [name]);
+    else names.push(name);
+  }
+  const lines = [...whys.entries()].map(([why, names]) => `${names.join(", ")}: ${why}`);
+  if (saved > 0) lines.push(`Saved ${String(saved)} ${saved === 1 ? "variable" : "variables"}.`);
+  return lines.join("\n");
 };
 
 // ——— Used by: which bots get a bot's variable (vault_share, D492's variables shared within the workspace) ———
