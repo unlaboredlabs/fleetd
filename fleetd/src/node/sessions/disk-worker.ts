@@ -1,7 +1,7 @@
 // The threads that read and write `sessions.sqlite`: one writes, one reads and moves the log into the database. The
 // first message opens the file; each later one is a batch to store in one transaction, or a read (./disk-ops.ts).
 import { Database } from "bun:sqlite";
-import { reads, SCHEMA, SCHEMA_VERSION, writes, type Write } from "./disk-ops.ts";
+import { reads, SCHEMA, SCHEMA_VERSION, seqOf, writes, type Write } from "./disk-ops.ts";
 
 export type DiskRequest = { open: string; writes: boolean } | { seq: number; batch: Write[] } | { id: number; read: string; args: unknown[] } | { close: true };
 export type DiskReply =
@@ -23,11 +23,14 @@ const PASSES = /^SQLITE_(BUSY|FULL|IOERR|CORRUPT|NOTADB|READONLY|CANTOPEN|LOCKED
 let db: Database;
 const queue: { seq: number; batch: Write[] }[] = [];
 let storing = false;
+/** The newest event as the file was opened, until a newer one is on the disk itself: every commit waits for the disk
+ * until then, as the next start counts on from it (`SEQ_GAP` in ./store.ts). */
+let openedSeq: number | undefined;
 
 const reply = (message: DiskReply) => postMessage(message);
 const codeOf = (error: unknown) => String((error as { code?: unknown }).code ?? "");
 
-const store = (batches: Write[][]) =>
+function store(batches: Write[][]): void {
   db
     .transaction(() => {
       for (const batch of batches)
@@ -37,6 +40,10 @@ const store = (batches: Write[][]) =>
         }
     })
     .immediate();
+  if (openedSeq === undefined || seqOf(db, "machine_events") === openedSeq) return;
+  openedSeq = undefined;
+  db.run("PRAGMA synchronous = NORMAL");
+}
 
 /** Stores everything that came, as one transaction. False: refused for now. */
 function step(): boolean {
@@ -101,15 +108,18 @@ self.onmessage = ({ data }: MessageEvent<DiskRequest>) => {
       db.run("PRAGMA busy_timeout = 5000");
       if (data.writes) {
         if (db.query("PRAGMA page_count").values()[0]?.[0] === 0) db.run("PRAGMA auto_vacuum = INCREMENTAL");
-        // As the Rust store: WAL with NORMAL syncs at checkpoints, not on every commit. The other thread makes them.
         db.run("PRAGMA journal_mode = WAL");
-        db.run("PRAGMA synchronous = NORMAL");
+        // NORMAL, which it soon has (`openedSeq`), syncs at checkpoints, not on every commit. The other thread makes them.
+        db.run("PRAGMA synchronous = FULL");
+        // Without it a Mac's disk may still hold the write in its own memory.
+        db.run("PRAGMA fullfsync = ON");
         db.run("PRAGMA wal_autocheckpoint = 0");
         // Writes nothing to a file that has it all.
         db.transaction(() => {
           db.run(SCHEMA);
           if (db.query("PRAGMA user_version").values()[0]?.[0] !== SCHEMA_VERSION) db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         }).immediate();
+        openedSeq = seqOf(db, "machine_events");
       } else db.run("PRAGMA synchronous = NORMAL");
       reply({ opened: true });
     } catch (error) {

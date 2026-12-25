@@ -88,8 +88,10 @@ test("a hub that goes on from its cursor has every event before the answer, and 
     for (const end of ["-wal", "-shm"]) rmSync(`${file}${end}`, { force: true });
     copyFileSync(kept, file);
     service = await SessionService.start(config);
-    // The new node gives the lost one's number to another.
-    expect(add("three")).toBe(told);
+    expect(add("three")).toBeGreaterThan(told);
+    // It starts once more before the hub is there.
+    await service.stopAll();
+    service = await SessionService.start(config);
     add("four");
     expect(await subscribe(told, "snapshot")).toEqual(["the answer", "snapshot"]);
     // Still so when the link went before the hub had it; from what the disk had, the events do.

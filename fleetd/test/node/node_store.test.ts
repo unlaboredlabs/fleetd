@@ -107,3 +107,35 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     home.done();
   }
 });
+
+test("the newest events are kept by count, those from before a restart among them", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  let store = await NodeStore.open(path, 20);
+  const say = (from: number, to: number) => {
+    const seqs: number[] = [];
+    for (let i = from; i <= to; i++) seqs.push(store.appendEvent({ type: "project_removed", projectId: `p${i}` }).seq);
+    return seqs;
+  };
+  const told = async (after: number) => (await store.eventsAfter(after))?.map(({ event }) => (event as { projectId: string }).projectId);
+  try {
+    const seqs = say(1, 14);
+    for (const from of [15, 19]) {
+      await store.close();
+      store = await NodeStore.open(path, 20);
+      seqs.push(...say(from, from + 3));
+    }
+    expect(await told(seqs[4]!)).toEqual(Array.from({ length: 17 }, (_, i) => `p${i + 6}`));
+    seqs.push(...say(23, 60));
+    expect(await told(seqs[4]!)).toBeUndefined();
+    expect(await told(seqs[39]!)).toEqual(Array.from({ length: 20 }, (_, i) => `p${i + 41}`));
+    await store.close();
+    const file = new Database(path, { readonly: true });
+    file.run("PRAGMA busy_timeout = 5000");
+    expect(file.query("SELECT COUNT(*) FROM machine_events").values()[0]![0]).toBeLessThanOrEqual(22);
+    file.close();
+  } finally {
+    await store.close();
+    home.done();
+  }
+});
