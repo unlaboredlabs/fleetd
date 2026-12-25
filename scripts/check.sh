@@ -103,12 +103,13 @@ named=("$@")
 # The checks' temp files, its own and the tests', in memory on Linux where a quarter of it and 1 GB of /dev/shm are free.
 # The tests make thousands of small databases and Git repositories, and sync them: on a fleetd computer whose disk takes
 # 0.15 to 0.7 s for one synced write, 103 of them ran out of time that way and 4 did in memory. A run that was killed
-# outright leaves its folder, so the next one drops those whose run is gone.
+# outright leaves its folder, so the next one drops those whose run is gone. It looks in /proc: an agent may not signal
+# another agent's run (fleetd/src/node/runner/host/fence.ts), so `kill -0` fails on a live one too.
 memory_tmp() {
   local dir
   [ -w /dev/shm ] && [ -r /proc/meminfo ] || return 1
   for dir in /dev/shm/fleetd-check.*; do
-    [ -O "$dir" ] && ! kill -0 "${dir##*.}" 2>/dev/null && rm -rf "$dir"
+    [ -O "$dir" ] && [ ! -d "/proc/${dir##*.}" ] && rm -rf "$dir"
   done
   awk '/^MemTotal/ { all = $2 } /^MemAvailable/ { free = $2 } END { exit !(free * 4 >= all) }' /proc/meminfo || return 1
   [ "$(df -Pk /dev/shm | awk 'NR == 2 { print $4 }')" -ge 1048576 ] || return 1
