@@ -27,8 +27,10 @@ What is measured here, on one machine and with the same made-up data as today's 
   built (`cargo build --release -p probe -p fleetd-native`, `pnpm build:test` in `app/desktop`).
 - `reach.ts`: a search over months of work, in both apps. `bun bench/reach.ts $PWD/target/reach.json`, then for this one
   `xvfb-run -a -s "-screen 0 1920x1200x24" env FLEETD_FIXTURE=$PWD/target/reach.json target/release/probe
-  search:k:receipt -- target/release/examples/scenes --scene find-months --size 1400x900`; `search:f:receipt` is find in
-  the chat. The same probe starts today's app as `run.ts` does.
+  search:k:checkout:385,110,620,700 -- target/release/examples/scenes --scene find-months --size 1400x900`;
+  `search:f:checkout:552,10,410,400` is find in the chat. The same probe starts today's app as `run.ts` does; its menu bar
+  puts everything 27 lower, and `click:130,213` opens the chat with months in it first. Both answer a find at once from
+  the file: a real hub's time comes on top, in both.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
 - `files.ts <folder> [picture…]`: starts a throwaway hub on this machine with made-up files, everyday ones and very big

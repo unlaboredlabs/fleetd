@@ -172,6 +172,25 @@ fn page(seqs: &[u64], more: bool) -> Page {
 }
 
 #[test]
+fn only_the_hits_in_sight_are_built_and_the_next_letter_is_back_at_the_top() {
+    let mut w = Window::new();
+    let all: Vec<u64> = (1..=80).rev().collect();
+    let look = |w: &mut Window, letter: &str| {
+        w.typed(letter);
+        let run = w.asked().expect("the hub is asked").0;
+        w.hear(run, Ok(page(&all, false)));
+    };
+    look(&mut w, "d");
+    let first = w.rows();
+    assert!((7..30).contains(&first), "{first} rows");
+    (0..40).for_each(|_| w.key(Key::Down, false));
+    w.later(0.5);
+    assert!(w.rt.presented("find.40").is_some() && w.rows() == 0);
+    look(&mut w, "e");
+    assert_eq!(w.rows(), first);
+}
+
+#[test]
 fn a_hit_stands_with_the_key_press_and_the_chat_goes_to_it_and_back() {
     let mut w = Window::new();
     assert!(w.sees(80) && !w.sees(20));

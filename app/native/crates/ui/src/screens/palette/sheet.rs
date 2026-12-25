@@ -16,6 +16,15 @@ struct Part {
     rows: Vec<(String, Vec<String>)>,
 }
 
+/// The key is Return on a Mac alone.
+fn enter(keys: String) -> String {
+    if cfg!(target_os = "macos") {
+        keys
+    } else {
+        keys.replace("Return", "Enter")
+    }
+}
+
 fn parts(s: &State) -> Vec<Part> {
     let named = [
         (Section::General, "General"),
@@ -33,7 +42,7 @@ fn parts(s: &State) -> Vec<Part> {
             }
             // Those of a screen this app doesn't have yet aren't promised; the nine of the sidebar are one line.
             let there = commands::on(s, e.command) != On::Hidden;
-            let (title, keys) = (e.title.trim_end_matches('…'), e.display());
+            let (title, keys) = (e.title.trim_end_matches('…'), e.display().map(enter));
             let Some(keys) = keys.filter(|_| there) else {
                 continue;
             };
@@ -52,10 +61,18 @@ fn parts(s: &State) -> Vec<Part> {
         // "mod+enter" as this system writes it; "↑" as it is.
         let show = |k: &&str| {
             k.parse::<Shortcut>()
-                .map_or(k.to_string(), |s| s.menu_display())
+                .map_or(k.to_string(), |s| enter(s.menu_display()))
         };
         (title.to_string(), keys.iter().map(show).collect())
     };
+    if let Some(composer) = out.iter_mut().find(|p| p.name == "Composer") {
+        let now = own("Stop the Agent’s Step and Send Now", &["mod+enter"]);
+        composer.rows.push(now);
+    }
+    out.push(Part {
+        name: "Sidebar",
+        rows: vec![own("Move the Bot Up or Down", &["alt+up", "alt+down"])],
+    });
     out.push(Part {
         name: "Messages",
         rows: vec![
@@ -75,10 +92,7 @@ fn parts(s: &State) -> Vec<Part> {
     });
     out.push(Part {
         name: "Find in Chat",
-        rows: vec![own(
-            "To the Older One, the Newer One",
-            &["Enter", "shift+enter"],
-        )],
+        rows: vec![own("Older One, Newer One", &["Enter", "shift+enter"])],
     });
     out.push(Part {
         name: "Anywhere",
