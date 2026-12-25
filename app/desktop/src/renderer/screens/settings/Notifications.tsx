@@ -1,6 +1,7 @@
 // Settings → General → Notifications: which moments alert you, and a test. The shell reads these when it posts
 // (shell/effects.ts); nothing here talks to the fleet. A sound and the Dock badge are the system's own per-app switches.
 import { useState } from "react";
+import { useNoOwnMachine } from "../../src/data/react";
 import { Button } from "../../ui";
 import { setNotificationPrefs, useNotificationPrefs, type NotificationPrefs } from "../shell/notificationPrefs";
 import type { NotifyKind } from "../shell/notifier";
@@ -23,6 +24,8 @@ type Test = "idle" | "sent" | "unsupported";
 
 export function Notifications() {
   const prefs = useNotificationPrefs();
+  // With no machine of the team's own, none goes offline.
+  const ours = useNoOwnMachine();
   const [test, setTest] = useState<Test>("idle");
   const set = (change: Partial<NotificationPrefs>) => setNotificationPrefs({ ...prefs, ...change });
   const sendTest = async () => {
@@ -45,7 +48,7 @@ export function Notifications() {
         </Button>
       }
     >
-      {MOMENTS.map(({ kinds, label }) => (
+      {MOMENTS.filter(({ kinds }) => !(ours && kinds.includes("machine"))).map(({ kinds, label }) => (
         <SwitchRow
           key={label}
           title={label}

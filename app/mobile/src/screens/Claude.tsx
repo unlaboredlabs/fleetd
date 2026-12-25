@@ -6,10 +6,10 @@ import { getRandomBytes } from "expo-crypto";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
-import { boxesOf, endpointOk, endpointShown, endpointToSave, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
+import { boxesOf, endpointOk, endpointShown, endpointToSave, KEY_LATER, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
 import { useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
-import { CONNECT_WAIT_MS, tailnetWaiting } from "../machines";
+import { CONNECT_WAIT_MS, oursOnly, tailnetWaiting } from "../machines";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
@@ -25,6 +25,7 @@ export function Claude() {
   const t = useTheme();
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const ours = oursOnly(machines);
   const accounts = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const tailnet = useRead(() => session.call("tailnet_get", {}), [session]);
   const api = accounts.value?.ok === true ? (accounts.value.output as ClaudeAccountsGetOutput).hubApi : undefined;
@@ -80,7 +81,7 @@ export function Claude() {
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && api === undefined) return setProblem("Paste the API key from the Claude Console.");
     const boxes = boxesOf(machines);
-    if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine or connect a provider first.");
+    if (typed !== null && boxes.length === 0) return setProblem(ours ? KEY_LATER : "No machine can keep the key yet: add a machine or connect a provider first.");
     const saved = endpointToSave(shown);
     setBusy("save");
     setProblem(undefined);
@@ -104,7 +105,7 @@ export function Claude() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's API key?",
-      message: "It's removed from every machine. From their next start, leads and automations use the workspace owner's Claude subscription, or else each machine's own Claude sign-in.",
+      message: ours ? "From their next start, leads and automations use the workspace owner's Claude subscription." : "It's removed from every machine. From their next start, leads and automations use the workspace owner's Claude subscription, or else each machine's own Claude sign-in.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");
@@ -128,7 +129,7 @@ export function Claude() {
     });
   };
 
-  const words = keyWords(api);
+  const words = keyWords(api, ours);
   // A hub that serves no Tailscale, or one whose OS can't run it, says nothing of it here.
   const line = ts === undefined || (ts.status === "off" && ts.problem !== undefined) ? null : tailnetLine(shown, ts.status === "connected");
   const field = (props: { value: string; onChangeText: (v: string) => void; placeholder: string; label: string; secure?: boolean }) => (

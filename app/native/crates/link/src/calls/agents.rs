@@ -34,6 +34,8 @@ pub enum Ask {
     Show(Option<(BotId, bool)>),
     /// Whether what else is under way on the bot's repository is on show.
     Also(bool),
+    /// Another page follows the live feed as well: its frames come with no bot on show too.
+    Feed(bool),
     /// Whether the count of what its agents wrote to each other is on show.
     Letters(bool),
     /// Whether the messages pinned in its chat are on show.
@@ -202,6 +204,8 @@ struct Read {
 pub struct Area {
     show: Option<(BotId, bool)>,
     also: bool,
+    /// Whether another page follows the feed.
+    fed: bool,
     letters: bool,
     pins: bool,
     simple: bool,
@@ -437,7 +441,7 @@ impl Area {
     }
 
     fn feed(&self, desk: D) {
-        let on = self.show.is_some();
+        let on = self.show.is_some() || self.fed;
         desk.send(&Obj::new().str("t", "live").bool("board", on).end());
     }
 
@@ -675,6 +679,12 @@ impl super::Area for Area {
                 }
                 self.also = on;
             }
+            Ask::Feed(on) => {
+                // Asked for again, the hub's next frame is a whole one.
+                if std::mem::replace(&mut self.fed, on) != on && (on || self.show.is_none()) {
+                    self.feed(desk);
+                }
+            }
             Ask::Letters(on) => {
                 if on && !std::mem::replace(&mut self.letters, on) {
                     self.soon(desk, Key::Letters);
@@ -835,6 +845,8 @@ impl super::Area for Area {
                 }
             },
             Tag::Pin(b, pinned) => match got {
+                // Another bot is on show by now: its pins stay, and these are read when this one shows again.
+                Ok(_) if shown != Some(&b) => {}
                 Ok(_) => {
                     // The next read may say again what the last one did.
                     self.reads[Key::Pins as usize].seen = None;
@@ -986,10 +998,12 @@ impl super::Area for Area {
     }
 
     fn connected(&mut self, desk: &mut dyn Desk<Self>, _: bool) {
+        if self.fed || self.show.is_some() {
+            self.feed(desk);
+        }
         if self.show.is_none() {
             return;
         }
-        self.feed(desk);
         for key in Key::ALL {
             self.read(desk, key);
         }

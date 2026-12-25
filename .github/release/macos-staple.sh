@@ -13,7 +13,9 @@
 # accepted submission of the app whose ticket matches. Then it staples, requires Gatekeeper to say
 # "accepted, source=Notarized Developer ID", and replaces the zip and its SHA256SUMS line as publish.sh writes them:
 # the new zip and its blockmap go up pinned too (pinned.sh), before the feed that names them, and release.json's sha256
-# line for the zip (when it pins its builds) goes up last, with SHA256SUMS.
+# line for the zip (when it pins its builds) goes up last, with SHA256SUMS. release.signed is not written here: this job
+# installs electron-builder and never holds the updates key, so it says which zip it replaced with which (GITHUB_OUTPUT)
+# and staple.yml's sign job signs that line (staple-sign.sh).
 # Without SUBMISSION, "nothing to do yet" (no notary key, an edge build running, nothing accepted) exits 0. With it,
 # the submission must cover the app.
 #
@@ -172,6 +174,14 @@ for s in sorted(json.load(sys.stdin)["history"], key=lambda s: s["createdDate"],
   fi
   gh release upload "$TAG" "${lists[@]}" --clobber
   echo "stapled and replaced $asset on $TAG"
+  # For the sign job: the zip that was published, by its own bytes, and the stapled one that replaced it.
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    {
+      echo "asset=$asset"
+      echo "was=$(shasum -a 256 "$work/$asset" | cut -d' ' -f1)"
+      echo "now=$sum"
+    } >> "$GITHUB_OUTPUT"
+  fi
 }
 
 # mirror <asset> <feed>: nightly gets edge's <asset>, <feed> and SHA256SUMS when its line for <asset> differs.

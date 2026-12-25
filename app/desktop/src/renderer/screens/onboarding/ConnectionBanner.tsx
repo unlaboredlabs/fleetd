@@ -1,12 +1,12 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { olderNodes } from "../../../shared/pairing";
-import { useData, useDataLayer } from "../../src/data/react";
+import { useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { useNow } from "../live/clock";
 import { useCommands } from "../palette";
 import { restartOf, wakeQuiet } from "../shell/model";
 import { useOfflineAsOf } from "../shell/offline";
-import { sentence, type Reaching } from "./reach";
+import { CLOUD_RECONNECTING, sentence, type Reaching } from "./reach";
 import { useHubProbe, useHubState, useReaching, useSecondsUntil } from "./hooks";
 import { Prose } from "./Prose";
 import s from "./onboarding.module.css";
@@ -35,6 +35,7 @@ export function ConnectionBanner() {
   // The window's first connect, nothing failed yet, in its quiet seconds: the cache shows plainly meanwhile.
   const first = useData((d) => d.starting) && reach !== null && reach.reason === null;
   const layer = useDataLayer();
+  const cloud = useCloudTeam();
   // Waiting out a retry: an attempt that is running has nothing to hurry.
   const waiting = reach !== null && reach.reason !== null && reach.retryAt !== null;
   useCommands([{ id: "hub.retry", title: "Reconnect now", group: "actions", enabled: () => waiting, run: () => layer.retryNow() }], []);
@@ -50,6 +51,7 @@ export function ConnectionBanner() {
   // eslint-disable-next-line react-hooks/purity
   const [restart, waking] = useMemo(() => [restartOf(state, Date.now()), wakeQuiet(state, Date.now())] as const, [state]);
   if ((restart !== null && restart.phase !== "outage") || waking || first) return null;
+  if (reach !== null && cloud && reach.reason !== null) return <CloudReconnecting reach={reach} onRetry={() => layer.retryNow()} />;
   if (reach !== null) return <Reconnecting reach={reach} onRetry={() => layer.retryNow()} />;
   if (behind.length === 0) return null;
   const one = behind.length === 1;
@@ -58,6 +60,34 @@ export function ConnectionBanner() {
       <Prose
         text={`${listed(behind)} ${one ? "runs" : "run"} an older fleetd than the workspace. Run \`fleetd update\` on ${one ? "it" : "each"} so new work can reach ${one ? "it" : "them"}.`}
       />
+    </div>
+  );
+}
+
+/** How long fleetd cloud stays out of reach before the banner says what to check. */
+const CLOUD_CHECK_MS = 30_000;
+
+/**
+ * fleetd cloud out of reach: the bots work on, so it only says so, and what to check once it lasts. The same words
+ * for every attempt.
+ */
+function CloudReconnecting({ reach, onRetry }: { reach: Reaching; onRetry: () => void }) {
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setLong(true), CLOUD_CHECK_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className={s.banner} data-tone="quiet" role="status" data-banner="reconnecting">
+      <div className={s.bannerLine}>
+        <Text tone="quiet">{CLOUD_RECONNECTING}</Text>
+        <span className={s.bannerAction}>
+          <Button variant="secondary" disabled={reach.retryAt === null} onClick={onRetry}>
+            Retry now
+          </Button>
+        </span>
+      </div>
+      {long && reach.fix !== null ? <Prose text={reach.fix} tone="quiet" size="sm" /> : null}
     </div>
   );
 }

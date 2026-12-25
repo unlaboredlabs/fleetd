@@ -407,6 +407,31 @@ async function readRequestOrders(
   return out;
 }
 
+/** The titles of the orders these changes landed for. A bot's view also lists what other bots' orders landed in its repos. */
+async function orderTitles(
+  hub: Hub,
+  merges: store.MergeRow[],
+  orders: compute.RequestOrderRow[],
+  caller: Caller,
+  everywhere: boolean,
+): Promise<Map<string, string>> {
+  const known = new Map(orders.map((o) => [o.workstreamId, o.title]));
+  const others = new Set(merges.flatMap((m) => (m.workstreamId === undefined || known.has(m.workstreamId) ? [] : [Number(m.workstreamId.slice(1))])));
+  if (others.size > 0) {
+    const rows = await hub.db.read<{ n: number; machine_id: string; title: string | null }>(
+      "SELECT n, machine_id, json_extract(data, '$.title') AS title FROM workstreams WHERE n IN (SELECT value FROM json_each(?1))",
+      [JSON.stringify([...others])],
+    );
+    for (const r of rows) if (r.title !== null && (everywhere || allows(caller, "read", r.machine_id))) known.set(`W${r.n}`, r.title);
+  }
+  const titles = new Map<string, string>();
+  for (const [id, text] of known) {
+    const title = text === undefined ? undefined : compute.line(compute.headUtf16(text, 200), 200);
+    if (title) titles.set(id, title);
+  }
+  return titles;
+}
+
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
   const p = input.projectRef;
   if (p) requireRole(caller, "read", p.machineId);
@@ -538,6 +563,8 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   };
   const curPipes = pipeOf(cur);
   const prevPipes = prevKnown ? pipeOf(prevRows) : undefined;
+  // Read fresh each time (an order can be renamed), so never kept on the cached merge items.
+  const titles = await orderTitles(hub, cur, orderRows, caller, everywhere);
   const mergesOut: import("../../shared/contracts.ts").MetricsMerge[] = [];
   let mergesTotal = 0;
   for (let i = 0; i < cur.length; i++) {
@@ -553,7 +580,8 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
       mergesTotal++;
       const pipe = r.changeId === undefined ? undefined : pipeFor(r.changeId);
       const hasPipe = pipe?.known === true && r.route === "train";
-      if (samePrTouches && !hasPipe) {
+      const workstreamTitle = base.workstreamId === undefined ? undefined : titles.get(base.workstreamId);
+      if (samePrTouches && !hasPipe && workstreamTitle === undefined) {
         mergesOut.push(base);
       } else {
         const touches = samePrTouches
@@ -562,6 +590,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
         mergesOut.push({
           ...base,
           touches,
+          ...(workstreamTitle === undefined ? {} : { workstreamTitle }),
           ...(hasPipe ? { pipeline: pipeline.item(pipe!) } : {}),
         });
       }

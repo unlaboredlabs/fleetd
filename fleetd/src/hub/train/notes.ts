@@ -131,5 +131,7 @@ export const waitsForPerson = (c: Change): boolean => heldFor(c) !== undefined;
 
 /** The start of a `ci` Change's `lastError` while its batch passed CI and waits for the batch behind it to land with it. */
 export const PASSED_WAITING = "passed, waiting up to ";
+/** The start of a `ci` Change's `lastError` while its CI ran out of time and the batch behind it can still land both. */
+export const RAN_OUT_WAITING = "out of time in CI: ";
 /** The note on a batch that passed while it waits up to `waitMs` for batch #`behind`. */
 export const passedWaiting = (waitMs: number, behind: number): string => `${PASSED_WAITING}${Math.max(Math.ceil(waitMs / 60_000), 1)} min for batch #${behind} behind it`;

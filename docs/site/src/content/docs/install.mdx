@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install the fleetd CLI and desktop app with one command, or download the Mac app alone, and what each needs.
+description: Install the fleetd CLI and desktop app on macOS or Linux, download the Mac app alone, or host a workspace on a server or VPS.
 ---
 
 One command installs fleetd on any Mac or Linux machine:
@@ -51,10 +51,13 @@ fleetd init
 - On a Mac: the desktop app, `/Applications/fleetd.app`, or where a copy already is (`~/Applications` when your account can't write to `/Applications`). A Mac keeps one copy: when fleetd opens and finds an older one in the other Applications folder, it moves that one to the Trash.
 - On Linux with a display: the desktop app as an AppImage, with an entry in your app menu.
 
-Every download is checked against the release's checksums. Running the installer again replaces what it installed.
+Every download is checked against the release's checksums, which the installer reads out of the release's
+[signed file](/docs/releases#signed): a release fleetd's updates key didn't sign installs nothing. The check needs
+`openssl`, which a Mac and most Linux systems have; where it is missing the installer stops and says so. Running the
+installer again replaces what it installed.
 To read the script first, open [fleetd.sh/install.sh](https://fleetd.sh/install.sh).
 
-## Run it on a server {#server}
+## Run it on a server or VPS {#server}
 
 A workspace listens on a private address only: this machine, your home or office network, or your Tailscale network
 (tailnet), never a public one. Your laptop

@@ -56,6 +56,26 @@ fn nothing_is_read_or_fed_that_is_not_on_show() {
 }
 
 #[test]
+fn another_page_has_the_feed_without_a_bot_on_show() {
+    const ON: &str = r#"{"t":"live","board":true}"#;
+    const OFF: &str = r#"{"t":"live","board":false}"#;
+    let mut t = T::default();
+    t.ask(Ask::Feed(true));
+    t.connected(false);
+    assert_eq!(t.table.sent, [ON, ON], "and after each reconnect");
+    assert!(t.table.calls.is_empty());
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Show(None));
+    assert_eq!(t.table.sent.last().unwrap(), ON, "the page still follows it");
+    t.ask(Ask::Feed(false));
+    assert_eq!(t.table.sent.last().unwrap(), OFF);
+    let mut t = showing();
+    t.ask(Ask::Feed(true));
+    t.ask(Ask::Feed(false));
+    assert!(t.table.sent.iter().all(|it| it == ON), "the bot on show still follows it");
+}
+
+#[test]
 fn the_feed_speaks_over_the_list_until_an_agent_is_over() {
     let mut t = showing();
     assert_eq!(said(&mut t)[0].1, Status::Working);
@@ -153,6 +173,19 @@ fn pins_are_read_while_the_chat_shows_and_kept_for_the_next_start() {
     };
     t.refuse("chat_message_pin", why.clone());
     assert_eq!(t.table.said.pop(), Some(Heard::NotPinned { pinned: true, why }));
+    // Pinned here, answered with another bot on show: that one's pins stay on screen and in the store.
+    t.ask(Ask::Pin { bot: bot(), message: "m4".into(), pinned: true });
+    let other = BotId { machine: "m".into(), project: "q".into() };
+    t.ask(Ask::Show(Some((other, false))));
+    t.answer("chat_message_pins", &one("n1"));
+    let kept = t.table.kept.clone();
+    t.table.said.clear();
+    t.answer("chat_message_pin", &one("m4"));
+    assert_eq!(t.table.said, []);
+    assert_eq!(t.table.kept, kept);
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(said(&mut t), ["m1"]);
     // The next start shows them before the hub answers.
     let kept = std::mem::take(&mut t.table.kept);
     let mut t = T::default();

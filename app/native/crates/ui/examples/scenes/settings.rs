@@ -246,6 +246,8 @@ pub const ALL: &[crate::Scene] = &[
         refused(s, false);
         offline(s);
     }),
+    // Answers what each page asks, as it is opened.
+    ("settings-live", admin::live),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {

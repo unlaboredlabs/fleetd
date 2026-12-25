@@ -30,6 +30,24 @@ export function personRef(db: HubDb, person: PersonId): PersonRef | undefined {
   return p ? refOf(p) : undefined;
 }
 
+/** A line as the files' entries are read: without its leading "- " and the space after it. */
+const entryText = (line: string) => line.replace(/^(- )+/, "").trimEnd();
+
+/**
+ * The person who taught the line `text` of the project's file `topic`, removed ones too; undefined for the lead's own.
+ * Lines are matched as entries, so a line saved with its "- " or a space after it is the same line.
+ */
+export function taughtBy(db: HubDb, r: ProjectRef, topic: string | undefined, text: string): PersonRef | undefined {
+  const entry = entryText(text);
+  const row = db
+    .all<{ text: string; person_id: string }>(
+      "SELECT text, person_id FROM memory_lines WHERE machine_id = ?1 AND project_id = ?2 AND topic = ?3 AND person_id IS NOT NULL ORDER BY at_ms DESC",
+      [r.machineId, r.projectId, topicKey(topic)],
+    )
+    .find((row) => entryText(row.text) === entry);
+  return row ? personRef(db, row.person_id) : undefined;
+}
+
 /** Who taught each line of the project's file `topic` that `text` (the file) still has, in the file's order. */
 export function authors(db: HubDb, r: ProjectRef, topic: string | undefined, text: string): MemoryAuthor[] {
   const rows = db.all<{ text: string; person_id: string | null; at_ms: number }>(

@@ -450,6 +450,11 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   } catch (unreachable) {
     return unreachableResult(unreachable);
   }
+  // A machine or server from before clean browsers answers with the bot's signed-in one: ended, never handed over.
+  if (call.op === "session_start" && call.clean === true && (call.kind ?? "browser") === "browser" && isObject(answer.result) && answer.result.clean !== true) {
+    await sendCall({ op: "session_end" }, deps).catch(() => {});
+    return errorResult("No clean browser: the machine or workspace needs a fleetd update first. Don't use another account in the bot's signed-in browser; say so in your result.");
+  }
   if (call.op === "artifact_read" && isObject(answer.result)) {
     const { content, ...metadata } = answer.result;
     if (call.save === true) {

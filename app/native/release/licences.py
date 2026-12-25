@@ -41,6 +41,9 @@ for i in sorted(seen, key=lambda i: packages[i]["name"]):
             files = mit[:1]
         if files or place == folder and (p["source"] or "").startswith("registry"):
             break
+    # What it carries of others' (fonts, tables) has words of its own beside it.
+    if (folder / "assets").is_dir():
+        files += sorted(f for f in (folder / "assets").iterdir() if "LICEN" in f.name.upper())
     text = "\n".join(f.read_text(errors="replace").strip() for f in files)
     if not text:
         missing.append(f"{p['name']} {p['version']}: {p['license']}")

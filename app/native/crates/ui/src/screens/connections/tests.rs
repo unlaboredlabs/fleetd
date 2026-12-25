@@ -107,7 +107,7 @@ impl Window {
             self.at += 0.1;
             let now = self.at;
             self.rt.update_if(|s, tx| crate::poll(s, now, tx));
-            self.rt.frame(now);
+            self.rt.frame(0.1);
         }
     }
     fn hear(&mut self, heard: Heard) {
@@ -280,6 +280,28 @@ fn what_is_under_the_sheet_stands_still() {
     w.at += 1.0;
     w.frames();
     assert!(!w.there("connections.sheet") && !cover::page());
+}
+
+#[test]
+fn the_sheet_is_gone_at_once_and_with_less_motion_there_at_once() {
+    for less in [false, true] {
+        let mut w = window(&[paper()], true);
+        w.rt.set_system_reduced_motion(less);
+        w.frames();
+        let drawn = |w: &Window| {
+            let mut all = Vec::new();
+            w.rt.motion_elements(&mut all);
+            all.iter().map(|e| (e.rect, e.opacity, e.flags)).collect::<Vec<_>>()
+        };
+        for there in [true, false] {
+            w.rt.update(|s, _| if there { show(s) } else { super::close(s) });
+            w.rt.frame(0.016);
+            let first = drawn(&w);
+            assert_eq!(w.there("connections.sheet"), there);
+            w.frames();
+            assert_eq!(first == drawn(&w), less || !there, "less motion: {less}, open: {there}");
+        }
+    }
 }
 
 #[test]

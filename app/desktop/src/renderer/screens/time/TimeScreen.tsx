@@ -13,11 +13,11 @@ import { FilterBar } from "./FilterBar";
 import { Insights } from "./Insights";
 import { LinkedSheet, TranscriptSheet } from "./Sheets";
 import { Timeline } from "./Timeline";
-import { linkedKeeps, openSpansTo, useLinked, useNames, useTimeData, useWindow, type Linked } from "./data";
+import { keeperOf, openSpansTo, roleOf, useLinked, useNames, useTimeData, useWindow, type Linked } from "./data";
 import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { ROLE_WORD, agentName, fmtDur, isMissingEmpty, missing, missingSentence } from "./format";
 import { barsFor, buildModel } from "./model";
-import type { TimePart } from "../../../shared/timeParts";
+import { partOf, type TimePart } from "../../../shared/timeParts";
 import type { Span } from "./types";
 import s from "./Time.module.css";
 
@@ -49,11 +49,6 @@ const copyLink = (url: string) => {
 
 const noSpans: readonly Span[] = [];
 
-interface Highlight {
-  readonly ids: ReadonlySet<number>;
-  readonly title: string;
-  readonly linked: Linked;
-}
 
 /** Minute-bucketed wall clock so warm revisits to Agent time reuse TanStack Query's cache instead of busting `since` every ms. */
 const minuteNow = (): number => Math.floor(Date.now() / 60_000) * 60_000;
@@ -72,7 +67,7 @@ export function TimeScreen(props: TimeScreenProps) {
   const [nowMs, setNow] = useState(() => props.now ?? minuteNow());
   const [tab, setTab] = useState<TabId>(props.order !== undefined ? "timeline" : "breakdown");
   const [view, setView] = useState<readonly [number, number] | undefined>();
-  const [highlight, setHighlight] = useState<Highlight | undefined>();
+  const [highlight, setHighlight] = useState<Linked | undefined>();
   const [linked, setLinked] = useState<Linked | undefined>();
   const [windowAt, setWindowAt] = useState<Span | undefined>();
 
@@ -114,16 +109,27 @@ export function TimeScreen(props: TimeScreenProps) {
     return missing(coverage, from);
   }, [coverage, order, model?.startMs, breakdown?.criticalPath?.startMs, query.breakdown.since]);
 
+  // The path's own steps by part, known with the path itself: a click never waits for the timeline's pages.
   const pathIds = useMemo(() => {
-    if (model === undefined) return undefined;
     const out = new Map<TimePart, number[]>();
-    for (const seg of model.path) {
-      const span = seg.span === undefined ? undefined : model.spans[seg.span];
-      if (span === undefined || seg.part === undefined) continue;
-      out.set(seg.part, [...(out.get(seg.part) ?? []), span.id]);
+    for (const seg of breakdown?.criticalPath?.segments ?? []) {
+      const part = partOf(seg.kind, seg.cat);
+      if (seg.spanId === undefined || part === undefined) continue;
+      out.set(part, [...(out.get(part) ?? []), seg.spanId]);
     }
     return out;
-  }, [model]);
+  }, [breakdown?.criticalPath]);
+
+  // Matched spans become the bars that show them (a finding's parallel call lights its group; a part lights only the
+  // time it counts), and the list later lists exactly these: one set for both. It grows as the order's pages come.
+  const role = query.breakdown.filters?.role;
+  const lit = useMemo(() => {
+    if (highlight === undefined || model === undefined) return undefined;
+    const keeps = keeperOf(highlight);
+    const anyRole = role === undefined || highlight.spanIds !== undefined;
+    const matched = model.spans.filter((x) => keeps(x) && (anyRole || roleOf(names, x) === role));
+    return barsFor(model, matched.map((x) => x.id), highlight.rule === undefined);
+  }, [highlight, model, names, role]);
 
   const changeFilters = (f: Filters) => {
     setFilters(f);
@@ -142,13 +148,9 @@ export function TimeScreen(props: TimeScreenProps) {
   };
 
   /** "Show spans": on an order, its own timeline lit up; elsewhere the hub lists them in a sheet. */
-  const showLinked = (l: Linked, ids?: readonly number[]) => {
-    if (order !== undefined && model !== undefined) {
-      // Matched spans become the bars that show them (a finding's parallel call lights its group; a part lights only the
-      // time it counts), and the list later lists exactly these: one set for both.
-      const matched = ids !== undefined && ids.length > 0 ? ids : model.spans.filter((x) => linkedKeeps(l, x)).map((x) => x.id);
-      const set = barsFor(model, matched, l.rule === undefined);
-      setHighlight({ ids: set, title: l.title, linked: l });
+  const showLinked = (l: Linked) => {
+    if (order !== undefined) {
+      setHighlight(l);
       setTab("timeline");
       return;
     }
@@ -157,9 +159,9 @@ export function TimeScreen(props: TimeScreenProps) {
   };
 
   const listHighlight = () => {
-    if (highlight === undefined) return;
+    if (highlight === undefined || lit === undefined) return;
     // The lit spans are already here, by id; asking the hub again by rule or kind would list other spans.
-    setLinked({ ...highlight.linked, ids: highlight.ids });
+    setLinked({ ...highlight, ids: lit });
   };
 
   /** A click on one span: a check's page, else its transcript at that item. */
@@ -243,12 +245,13 @@ export function TimeScreen(props: TimeScreenProps) {
   const orderOf = windowAt?.workstreamId ?? order;
 
   // Fixed-height status slot in the tab row: quiet loading/refresh or kept-figures error + Try again, with zero layout jump.
-  const activeRefreshError = tab === "breakdown" ? data.breakdownRefreshError : tab === "insights" ? data.insightsRefreshError : undefined;
+  const spansRefreshError = model === undefined ? undefined : data.spansError;
+  const activeRefreshError = tab === "breakdown" ? data.breakdownRefreshError : tab === "insights" ? data.insightsRefreshError : spansRefreshError;
   const activeRefreshing = tab === "breakdown" ? data.breakdownRefreshing : tab === "insights" ? data.insightsRefreshing : false;
   const activeFirstLoading =
     offline === undefined &&
     ((tab === "breakdown" && data.breakdown === undefined) || (tab === "insights" && data.insights === undefined));
-  const activeRetry = tab === "breakdown" ? data.retryBreakdown : data.retryInsights;
+  const activeRetry = tab === "breakdown" ? data.retryBreakdown : tab === "insights" ? data.retryInsights : data.retrySpans;
 
   return (
     <div className={cx(s.screen)} data-screen="time">
@@ -293,7 +296,7 @@ export function TimeScreen(props: TimeScreenProps) {
               <>
                 <Dot color="var(--danger)" />
                 <Truncate size="xs" tone="danger" className={cx(s.statusText)}>
-                  {`Showing last figures · ${activeRefreshError}`}
+                  {`${tab === "timeline" ? "Showing the steps read so far" : "Showing last figures"} · ${activeRefreshError}`}
                 </Truncate>
                 <Button variant="secondary" onClick={activeRetry}>
                   Try again
@@ -319,10 +322,10 @@ export function TimeScreen(props: TimeScreenProps) {
               </Text>
             </div>
           ) : null}
-          {highlight !== undefined ? (
+          {highlight !== undefined && lit !== undefined ? (
             <div className={cx(s.banner)}>
               <span className={cx(s.litMark)} aria-hidden />
-              <Truncate size="xs">{`${highlight.ids.size} span${highlight.ids.size === 1 ? "" : "s"} lit: ${highlight.title}`}</Truncate>
+              <Truncate size="xs">{`${lit.size} span${lit.size === 1 ? "" : "s"} lit: ${highlight.title}`}</Truncate>
               <span className={cx(s.grow)} />
               <Button variant="ghost" onClick={listHighlight}>
                 List them
@@ -340,13 +343,13 @@ export function TimeScreen(props: TimeScreenProps) {
               </Text>
             </div>
           ) : null}
-          {data.spansError !== undefined ? (
+          {model !== undefined ? (
+            <Timeline model={model} whole={data.spansWhole} names={names} nowMs={nowMs} view={view} onView={setView} lit={lit} onSpan={openSpan} />
+          ) : data.spansError !== undefined ? (
             <div className={cx(s.empty)} data-screen="time.timeline.error">
               <Text tone="danger">{data.spansError}</Text>
               <Button onClick={data.retrySpans}>Try again</Button>
             </div>
-          ) : model !== undefined ? (
-            <Timeline model={model} names={names} nowMs={nowMs} view={view} onView={setView} lit={highlight?.ids} onSpan={openSpan} />
           ) : (
             <div className={cx(s.empty)} data-screen={waitingOnHub ? "time.timeline.offline" : "time.timeline.empty"}>
               <Text tone="quiet">{timelineNote}</Text>
@@ -400,6 +403,7 @@ export function TimeScreen(props: TimeScreenProps) {
             <Insights
               insights={data.insights.value.insights}
               compare={query.insights.compare !== undefined}
+              everyRole={role !== undefined && !data.insightsDimmed && data.insights.value.role !== role}
               onLinked={showLinked}
               dimmed={data.insightsDimmed}
             />
@@ -423,6 +427,8 @@ export function TimeScreen(props: TimeScreenProps) {
         names={names}
         nowMs={nowMs}
         own={linked?.rule === undefined}
+        more={linkedList.more}
+        everyRole={linkedList.everyRole}
         asOfMs={linkedList.answer?.ok === true ? openSpansTo(query, linkedList.readMs, nowMs) : undefined}
         onClose={() => setLinked(undefined)}
         onSpan={(x) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IPC } from "./channels";
 import { MAX_CALL_INPUT_BYTES, MAX_CALL_INPUT_DEPTH, MAX_CALL_INPUT_NODES, parseRequest } from "./ipc";
+import { UP_LAST_PIECE_BYTES } from "./transfer";
 
 describe("parseRequest", () => {
   it("takes the address bar's inputs to a page, and nothing more on them", () => {
@@ -32,6 +33,8 @@ describe("parseRequest", () => {
     const call = (input: unknown) => parseRequest(IPC.hubCall, ["hub", { tool: "x", input }]).ok;
     expect(call("y".repeat(MAX_CALL_INPUT_BYTES - 2))).toBe(true);
     expect(call("y".repeat(MAX_CALL_INPUT_BYTES))).toBe(false);
+    // A file's largest last piece, as base64, is a call.
+    expect(call({ name: "a.jpg", mime: "image/jpeg", uploadId: `U${"0".repeat(32)}`, dataB64: "A".repeat(Math.ceil(UP_LAST_PIECE_BYTES.desktop / 3) * 4) })).toBe(true);
     const nest = (depth: number): unknown => {
       let value: unknown = 1;
       for (let i = 0; i < depth; i++) value = { a: value };

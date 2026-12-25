@@ -19,7 +19,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { storeCall } from "./agent_store.ts";
 import { vaultShare } from "./share_call.ts";
 import type { AuditData } from "./audit.ts";
-import { envRows } from "./deliver.ts";
+import { envRows, notNamed } from "./deliver.ts";
 import { checkEnvName, FIELDS, hostOf, type Secret, totpCode, type VaultKind } from "./fields.ts";
 import { FILLS_PER_HOST_HOUR, FILLS_PER_ITEM_HOUR, onAny, onSite, resolve } from "./fill.ts";
 import { type ItemRow, type UseContext, vault } from "./index.ts";
@@ -129,7 +129,10 @@ export class Fills {
         const name = String(call.name ?? "");
         checkEnvName(name);
         row = envRows(hub, ctx.projectRef, ctx.workstreamId).find((candidate) => candidate.envName === name);
-        if (!row || name === "OP_SERVICE_ACCOUNT_TOKEN") throw new ToolError("not_found", `No vault variable ${name} this session may use.`, "List variables with vault_items kind env.");
+        if (!row || name === "OP_SERVICE_ACCOUNT_TOKEN") {
+          const kept = name !== "OP_SERVICE_ACCOUNT_TOKEN" && notNamed(hub, ctx.projectRef, ctx.workstreamId).includes(name);
+          throw new ToolError("not_found", `No vault variable ${name} this session may use.`, kept ? notNamedHint([name], ctx.taskId !== undefined) : "List variables with vault_items kind env.");
+        }
       } else {
         row = resolve(v.fillCandidates(call.item, call.ref), call.item, call.ref);
       }
@@ -275,10 +278,21 @@ export class Fills {
       for (const row of envRows(this.hub, caller.projectRef, workstreamId)) {
         items.push({ itemId: row.itemId, kind: "env", label: row.label, envName: row.envName });
       }
+      // The bot's variables this session doesn't hold, by name: an agent says so to its lead, a lead names its order.
+      const orderOnly = notNamed(this.hub, caller.projectRef, workstreamId);
+      if (orderOnly.length > 0) return { items, orderOnly, next: notNamedHint(orderOnly, taskId !== undefined) };
     }
     return { items };
   }
 }
+
+/** How a session gets a variable kept for the orders that name it: an agent asks its lead by name, a lead names the order. */
+const notNamedHint = (names: string[], agent: boolean): string => {
+  const these = names.length === 1 ? `${names[0]} is` : `${names.join(", ")} are`;
+  return agent
+    ? `${these} kept for the orders that name ${names.length === 1 ? "it" : "them"}, and yours doesn't. If your task needs ${names.length === 1 ? "it" : "one"}, tell your lead with ask_lead, by name.`
+    : `${these} kept for the orders that name ${names.length === 1 ? "it" : "them"}: no agent gets ${names.length === 1 ? "it" : "one"} until you name it for its order (vault_share with name and workstreamId). An approved command (gated_run) reads one by name.`;
+};
 
 export const fills = (hub: Hub) => hub.area("vault.fills", (h) => new Fills(h));
 

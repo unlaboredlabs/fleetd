@@ -21,7 +21,7 @@ import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { Investigation } from "./Investigation";
 import { bounds } from "./trend";
 import { MergeList } from "./MergeList";
-import { DEFAULT_SORT, WEEKLY_OVER, columnsOf, fmtAbout, inDays, routeTotal, sortMerges, type Column, type Sort } from "./model";
+import { DEFAULT_SORT, WEEKLY_OVER, columnsOf, dayLabel, fmtAbout, inDays, routeTotal, sortMerges, type Column, type Sort } from "./model";
 import { Repos } from "./Repos";
 import { Requests } from "./Requests";
 import { lacksMetrics } from "./support";
@@ -213,7 +213,9 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
   const interval = picked && local.length < total && data.days.length > picked.days ? bounds(picked, data) : undefined;
   const detail = useToolQuery("metrics_get", interval ? { ...input, since: interval.since, until: interval.until, compare: false } : input, { enabled: !!interval });
   const rows = interval ? detail.data?.merges : local;
-  const merges = useMemo(() => sortMerges(rows ?? [], p.sort), [rows, p.sort]);
+  // Only the Order column sorts by titles, so the board's other changes don't sort the list again.
+  const titles = p.sort.key === "order" ? p.orderTitle : undefined;
+  const merges = useMemo(() => sortMerges(rows ?? [], p.sort, titles), [rows, p.sort, titles]);
   const coverage = data.coverage.repos;
   // Reviews come only from a git host fleetd reads (GitHub first): with none in scope, the minutes chart says why it has none.
   const noReviews = coverage.length > 0 && coverage.every((c) => c.host === "git");
@@ -248,7 +250,7 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
           ))}
         </div>
       ) : null}
-      {Date.parse(data.since) > Date.parse(input.since) ? <Text size="xs" tone="warning">Showing only the range available from {data.days[0]?.day}.</Text> : null}
+      {data.days[0] !== undefined && Date.parse(data.since) > Date.parse(input.since) ? <Text size="xs" tone="warning">{`Showing only the range available from ${dayLabel(data.days[0].day)}.`}</Text> : null}
       {coverage.some((r) => r.partlyRead || (r.knownSince !== undefined && Date.parse(r.knownSince) > Date.parse(data.since))) ? (
         <Text size="xs" tone="warning">Some repos have only part of this history. Earlier figures may be incomplete.</Text>
       ) : null}

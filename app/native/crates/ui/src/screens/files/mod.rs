@@ -471,6 +471,9 @@ pub fn open_file(s: &mut App, bot: &BotId, file: &Sent) {
 }
 
 pub fn open_report(s: &mut App, bot: BotId, name: String, version: Option<u64>) {
+    if shown(s).is_some() {
+        close(s);
+    }
     s.send(
         Ask::Artifact {
             bot: bot.clone(),

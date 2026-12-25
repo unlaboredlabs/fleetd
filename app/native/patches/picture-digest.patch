@@ -1,0 +1,38 @@
+The digest that tells whether a picture changed takes four sums side by side: one alone waits for its own
+multiplication at every step, over 4 MB for each picture of a live screen.
+
+diff --git a/crates/rune-cpu-boot/src/image_stamps.rs b/crates/rune-cpu-boot/src/image_stamps.rs
+index 6d93cd4..387ca34 100644
+--- a/crates/rune-cpu-boot/src/image_stamps.rs
++++ b/crates/rune-cpu-boot/src/image_stamps.rs
+@@ -449,6 +449,7 @@ fn hash_crop_bytes(page: &Image<'_>, crop: TexelCrop) -> (u64, u64) {
+         u64::from(crop.x1) | (u64::from(crop.y1) << 32),
+     );
+     h = mix(h, u64::from(page.width));
++    let mut lanes = [h, !h, h.rotate_left(17), h.rotate_left(43)];
+     let mut bytes = 0u64;
+     for y in crop.y0 as usize..crop.y1 as usize {
+         let Some(start) = y
+@@ -475,7 +476,14 @@ fn hash_crop_bytes(page: &Image<'_>, crop: TexelCrop) -> (u64, u64) {
+             break;
+         }
+         bytes += row.len() as u64;
+-        let (chunks, rem) = row.as_chunks::<8>();
++        // Four sums side by side: one alone waits for its own multiplication at every step.
++        let (blocks, row_end) = row.as_chunks::<32>();
++        for b in blocks {
++            for (lane, c) in lanes.iter_mut().zip(b.as_chunks::<8>().0) {
++                *lane = mix(*lane, u64::from_le_bytes(*c));
++            }
++        }
++        let (chunks, rem) = row_end.as_chunks::<8>();
+         for c in chunks {
+             h = mix(h, u64::from_le_bytes(*c));
+         }
+@@ -486,5 +494,5 @@ fn hash_crop_bytes(page: &Image<'_>, crop: TexelCrop) -> (u64, u64) {
+         }
+         h = mix(h, row.len() as u64);
+     }
+-    (h, bytes)
++    (lanes.into_iter().fold(h, mix), bytes)
+ }

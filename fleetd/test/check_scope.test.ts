@@ -5,7 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { mobileReads, partsFor, plan, shell, since, type Pass } from "../scripts/check_scope.ts";
+import { mobileReads, nearest, partsFor, plan, shell, since, testsFor, type Pass } from "../scripts/check_scope.ts";
 import { tempHome } from "./helpers.ts";
 
 describe("an earlier pass, after main moved", () => {
@@ -68,7 +68,7 @@ describe("an earlier pass, after main moved", () => {
     expect(since(repo, passed, tree!, base)).toEqual(["fleetd/src/a.ts"]);
     const p = plan(repo, tree!, base, passes);
     expect(p.covered.fleetd).toBeUndefined();
-    expect(p.run.fleetd).toEqual(["test/a.test.ts"]);
+    expect(p.run.fleetd).toEqual({ run: ["test/a.test.ts"], left: 0 });
   });
 
   test("a tree that isn't the pass's merged cleanly onto main: the pass doesn't count, and the whole change runs", () => {
@@ -81,7 +81,7 @@ describe("an earlier pass, after main moved", () => {
     const p = plan(repo, treeOf(resolved), base, passes);
     expect(p.covered.fleetd).toBeUndefined();
     expect(p.narrowed.fleetd).toBeUndefined();
-    expect(p.run.fleetd).toEqual(["test/a.test.ts"]);
+    expect(p.run.fleetd).toEqual({ run: ["test/a.test.ts"], left: 0 });
   });
 
 });
@@ -175,5 +175,59 @@ describe("mobile scope", () => {
     expect(reads.has("fleetd/src/main.ts")).toBe(false);
     expect(reads.has("app/desktop/src/main/index.ts")).toBe(false);
     expect(reads.has("scripts/check.sh")).toBe(false);
+  });
+});
+
+describe("the fleetd tests a push waits for", () => {
+  const home = tempHome();
+  afterAll(() => home.done());
+  const repo = join(home.dir, "repo");
+  const files: Record<string, string> = {
+    ".github/fleetd-scope.sh": "#!/usr/bin/env bash\npaths=(\n  fleetd\n)\n",
+    "fleetd/bun.lock": "{}\n",
+    "fleetd/src/hub/skills/index.ts": "export const skills = 1;\n",
+    "fleetd/src/hub/hub.ts": 'import "./skills/index.ts";\n',
+    // One step away, named like the change or not; two steps away, through hub.ts.
+    "fleetd/test/skills.test.ts": 'import "../src/hub/skills/index.ts";\n',
+    "fleetd/test/orders.test.ts": 'import "../src/hub/skills/index.ts";\n',
+    "fleetd/test/far.test.ts": 'import "../src/hub/hub.ts";\n',
+    "fleetd/test/long.test.ts": 'import "../src/hub/hub.ts";\n',
+    "fleetd/test/new.test.ts": 'import "../src/hub/hub.ts";\n',
+    "fleetd/test/other.test.ts": 'import "bun:test";\n',
+    "fleetd/test/timings.json": JSON.stringify({ files: { "test/skills.test.ts": 40, "test/orders.test.ts": 10, "test/far.test.ts": 30, "test/long.test.ts": 900, "test/other.test.ts": 5 } }),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
+  const skills = "fleetd/src/hub/skills/index.ts";
+
+  test("every one the change reaches when they fit, and what is left to CI is counted when they don't", () => {
+    expect(nearest([skills], repo, 10_000)).toEqual({ run: testsFor([skills], repo) as string[], left: 0 });
+    // The nearest first, the one named like the change before the cheaper one, then what still fits; new.test.ts has no
+    // time yet and counts as a usual one.
+    expect(nearest([skills], repo, 40)).toEqual({ run: ["test/skills.test.ts"], left: 4 });
+    expect(nearest([skills], repo, 85)).toEqual({ run: ["test/far.test.ts", "test/orders.test.ts", "test/skills.test.ts"], left: 2 });
+  });
+
+  test("a changed test runs whatever it takes", () => {
+    expect(nearest([skills, "fleetd/test/long.test.ts"], repo, 40)).toEqual({ run: ["test/long.test.ts"], left: 4 });
+  });
+
+  test("a change every test may read runs the quickest, and says the rest is CI's", () => {
+    for (const path of ["fleetd/bun.lock", "fleetd/src/hub/gone.ts"]) {
+      expect(testsFor([path], repo)).toBe("all");
+      expect(nearest([path], repo, 20)).toEqual({ run: ["test/orders.test.ts", "test/other.test.ts"], left: 4 });
+    }
+    expect(shell({ needed: ["fleetd"], run: { fleetd: { run: ["test/other.test.ts"], left: 5 } }, covered: {}, narrowed: {} })).toContain("fleetd_tests=('./test/other.test.ts')\nfleetd_left=5");
+  });
+});
+
+describe("desktop scope", () => {
+  test("the lint reads the app's changed files; a hub file its tests read runs every unit test", () => {
+    const app = "app/desktop/src/renderer/x.ts";
+    expect(partsFor([app]).desktop).toEqual({ files: ["src/renderer/x.ts"], all: false });
+    expect(partsFor([app, "fleetd/src/hub/app_ws/server.ts"]).desktop).toEqual({ files: ["src/renderer/x.ts"], all: true });
+    expect(partsFor(["fleetd/src/hub/skills/index.ts"]).desktop).toBeUndefined();
   });
 });

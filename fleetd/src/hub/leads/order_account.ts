@@ -118,17 +118,18 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, dire
 
 /**
  * A lead's call that gives order `order`'s agents work (a spawn, a message). In a turn that only people's own words
- * started (chat messages, an order steer, a wake one of them scheduled), one of those people must be able to use the
- * order's account. Any other turn passes: an order's own wakes are never refused, whoever's message joined them.
+ * started (chat messages, an order steer, a wake one of them scheduled), or joined while it did other background work,
+ * one of those people must be able to use the order's account. Any other turn passes: an order's own wakes are never
+ * refused, whoever's message joined them.
  */
 export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task, at?: LaunchAt): Workstream {
   const w = requireOrderAccount(hub, caller.projectRef, order);
-  const people = caller.agent.kind === "lead" ? turnPeople(hub, caller.projectRef, caller.threadId) : undefined;
+  const people = caller.agent.kind === "lead" ? turnPeople(hub, caller.projectRef, order, caller.threadId) : undefined;
   if (!people?.length) return w;
   const refusals = people.map((personId) => entryRefusal(hub, w, personId, task, at));
   if (refusals.some((refused) => refused === undefined)) return w;
   const names = people.map((personId) => getOn(hub.db.conn, personId)?.name ?? "someone").join(" and ");
-  throw new ToolError("forbidden", `This turn is ${names}'s request alone. ${refusals[0]}`,
+  throw new ToolError("forbidden", `Only ${names} asked for something in this turn. ${refusals[0]}`,
     `Leave ${order} as it is: it goes on at its own updates. Put this request in an order of its own (brief_create) and say why in your own words. Never ask anyone to resend it.`);
 }
 

@@ -29,6 +29,10 @@ export class NodeCommandError extends Error {
   }
 }
 
+/** One entry of an approved command's `secretEnv`, and the run it is sent with. */
+export type SecretEnv = { name: string; secretKey: string; envName?: string };
+export type ApprovedRun = { project: ProjectRef; machineId: string; order?: string; requestId: string; argv: string[]; cwd: string; person?: PersonRef };
+
 /** What a node answered a `secret_deliver`. `held`, beside a fingerprint: a sign-in form's fields it took but could not
  * type in, why; it keeps them sealed for the agent's next request_sign_in there. */
 export type SecretOutcome = { fingerprint?: string; error?: string; held?: string };
@@ -86,7 +90,8 @@ export type OrderEnvSaved = {
 export type Action = { tool: string; summary: string; input: unknown; preview?: ToolPreview; site?: string };
 
 /** The checker's answer: a plain public read passes on its rule; anything else is its note. */
-export type Checked = { publicRead: true } | { note: CheckerNote };
+/** `later`: not now and no card, with what the lead is told (the person's own turn comes next, leads/own_turn.ts). */
+export type Checked = { publicRead: true } | { note: CheckerNote } | { later: string };
 
 /** The person who approved a proposed project, whose it becomes: their key's name and person. */
 export type ProposalApprover = { name: string; person?: PersonRef; direct?: boolean };
@@ -182,6 +187,15 @@ export type ApprovalHooks = {
    */
   undeliveredSecret(machineId: string, secretKey: string): Promise<{ why?: string } | undefined>;
   /**
+   * `env` as an approved command's node gets it (vault/approved.ts): an entry naming a Vault variable of the command's
+   * own bot that no file on the node holds carries its value, sealed to the run's machine for that one run. It goes in
+   * the frame to the node only. A string: why the command isn't run, nothing sent.
+   */
+  sentWithRun(run: ApprovedRun, env: SecretEnv[]): (SecretEnv & { sealed?: string })[] | string;
+  /** What to tell the lead of a command the node didn't run (`error`) for want of a secret that such a variable
+   * holds: the entry that reads it. Undefined: nothing to add. */
+  sentHint(project: ProjectRef, env: SecretEnv[], error: string): string | undefined;
+  /**
    * An order's variable the node saved the old way (sealed to it, under the order's bot only) moves into the vault,
    * which then delivers it at each checkout of the bot's repos and lists it in vault_items. Never throws.
    */
@@ -232,6 +246,8 @@ export const defaultHooks = (): ApprovalHooks => ({
   reuseSecret: () => false,
   vaultSecret: async () => undefined,
   undeliveredSecret: async () => undefined,
+  sentWithRun: (_run, env) => env,
+  sentHint: () => undefined,
   vaultTakeIn: async () => {},
   signIn: () => {
     throw new ToolError("failed", "This workspace can't take a sign-in form yet.", "Update fleetd on the workspace's machine.");

@@ -601,6 +601,7 @@
 }
 .table th {
   font-weight: var(--weight-regular);
+  vertical-align: bottom;
 }
 .table .num {
   text-align: right;
@@ -617,6 +618,7 @@
   color: var(--quiet);
   font: inherit;
   font-size: var(--text-xs);
+  text-align: inherit;
   cursor: pointer;
 }
 .sortButton:hover,

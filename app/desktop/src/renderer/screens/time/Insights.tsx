@@ -9,7 +9,9 @@ import s from "./Time.module.css";
 export interface InsightsProps {
   readonly insights: readonly Insight[];
   readonly compare: boolean;
-  readonly onLinked: (linked: Linked, ids?: readonly number[]) => void;
+  /** A role was picked and the workspace, an older one, sent every role's findings. */
+  readonly everyRole?: boolean | undefined;
+  readonly onLinked: (linked: Linked) => void;
   /** True while the previous filter's findings stay visible during an unseen filter change. */
   readonly dimmed?: boolean | undefined;
 }
@@ -35,7 +37,7 @@ function Message({ text }: { text: string }) {
 
 const FIRED: Record<string, string | undefined> = { current: "new this period", compare: "only in the period before" };
 
-export function Insights({ insights, compare, onLinked, dimmed }: InsightsProps) {
+export function Insights({ insights, compare, everyRole, onLinked, dimmed }: InsightsProps) {
   if (insights.length === 0) {
     return (
       <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.insights.empty" data-dimmed={dimmed === true ? "true" : undefined}>
@@ -52,12 +54,13 @@ export function Insights({ insights, compare, onLinked, dimmed }: InsightsProps)
     <div className={cx(s.scroll, dimmed === true && s.dimmed)} data-screen="time.insights" data-dimmed={dimmed === true ? "true" : undefined}>
       <Text as="p" size="xs" tone="quiet" className={cx(s.intro)}>
         Found by fixed rules over the recorded steps, never by an AI model. Each one shows the numbers that set it off.
+        {everyRole === true ? " They cover every role: this workspace can't narrow them to the one picked yet." : ""}
       </Text>
       <ol className={cx(s.insights)}>
         {insights.map((ins, ix) => {
           // A title is plain text: the hub's backticks only mark code inside the message.
-          const linked: Linked = { title: capitalized(ins.message).replace(/`/gu, ""), rule: ins.rule };
           const n = ins.spanIds.length;
+          const linked: Linked = { title: capitalized(ins.message).replace(/`/gu, ""), rule: ins.rule, ...(n === 0 ? {} : { spanIds: ins.spanIds }), ...(ins.firedIn === "compare" ? { before: true } : {}) };
           const fired = ins.firedIn === undefined ? undefined : FIRED[ins.firedIn];
           return (
             <li key={`${ins.rule}-${ix}`} className={cx(s.insight)}>
@@ -77,7 +80,7 @@ export function Insights({ insights, compare, onLinked, dimmed }: InsightsProps)
                   </Text>
                 ) : null}
               </div>
-              <Button variant="ghost" disabled={n === 0 && ins.firedIn === "compare"} onClick={() => onLinked(linked, ins.spanIds)}>
+              <Button variant="ghost" disabled={n === 0 && ins.firedIn === "compare"} onClick={() => onLinked(linked)}>
                 {n === 0 ? "Show steps" : `Show ${n} step${n === 1 ? "" : "s"}`}
               </Button>
             </li>

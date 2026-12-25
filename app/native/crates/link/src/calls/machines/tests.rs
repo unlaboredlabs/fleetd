@@ -264,3 +264,20 @@ fn the_key_goes_from_its_reading_into_the_one_call_and_nowhere_else() {
     t.connected(true);
     assert!(t.table.calls.iter().all(|c| c.0 != "hub_move_start"));
 }
+
+#[test]
+fn an_agents_macs_own_checks_come_with_the_feed() {
+    let mut t = Desk::<Area>::default();
+    let live = r#"{"t":"live","lanes":[],"machines":[{"machineId":"devbox","load":{"cpus":8}},{"machineId":"mini","load":{"mac":{"checks":[
+        {"id":"xcode","state":"warn","message":"Its license isn't accepted.","fix":"Accept it","command":"sudo xcodebuild -license"}]}}}]}"#;
+    t.frame(live);
+    assert!(t.table.said.is_empty(), "nothing is told that isn't shown");
+    t.ask(Ask::Show(vec![What::Status]));
+    t.frame(live);
+    t.frame(live);
+    let [Heard::Macs(macs)] = &t.table.said[..] else { panic!("once: {:?}", t.table.said) };
+    let [(machine, checks)] = &macs[..] else { panic!("{macs:?}") };
+    let it = &checks[0];
+    assert_eq!((&**machine, &*it.id, &it.status), ("mini", "mini/mac_xcode", &Level::Warn));
+    assert_eq!(it.fix.as_ref().and_then(|f| f.command.as_deref()), Some("sudo xcodebuild -license"));
+}

@@ -15,18 +15,18 @@ const resume = (a: Action): TaskRecovery => {
 const dueIn = (r: TaskRecovery) => (parseMs(r.nextAt as string) as number) - NOW;
 
 describe("recovery", () => {
-  test("Codex stream disconnects use bounded network recovery", () => {
+  test("Codex stream disconnects wait for OpenAI, using no recoveries", () => {
     for (const message of [
       "[other] stream disconnected before completion: request_timeout: stream error: stream disconnected before completion: stream closed before response.completed",
       "stream disconnected before completion",
       "request_timeout",
       "stream closed before response.completed",
+      "stream disconnected before completion: idle timeout waiting for SSE",
     ]) {
       const error = codexFailure({ message, codexErrorInfo: "other" }, false, NOW);
       const disconnected = failed({ error, endCause: "failed" });
-      const first = resume(decide(disconnected, undefined, false, NOW, 0, 1));
       expect(error.class).toBe("network");
-      expect(decide(disconnected, first, false, NOW, 0, 1).kind).toBe("escalate");
+      expect(resume(decide(disconnected, undefined, false, NOW, 0, 1))).toMatchObject({ count: 0, streak: 1 });
     }
   });
 

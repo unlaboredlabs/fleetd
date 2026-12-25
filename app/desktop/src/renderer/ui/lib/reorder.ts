@@ -818,6 +818,8 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
         else els.current.set(key, el);
       },
       onPointerDown: (e) => {
+        // A finger that moves scrolls the list.
+        if (e.pointerType === "touch") return;
         // The main button, unmodified (⌃-click is the context menu on a Mac); one at a time; never while one lands.
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || press.current !== null || moving !== null || landing !== null || (shown.length < 2 && options.out === undefined)) return;
         begin(e, key, at);

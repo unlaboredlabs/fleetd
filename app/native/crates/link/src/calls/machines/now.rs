@@ -40,7 +40,8 @@ wire! {
         cap "cap": u64,
         /// What a person set for all bots together.
         set "fleetCap": Option<u64>,
-        machines "perMachine": Vec<Seat>,
+        /// None from a hub of before machines had numbers of their own; empty where no machine is.
+        machines "perMachine": Option<Vec<Seat>>,
         hosted "hosted": Vec<Hosted>,
     }
     Seat = "SlotStatePerMachine" {
@@ -101,6 +102,19 @@ wire! {
         fix "fix": Option<Fix>,
     }
     Fix = "DoctorFix" { label "label": String, command "command": Option<String>, on "on": Option<On> }
+
+    /// The same of the agents' Mac itself, as the live feed has them.
+    Lives = "MachineLive" { machine "machineId": String, load "load": Option<Load> }
+    Load = "NodeLoad" { mac "mac": Option<MacNow> }
+    MacNow = "MacHealth" { checks "checks": Vec<MacCheck> }
+    MacCheck = "MacCheck" {
+        id "id": String,
+        status "state": Level,
+        message "message": String,
+        /// What the person does about it.
+        fix "fix": Option<String>,
+        command "command": Option<String>,
+    }
 
     Steps = "SetupListOutput" { steps "steps": Vec<Setup> }
     /// One step of setting the workspace up.
@@ -170,7 +184,7 @@ wire! {
 
 impl Slots {
     pub fn of(&self, machine: &str) -> Option<&Seat> {
-        self.machines.iter().find(|s| s.machine == machine)
+        self.machines.iter().flatten().find(|s| s.machine == machine)
     }
 }
 
@@ -188,10 +202,28 @@ pub(super) fn checks(j: Json<'_>) -> Option<Vec<Check>> {
     Checks::wire(j).map(|c| c.checks)
 }
 
+/// Each agents' Mac's own checks, named as [`Checks`] has them.
+pub(super) fn macs(machines: Json<'_>) -> Vec<(String, Vec<Check>)> {
+    let one = |j| {
+        let Lives { machine, load } = Lives::wire(j)?;
+        let check = |c: MacCheck| Check {
+            id: format!("{machine}/mac_{}", c.id),
+            on: On::Machine,
+            machine: Some(machine.clone()),
+            status: c.status,
+            message: c.message,
+            fix: c.fix.map(|label| Fix { label, command: c.command, on: Some(On::Machine) }),
+        };
+        let checks = load?.mac?.checks.into_iter().map(check).collect();
+        Some((machine, checks))
+    };
+    machines.items().into_iter().flatten().filter_map(one).collect()
+}
+
 pub(super) fn setup(j: Json<'_>) -> Option<Vec<Setup>> {
     Steps::wire(j).map(|s| s.steps)
 }
 
 pub(super) fn shapes() -> Vec<Shape> {
-    vec![Status::shape(), Roles::shape(), Checks::shape(), Steps::shape(), Boxes::shape()]
+    vec![Status::shape(), Roles::shape(), Checks::shape(), Steps::shape(), Boxes::shape(), Lives::shape()]
 }

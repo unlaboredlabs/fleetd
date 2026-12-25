@@ -9,7 +9,8 @@ import { PersonalComputerClient, type PcWebSocketCtor } from "./client.ts";
 
 export { PersonalComputerClient, type PcWebSocketCtor, type PcWebSocketLike } from "./client.ts";
 export { generatePersonalComputerKey, signPersonalComputerMessage, readPendingRevokes, addPendingRevoke, clearPendingRevoke } from "./key.ts";
-export { resolveHomePath, killRunTree, findRunPids, PC_RUN_ENV_KEY } from "./exec.ts";
+export { resolveHomePath, killRunTree, findRunPids, killClientRuns, findClientPids, PC_RUN_ENV_KEY, PC_CLIENT_ENV_KEY } from "./exec.ts";
+export { MacScreenController, ProcessMacScreenTransport, resolveMacScreenHelperPath } from "./mac_screen.ts";
 
 type ElectronParentPort = {
   on(event: string, listener: (...args: unknown[]) => void): void;
@@ -112,6 +113,7 @@ export function runPersonalComputerChild(opts: RunPersonalComputerChildOptions =
             emit({ t: "revoked", reason });
             void stopAndExit(false);
           },
+          onPermissionNeeded: (info) => emit({ t: "permission_needed", ...info }),
         });
         client.start();
         return;
