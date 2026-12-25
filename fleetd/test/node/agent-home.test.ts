@@ -11,7 +11,9 @@ import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
 import { deliverOrderVar, writeSessionEnv } from "../../src/node/secrets/env.ts";
+import { inOrder } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { Storage } from "../../src/node/storage.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
@@ -104,20 +106,20 @@ test.skipIf(!here)("an agent's git push, GitHub token and the model CLIs' sign-i
   expect(readFileSync(join(person.dir, ".codex", "auth.json"), "utf8")).toBe('{"codex":"renewed"}');
 });
 
-test("an agent's home keeps what the agent put there, and links what the person installed since", () => {
+test("an agent's home keeps what the agent put there, and links what the person installed since", async () => {
   const dir = join(person.dir, "own-home");
   mkdirSync(join(person.dir, ".bun"), { recursive: true });
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, ".npmrc"), "the agent's own\n");
   writeFileSync(join(person.dir, ".npmrc"), "the person's\n");
-  prepareAgentHome(dir, person.dir);
+  await prepareAgentHome(dir, person.dir);
   expect(readFileSync(join(dir, ".npmrc"), "utf8")).toBe("the agent's own\n");
   expect(readlinkSync(join(dir, ".bun"))).toBe(join(person.dir, ".bun"));
   // What the person doesn't have is not linked, and an app's data folder never is.
   expect(existsSync(join(dir, ".rustup"))).toBe(false);
   expect(existsSync(join(dir, ".ledgerapp"))).toBe(false);
   // A second start leaves it as it is.
-  prepareAgentHome(dir, person.dir);
+  await prepareAgentHome(dir, person.dir);
   expect(readlinkSync(join(dir, ".bun"))).toBe(join(person.dir, ".bun"));
   // An XDG folder the environment named for the person no longer does.
   const out = spawnSync("bash", ["-c", `${agentHomeEnv(dir)}echo "\${XDG_DATA_HOME:-$HOME/.local/share}"`], { env: { PATH: process.env.PATH ?? "", XDG_DATA_HOME: join(person.dir, ".local/share") }, encoding: "utf8" });
@@ -150,24 +152,24 @@ test("a Codex session's monitors run in the agent's home whatever BASH_ENV and X
   }
 });
 
-test("nested login profiles restore the agent's home and then the Mac job's home", () => {
+test("nested login profiles restore the agent's home and then the Mac job's home", async () => {
   const dev = join(person.dir, "nested-person");
   mkdirSync(dev);
   writeFileSync(join(dev, ".profile"), 'echo "$HOME"\n');
-  const agent = prepareAgentHome(join(person.dir, "nested-agent"), dev);
+  const agent = await prepareAgentHome(join(person.dir, "nested-agent"), dev);
   writeFileSync(join(agent, ".profile"), 'echo "$HOME"\n', { flag: "a" });
-  const job = prepareAgentHome(join(person.dir, "nested-job"), agent);
+  const job = await prepareAgentHome(join(person.dir, "nested-job"), agent);
   const out = spawnSync("bash", ["-lc", 'echo "$HOME"'], { env: { PATH: "/usr/bin:/bin", HOME: job }, encoding: "utf8" });
   expect(out.stdout).toBe(`${dev}\n${agent}\n${job}\n`);
 });
 
-test("only developer tools' caches and sign-ins are linked: another app's files under .cache, configstore and Library/Caches are the agent's", () => {
+test("only developer tools' caches and sign-ins are linked: another app's files under .cache, configstore and Library/Caches are the agent's", async () => {
   const p = join(person.dir, "cache-person");
   const apps = [".cache/my-app", ".config/configstore", "Library/Caches/my-app", ".local/share/my-app", ".config/my-app"];
   for (const rel of [...apps, ".cache/pip", "Library/Caches/Homebrew"]) mkdirSync(join(p, rel), { recursive: true });
   writeFileSync(join(p, ".config/configstore/my-app.json"), "{}");
   writeFileSync(join(p, ".config/configstore/firebase-tools.json"), '{"signed":"in"}');
-  const dir = prepareAgentHome(join(person.dir, "cache-agent"), p);
+  const dir = await prepareAgentHome(join(person.dir, "cache-agent"), p);
   for (const rel of apps) {
     mkdirSync(join(dir, rel), { recursive: true });
     writeFileSync(join(dir, rel, "marker"), "an agent's dev run");
@@ -239,7 +241,7 @@ test.skipIf(!here)("through a node update, a session that ran on runs its next c
     await service.shutdown();
     expect([runs(pids.agent), runs(pids.codex), runs(pids.waits)]).toEqual([true, true, true]);
     // The waiting host has a home but still uses the old, frozen shell environment.
-    writeSessionEnv(envFile, []);
+    await writeSessionEnv(envFile, []);
     expect(inShell("s-agent", 'echo "$HOME"')).toBe(person.dir);
     for (const id of ["s-codex", "s-codex-waits"]) {
       const old = JSON.parse(readFileSync(specFile(id), "utf8"));
@@ -247,7 +249,22 @@ test.skipIf(!here)("through a node update, a session that ran on runs its next c
       else delete old.config.shell_environment_policy.set;
       writeFileSync(specFile(id), JSON.stringify(old));
     }
-    service = await SessionService.start(sessionConfig(person.dir));
+    // On a busy disk its env.sh takes longer than all else a start does: the start is over only once it is written.
+    const order: string[] = [];
+    const real = Storage.prototype.setAside;
+    let rest = () => {};
+    const restDone = new Promise<void>((resolve) => (rest = resolve));
+    const setAside = spyOn(Storage.prototype, "setAside").mockImplementation(function (this: Storage) {
+      return real.call(this).finally(rest);
+    });
+    void inOrder(`${envFile} vars`, async () => {
+      await restDone;
+      for (let i = 0; i < 5; i++) await new Promise((next) => setImmediate(next));
+      order.push("written");
+    });
+    service = await SessionService.start(sessionConfig(person.dir)).finally(() => setAside.mockRestore());
+    order.push("started");
+    expect(order).toEqual(["written", "started"]);
     // claude's host ran on, and its next command sources the env.sh this node wrote.
     expect(local("s-agent").pid).toBe(pids.agent);
     const home = inShell("s-agent", 'echo "$HOME"');
@@ -260,7 +277,7 @@ test.skipIf(!here)("through a node update, a session that ran on runs its next c
     // The Monitor went with its host: it is kept as ended, which wakes the agent to say so, as after any restart.
     expect(local("s-codex-waits").monitors).toEqual([expect.objectContaining({ ended: true })]);
     await until("the old Codex hosts' end", () => !runs(pids.codex) && !runs(pids.waits));
-    deliverOrderVar(nodeHome, "p1", "W7", "DEVBOX_LATE_VAR", Buffer.from("fixture"));
+    await deliverOrderVar(nodeHome, "p1", "W7", "DEVBOX_LATE_VAR", Buffer.from("fixture"));
     // Each one's next turn starts a host whose policy names the agent's home.
     for (const id of ["s-codex", "s-codex-waits"]) {
       await ok("send", { sessionId: id, runId: `${id}-next`, text: "next turn" });

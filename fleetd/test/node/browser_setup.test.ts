@@ -12,6 +12,7 @@ import { Broker, start } from "../../src/node/browser/index.ts";
 import type { Launched } from "../../src/node/browser/launch_args.ts";
 import { shortTmp } from "../../src/node/browser/short_tmp.ts";
 import { withBrowser } from "../../src/node/hosts/index.ts";
+import { changesMade } from "../../src/node/secrets/files.ts";
 import { scratchBusy } from "../../src/node/storage_guard.ts";
 import { browserStep, type BrowserStepDeps } from "../../src/cli/setup/browser_step.ts";
 import type { Checklist } from "../../src/cli/setup/checklist.ts";
@@ -153,6 +154,7 @@ linux("a Chrome that lacks a library: the agent, the machine's line and setup's 
   const health = broker.health();
   expect(health.detail).toContain("lacks libraries it needs (libglib-2.0.so.0 first)");
   expect(health.fix).toBe(librariesCommand());
+  await changesMade();
   expect(readHealth(nodeHome)).toEqual(health);
   // On a profile of a bot's: launched there and then, as on a machine without socat.
   const profile = join(home(), "profile");
@@ -163,6 +165,7 @@ linux("a Chrome that lacks a library: the agent, the machine's line and setup's 
   const browser = await session();
   await browser.close?.();
   expect(broker.health()).toEqual({ state: "ready", detail: "Chrome starts here" });
+  await changesMade();
   expect(readHealth(nodeHome)?.state).toBe("ready");
 });
 
@@ -247,9 +250,9 @@ test("setup claims a browser only once one started, and adds what's missing or l
   expect((await step([{ state: "installing", detail: "Installing Chrome" }])).said[0]).toStartWith("skipped Agents' browser still installing");
 });
 
-test("a health file from a node that is gone says nothing", () => {
+test("a health file from a node that is gone says nothing", async () => {
   const dir = home();
-  writeHealth(dir, READY);
+  await writeHealth(dir, READY);
   expect(readHealth(dir)).toEqual(READY);
   const path = join(dir, "browser", "health.json");
   writeFileSync(path, readFileSync(path, "utf8").replace(/"pid":\d+/, '"pid":2147483646'));

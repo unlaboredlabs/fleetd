@@ -12,7 +12,8 @@
 // session that only reads or reviews sources: the same variables, but its `GH_TOKEN` and `FLEETD_GIT_TOKEN` are the
 // order's read tokens, kept under names of fleetd's own, and never the writer's. While the order holds no read token
 // that script sets none.
-import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GIT_TOKEN_ENV, hostOfToken } from "../../shared/git_login.ts";
@@ -20,7 +21,7 @@ import { readAs, seenBy } from "../../shared/repo_access.ts";
 import { NO_XDG } from "../agent_home.ts";
 import { mkdirPrivate } from "../config.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
-import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, writeAtomic, writeNow } from "./files.ts";
+import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, inOrder, writeAtomic, writeChanged, writeSynced } from "./files.ts";
 
 export type Vars = [name: string, value: string][];
 const PROJECT_DIR = "project-env";
@@ -310,40 +311,40 @@ export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScr
 }
 
 /** Writes a session's `env.sh` (`CLAUDE_ENV_FILE` / `BASH_ENV`) and its sourced 0600 `env-vars.sh` atomically. */
-export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>): void {
+export async function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>): Promise<void> {
   const varsPath = sessionVarsPath(scriptPath);
-  // One that says the same stays: a write waits for the disk, and a start or a bot's change writes many.
-  const write = (path: string, text: string) => {
-    const info = lstatSync(path, { throwIfNoEntry: false });
-    if (!info?.isFile() || (info.mode & 0o777) !== 0o600 || readFileSync(path, "utf8") !== text) writeNow(path, text);
-  };
-  write(varsPath, sessionVarsScript(botVars, secretNames));
-  write(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
+  await writeChanged(varsPath, sessionVarsScript(botVars, secretNames));
+  await writeChanged(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
 }
 
-function writeOrder(path: string, order: OrderFile, shown: string): void {
+function orderScript(order: OrderFile, read: boolean): string {
+  const vars = seenBy(order.vars, read);
+  return Object.keys(vars)
+    .sort()
+    .filter(orderExportable)
+    .map((n) => `export ${n}=${shellQuote(vars[n]!)}\n`)
+    .join("");
+}
+
+async function writeOrder(path: string, order: OrderFile, shown: string, kept?: () => void): Promise<void> {
   try {
-    writeAtomic(path, JSON.stringify(order));
+    await writeSynced(path, JSON.stringify(order));
   } catch (error) {
     throw new Error(`cannot write ${shown}: ${why(error)}`);
   }
+  kept?.();
   for (const read of [false, true]) {
-    const vars = seenBy(order.vars, read);
-    const script = Object.keys(vars)
-      .sort()
-      .filter(orderExportable)
-      .map((n) => `export ${n}=${shellQuote(vars[n]!)}\n`)
-      .join("");
     try {
-      writeAtomic(scriptOf(path, read), script);
+      await writeSynced(scriptOf(path, read), orderScript(order, read));
     } catch (error) {
       throw new Error(`cannot write ${shown.replace(".json", read ? READ_SCRIPT : ".sh")}: ${why(error)}`);
     }
   }
 }
 
-/** An `order:` sink: one variable for the order's agents on this machine. */
-export function deliverOrderVar(home: string, projectId: string, orderId: string, name: string, value: Uint8Array): void {
+/** An `order:` sink: one variable for the order's agents on this machine. `kept` is called once it is kept and before
+ * any agent can read it: what they say is masked of it from then on. */
+export async function deliverOrderVar(home: string, projectId: string, orderId: string, name: string, value: Uint8Array, kept?: () => void): Promise<void> {
   const path = orderFile(home, projectId, orderId);
   if (!path) throw new Error(`${projectId}/${orderId} names no order`);
   if (orderNameReserved(name)) throw new Error(`${name} is reserved for fleetd itself: an order can't set it`);
@@ -358,31 +359,34 @@ export function deliverOrderVar(home: string, projectId: string, orderId: string
   }
   if ((readAs(name) ?? name) === GIT_TOKEN_ENV && hostOfToken(text) === undefined) throw new Error(`${name} takes only a GitCafe or Origin installation token`);
   const shown = `${ORDER_DIR}/${projectId}/${orderId}.json`;
-  let order: OrderFile;
-  try {
-    order = readJson<OrderFile>(path, { vars: {} });
-  } catch (error) {
-    throw new Error(`cannot read ${shown}: ${(error as Error).message}`);
-  }
-  order.vars[name] = text;
-  const project = projectVars(home, projectId);
-  const names = new Set([...project.map(([n]) => n), ...Object.keys(order.vars)]).size;
-  if (names > PROJECT_ENV_MAX)
-    throw new Error(`an order's agents take at most ${PROJECT_ENV_MAX} variables with the bot's; this would make ${names}`);
-  const total =
-    project.filter(([n]) => !(n in order.vars)).reduce((s, [, v]) => s + Buffer.byteLength(v), 0) +
-    Object.values(order.vars).reduce((s, v) => s + Buffer.byteLength(v), 0);
-  if (total > ENV_TOTAL_MAX_BYTES)
-    throw new Error(
-      `An order's agents take at most 512 KiB of variables together with the bot's; these would take ${Math.ceil(total / 1024)} KiB.`,
-    );
-  try {
-    privateDir(join(home, ORDER_DIR));
-    mkdirPrivate(join(home, ORDER_DIR, projectId));
-  } catch (error) {
-    throw new Error(`cannot make ${ORDER_DIR}: ${why(error)}`);
-  }
-  writeOrder(path, order, shown);
+  // Read, changed and written one at a time.
+  await inOrder(`${path} vars`, async () => {
+    let order: OrderFile;
+    try {
+      order = readJson<OrderFile>(path, { vars: {} });
+    } catch (error) {
+      throw new Error(`cannot read ${shown}: ${(error as Error).message}`);
+    }
+    order.vars[name] = text;
+    const project = projectVars(home, projectId);
+    const names = new Set([...project.map(([n]) => n), ...Object.keys(order.vars)]).size;
+    if (names > PROJECT_ENV_MAX)
+      throw new Error(`an order's agents take at most ${PROJECT_ENV_MAX} variables with the bot's; this would make ${names}`);
+    const total =
+      project.filter(([n]) => !(n in order.vars)).reduce((s, [, v]) => s + Buffer.byteLength(v), 0) +
+      Object.values(order.vars).reduce((s, v) => s + Buffer.byteLength(v), 0);
+    if (total > ENV_TOTAL_MAX_BYTES)
+      throw new Error(
+        `An order's agents take at most 512 KiB of variables together with the bot's; these would take ${Math.ceil(total / 1024)} KiB.`,
+      );
+    try {
+      privateDir(join(home, ORDER_DIR));
+      await mkdir(join(home, ORDER_DIR, projectId), { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new Error(`cannot make ${ORDER_DIR}: ${why(error)}`);
+    }
+    await writeOrder(path, order, shown, kept);
+  });
 }
 
 /**
@@ -462,7 +466,7 @@ export function orderScriptPath(home: string, projectId: string, orderId: string
   // An order's file from before it had a read script gets one at its first use.
   if (read && existsSync(path) && !existsSync(script)) {
     try {
-      writeOrder(path, readJson<OrderFile>(path, { vars: {} }), `${ORDER_DIR}/${projectId}/${orderId}.json`);
+      writeAtomic(script, orderScript(readJson<OrderFile>(path, { vars: {} }), read));
     } catch {}
   }
   return script;
@@ -477,23 +481,25 @@ export function orderEnvFile(home: string, projectId: string, orderId: string, r
 }
 
 /** `order_env_drop`: the order's variables, or only `name` while its value is still `fingerprint`'s. */
-export function forgetOrderVars(home: string, projectId: string, orderId: string, name?: string, fingerprint?: string): void {
+export async function forgetOrderVars(home: string, projectId: string, orderId: string, name?: string, fingerprint?: string): Promise<void> {
   const path = orderFile(home, projectId, orderId);
   if (!path) return;
   const shown = `${ORDER_DIR}/${projectId}/${orderId}.json`;
-  const removeAll = () => {
-    for (const f of [scriptOf(path, false), scriptOf(path, true), path]) rmSync(f, { force: true });
-  };
-  if (name === undefined) return removeAll();
-  let order: OrderFile;
-  try {
-    order = readJson<OrderFile>(path, { vars: {} });
-  } catch (error) {
-    throw new Error(`cannot read ${shown}: ${(error as Error).message}`);
-  }
-  const value = order.vars[name];
-  if (value === undefined || (fingerprint !== undefined && fingerprintOf(value) !== fingerprint)) return;
-  delete order.vars[name];
-  if (Object.keys(order.vars).length === 0) return removeAll();
-  writeOrder(path, order, shown);
+  await inOrder(`${path} vars`, async () => {
+    const removeAll = async () => {
+      for (const f of [scriptOf(path, false), scriptOf(path, true), path]) await rm(f, { force: true });
+    };
+    if (name === undefined) return removeAll();
+    let order: OrderFile;
+    try {
+      order = readJson<OrderFile>(path, { vars: {} });
+    } catch (error) {
+      throw new Error(`cannot read ${shown}: ${(error as Error).message}`);
+    }
+    const value = order.vars[name];
+    if (value === undefined || (fingerprint !== undefined && fingerprintOf(value) !== fingerprint)) return;
+    delete order.vars[name];
+    if (Object.keys(order.vars).length === 0) return removeAll();
+    await writeOrder(path, order, shown);
+  });
 }

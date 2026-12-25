@@ -7,6 +7,10 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { keep, kept } from "../../src/node/actions/mcp.ts";
+import { writePolicyText } from "../../src/node/browser/agent_browser.ts";
+import { Downloads, downloadsDir } from "../../src/node/browser/downloads.ts";
+import { DiskRecordings } from "../../src/node/browser/record.ts";
+import type { Meta } from "../../src/node/browser/recording.ts";
 import { clearLocalAssignments, controlPath, sessionDir } from "../../src/node/device/agent_device.ts";
 import { MacClient, worktreeOf } from "../../src/node/mac_tool/client.ts";
 import { Host } from "../../src/node/mac_tool/host.ts";
@@ -23,7 +27,7 @@ import { gitRepo, hubCalls, sessionConfig, syncedFirst, until } from "./session-
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
 
-const WAITS = ["openSync", "readSync", "writeSync", "fsyncSync", "copyFileSync", "writeFileSync", "readFileSync", "readdirSync", "renameSync", "rmSync", "mkdirSync", "mkdtempSync"] as const;
+const WAITS = ["openSync", "readSync", "writeSync", "fsyncSync", "copyFileSync", "writeFileSync", "readFileSync", "readdirSync", "renameSync", "rmSync", "mkdirSync", "mkdtempSync", "unlinkSync", "rmdirSync", "appendFileSync", "chmodSync", "symlinkSync", "linkSync", "utimesSync", "truncateSync", "ftruncateSync"] as const;
 
 /** Runs `work`; the synchronous file calls and spawns made meanwhile from one of `sources` (any of ours if none is
  * named), but for those of the stand-in Mac, which would be another machine's. */
@@ -34,8 +38,12 @@ async function onTheLoop(sources: string[] | undefined, work: () => Promise<unkn
     return spyOn(owner as Record<string, () => unknown>, name).mockImplementation(((...args: unknown[]) => {
       const stack = new Error().stack ?? "";
       const from = stack.match(/\/src\/([\w/]+\.ts)/)?.[1] ?? "";
-      if ((sources ? sources.includes(from) : from) && !stack.includes("mac_tool/host.ts")) made.push(`${name} in ${from}`);
-      return real(...args);
+      const answer = real(...args);
+      // A folder that was there already is only looked at.
+      const looked = name === "mkdirSync" && answer === undefined;
+      const call = name === "openSync" ? `${name}(${args[1] ?? "r"})` : name;
+      if ((sources ? sources.includes(from) : from) && !looked && !stack.includes("mac_tool/host.ts")) made.push(`${call} in ${from}`);
+      return answer;
     }) as () => unknown);
   };
   const spies = [...WAITS.map((n) => watch(fs as unknown as Record<string, unknown>, n)), watch(Bun as unknown as Record<string, unknown>, "spawnSync")];
@@ -125,7 +133,7 @@ test("a build is fetched, kept and checked off the event loop", async () => {
   expect(fs.statSync(to).mode & 0o777).toBe(0o755);
 });
 
-test("no agent's start waits on the event loop for the disk to take its files", async () => {
+test("no agent's start changes a file on the event loop", async () => {
   const { dir, done } = tempHome();
   const repo = join(dir, "repo");
   gitRepo(repo);
@@ -150,7 +158,9 @@ test("no agent's start waits on the event loop for the disk to take its files", 
       expect(synced.done()).toContain(join(dir, "node", "sessions", "second", "mcp-servers.json"));
       await until("the second agent's turn", () => service.store.session("second")?.summary.latestRun?.status === "completed");
     });
-    expect(made.filter((m) => m.startsWith("fsyncSync"))).toEqual([]);
+    // A file system's journal takes every change in turn, and while the disk is busy each waits for it, synced or not.
+    // Reading a small file waits for nothing once it was read before.
+    expect(made.filter((m) => !/^(readFileSync|readdirSync|readSync|openSync\(r\)) /.test(m))).toEqual([]);
     const at = join(dir, "node", "sessions", "second");
     expect(readFileSync(join(at, "system-prompt.md"), "utf8")).toContain("Be brief.");
     expect(JSON.parse(readFileSync(join(at, "mcp.json"), "utf8")).mcpServers.notes.type).toBe("stdio");
@@ -161,3 +171,40 @@ test("no agent's start waits on the event loop for the disk to take its files", 
     await service.stopAll();
   }
 }, 30_000);
+
+test("a browser session keeps its recording, downloads and policy off the event loop", async () => {
+  const { dir: home, done } = tempHome();
+  mkdirSync(join(home, "node"));
+  const db = new Database(":memory:");
+  const storage = new Storage(join(home, "node"), ledgerOn(db));
+  cleanups.push(done);
+  const root = join(home, "node", "browser", "recordings");
+  const heard: Record<string, unknown>[] = [];
+  const hub = async (_thread: string, _cwd: string, op: string, args: Record<string, unknown>) => {
+    heard.push({ op, ...args });
+    return { bytes: Number(args.offset ?? 0) + Buffer.from(String(args.dataB64 ?? ""), "base64").length };
+  };
+  const recordings = new DiskRecordings(root, hub, () => undefined, [1280, 800]);
+  const downloads = new Downloads(downloadsDir(join(home, "node"), "B1"));
+  const elsewhere = join(home, "report.pdf");
+  writeFileSync(elsewhere, "%PDF");
+  const made = await onTheLoop(undefined, async () => {
+    const recording = await recordings.open({ sessionId: "B1", threadId: "s1", cwd: home, purpose: "look", startedAt: new Date(0).toISOString(), credentialsFilled: 0 } as Meta);
+    for (const line of ["one", "two", "a secret"]) recording.append("actions", line);
+    recording.filled(1);
+    await downloads.ready();
+    downloads.began({ guid: "g1", suggestedFilename: "report.pdf" });
+    expect(await downloads.progress({ guid: "g1", state: "completed", filePath: elsewhere })).toBe(true);
+    await writePolicyText(join(home, "node"), "s1", "{}");
+    await recording.end({ endedAt: new Date(1000).toISOString(), credentialsFilled: 1 } as never, { text: (t: string) => t.replace("a secret", "***") } as never, 1000);
+    await until("the recording's end at the hub", () => heard.find((h) => h.state === "recorded"));
+    await until("its folder gone", () => !existsSync(join(root, "B1")) || undefined);
+  });
+  await storage.close();
+  db.close();
+  expect(made.filter((m) => !/^(readFileSync|readdirSync|readSync|openSync\(r\)) /.test(m))).toEqual([]);
+  // Its lines in the order they were said, scrubbed once more, before a piece of it goes.
+  const sent = heard.filter((h) => h.op === "browser_recording_part").map((h) => Buffer.from(String(h.dataB64), "base64").toString());
+  expect(sent).toEqual(["one\ntwo\n***\n"]);
+  expect(readFileSync(join(downloads.dir, "report.pdf"), "utf8")).toBe("%PDF");
+});

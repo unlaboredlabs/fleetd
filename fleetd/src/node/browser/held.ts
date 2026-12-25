@@ -18,8 +18,9 @@
 // scope is what keeps the launcher past the node's stop. Elsewhere (a Mac, a bare Linux), the node's Chrome runs on its
 // own pipe as before, and its sessions end as the node stops, the agent told why.
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { writeFresh, writeInto } from "../secrets/files.ts";
 import { discard, storageAt } from "../storage.ts";
 import { connect } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -73,7 +74,7 @@ async function startOutside(script: string, pidFile: string): Promise<ChildProce
   );
   child.unref();
   if (child.pid === undefined) throw new Error("its launcher didn't start");
-  writeFileSync(pidFile, `${child.pid}\n`);
+  await writeFile(pidFile, `${child.pid}\n`);
   return child;
 }
 
@@ -91,7 +92,7 @@ export async function launchHeld(home: string, chrome: string, sandboxed: boolea
 
 async function launchOnce(home: string, chrome: string, sandboxed: boolean, extra: string[]): Promise<Launched> {
   const dir = join(heldRoot(home), `chrome-${hex(6)}`);
-  mkdirSync(join(dir, "tmp"), { recursive: true, mode: 0o700 });
+  await mkdir(join(dir, "tmp"), { recursive: true, mode: 0o700 });
   storageAt(dir)?.claim(dir, "held-profile", `chrome:${dir}`);
   // A Chrome that exits at once (its sandbox refused here) takes its launcher with it: said now, not after the dial's
   // wait, so the pool goes on without the sandbox. So does a port something else holds, which is no word on the
@@ -176,12 +177,9 @@ export async function proven(launched: Launched, dir: string): Promise<Launched>
 }
 
 /** Keeps the snapshot of the session whose Chrome is held at `dir`, sealed, for the next node. */
-export function keepSnapshot(dir: string, sealed: Uint8Array): void {
-  if (!existsSync(dir)) return;
-  const next = join(dir, `${SNAPSHOT}.next`);
-  writeFileSync(next, sealed, { mode: 0o600 });
-  renameSync(next, join(dir, SNAPSHOT));
-}
+export const keepSnapshot = async (dir: string, sealed: Uint8Array): Promise<void> => {
+  if (existsSync(dir)) await writeFresh(join(dir, SNAPSHOT), sealed);
+};
 
 /** What a node before left held: each Chrome's folder and its sealed snapshot (none: a Chrome no session holds). Read
  * as the node starts, before its pool launches one of its own. */
@@ -214,7 +212,7 @@ export function dropHeld(dir: string): void {
     const ours = readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(dir);
     if (Number.isInteger(pid) && pid > 1 && ours) process.kill(-pid, "SIGKILL");
   } catch {}
-  discard(dir);
+  void discard(dir);
 }
 
 /** How long the next node keeps telling an agent why its session ended. */
@@ -233,14 +231,7 @@ export function readEnded(home: string, now = Date.now()): [string, Ended][] {
 
 /** Keeps `ended` for the next node. */
 export function writeEnded(home: string, ended: Map<string, Ended>): void {
-  try {
-    const path = endedPath(home);
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const now = Date.now();
-    const kept = [...ended].filter(([, e]) => now - Date.parse(e.at) < ENDED_KEPT_MS);
-    writeFileSync(`${path}.next`, JSON.stringify(Object.fromEntries(kept)), { mode: 0o600 });
-    renameSync(`${path}.next`, path);
-  } catch (e) {
-    console.warn(`${new Date().toISOString()} WARN why browser sessions ended was not kept {"error":${JSON.stringify((e as Error).message)}}`);
-  }
+  const now = Date.now();
+  const kept = JSON.stringify(Object.fromEntries([...ended].filter(([, e]) => now - Date.parse(e.at) < ENDED_KEPT_MS)));
+  writeInto(endedPath(home), kept).catch((e: Error) => console.warn(`${new Date().toISOString()} WARN why browser sessions ended was not kept {"error":${JSON.stringify(e.message)}}`));
 }

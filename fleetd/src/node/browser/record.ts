@@ -4,12 +4,13 @@
 // ffmpeg's VP9, at FPS frames a second). When the session ends it goes to the hub a piece at a time
 // (`browser_recording_part`), reported `uploading` then `recorded`; the folder goes once the hub has it. An upload cut
 // short (a dropped link, a node restart) goes on from the last piece the hub took (`sent.json`), not from the start.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { appendFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import type { BrowserAction } from "../../shared/contracts.ts";
 import type { Scrub } from "../mask.ts";
+import { inOrder } from "../secrets/files.ts";
 import { discard, storageAt } from "../storage.ts";
 import { RECORDING_FILES, RECORDING_PART_BYTES } from "../../shared/screens_wire.ts";
 import { FPS, GIVE_UP_MS, H264Video, type HubCall, type Meta, MkvVideo, type Recording, type RecordingStore, report, Steps as KeptSteps, type VideoWriter } from "./recording.ts";
@@ -42,15 +43,21 @@ export class Steps extends KeptSteps {
 export const recordingsDir = (home: string) => join(home, "browser", "recordings");
 
 
-export function writeMeta(dir: string, meta: Meta): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+/** Changes a recording's files off the event loop, each change once the ones asked for before it are made. */
+const change = <T>(dir: string, make: () => Promise<T>): Promise<T> => inOrder(`${dir} recording`, make);
+
+export const writeMeta = (dir: string, meta: Meta): Promise<void> => change(dir, () => putMeta(dir, meta));
+
+async function putMeta(dir: string, meta: Meta): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   const storage = storageAt(dir);
   storage?.claim(dir, "recording", `recording:${meta.sessionId}`);
+  // At once with the claim: a sweep takes a claimed folder with no session file for a start that never got going.
+  if (!meta.endedAt) storage?.recording.add(dir);
   const next = join(dir, "session.json.next");
-  writeFileSync(next, JSON.stringify(meta), { mode: 0o600 });
-  renameSync(next, join(dir, "session.json"));
+  await writeFile(next, JSON.stringify(meta), { mode: 0o600 });
+  await rename(next, join(dir, "session.json"));
   if (meta.endedAt) storage?.recording.delete(dir);
-  else storage?.recording.add(dir);
 }
 
 export function readMeta(dir: string): Meta | undefined {
@@ -77,30 +84,28 @@ export function files(dir: string): [keyof typeof RECORDING_FILES, number][] {
 export { Scrub } from "../mask.ts";
 
 /** The action log (or any text file of the recording) scrubbed once more whole, with every secret known. */
-export function scrubFile(path: string, scrub: Scrub): void {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return;
-  }
-  const scrubbed = scrub.text(text);
-  if (scrubbed !== text) writeFileSync(path, scrubbed, { mode: 0o600 });
-}
+export const scrubFile = (dir: string, name: string, scrub: Scrub): Promise<void> =>
+  change(dir, async () => {
+    const path = join(dir, name);
+    const text = await readFile(path, "utf8").catch(() => undefined);
+    if (text === undefined) return;
+    const scrubbed = scrub.text(text);
+    if (scrubbed !== text) await writeFile(path, scrubbed, { mode: 0o600 });
+  });
 
-
-/** Appends one scrubbed JSON line to a recording file (the DOM trace's). */
-export function appendLine(dir: string, file: string, item: unknown, scrub: Scrub): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, file), `${JSON.stringify(scrub.value(item))}\n`);
+/** Adds a line to one of the recording's files, behind the step it says: no step waits for the disk. */
+export function addLine(dir: string, name: string, line: string): void {
+  change(dir, async () => {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await appendFile(join(dir, name), `${line}\n`);
+  }).catch((e: Error) => console.warn(`recording ${dir}: a line of ${name} was not kept: ${e.message}`));
 }
 
 /** Appends a step to the action log, scrubbed. */
 export function appendAction(dir: string, action: BrowserAction, scrub: Scrub, steps: KeptSteps, sessionId: string): void {
   const clean = scrub.value(action);
   steps.note(dir, sessionId, clean);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, RECORDING_FILES.actions.name), `${JSON.stringify(clean)}\n`);
+  addLine(dir, RECORDING_FILES.actions.name, JSON.stringify(clean));
 }
 
 
@@ -183,7 +188,7 @@ function readSent(dir: string): Sent {
 }
 
 async function sendFile(hub: HubCall, meta: Meta, dir: string, file: keyof typeof RECORDING_FILES, sent: Sent): Promise<number> {
-  const bytes = readFileSync(join(dir, RECORDING_FILES[file].name));
+  const bytes = await readFile(join(dir, RECORDING_FILES[file].name));
   const from = sent[file] ?? 0;
   for (let offset = from <= bytes.length ? from : 0; offset < bytes.length; offset += RECORDING_PART_BYTES) {
     const piece = bytes.subarray(offset, offset + RECORDING_PART_BYTES);
@@ -197,12 +202,12 @@ async function sendFile(hub: HubCall, meta: Meta, dir: string, file: keyof typeo
       });
     } catch (e) {
       // The hub holds less than the node thought (it lost what it had): the next try sends the file whole.
-      if (offset > 0 && said(e, "would leave a gap")) writeSent(dir, { ...sent, [file]: 0 });
+      if (offset > 0 && said(e, "would leave a gap")) await writeSent(dir, { ...sent, [file]: 0 });
       throw e;
     }
     if (answer.bytes !== offset + piece.length) throw new Error(`the workspace answered a piece with ${JSON.stringify(answer)}`);
     sent[file] = offset + piece.length;
-    writeSent(dir, sent);
+    await writeSent(dir, sent);
   }
   return bytes.length;
 }
@@ -210,12 +215,12 @@ async function sendFile(hub: HubCall, meta: Meta, dir: string, file: keyof typeo
 /** Whether the hub's refusal (its message or its fix) says `words`. */
 const said = (e: unknown, words: string) => `${(e as Error).message} ${(e as { fix?: string }).fix ?? ""}`.includes(words);
 
-function writeSent(dir: string, sent: Sent): void {
-  writeFileSync(join(dir, SENT), JSON.stringify(sent));
-}
+const writeSent = (dir: string, sent: Sent): Promise<void> => writeFile(join(dir, SENT), JSON.stringify(sent));
 
 /** Sends a finished recording to the hub: `uploading`, each file in pieces, then `recorded`; then its folder goes. */
 export async function upload(hub: HubCall, dir: string): Promise<void> {
+  // What was still being written of it is in it.
+  await change(dir, async () => {});
   const meta = readMeta(dir);
   if (!meta) throw new Error(`${dir} has no readable session file`);
   await hub(meta.threadId, meta.cwd, "browser_session", report(meta, "uploading", "agent", []));
@@ -226,10 +231,10 @@ export async function upload(hub: HubCall, dir: string): Promise<void> {
     await hub(meta.threadId, meta.cwd, "browser_session", report(meta, "recorded", "agent", sent));
   } catch (e) {
     // The hub's copy of a file is short of it: the next try sends every file whole.
-    if (said(e, "again from offset 0")) rmSync(join(dir, SENT), { force: true });
+    if (said(e, "again from offset 0")) await rm(join(dir, SENT), { force: true });
     throw e;
   }
-  discard(dir);
+  await discard(dir);
 }
 
 /** A recording that couldn't reach the hub in GIVE_UP_MS: reported lost, why, and its folder goes. */
@@ -238,14 +243,14 @@ export async function giveUp(hub: HubCall, dir: string, why: string): Promise<vo
   if (meta) {
     await hub(meta.threadId, meta.cwd, "browser_session", report({ ...meta, note: why }, "lost", "agent", []));
   }
-  discard(dir);
+  await discard(dir);
 }
 
 /**
  * The recordings in `root` waiting to go, but `live` ones (upload.rs `waiting_in`). One a node stopped during (a Rust
  * node's or this one's) is ended now, with a note; a folder with no session file is a start that never got going.
  */
-export function waitingIn(root: string, live: string[], now = Date.now()): string[] {
+export async function waitingIn(root: string, live: string[], now = Date.now()): Promise<string[]> {
   let names: string[];
   try {
     names = readdirSync(root);
@@ -260,17 +265,19 @@ export function waitingIn(root: string, live: string[], now = Date.now()): strin
     if (name.startsWith(".fleetd-trash-") || storage?.recording.has(dir)) continue;
     const meta = readMeta(dir);
     if (!meta) {
-      if (storage?.entry(dir)?.kind === "recording") discard(dir);
+      if (storage?.entry(dir)?.kind === "recording") await discard(dir);
       continue;
     }
     if (meta.sessionId !== name) continue;
     try { storage?.claim(dir, "recording", `recording:${name}`); } catch { continue; }
     if (!meta.endedAt) {
       try {
-        writeMeta(dir, { ...meta, endedAt: new Date(now).toISOString(), note: "the node stopped during this session; its video may end early" });
+        await writeMeta(dir, { ...meta, endedAt: new Date(now).toISOString(), note: "the node stopped during this session; its video may end early" });
       } catch {
         continue;
       }
+      // Taken over again meanwhile.
+      if (storage?.recording.has(dir)) continue;
     }
     out.push(dir);
   }
@@ -303,7 +310,7 @@ export class Uploads {
 
   /** Sends every recording waiting in `root` but the `live` ones. */
   async sweep(root: string, live: string[], now = Date.now()): Promise<void> {
-    for (const dir of waitingIn(root, live, now)) await this.send(dir, now);
+    for (const dir of await waitingIn(root, live, now)) await this.send(dir, now);
   }
 }
 
@@ -326,9 +333,9 @@ export class DiskRecordings implements RecordingStore {
     private readonly size: [number, number],
   ) {}
 
-  open(meta: Meta): Recording {
+  async open(meta: Meta): Promise<Recording> {
     const dir = join(this.root, meta.sessionId);
-    writeMeta(dir, meta);
+    await writeMeta(dir, meta);
     const ffmpeg = this.ffmpeg();
     let video: VideoSink | undefined;
     let note: string | undefined = ffmpeg ? undefined : NO_VIDEO;
@@ -342,24 +349,23 @@ export class DiskRecordings implements RecordingStore {
       key: dir,
       video,
       note,
-      append: (file, line) => {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        appendFileSync(join(dir, RECORDING_FILES[file].name), `${line}\n`);
-      },
+      append: (file, line) => addLine(dir, RECORDING_FILES[file].name, line),
       filled: (count) => {
-        const now = readMeta(dir);
-        if (now) writeMeta(dir, { ...now, credentialsFilled: count });
+        change(dir, async () => {
+          const now = readMeta(dir);
+          if (now) await putMeta(dir, { ...now, credentialsFilled: count });
+        }).catch((e: Error) => console.warn(`browser recording ${dir}: its session file was not written: ${e.message}`));
       },
       end: async (ended, scrub, atMs) => {
         // The text files scrubbed once more whole, with every value the session knew.
-        for (const file of [RECORDING_FILES.actions.name, RECORDING_FILES.dom.name]) scrubFile(join(dir, file), scrub);
+        for (const file of [RECORDING_FILES.actions.name, RECORDING_FILES.dom.name]) await scrubFile(dir, file, scrub);
         let why = ended.note ?? note;
         if (video) {
           const failed = await video.finish(atMs);
           if (failed) why = `no video: ${failed}`;
         }
         const now = readMeta(dir);
-        if (now) writeMeta(dir, { ...now, endedAt: ended.endedAt, credentialsFilled: ended.credentialsFilled, ...(why ? { note: why } : {}) });
+        if (now) await writeMeta(dir, { ...now, endedAt: ended.endedAt, credentialsFilled: ended.credentialsFilled, ...(why ? { note: why } : {}) });
         const made = files(dir).map(([file, bytes]) => ({ file, bytes }));
         // Off the session's end: a large video takes a while to reach the hub, and the sweep tries again if it doesn't.
         void this.send(dir);
@@ -386,7 +392,7 @@ export class DiskRecordings implements RecordingStore {
 
   async sweep(live: string[], now: number): Promise<void> {
     // One a stopped node left unended (this one's or a Rust node's) is ended with a note, and goes too.
-    for (const dir of waitingIn(this.root, live, now)) {
+    for (const dir of await waitingIn(this.root, live, now)) {
       const meta = readMeta(dir);
       if (!meta?.endedAt) continue;
       if (now - Date.parse(meta.endedAt) >= GIVE_UP_MS) {

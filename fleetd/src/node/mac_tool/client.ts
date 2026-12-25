@@ -370,7 +370,7 @@ export class MacClient {
     await mkdir(root, { recursive: true });
     const dir = await mkdtemp(join(root, "mac-"));
     storageAt(dir)?.claim(dir, "transfer", `transfer:${thread}`);
-    return { dir, [Symbol.dispose]: () => discard(dir) };
+    return { dir, [Symbol.dispose]: () => void discard(dir) };
   }
 
   private async push(thread: string, worktree: string, mac: Mac): Promise<Record<string, unknown>> {

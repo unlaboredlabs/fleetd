@@ -32,7 +32,7 @@ test("only expired legacy browser download directories enter the ledger for remo
   const folder = (id: string) => downloadsDir(root, id);
   const screen = `B${"ab".repeat(16)}`;
   for (const id of [screen, "B1", "B2"]) {
-    new Downloads(folder(id));
+    await new Downloads(folder(id)).ready();
     writeFileSync(join(folder(id), "report.pdf"), "report");
   }
   mkdirSync(folder("personal"));
@@ -40,7 +40,7 @@ test("only expired legacy browser download directories enter the ledger for remo
   const db = new Database(":memory:");
   const storage = new Storage(root, ledgerOn(db));
   try {
-    sweepDownloads(root, ["B2"], Date.now() + DOWNLOADS_KEPT_MS + 1000);
+    await sweepDownloads(root, ["B2"], Date.now() + DOWNLOADS_KEPT_MS + 1000);
     for (const id of [screen, "B1"]) expect(existsSync(folder(id))).toBe(false);
     for (const id of ["B2", "B3", "personal"]) expect(existsSync(folder(id))).toBe(true);
   } finally {

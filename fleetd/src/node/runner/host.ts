@@ -6,7 +6,7 @@
 // Hosts the Rust build started speak the same lines and write the same registration, so a node adopts them as its own.
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { chmod, mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Env } from "../util.ts";
 import { agentSpawn } from "../oom.ts";
@@ -118,15 +118,15 @@ export class LaunchError extends Error {
  */
 export async function launch(l: Launch): Promise<HostLink> {
   await prepare(l.dir);
-  const log = openSync(join(l.dir, "host.log"), "w");
+  const log = await open(join(l.dir, "host.log"), "w");
   let child: ChildProcess;
   try {
-    child = await startHost(l, log);
+    child = await startHost(l, log.fd);
   } catch (error) {
-    closeSync(log);
     throw new LaunchError(`no host came up: it didn't start: ${(error as Error).message}`);
+  } finally {
+    await log.close();
   }
-  closeSync(log);
   let exited: string | undefined;
   const scope = l.scope && child.pid !== undefined ? scopePath(child.pid) : undefined;
   let connected = false;

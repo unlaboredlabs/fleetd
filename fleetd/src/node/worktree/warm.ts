@@ -6,8 +6,8 @@
 // is renamed out first (`.gone-…`), so a reader taking it at the same moment gets it whole or not at all. A target is
 // gigabytes over many files: its removal and the touch run off the event loop.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
-import { lstat, rm, utimes } from "node:fs/promises";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { lstat, mkdir, rename, rm, utimes } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { readConfig } from "../config.ts";
 import type { WorktreeSetup } from "../../shared/contracts.ts";
@@ -63,7 +63,7 @@ const givenAt = (target: string) => {
 async function evict(target: string): Promise<boolean> {
   const gone = join(dirname(target), `${GONE}${basename(target)}`);
   try {
-    renameSync(target, gone);
+    await rename(target, gone);
   } catch {
     return false;
   }
@@ -127,9 +127,9 @@ export async function give(home: string, root: string, worktree: string, n: numb
   if (n === 0 || !isDir(target) || !isFile(join(worktree, "Cargo.lock"))) return;
   const dir = pool(home, root);
   try {
-    mkdirSync(dir, { recursive: true });
+    await mkdir(dir, { recursive: true });
     const nanos = (BigInt(Date.now()) * 1_000_000n + process.hrtime.bigint() % 1_000_000n).toString().padStart(24, "0");
-    renameSync(target, join(dir, `${nanos}-${process.pid}`));
+    await rename(target, join(dir, `${nanos}-${process.pid}`));
   } catch (error) {
     console.warn(`warm build not handed on: ${target}: ${String(error)}`);
     return;
@@ -143,14 +143,11 @@ export async function take(home: string, root: string, worktree: string): Promis
   const target = join(worktree, "target");
   if (existsSync(target) || !isFile(join(worktree, "Cargo.lock"))) return false;
   // Another reader starting at the same time may take one first: the next is tried.
-  const got = waiting(pool(home, root)).some((warm) => {
-    try {
-      renameSync(warm, target);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  let got = false;
+  for (const warm of waiting(pool(home, root))) {
+    got = await rename(warm, target).then(() => true, () => false);
+    if (got) break;
+  }
   if (got) {
     await recordOutputs(worktree).catch(console.warn);
     await touch(worktree);

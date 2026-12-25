@@ -27,7 +27,8 @@
 // too (`homeVars`). The keychain is found through HOME: `Library/Keychains` is linked, so a sign-in kept there (git's,
 // GitHub's, a model CLI's, a signing identity) is found as before, as are Xcode's folders and the simulators
 // (`Library/Developer`). A `mac run` job on the agents' Mac gets the same (mac_tool/host.ts `jobEnv`).
-import { existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { nowIso } from "./util.ts";
 
@@ -156,15 +157,15 @@ const there = (path: string) => {
  * the person's home `userHome` has and the agent's doesn't yet, so what the agent put there itself stays, and a tool
  * the person installed since is found at the agent's next start. Their shell setup is read through files of its own
  * (`SETUP`). Returns `dir`; throws when it can't be made. */
-export function prepareAgentHome(dir: string, userHome: string): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+export async function prepareAgentHome(dir: string, userHome: string): Promise<string> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const rel of LINKED) {
     const from = join(userHome, rel);
     const to = join(dir, rel);
     if (!existsSync(from) || there(to)) continue;
     try {
-      mkdirSync(dirname(to), { recursive: true });
-      symlinkSync(from, to);
+      await mkdir(dirname(to), { recursive: true });
+      await symlink(from, to);
     } catch (error) {
       console.warn(`${nowIso()} WARN an agent's home has no link to the person's ${rel}: ${(error as Error).message}`);
     }
@@ -173,7 +174,7 @@ export function prepareAgentHome(dir: string, userHome: string): string {
     const to = join(dir, rel);
     if (!existsSync(join(userHome, rel)) || there(to)) continue;
     try {
-      writeFileSync(to, setupFile(dir, userHome, rel), { mode: 0o600 });
+      await writeFile(to, setupFile(dir, userHome, rel), { mode: 0o600 });
     } catch (error) {
       console.warn(`${nowIso()} WARN an agent's home doesn't read the person's ${rel}: ${(error as Error).message}`);
     }

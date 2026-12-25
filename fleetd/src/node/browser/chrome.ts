@@ -8,7 +8,8 @@
 // signed into stay signed in. It lives under the node's home, is used by one browser at a time, keeps only sign-ins
 // (cookies and site storage; no caches, history or saved passwords), and goes when the person forgets its sign-ins or
 // deletes the project.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { discard, storageAt } from "../storage.ts";
 import type { Subprocess } from "bun";
@@ -211,10 +212,12 @@ export class Browser {
       await this.child.exited;
     }
     this.cdp.shut();
-    if (this.throwaway) discard(this.profile);
-    else pruneKept(this.profile);
-    this.lease?.release();
-    this.lease = undefined;
+    try {
+      await (this.throwaway ? discard(this.profile) : pruneKept(this.profile));
+    } finally {
+      this.lease?.release();
+      this.lease = undefined;
+    }
   }
 }
 
@@ -223,11 +226,11 @@ export class Browser {
 export async function launch(chrome: string, profiles: string, sandboxed: boolean, kept?: string, extra: string[] = []): Promise<Browser> {
   let profile: string;
   if (kept) {
-    readyKept(kept);
+    await readyKept(kept);
     profile = kept;
   } else {
-    mkdirSync(profiles, { recursive: true, mode: 0o700 });
-    profile = mkdtempSync(join(profiles, "profile-"));
+    await mkdir(profiles, { recursive: true, mode: 0o700 });
+    profile = await mkdtemp(join(profiles, "profile-"));
     storageAt(profile)?.claim(profile, "profile", `chrome:${profile}`);
   }
   const host = localHostPlatform();
@@ -247,7 +250,7 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
       env: { ...process.env, ...chromeTmp(tmpdir()) },
     });
   } catch (e) {
-    if (!kept) discard(profile);
+    if (!kept) void discard(profile);
     throw new Error(`cannot start ${chrome}: ${(e as Error).message}`);
   }
   // Keep draining stderr, or Chrome blocks once the pipe fills; its first lines say why a launch failed.
@@ -413,36 +416,33 @@ export { keptDir };
 
 
 /** Deletes what a kept profile doesn't keep, with no browser on it. */
-export function pruneKept(dir: string): void {
-  for (const name of NOT_KEPT) rmSync(join(dir, "Default", name), { recursive: true, force: true });
+export async function pruneKept(dir: string): Promise<void> {
+  for (const name of NOT_KEPT) await rm(join(dir, "Default", name), { recursive: true, force: true });
 }
 
 
 
 /** Readies a kept profile for its next launch: made (only the node reads it) when new, its preferences set, and the
  * lock and leftovers of the browser before it cleared (the lease says none runs on it now; one killed leaves both). */
-export function readyKept(dir: string): void {
+export async function readyKept(dir: string): Promise<void> {
   try {
-    mkdirSync(join(dir, "Default"), { recursive: true, mode: 0o700 });
+    await mkdir(join(dir, "Default"), { recursive: true, mode: 0o700 });
   } catch (e) {
     throw new Error(`cannot ready the bot's profile ${dir}: ${(e as Error).message}`);
   }
   for (const lock of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
-    try {
-      lstatSync(join(dir, lock));
-      rmSync(join(dir, lock), { force: true });
-    } catch {}
+    await rm(join(dir, lock), { force: true }).catch(() => {});
   }
   // Left by a browser that was killed (the node stopped) rather than closed.
-  pruneKept(dir);
+  await pruneKept(dir);
   const prefs = join(dir, "Default", "Preferences");
   let merged: Record<string, unknown> = {};
   try {
-    const read = JSON.parse(readFileSync(prefs, "utf8")) as unknown;
+    const read = JSON.parse(await readFile(prefs, "utf8")) as unknown;
     if (read && typeof read === "object" && !Array.isArray(read)) merged = read as Record<string, unknown>;
   } catch {}
   try {
-    writeFileSync(prefs, JSON.stringify(merge(merged, structuredClone(KEPT_PREFS))));
+    await writeFile(prefs, JSON.stringify(merge(merged, structuredClone(KEPT_PREFS))));
   } catch (e) {
     throw new Error(`cannot ready the bot's profile ${dir}: ${(e as Error).message}`);
   }
