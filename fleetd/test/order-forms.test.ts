@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { showRequest } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { leadBy } from "../src/hub/lead_calls/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { labelBrief } from "../src/hub/train/label.ts";
 import type { Workstream } from "../src/shared/contracts.ts";
@@ -17,8 +18,16 @@ function setup() {
   project(hub, bot);
   const w = workstream(hub, bot, "Reorder from the supplier");
   const a = approvals(hub);
-  const form = (sink: string) =>
-    a.create({ projectRef: bot, workstreamId: w.workstreamId, kind: "secret", text: "The supplier's password", secret: { key: "supplier.password", sink }, at: AT, atMs: Date.parse(AT) });
+  const form = (sink: string, workstreamId: string | null = w.workstreamId) =>
+    a.create({
+      projectRef: bot,
+      ...(workstreamId !== null ? { workstreamId } : {}),
+      kind: "secret",
+      text: "The supplier's password",
+      secret: { key: "supplier.password", sink },
+      at: AT,
+      atMs: Date.parse(AT),
+    });
   const put = (extra: Partial<Workstream>) =>
     hub.db.conn.query("UPDATE workstreams SET data = ?, state = ? WHERE n = ?").run(JSON.stringify({ ...w, ...extra }), extra.state ?? w.state, Number(w.workstreamId.slice(1)));
   /** Whether the chat waits on the person, once its follower has read the requests. */
@@ -33,19 +42,19 @@ test("the lead can't close an order while a form for its variables waits on the 
   const { hub, a, id, form, waits } = setup();
   const r = form(`order:lab-a:${id}`);
   expect(await waits()).toBe(true);
-  const close = () => workstreams(hub).close(bot, id, "delivered", "lead");
-  await expect(close()).rejects.toThrow(`${id} still waits for the person to enter supplier.password (${r.requestId}).`);
+  const close = () => workstreams(hub).close(bot, id, "delivered", leadBy(bot));
+  await expect(close()).rejects.toThrow(`${id} still has a secret form open in front of the person: ${r.requestId} (supplier.password).`);
   expect([a.get(r.requestId)?.state, hub.db.conn.query("SELECT state FROM workstreams").get()]).toEqual(["open", { state: "open" }]);
   // Taken back, nothing waits, and it closes.
-  await a.withdraw(bot, "lead", r.requestId);
+  await a.withdraw(bot, leadBy(bot), r.requestId);
   expect((await close()).state).toBe("done");
   expect(await waits()).toBe(false);
 });
 
 test("a form for the bot itself stays open past its order: it can still be saved", async () => {
   const { hub, a, id, form } = setup();
-  const r = form("env:lab-a:/srv/bakery/.env");
-  expect((await workstreams(hub).close(bot, id, "delivered", "lead")).state).toBe("done");
+  const r = form("env:lab-a:/srv/bakery/.env", null);
+  expect((await workstreams(hub).close(bot, id, "delivered", leadBy(bot))).state).toBe("done");
   expect(a.get(r.requestId)?.state).toBe("open");
 });
 

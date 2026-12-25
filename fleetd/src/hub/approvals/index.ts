@@ -825,9 +825,11 @@ export class Approvals {
     }
   }
 
-  /** The open forms whose value would go to `order`'s variables: a person may be typing into one, so it stays open for them. */
+  /** The open secret and sign-in forms of `order`: a person may be typing into one, so closing the order waits for them. */
   orderForms(project: ProjectRef, order: string): HumanRequest[] {
-    return this.listQuiet({ projectRef: project, kind: "secret", states: ["open"] }).filter((r) => formOrder(r) === order);
+    return this.listQuiet({ projectRef: project, kind: "secret", states: ["open"] }).filter(
+      (r) => r.workstreamId === order || formOrder(r) === order,
+    );
   }
 
   /** What an order takes with it as it ends: its commands on linked computers, and the forms for its variables. */

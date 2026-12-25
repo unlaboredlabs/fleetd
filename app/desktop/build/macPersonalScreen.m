@@ -1471,6 +1471,7 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
 
       if (content) {
         SCContentFilter *filter = nil;
+        BOOL namedWindowsOnly = NO;
         if (targetApp || winQuery.length > 0) {
           SCWindow *chosen = nil;
           for (SCWindow *w in content.windows) {
@@ -1519,13 +1520,19 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
           }
           if (!chosenDisp && content.displays.count > 0) chosenDisp = content.displays[0];
           if (chosenDisp) {
-            NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+            // Name the windows that may be seen, never the ones to leave out: a fleetd or sign-in window that opens
+            // after this list was read is then absent from the picture. The wallpaper, Dock and menu bar are windows
+            // in this list too. With nothing allowed there is no filter, and the capture fails.
+            NSMutableArray<SCWindow *> *allowed = [NSMutableArray array];
             for (SCWindow *w in content.windows) {
-              if (isProtectedBundleId(w.owningApplication.bundleIdentifier) || isProtectedPid(w.owningApplication.processID)) {
-                [excluded addObject:w];
-              }
+              SCRunningApplication *owner = w.owningApplication;
+              if (!owner || isProtectedBundleId(owner.bundleIdentifier) || isProtectedPid(owner.processID)) continue;
+              [allowed addObject:w];
             }
-            filter = [[SCContentFilter alloc] initWithDisplay:chosenDisp excludingWindows:excluded];
+            if (allowed.count > 0) {
+              filter = [[SCContentFilter alloc] initWithDisplay:chosenDisp includingWindows:allowed];
+              namedWindowsOnly = YES;
+            }
             logicalBounds = CGDisplayBounds(chosenDisp.displayID);
           }
         }
@@ -1554,6 +1561,10 @@ static NSDictionary *cmdScreenshot(NSDictionary *req) {
           cfg.height = capH;
           cfg.showsCursor = NO;
           cfg.scalesToFit = YES;
+          if (namedWindowsOnly) {
+            // macOS adds the child windows of the named ones by default, also those opened since.
+            if (@available(macOS 14.2, *)) cfg.includeChildWindows = NO;
+          }
 
           dispatch_semaphore_t imgSem = dispatch_semaphore_create(0);
           __block CGImageRef imgOut = NULL;

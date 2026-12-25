@@ -290,9 +290,9 @@ const hhmm = (ms: number) => {
  * `<hub home>/update/settings.json`, written by `hub_update_settings` (or a person); every field optional. `speed`
  * replaced the edge/stable `channel`, which still reads as its speed. `ring: "first"` takes each build before everyone:
  * the first ring's throwaway workspace (.github/release/first-ring.sh), whose run passes the build itself. With
- * `reportTo` (a GitHub repo) a workspace also pulls phone updates whose error reports spike (hub/app_errors/pull.ts).
+ * `build` it takes that one alone, also when a newer one is out by now. With `reportTo` (a GitHub repo) a workspace also pulls phone updates whose error reports spike (hub/app_errors/pull.ts).
  */
-type Settings = { auto?: boolean; drainMinutes?: number; speed?: string; channel?: string; ring?: string; reportTo?: string };
+type Settings = { auto?: boolean; drainMinutes?: number; speed?: string; channel?: string; ring?: string; build?: string; reportTo?: string };
 
 function readSettings(dir: string): Settings {
   try {
@@ -309,6 +309,7 @@ export function pickerIn(dir: string, speed?: Speed): Picker {
   const s = readSettings(dir);
   return {
     ring: s.ring === "first" ? "first" : "everyone",
+    ...(s.ring === "first" && typeof s.build === "string" ? { build: s.build } : {}),
     bucket: bucketOf(rolloutId(join(dir, "rollout-id"))),
     speed: speed ?? parseSpeed(s.speed) ?? parseSpeed(s.channel) ?? "fast",
     serialAt: join(dir, "rollout-serial"),

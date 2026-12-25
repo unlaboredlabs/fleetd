@@ -119,6 +119,39 @@ jobs:
           UPDATES_CERT_PEM: ${{ vars.UPDATES_CERT_PEM }}
         run: .github/release/renderer-withdraw.sh "$ARCHIVE"
 
+  # A build that passed the first ring starts the cloud's pin bump (fleetd-cloud's fleet-pin-bump.yml), which takes the
+  # newest build that passed: its own check holds a pin whose build hasn't, and some commits of main never get a build
+  # (edge.yml skips the ones between), so until Dec 25, started for each commit whose CI passed, it could propose one
+  # that its check then held for 40 minutes and refused. The cloud's half-hourly schedule stays as a backstop: GitHub
+  # starts scheduled runs in these repositories hours late or not at all.
+  #
+  # CLOUD_PIN_TOKEN: a fine-grained token on unlaboredlabs/fleetd-cloud with Actions read and write only (this
+  # workflow's own token can't reach another repository). The job never fails, as the build passed all the same: a
+  # missing secret or a refused dispatch leaves a warning on the run.
+  cloud-pin:
+    needs: flag
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action == 'pass' && inputs.dry_run != true
+    permissions: {}
+    environment:
+      name: release
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.CLOUD_PIN_TOKEN }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::The cloud's pin bump wasn't started: this repository has no CLOUD_PIN_TOKEN secret (a fine-grained token on unlaboredlabs/fleetd-cloud with Actions read and write). The cloud's schedule moves the pin meanwhile."
+            exit 0
+          fi
+          if timeout 60 gh workflow run fleet-pin-bump.yml -R unlaboredlabs/fleetd-cloud --ref main; then
+            echo "The cloud's pin bump started, as $BUILD passed the first ring" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The cloud's pin bump wasn't started for $BUILD: GitHub refused the dispatch (CLOUD_PIN_TOKEN expired, or without Actions write on fleetd-cloud?). The cloud's schedule moves the pin meanwhile."
+          fi
+
   ticker:
     needs: flag
     # A drill wrote nothing: nothing new to tick for.
