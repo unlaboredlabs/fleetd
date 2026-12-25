@@ -1,6 +1,7 @@
 // The OpenAI launch shared by a linked node and a hosted box (fleetd/box/codex). One isolated app-server home
 // per session. Its provider exists only in thread/start and thread/resume; only the session host holds credentials.
 import { AI_SETTINGS } from "../../shared/settings_path.ts";
+import { CODEX_OFF } from "../../shared/tool_options.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import type { LeadOnly } from "../lead_only.ts";
@@ -73,8 +74,7 @@ export function spawnEnv(env: Env, auth: Auth, home: string, botVars: readonly [
 
 // Set at process startup too, before Codex opens the first thread. No harness subagents, auto-reviewer,
 // hooks, implicit web access or programs installed by the user's Codex. fleetd supplies instructions and MCP.
-const disabled = ["multi_agent", "multi_agent_v2", "guardian_approval", "apps", "hooks", "plugins", "browser_use", "computer_use", "image_generation", "goals", "shell_snapshot", "enable_request_compression", "skill_mcp_dependency_install"];
-export const args = (): string[] => ["app-server", "--stdio", ...disabled.flatMap((name) => ["--disable", name])];
+export const args = (): string[] => ["app-server", "--stdio", ...CODEX_OFF.flatMap((name) => ["--disable", name])];
 
 export type CodexSpec = {
   exactReview?: true;
@@ -141,7 +141,7 @@ export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & {
       allow_login_shell: false,
       project_doc_max_bytes: 0,
       shell_environment_policy: { inherit: "all", ignore_default_excludes: true, ...(shellEnv ? { set: shellEnv } : {}) },
-      features: Object.fromEntries(disabled.map((name) => [name, false])),
+      features: Object.fromEntries(CODEX_OFF.map((name) => [name, false])),
       mcp_servers: servers(mcpConfig, o.ask, leadOnly),
       // A session kept to a few tools works in a folder that isn't its own (a pull request's, for a screen check). Codex
       // merges a trusted folder's `.codex/config.toml` into this one, servers of its own with their tools approved

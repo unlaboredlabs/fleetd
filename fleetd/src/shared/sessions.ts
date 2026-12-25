@@ -5,6 +5,7 @@
 // Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
 // sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
 import type { ConnectionCall, ConnectionReply, SessionConnection } from "./connections.ts";
+import type { ToolOptionsCall, ToolOptionsReply, ToolOptionsStart } from "./tool_options.ts";
 import type { GitTools } from "./git_agent.ts";
 import type {
   AiCompany,
@@ -318,6 +319,7 @@ export type SessionCall =
   | { op: "xai_key"; set?: ClaudeSecretSet }
   /** An added endpoint's key and test (shared/connections.ts). */
   | ConnectionCall
+  | ToolOptionsCall
   /** That key sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). */
   | { op: "openai_key_reseal"; to: BoxPublicKey }
   | { op: "xai_key_reseal"; to: BoxPublicKey }
@@ -651,6 +653,7 @@ export type SessionOutput =
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "xai_key_saved"; fingerprint?: SecretFingerprint }
   | ConnectionReply
+  | ToolOptionsReply
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
   | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)
@@ -862,6 +865,9 @@ export type SessionSummary = {
   mcpSkipped?: string[];
   mcpChange?: McpStartChange;
   mcpSkippedAt?: Timestamp;
+  /** What its latest start left out of the flags and variables an admin gave its coding tool, nothing included. Absent:
+   * that tool has none. */
+  toolOptions?: ToolOptionsStart;
   /** Until when a Monitor the agent armed may still wake the session: the latest of their deadlines; absent with none. */
   watchingUntil?: Timestamp;
   /** What those Monitors watch: each one's description (`a Monitor` for one with none); absent with none. */

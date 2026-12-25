@@ -43,7 +43,7 @@ export interface Seg {
   readonly part: TimePart | undefined;
   readonly kind: SpanKind;
   readonly label?: string;
-  /** Index into `spans`; undefined on a "nothing running" gap. */
+  /** Index into `spans`; undefined on a "nothing running" gap (no `part` either), and for a step that isn't read yet. */
   readonly span: number | undefined;
 }
 

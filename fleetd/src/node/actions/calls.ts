@@ -22,6 +22,7 @@ import { ghRepoList, repoClone } from "./clone.ts";
 import { commitDiff } from "./commit_diff.ts";
 import { applyConnectionKey, connectionKey, connectionShown, testConnection } from "./connections.ts";
 import { endpointFetch } from "./endpoint_fetch.ts";
+import { applyToolOptions, applyToolVariable, toolVariable, toolVariableShown, tryToolOptions } from "./tool_options.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
@@ -79,6 +80,10 @@ export const OPS = [
   "connection_key",
   "connection_key_reseal",
   "connection_probe",
+  "tool_options",
+  "tool_variable",
+  "tool_variable_reseal",
+  "tool_try",
   "onepassword_token_reseal",
   "model_signin",
   "claude_signin",
@@ -254,6 +259,24 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "connection_probe": {
       const key = asInvalid(() => (call.trial ? opened(call.trial.sealed, "the endpoint's key", ctx.boxKey) : call.connectionId === undefined ? undefined : connectionKey(home, call.connectionId)?.value));
       return { kind: "connection_probed", ...(await testConnection(call.address, key, call.model)) };
+    }
+    case "tool_options": {
+      asInvalid(() => applyToolOptions(home, call.tools));
+      return { kind: "tool_options_saved" };
+    }
+    case "tool_variable": {
+      const fingerprint = asInvalid(() => applyToolVariable(home, call.tool, call.name, call.set, ctx.boxKey));
+      return { kind: "tool_variable_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "tool_variable_reseal": {
+      const sealed = asInvalid(() => resealTo(toolVariable(home, call.tool, call.name), call.to, toolVariableShown(call.tool, call.name)));
+      return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "tool_try": {
+      const tried = await tryToolOptions({ home, boxKey: ctx.boxKey, claudeBin: ctx.claudeBin, env: ctx.runnerEnv() }, call).catch((error: Error) => {
+        throw invalid(error.message);
+      });
+      return { kind: "tool_tried", ...tried };
     }
     case "xai_key_test":
     case "openai_key_test": {

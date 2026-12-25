@@ -52,6 +52,11 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   connection_key_reseal: ["project", 15_000],
   // A list, then up to three rounds of tiny requests (`PROBE_MS`).
   connection_probe: ["read", 110_000],
+  tool_options: ["project", 15_000],
+  tool_variable: ["project", 15_000],
+  tool_variable_reseal: ["project", 15_000],
+  // Installs the tool first where the machine has none.
+  tool_try: ["project", 180_000],
   onepassword_token: ["project", 15_000],
   claude_account_test: ["read", 100_000],
   // A first sign-in may install agy, then waits for its page (node/actions/model_signin.ts).
