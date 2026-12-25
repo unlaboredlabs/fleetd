@@ -758,6 +758,8 @@ pub fn choice_if<S: 'static, T: Copy + PartialEq + 'static>(
             .role("radio")
             .label(words.to_string())
             .checked(on)
+            // The shade is on the one pressed at once, with nothing left fading where it was.
+            .motion(rune::Spring::NONE)
             .fill(if on { t.sheet } else { t.sheet.alpha(0.0) });
         if !enabled {
             return out.disabled(true).child(label);
