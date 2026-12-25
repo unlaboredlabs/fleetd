@@ -5,7 +5,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { launch, show } from "./harness.ts";
+import { TRAFFIC_LIGHTS } from "../src/shared/frame.ts";
+import { check, launch, setView, settle, show, trafficLights } from "./harness.ts";
+import { screens } from "./registry.ts";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -177,5 +179,56 @@ test("a chat draft's words come back after a reload and after a restart, and hol
     }
   } finally {
     rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+// On a Mac the chat scrolls on under the window's buttons, whose glass blurs it away: text there is covered, not a
+// finding. Without the glass, or with text over it, a person would read words under the buttons, and the check says so.
+// Any system runs it: the page laid out as on macOS, with the buttons' place given, as only macOS draws them.
+test("text under the Mac window's buttons is a finding unless their glass covers it", async () => {
+  const { app, page, settled, close } = await launch("found-club");
+  try {
+    await settled();
+    await setView(app, page, "small", "light");
+    await page.evaluate(() => void (document.documentElement.dataset["platform"] = "darwin"));
+    const artifact = screens.find((s) => s.id === "artifact");
+    if (!artifact) throw new Error("no artifact screen in the registry");
+    await show(page, artifact.id, artifact.route);
+    const lights = trafficLights(TRAFFIC_LIGHTS);
+    // As in use, with no banner (here the sample data's), whose own glass runs under the whole row.
+    await page.addStyleTag({ content: "[data-banners] { display: none } [class*='_topBar_']::before { content: none !important; background: none !important; backdrop-filter: none !important }" });
+    // The lead's last message, scrolled up until its first line is level with the buttons.
+    await page.locator("[data-screen='chat'] [class*='_bubble_'] p").last().evaluate((p, y) => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const line = range.getClientRects()[0];
+      let box = p.parentElement;
+      while (box && !(box.scrollHeight > box.clientHeight && getComputedStyle(box).overflowY === "auto")) box = box.parentElement;
+      if (!line || !box) throw new Error("no message in a list that scrolls");
+      const by = line.top + line.height / 2 - y;
+      // Room to scroll it that far, as a longer conversation has.
+      const room = document.createElement("div");
+      room.style.height = `${String(by)}px`;
+      box.append(room);
+      box.scrollTop += by;
+    }, lights.y + lights.height / 2);
+    await settle(page);
+    const under = async () => (await check(page, [lights])).filter((f) => f.message === "content sits under the window controls").map((f) => f.text);
+    expect(await under(), "covered by the glass").toEqual([]);
+
+    await page.evaluate(() => {
+      const over = document.createElement("p");
+      over.id = "over";
+      over.textContent = "Over the glass";
+      over.style.cssText = "position: fixed; z-index: 9; left: 20px; top: 14px; margin: 0";
+      document.body.append(over);
+    });
+    expect(await under(), "drawn over the glass").toContain("Over the glass");
+
+    await page.evaluate(() => document.getElementById("over")?.remove());
+    await page.addStyleTag({ content: "[class*='_controls_'] { display: none }" });
+    expect(await under(), "with no glass").toEqual([expect.stringContaining("you're right, it added")]);
+  } finally {
+    await close();
   }
 });
