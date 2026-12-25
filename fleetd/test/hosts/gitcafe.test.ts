@@ -305,6 +305,7 @@ const cases: Record<keyof Client, Case> = {
   scheduledRuns: [(h) => h.scheduledRuns(repo, "main"), u],
   workflowRun: [(h) => h.workflowRun(repo, time), read({ id: time, head_sha: head }), runList, workflow],
   runJobs: [(h) => h.runJobs(repo, time), [{ id: "job_44", name: "test", conclusion: "success" }], runList, workflow],
+  hitTimeLimit: [(h) => h.hitTimeLimit?.(repo, 44), undefined],
   jobLog: [
     (h) => h.jobLog(repo, "job_44"),
     "ab",

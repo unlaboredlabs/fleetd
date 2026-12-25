@@ -424,7 +424,12 @@ jobs:
         # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts).
         if: steps.scope.outputs.run == 'true'
         run: |
-          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install --with-deps webkit
+          # The browser's Ubuntu packages, half a minute's work. The runner's nearest mirror once sent them at 70 kB/s until
+          # the job's own limit cut it off: a try is given up after 2 minutes, and the next ones leave that mirror
+          # out. As root, or the time limit couldn't stop apt.
+          deps() { sudo timeout -k 10 120 "$(command -v node)" node_modules/@playwright/test/cli.js install-deps webkit; }
+          deps || { sudo sed -i /azure/d /etc/apt/apt-mirrors.txt; sudo dpkg --configure -a; deps; } || deps
+          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install webkit
           pnpm build:web
           node scripts/web-touch-check.ts
 

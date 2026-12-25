@@ -225,7 +225,10 @@ enum Says {
 impl Look<'_> {
     fn open(&self, x: &Session) -> impl Fn(&mut App, &mut Tx) + 'static {
         let (bot, id) = (x.bot.clone(), x.id.clone());
-        move |s: &mut App, _: &mut Tx| show(s, &bot, &id)
+        move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            show(s, &bot, &id);
+        }
     }
 
     fn bot(&self, x: &Session) -> &str {
@@ -270,7 +273,7 @@ impl Look<'_> {
             .child(
                 row()
                     .gap(12.0)
-                    .mt(2.0)
+                    .mt(8.0)
                     .items_center()
                     .child(take.build())
                     .child(
@@ -368,6 +371,7 @@ impl Look<'_> {
         let place = all.then(|| model::place(x, &self.s.machines));
         let quiet = |words: &str, color| text(words.to_string()).font(theme::xs()).color(color);
         let time = quiet(&model::time(x, self.now), t.faint).font(digits(theme::xs()));
+        let dot = || quiet("·", t.faint);
         let mut line = row()
             .w_full()
             .gap(8.0)
@@ -376,11 +380,12 @@ impl Look<'_> {
             .children((!all || self.inner >= 720.0).then(|| whose(self.s, t, x).map(El::shrink)).flatten());
         if all {
             line = line
-                .child(quiet(&format!("· {}", self.bot(x)), t.quiet).truncate())
-                .children(place.map(|p| quiet(&format!("· {p}"), t.faint).truncate()));
+                .child(dot())
+                .child(quiet(self.bot(x), t.quiet).truncate())
+                .children(place.into_iter().flat_map(|p| [dot(), quiet(&p, t.faint).truncate()]));
         }
         if stands == Stands::Asking && all {
-            return line.child(quiet(&format!("· {}", model::time(x, self.now)), t.faint).font(digits(theme::xs())));
+            return line.child(dot()).child(time);
         }
         line.child(el().grow(1.0)).child(time)
     }
@@ -419,7 +424,12 @@ impl Look<'_> {
                 el().size(across, tall)
                     .radius(round)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
-                    .child(rim(round, t.border)),
+                    .child(rim(round, t.border))
+                    .children((!small).then(|| {
+                        // The phone around its picture.
+                        let out = Some(-4.0);
+                        el().pin(out, out, out, out).inert().radius(round + 4.0).border(1.0, t.border)
+                    })),
             )
         } else {
             frame

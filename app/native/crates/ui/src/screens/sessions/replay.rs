@@ -11,7 +11,7 @@ use rune::{
 
 use super::dom::{Outline, Row};
 use super::film::Film;
-use super::live;
+use super::{live, own};
 use super::model::{self, Stands};
 use super::step::{Does, Tone};
 use super::tape::{Known, Tape, Told};
@@ -33,7 +33,7 @@ const ABOVE: f32 = 12.0;
 const BESIDE: f32 = 640.0;
 const GAP: f32 = 12.0;
 /// As narrow as a bar still has room for all of it.
-const LEAST: f32 = 400.0;
+const LEAST: f32 = 440.0;
 
 const SCRUB: &str = "replay.scrub";
 const STEPS: &str = "replay.steps";
@@ -192,7 +192,7 @@ impl Replay {
 
     /// Some of it is still on its way.
     fn comes(&self) -> bool {
-        !self.known.whole || self.film.as_ref().is_some_and(|f| f.whole().is_none())
+        !self.known.whole || self.film.as_ref().is_some_and(|f| f.loaded().is_some())
     }
 
     fn to(&mut self, at: f64) {
@@ -296,6 +296,7 @@ pub(super) fn settle(s: &mut App) {
 
 /// At each wake. Says whether the window looks different, and how soon it will again.
 pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
+    let here = own::here(s, tx.window_key());
     let Some(r) = at(s) else {
         return (false, None);
     };
@@ -316,7 +317,8 @@ pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
         }
     }
     let step = r.step();
-    if r.steps && r.page.is_none() && r.reached != step && !r.known.steps.is_empty() {
+    // Its list follows in the window it is in: the other one leaves that to it.
+    if here && r.steps && r.page.is_none() && r.reached != step && !r.known.steps.is_empty() {
         r.reached = step;
         if let Some(step) = step {
             tx.scroll_into_view_in(STEPS, row_key(step));
@@ -398,7 +400,8 @@ pub(super) fn view(s: &App, r: &Replay, cx: &mut Cx<App>, x: &Session, (w, h): (
     } else {
         live::page_window(s, cx, x, room)
     };
-    let bar = bar(cx, r, x).w(wide.max(LEAST).min(pw));
+    let wide = wide.max(LEAST).min(pw);
+    let bar = bar(cx, r, x, wide).w(wide);
     let player = col()
         .w(pw)
         .h(ph)
@@ -450,7 +453,7 @@ fn failed(cx: &Cx<App>, file: &File, why: &CallError) -> El {
         .child(button(cx, format!("replay.again.{}", file.as_str()), "Try again", Kind::Secondary, again).build())
 }
 
-fn bar(cx: &Cx<App>, r: &Replay, x: &Session) -> El {
+fn bar(cx: &Cx<App>, r: &Replay, x: &Session, wide: f32) -> El {
     let t = theme::of(cx);
     let on = r.plays.is_some();
     let (glyph, word) = if on { (&icons::PAUSE, "Pause") } else { (&icons::PLAY, "Play") };
@@ -501,7 +504,12 @@ fn bar(cx: &Cx<App>, r: &Replay, x: &Session) -> El {
             wake(tx);
         }
     };
-    let steps = button(cx, "replay.list", "Steps", kind, list).icon(&icons::LIST_ORDERED).build();
+    // The line between them keeps its length on a narrow bar.
+    let steps = if wide < LEAST {
+        icon_button(cx, "replay.list", &icons::LIST_ORDERED, "Steps", BAR, list)
+    } else {
+        button(cx, "replay.list", "Steps", kind, list).icon(&icons::LIST_ORDERED).build()
+    };
     let help = if r.steps { "Hide the steps" } else { "What was done in it, step by step" };
     let save = r.film.as_ref().map(|film| {
         let word = "Save its video";
@@ -527,9 +535,9 @@ fn save(s: &mut App, tx: &mut Tx) {
     let film = me.replay.as_ref().and_then(|r| r.film.as_ref());
     let (Some(film), Some(x)) = (film, me.shown()) else { return };
     match film.whole() {
-        Some(bytes) => {
+        Some((bytes, ext)) => {
             let of = if x.purpose.is_empty() { model::kind_word(model::kind(x)) } else { &x.purpose };
-            let name = super::shot::name(of, x.started.0, super::film::ext(&film.file));
+            let name = super::shot::name(of, x.started.0, ext);
             super::shot::save(&name, &bytes.into(), tx);
         }
         None => s.toast = Some(crate::kit::Toast::new("Its video is still coming", "It can be saved once all of it is here.")),
@@ -571,7 +579,11 @@ fn scrub(t: &'static Theme, r: &Replay, phone: bool) -> El {
         .h(BAR)
         .radius(radius::XS)
         .role("slider")
-        .label("Where in the recording")
+        .label(if phone {
+            "Where in the recording. Left and right step one picture, space plays or pauses."
+        } else {
+            "Where in the recording. Left and right move one second, space plays or pauses."
+        })
         .a11y_value(format!("{} of {}", model::elapsed(r.at as i64), model::elapsed(r.length as i64)))
         .range_value(r.at, 0.0, r.length)
         .range_step(NUDGE)
@@ -834,12 +846,14 @@ fn item(t: &Theme, line: &Row, step: &Told, hit: bool) -> El {
     let quiet = |words: String, color| text(words).font(style).color(color).nowrap();
     let hidden = line.secret.then(|| {
         let vault = hit && step.does == Does::Login;
-        let words = if vault { "filled from the vault, hidden" } else { "hidden" };
+        let words = if vault { "from the vault" } else { "hidden" };
         row()
             .gap(4.0)
             .items_center()
+            .shrink()
+            .min_w(0.0)
             .child(icon(&icons::KEY_ROUND, 11.0, t.faint))
-            .child(text(words).font(theme::xs()).color(t.faint).nowrap())
+            .child(text(words).font(theme::xs()).color(t.faint).truncate().shrink().min_w(0.0))
     });
     let name = line.name.as_ref().map(|n| text(format!("“{n}”")).font(style).color(t.text).wrap().shrink().min_w(0.0));
     let value = line.value.as_ref().map(|v| text(v.clone()).font(style).color(t.faint).truncate().shrink().min_w(24.0));

@@ -188,6 +188,8 @@ export class FakeGh implements GhRunner {
   readonly runEvents: [number, string, number?][] = [];
   /** Each Actions job's log, by job id. */
   readonly jobLogs = new Map<number, string>();
+  /** The Actions jobs GitHub cut off at their `timeout-minutes`, by job id: it reports each cancelled, and notes why on its check run. */
+  readonly cutOff = new Set<number>();
   /** gh before 2.97.0: it knows no `--allow-escape-sequences`, and prints a log with escape sequences as it is. */
   oldGh = false;
   /** The base requires a PR's branch up to date with it before a merge; false: a PR behind it squashes onto it. */
@@ -731,6 +733,11 @@ export class FakeGh implements GhRunner {
         return { exitCode: 1, stdout: "", stderr: `the response contains terminal escape sequences; pass ${ALLOW_ESCAPES} to output it anyway\n` };
       }
       return { exitCode: 0, stdout: log, stderr: "" };
+    }
+    // As GitHub answered for a job of 2026-12-25 cut off at 15 minutes; a cancelled one has the second note alone.
+    if (a === "check-runs" && c === "annotations") {
+      const notes = [...(this.cutOff.has(Number(b)) ? ["The job has exceeded the maximum execution time of 15m0s"] : []), "The operation was canceled."];
+      return ok(notes.map((message) => ({ path: ".github", annotation_level: "failure", message })));
     }
     if (a === "actions" && b === "jobs" && parts[3] === "rerun" && method === "POST") {
       this.reruns.push(Number(c));

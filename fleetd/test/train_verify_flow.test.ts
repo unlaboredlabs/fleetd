@@ -170,3 +170,144 @@ test("a revert still in review when main went green again by itself is dropped: 
   const main = gitOut(k.origin, ["rev-parse", "main"])!;
   expect(has(k, main, "a.txt") && has(k, main, "b.txt") && has(k, main, "fix.txt")).toBe(true);
 });
+
+type End = "cut" | "stopped" | "failure" | "success";
+
+/** GitHub fails `k`'s first `times` calls whose path has `path`, while `when` holds; how many it failed so far. */
+function failing(k: Kit, path: string, times: number, when = () => true): () => number {
+  const run = k.gh.run.bind(k.gh);
+  let failed = 0;
+  k.gh.run = async (args) => {
+    if (failed >= times || !args.some((a) => a.includes(path)) || !when()) return run(args);
+    failed++;
+    return { exitCode: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" };
+  };
+  return () => failed;
+}
+
+/**
+ * A kit whose main has, on its merged commit, the job `desktop-packaged` of its CI, its runs ending as `ends` says one
+ * after another (`cut`: cut off at its time limit; `stopped`: cancelled by someone), and `edge`, another workflow's
+ * check that only repeats what CI ended as when it ran. `ci` itself is green. The job is cut off 15 minutes into its CI,
+ * whose `mobile` ends at 32, as the merge is seen; `lint`: beside it a `lint` too, red at minute 2 and, re-run, at that one.
+ */
+function cutKit(ends: End[], lint?: number): Kit {
+  const k = kit(() => false);
+  const runs = k.gh.runs!;
+  // The minute each run of the job ends; every run here takes one.
+  const ENDS = [15, 34, 40];
+  const edge: [string, number][] = [];
+  let merged: string | undefined;
+  let seen = 0;
+  const iso = (minute: number) => new Date(seen + (minute - 32) * 60_000).toISOString();
+  k.gh.runs = (sha) => {
+    const [r] = runs(sha) as Record<string, unknown>[];
+    const id = r!.id as number;
+    const at = (name: string, run: number, job: number, conclusion: string, minute = 32) => ({ ...r, id: job, name, conclusion, started_at: iso(minute - 1), completed_at: iso(minute), html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${job}` });
+    const again = (run: number) => k.gh.failedReruns.filter((x) => x === run).length + k.gh.reruns.filter((j) => Math.floor(j / 1000) === run).length;
+    const head = gitOut(k.origin, ["rev-parse", sha]);
+    if (merged === undefined && has(k, "main", "a.txt")) {
+      merged = gitOut(k.origin, ["rev-parse", "main"]);
+      seen = k.clock.ms;
+    }
+    const [ci, repeats] = [id + 100, id + 200];
+    if (head !== merged) return [r!, at("desktop-packaged", ci, ci * 1000, "success"), at("lint", ci, ci * 1000 + 200, "success"), at("edge", repeats, repeats * 1000, "success")];
+    const packaged = ends.slice(0, again(ci) + 1).map((end, i) => {
+      if (end === "cut") k.gh.cutOff.add(ci * 1000 + i);
+      return at("desktop-packaged", ci, ci * 1000 + i, end === "cut" || end === "stopped" ? "cancelled" : end, ENDS[i]);
+    });
+    const lints = lint === undefined ? [] : [2, ...k.gh.failedReruns.filter((x) => x === ci).map(() => lint)];
+    while (edge.length <= again(repeats)) edge.push([packaged.at(-1)!.conclusion === "success" ? "success" : "failure", edge.length === 0 ? 32 : ENDS[packaged.length - 1]! + 2]);
+    const all = [at("mobile", ci, ci * 1000 + 100, "success"), ...packaged, ...lints.map((minute, i) => at("lint", ci, ci * 1000 + 200 + i, "failure", minute)), ...edge.map(([end, minute], i) => at("edge", repeats, repeats * 1000 + i, end, minute))];
+    for (const x of all) if (x.conclusion === "failure") k.gh.jobLogs.set(x.id, "##[error]Process completed with exit code 1.");
+    return [r!, ...all];
+  };
+  return k;
+}
+
+/**
+ * What the train does as one PR merges onto main through `k`, and a second after it when `newer`: how often it ran the
+ * job again, the PRs it reverted and the checks it opened a fix order for.
+ */
+async function decided(k: Kit, newer = false): Promise<[number, number[], string[]]> {
+  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
+  await k.enqueue(1);
+  await drain(k, newer ? 1 : 14);
+  expect(k.change(1).state).toBe("merged");
+  if (newer) {
+    k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+    await k.enqueue(2);
+    await drain(k, 14);
+    expect(k.change(2).state).toBe("merged");
+  }
+  const runs = k.gh.runs!(k.change(1).mergedSha!) as { name: string }[];
+  const orders = k.host.orders.map((o) => /`(desktop-packaged|edge|lint)`/.exec(JSON.stringify(o))![1]!);
+  return [runs.filter((r) => r.name === "desktop-packaged").length - 1, k.gh.reverted, orders.sort()];
+}
+
+const BOTH = ["desktop-packaged", "edge"];
+
+// The whole decision: how the job's runs end, one after another, then how often the train ran it again, the PRs reverted
+// and the fix orders. The merge is blamed only for a failure of the job's own that repeats; whatever else stays red gets
+// a fix order. A third run after two cut-offs or a stop is somebody's own (see below); `newer`: a green merge came after.
+test.each([
+  { ends: ["cut", "success"], did: [1, [], []] },
+  { ends: ["cut", "cut", "success"], did: [1, [], BOTH] },
+  { ends: ["cut", "stopped"], did: [1, [], ["edge"]] },
+  { ends: ["cut", "failure", "success"], did: [2, [], []] },
+  { ends: ["cut", "failure", "cut"], did: [2, [], BOTH] },
+  { ends: ["cut", "failure", "failure"], did: [2, [1], []] },
+  { ends: ["failure", "success"], did: [1, [], []] },
+  { ends: ["failure", "failure"], did: [1, [1], []] },
+  { ends: ["failure", "cut", "success"], did: [2, [], ["edge"]] },
+  { ends: ["failure", "cut", "cut"], did: [2, [], BOTH] },
+  { ends: ["failure", "cut", "stopped"], did: [2, [], ["edge"]] },
+  { ends: ["failure", "cut", "failure"], did: [2, [1], []] },
+  { ends: ["cut", "success"], newer: true, did: [1, [], []] },
+  { ends: ["cut", "cut"], newer: true, did: [1, [], []] },
+  { ends: ["stopped", "success"], newer: true, did: [0, [], []] },
+] as { ends: End[]; newer?: boolean; did: [number, number[], string[]] }[])("a job on main and the check that only repeats it: $ends, newer merge: $newer", async ({ ends, newer, did }) => {
+  expect(await decided(cutKit(ends), newer)).toEqual(did);
+});
+
+test("a job someone stopped is not run again", async () => {
+  expect((await decided(cutKit(["stopped", "success"])))[0]).toBe(0);
+});
+
+test("a job cut off twice that somebody re-runs green before the check that repeated it is judged blames no merge", async () => {
+  const k = cutKit(["cut", "cut", "success"]);
+  // The bisect of `edge`, red twice by now, can't read main's commits for a pass (three tries); the job passes meanwhile.
+  const failed = failing(k, "/commits?sha=", 3, () => {
+    const cut = k.gh.reruns.find((j) => k.gh.cutOff.has(j + 1));
+    if (cut === undefined || k.gh.failedReruns.length === 0) return false;
+    if (!k.gh.reruns.includes(cut + 1)) k.gh.reruns.push(cut + 1);
+    return true;
+  });
+  expect(await decided(k)).toEqual([2, [], BOTH]);
+  expect(failed()).toBe(3);
+});
+
+// A check that fails for a reason of its own, naming no test, at minute 2 and again at `minute`; the job is cut off at 15.
+test.each([
+  { when: "before the cut-off", ends: ["cut", "failure", "success"], minute: 14, reverted: [1] },
+  { when: "once the job had run again", ends: ["cut", "failure", "success"], minute: 36, reverted: [1] },
+  // It may as well repeat the cut-off: a fix order.
+  { when: "beside a second cut-off", ends: ["cut", "cut"], minute: 36, reverted: [] },
+] as { when: string; ends: End[]; minute: number; reverted: number[] }[])("a check red on its own, and again $when", async ({ ends, minute, reverted }) => {
+  const [, did, orders] = await decided(cutKit(ends, minute));
+  expect(did).toEqual(reverted);
+  expect(orders.includes("lint")).toBe(reverted.length === 0);
+});
+
+// Seventeen minutes after the cut-off, as its CI ends. Each read is tried three times by itself.
+test.each([
+  { what: "its re-run", path: "000/rerun", times: 2, did: [1, [], []] },
+  { what: "why it was cancelled", path: "/annotations", times: 6, did: [1, [], []] },
+  { what: "its re-run", path: "000/rerun", times: Infinity, did: [0, [], BOTH] },
+  { what: "why it was cancelled", path: "/annotations", times: Infinity, did: [0, [], BOTH] },
+] as { what: string; path: string; times: number; did: [number, number[], string[]] }[])("GitHub refusing $what for a job cut off, $times times", async ({ path, times, did }) => {
+  const k = cutKit(["cut", "success"]);
+  const failed = failing(k, path, times);
+  expect(await decided(k)).toEqual(did);
+  expect(failed()).toBeGreaterThanOrEqual(Math.min(times, 3));
+});

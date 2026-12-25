@@ -7,6 +7,7 @@ use link::calls::screens::File;
 use rune::{ByteStream, El, MediaStream, Player, PlayerState, SurfaceFit, Waker, el};
 
 use super::tape::Gather;
+use super::webm;
 
 /// The file, which the player reads on threads of its own while it still comes.
 struct Reel {
@@ -59,13 +60,15 @@ impl ByteStream for Reel {
     }
 }
 
-pub(super) fn ext(file: &File) -> &'static str {
+fn ext(file: &File) -> &'static str {
     if *file == File::Mp4 { "mp4" } else { "webm" }
 }
 
 pub(super) struct Film {
     pub file: File,
     waker: Option<Waker>,
+    /// The file as it comes, where the player is given another one made of it: macOS plays no WebM.
+    raw: Option<Gather>,
     /// Once its first piece says how long it is.
     on: Option<(Arc<Reel>, Player)>,
     /// A frame further or back was asked for, and isn't here yet.
@@ -82,9 +85,11 @@ impl Drop for Film {
 
 impl Film {
     pub fn new(file: File, waker: Option<Waker>) -> Film {
+        let raw = (cfg!(target_os = "macos") && file == File::Video).then(Gather::default);
         Film {
             file,
             waker,
+            raw,
             on: None,
             steps: false,
             plays: false,
@@ -92,10 +97,21 @@ impl Film {
     }
 
     pub fn add(&mut self, at: u64, total: u64, bytes: Vec<u8>) {
-        let (file, waker) = (&self.file, &self.waker);
+        let Some(raw) = &mut self.raw else {
+            return self.feed(self.file.clone(), at, total, bytes);
+        };
+        raw.add(at, total, bytes);
+        if let Some(mp4) = raw.whole().then(|| webm::repack(&raw.bytes)).flatten() {
+            self.raw = None;
+            self.feed(File::Mp4, 0, mp4.len() as u64, mp4);
+        }
+    }
+
+    fn feed(&mut self, file: File, at: u64, total: u64, bytes: Vec<u8>) {
+        let waker = &self.waker;
         let (reel, _) = self.on.get_or_insert_with(|| {
             let reel = Arc::new(Reel {
-                file: file.clone(),
+                file,
                 total,
                 has: Mutex::default(),
                 more: Condvar::new(),
@@ -126,7 +142,9 @@ impl Film {
     pub fn again(&mut self) {
         // A player that was told of an end doesn't ask again: a new one does, for a file from its start.
         self.over();
-        self.on = None;
+        let mut film = Film::new(self.file.clone(), self.waker.clone());
+        film.plays = self.plays;
+        *self = film;
     }
 
     /// Some of it is here.
@@ -136,16 +154,21 @@ impl Film {
 
     /// How much of it is here, while not all is.
     pub fn loaded(&self) -> Option<f64> {
-        let Some((reel, _)) = &self.on else { return Some(0.0) };
-        let here = lock(&reel.has).gather.bytes.len() as f64 / reel.total.max(1) as f64;
-        (here < 1.0).then_some(here)
+        let part = |of: &Gather| (!of.whole()).then(|| of.bytes.len() as f64 / of.total.unwrap_or(1).max(1) as f64);
+        match (&self.on, &self.raw) {
+            (Some((reel, _)), _) => part(&lock(&reel.has).gather),
+            (None, Some(raw)) => part(raw),
+            (None, None) => Some(0.0),
+        }
     }
 
-    /// The whole of it, once it is here.
-    pub fn whole(&self) -> Option<Vec<u8>> {
-        let (reel, _) = self.on.as_ref()?;
-        let has = lock(&reel.has);
-        has.gather.whole().then(|| has.gather.bytes.clone())
+    /// The whole of it and what kind of file it is, once it is here.
+    pub fn whole(&self) -> Option<(Vec<u8>, &'static str)> {
+        let bytes = |of: &Gather| of.whole().then(|| of.bytes.clone());
+        match (&self.on, &self.raw) {
+            (Some((reel, _)), _) => Some((bytes(&lock(&reel.has).gather)?, ext(&reel.file))),
+            (None, raw) => Some((bytes(raw.as_ref()?)?, ext(&self.file))),
+        }
     }
 
     fn player(&self) -> Option<&Player> {
@@ -154,6 +177,10 @@ impl Film {
 
     /// Why this computer can't play it.
     pub fn failed(&self) -> Option<&'static str> {
+        // All of it came, and no other could be made of it.
+        if self.raw.as_ref().is_some_and(Gather::whole) {
+            return Some(plain("", &self.file));
+        }
         match self.player()?.state() {
             PlayerState::Failed(why) => Some(plain(&why, &self.file)),
             _ => None,
@@ -223,8 +250,13 @@ impl Film {
 /// What a player says, for a person.
 fn plain(why: &str, file: &File) -> &'static str {
     if cfg!(target_os = "linux") {
-        if why.contains("missing GStreamer codec plugin") || why.contains("is not installed") {
-            return "GStreamer on this computer can’t play its video. Install its good, bad and libav plugins, then open this recording again.";
+        let lacks = ["missing GStreamer codec plugin", "missing a plug-in", "is not installed"];
+        if lacks.iter().any(|l| why.contains(l)) {
+            return if *file == File::Mp4 {
+                "Its video is H.264, which GStreamer on this computer can’t read yet. Install GStreamer’s bad and libav plugins, then start fleetd again."
+            } else {
+                "Its video is VP9, which GStreamer on this computer can’t read yet. Install GStreamer’s good plugins, then start fleetd again."
+            };
         }
         if why.contains("GStreamer") {
             return "Its video plays with GStreamer, which this computer doesn’t have. Install GStreamer 1.0 with its base, good, bad and libav plugins, then start fleetd again.";
@@ -279,13 +311,38 @@ mod tests {
         assert_eq!(read.join().unwrap(), Err(std::io::ErrorKind::UnexpectedEof));
     }
 
+    #[test]
+    fn where_no_webm_plays_it_becomes_an_mp4_once_all_of_it_is_here() {
+        let web = webm::tests::webm(b"V_VP9", false);
+        let film = |web: &[u8]| {
+            let mut film = Film::new(File::Video, None);
+            film.raw = Some(Gather::default());
+            let half = web.len() / 2;
+            film.add(0, web.len() as u64, web[..half].to_vec());
+            assert!(!film.begun() && film.loaded().is_some_and(|part| part > 0.4) && film.failed().is_none());
+            film.add(half as u64, web.len() as u64, web[half..].to_vec());
+            film
+        };
+        let good = film(&web);
+        assert!(good.begun() && good.loaded().is_none());
+        assert_eq!(good.whole(), Some((webm::repack(&web).unwrap(), "mp4")));
+        // One it can't read is still there to be saved, as it came.
+        let other = webm::tests::webm(b"V_VP8", false);
+        let bad = film(&other);
+        assert!(!bad.begun() && bad.failed().is_some());
+        assert_eq!(bad.whole(), Some((other, "webm")));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_missing_player_is_said_with_what_helps() {
         let none = "GStreamer runtime library libgstreamer-1.0.so.0 is unavailable (install GStreamer 1.0 …)";
         assert!(plain(none, &File::Video).contains("which this computer doesn’t have"));
         let codec = "Your installation lacks a plug-in (missing GStreamer codec plugin; install …)";
-        assert!(plain(codec, &File::Mp4).contains("good, bad and libav plugins"));
+        for codec in [codec, "Your GStreamer installation is missing a plug-in."] {
+            assert!(plain(codec, &File::Mp4).contains("bad and libav plugins"));
+            assert!(plain(codec, &File::Video).contains("good plugins"));
+        }
         assert!(plain("broken file", &File::Mp4).contains("Save it"));
     }
 }
