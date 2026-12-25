@@ -96,6 +96,7 @@ export default defineConfig({
             "bots",
             "models",
             "model-endpoints",
+            "flags-and-variables",
             "status",
             "agent-time",
             "payments-and-sign-ins",

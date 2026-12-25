@@ -1184,6 +1184,14 @@ describe("Stop, in every order of events", () => {
     expect(stopped).toEqual(["h1 r_b", "h1 r_a", "h1 r_b"]);
   });
 
+  it("the menu shows an & in a command or a bot's name", () => {
+    const { tray, menus } = makeFakeTray();
+    const run = { hub: "h1", command: "make & wait", startedAt: "2026-12-24T14:00:00.000Z" };
+    tray.update({ runs: [{ ...run, runId: "r_a", bot: "R&D" }, { ...run, runId: "r_b", bot: "Beta" }] });
+    // A native menu draws `&&` as one `&`, and a lone one as nothing.
+    expect(must(menus.at(-1)).map((item) => item.label)).toEqual(expect.arrayContaining(["R&&D is using this computer", "make && wait", "Stop R&&D"]));
+  });
+
   it("a stopped command leaves the sign at once and comes back only if it survived", async () => {
     const { manager, child, spawned } = setup({ ports: { stopGraceMs: 30 } });
     await manager.enable("h1");

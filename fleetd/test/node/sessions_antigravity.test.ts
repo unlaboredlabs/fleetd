@@ -508,3 +508,52 @@ test("an agent kept to a few tools, as a screen check's checker is, has every ot
     rmSync(agyLog, { force: true });
   }
 });
+
+test.skipIf(process.platform !== "linux")("helpers that the browser, the phone and a test screen leave running hold no wait after the turn", async () => {
+  const id = "tool-daemons";
+  const key = join(home.dir, "node", "gemini-key.json");
+  const helpers = join(repo, "helpers");
+  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: id, runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    await until("the turn to complete", () => summary(id)?.latestRun?.status === "completed");
+    const pids = readFileSync(join(helpers, "up"), "utf8").trim().split("\n").map(Number);
+    expect(pids).toHaveLength(6);
+    for (const pid of pids) expect(process.kill(pid, 0)).toBe(true);
+    expect(summary(id)?.watching).toBeUndefined();
+    expect(summary(id)?.watchingUntil).toBeUndefined();
+  } finally {
+    await ok("stop", { sessionId: id });
+    for (const path of [key, helpers]) rmSync(path, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "linux")("a finished writer's worktree goes with the helpers it left, but not while a command it left still runs and wakes it", async () => {
+  const id = "left-helpers";
+  const key = join(home.dir, "node", "gemini-key.json");
+  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  const remove = () => call("stop", { sessionId: id, removeWorktree: true });
+  const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+  try {
+    const agent = { projectId: "p1", runtimeMode: "full-access", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" };
+    await ok("launch", { ...agent, sessionId: id, workspace: { type: "worktree", baseRef: "main", branch: "fleetd/left-helpers" }, prompt: "tool-daemons", runId: "r1" });
+    await until("the turn that leaves the helpers", () => service.store.runs(id)[0]?.status === "completed");
+    const path = summary(id)!.worktreePath!;
+    const helpers = readFileSync(join(path, "helpers", "up"), "utf8").trim().split("\n").map(Number);
+    expect(helpers).toHaveLength(6);
+    rmSync(join(path, "helpers"), { recursive: true });
+    expect(Bun.spawnSync(["mkfifo", join(path, "ready"), join(path, "release")]).exitCode).toBe(0);
+    await ok("send", { sessionId: id, runId: "r2", text: "detached-check" });
+    await until("the turn that leaves a command", () => service.store.runs(id)[1]?.status === "completed");
+    expect((await remove()).result).toMatchObject({ err: { message: expect.stringContaining("a command is still using its home") } });
+    expect(helpers.every(alive)).toBe(true);
+    writeFileSync(join(path, "release"), "done\n");
+    await until("the command's end to wake its agent", () => service.store.runs(id)[2]?.status === "completed");
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(helpers.some(alive)).toBe(false);
+  } finally {
+    await ok("stop", { sessionId: id });
+    rmSync(key, { force: true });
+  }
+});
