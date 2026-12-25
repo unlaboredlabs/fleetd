@@ -2,7 +2,8 @@
 // auto-compact window, the hooks that tell claude's summary what to keep and bring an agent's brief back whole, and a
 // cold wake's `/compact` first (src/node/runner/host/mapper.ts, host/cold.ts).
 import { expect, test } from "bun:test";
-import { COLD_COMPACT_MIN_TOKENS, coldCompactEnv, compactAt, QUIET_COMPACT_MIN_TOKENS } from "../../src/node/runner/claude/compact.ts";
+import { BUILT_IN } from "../../src/cli/agent_mcp/tools.ts";
+import { COLD_COMPACT_MIN_TOKENS, coldCompactEnv, compactAt, compactHooks, compactInstructions, HOOK_OUTPUT_MAX, LEAD_SUMMARY_MAX, QUIET_COMPACT_MIN_TOKENS } from "../../src/node/runner/claude/compact.ts";
 import { coldOf } from "../../src/node/runner/host/cold.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { StreamMapper, systemNow, type Classify, type Now } from "../../src/node/runner/host/mapper.ts";
@@ -186,4 +187,46 @@ test("claude's own turn for a notice is told at the exit too, in a process that 
   expect(rest).toEqual([]);
   expect(span).toMatchObject({ kind: "run", startMs: T0 + MIN, endMs: T0 + MIN, exclMs: 0, extra: { inputTokens: 100 } });
   expect(span!.key).toBe(`s/${T0 + MIN}-leftover/run`);
+});
+
+test("a lead's summary has a size, in place of claude's own analysis and sections", () => {
+  expect(LEAD_SUMMARY_MAX).toBeLessThanOrEqual(10_000);
+  for (const role of ["lead", "assistant"] as const) {
+    const keep = compactInstructions(role)!;
+    expect(keep).toContain(`at most ${LEAD_SUMMARY_MAX.toLocaleString("en-US")} characters in all`);
+    expect(keep).toContain("This replaces the analysis and the sections asked for elsewhere");
+    // Each summary carried the last one forward, and grew by it.
+    expect(keep).toContain("An earlier summary above is material, not text to copy");
+    expect(keep.length).toBeLessThan(HOOK_OUTPUT_MAX);
+  }
+});
+
+test("a lead's summary keeps what fleetd can't hand out again, and shortens that last", () => {
+  const keep = compactInstructions("lead")!;
+  const sections = keep.split("\n").filter((l) => /^\d\. /.test(l));
+  expect(sections.map((l) => l.slice(3).split(/[:,.]/)[0])).toEqual([
+    "Open questions", "Promises", "Corrections and rules the person gave in this conversation that still hold and aren't in your memory",
+    "Open orders", "Follow-ups you set up yourself", "Next",
+  ]);
+  expect(sections[0]).toContain("yours to the person and theirs to you, and agents' questions to you");
+  expect(sections[2]).toContain("in their words, however old");
+  expect(sections[3]).toContain("the next step, and what it waits for");
+  expect(keep).toContain("shorten section 4 first, never 1 to 3");
+});
+
+test("what a lead's summary leaves out is behind a tool a lead has", () => {
+  const keep = compactInstructions("lead")!;
+  const named = [...keep.slice(keep.indexOf("Leave out what you can look up again")).matchAll(/\(([a-z_, ]+)\)/g)].flatMap((m) => m[1]!.split(", "));
+  expect(named.length).toBeGreaterThan(5);
+  const lead = new Set(BUILT_IN.tools.filter((t) => t.lead).map((t) => t.name));
+  expect(named.filter((n) => !lead.has(n))).toEqual([]);
+  // No lead tool reads a brief back, and an edit replaces the whole of it.
+  expect(lead.has("brief_read")).toBe(false);
+  expect(keep).toContain("Before editing an order's brief, find its last text in the transcript");
+});
+
+test("the hook prints the instructions to claude as they are", () => {
+  const [{ hooks: [hook] }] = compactHooks("lead").PreCompact as [{ hooks: [{ command: string }] }];
+  const out = Bun.spawnSync(["sh", "-c", hook.command]).stdout.toString();
+  expect(out).toBe(`${compactInstructions("lead")}\n`);
 });

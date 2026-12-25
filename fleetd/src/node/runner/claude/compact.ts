@@ -84,25 +84,25 @@ Leave out: file contents, long command output and logs you already acted on, and
 
 End with "Next step:" and the one concrete thing to do next.`;
 
-const LEAD_KEEP = `fleetd: how to compact this lead's conversation. Your standing rules and memory are in your system prompt and stay whole; the summary must keep the rest of what you work from.
+/** The most a lead's summary may be, in characters: claude writes for as long as the text is, and a person may be waiting. */
+export const LEAD_SUMMARY_MAX = 10_000;
 
-Keep word for word, quoted:
-- The person's messages in this conversation (at least the last 20), whole, with who sent each, and a line on how you answered it.
-- Every open question: yours to the person not yet answered, and agents' questions to you (ask_lead) not yet answered.
-- Decisions the person made or you recorded (D…), and every correction they gave you.
+// claude's own request asks for an analysis first, then nine sections with code and every message of the person: this
+// says it replaces them. What fleetd keeps itself (agents, chat, decisions) is named by id and read again; a brief is
+// only in the transcript, whose path claude gives after the summary.
+const LEAD_KEEP = `fleetd: how to compact this lead's conversation. A person may be waiting for it, so keep it short: at most ${LEAD_SUMMARY_MAX.toLocaleString("en-US")} characters in all. This replaces the analysis and the sections asked for elsewhere: no analysis, no code, no list of all user messages. Your standing rules and memory are in your system prompt and stay whole.
 
-Keep exactly, for each open order (W…, its title):
-- Its brief's goal and done-when as written, its checklist and which items are done.
-- Its agents (T…, kind, state, branch, PR numbers and where each is on the train), what you last told each, and what you wait for.
+Write these sections, each point in a line or two:
+1. Open questions: yours to the person and theirs to you, and agents' questions to you (ask_lead), not yet answered. Quote what was asked, with who and its id.
+2. Promises: what you told the person you'd do, report or ask, and when or after what.
+3. Corrections and rules the person gave in this conversation that still hold and aren't in your memory: in their words, however old, each once. What they stopped or put on hold belongs here.
+4. Open orders: id, title, the next step, and what it waits for (agent, PR, person, time) with its id. Add only what fleetd doesn't know: a limit in its brief that the next step must respect, why you chose something, or what you told an agent that changes its task.
+5. Follow-ups you set up yourself, with their ids.
+6. Next: what you were doing, and the person's last message quoted if you haven't finished with it.
 
-Keep too:
-- Orders closed since the last summary: id, title, outcome and merged PRs, one line each.
-- What you promised the person: what you'd do, report or ask, and when.
-- Automations, schedules and follow-ups you set up, with their ids.
+An earlier summary above is material, not text to copy: carry over what is still open or still holds, and drop the rest.
 
-Leave out: whole tool results you can call again (agents, workstreams, artifact_read, decisions_search, automation_list, memory_read): keep only the facts you used. Leave out wake lines you already acted on.
-
-End with "Next:" and what you were doing.`;
+Leave out what you can look up again, and name its id instead: agents, their prompts and PRs (agents), old messages (chat_search, chat_read), decisions (decisions_search), reports (artifact_read), automations (automation_list). The state at each wake lists open orders and their done-when, shortened. No tool reads a whole brief back: it is in your own call in the transcript, so end the summary with "Before editing an order's brief, find its last text in the transcript: an edit replaces all of it." Leave out closed orders, answered questions and handled wakes. If it gets too long, shorten section 4 first, never 1 to 3.`;
 
 /** What claude's summary must keep, by role; none for a person's own thread. */
 export function compactInstructions(role: SessionRole): string | undefined {
