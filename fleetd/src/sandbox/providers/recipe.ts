@@ -111,6 +111,7 @@ export const CLAUDE_LINUX_X64: Readonly<Record<string, string>> = {
   "2.1.332": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
   "2.1.354": "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5",
   "2.1.355": "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
+  "2.1.358": "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5",
 };
 export const CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases";
 /** Where every hosted template has its Claude Code, which a hosted start runs (node/place/hosted.ts BOX_CLAUDE): its
