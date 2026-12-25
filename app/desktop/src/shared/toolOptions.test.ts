@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CodingToolId, CODING_TOOLS, FLAGS_MAX, plainValue, readFlags, variableProblem, variablesProblem, withFlags, withVariables, wordsOf } from "./toolOptions";
+import { type CodingToolId, CODING_TOOLS, FLAGS_MAX, plainValue, readFlags, secretValue, variableProblem, variablesProblem, withFlags, withVariables, wordsOf } from "./toolOptions";
 
 const said = (tool: CodingToolId, line: string) => {
   const read = readFlags(tool, line);
@@ -28,7 +28,7 @@ describe("a typed line of flags", () => {
     for (const { id } of CODING_TOOLS) expect(said(id, "--made-up-tomorrow yes")).toBeUndefined();
     expect(said("claude", "--max-turns 40 --debug")).toBeUndefined();
     expect(said("opencode", "--log-level DEBUG --print-logs")).toBeUndefined();
-    expect(said("codex", "-c model_verbosity=low -c tools.view_image=false --enable web_search_request")).toBeUndefined();
+    expect(said("codex", "-c model_verbosity=low -c tools.view_image=false --enable fast_shell")).toBeUndefined();
     expect(said("antigravity", "--disable-telemetry")).toBeUndefined();
   });
 
@@ -53,6 +53,11 @@ describe("fleetd's own flags", () => {
     for (const line of lines) expect(said(tool, line), line).toMatch(/^-\S+ can't be set here\. .+\.$/u);
   });
 
+  it("keep Codex's logs in its home and its web search off", () => {
+    expect(said("codex", "--log-dir /tmp/x")).toContain("a restart needs to find again");
+    for (const line of ["-c web_search=live", "-c tools.web_search=true", "-c tools={web_search=true}", "-c features.web_search_request=true", "--enable web_search_cached", "--enable standalone_web_search"]) expect(said("codex", line), line).toContain("fleetd decides what it may do");
+  });
+
   it("names the flag and never its value", () => {
     expect(said("claude", "--model=marked-value-1")).toBe("--model can't be set here. fleetd starts it on the model picked in AI & models.");
     expect(JSON.stringify(readFlags("codex", "-c model_providers.x.key=marked-value-1"))).not.toContain("marked-value-1");
@@ -67,21 +72,22 @@ describe("fleetd's own flags", () => {
 describe("a variable's name", () => {
   it("is refused with the reason in each of the groups", () => {
     const groups: [string, string[]][] = [
-      ["paid by the right account", ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "GROK_XAI_API_BASE_URL", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "GOOGLE_GENAI_USE_VERTEXAI", "OPENAI_ORG_ID"]],
-      ["model picked", ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "OPENCODE_MODELS_PATH"]],
-      ["reasoning level", ["CLAUDE_CODE_EFFORT_LEVEL"]],
+      ["paid by the right account", ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "GROK_XAI_API_BASE_URL", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "GOOGLE_GENAI_USE_VERTEXAI", "OPENAI_ORG_ID", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_PROFILE", "ANTHROPIC_WORKSPACE_ID", "ANTHROPIC_CONFIG_DIR", "CODEX_REVOKE_TOKEN_URL_OVERRIDE", "CODEX_APP_SERVER_LOGIN_ISSUER", "ANTIGRAVITY_LS_ADDRESS", "AGY_ACCOUNT"]],
+      ["model picked", ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_EXTRA_BODY", "OPENCODE_MODELS_PATH"]],
+      ["reasoning level", ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_EFFORT"]],
       ["starts every agent itself", ["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "CLAUDE_CODE_SUBAGENT_MODEL", "GROK_SUBAGENTS"]],
-      ["a restart needs to find again", ["CODEX_HOME", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_DB", "HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "GROK_HOME", "GEMINI_HOME", "OPENCODE_DISABLE_PROJECT_CONFIG"]],
+      ["a restart needs to find again", ["CODEX_HOME", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_DB", "HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "GROK_HOME", "GEMINI_HOME", "OPENCODE_DISABLE_PROJECT_CONFIG", "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_RESTRICTED"]],
       ["shrinks long conversations", ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "AGY_CLI_AUTO_COMPACT_OVERRIDE"]],
       ["tested with", ["DISABLE_AUTOUPDATER", "GROK_DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE"]],
-      ["loosens checks", ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "BASH_ENV", "NODE_TLS_REJECT_UNAUTHORIZED", "GIT_SSH_COMMAND", "ld_preload"]],
+      ["loosens checks", ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "BASH_ENV", "NODE_TLS_REJECT_UNAUTHORIZED", "GIT_SSH_COMMAND", "ld_preload", "OPENCODE_RIPGREP_PATH", "OPENCODE_PTY_BIN", "OPENCODE_GIT_BASH_PATH", "OPENCODE_CLAUDE_PATH", "OPENCODE_FLAGS", "OPENCODE_BROWSER_ALLOW_PRIVATE_LAN", "AGY_PROXY_STRICT_SSL", "AGY_CLI_DISABLE_SAFETY_FILTERING", "AGY_CLI_ALLOW_AUTO_AGENT_MODE_WITHOUT_SANDBOX", "ANTIGRAVITY_NODE_PATH", "ANTIGRAVITY_PYTHON", "ANTIGRAVITY_AGENTAPI_EXE", "CLAUDE_CODE_PROCESS_WRAPPER", "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"]],
+      ["what it may do", ["OPENCODE_AUTO_SHARE", "OPENCODE_EXPERIMENTAL"]],
       ["fleetd's own", ["FLEETD_HOME", "PATH", "TMPDIR"]],
     ];
     for (const [why, names] of groups) for (const name of names) expect(variableProblem(name)?.text, name).toContain(why);
   });
 
   it("is free otherwise", () => {
-    for (const name of ["MAX_THINKING_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "ENABLE_TOOL_SEARCH", "HTTPS_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "RUST_LOG", "ACME_API_KEY", "OTEL_EXPORTER_OTLP_ENDPOINT", "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "_x"]) {
+    for (const name of ["MAX_THINKING_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "ENABLE_TOOL_SEARCH", "HTTPS_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "RUST_LOG", "ACME_API_KEY", "OTEL_EXPORTER_OTLP_ENDPOINT", "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_CERT_STORE", "CODEX_CA_CERTIFICATE", "ANTHROPIC_BETAS", "ACME_BIN", "GOOGLE_LOG_DIR", "_x"]) {
       expect(variableProblem(name), name).toBeUndefined();
     }
   });
@@ -113,7 +119,14 @@ describe("what a tool starts with", () => {
     expect(withVariables({}, [["RUST_LOG", "info"]])).toEqual({ RUST_LOG: "info" });
   });
 
-  it("hides a value unless it is an ordinary word or a small number", () => {
+  it("takes a secret out of what a session reads, by its name or its look, and leaves the ordinary words of code", () => {
+    const hidden: [string, string][] = [["ACME_API_KEY", "hunter"], ["DB_PASSWORD", "correct horse"], ["OTEL_EXPORTER_OTLP_HEADERS", "x=hunter2"], ["HTTPS_PROXY", "http://u:p@proxy.example"], ["HOOK", "https://hooks.example/a?sig=abc"], ["NOTE", "0f9d8c7b6a5e4d3c2b1a0f9d"], ["NOTE", "word-Hq4Zt8Lw1Vr6"], ["NOTE", "Ab-cdEfghIjklmn_opqrStuvwxyz-1234"], ["NOTE", "3f2b8c1e-9a4d-4c7e-8f00-1234567890ab"]];
+    for (const [name, value] of hidden) expect(secretValue(name, value), value).toBe(true);
+    const read: [string, string][] = [["AWS_REGION", "us-east-1"], ["NODE_ENV", "production"], ["OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"], ["HTTPS_PROXY", "http://proxy.example:3128"], ["ACME_TOKEN_FILE", "/run/acme/token"], ["AUTH_MODE", "oauth"], ["ACME_KEY", "true"], ["MAX_TOKENS", "32000"], ["RUST_LOG", "codex_core=debug,hyper=warn"], ["OTEL_RESOURCE_ATTRIBUTES", "service.name=checkout,team=payments"], ["SSL_CERT_FILE", "/opt/homebrew/etc/openssl@3/cert.pem"]];
+    for (const [name, value] of read) expect(secretValue(name, value), value).toBe(false);
+  });
+
+  it("hides a value in an error unless it is an ordinary word or a small number", () => {
     for (const v of ["true", "0", "8192", "INFO", "localhost", " off "]) expect(plainValue(v), v).toBe(true);
     for (const v of ["http://u:p@proxy.example", "hunter22", "1234567890", "true-key"]) expect(plainValue(v), v).toBe(false);
   });

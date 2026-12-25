@@ -79,6 +79,7 @@ const FLAGS: Record<CodingToolId, Refused> = {
   codex: {
     account: "forced-login-method startup-sign-out startup-oauth",
     settings: "profile",
+    home: "log-dir",
     output: "stdio listen code-mode-host startup-client-info",
     prompt: "cloud-skills-snapshot",
     ends: "print-startup-config",
@@ -130,6 +131,8 @@ const flagsOf = (id: CodingToolId): Map<string, Why> => {
 };
 const REFUSED = Object.fromEntries(CODING_TOOLS.map(({ id }) => [id, flagsOf(id)])) as Record<CodingToolId, Map<string, Why>>;
 
+/** Searching the web, which fleetd keeps off in Codex. */
+const CODEX_SEARCH = /^(?:standalone_)?web_search/u;
 /** What fleetd turns off in Codex: switched on by name, or by its settings, it is refused. */
 export const CODEX_OFF = ["multi_agent", "multi_agent_v2", "guardian_approval", "apps", "hooks", "plugins", "browser_use", "computer_use", "image_generation", "goals", "shell_snapshot", "enable_request_compression", "skill_mcp_dependency_install"] as const;
 const CODEX_OLD_NAMES = ["collab", "connectors", "codex_hooks", "memories", "memory_tool"];
@@ -150,11 +153,14 @@ const CODEX_SETTINGS: Refused = {
   update: "check_for_update*",
 };
 
+const codexFeature = (name: string): Why | undefined => (CODEX_SEARCH.test(name) ? "allowed" : CODEX_FEATURES.has(name) ? "work" : undefined);
+
 function codexSetting(assignment: string): Why | undefined {
   const eq = assignment.indexOf("=");
   const path = (eq < 0 ? assignment : assignment.slice(0, eq)).split(".").map((part) => part.trim().replace(/^(["'])(.*)\1$/u, "$2").toLowerCase());
   const [first = "", second] = path;
-  if (first === "features") return second === undefined || CODEX_FEATURES.has(second) ? "work" : undefined;
+  if (first === "features") return second === undefined ? "work" : codexFeature(second);
+  if (CODEX_SEARCH.test(first) || (first === "tools" && (second === undefined || CODEX_SEARCH.test(second)))) return "allowed";
   for (const [why, names] of Object.entries(CODEX_SETTINGS)) {
     if (words(names).some((n) => (n.endsWith("*") ? first.startsWith(n.slice(0, -1)) : first === n))) return why as Why;
   }
@@ -205,7 +211,7 @@ function flagWhy(tool: CodingToolId, [word = "", ...values]: ToolFlag): Why | un
     if (tool !== "codex") return undefined;
     const given = word.includes("=") ? [word.slice(word.indexOf("=") + 1), ...values] : values;
     if (key === "config") return given.map(codexSetting).find((w) => w !== undefined);
-    if (key === "enable" || key === "disable") return given.some((f) => CODEX_FEATURES.has(f.toLowerCase())) ? "work" : undefined;
+    if (key === "enable" || key === "disable") return given.map((f) => codexFeature(f.toLowerCase())).find((w) => w !== undefined);
     return undefined;
   }
   if (tool === "codex" && name === "-c") return (word.startsWith("-c=") ? [word.slice(3), ...values] : values).map(codexSetting).find((w) => w !== undefined);
@@ -261,13 +267,22 @@ const VARIABLES: readonly (readonly [Why, RegExp])[] = [
   ["update", /^(?:DISABLE_(?:AUTOUPDATER|UPDATES)|FORCE_AUTOUPDATE_PLUGINS|(?:CLAUDE_CODE|CODEX|AGY|GEMINI|GROK|OPENCODE)_.*(?:AUTO_?UPDATE|UPDATER?).*)$/u],
   ["work", /^(?:CLAUDE_CODE_(?:.*(?:BACKGROUND|WORKFLOW|AGENT|TEAM|SUBAGENT|FORK|COORDINATOR|CRON|REMOTE|BRIDGE|DAEMON|TASK_LIST|WORKTREE).*)|CLAUDE_AGENT.*|CLAUDE_AUTO_BACKGROUND_TASKS|GROK_(?:SUBAGENTS?|GOAL|.*AGENT.*)|CODEX_.*AGENT.*|OPENCODE_.*(?:SUBAGENT|BACKGROUND|AGENT).*)$/u],
   ["model", /^(?:(?:CLAUDE_CODE|CLAUDE|ANTHROPIC|OPENAI|CODEX|GEMINI|GOOGLE|AGY|XAI|GROK|OPENCODE)_(?:.*_)?MODELS?(?:_.*)?|CLAUDE_CODE_(?:.*FAST_MODE.*))$/u],
-  ["effort", /^(?:CLAUDE_CODE|GROK|XAI|CODEX|OPENAI|AGY|GEMINI|OPENCODE)_.*(?:EFFORT|REASONING).*$/u],
+  ["effort", /^(?:CLAUDE|GROK|XAI|CODEX|OPENAI|AGY|GEMINI|OPENCODE)_.*(?:EFFORT|REASONING).*$/u],
   ["home", /^(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|XDG_.*|(?:CLAUDE|CODEX|GEMINI|AGY|GROK|OPENCODE|ANTIGRAVITY)(?:_.*)?_(?:HOME|DIR|DB|CONFIG(?:_.*)?)|CODEX_SQLITE.*|CLAUDE_ENV_FILE|CLAUDE_CODE_(?:.*(?:MEMORY|SESSION|RESUME|PLUGIN|SKILL|SETTINGS|HOOK|SIMPLE|TRANSCRIPT|CLAUDE_MDS).*)|GROK_MEMORY|OPENCODE_(?:PURE|DISABLE_.*|PERMISSION|TUI.*|CLIENT|PLUGIN.*|AUTH_CONTENT|SERVER_.*)|SKIP_PRECOMPACT.*)$/u],
   ["mcp", /^(?:ENABLE_CLAUDEAI_MCP_SERVERS|CLAUDE_CODE_.*MCP.*)$/u],
-  ["account", /^(?:API_KEY_HELPER.*|.*_USE_(?:BEDROCK|VERTEX|VERTEXAI|FOUNDRY|MANTLE|ANTHROPIC_AWS|GATEWAY|STUBBY.*)|CLAUDE_CODE_(?:API_.*|HOST_.*|SKIP_.*AUTH.*|OAUTH.*|CLIENT_.*|PROXY_.*|ACCOUNT.*|ORGANIZATION.*)|GOOGLE_(?:CLOUD|GENAI)_.*|OPENAI_(?:ORG.*|PROJECT.*)|AWS_BEARER_TOKEN_BEDROCK|AGY_(?:ADC_AUTH|ACP_.*)|CLOUD_CODE_.*|GROK_AUTH_.*)$/u],
+  ["account", /^(?:API_KEY_HELPER.*|.*_USE_(?:BEDROCK|VERTEX|VERTEXAI|FOUNDRY|MANTLE|ANTHROPIC_.*|GATEWAY|STUBBY.*)|CLAUDE_CODE_(?:API_.*|HOST_.*|SKIP_.*AUTH.*|OAUTH.*|CLIENT_.*|PROXY_.*|ACCOUNT.*|ORGANIZATION.*)|GOOGLE_(?:CLOUD|GENAI)_.*|OPENAI_(?:ORG.*|PROJECT.*)|AWS_BEARER_TOKEN_BEDROCK|AGY_(?:ADC_AUTH|ACP_.*)|CLOUD_CODE_.*|GROK_AUTH_.*)$/u],
 ];
-/** And, of the tools' own and their companies', whatever is a key, a sign-in or an address. */
-const ACCOUNT_VAR = /(?:_|^)(?:KEY|KEYS|TOKEN|SECRET|CREDENTIALS?|AUTH|PASSWORD|URL|URI|ENDPOINT|HOST|HEADERS?|BASE|ORIGIN|SOCKET)(?:_FILE|_PATH|_DESCRIPTOR|_COMMAND)?$/u;
+/** And, of the tools' own and their companies' (TOOL_VARS), by what the name says it is: a key, a sign-in or an address;
+ * what a conversation is kept as; a program it runs, or a check it loosens. */
+const TOOL_RULES: readonly (readonly [Why, RegExp])[] = [
+  ["account", /(?:_|^)(?:KEY|KEYS|TOKEN|SECRET|CREDENTIALS?|AUTH|PASSWORD|URL|URI|ENDPOINT|HOST|HEADERS?|BASE|ORIGIN|SOCKET)(?:_FILE|_PATH|_DESCRIPTOR|_COMMAND|_OVERRIDE)?$/u],
+  ["account", /^(?:ANTHROPIC_(?!(?:BETAS|LOG)$).*|(?:GOOGLE_)?VERTEX_.*|GOOGLE_EXTERNAL_ACCOUNT_.*|OPENAI_IDENTITY_.*|CLAUDE_GATEWAY_.*)$|_(?:PROFILE|ISSUER|ADDRESS|ACCOUNT|EMAIL|TENANT)(?:_|$)/u],
+  ["model", /^CLAUDE_CODE_(?:EXTRA_BODY|.*ADVISOR.*)$/u],
+  ["work", /_(?:SWARM|CHROME)(?:_|$)/u],
+  ["home", /_(?:HISTORY|SESSION|CONVERSATION|MEMORY|PLUGINS?|SAFE_MODE|RESTRICTED|ARGS)(?:_|$)|_DIR_NAME$/u],
+  ["allowed", /^OPENCODE_(?:AUTO_SHARE|EXPERIMENTAL)$/u],
+  ["code", /_(?:PATH|BIN|BINARY|EXE|EXECUTABLES?|PYTHON|WRAPPER|HELPER|FLAGS?)$|_(?:SSL|TLS|INSECURE|SAFETY|SANDBOX|DANGEROUSLY|TRUST|PERM|PERMISSIONS?|ALLOW)(?:_|$)/u],
+];
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 
@@ -276,7 +291,7 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 export function variableProblem(name: string): ToolOptionProblem | undefined {
   if (!NAME.test(name)) return { what: name.slice(0, 60), text: "A name has letters, digits and _, and doesn't start with a digit." };
   const upper = name.toUpperCase();
-  const why = VARIABLES.find(([, rule]) => rule.test(upper))?.[0] ?? (TOOL_VARS.test(upper) && ACCOUNT_VAR.test(upper) ? "account" : undefined);
+  const why = [...VARIABLES, ...(TOOL_VARS.test(upper) ? TOOL_RULES : [])].find(([, rule]) => rule.test(upper))?.[0];
   return why === undefined ? undefined : { what: name, text: `${name} can't be set here. ${WHY[why]}` };
 }
 
@@ -310,6 +325,22 @@ export function withVariables(env: Record<string, string>, variables: readonly (
   return { ...out, NO_PROXY: except, no_proxy: except };
 }
 
-/** Values too ordinary to hide: hiding "true" or "8192" in all an agent says would break the code it writes. */
+/** Values too ordinary to hide even in an error. */
 const PLAIN = new Set("true false yes no on off none null auto always never default enabled disabled debug info warn warning error trace verbose silent quiet localhost".split(" "));
 export const plainValue = (value: string): boolean => PLAIN.has(value.trim().toLowerCase()) || /^\d{1,9}(?:\.\d{1,4})?$/u.test(value.trim());
+
+const SECRET_NAME = /(?:_|^)(?:API_?KEYS?|KEYS?|TOKENS?|SECRETS?|PASS|PASSWD|PASSWORD|PASSPHRASE|PWD|CREDENTIALS?|CREDS?|AUTH|COOKIE|HEADERS?|DSN|PAT|JWT)(?:_|$)/u;
+/** What only points at a secret, or says how one is used: `ACME_TOKEN_FILE`, `AUTH_MODE`. */
+const ABOUT_ONE = /_(?:FILE|PATH|DIR|NAME|ID|MODE|TYPE|METHOD|URL|HOST|REGION|TTL|TIMEOUT|LIMIT)$/u;
+/** An address with a password or a key in it, an id nobody could guess, letters and digits run together. */
+const SECRET_VALUE = /:\/\/[^/\s@]+@|[?&][^=&\s]*(?:key|token|secret|sig|pass)[^=&\s]*=|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20}|(?=[a-z\d]{12})(?:\d*[a-z]+\d+){3}/iu;
+const LONG_MIXED = /[\w+-]{32,}/gu;
+
+/** Whether a variable's value is taken out of all a session reads and says: one that is a secret by its name or its look.
+ * An ordinary one (`us-east-1`, `grpc`) stays, as hiding it would change the code the agent works on. */
+export function secretValue(name: string, value: string): boolean {
+  if (plainValue(value)) return false;
+  const upper = name.toUpperCase();
+  if (SECRET_NAME.test(upper) && !ABOUT_ONE.test(upper)) return true;
+  return SECRET_VALUE.test(value) || (value.match(LONG_MIXED) ?? []).some((run) => /[a-z]/u.test(run) && /[A-Z]/u.test(run) && /\d/u.test(run));
+}

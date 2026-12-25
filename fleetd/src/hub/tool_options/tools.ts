@@ -12,7 +12,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { administrator, refOf } from "../claude_accounts/people.ts";
 import { checkSeals } from "../claude_accounts/setup.ts";
 import { spread } from "../claude_accounts/spread.ts";
-import { type NodeSecret, relaySecret } from "../claude_accounts/tools.ts";
+import { forgetSecret, type NodeSecret, relaySecret } from "../claude_accounts/tools.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { isoMs } from "../store/time.ts";
 import { agentMachines, bring, changed, type Kept, toolOptions } from "./index.ts";
@@ -84,14 +84,29 @@ export function register(tools: Registry): void {
       if (still?.updatedAt !== saved?.updatedAt) throw new ToolError("invalid", `${codingToolName(want.tool)}'s flags and variables were changed while it was tried.`, "Look at them again, then save.");
       const problems: string[] = [];
       const sealedOn: Kept["sealedOn"] = {};
-      for (const v of want.variables) {
-        const before = still?.sealedOn[v.name] ?? [];
-        if (v.sealed === undefined) sealedOn[v.name] = before;
-        else {
-          const [on, wrong] = await relaySecret(hub, secretOf(want.tool, v.name), v.sealed, undefined, before);
-          sealedOn[v.name] = on;
-          problems.push(...wrong);
+      const held = (name: string) => still?.sealedOn[name] ?? [];
+      const typed = want.variables.filter((v) => v.sealed !== undefined);
+      for (const v of want.variables) if (v.sealed === undefined) sealedOn[v.name] = held(v.name);
+      for (const v of typed) {
+        // The value held before stays on the machines until the new one is on one of them.
+        const [on, wrong] = await relaySecret(hub, secretOf(want.tool, v.name), v.sealed!, undefined, []);
+        if (on.length === 0) {
+          // Those that did land replaced what the saved options have: they are where that is now, or go with no name.
+          for (const { name } of typed) {
+            const landed = sealedOn[name];
+            if (landed === undefined) continue;
+            if (still?.variables.includes(name)) s.putSealedOn(want.tool, name, landed);
+            else await forgetSecret(hub, secretOf(want.tool, name), landed.map((x) => x.machineId));
+          }
+          void spread(hub);
+          throw new ToolError("machine_offline", `No machine kept the value of ${v.name}, so nothing was saved. ${wrong.join(" ")}`, "Try again.");
         }
+        sealedOn[v.name] = on;
+        problems.push(...wrong);
+      }
+      for (const v of typed) {
+        const now = new Set(sealedOn[v.name]!.map((x) => x.machineId));
+        await forgetSecret(hub, secretOf(want.tool, v.name), held(v.name).map((x) => x.machineId).filter((m) => !now.has(m)));
       }
       s.put({ tool: want.tool, flags: want.line, variables: want.variables.map((v) => v.name), sealedOn, starts: [], updatedAt: isoMs(hub.clock.now()) }, refOf(by));
       problems.push(...(await bring(hub, agentMachines(hub))));

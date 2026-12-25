@@ -81,6 +81,9 @@ test("each tool starts once with them as it does for work, and says in its own w
     writeFileSync(`${bin}.refuses`, "FANCY\n");
     expect(await startOnce(id, bin, env, [], [["FANCY", SECRET]])).toBe("fatal: FANCY is invalid: ***FANCY***");
   }
+  // One longer than the line that is kept of them too.
+  const long = JSON.stringify({ user: "team", word: "made-up-9!x", hosts: Array.from({ length: 60 }, (_, i) => `h${i}.example`) });
+  expect(await startOnce("codex", bin, env, [], [["FANCY", long]])).toBe("fatal: FANCY is invalid: ***FANCY***");
   expect(await startOnce("codex", join(home.dir, "nowhere"), env, [], [])).toBeDefined();
 });
 
@@ -89,6 +92,10 @@ test("the reason is the line that says it, never a line of the tool's help", () 
   expect(whyOf(`${help}Unknown argument: nope`)).toBe("Unknown argument: nope");
   expect(whyOf(help)).toBe("It printed its help and stopped, as it does for a flag it doesn't know");
   expect(whyOf("starting\nstopped\n")).toBe("stopped");
+  const warned = "WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries. Set CODEX_HOME to an existing directory.\n";
+  expect(whyOf(`${warned}error: unexpected argument '--bogus' found\n\nUsage: codex app-server [OPTIONS]\n`)).toBe("error: unexpected argument '--bogus' found");
+  expect(whyOf(`${warned}stopped\n`)).toBe("stopped");
+  expect(whyOf(warned)).toStartWith("WARNING: proceeding");
   expect(whyOf("")).toBeUndefined();
 });
 
@@ -167,12 +174,13 @@ test("a session works on them, shows no value, and goes on without the flag its 
   const service = await SessionService.start(sessionConfig(dir, { baseEnv: env, fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")], boxKey }));
   service.attach(() => {});
   const { ok } = hubCalls(() => service);
-  const end = fakeEndpoint("chat", (a) => (a.results ? { text: `It said ${SECRET}.` } : { tool: "bash", input: { command: 'echo "note $TEAM_NOTE"', description: "Say" } }));
+  const end = fakeEndpoint("chat", (a) => (a.results ? { text: `It said ${SECRET}.` } : { tool: "bash", input: { command: 'echo "note $TEAM_NOTE in $TEAM_REGION"', description: "Say" } }));
   try {
     applyConnectionKey(node, "abcdefgh", { sealed: seal("sk-made-up-key-3f9a1c77"), endpoint: end.url }, boxKey);
     await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: join(dir, "repo") });
     await ok("tool_variable", { tool: "opencode", name: "TEAM_NOTE", set: { sealed: seal(SECRET) } });
-    await ok("tool_options", { tools: [{ tool: "opencode", flags: [["--log-level", "DEBUG"]], variables: ["TEAM_NOTE"] }] });
+    await ok("tool_variable", { tool: "opencode", name: "TEAM_REGION", set: { sealed: seal("us-east-1") } });
+    await ok("tool_options", { tools: [{ tool: "opencode", flags: [["--log-level", "DEBUG"]], variables: ["TEAM_NOTE", "TEAM_REGION"] }] });
     const connection: SessionConnection = { id: "abcdefgh", name: "Stand-in", address: end.url, kind: "chat", keyHeader: "bearer", hasKey: true, model: { id: "m", name: "M", context: 131_072, images: false, levels: [] } };
     const works = async (sessionId: string) => {
       await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "Begin.", runId: `${sessionId}-1`, role: "lead", model: "@abcdefgh/m", effort: "high", connection });
@@ -184,8 +192,8 @@ test("a session works on them, shows no value, and goes on without the flag its 
     };
 
     expect(await works("before")).toMatchObject({ started: "acp --log-level DEBUG", options: { tool: "opencode", dropped: [], missing: [] } });
-    // The tool had it, and neither the model nor anything kept did.
-    expect(end.asked.at(-1)!.text).toContain("note ***TEAM_NOTE***");
+    // The tool had it, and neither the model nor anything kept did; an ordinary value is read as it is.
+    expect(end.asked.at(-1)!.text).toContain("note ***TEAM_NOTE*** in us-east-1");
     const holding = readdirSync(node, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(SECRET)).map((f) => join(f.parentPath, f.name).slice(node.length + 1));
     expect(holding.filter((f) => !/^tool-options\/opencode\/[0-9a-f]{32}\.json$/.test(f) && f !== "sessions/before/tool-variables.json")).toEqual([]);
 

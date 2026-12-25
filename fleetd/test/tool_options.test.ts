@@ -30,7 +30,7 @@ const OWNER = caller("admin", true, { personId: "p-own", name: "Own" });
 const MEMBER = caller("operate", true, { personId: "p-mem", name: "Mem" });
 const SECRET = "marked-value-0123456789abcdef";
 const MACHINES = ["lab-a", "lab-b"];
-type Machine = { home: string; box: NodeBoxKey; up: boolean; can: boolean; broken: boolean; refuses: Set<string>; bin: string };
+type Machine = { home: string; box: NodeBoxKey; up: boolean; can: boolean; broken: boolean; keeps: (name: string) => boolean; refuses: Set<string>; bin: string };
 
 const env = { HOME: "/nonexistent", PATH: "/usr/bin:/bin" };
 /** The tool on `m`: it starts unless given something it refuses. */
@@ -46,6 +46,7 @@ async function answer(m: Machine, call: Record<string, any>): Promise<Record<str
       applyToolOptions(m.home, call.tools);
       return { kind: "tool_options_saved" };
     case "tool_variable": {
+      if (call.set && !m.keeps(call.name)) throw new Error("the disk is full");
       const fingerprint = applyToolVariable(m.home, call.tool, call.name, call.set, m.box);
       return { kind: "tool_variable_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
@@ -69,7 +70,7 @@ function rig() {
     const home = join(t.home, id);
     mkdirSync(home);
     const box = loadOrCreateBoxKey(home);
-    machines.set(id, { home, box, up: true, can: true, broken: false, refuses: new Set(), bin: process.execPath });
+    machines.set(id, { home, box, up: true, can: true, broken: false, keeps: () => true, refuses: new Set(), bin: process.execPath });
     store(t.hub).machineUpsert({ machineId: id, name: id, nodeVersion: "1", status: "online", lastSeenAt: "2026-11-08T10:00:00.000Z", boxPubKey: box.publicKey() } as never);
   };
   MACHINES.forEach(join_);
@@ -203,6 +204,29 @@ test("what the tool doesn't start with is not saved, in its own words; the value
   const audit = k.hub.db.conn.query<{ summary: string }, []>("SELECT summary FROM audit_log").all().map((r) => r.summary);
   // The two saves; the two that failed changed nothing, so they aren't there.
   expect(audit).toEqual(["Changed the flags and variables of Codex", "Changed the flags and variables of Codex"]);
+});
+
+test("a value no machine keeps is no save: what was there before goes on, and can still be changed", async () => {
+  const k = rig();
+  await k.set("codex", "--search", [{ name: "SHOP_REGION", sealed: k.sealed() }]);
+  for (const m of k.machines.values()) m.keeps = () => false;
+  const kept = await k.read();
+  await expect(k.set("codex", "--color never", [{ name: "SHOP_REGION", sealed: k.sealed("marked-value-two") }])).rejects.toThrow("No machine kept the value of SHOP_REGION, so nothing was saved.");
+  await expect(k.set("codex", "", [{ name: "OTHER", sealed: k.sealed() }])).rejects.toThrow("No machine kept the value of OTHER");
+  expect(await k.read()).toEqual(kept);
+  expect(values(k, "codex", "SHOP_REGION")).toEqual([SECRET, SECRET]);
+
+  // One of three lands on neither: the new one beside it goes, and the changed one is known where it is.
+  for (const m of k.machines.values()) m.keeps = (name) => name !== "OTHER";
+  await expect(k.set("codex", "", [{ name: "NEW", sealed: k.sealed() }, { name: "SHOP_REGION", sealed: k.sealed("marked-value-two") }, { name: "OTHER", sealed: k.sealed() }])).rejects.toThrow("OTHER");
+  expect(values(k, "codex", "NEW")).toEqual([undefined, undefined]);
+  expect((await k.of("codex")).variables).toEqual([{ name: "SHOP_REGION" }]);
+  expect(await k.session("lab-b")).toMatchObject({ flags: [["--search"]], variables: [["SHOP_REGION", "marked-value-two"]] });
+
+  // One machine is enough; the other, which has an older value, forgets it.
+  k.machines.get("lab-b")!.keeps = () => false;
+  expect((await k.set("codex", "--color never", [{ name: "SHOP_REGION", sealed: k.sealed("marked-value-three") }])).next).toMatch(/lab-b: .*the disk is full/);
+  expect(values(k, "codex", "SHOP_REGION")).toEqual(["marked-value-three", undefined]);
 });
 
 test("no machine online, or none that can: it says so and saves nothing", async () => {

@@ -9,10 +9,10 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolOptions, ToolOptionsCall, ToolOptionsStart } from "../../shared/tool_options.ts";
-import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool, type ToolFlag, variableProblem } from "../../shared/tool_options.ts";
+import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool, secretValue, type ToolFlag, variableProblem } from "../../shared/tool_options.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
-import { launchOf, maskedOf, programOf, type Start, startOnce, type Variables } from "../runner/tool_start.ts";
+import { launchOf, programOf, type Start, startOnce, type Variables } from "../runner/tool_start.ts";
 import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
 import { type Env, nowIso } from "../util.ts";
 import { applySecret, opened, readSecret } from "./accounts.ts";
@@ -211,11 +211,11 @@ export async function tryToolOptions(
   return {};
 }
 
-/** Keeps in the session's folder the values its tool started with, which are masked in all it says; the file goes with
- * the last of them. */
+/** Keeps in the session's folder the secret values its tool started with, which are masked in all it reads and says; the
+ * file goes with the last of them. */
 export function keepSessionVariables(dir: string, variables: Variables): void {
   const file = join(dir, SESSION_FILE);
-  const masked = maskedOf(variables);
+  const masked = variables.filter(([name, value]) => secretValue(name, value));
   if (masked.length === 0) rmSync(file, { force: true });
   else writeAtomic(file, JSON.stringify(masked));
 }

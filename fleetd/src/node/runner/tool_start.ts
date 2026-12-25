@@ -27,6 +27,8 @@ export type Start = (tool: CodingToolId, program: string, env: Env, flags: reado
 
 const START_WAIT_MS = 30_000;
 const SAID_MAX = 300;
+/** How much of what a tool printed is read for why it stopped: more than the longest value on a line of its own. */
+const PRINTED_MAX = 16_000;
 const ID = 1;
 const CLIENT = { name: "fleetd", version: VERSION };
 const ACP = { jsonrpc: "2.0", id: ID, method: "initialize", params: { protocolVersion: 1, clientInfo: CLIENT, clientCapabilities: {} } };
@@ -92,11 +94,15 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/gu;
 const HELP = /^(?:-{1,2}[A-Za-z?]|(?:options|flags|usage|commands|arguments|positionals)\b.*:)|\[(?:boolean|string|number|array|choices|default)\b/iu;
 const WHY = /\b(?:error|unknown|unexpected|unrecogni[sz]ed|invalid|not defined|cannot|can't|fail(?:ed|ure)?|panic\w*)\b/iu;
 
+const WARNS = /^\W*(?:\d\S*\s+)?\W*warn(?:ing)?\b/iu;
+
 /** The line of what a tool printed that says why it stopped. */
 export function whyOf(printed: string): string | undefined {
   const lines = printed.replace(ANSI, "").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("{"));
   const said = lines.filter((l) => !HELP.test(l));
-  const line = said.find((l) => WHY.test(l)) ?? (said.length < lines.length ? "It printed its help and stopped, as it does for a flag it doesn't know" : said.at(-1));
+  // A warning is no reason to stop, whatever words it has: Codex prints one at each start in a temporary folder.
+  const told = said.filter((l) => !WARNS.test(l));
+  const line = told.find((l) => WHY.test(l)) ?? (said.length < lines.length ? "It printed its help and stopped, as it does for a flag it doesn't know" : (told.at(-1) ?? said.at(-1)));
   return line === undefined ? undefined : line.length > SAID_MAX ? `${line.slice(0, SAID_MAX)}…` : line;
 }
 
@@ -107,6 +113,9 @@ export const startOnce: Start = async (tool, program, env, flags, variables) => 
   writeFileSync(join(dir, "mcp.json"), '{"mcpServers":{}}\n', { mode: 0o600 });
   writeFileSync(join(dir, "home", "models.json"), "{}\n", { mode: 0o600 });
   const launch = launchOf(tool, dir, { ...env, ...Object.fromEntries(variables) });
+  const masker = new Masker(maskedOf(variables));
+  // Hidden before it is cut to its last lines and to one of them: half a value is no longer known as one.
+  const why = (printed: string) => whyOf(masker.text(printed.length < PRINTED_MAX ? printed : printed.slice(printed.indexOf("\n") + 1)));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let proc: ReturnType<typeof spawnGroup> | undefined;
   try {
@@ -114,7 +123,7 @@ export const startOnce: Start = async (tool, program, env, flags, variables) => 
     let [out, err] = ["", ""];
     const errors = (async () => {
       const text = new TextDecoder();
-      for await (const piece of started.stderr) err = (err + text.decode(piece, { stream: true })).slice(-8000);
+      for await (const piece of started.stderr) err = (err + text.decode(piece, { stream: true })).slice(-PRINTED_MAX);
     })().catch(() => {});
     const answer = (async (): Promise<true | string> => {
       let buf = "";
@@ -126,12 +135,12 @@ export const startOnce: Start = async (tool, program, env, flags, variables) => 
         for (const line of lines) {
           const said = answered(line);
           if (said !== undefined) return said;
-          out = `${out}${line}\n`.slice(-8000);
+          out = `${out}${line}\n`.slice(-PRINTED_MAX);
         }
       }
       out += buf;
       await errors;
-      return whyOf(err) ?? whyOf(out) ?? "It stopped without a word";
+      return why(err) ?? why(out) ?? "It stopped without a word";
     })();
     try {
       started.stdin.write(`${JSON.stringify(ASK[tool])}\n`);
@@ -143,9 +152,9 @@ export const startOnce: Start = async (tool, program, env, flags, variables) => 
       timer = setTimeout(() => done(`It didn't start within ${START_WAIT_MS / 1000} seconds`), START_WAIT_MS);
     });
     const said = await Promise.race([answer, late]);
-    return said === true ? undefined : new Masker(maskedOf(variables)).text(said);
+    return said === true ? undefined : masker.text(said);
   } catch (error) {
-    return new Masker(maskedOf(variables)).text((error as Error).message);
+    return masker.text((error as Error).message);
   } finally {
     clearTimeout(timer);
     proc?.kill();
@@ -154,5 +163,6 @@ export const startOnce: Start = async (tool, program, env, flags, variables) => 
   }
 };
 
-/** The variables whose values are hidden wherever they show: all but ordinary words and numbers. */
+/** The variables whose values are hidden in what a failed start said, which people alone read: all but ordinary words and
+ * numbers. */
 export const maskedOf = (variables: Variables): Variables => variables.filter(([, value]) => !plainValue(value));
