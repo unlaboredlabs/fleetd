@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, setSystemTime } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,6 +152,7 @@ describe("personal_computer macOS screen actions parsing", () => {
     expect(axMsg).toContain("Accessibility permission");
     expect(axMsg).toContain("MacBook Pro");
     expect(axMsg).toContain("System Settings");
+    expect(axMsg).toContain("Device Control and Data Access");
 
     const srMsg = pcMissingPermissionMessage("MacBook Pro", ["screen_recording"]);
     expect(srMsg).toContain("Screen Recording permission");
@@ -556,12 +557,67 @@ test("Stop of a held button lets go of it and leaves every other bot's work and 
     finishShot({ ok: true });
     await shot;
 
+    // The next one says it was stopped, and holds nothing.
+    await hold("told");
     await hold("hold2");
     // The workspace passes the same Stop on, later.
     await client.stopWork("hold1");
     expect(shown()).toEqual([`Build ${build}`, "Editor hold2"]);
     expect(transport.releasedCalls).toBe(1);
   } finally {
+    await client.shutdown();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the person's Stop of a key held between two actions is told to that bot with its next one, once", async () => {
+  let slow = false;
+  const transport = new StubTransport((req) => (slow ? new Promise(() => {}) : Promise.resolve({ ok: true, held: req.cmd === "input" })));
+  const home = mkdtempSync(join(tmpdir(), "fleetd-mac-told-"));
+  const client = new PersonalComputerClient(
+    { hubUrl: "http://127.0.0.1:1", computerId: "pc_1", name: "devbox", platform: "macos", dataDir: home, privateKeyB64: "", pubKey: "", parentPid: process.pid },
+    { macScreen: new MacScreenController({ platform: "macos", computerName: "devbox", transport }), homeDir: home },
+  );
+  const inside = client as unknown as { handleFrame(frame: PcHubFrame): void; send(frame: object): boolean; activeRuns: Map<string, { done: Promise<void> }> };
+  const told = new Map<string, boolean>();
+  inside.send = (frame) => {
+    const reply = frame as { runId: string; stoppedByPerson?: boolean };
+    told.set(reply.runId, reply.stoppedByPerson === true);
+    return true;
+  };
+  const call = async (runId: string, botTitle: string, hold = false) => {
+    inside.handleFrame(
+      hold
+        ? { t: "pc_screen_input", id: runId, runId, botTitle, inputKind: "key_down", key: "shift" }
+        : { t: "pc_screen_tree", id: runId, runId, botTitle, app: "TextEdit" },
+    );
+    await inside.activeRuns.get(runId)?.done;
+    return told.get(runId);
+  };
+  try {
+    expect(await call("hold1", "Editor", true)).toBe(false);
+    await client.stopWork("hold1", true);
+    expect([await call("other", "Watcher"), await call("next", "Editor"), await call("after", "Editor")]).toEqual([false, true, false]);
+    // The workspace's own Stop, or one long ago, is not.
+    await call("hold2", "Editor", true);
+    await client.stopWork(undefined, false);
+    expect(await call("next2", "Editor")).toBe(false);
+    await call("hold3", "Editor", true);
+    await client.stopWork(undefined, true);
+    setSystemTime(Date.now() + 60_000);
+    expect(await call("next3", "Editor")).toBe(false);
+    // One that was looking at the screen hears it from that look. Another bot's action tells it nothing.
+    for (const [bot, running, next] of [["Editor", "look", false], ["Watcher", "click", true]] as const) {
+      await call(`hold-${running}`, "Editor", true);
+      slow = true;
+      const stopped = running === "look" ? call(running, bot) : call(running, bot, true);
+      await client.stopWork(undefined, true);
+      expect(await stopped).toBe(true);
+      slow = false;
+      expect(await call(`next-${running}`, "Editor")).toBe(next);
+    }
+  } finally {
+    setSystemTime();
     await client.shutdown();
     rmSync(home, { recursive: true, force: true });
   }

@@ -391,6 +391,19 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     expect(document.body.textContent).toContain("Studio Bot asked to see your screen");
   });
 
+  it("names a missing permission as this macOS's System Settings does", async () => {
+    createMockPersonalComputer({ hub: "h1", status: { kind: "idle" }, computerName: "devbox" }, "darwin", "desktop", {
+      supported: true,
+      accessibility: false,
+      screenRecording: true,
+      macOS: 27,
+    });
+    await renderGeneral();
+    expect(document.querySelector("[data-personal-computer-mac-permissions]")?.textContent).toContain(
+      "Device Control and Data Access is needed before bots can use apps.",
+    );
+  });
+
   it("drops the missing-permission line in open Settings once the walkthrough a bot's ask opened has it granted", async () => {
     const status = { supported: true, accessibility: false, screenRecording: true };
     const { emitPermissionNeeded } = createMockPersonalComputer({ hub: "h1", status: { kind: "idle" }, computerName: "devbox" }, "darwin");

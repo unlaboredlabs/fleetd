@@ -730,6 +730,26 @@ describe("a process that carries no mark in its environment", () => {
     expect(await third.stop()).toMatchObject({ sure: true });
   }, 15_000);
 
+  test.skipIf(process.platform !== "linux")("on a Mac, Stop of the only command left ends what may be an ended one's before it, and warns of nothing", async () => {
+    const { client, root, results, warned, start } = testClient();
+    const { rows, row } = onMac();
+    const left = sleeper();
+    const first = start("Alpha", "until [ -e go ]; do sleep 0.05; done");
+    await Bun.sleep(100);
+    rows.push(row(30, 1_000_030, process.pid, 1020));
+    const second = start("Beta", "touch ready; exec sleep 60");
+    await waitFor(() => existsSync(join(root, "ready")), 6000, "the second command");
+    rows.push(row(60, left, 1, 1055));
+    writeFileSync(join(root, "go"), "");
+    await waitFor(() => results.has(first), 6000, "the first command to end");
+    expect(runs(left)).toBe(true);
+    const stopping = client.stopWork(second, true);
+    await waitFor(() => !runs(left), 1000, "what was left to end");
+    rows.pop();
+    await stopping;
+    expect(warned).toEqual([]);
+  }, 15_000);
+
   /** Starts a command whose shell gets half a second before the run looks at its output, as on a busy computer. */
   const runOnBusyComputer = (command: string, homeDir: string, timeoutSec = 60) => {
     const realSpawn = childProcess.spawn;
