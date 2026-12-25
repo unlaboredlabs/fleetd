@@ -13,3 +13,6 @@ impl Part for State {}
 pub fn view(_: &App, cx: &mut Cx<App>) -> El {
     super::missing(cx, "Getting started")
 }
+
+/// New bot has looked through the computer's folders.
+pub(crate) fn found(_: &mut App) {}

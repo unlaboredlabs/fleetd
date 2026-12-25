@@ -22,6 +22,8 @@ use crate::wire::Shape;
 
 pub mod alerts;
 pub mod approvals;
+pub mod dropped;
+pub mod repo;
 pub mod shown;
 #[cfg(test)]
 pub mod trial;
