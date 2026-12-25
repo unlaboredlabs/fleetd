@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { invalidateArtifacts, peekArtifact, readArtifact, touchesArtifacts } from "./api";
-import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, FENCE, first, linkOf, loadsOnly } from "./model";
+import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, first, linkOf, loadsOnly, rowLine } from "./model";
 
 
 
@@ -22,6 +22,9 @@ describe("an HTML artifact on the phone", () => {
     expect(loadsOnly("about:blank")).toBe(true);
     expect(loadsOnly("about:blank#totals")).toBe(true);
     for (const url of ["https://example.com/", "http://127.0.0.1:4790/", "file:///etc/hosts", "fleetd://pair?x", "data:text/html,x", "javascript:alert(1)", "about:srcdoc"]) expect(loadsOnly(url), url).toBe(false);
+    // Android asks about the still page's own frame too: refused, the report was a blank page. Nothing else gets in.
+    expect(loadsOnly("about:srcdoc", true)).toBe(true);
+    for (const url of ["https://example.com/", "file:///etc/hosts", "fleetd://pair?x"]) expect(loadsOnly(url, true), url).toBe(false);
   });
 
   it("takes WebRTC away, which no CSP stops, and hides its key from the page", () => {
@@ -100,5 +103,14 @@ describe("artifacts cache & event filtering", () => {
     expect(calls).toBe(1);
     invalidateArtifacts(hub as never, p);
     expect(peekArtifact(hub as never, p, "rep")).toBeUndefined();
+  });
+});
+
+describe("a report's line", () => {
+  it("says no file type, nor that the lead made it, which the chat is with anyway", () => {
+    const report = { name: "week", title: "Week 52", format: "html", version: 1, by: "Lead", at: "2026-12-24T10:00:00.000Z" } as const;
+    expect(rowLine(report as never, "10:00")).toBe("10:00");
+    expect(rowLine({ ...report, version: 2, by: "Fix the totals" } as never, "10:00")).toBe("10:00, Version 2, Fix the totals");
+    expect(cardLine(report as never)).toBe("Report");
   });
 });

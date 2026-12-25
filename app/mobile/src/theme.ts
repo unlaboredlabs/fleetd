@@ -53,7 +53,7 @@ export interface Palette {
   readonly success: string;
   /** Avatars' colors, picked by name. */
   readonly tints: readonly string[];
-  /** Floating chrome where there is no glass (Android): the bar's material, nearly opaque. */
+  /** Floating chrome where there is no glass (Android): solid, as nothing there blurs the words behind it. */
   readonly chrome: string;
   /** A muted chat's count: systemGray2, a step quieter than the accent. */
   readonly muted: string;
@@ -95,7 +95,7 @@ const light: Palette = {
   warningSoft: "rgba(255,149,0,0.12)",
   success: "#34C759",
   tints: ["#007AFF", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7", "#5856D6", "#A2845E", "#00C7BE", "#FF3B30"],
-  chrome: "rgba(250,250,251,0.94)",
+  chrome: "#FAFAFB",
   muted: "#ABB0B7",
   thread: "#FFFFFF",
   lifted: "#E9EBEE",
@@ -131,7 +131,7 @@ const dark: Palette = {
   warningSoft: "rgba(255,159,10,0.18)",
   success: "#30D158",
   tints: ["#0A84FF", "#30D158", "#FF9F0A", "#BF5AF2", "#FF375F", "#40C8E0", "#5E5CE6", "#AC8E68", "#66D4CF", "#FF453A"],
-  chrome: "rgba(18,19,22,0.94)",
+  chrome: "#121316",
   muted: "#5F646C",
   thread: "#000000",
   lifted: "#2A2C31",

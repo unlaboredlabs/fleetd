@@ -60,17 +60,18 @@ export const topEdgeFade = (ground: string, barHeight: number, statusInset: numb
 };
 
 /**
- * Bottom edge fade under the floating composer: mirrors the top side-strip curve, easing from 0
- * just above the composer down to a soft veil at the bottom edge / home indicator.
+ * Bottom edge fade under the floating composer: easing from 0 just above the composer to the ground's own colour
+ * from its middle down, so no words of the chat show beside or below the message box.
  */
 export const bottomEdgeFade = (ground: string, composerHeight: number, tail = BOTTOM_EDGE_TAIL): EdgeFade => {
   const height = Math.max(1, composerHeight + tail);
   const stops: ReadonlyArray<readonly [number, number]> = [
     [0, 0],
-    [0.14, 0.04],
-    [0.36, 0.2],
-    [0.68, 0.58],
-    [1, 0.9],
+    [0.14, 0.08],
+    [0.32, 0.5],
+    [0.5, 0.94],
+    [0.6, 1],
+    [1, 1],
   ];
   return buildFade(ground, height, stops);
 };

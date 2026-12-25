@@ -78,7 +78,10 @@ export function ListRow({
   const plain = useContext(Plain);
   const titleColor = off ? t.tertiary : destructive ? t.danger : t.label;
   // At the accessibility text sizes the value goes under the title, as iOS Settings does, rather than be cut short.
-  const stacked = useWindowDimensions().fontScale >= 1.35 && value !== undefined && detail === undefined;
+  const large = useWindowDimensions().fontScale >= 1.35;
+  const stacked = large && value !== undefined && detail === undefined;
+  // Nor is its title: it goes on to as many lines as it needs.
+  const titleLines = large ? undefined : 1;
   const body = (pressed: boolean) => (
     <View style={[styles.row, plain && styles.plainRow, pressed && { backgroundColor: t.fillQuiet }]}>
       {icon === undefined && mark === undefined ? null : (
@@ -92,12 +95,12 @@ export function ListRow({
           </Text>
         </View>
       ) : detail === undefined ? (
-        <Text style={[type.body, value === undefined ? styles.grow : styles.title, { color: titleColor }]} numberOfLines={1}>
+        <Text style={[type.body, value === undefined ? styles.grow : styles.title, { color: titleColor }]} numberOfLines={titleLines}>
           {title}
         </Text>
       ) : (
         <View style={styles.grow}>
-          <Text style={[type.body, { color: titleColor }]} numberOfLines={1}>
+          <Text style={[type.body, { color: titleColor }]} numberOfLines={titleLines}>
             {title}
           </Text>
           <Text numberOfLines={status ? 1 : undefined} style={[type.subhead, { color: status ? t.quiet : t.secondary }]}>{detail}</Text>

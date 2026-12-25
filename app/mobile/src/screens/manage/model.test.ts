@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
 import { agentStatus, failedReason } from "../agent/model";
-import { createRefusal, deleteConfirmed, deleteWords, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
+import { createRefusal, deleteConfirmed, deleteWords, figuresOf, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -134,6 +134,14 @@ describe("glanceOf", () => {
     const prs = [merged(local(20, 1)), merged(local(14, 12)), merged(local(13, 12))];
     const orders = [{ state: "open" }, { state: "open" }, { state: "closed" }] as OrderCard[];
     expect(glanceOf(agents, prs, orders, now)).toEqual({ working: 2, merged: 2, orders: 2 });
+  });
+
+  it("shows numbers only once there is something to count", () => {
+    expect(figuresOf({ merged: 0, orders: 0 })).toEqual([]);
+    expect(figuresOf({ merged: 3, orders: 1 })).toEqual([
+      { key: "merged", value: 3, label: "Merged this week" },
+      { key: "orders", value: 1, label: "Order open" },
+    ]);
   });
 });
 

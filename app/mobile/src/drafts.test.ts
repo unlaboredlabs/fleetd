@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPIRED, UPLOAD_KEPT_MS, emptyDraft, expired, kept, parseDrafts, settled, type Draft, type DraftFile } from "./drafts";
+import { EXPIRED, UPLOAD_KEPT_MS, emptyDraft, expired, kept, parseDrafts, sendSlot, settled, type Draft, type DraftFile } from "./drafts";
 
 const ref = (id: number) => ({ attachmentId: `a${String(id)}`, name: `photo-${String(id)}.jpg`, mime: "image/jpeg", bytes: 10 }) as NonNullable<DraftFile["ref"]>;
 const NOW = Date.UTC(2026, 10, 7, 9);
@@ -8,6 +8,15 @@ const photo = (id: number, extra: { error?: string; uploadedAt?: number } = {}):
 /** Picked, still on its way to the hub. */
 const uploading = (id: number): DraftFile => ({ id, name: `photo-${String(id)}.jpg`, image: `file:///p${String(id)}.jpg`, progress: 0.4 });
 const reply = { id: "m7", part: 0, who: "Ada", quote: "Deploy it now?" };
+
+describe("sendSlot", () => {
+  it("never puts Stop under a second tap on Send, and has it there a moment later", () => {
+    expect(sendSlot({ ...emptyDraft, text: "Go" }, true, true)).toBe("send");
+    expect(sendSlot(emptyDraft, true, true)).toBe("none");
+    expect(sendSlot(emptyDraft, true, false)).toBe("stop");
+    expect(sendSlot(emptyDraft, false, false)).toBe("none");
+  });
+});
 
 describe("kept and parseDrafts", () => {
   it("survives a restart with its words, its quote and the files the hub has", () => {

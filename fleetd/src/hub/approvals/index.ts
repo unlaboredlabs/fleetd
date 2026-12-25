@@ -26,7 +26,7 @@ import {
   NodeCommandError,
   type SignInRelay,
 } from "./ports.ts";
-import { base64Bytes, envNameReserved, isFingerprint, parseSecretSink, SEAL_OVERHEAD, secretEnvName } from "./sink.ts";
+import { base64Bytes, envNameReserved, formOrder, isFingerprint, parseSecretSink, SEAL_OVERHEAD, secretEnvName } from "./sink.ts";
 import { type NewRequest, type RequestFilter, RequestStoreError, Requests, settled } from "./store.ts";
 import {
   closedTaskEvidence,
@@ -822,6 +822,27 @@ export class Approvals {
       );
       // A waiting tool prompt hears it was refused.
       if (closed) await answerPrompt(this, closed, undefined);
+    }
+  }
+
+  /** The open forms whose value would go to `order`'s variables: a person may be typing into one, so it stays open for them. */
+  orderForms(project: ProjectRef, order: string): HumanRequest[] {
+    return this.listQuiet({ projectRef: project, kind: "secret", states: ["open"] }).filter((r) => formOrder(r) === order);
+  }
+
+  /** What an order takes with it as it ends: its commands on linked computers, and the forms for its variables. */
+  closeEnded(project: ProjectRef, order: string): Promise<void> {
+    return this.closeOpen(project, order, ORDER_CLOSED, (r) => !!r.taskGated || formOrder(r) === order);
+  }
+
+  /**
+   * Withdraws the forms left open by an order that has ended (`open` says which haven't): what is typed there can't be
+   * saved, and its bot would wait on the person for good. For the orders that ended before `closeEnded` did it.
+   */
+  async closeDeadForms(open: (order: string) => boolean): Promise<void> {
+    for (const r of this.listQuiet({ kind: "secret", states: ["open"] })) {
+      const order = formOrder(r);
+      if (order !== undefined && !open(order)) await this.closeOpen(projectOf(r), undefined, ORDER_CLOSED, (other) => other.requestId === r.requestId);
     }
   }
 
