@@ -98,6 +98,23 @@ type ActiveFileOp = {
 
 const WS_OPEN = 1;
 
+/** Runs a command once `before` is over, unless it was stopped by then. */
+function runAfter(before: Promise<unknown>, run: () => RunningPersonalCommand): RunningPersonalCommand {
+  let stopped = false;
+  let running: RunningPersonalCommand | undefined;
+  return {
+    promise: before.then(() => {
+      if (stopped) return { stdout: "", stderr: "", exitCode: null, timedOut: false, truncated: false };
+      running = run();
+      return running.promise;
+    }),
+    stop: async (byPerson) => {
+      stopped = true;
+      return running?.stop(byPerson) ?? { found: false, sure: true };
+    },
+  };
+}
+
 function attachSocketListeners(
   ws: PcWebSocketLike,
   handlers: {
@@ -173,6 +190,8 @@ export class PersonalComputerClient {
   private readonly activeFileOps = new Map<string, ActiveFileOp>();
   private readonly stoppedFetches = new Map<string, { byPerson: boolean }>();
   private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
+  /** Every Stop of everything so far, settled once their sweeps are over. */
+  private sweeps: Promise<unknown> = Promise.resolve();
   private readonly clientId: string;
   private macScreen: MacScreenController | undefined;
   /** The key or button a bot holds down between actions, under the id of the action that began it. */
@@ -241,9 +260,9 @@ export class PersonalComputerClient {
       stoppedFileOp = true;
     }
     // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
-    // A command that begins meanwhile goes on.
-    const newer = () => [...this.activeRuns.keys()].filter((id) => !targets.some((run) => run.runId === id));
-    const sweep = runId === undefined ? killClientRuns(this.clientId, newer).catch(() => undefined) : undefined;
+    // A command accepted meanwhile starts after it, as it could not always be told from what must end.
+    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
+    this.sweeps = Promise.all([this.sweeps, sweep]);
     const unsure: ActiveRun[] = [];
     await Promise.all(
       targets.map(async (run) => {
@@ -579,14 +598,16 @@ export class PersonalComputerClient {
       case "pc_run": {
         const startedAt = new Date().toISOString();
         const activeSummary = pcActionSummary("run", frame.command);
-        const running = runPersonalCommand({
-          runId: frame.runId,
-          clientId: this.clientId,
-          command: frame.command,
-          timeoutSec: frame.timeoutSec,
-          ...(frame.cwd !== undefined ? { cwd: frame.cwd } : {}),
-          ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
-        });
+        const running = runAfter(this.sweeps, () =>
+          runPersonalCommand({
+            runId: frame.runId,
+            clientId: this.clientId,
+            command: frame.command,
+            timeoutSec: frame.timeoutSec,
+            ...(frame.cwd !== undefined ? { cwd: frame.cwd } : {}),
+            ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
+          }),
+        );
         const entry: ActiveRun = {
           runId: frame.runId,
           botTitle: frame.botTitle,

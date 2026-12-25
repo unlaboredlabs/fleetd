@@ -95,8 +95,9 @@ in with your own account (members connected only with a pairing code must sign i
 - **Seeing and stopping activity**: while a bot uses this computer, a quiet line appears in the app window and an item
   appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. Clicking
   **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
-  `cron`, `open`) or to a program that was already running (`tmux`, Docker) outlives Stop. When fleetd can't be sure
-  that the rest has ended, a notification and this setting say that something may still be running: on a Mac when a
+  `cron`, `open`) or to a program that was already running (`tmux`, Docker) outlives Stop, without a warning.
+  So can a program that has deliberately cut every tie to its command. When fleetd can't be sure that the rest
+  has ended, a notification and this setting say that something may still be running: on a Mac when a
   background program may belong to another command, on Linux when you have no `systemd` user session, and on both when a
   program runs as another user (`sudo`). The setting keeps saying so until you turn the switch on again or quit fleetd.
   What a bot ran is recorded in the workspace's Activity only, on a self-hosted workspace for 30 days.

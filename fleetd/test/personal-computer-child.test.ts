@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
@@ -496,16 +496,22 @@ describe("a process that carries no mark in its environment", () => {
   }, 15_000);
 
   /** Runs `start` as on a Linux without a systemd user session. */
-  function withoutSystemd<T>(start: () => T): T {
+  async function withoutSystemd<T>(start: () => T | Promise<T>): Promise<T> {
     const before = process.env.XDG_RUNTIME_DIR;
     process.env.XDG_RUNTIME_DIR = "/nonexistent";
     try {
-      return start();
+      const started = await start();
+      // A client's command starts a moment after it was accepted.
+      await Bun.sleep(0);
+      return started;
     } finally {
       if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
       else process.env.XDG_RUNTIME_DIR = before;
     }
   }
+
+  // Tells what this run of the tests leaves alive from another checkout's.
+  const hiddenTag = crypto.randomUUID();
 
   /** A helper's client without a workspace. `start` runs a command as the workspace asks for it. */
   function testClient() {
@@ -531,7 +537,7 @@ describe("a process that carries no mark in its environment", () => {
     cleanups.push(async () => {
       await client.shutdown();
       // What a test left alive on purpose.
-      Bun.spawnSync(["pkill", "-KILL", "-f", "^/usr/bin/perl -e use POSIX; fork or setsid; sleep 60"]);
+      Bun.spawnSync(["pkill", "-KILL", "-f", `^/usr/bin/perl -e use POSIX; fork or setsid; sleep 60 # ${hiddenTag}`]);
       rmSync(root, { recursive: true, force: true });
     });
     return { client, root, warned, results, start };
@@ -542,10 +548,16 @@ describe("a process that carries no mark in its environment", () => {
     start("Alpha", "trap '' TERM; touch ready; while :; do sleep 1; done");
     await waitFor(() => existsSync(join(root, "ready")), 6000, "the command");
     const stopped = client.stopWork(undefined, false);
-    const later = start("Beta", "echo began; sleep 1; echo ended");
-    await stopped;
+    // Nothing tells the later one from the others but that it is the same helper's.
+    const later = await withoutSystemd(async () => {
+      const run = start("Beta", "echo began; exec env -u FLEETD_PC_RUN_ID sleep 1 3>&-");
+      await client.stopWork(start("Gamma", "touch never"), false);
+      await stopped;
+      return run;
+    });
     await waitFor(() => results.has(later), 6000, "the later command");
-    expect(results.get(later)).toMatchObject({ exitCode: 0, stdout: "began\nended\n" });
+    expect(results.get(later)).toMatchObject({ exitCode: 0, stdout: "began\n" });
+    expect(existsSync(join(root, "never"))).toBe(false);
   }, 15_000);
 
   test("the person hears at once of what can't be ended, not when it is over, and once", async () => {
@@ -588,17 +600,25 @@ describe("a process that carries no mark in its environment", () => {
     }, 15_000);
 
     test("Stop isn't certain where nothing keeps a command together", async () => {
-      const { run, pid } = withoutSystemd(cutLoose);
+      const { run, pid } = await withoutSystemd(cutLoose);
       await waitFor(() => runs(pid()), 6000, "the escaped process");
       expect(await run.stop()).toMatchObject({ found: true, sure: false });
     }, 15_000);
 
     // The command itself holds nothing either, so there is nothing to find but its group.
-    const hidden = "exec env -i /usr/bin/perl -e 'use POSIX; fork or setsid; sleep 60' </dev/null >/dev/null 2>&1 3>&-";
+    const hidden = `exec env -i /usr/bin/perl -e 'use POSIX; fork or setsid; sleep 60 # ${hiddenTag}' </dev/null >/dev/null 2>&1 3>&-`;
 
     test("nor where it finds nothing at all", async () => {
       const { client, warned, start } = testClient();
-      withoutSystemd(() => start("Alpha", hidden));
+      await withoutSystemd(() => start("Alpha", hidden));
+      await Bun.sleep(300);
+      await client.stopWork(undefined, true);
+      expect(warned).toEqual(["Alpha"]);
+    }, 15_000);
+
+    test("nor where the command itself writes that it is kept together", async () => {
+      const { client, warned, start } = testClient();
+      await withoutSystemd(() => start("Alpha", `printf scope >&3; ${hidden}`));
       await Bun.sleep(300);
       await client.stopWork(undefined, true);
       expect(warned).toEqual(["Alpha"]);
@@ -607,7 +627,8 @@ describe("a process that carries no mark in its environment", () => {
     test.skipIf(process.platform !== "linux" || !systemd)("nor of one command beside another that is kept together", async () => {
       const { client, warned, start } = testClient();
       start("Alpha", "exec sleep 60");
-      withoutSystemd(() => start("Beta", hidden));
+      await Bun.sleep(0);
+      await withoutSystemd(() => start("Beta", hidden));
       await Bun.sleep(300);
       await client.stopWork(undefined, true);
       expect(warned).toEqual(["Beta"]);
@@ -616,7 +637,7 @@ describe("a process that carries no mark in its environment", () => {
 
   describe("on a Mac, found by what macOS knows", () => {
     const self = { pid: 20, ppid: 10 };
-    const row = (pid: number, ppid: number, startedBy: number, app = 10) => ({ pid, ppid, id: pid, version: 1000 + pid, startedBy, app });
+    const row = (pid: number, ppid: number, startedBy: number, app = 10) => ({ pid, ppid, id: pid, version: 1000 + pid, startedBy, app, path: "" });
     // The app is 10 and its helper 20. One command's shell is 30, another's 50.
     const rows = [row(1, 0, 0, 1), row(10, 1, 1001), row(15, 1, 1010), row(20, 10, 1010), row(30, 20, 1020), row(50, 20, 1020)];
     const orphan = row(40, 1, 1035);
@@ -644,12 +665,12 @@ describe("a process that carries no mark in its environment", () => {
     });
   });
 
-  test.skipIf(process.platform !== "linux")("on a Mac, Stop leaves alone what an ended command beside it may have left", async () => {
-    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-mac-"));
-    // Stands in for the app's addon, over a made-up list.
-    const row = (id: number, pid: number, ppid: number, startedBy: number): MacProcess => ({ pid, ppid, id, version: 1000 + id, startedBy, app: process.pid });
+  /** Makes this look like the app on a Mac: its folder of resources, and the made-up `rows` its addon lists. */
+  function onMac(): { root: string; rows: MacProcess[]; row: (id: number, pid: number, ppid: number, startedBy: number, path?: string) => MacProcess } {
+    const root = join(mkdtempSync(join(tmpdir(), "fleetd-pc-mac-")), "Resources");
+    const row = (id: number, pid: number, ppid: number, startedBy: number, path = ""): MacProcess => ({ pid, ppid, id, version: 1000 + id, startedBy, app: process.pid, path });
     const rows = [row(1, 1, 0, 0), row(20, process.pid, 1, 1001)];
-    mkdirSync(join(root, "macProcesses.node"));
+    mkdirSync(join(root, "macProcesses.node"), { recursive: true });
     writeFileSync(join(root, "macProcesses.node", "index.js"), "module.exports = { list: () => globalThis.macRows };");
     const app = { platform: Object.getOwnPropertyDescriptor(process, "platform")!, tmp: process.env.TMPDIR };
     // So that Linux's ps takes a Mac's options.
@@ -658,29 +679,50 @@ describe("a process that carries no mark in its environment", () => {
     Object.defineProperty(process, "platform", { ...app.platform, value: "darwin" });
     Object.assign(process, { resourcesPath: root });
     process.env.TMPDIR = root;
-    const left = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
     cleanups.push(() => {
       Object.defineProperty(process, "platform", app.platform);
       if (app.tmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = app.tmp;
       delete process.env.PS_PERSONALITY;
-      left.kill("SIGKILL");
-      rmSync(root, { recursive: true, force: true });
+      rmSync(dirname(root), { recursive: true, force: true });
     });
+    return { root, rows, row };
+  }
+
+  /** A program that no command here started, for a made-up row. */
+  function sleeper(): number {
+    const child = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
+    cleanups.push(() => void child.kill("SIGKILL"));
+    return child.pid!;
+  }
+
+  test.skipIf(process.platform !== "linux")("on a Mac, Stop spares the app's own crash reporter, but not a command's program with that name", async () => {
+    const { root, rows, row } = onMac();
+    const run = runPersonalCommand({ runId: crypto.randomUUID(), command: "sleep 60", timeoutSec: 60, homeDir: root });
+    const [own, commands] = [sleeper(), sleeper()];
+    rows.push(row(40, own, 1, 1035, join(dirname(root), "Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler")));
+    rows.push(row(41, commands, 1, 1036, "/tmp/chrome_crashpad_handler"));
+    await run.stop();
+    expect([runs(own), runs(commands)]).toEqual([true, false]);
+  }, 15_000);
+
+  test.skipIf(process.platform !== "linux")("on a Mac, Stop leaves alone what an ended command beside it may have left", async () => {
+    const { root, rows, row } = onMac();
+    const left = sleeper();
     const start = (clientId: string, command: string) => runPersonalCommand({ runId: crypto.randomUUID(), clientId, command, timeoutSec: 60, homeDir: root });
     const marks = () => readdirSync(root).filter((name) => name.startsWith("fleetd-pc-")).length;
 
     const first = start("one", "sleep 60");
     rows.push(row(30, 1_000_030, process.pid, 1020));
     const second = start("two", "until [ -e go ]; do sleep 0.05; done");
-    rows.push(row(60, left.pid!, 1, 1055));
+    rows.push(row(60, left, 1, 1055));
     writeFileSync(join(root, "go"), "");
     await second.promise;
     // Nor does turning the second one's workspace off change whose it may be.
     expect(await killClientRuns("two")).toMatchObject({ sure: false, unclear: true });
     expect(await first.stop()).toMatchObject({ sure: false, unclear: true });
     await first.promise;
-    expect(runs(left.pid!)).toBe(true);
+    expect(runs(left)).toBe(true);
     // Once it is gone, what was kept of the two is dropped, and a later Stop is certain.
     rows.pop();
     const third = start("one", "sleep 60");

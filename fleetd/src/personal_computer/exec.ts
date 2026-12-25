@@ -125,6 +125,8 @@ const runName = (runId: string, clientId = "") => `${MARK_PREFIX}${markPart(clie
 // which nothing it starts can leave by itself: that finds even what cut every other tie, and the mark file says so. Where
 // there is no such systemd the command runs without. bash where there is one: dash drops exported functions.
 const IN_SCOPE = "scope";
+/** The scopes a process was seen in: the command can write to its mark file too. */
+const scopesSeen = new Set<string>();
 function waitThenRun(name: string, shell: string, args: string[]): [string, string[]] {
   const bash = ["/bin/bash", "/usr/bin/bash"].find(isExecutable);
   const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
@@ -211,12 +213,18 @@ export type MacProcess = {
   startedBy: number;
   /** The app macOS holds responsible for it, whatever it has cut. */
   app: number;
+  path: string;
 };
+
+const CRASH_REPORTER = "Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler";
 
 function macProcesses(): MacProcess[] {
   try {
     const { resourcesPath = "" } = process as { resourcesPath?: string };
-    return (createRequire(import.meta.url)(join(resourcesPath, "macProcesses.node")) as { list(): MacProcess[] }).list();
+    const all = (createRequire(import.meta.url)(join(resourcesPath, "macProcesses.node")) as { list(): MacProcess[] }).list();
+    // The app's own crash reporter cuts its ties too, as any Chromium's does. It ends with what it watches.
+    const crashReporter = join(realpathSync(resourcesPath), "..", CRASH_REPORTER);
+    return all.filter((p) => p.path !== crashReporter);
   } catch {
     return [];
   }
@@ -281,9 +289,9 @@ type Found = {
 
 /**
  * Finds every live PID carrying `<key>=<value>` in its environment, or holding its mark file or `outputs` (even processes
- * that called `setsid()` or double-forked), but nothing of the runs `except`.
+ * that called `setsid()` or double-forked).
  */
-function findTaggedPids(key: string, value: string, outputs?: Outputs, except: string[] = []): Found {
+function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
   const needle = `${key}=${value}`;
   const found = new Set<number>();
   const self = process.pid;
@@ -296,14 +304,12 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs, except: s
   // What the found ones started themselves: node closes fd 3 for its children. The set grows while it is walked.
   const withChildren = (sawAll: boolean, unclear = false): Found => {
     for (const pid of found) childrenOf.get(pid)?.forEach(add);
-    for (const runId of except) findRunPids(runId).forEach((pid) => found.delete(pid));
     return { pids: [...found], sawAll, unclear };
   };
 
-  const marks = markFiles(value).filter((file) => !except.some((runId) => file.includes(markPart(runId))));
+  const marks = markFiles(value);
   if (process.platform === "linux") {
     const part = markPart(value);
-    const inScopes = marks.length > 0 && marks.every((file) => readMark(file) === IN_SCOPE);
     let entries: string[] = [];
     try {
       entries = readdirSync("/proc");
@@ -322,6 +328,7 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs, except: s
         const scope = readFileSync(`/proc/${pid}/cgroup`, "utf8").split(`/${MARK_PREFIX}`)[1];
         if (scope?.includes(part)) {
           add(pid);
+          scopesSeen.add(MARK_PREFIX + scope.split(".scope")[0]);
           continue;
         }
         // Not readable for another user's.
@@ -331,7 +338,7 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs, except: s
         // Process exited or owned by another user.
       }
     }
-    return withChildren(inScopes);
+    return withChildren(marks.length > 0 && marks.every((file) => readMark(file) === IN_SCOPE && scopesSeen.has(basename(file))));
   }
 
   if (process.platform === "darwin") {
@@ -486,13 +493,11 @@ export function killRunTree(rootPid: number | undefined, runId: string, outputs?
 /**
  * Terminates any remaining live processes carrying `FLEETD_PC_CLIENT_ID=<clientId>`.
  * Used by switch-off, app quit and after a crashed helper to sweep anything left behind with this client's tag.
- * `newer` gives the runs that began after it was called: those go on.
  */
-export async function killClientRuns(clientId: string, newer: () => string[] = () => []): Promise<Ended> {
-  const ended = await endAll(() => findTaggedPids(PC_CLIENT_ENV_KEY, clientId, undefined, newer()));
+export async function killClientRuns(clientId: string): Promise<Ended> {
+  const ended = await endAll(() => findTaggedPids(PC_CLIENT_ENV_KEY, clientId));
   // A crashed helper's would make later commands look like they ran beside its own.
-  const going = newer().map(markPart);
-  dropMarks(markFiles(clientId).filter((file) => !going.some((part) => file.includes(part))), ended.unclear);
+  dropMarks(markFiles(clientId), ended.unclear);
   return ended;
 }
 

@@ -7,7 +7,6 @@
 #include <node_api.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 
 // From Apple's open xnu source (bsd/sys/proc_info.h); the SDK leaves them out.
 #define PID_UNIQUE_IDENTIFIER_INFO 17
@@ -40,9 +39,9 @@ static napi_value list(napi_env env, napi_callback_info info) {
     struct proc_bsdshortinfo process = {0};
     if (proc_pidinfo(pids[i], PID_UNIQUE_IDENTIFIER_INFO, 0, &unique, sizeof unique) != sizeof unique) continue;
     if (proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &process, sizeof process) != sizeof process) continue;
-    // The app's own crash reporter cuts its ties too, as any Chromium's does. It ends with what it watches.
-    if (strncmp(process.pbsi_comm, "chrome_crashpad", 15) == 0) continue;
-    napi_value row = NULL;
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "";
+    proc_pidpath(pids[i], path, sizeof path);
+    napi_value row = NULL, pathValue = NULL;
     napi_create_object(env, &row);
     set(env, row, "pid", pids[i]);
     set(env, row, "ppid", process.pbsi_ppid);
@@ -50,6 +49,8 @@ static napi_value list(napi_env env, napi_callback_info info) {
     set(env, row, "version", unique.version);
     set(env, row, "startedBy", unique.original_parent_version);
     set(env, row, "app", responsibleFor(pids[i]));
+    napi_create_string_utf8(env, path, NAPI_AUTO_LENGTH, &pathValue);
+    napi_set_named_property(env, row, "path", pathValue);
     napi_set_element(env, rows, at++, row);
   }
   free(pids);
