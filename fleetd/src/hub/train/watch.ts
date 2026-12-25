@@ -480,7 +480,9 @@ async function cutOff(t: Train, w: Watch, runs: CheckRun[], events: Events, rera
       }
     } catch (error) {
       console.warn(`train: why ${r.name} was cancelled on ${repo}@${sha} not read: ${(error as Error).message}`);
-      if (recent) out.waiting = true;
+      out.waiting = true;
+      // Never told: it counts as cut off with no re-run, so it gets a fix order and no merge is blamed beside it.
+      if (!recent) t.records.putWatchCheck(repo, sha, r.name, r.id, CUT, now);
       continue;
     }
     if (before) {

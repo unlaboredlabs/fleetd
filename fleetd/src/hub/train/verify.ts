@@ -249,14 +249,14 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
 
 /**
  * The job of `w`'s commit whose cut-off at its time limit `check`'s last run may only report: that run ended after the
- * cut-off, and began before the job had finished again.
+ * cut-off, and began before the job had run to its end again (one cancelled again hasn't).
  */
 async function cutOffBefore(t: Train, w: Watch, check: CheckRun): Promise<string | undefined> {
   for (const s of t.records.watchChecks(w.repo, w.sha)) {
     if (s.did !== CUT || s.name === check.name) continue;
     const attempts = (await hostApi(t, w.repo).checkAttempts(w.repo, w.sha, s.name)).sort((a, b) => a.id - b.id);
     const cut = attempts.find((r) => r.id === s.runId);
-    const next = attempts.find((r) => r.id > s.runId);
+    const next = attempts.find((r) => r.id > s.runId && r.conclusion !== "cancelled");
     const before = Date.parse(check.completed_at ?? "") < Date.parse(cut?.completed_at ?? "");
     const after = Date.parse(check.started_at ?? "") >= Date.parse(next?.completed_at ?? "");
     if (!before && !after) return s.name;

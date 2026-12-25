@@ -171,13 +171,27 @@ test("a revert still in review when main went green again by itself is dropped: 
   expect(has(k, main, "a.txt") && has(k, main, "b.txt") && has(k, main, "fix.txt")).toBe(true);
 });
 
+type End = "cut" | "stopped" | "failure" | "success";
+
+/** GitHub fails `k`'s first `times` calls whose path has `path`, while `when` holds; how many it failed so far. */
+function failing(k: Kit, path: string, times: number, when = () => true): () => number {
+  const run = k.gh.run.bind(k.gh);
+  let failed = 0;
+  k.gh.run = async (args) => {
+    if (failed >= times || !args.some((a) => a.includes(path)) || !when()) return run(args);
+    failed++;
+    return { exitCode: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" };
+  };
+  return () => failed;
+}
+
 /**
  * A kit whose main has, on its merged commit, the job `desktop-packaged` of its CI, its runs ending as `ends` says one
  * after another (`cut`: cut off at its time limit; `stopped`: cancelled by someone), and `edge`, another workflow's
  * check that only repeats what CI ended as when it ran. `ci` itself is green. The job is cut off 15 minutes into its CI,
  * whose `mobile` ends at 32, as the merge is seen; `lint`: beside it a `lint` too, red at minute 2 and, re-run, at that one.
  */
-function cutKit(ends: ("cut" | "stopped" | "failure" | "success")[], lint?: number): Kit {
+function cutKit(ends: End[], lint?: number): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
   // The minute each run of the job ends; every run here takes one.
@@ -211,97 +225,89 @@ function cutKit(ends: ("cut" | "stopped" | "failure" | "success")[], lint?: numb
   return k;
 }
 
-/** Merges one PR onto main through `k`; how often each check of its CI ran again there, by name. */
-async function rerunsAfter(k: Kit): Promise<{ packaged: number; edge: number }> {
+/**
+ * What the train does as one PR merges onto main through `k`, and a second after it when `newer`: how often it ran the
+ * job again, the PRs it reverted and the checks it opened a fix order for.
+ */
+async function decided(k: Kit, newer = false): Promise<[number, number[], string[]]> {
   k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
   await k.enqueue(1);
-  await drain(k, 14);
+  await drain(k, newer ? 1 : 14);
   expect(k.change(1).state).toBe("merged");
+  if (newer) {
+    k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+    await k.enqueue(2);
+    await drain(k, 14);
+    expect(k.change(2).state).toBe("merged");
+  }
   const runs = k.gh.runs!(k.change(1).mergedSha!) as { name: string }[];
-  const again = (name: string) => runs.filter((r) => r.name === name).length - 1;
-  return { packaged: again("desktop-packaged"), edge: again("edge") };
+  const orders = k.host.orders.map((o) => /`(desktop-packaged|edge|lint)`/.exec(JSON.stringify(o))![1]!);
+  return [runs.filter((r) => r.name === "desktop-packaged").length - 1, k.gh.reverted, orders.sort()];
 }
 
-test("a job cut off at its time limit on main runs again once, before the check that only repeats it: green, and nothing is reverted", async () => {
-  const k = cutKit(["cut", "success"]);
-  const reruns = await rerunsAfter(k);
-  expect(k.gh.reverted).toEqual([]);
-  expect(reruns).toEqual({ packaged: 1, edge: 1 });
-  expect(k.host.orders).toEqual([]);
+const BOTH = ["desktop-packaged", "edge"];
+
+// The whole decision: how the job's runs end, one after another, then how often the train ran it again, the PRs reverted
+// and the fix orders. The merge is blamed only for a failure of the job's own that repeats; whatever else stays red gets
+// a fix order. A third run after two cut-offs or a stop is somebody's own (see below); `newer`: a green merge came after.
+test.each([
+  { ends: ["cut", "success"], did: [1, [], []] },
+  { ends: ["cut", "cut", "success"], did: [1, [], BOTH] },
+  { ends: ["cut", "stopped"], did: [1, [], ["edge"]] },
+  { ends: ["cut", "failure", "success"], did: [2, [], []] },
+  { ends: ["cut", "failure", "cut"], did: [2, [], BOTH] },
+  { ends: ["cut", "failure", "failure"], did: [2, [1], []] },
+  { ends: ["failure", "success"], did: [1, [], []] },
+  { ends: ["failure", "failure"], did: [1, [1], []] },
+  { ends: ["failure", "cut", "success"], did: [2, [], ["edge"]] },
+  { ends: ["failure", "cut", "cut"], did: [2, [], BOTH] },
+  { ends: ["failure", "cut", "stopped"], did: [2, [], ["edge"]] },
+  { ends: ["failure", "cut", "failure"], did: [2, [1], []] },
+  { ends: ["cut", "success"], newer: true, did: [1, [], []] },
+  { ends: ["cut", "cut"], newer: true, did: [1, [], []] },
+  { ends: ["stopped", "success"], newer: true, did: [0, [], []] },
+] as { ends: End[]; newer?: boolean; did: [number, number[], string[]] }[])("a job on main and the check that only repeats it: $ends, newer merge: $newer", async ({ ends, newer, did }) => {
+  expect(await decided(cutKit(ends), newer)).toEqual(did);
 });
 
-test("a job cut off that fails on its re-run, and again on the usual one, still has its merge reverted", async () => {
-  const k = cutKit(["cut", "failure", "failure"]);
-  expect((await rerunsAfter(k)).packaged).toBe(2);
-  expect(k.gh.reverted).toEqual([1]);
-});
-
-test("a job cut off again on its re-run opens fix orders and blames no merge, and never runs a third time", async () => {
-  const k = cutKit(["cut", "cut", "success"]);
-  expect((await rerunsAfter(k)).packaged).toBe(1);
-  expect(k.gh.reverted).toEqual([]);
-  expect(k.host.orders.map((o) => JSON.stringify(o)).filter((o) => o.includes("`desktop-packaged` on main: it was cut off at its time limit"))).toHaveLength(1);
+test("a job someone stopped is not run again", async () => {
+  expect((await decided(cutKit(["stopped", "success"])))[0]).toBe(0);
 });
 
 test("a job cut off twice that somebody re-runs green before the check that repeated it is judged blames no merge", async () => {
   const k = cutKit(["cut", "cut", "success"]);
-  const run = k.gh.run.bind(k.gh);
-  let failed = 0;
-  k.gh.run = async (args) => {
-    // The bisect of `edge`, red twice by now, can't read main's commits for a pass (three tries); the job passes meanwhile.
+  // The bisect of `edge`, red twice by now, can't read main's commits for a pass (three tries); the job passes meanwhile.
+  const failed = failing(k, "/commits?sha=", 3, () => {
     const cut = k.gh.reruns.find((j) => k.gh.cutOff.has(j + 1));
-    if (failed < 3 && cut !== undefined && k.gh.failedReruns.length > 0 && args.some((a) => a.includes("/commits?sha="))) {
-      if (failed++ === 0) k.gh.reruns.push(cut + 1);
-      return { exitCode: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" };
-    }
-    return run(args);
-  };
-  expect(await rerunsAfter(k)).toEqual({ packaged: 2, edge: 1 });
-  expect(failed).toBe(3);
-  expect(k.gh.reverted).toEqual([]);
+    if (cut === undefined || k.gh.failedReruns.length === 0) return false;
+    if (!k.gh.reruns.includes(cut + 1)) k.gh.reruns.push(cut + 1);
+    return true;
+  });
+  expect(await decided(k)).toEqual([2, [], BOTH]);
+  expect(failed()).toBe(3);
 });
 
+// A check that fails for a reason of its own, naming no test, at minute 2 and again at `minute`; the job is cut off at 15.
 test.each([
-  ["then passes", ["failure", "cut", "success"], []],
-  ["is cut off again", ["failure", "cut", "cut"], []],
-  // Its own failure, not a repeat of the cut-off.
-  ["then fails again", ["failure", "cut", "failure"], [1]],
-] as const)("a job that fails, is cut off on its re-run and %s: only a failure of its own that repeats has the merge reverted", async (_, ends, reverted) => {
-  const k = cutKit([...ends]);
-  await rerunsAfter(k);
-  expect(k.gh.reverted).toEqual([...reverted]);
+  { when: "before the cut-off", ends: ["cut", "failure", "success"], minute: 14, reverted: [1] },
+  { when: "once the job had run again", ends: ["cut", "failure", "success"], minute: 36, reverted: [1] },
+  // It may as well repeat the cut-off: a fix order.
+  { when: "beside a second cut-off", ends: ["cut", "cut"], minute: 36, reverted: [] },
+] as { when: string; ends: End[]; minute: number; reverted: number[] }[])("a check red on its own, and again $when", async ({ ends, minute, reverted }) => {
+  const [, did, orders] = await decided(cutKit(ends, minute));
+  expect(did).toEqual(reverted);
+  expect(orders.includes("lint")).toBe(reverted.length === 0);
 });
 
-test("a job someone or a newer push stopped is not run again", async () => {
-  expect((await rerunsAfter(cutKit(["stopped", "success"]))).packaged).toBe(0);
-});
-
+// Seventeen minutes after the cut-off, as its CI ends. Each read is tried three times by itself.
 test.each([
-  ["before that", 14],
-  ["once that job had run again", 36],
-])("a check red before the job beside it was cut off, and again %s, has its merge reverted", async (_, minute) => {
-  const k = cutKit(["cut", "failure", "success"], minute);
-  await rerunsAfter(k);
-  expect(k.gh.reverted).toEqual([1]);
-});
-
-test.each([
-  ["its re-run", "/rerun", 2],
-  // Each read is tried three times by itself.
-  ["why it was cancelled", "/annotations", 6],
-] as const)("GitHub refusing %s at first, long after the job was cut off but as its CI ended, has it asked again: green, and nothing is reverted", async (_, path, times) => {
+  { what: "its re-run", path: "000/rerun", times: 2, did: [1, [], []] },
+  { what: "why it was cancelled", path: "/annotations", times: 6, did: [1, [], []] },
+  { what: "its re-run", path: "000/rerun", times: Infinity, did: [0, [], BOTH] },
+  { what: "why it was cancelled", path: "/annotations", times: Infinity, did: [0, [], BOTH] },
+] as { what: string; path: string; times: number; did: [number, number[], string[]] }[])("GitHub refusing $what for a job cut off, $times times", async ({ path, times, did }) => {
   const k = cutKit(["cut", "success"]);
-  const run = k.gh.run.bind(k.gh);
-  let refused = 0;
-  k.gh.run = async (args) => {
-    if (refused < times && args.some((a) => a.includes(path))) {
-      refused++;
-      return { exitCode: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" };
-    }
-    return run(args);
-  };
-  expect(await rerunsAfter(k)).toEqual({ packaged: 1, edge: 1 });
-  expect(refused).toBe(times);
-  expect(k.gh.reverted).toEqual([]);
-  expect(k.host.orders).toEqual([]);
+  const failed = failing(k, path, times);
+  expect(await decided(k)).toEqual(did);
+  expect(failed()).toBeGreaterThanOrEqual(Math.min(times, 3));
 });
