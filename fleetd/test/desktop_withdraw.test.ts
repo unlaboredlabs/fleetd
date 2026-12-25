@@ -7,6 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { join } from "node:path";
 import { MAX_WITHDRAWN } from "../../.github/release/renderer-withdraw.mts";
 import { signManifest, signWithdrawn, verifyWithdrawn, type Payload } from "../../app/desktop/src/main/renderer-bundle.ts";
+import { RELEASE_ASSETS } from "./release_stand_in.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const TMP = mkdtempSync(join(process.env["TMPDIR"] ?? "/tmp", "fleetd-desktop-withdraw-"));
@@ -33,8 +34,8 @@ const signed = (list: { withdrawn: Array<string>; floor: number }, key = KEY.key
 let runs = 0;
 /**
  * renderer-withdraw.sh for `archive` against an edge directory holding `edge` (name: text): curl answers its files
- * (404 for one it lacks, or `codes`' code), gh's upload puts the file there (or, `lose`, another withdrawal's list in its
- * place; or, for the name `broken`, deletes edge's copy and fails, as --clobber does when the upload fails). Its tool runs under Bun through a `node` on PATH, or (`node`) under Node, as the workflow runs it. Its status,
+ * (404 for one it lacks, or `codes`' code), gh's upload puts the file there (or, for the name `broken`, fails), and its
+ * renames change its name (`lose`: another withdrawal's list lands on this one right after). Its tool runs under Bun through a `node` on PATH, or (`node`) under Node, as the workflow runs it. Its status,
  * output and what edge holds after it.
  */
 const withdraw = (
@@ -64,10 +65,13 @@ const withdraw = (
   writeFileSync(join(dir, "lost.json"), lost);
   writeFileSync(
     join(bin, "gh"),
-    `#!/bin/sh\n[ "$1 $2 $3" = "release upload edge" ] || exit 1\nfor a in "$@"; do case "$a" in *.json) f="$a";; esac; done\n` +
-      `if [ "$(basename "$f")" = "${broken}" ]; then rm -f "${served}/${broken}"; echo "HTTP 502: upload failed" >&2; exit 1; fi\n` +
-      (lose ? `cp "${dir}/lost.json" "${served}/$(basename "$f")"\n` : `cp "$f" "${served}/$(basename "$f")"\n`) +
-      `echo "$*" >> "${dir}/uploads"\n`,
+    `#!/bin/sh\n${RELEASE_ASSETS}\ncase "$1 $2 $3" in\n` +
+      `"api -X"*) shift; release_asset_api "$@" || exit 1\n` +
+      (lose ? `[ "$5" != name=renderer-withdrawn.json ] || cat "${dir}/lost.json" > "${served}/renderer-withdrawn.json"\n` : "") +
+      `exit;;\n"release view edge") release_assets "${served}"; exit;;\n"release upload edge") ;;\n*) exit 1;;\nesac\n` +
+      `for a in "$@"; do case "$a" in *.json) f="$a";; esac; done\n` +
+      `case "$(basename "$f")" in "${broken || "none"}"|next-*-"${broken || "none"}") echo "HTTP 502: upload failed" >&2; exit 1;; esac\n` +
+      `cp "$f" "${served}/$(basename "$f")"\necho "$(basename "$f")" | sed 's/^next-[^-]*-[^-]*-//' >> "${dir}/uploads"\n`,
     { mode: 0o755 },
   );
   if (!node) writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
@@ -98,29 +102,28 @@ test("withdrawing the page edge serves lists its archive and raises the floor to
   const ran = withdraw(a, { edge: { "renderer.json": JSON.stringify(signManifest(page(a, 7), KEY.key)) }, node: true });
   expect(ran.out).toContain("edge serves this page (generation 7): the floor rises to it");
   expect([ran.status, ran.list]).toEqual([0, { withdrawn: [a], floor: 7 }]);
-  expect(ran.uploads).toEqual([expect.stringMatching(/^release upload edge -R o\/r .*\/renderer-withdrawn\.json --clobber$/u)]);
+  expect(ran.uploads).toEqual(["renderer-withdrawn.json"]);
   expect(ran.out).toContain(`withdrawn: ${a.slice(0, 16)}; edge's renderer-withdrawn.json lists it`);
   // Public logs: hashes and counts, never a key.
   expect(ran.out).not.toContain("PRIVATE KEY");
 });
 
-test("an upload that fails after deleting the list loses no withdrawal: the next run starts from the copy kept before it", () => {
+test("an upload that fails leaves the list as it was, and a list missing from edge is started from the copy kept before it", () => {
   const [a, b, c] = [sha("a"), sha("b"), sha("c")];
   const first = withdraw(a);
   expect([first.status, first.list]).toEqual([0, { withdrawn: [a], floor: 0 }]);
   const served = join(TMP, `run-${String(runs - 1)}`, "edge");
   const edge = { "renderer-withdrawn.json": readFileSync(join(served, "renderer-withdrawn.json"), "utf8") };
-  // The replacement fails once --clobber deleted the list: edge holds none, and the copy with a.
   const failed = withdraw(b, { edge, broken: "renderer-withdrawn.json" });
-  expect([failed.status, failed.raw]).toEqual([1, null]);
+  expect([failed.status, failed.raw]).toEqual([1, edge["renderer-withdrawn.json"]]);
   const left = join(TMP, `run-${String(runs - 1)}`, "edge", "renderer-withdrawn-kept.json");
   expect(verifyWithdrawn(JSON.parse(readFileSync(left, "utf8")), KEY.cert)).toEqual({ withdrawn: [a], floor: 0 });
-  // Run again against what edge holds then: a stays listed.
+  // Run against an edge with that copy alone: a stays listed.
   const again = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") } });
   expect(again.out).toContain("starting from that");
   expect([again.status, again.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
-  // Starting from the copy, it's never put up again over itself: a second failed upload leaves it where it was.
-  expect(again.uploads).toEqual([expect.stringMatching(/\/renderer-withdrawn\.json --clobber$/u)]);
+  // Starting from the copy, it isn't put up again: a failed upload leaves it where it was.
+  expect(again.uploads).toEqual(["renderer-withdrawn.json"]);
   const keptBreaks = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") }, broken: "renderer-withdrawn-kept.json" });
   expect([keptBreaks.status, keptBreaks.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
   const twice = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") }, broken: "renderer-withdrawn.json" });
@@ -180,8 +183,8 @@ test("rollout.yml withdraws a page in a job of its own, the key on main's script
   // The two cleanups of edge's assets: neither matches the list.
   const renderer = readFileSync(join(ROOT, ".github/workflows/desktop-renderer.yml"), "utf8");
   const publish = readFileSync(join(ROOT, ".github/release/publish.sh"), "utf8");
-  expect(renderer).toContain('"$name" =~ ^renderer-.+\\.bin$');
-  expect(publish).toContain('"$name" =~ ^fleetd-.+-[0-9a-f]{16}(\\.zip|\\.zip\\.blockmap|\\.AppImage)?$');
+  expect(renderer).toContain("superseded '^renderer-.+\\.bin$'");
+  expect(publish).toContain("superseded '^fleetd-.+-[0-9a-f]{16}(\\.zip|\\.zip\\.blockmap|\\.AppImage)?$'");
   for (const pattern of [/^renderer-.+\.bin$/u, /^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$/u]) for (const name of ["renderer-withdrawn.json", "renderer-withdrawn-kept.json"]) expect(pattern.test(name)).toBe(false);
   expect([...renderer.matchAll(/delete-asset/gu)].length + [...publish.matchAll(/delete-asset/gu)].length).toBe(3);
 });

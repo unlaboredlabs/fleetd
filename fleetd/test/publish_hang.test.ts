@@ -9,6 +9,7 @@ import { parseRollout } from "../src/update/rollout.ts";
 import { verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
 import { signerEnv, testKey } from "./release_signing.ts";
+import { RELEASE_ASSETS } from "./release_stand_in.ts";
 
 setDefaultTimeout(60_000);
 const home = tempHome();
@@ -17,22 +18,29 @@ const ROOT = join(import.meta.dir, "../..");
 const KEY = testKey();
 
 /** `gh release …` over `releases/<tag>/<file>`, each call logged as it starts and once GitHub is done with it. A line
- * `<when> <times> <the call's start>` in `hangs` makes that many such calls hang: `before` GitHub did anything, with
+ * `<when> <times> <the call's start, `*` for anything>` in `hangs` makes that many such calls hang: `before` GitHub did anything, with
  * `half` of the file there, or `after` it was all done. */
 const GH = `#!/usr/bin/env bash
+${RELEASE_ASSETS}
 root="$ROOT_DIR"; call="$*"
 echo "ask $call" >> "$root/log"
-[ "$1" = release ] || { echo "HTTP 404" >&2; exit 1; }
+[ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
 when=""
 while read -r how times start; do
-  [[ "$call" == "$start"* ]] || continue
+  [[ "$call" == $start* ]] || continue
   n=1; while ! mkdir "$root/hung-\${start//\\//_}-$n" 2>/dev/null; do n=$((n + 1)); done
   if [ "$n" -le "$times" ]; then when="$how"; fi
 done < "$root/hangs"
 if [ "$when" = before ]; then exec sleep 600; fi
+if [ "$1" = api ]; then
+  shift; release_asset_api "$@" || exit 1
+  if [ "$when" = after ]; then exec sleep 600; fi
+  echo "done $call" >> "$root/log"; exit
+fi
 cmd="$2"; dir="$root/releases/$3"; shift 3
 case "$cmd" in
-  view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; } ;;
+  view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
+    [ "$*" != "--json assets" ] || release_assets "$dir" ;;
   create) mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; } ;;
   edit|delete-asset) [ -d "$dir" ] || exit 1 ;;
   upload)
@@ -98,6 +106,7 @@ async function publish(name: string, hangs: string[]): Promise<Published> {
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), `the CLI of ${build}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
+    if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
     // Killed past any limit of its own: without one it would sit on a hanging call for ever.
     const run = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh")], {
       cwd: dir,
@@ -120,12 +129,12 @@ async function publish(name: string, hangs: string[]): Promise<Published> {
   return { status: ran.exitCode, log: ran.log, releases: held, calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n"), dir };
 }
 
-/** What the releases hold, but for what names the moment it was written. */
+/** What the releases hold, but for what names the moment it was written, and what was replaced (replace.sh). */
 const lasting = (p: Published) =>
   Object.fromEntries(
     Object.entries(p.releases).map(([tag, files]) => [
       tag,
-      Object.fromEntries(Object.entries(files).map(([f, bytes]) => [f, /^(release|rollout|changes)\.(json|signed)$|^SHA256SUMS$/.test(f) ? (JSON.stringify(bytes).length > 0 ? "listed" : "") : bytes])),
+      Object.fromEntries(Object.entries(files).filter(([f]) => !/^(old|next)-/.test(f)).map(([f, bytes]) => [f, /^(release|rollout|changes)\.(json|signed)$|^SHA256SUMS$/.test(f) ? (JSON.stringify(bytes).length > 0 ? "listed" : "") : bytes])),
     ]),
   );
 const signed = (p: Published, name: "release" | "rollout") => new TextDecoder().decode(verifySigned(name, Buffer.from(p.releases.edge![`${name}.signed`]!, "latin1"), [KEY.cert]));
@@ -154,15 +163,20 @@ const HANGS = [
   // Its own release made, its answer lost: it is there, and never made twice.
   "after 1 release create build-0.9.12",
   // The signed rollout, half there.
-  "half 1 release upload edge /",
+  "half 1 release upload edge */next-*-rollout.signed ",
   // As on Dec 25: one of edge's files, half there; and one whose upload was whole.
-  "half 1 release upload edge fleetd-linux-x64 ",
-  "after 1 release upload edge fleetd-bun-linux-x64 ",
+  "half 1 release upload edge */next-*-fleetd-linux-x64 ",
+  "after 1 release upload edge */next-*-fleetd-bun-linux-x64 ",
+  // A file that has its new name, its answer lost: the old one, and the new one.
+  "after 1 api -X PATCH */releases/edge/* -f name=old-*-SHA256SUMS ",
+  "after 1 api -X PATCH */releases/edge/* -f name=fleetd-linux-x64 ",
 ];
 
 test.concurrent("a call that hangs is cut off and tried again, and the releases end as without it", async () => {
   const [clean, hung] = await Promise.all([publish("clean", []), publish("hung", HANGS)]);
   expect([clean.status, consistent(clean).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
+  // The Mac's disk image is under edge's name, and in its build's own release, which nothing replaces.
+  for (const tag of ["edge", "build-0.9.11"]) expect(clean.releases[tag]).toHaveProperty(["fleetd-desktop-macos-universal.dmg"], "the Mac app of 0.9.11\n");
   expect(hung.log).toContain("GitHub didn't answer within 1 s");
   expect(hung.status).toBe(0);
   expect(lasting(hung)).toEqual(lasting(clean));
@@ -170,14 +184,17 @@ test.concurrent("a call that hangs is cut off and tried again, and the releases 
   expect(consistent(hung)).toEqual(consistent(clean));
   expect(hung.calls.filter((c) => c.startsWith("ask release create build-0.9.12"))).toHaveLength(1);
   // Edge's lists went up only once every file they name had.
-  const at = (call: string) => hung.calls.findLastIndex((c) => c.startsWith(call));
-  expect(at("done release upload edge fleetd-linux-x64 ")).toBeLessThan(hung.calls.findIndex((c) => c.startsWith("ask release upload edge ./release.json")));
+  const last = hung.calls.findLastIndex((c) => /^(ask|done) release upload edge .*-fleetd-linux-x64 /.test(c));
+  const lists = hung.calls.findLastIndex((c) => /^ask release upload edge .*-release\.json /.test(c));
+  expect([last > 0, last < lists]).toEqual([true, true]);
 });
 
 test.concurrent("a call GitHub never answers ends the publish after three tries, and nothing is listed that isn't there", async () => {
-  const stuck = await publish("stuck", ["half 99 release upload edge fleetd-linux-x64 "]);
+  const stuck = await publish("stuck", ["half 99 release upload edge */next-*-fleetd-linux-x64 "]);
   expect(stuck.status).toBe(1);
-  expect(stuck.calls.filter((c) => c.startsWith("ask release upload edge fleetd-linux-x64 "))).toHaveLength(3);
+  expect(stuck.calls.filter((c) => /^ask release upload edge .*-fleetd-linux-x64 /.test(c))).toHaveLength(3);
+  // Edge still has the file of the build before, whole.
+  expect(stuck.releases.edge!["fleetd-linux-x64"]).toBe("the CLI of 0.9.11\n");
   // The build was listed before edge's own copy, and is whole; edge's lists stay the build before's.
   expect(consistent(stuck)).toMatchObject({ release: { build: "0.9.11" }, builds: ["0.9.12", "0.9.11"] });
 });

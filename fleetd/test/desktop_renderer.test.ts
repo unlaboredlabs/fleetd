@@ -207,10 +207,10 @@ test("main publishes only a sequenced page, its generation taken where nothing o
   const run = publish?.run ?? "";
   const guard = run.indexOf('if [ "$generation" != "$GENERATION" ]');
   expect(guard).toBeGreaterThan(run.indexOf("renderer-plan.sh publishable"));
-  expect(guard).toBeLessThan(run.indexOf("gh release upload"));
+  expect(guard).toBeLessThan(run.indexOf("release/replace.sh edge"));
   const latest = run.indexOf('.github/release/renderer-plan.sh latest "$GENERATION"');
   expect(latest).toBeGreaterThan(guard);
-  expect(latest).toBeLessThan(run.indexOf("gh release upload"));
+  expect(latest).toBeLessThan(run.indexOf("release/replace.sh edge"));
 });
 
 test("the publish refuses a page that isn't this run's generation and commit, or not above the page edge serves", () => {

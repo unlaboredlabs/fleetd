@@ -121,6 +121,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            .github/release
             app/desktop/scripts/web-bundle.ts
             app/desktop/src/main/web-bundle.ts
             app/desktop/src/main/renderer-bundle.ts
@@ -155,14 +156,15 @@ jobs:
             echo "edge already serves a newer web bundle of contract $contract"
             exit 0
           fi
-          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber
-          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$manifest" --clobber
+          .github/release/replace.sh edge "$dir/$archive"
+          .github/release/replace.sh edge "$dir/$manifest"
           gh release download edge -R "$GITHUB_REPOSITORY" -p web.json -O "$RUNNER_TEMP/newest.json" 2>/dev/null || true
           if [ "$(node "$tool" newer "$RUNNER_TEMP/newest.json" "$dir")" = true ]; then
-            gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/web.json" --clobber
+            .github/release/replace.sh edge "$dir/web.json"
           fi
           echo "edge serves the web app of $GITHUB_SHA as $archive, contract $contract"
-          # Archives no manifest names go once they are 2 days old: a cloud still fetching the one before finds it.
+          # Archives no manifest names go once their successor is 2 days old: a cloud still fetching the one before
+          # finds it.
           # Manifests go after 30 days: a cloud on a pin that old serves its own build.
           assets="$(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"')"
           named=" $archive "
@@ -175,9 +177,9 @@ jobs:
               fi
             fi
           done <<< "$assets"
-          cutoff="$(date -u -d '2 days ago' +%FT%TZ)"
-          while read -r at name; do
-            if [[ "$name" =~ ^web-.+\.bin$ && "$named" != *" $name "* && "$at" < "$cutoff" ]]; then
+          . .github/release/pinned.sh
+          while read -r name; do
+            if [[ "$named" != *" $name "* ]]; then
               gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
             fi
-          done <<< "$assets"
+          done < <(gh release view edge -R "$GITHUB_REPOSITORY" --json assets | superseded '^web-.+\.bin$' 48)

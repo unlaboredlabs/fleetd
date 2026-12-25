@@ -1,7 +1,7 @@
 # fleetd.sh
 
 The static site behind `curl -fsSL https://fleetd.sh | sh`. The Cloudflare Worker serves `install.sh` at `/` to curl, Wget and
-fetch user agents and `home.html` to everyone else. `install.sh` is also at `/install.sh` for reading first, and `/download/mac` (the hero's Download for Mac) redirects to the Mac app's disk image on the edge release (`.github/release/macos-dmg.sh`), or to that release's page (the app's .zip) while there's none yet (`cloudflare/download-mac.mjs`). Each page carries a Content-Security-Policy (`cloudflare/worker.mjs`): scripts and styles from the site itself
+fetch user agents and `home.html` to everyone else. `install.sh` is also at `/install.sh` for reading first, and `/download/mac` (the hero's Download for Mac) redirects to the Mac app's disk image (`.github/release/macos-dmg.sh`) in its build's own release, where nothing is replaced, or to the edge release's while that has none (`cloudflare/download-mac.mjs`). Each page carries a Content-Security-Policy (`cloudflare/worker.mjs`): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
 with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
