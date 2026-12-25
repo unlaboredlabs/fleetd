@@ -94,10 +94,20 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 40px;
-  padding: 0 var(--space-3) 0 var(--space-2);
+  height: var(--line-height, 40px);
+  padding: 0 var(--space-3) 0 var(--line-start, var(--space-2));
   border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
+}
+/* Upright, a phone's width goes to what it is for and to Take over; whose it is and how long give way. */
+@media (max-width: 700px) {
+  :root[data-phone] .head > :is(.agentLink, .headTime) {
+    display: none;
+  }
+}
+/* A phone's panel has the one Back (panel.module.css). */
+.head > .back {
+  display: var(--line-back, inline-flex);
 }
 /* In a narrow head the title gives way first, then the state's word (.headState), so the controls keep their room. */
 .title {

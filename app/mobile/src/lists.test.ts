@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
-import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, waitsOnOther } from "./lists";
+import { proposal, type ChatMessage, type ProjectChatState, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, needsMe, waitsOnOther, type Filter } from "./lists";
+import { botOf } from "./botState";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -353,6 +354,38 @@ describe("chatList indexing and preview cache", () => {
     expect(order(working)).toEqual(["Alpha", "Beta"]);
     const asked = { ...chatMsg("beta", 3, "Ship it", "2026-12-01T11:05:00Z"), author: "human" as const };
     expect(order({ ...working, latest: { ...working.latest, "m1/beta": [...working.latest["m1/beta"], asked] } })).toEqual(["Beta", "Alpha"]);
+  });
+
+  // A tester's bakery waited for an answer, then a password: its row, page and header said so, and Needs You was empty.
+  it.each([
+    ["a question", { needsYou: true }, []],
+    ["a question for you", { needsYou: true, needsYouFor: ["p-me"] }, []],
+    ["a secret", {}, [{ ...asked("s1"), kind: "secret", secret: { key: "supplier.password", sink: "order:devbox:W7", sealTo: "k" } }]],
+    ["an approval", {}, [asked("a1")]],
+  ] as const)("a bot that waits for %s waits everywhere", (_, chat, requests) => {
+    const state = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      me: "p-me",
+      projects: { "m1/shop": proj("shop", "Shop"), "m1/quiet": proj("quiet", "Quiet") },
+      chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: false, ...chat } as unknown as ProjectChatState },
+      requests: requests as unknown as HumanRequest[],
+    };
+    const names = (filter: Filter) => chatList(state, noPrefs, filter, [])?.map((r) => r.project.title);
+    expect(names("needsYou")).toEqual(["Shop"]);
+    expect(names("all")?.[0]).toBe("Shop");
+    expect([needsMe(state, "m1/shop"), needsMe(state, "m1/quiet")]).toEqual([true, false]);
+    expect(botOf(state, "m1/shop")).toBe("needs");
+  });
+
+  it("a teammate's question marks only their phone", () => {
+    const state = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      me: "p-me",
+      projects: { "m1/shop": proj("shop", "Shop") },
+      chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: true, needsYouFor: ["p-max"] } as unknown as ProjectChatState },
+    };
+    expect(chatList(state, noPrefs, "needsYou", [])).toEqual([]);
+    expect(needsMe(state, "m1/shop")).toBe(false);
   });
 
   it("says a secret is entered on the desktop only where the hub gives no key to seal it with here", () => {

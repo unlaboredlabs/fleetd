@@ -1,7 +1,7 @@
 // The web app under a finger, in Safari's engine at an iPhone's and an iPad's size: `node scripts/web-touch-check.ts`
 // after `pnpm build:web`, `pnpm fixtures` and `playwright install webkit` (--dir: another build's out/web). It opens a fixture's workspace signed in
 // (perf/web.ts --serve) and goes the way a person does: on a phone the list alone, a tap to a chat, its panel, and Back
-// from each; on a tablet the list beside the chat. Nothing may reach past the screen's side, and nothing throw. A real
+// from each, and Settings; on a tablet the list beside the chat. Nothing may reach past the screen's side, and nothing throw. A real
 // iPhone's keyboard and bars no emulation has: src/web/touch.test.ts keeps the numbers measured on one.
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -62,6 +62,22 @@ const phone = async () => {
   await page.locator(BOT).first().waitFor();
   await expect(page, `${at}, back to the list`, true, false);
 };
+/** Settings on the tallest iPhone: the whole screen; and on its side the list marks the page beside it. */
+const settings = async () => {
+  const at = "iPhone 15 Pro Max";
+  const page = await open(at);
+  await page.setViewportSize({ width: 430, height: 844 });
+  await page.evaluate("location.hash = '#/settings'");
+  const sheet = '[role="dialog"][aria-label="Settings"]';
+  const current = `${sheet} [aria-current="page"]`;
+  await page.locator(current).waitFor();
+  const height = await page.evaluate<number>(`document.querySelector(${JSON.stringify(sheet)}).offsetHeight`);
+  if (height !== 844) found.push(`${at}, Settings: ${String(height)} px of the screen's 844`);
+  const marked = `getComputedStyle(document.querySelector(${JSON.stringify(current)})).backgroundColor !== "rgba(0, 0, 0, 0)"`;
+  if (await page.evaluate<boolean>(marked)) found.push(`${at}, Settings: its list marks a page that isn't open`);
+  await page.setViewportSize({ width: 852, height: 393 });
+  await page.waitForFunction(marked, undefined, { timeout: 3_000 }).catch(() => found.push(`${at} on its side, Settings: the list doesn't mark the page beside it`));
+};
 const tablet = async () => {
   for (const at of ["iPad Pro 11", "iPad Pro 11 landscape"]) {
     const page = await open(at);
@@ -71,7 +87,7 @@ const tablet = async () => {
   }
 };
 try {
-  const done = await Promise.allSettled([phone(), tablet()]);
+  const done = await Promise.allSettled([phone(), settings(), tablet()]);
   for (const each of done) if (each.status === "rejected") found.push(each.reason instanceof Error ? each.reason.message : String(each.reason));
 } finally {
   await browser.close();

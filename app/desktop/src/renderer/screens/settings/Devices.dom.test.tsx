@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
-// Settings › You › Hubs & devices, at Your devices (its old link opens there): only your own devices; Pair a phone mints a code with the address this app reaches the
-// hub at, shows its link as a QR with the address and code as text and how long it lasts, and notices the phone once
-// it has paired (key.paired); a hub only on loopback is refused with its fix, and an expired code offers a new one.
-// Each device but this one signs out once confirmed (device_revoke), and leaves the list; the confirm says how many hub
-// links made on it go with it.
+// Settings › You › Hubs & devices, at Your devices (its old link opens there): only your own devices; Open on your phone
+// is the same dialog as your menu's, on a cloud workspace with its one-time link and never a pairing code. Each device but
+// this one signs out once confirmed (device_revoke), and leaves the list; the confirm says how many hub links made on it
+// go with it.
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { createStore } from "zustand/vanilla";
 import type { AgentKeyInfo, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import type { HubSet } from "../../src/data/hubs";
+import { HubScope, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { click, domRoot, settle } from "../dom.test-util";
@@ -53,6 +54,7 @@ beforeEach(() => {
     fixture: null,
     updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
     pair: { store: () => new Promise(() => undefined) },
+    cloud: { phoneLink: () => Promise.resolve({ ok: true, link: `https://fleetd.sh/phone#fp_${"Q".repeat(43)}`, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() }) },
   });
   window.location.hash = "#/settings/devices";
 });
@@ -64,7 +66,7 @@ afterEach(() => {
 const dom = domRoot();
 
 /** Settings › Hubs & devices, connected to a hub this app reaches at `appUrl`. */
-const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
+const render = async (appUrl = "http://devbox.tail1234.ts.net:4790", cloud = false) => {
   send = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -86,12 +88,17 @@ const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  const layer = createDataLayer(hub);
+  const acme = { id: layer.hub, label: "acme", layer, ...(cloud ? { cloud: true as const } : {}) };
+  const set = Object.assign(createStore<HubSet>()(() => ({ hubs: [acme] })), { start: () => layer.start() });
   await act(async () => {
     dom.root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <SettingsScreen />
-        </DataProvider>
+        <HubsProvider hubs={set}>
+          <HubScope hub={acme}>
+            <SettingsScreen />
+          </HubScope>
+        </HubsProvider>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -105,7 +112,7 @@ const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
 };
 
 const button = (text: string, within: ParentNode = dom.host) => {
-  // By its words, or by its name for a button that is only an icon (Pair a phone's plus).
+  // By its words, or by its name for a button that is only an icon (a plus).
   const b = [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
@@ -137,4 +144,21 @@ it("signs out another device once confirmed, never this one", async () => {
   expect(sent("device_revoke")).toEqual([{ keyId: "k3" }]);
   for (let i = 0; i < 3; i++) await settle();
   expect(rows()).toEqual(["MacBook"]);
+});
+
+it("on a cloud workspace, opens the phone with the one-time link, never a pairing code", async () => {
+  await render("https://acme.fleetd.dev", true);
+  await click(button("Open on your phone"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(document.body.querySelector("svg[aria-label='QR code to open fleetd on your phone']")).not.toBeNull();
+  expect(sent("pair_code_create")).toEqual([]);
+  expect(document.body.textContent).not.toContain("ABCD-2345");
+});
+
+it("on a workspace of your own, shows its pairing code with the address and code to type", async () => {
+  await render();
+  await click(button("Open on your phone"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sent("pair_code_create")).toEqual([{ hubUrl: "http://devbox.tail1234.ts.net:4790" }]);
+  expect(document.body.textContent).toContain("ABCD-2345");
 });

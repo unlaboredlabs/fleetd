@@ -11,7 +11,9 @@ use crate::{names, wire};
 
 #[derive(Debug)]
 pub enum Ask {
-    /// Settings is on show: keep its lists fresh from now on. Again after a failure: read them once more.
+    /// Settings opened: what the workspace said of itself last, when it can't be asked now.
+    About,
+    /// The devices are on show: keep them fresh from now on. Again after a failure: read them once more.
     Devices,
     /// Signs a device out, by its key's id.
     SignOut(String),
@@ -19,6 +21,10 @@ pub enum Ask {
     Pair,
     /// The person's own name.
     Name(String),
+    /// Out of the workspace for good, by the person's own wish.
+    Leave,
+    /// Starts the workspace's own service again.
+    Restart,
     /// The app is in front, with this bot's chat; `input`: a key or a click in the last minute.
     Presence { input: bool, bot: Option<BotId> },
 }
@@ -33,6 +39,10 @@ pub enum Heard {
     Code(Result<Code, Trouble>),
     /// Why the name didn't change.
     Named(Option<Trouble>),
+    /// Why the person is still in it.
+    Left(Option<Trouble>),
+    /// It goes down now, and this many leads start anew once it is back.
+    Restarting(Result<u64, Trouble>),
 }
 
 /// The workspace, as far as Settings goes by it.
@@ -78,9 +88,12 @@ pub enum Tag {
     SignOut(String),
     Pair,
     Name,
+    Leave,
+    Restart,
 }
 
 wire! {
+    Again = "HubRestartOutput" { leads "leads": u64 }
     Me = "Person" { role "role": Role }
     Info = "HubInfoOutput" { version "version": String, admin "admin": Option<bool>, me "me": Option<Me>, without "leftOut": Vec<String> }
     Key = "AgentKeyInfo" {
@@ -98,14 +111,25 @@ names! {
     Role = "HubRole" { Owner "owner", Admin "admin" }
 }
 
+/// What is kept for the next start.
+const ABOUT: &str = "about";
+const DEVICES: &str = "devices";
+
 #[derive(Default)]
 pub struct Area {
     shown: bool,
     about: Reading,
     devices: Reading,
+    /// They have been told since this workspace came on show: what an earlier start kept is old.
+    told_about: bool,
+    told_devices: bool,
 }
 
 impl Area {
+    /// What was read last, for a start without a link.
+    fn recall<T>(desk: &dyn Desk<Self>, name: &str, wire: impl Fn(Json<'_>) -> Option<T>) -> Option<T> {
+        Json::parse_str(&desk.kept(name)?).and_then(wire)
+    }
     fn read_about(&mut self, desk: &mut dyn Desk<Self>) {
         if self.about.want() {
             desk.call("hub_info", "{}", CALL_TIMEOUT, Tag::About);
@@ -125,8 +149,20 @@ impl super::Area for Area {
 
     fn ask(&mut self, desk: &mut dyn Desk<Self>, ask: Ask) {
         match ask {
+            Ask::About => {
+                if !std::mem::replace(&mut self.told_about, true)
+                    && let Some(info) = Self::recall(desk, ABOUT, Info::wire)
+                {
+                    desk.say(Heard::About(about(info)));
+                }
+            }
             Ask::Devices => {
                 self.shown = true;
+                if !std::mem::replace(&mut self.told_devices, true)
+                    && let Some(list) = Self::recall(desk, DEVICES, List::wire)
+                {
+                    desk.say(Heard::Devices(Ok(yours(list))));
+                }
                 self.read_devices(desk);
             }
             Ask::SignOut(key) => {
@@ -144,6 +180,8 @@ impl super::Area for Area {
                 let input = Obj::new().str("name", &name).end();
                 desk.call("person_name_set", &input, CALL_TIMEOUT, Tag::Name);
             }
+            Ask::Leave => desk.call("person_leave", "{}", CALL_TIMEOUT, Tag::Leave),
+            Ask::Restart => desk.call("hub_restart", "{}", CALL_TIMEOUT, Tag::Restart),
             Ask::Presence { input, bot } => {
                 let bot = bot.map(|b| {
                     let it = Obj::new().str("machineId", &b.machine);
@@ -163,7 +201,10 @@ impl super::Area for Area {
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, got: Result<Json<'_>, CallError>) {
         match tag {
             Tag::About => {
-                if let Some(info) = got.ok().and_then(Info::wire) {
+                let got = got.ok();
+                if let Some(info) = got.and_then(Info::wire) {
+                    desk.keep(ABOUT, got.map_or("", Json::raw));
+                    self.told_about = true;
                     desk.say(Heard::About(about(info)));
                 }
                 if self.about.came() {
@@ -171,6 +212,12 @@ impl super::Area for Area {
                 }
             }
             Tag::Devices => {
+                if let Ok(json) = &got
+                    && List::wire(*json).is_some()
+                {
+                    desk.keep(DEVICES, json.raw());
+                }
+                self.told_devices = true;
                 desk.say(Heard::Devices(read(got, List::wire).map(yours)));
                 if self.devices.came() {
                     desk.call("people_list", "{}", CALL_TIMEOUT, Tag::Devices);
@@ -190,6 +237,21 @@ impl super::Area for Area {
                 until: m.until.0,
             }))),
             Tag::Name => desk.say(Heard::Named(got.err().map(trouble))),
+            Tag::Leave => desk.say(Heard::Left(match got {
+                // It ends this key with the rest, and the link with it, before it answers.
+                Err(e) if e.code == "refused" => None,
+                got => got.err().map(trouble),
+            })),
+            Tag::Restart => desk.say(Heard::Restarting(match got {
+                // It answers before it stops; when the stop was the quicker, it took it all the same.
+                Err(e) if e.code == "disconnected" => Ok(0),
+                Err(e) if e.code == "not_found" => Err(Trouble {
+                    message: "This workspace's fleetd is too old to restart from here.".into(),
+                    fix: Some("Update fleetd on it first.".into()),
+                    ..Trouble::default()
+                }),
+                got => read(got, Again::wire).map(|a| a.leads),
+            })),
         }
     }
 
@@ -264,11 +326,13 @@ pub const CALLS: &[&str] = &[
     "device_revoke",
     "pair_code_create",
     "person_name_set",
+    "person_leave",
+    "hub_restart",
 ];
 
 /// Every `wire!` type here that the hub sends.
 pub fn shapes() -> Vec<Shape> {
-    vec![Info::shape(), List::shape(), Made::shape()]
+    vec![Info::shape(), List::shape(), Made::shape(), Again::shape()]
 }
 
 #[cfg(test)]
@@ -310,6 +374,61 @@ mod tests {
         t.answer("device_revoke", "{}");
         assert_eq!(t.table.said.pop(), Some(Heard::SignedOut("k2".into(), None)));
         t.answer("people_list", PEOPLE);
+    }
+
+    #[test]
+    fn a_start_without_a_link_has_what_was_read_last_once() {
+        let mut t = Trial::<Area>::default();
+        t.connected(false);
+        t.answer("hub_info", r#"{"version":"0.9.4","admin":true}"#);
+        t.ask(Ask::Devices);
+        t.answer("people_list", PEOPLE);
+        let said = std::mem::take(&mut t.table.said);
+        // The next start, offline.
+        t.area = Area::default();
+        t.ask(Ask::About);
+        t.ask(Ask::Devices);
+        t.refuse("people_list", CallError::offline());
+        assert_eq!(t.table.said[..2], said[..]);
+        assert!(matches!(&t.table.said[2], Heard::Devices(Err(_))));
+        t.ask(Ask::About);
+        t.ask(Ask::Devices);
+        assert_eq!(t.table.said.len(), 3, "what is known isn't told again");
+    }
+
+    #[test]
+    fn a_restart_that_cuts_its_own_answer_off_is_on_its_way() {
+        let mut t = Trial::<Area>::default();
+        let mut gone = CallError::offline();
+        let mut ask = |code: &str| {
+            t.ask(Ask::Restart);
+            gone.code = code.into();
+            t.refuse("hub_restart", gone.clone());
+            let Some(Heard::Restarting(it)) = t.table.said.pop() else {
+                panic!()
+            };
+            it.map_err(|why| why.message)
+        };
+        assert_eq!(ask("disconnected"), Ok(0));
+        assert!(ask("not_found").unwrap_err().contains("too old"));
+        assert!(ask("offline").is_err());
+        t.ask(Ask::Restart);
+        t.answer("hub_restart", r#"{"leads":2}"#);
+        assert_eq!(t.table.said.pop(), Some(Heard::Restarting(Ok(2))));
+    }
+
+    #[test]
+    fn leaving_ends_ones_key_and_so_its_own_answer() {
+        let mut t = Trial::<Area>::default();
+        let mut ask = |code: &str| {
+            t.ask(Ask::Leave);
+            let mut no = CallError::offline();
+            no.code = code.into();
+            t.refuse("person_leave", no);
+            t.table.said.pop()
+        };
+        assert_eq!(ask("refused"), Some(Heard::Left(None)));
+        assert!(matches!(ask("forbidden"), Some(Heard::Left(Some(_)))));
     }
 
     #[test]

@@ -314,3 +314,13 @@ export const glanceOf = (agents: readonly AgentLine[], prs: readonly PrRow[], or
   merged: mergesByDay(prs, nowMs, 7).reduce((a, b) => a + b, 0),
   orders: orders.filter((o) => o.state === "open").length,
 });
+
+/** The numbers over a bot's page, only those with something to count: a bot that makes no changes shows none. */
+export const figuresOf = (g: Pick<Glance, "merged" | "orders">): ReadonlyArray<{ readonly key: string; readonly value: number; readonly label: string }> => [
+  ...(g.merged > 0 ? [{ key: "merged", value: g.merged, label: "Merged this week" }] : []),
+  ...(g.orders > 0 ? [{ key: "orders", value: g.orders, label: g.orders === 1 ? "Order open" : "Orders open" }] : []),
+];
+
+/** Whether a bot's page has an Agents section: only with a row to put in it (its working agents are under Now). */
+export const agentsListed = (a: { readonly idle: number; readonly finished: number; readonly messages: number; readonly agents: number | undefined; readonly reading: boolean }): boolean =>
+  a.idle > 0 || a.finished > 0 || a.messages > 0 || a.agents === 0 || (a.agents === undefined && a.reading);

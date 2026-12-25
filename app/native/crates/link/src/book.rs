@@ -15,6 +15,8 @@ crate::wire! {
         hub "hub": String,
         /// It came with the fleetd cloud account.
         cloud "cloud": bool,
+        /// One of `COLORS`.
+        color "color": Option<String>,
     }
     Book = "" {
         all "all": Vec<Entry>,
@@ -40,6 +42,7 @@ impl Entry {
             .str("name", &self.name)
             .str("hub", &self.hub)
             .bool("cloud", self.cloud)
+            .maybe(self.color.as_deref(), |o, color| o.str("color", color))
             .end()
     }
 }
@@ -109,6 +112,8 @@ impl Book {
             name: e.name.clone(),
             needs_you: needs_you && e.id == self.current,
             trouble: None,
+            cloud: e.cloud,
+            color: e.color.clone().unwrap_or_default(),
         };
         self.all.iter().map(one).collect()
     }
@@ -132,4 +137,28 @@ pub fn named_after(origin: &Origin) -> String {
         host.split('.').next().unwrap_or(host)
     };
     label(first).unwrap_or_else(|| "Workspace".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::Temp;
+
+    #[test]
+    fn a_colour_is_kept_and_a_book_without_one_reads_as_before() {
+        let home = Temp::new("book");
+        let home = &home.0;
+        let old = r#"{"all":[{"id":"a","name":"Storefront","hub":"https://devbox.example","cloud":true}],"current":"a","email":"ada@example.com"}"#;
+        std::fs::write(home.join("workspaces"), old).unwrap();
+        let mut book = Book::read(home);
+        let shown = book.show(true);
+        assert_eq!((&*shown[0].name, &*shown[0].color), ("Storefront", ""));
+        assert!(shown[0].cloud && shown[0].needs_you);
+        book.save(home);
+        let same = std::fs::read_to_string(home.join("workspaces")).unwrap();
+        assert_eq!(same, old);
+        book.all[0].color = Some("rose".into());
+        book.save(home);
+        assert_eq!(Book::read(home).show(false)[0].color, "rose");
+    }
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, isPutAway, openAskParts, previewOf, selectThread, threadRows, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -85,4 +85,31 @@ it("offers a coder's questions only for a bot with a remote repo out of Simple v
   expect(chatStarters({ repos: [shop] })).toContain("What failed in CI?");
   for (const bot of [undefined, { repos: [] }, { repos: [folder] }, { repos: [shop], simpleMode: true }])
     expect(chatStarters(bot)).toEqual(["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"]);
+});
+
+it("keeps a card's field and its answers between the bar and the composer while the keyboard is up", () => {
+  const room = { top: 100, end: 400 };
+  // Moved off the top by the keyboard and iOS both: back down, the field under the bar.
+  expect(typedOffset(0, -300, { start: -60, end: 40 }, room)).toBe(160);
+  // Its answers under the composer: up by what they are covered.
+  expect(typedOffset(200, -300, { start: 350, end: 460 }, room)).toBe(140);
+  // In view already, or as far as the thread goes.
+  expect(typedOffset(200, -300, { start: 250, end: 390 }, room)).toBeUndefined();
+  expect(typedOffset(-300, -300, { start: 350, end: 460 }, room)).toBeUndefined();
+  // Too tall for the room: the field, over its answers.
+  expect(typedOffset(500, -300, { start: 150, end: 700 }, room)).toBe(450);
+});
+
+it("puts a chat come back to at its newest end only where it was there, and never past it", () => {
+  expect(returnOffset(-310, 0, false)).toBe(0);
+  expect(returnOffset(0, 0, false)).toBeUndefined();
+  // Up the thread: left there, unless the keyboard that made the room under it is gone.
+  expect(returnOffset(900, 0, true)).toBeUndefined();
+  expect(returnOffset(-150, 0, true)).toBe(0);
+});
+
+it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {
+  const items = [{ message: { messageId: "m1" } }, { message: { messageId: "m2", item: { kind, requestId: "Q2" } } }, { message: { messageId: "m3" } }] as unknown as ChatItem[];
+  expect(cardOf(items, "Q2")).toBe("m2");
+  expect(cardOf(items, "Q3")).toBeUndefined();
 });

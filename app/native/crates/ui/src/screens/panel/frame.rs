@@ -109,7 +109,7 @@ fn wide(s: &App) -> bool {
 /// The least and the most it can be now, and how wide it is until the person says.
 fn room(s: &App) -> (f32, f32, f32) {
     let window = s.screens.panel.window.get();
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let room = window - side - CHAT;
     let (least, most, first) = if wide(s) {
         (480.0, 1400.0, (window * 0.55).min(1040.0))

@@ -16,7 +16,7 @@ import { isPhoneLink, parsePhoneLink, type PairFailure } from "../desktop";
 import type { PairParams } from "../hubContext";
 import { deviceName } from "../hub/deviceName";
 import { pair, type Paired } from "../hub/pair";
-import { CLOUD_CODE, pairLinkStep, pastedPair, type Pasted } from "../hub/pairLink";
+import { CLOUD_CODE, noCloud, pairLinkStep, pastedPair, type Pasted } from "../hub/pairLink";
 import { DEVICE } from "../device";
 import { COLUMN, mono, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
@@ -71,7 +71,7 @@ export function Welcome({ navigation, route, note, onSignedIn, own = false }: Na
           <Button label="Scan QR Code" icon="scan" size="large" onPress={() => navigation.navigate("Scan")} />
           <Button label="Enter Code Manually" kind="plain" size="large" onPress={() => navigation.navigate("Pair")} />
           <Text style={[type.footnote, styles.center, styles.hint, { color: t.secondary }]}>
-            Get a code with <Text style={styles.code}>fleetd pair</Text>, or from Pair a phone in fleetd on a computer.
+            Get a code with <Text style={styles.code}>fleetd pair</Text>, or from Open on your phone in the desktop app.
           </Text>
         </View>
       )}
@@ -100,7 +100,12 @@ export function Scan({ navigation }: NativeStackScreenProps<PairParams, "Scan">)
     const now = Date.now();
     if (done.current || (seen.current?.data === data && now - seen.current.at < 2500)) return;
     seen.current = { data, at: now };
-    if (cloud !== null && isPhoneLink(data)) {
+    if (isPhoneLink(data)) {
+      if (cloud === null) {
+        haptics.warning();
+        setProblem(noCloud(Platform.OS === "ios").message);
+        return;
+      }
       const grant = parsePhoneLink(data);
       if (grant === null) {
         haptics.warning();

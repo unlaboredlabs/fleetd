@@ -1,11 +1,12 @@
 // One artifact, pushed from the chat's Artifacts, its card or a link in a message: its newest version, or the one they
 // named. Markdown reads as the chat's own formatted text, raw HTML dropped; an HTML page runs in its fenced WebView
-// (ArtifactFrame) on iPhone, and Android says where to open it. A link to another of the chat's artifacts opens that
+// (ArtifactFrame), its scripts off on Android. A link to another of the chat's artifacts opens that
 // one. With more than one version, the bar's Versions picks one (a menu on iOS, a pushed list on Android:
 // ArtifactVersions), and an older one says so over the page with the way back to the newest.
 import { useCallback, useLayoutEffect } from "react";
-import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, Alert } from "react-native";
 import { listTime } from "../../chatView";
+import { sharePage } from "../../shareFile";
 import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -18,7 +19,7 @@ import { useNow } from "../time";
 import { invalidateArtifacts, peekArtifact, readArtifact } from "./api";
 import { ArtifactFrame } from "./ArtifactFrame";
 import { useArtifactsChanged } from "./Artifacts";
-import { linkTarget, rowLine, type ArtifactVersion } from "./model";
+import { hasScripts, linkTarget, reportFile, rowLine, type ArtifactVersion } from "./model";
 
 export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
   const t = useTheme();
@@ -42,6 +43,13 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
   const versions = v?.versions ?? [];
   const shown = v?.artifact.version;
 
+  // The report itself, as a file named by its title: whoever gets it needs no fleetd.
+  const share = useCallback(() => {
+    if (v === undefined) return;
+    haptics.tap();
+    sharePage(reportFile(v.artifact, v.content)).catch((e: unknown) => Alert.alert(Platform.OS === "ios" ? "The report wasn't shared" : "The report wasn't saved", e instanceof Error ? e.message : undefined));
+  }, [v]);
+
   useLayoutEffect(() => {
     const pick = (n: number) => {
       haptics.tap();
@@ -53,40 +61,50 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
       title: v?.artifact.title ?? "",
       ...(Platform.OS === "ios"
         ? {
-            unstable_headerRightItems: () =>
-              versions.length > 1
+            unstable_headerRightItems: () => [
+              ...(shown === undefined ? [] : [{ type: "button" as const, label: "Share", icon: { type: "sfSymbol" as const, name: "square.and.arrow.up" as const }, accessibilityLabel: "Share", onPress: share }]),
+              ...(versions.length > 1
                 ? [
                     {
-                      type: "menu",
+                      type: "menu" as const,
                       label: "Versions",
-                      icon: { type: "sfSymbol", name: "clock.arrow.circlepath" },
+                      icon: { type: "sfSymbol" as const, name: "clock.arrow.circlepath" as const },
                       accessibilityLabel: "Versions",
                       menu: {
                         title: "Versions",
-                        items: versions.map((x) => ({ type: "action", label: label(x), subtitle: detail(x), state: x.version === shown ? "on" : "off", onPress: () => pick(x.version) })),
+                        items: versions.map((x) => ({ type: "action" as const, label: label(x), subtitle: detail(x), state: x.version === shown ? ("on" as const) : ("off" as const), onPress: () => pick(x.version) })),
                       },
                     },
                   ]
-                : [],
+                : []),
+            ],
           }
         : {
-            headerRight: () =>
-              versions.length > 1 ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Versions"
-                  hitSlop={12}
-                  onPress={() => {
-                    haptics.tap();
-                    navigation.navigate("ArtifactVersions", { key, name, shown });
-                  }}
-                >
-                  <Symbol ios="clock.arrow.circlepath" android="history" size={22} color={t.accent} />
-                </Pressable>
-              ) : null,
+            headerRight: () => (
+              <View style={styles.headerItems}>
+                {versions.length > 1 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Versions"
+                    hitSlop={12}
+                    onPress={() => {
+                      haptics.tap();
+                      navigation.navigate("ArtifactVersions", { key, name, shown });
+                    }}
+                  >
+                    <Symbol ios="clock.arrow.circlepath" android="history" size={22} color={t.accent} />
+                  </Pressable>
+                ) : null}
+                {shown === undefined ? null : (
+                  <Pressable accessibilityRole="button" accessibilityLabel="Save a copy" hitSlop={12} onPress={share}>
+                    <Symbol ios="square.and.arrow.down" android="download" size={22} color={t.accent} />
+                  </Pressable>
+                )}
+              </View>
+            ),
           }),
     });
-  }, [navigation, t, v?.artifact.title, versions, shown, now, key, name]);
+  }, [navigation, t, v?.artifact.title, versions, shown, now, key, name, share]);
 
   // A link in a report to another of the chat's artifacts, or another bot's, opens it over this one.
   const openLink = useCallback(
@@ -120,20 +138,14 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
         <Button label="Show Newest" kind="plain" onPress={() => navigation.setParams({ version: undefined })} />
       </View>
     );
-  // Android's WebView can't be kept off the network as iOS's is (a preconnect, which no CSP covers, has no proxy to
-  // meet there), so it doesn't run a report's page yet.
-  if (a.format === "html" && Platform.OS === "android") {
-    return (
-      <View style={[styles.grow, { backgroundColor: t.bg }]}>
-        {older}
-        <EmptyState icon="fileDoc" title="Open on iPhone or Desktop" body="HTML reports run on iPhone and in the desktop app. Android doesn't run them yet: its web view can't be kept off the network the same way." />
-      </View>
-    );
-  }
   if (a.format === "html") {
     return (
       <View style={[styles.grow, { backgroundColor: t.bg }]}>
         {older}
+        {/* Android shows the page with its scripts off (model.ts stillPage). */}
+        {Platform.OS === "android" && hasScripts(r.value.content) ? (
+          <Text style={[type.footnote, styles.still, { color: t.secondary, backgroundColor: t.surface }]}>Its buttons and moving parts work on iPhone and on a computer.</Text>
+        ) : null}
         <ArtifactFrame key={`${name}@${String(a.version)}`} html={r.value.content} title={a.title} />
       </View>
     );
@@ -160,5 +172,7 @@ const styles = StyleSheet.create({
   loading: { marginTop: 64 },
   grow: { flex: 1 },
   doc: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
+  still: { paddingHorizontal: space.lg, paddingVertical: space.sm },
+  headerItems: { flexDirection: "row", alignItems: "center", gap: space.xl },
   older: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingLeft: space.lg, paddingRight: space.sm, minHeight: 44 },
 });

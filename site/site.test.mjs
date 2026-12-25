@@ -207,6 +207,19 @@ test("site/build.mjs writes the commit it builds into visit.js", () => {
   }
 });
 
+test("the phone page leads to the App Store, as the apps' Open on your phone does", () => {
+  const source = fs.readFileSync(path.join(HERE, "../app/desktop/src/shared/phoneLink.ts"), "utf8");
+  const [, iphone] = /IPHONE_APP = "([^"]+)"/u.exec(source);
+  const [, android] = /ANDROID_APP = "([^"]+)"/u.exec(source);
+  const page = fs.readFileSync(path.join(HERE, "phone.html"), "utf8");
+  const ways = page.match(/<p class="get">.*<\/p>/gu);
+  assert.equal(ways.length, 2);
+  for (const way of ways) {
+    assert.ok(way.includes(`href="${iphone}"`), way);
+    assert.ok(way.includes(android), way);
+  }
+});
+
 test("IndexNow sends only changed public pages once the new HTML and sitemaps are live", async () => {
   const dir = tempDir("site-indexnow-");
   fs.mkdirSync(path.join(dir, "docs"));

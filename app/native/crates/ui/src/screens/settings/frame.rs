@@ -48,18 +48,25 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
         _ => index(s, cx, t, room, entry, leaf.back.as_ref()),
     };
     let still = cx.is_reduced_motion();
+    // Has the keyboard at first, and after a press with the pointer, which takes it from where it was: Tab goes on to
+    // the search, and nothing wears a ring. The sheet's first stop, as the first is what gets a lost keyboard. Beside
+    // the page and not around it, as every field in a focused element wears its own ring with it.
+    let held = el()
+        .key("settings.held")
+        .absolute(0.0, 0.0)
+        .size(1.0, 1.0)
+        .focusable(true)
+        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT)
+        .autofocus();
     let inside = row()
         .key("settings.inside")
         .w_full()
         .h_full()
         .items_stretch()
         .fill(t.settings_canvas)
-        .clip_rounded(radius::SHEET)
-        // The sheet itself has the keyboard at first: Tab goes to the search, and nothing wears a ring.
-        .focusable(true)
-        .tab_index(-1)
-        .focus_ring(0.0, 0.0, rune::Color::TRANSPARENT)
-        .autofocus()
+        // Not a clip: drawing the whole sheet through one on each turn of the wheel cost a third of a scroll's work.
+        .radius(radius::SHEET)
+        .child(held)
         .child(index)
         .child(page(cx, t, room, entry, leaf));
     let sheet = el()
@@ -89,7 +96,7 @@ pub(super) fn sheet(s: &App, cx: &mut Cx<App>) -> El {
             theme::fade()
         });
     let at = col().w_full().h_full().pt(top).pb(foot).center();
-    over.child(at.child(lift(t, sheet).transition(rise(still))))
+    crate::kit::covers(over.child(at.child(lift(t, sheet).transition(rise(still)))))
 }
 
 fn lift(t: &Theme, el: El) -> El {
@@ -181,7 +188,9 @@ fn index(
         let group = col().w_full().gap(1.0).role("group").label(name);
         out = out.child(group.child(title).children(lines.by_ref().take(count)));
     }
-    out
+    // At the sidebar's foot, while there is room.
+    let foot = lines.next().map(|guide| col().w_full().grow(1.0).shrink_by(0.0).justify_end().child(guide));
+    out.children(foot)
 }
 
 /// A bot's own pages, in the other's place.
@@ -208,7 +217,7 @@ fn bot_index(
             .hover(t.hover)
             .hover_motion(QUICK, QUICK)
             .child(icon(&icons::ARROW_LEFT, 15.0, t.quiet))
-            .child(text("All bots").font(style).color(t.quiet))
+            .child(text("All bots").font(theme::md()).color(t.quiet))
             .on_press(|s: &mut App, tx: &mut Tx| {
                 show(s, Page::Bots);
                 keep_ring(tx, "page.Bots");
@@ -448,6 +457,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         _ => None,
     });
     let start = row()
+        .key("settings.start")
         .min_w(0.0)
         .shrink()
         .gap(8.0)
@@ -471,10 +481,15 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .pin(None, Some(if room.low { 22.0 } else { 30.0 }), Some(26.0), None)
         .child(cross.help("Close (Esc)"));
 
+    // Another page, or an item of this one, begins at its top, and stands there in one picture: nothing fades or slides,
+    // neither its cards nor the line of its title.
+    let name = format!("{:?}.{title}", entry.page);
+    let at_once = |el: El, part: &str| {
+        el.key(format!("settings.{part}.{name}")).instant_changes().transition(rune::Transition::none())
+    };
+    let head = at_once(col().w_full().pt(above).pb(below).child(column(head)), "title");
     let cards = col().gap(22.0).pt(10.0).pb(48.0).pl(start_side).pr(end_side).children(leaf.items);
-    // Another page, or an item of this one, begins at its top.
-    let list = col()
-        .key(format!("settings.page.{:?}.{title}", entry.page))
+    let list = at_once(col(), "page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -486,7 +501,7 @@ fn page(cx: &Cx<App>, t: &'static Theme, room: Room, entry: &'static Entry, leaf
         .h_full()
         .role("region")
         .label(title)
-        .child(col().w_full().pt(above).pb(below).child(column(head)))
+        .child(head)
         .child(list)
         .child(cross)
 }

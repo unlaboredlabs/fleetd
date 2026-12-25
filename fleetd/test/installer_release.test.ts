@@ -98,9 +98,9 @@ function release(files: Files, opts: { certs?: string[]; floor?: string } = {}) 
     file,
     INSTALLER.replace(/(?<=\n {2}cat <<'CERTS'\n)[\s\S]*?(?=CERTS\n)/, (opts.certs ?? [KEY.cert]).join("")).replace(/^min_build=.*$/m, `min_build=${opts.floor ?? "0.9.900"}`),
   );
-  const install = (env: Record<string, string | undefined> = {}) =>
+  const install = (env: Record<string, string | undefined> = {}, args = ["--no-init", "--no-app"]) =>
     run(
-      ["sh", file, "--no-init", "--no-app"],
+      ["sh", file, ...args],
       cleanEnv({
         HOME: user,
         FEED: feed,
@@ -343,5 +343,31 @@ test("a script that lists no certificate (a fork that signs nothing) reads the p
     expect(out.code, out.stderr).toBe(0);
     expect([rollout, r.has()]).toEqual([rollout, version(gets)]);
     expect(r.asked().filter((name) => name.endsWith(".signed"))).toEqual([]);
+  }
+});
+
+test("a worker's --version is asked of fleetd's own releases: an edge build's of the signed rollout and that build's release, a tagged one's of its own", async () => {
+  const going = { build: "0.9.906", version: version("0.9.906"), sha256: shas("0.9.906") };
+  const rollout = `${JSON.stringify({ serial: 8, builds: [going, ...(JSON.parse(rolloutJson("0.9.905")) as { builds: unknown[] }).builds] }, null, 2)}\n`;
+  const tagged = `${JSON.stringify({ channel: "stable", build: "1.2.3", cliVersion: "1.2.3", sha256: shas("1.2.3") }, null, 2)}\n`;
+  const r = release({
+    ...signedRelease("0.9.905"),
+    "rollout.signed": signFile("rollout", rollout, KEY.key),
+    ...kept("0.9.906"),
+    "../v1.2.3/release.signed": signFile("release", tagged, KEY.key),
+    ...builds("1.2.3", "../v1.2.3/"),
+  });
+  const join = (named: string) => r.install({ FLEETD_JOIN_CODE: "code-1" }, ["--no-app", "--join", "http://devbox.example.ts.net:4790", "--version", named]);
+  for (const [named, files, has] of [
+    [version("0.9.906"), ["release.signed", "rollout.signed", "../build-0.9.906/"], version("0.9.906")],
+    ["1.2.3", ["../v1.2.3/release.signed", "../v1.2.3/"], version("1.2.3")],
+  ] as const) {
+    const from = r.asked().length;
+    const out = await join(named);
+    expect(out.code, out.stderr).toBe(0);
+    expect(r.has()).toBe(has);
+    const asked = r.asked().slice(from);
+    expect(asked.map((name) => name.replace(/fleetd-bun-.*$/, ""))).toEqual([...files]);
+    expect(plain(asked)).toEqual([]);
   }
 });

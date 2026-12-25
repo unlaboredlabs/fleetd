@@ -1,9 +1,10 @@
 // The web build's :hover, for a pointer only. After a tap a phone's browser leaves :hover on what was tapped until the
 // next one, and Safari takes a first tap that shows something on hover as the hover alone. So every `:hover` holds only
 // where the page isn't marked as a touch screen's (src/web/touch.ts), at no weight, so no rule wins that didn't before.
+// A scrollbar's own (`::-webkit-scrollbar-thumb:hover`) stays: nothing may follow it there, and a finger never is on one.
 const POINTER = ":hover:where(html:not([data-touch]) *)";
 
-export const pointerHover = (selector: string): string => selector.replace(/:hover(?![\w-])/gu, POINTER);
+export const pointerHover = (selector: string): string => selector.replace(/(?<!::[\w-]+):hover(?![\w-])/gu, POINTER);
 
 interface Rule {
   selector: string;

@@ -60,6 +60,7 @@ it("a tablet turned upright keeps the list, a computer's window made narrow hide
 it("a hover's look is a pointer's alone, at the weight it had", () => {
   expect(pointerHover(".a:hover > .b")).toBe(".a:hover:where(html:not([data-touch]) *) > .b");
   expect(pointerHover(".a:focus, .hover")).toBe(".a:focus, .hover");
+  expect(pointerHover("::-webkit-scrollbar-thumb:hover")).toBe("::-webkit-scrollbar-thumb:hover");
 });
 
 it("a menu held open mid-phone keeps to a side with room for it, and opens at the press anywhere else", () => {

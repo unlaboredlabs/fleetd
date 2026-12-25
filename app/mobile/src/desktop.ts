@@ -156,7 +156,7 @@ export {
   botLookOf,
 } from "../../desktop/src/shared/contracts";
 export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, readHandoff, readSignIn, teamOrigin, type SignedIn } from "../../desktop/src/shared/accounts";
-export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
+export { appPhoneLink, isPhoneLink, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
 export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type TeamInfo } from "../../desktop/src/shared/workspaces";
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
 export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";

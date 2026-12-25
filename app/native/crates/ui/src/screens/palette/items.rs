@@ -14,7 +14,7 @@ use crate::commands::{self, Command, On};
 use crate::screens::panel::Tab;
 use crate::screens::settings::{self, Page, pages};
 use crate::screens::updates::{Ask, Step};
-use crate::screens::{Act, Place, Screen, chat, go, has, plan};
+use crate::screens::{Act, Place, Screen, chat, go, has, plan, signin};
 use crate::shell::order::{BOTS, section_of};
 use crate::shell::place;
 
@@ -411,7 +411,7 @@ fn places(s: &State, out: &mut Vec<Item>) {
         let also = &["update", "install", "version"];
         out.push(Item::new("app.restartToUpdate", Actions, "Restart to update", run).also(also));
     }
-    let run = act(|s, _| s.turn(Screen::SignIn));
+    let run = act(|s, _| signin::add(s));
     out.push(
         Item::new("go:onboarding", Actions, "Connect to a workspace…", run)
             .detail("Pair this app with a fleetd workspace")

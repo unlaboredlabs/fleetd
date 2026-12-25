@@ -366,6 +366,7 @@
   padding: 0;
 }
 :root[data-phone] .sheet {
+  height: 100%;
   border-radius: 0;
   box-shadow: none;
 }
@@ -379,10 +380,12 @@
 :root[data-phone] .sheet[data-index-open] .indexHead {
   left: 16px;
 }
-/* The list alone: no page of it is open. */
-:root[data-phone] .sheet[data-index-open] .item[aria-current="page"] {
-  background: none;
-  font-weight: 450;
+/* The list alone: no page of it is open. On its side a phone has room for the page beside it, and marks it. */
+@media (max-width: 800px) {
+  :root[data-phone] .sheet[data-index-open] .item[aria-current="page"] {
+    background: none;
+    font-weight: 450;
+  }
 }
 :root[data-touch] .item {
   min-height: 44px;
