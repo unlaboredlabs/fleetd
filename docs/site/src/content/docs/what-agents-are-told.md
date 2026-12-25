@@ -92,8 +92,9 @@ fleetd's built-in prompts tell agents to work like this. You can change most of 
 
 ### Your time zone {#your-time}
 
-Each message reaches the lead with when you wrote it, on your clock. "Tonight" or "at 6" means your evening and your
-6 o'clock. Your zone comes from your app or phone.
+Each message reaches the lead with when you wrote it, on your device's clock. "Tonight" or "at 6" means your evening and
+your 6 o'clock. A reminder or schedule keeps the time zone it was created in even if you later write from a device in
+another zone — edit it in Automations or ask the bot in chat to move it.
 
 ## What fleetd turns off {#turned-off}
 

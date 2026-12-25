@@ -15,7 +15,7 @@ pub mod proposal;
 mod tests;
 pub mod value;
 pub mod words;
-mod zone;
+pub mod zone;
 
 pub use calls::{Approvals, Calls, Done};
 pub use item::{

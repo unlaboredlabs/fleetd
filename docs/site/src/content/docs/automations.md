@@ -19,7 +19,9 @@ Each run hands the prompt to the lead as new work, and the lead starts it withou
 
 ## Schedules {#schedule}
 
-A schedule is a cron line in your time zone, such as `0 9 * * 1-5` for 09:00 on weekdays. The editor shows it in words as you type. `@daily`, `@hourly` and `@weekly` work too.
+A schedule is a cron line in a fixed time zone, such as `0 9 * * 1-5` for 09:00 on weekdays. The editor shows it in words as you type. `@daily`, `@hourly` and `@weekly` work too.
+
+A schedule keeps the time zone it was created in, even if you later write from a device in another zone. Edit it here or ask the bot in chat (for example, "I'm in New York now, move my reminders") to move it.
 
 If the workspace was down when a run was due, it runs once when the workspace is back, marked late.
 
@@ -123,9 +125,9 @@ Each watcher's row shows its last 24 hours: how many looks and what they cost. A
 
 Once a day, the lead can offer to take work off your plate. A bot has none until you add it: in the bot's **Automations**, click **+** and pick **Daily check-in**. It then shows as the first row, with a switch to pause it, and **Check in now** and **Delete** in its menu.
 
-At 09:00 your time, the lead looks for open orders that stopped moving, approvals or secrets that have waited on you for over an hour, and follow-ups it promised in the chat. If it finds something, it posts one short offer with buttons, such as "Two things I can pick up: … Want me to?". Nothing starts until you tap a button or answer. On a quiet day, or one where the same things still wait as the day before, it posts nothing and costs nothing.
+At 09:00 in the time zone it was created in, the lead looks for open orders that stopped moving, approvals or secrets that have waited on you for over an hour, and follow-ups it promised in the chat. If it finds something, it posts one short offer with buttons, such as "Two things I can pick up: … Want me to?". Nothing starts until you tap a button or answer. On a quiet day, or one where the same things still wait as the day before, it posts nothing and costs nothing.
 
-Only a person adds it: an admin of the workspace, as with the bot's other automations. The lead can pause it, but can't switch it on or change it.
+Only a person adds it: an admin of the workspace, as with the bot's other automations. The lead can pause it or change its time zone, but can't switch it on or change what it does.
 
 ## Nightly memory refresh {#the-nightly-memory-refresh}
 

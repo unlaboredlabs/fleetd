@@ -153,9 +153,9 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
       {scheduled.length ? (
         <View style={styles.group}>
           <Text accessibilityRole="header" style={heading}>Coming up</Text>
-          {scheduled.map(({ entry, day, time, repeats }) => (
+          {scheduled.map(({ entry, day, time, zone, repeats }) => (
             <View style={width / fontScale < 320 ? styles.stacked : styles.scheduled} key={entry.automationId}>
-              <View style={styles.when}><Text style={text}>{time}</Text><Text style={quiet}>{day}</Text></View>
+              <View style={styles.when}><Text style={text}>{time}</Text>{zone ? <Text style={quiet}>{zone}</Text> : null}<Text style={quiet}>{day}</Text></View>
               <View style={styles.wrap}><Text style={text}>{entry.name}</Text>{repeats ? <Text style={quiet}>Repeats</Text> : null}</View>
             </View>
           ))}

@@ -29,6 +29,13 @@ struct Change {
 impl Zone {
     /// `Europe/London`. The name comes from what a bot sends, so only a plain one is looked up.
     pub fn named(name: &str) -> Option<Self> {
+        if name == "UTC" || name == "Etc/UTC" {
+            return Some(Self {
+                changes: Vec::new(),
+                first: 0,
+                rest: None,
+            });
+        }
         let plain = |part: &str| {
             !part.is_empty()
                 && part

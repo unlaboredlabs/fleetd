@@ -249,7 +249,7 @@
       "type": "object"
     },
     "AutomationScheduleCall": {
-      "description": "A schedule in the lead's calls: a cron or a one-time at, one of the two. A tz left out is the zone of the person who\nlast wrote in the chat (their app or phone tells the hub), else the hub's `policy.tz`, else the hub machine's.",
+      "description": "A schedule in the lead's calls: a cron or a one-time at, one of the two, or tz alone on update to move an existing\nschedule or watcher to another time zone. When creating without tz, it stores the person's current zone (else\n`policy.tz`, else the hub machine's) and keeps it until changed.",
       "properties": {
         "at": {
           "description": "One time, for a reminder or follow-up: a date and time such as 2026-11-03T18:00 in `tz`. It runs once.",
