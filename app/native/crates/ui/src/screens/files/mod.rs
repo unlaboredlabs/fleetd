@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use link::calls::files::{Artifact, Ask, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
+use link::calls::files::{Artifact, Ask, Doc, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -118,6 +118,8 @@ pub struct State {
     ways: BTreeMap<String, Way>,
     /// Here now, to be opened with this computer's app at the next frame.
     ready: Vec<PathBuf>,
+    /// The same for a report in the browser.
+    page: Option<String>,
     /// Whether text wraps, once the person said.
     wrap: Option<bool>,
     /// How wide a page has it, once it was laid out.
@@ -177,6 +179,17 @@ impl Part for State {
                 draw = true;
             }
         }
+        if let Some(at) = s.screens.files.page.take() {
+            let opened = |s: &mut App, did: Result<(), rune::OpenUrlError>, _: &mut Tx| {
+                if let Err(e) = did {
+                    unopened(s, e.to_string());
+                }
+            };
+            if let Err(e) = tx.open_url_then(&at, opened) {
+                unopened(s, e.to_string());
+                draw = true;
+            }
+        }
         draw
     }
 
@@ -191,6 +204,10 @@ impl Part for State {
         super::go(s, Place::Tab(bot.clone(), Tab::Artifacts), tx);
         open_report(s, bot, name, version);
     }
+}
+
+fn unopened(s: &mut App, why: String) {
+    s.toast = Some(Toast::new("Couldn’t open the report", why).bad());
 }
 
 fn read_list(s: &App) {
@@ -253,6 +270,10 @@ pub fn heard(s: &mut App, heard: Heard) {
                 }));
             }
         }
+        Heard::Page { at, .. } => match at {
+            Ok(at) => mine.page = Some(at),
+            Err(why) => unopened(s, why),
+        },
         Heard::Looked { file, got } => {
             let Some(What::File {
                 file: f,
@@ -268,7 +289,7 @@ pub fn heard(s: &mut App, heard: Heard) {
             }
             if let Ok(looked) = &got {
                 **body = Body::of(looked, &cache);
-                if let link::calls::files::Doc::Book { at, .. } = looked.doc {
+                if let Doc::Book { at, .. } = looked.doc {
                     *sheet = at;
                 }
             }
@@ -285,7 +306,6 @@ pub fn heard(s: &mut App, heard: Heard) {
 
 impl Body {
     fn of(looked: &Looked, cache: &rune::ImageCache) -> Body {
-        use link::calls::files::Doc;
         match (&looked.doc, looked.show) {
             (Doc::Text(text), Show::Markdown) => Body::Page(text.clone()),
             (Doc::Text(text), Show::Code(lang)) => Body::Lines(lines::Lines::of(text, lang)),

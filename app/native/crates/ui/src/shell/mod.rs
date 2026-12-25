@@ -245,7 +245,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t.bg)
         .children(top())
-        .child(screens::view(s, cx));
+        .children(screens::machines::moved_banner(s, cx))
+        // As high as what the line above leaves it: a screen's own height is all of its place.
+        .child(
+            el().w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(screens::view(s, cx)),
+        );
     let panel = (screens::shown(s) == Screen::Chat).then(|| screens::panel::beside(s, cx));
     let panel = panel.flatten();
     let frame = row().w_full().h_full().fill(t.frame).items_stretch();

@@ -159,7 +159,16 @@ mod tests {
         place::remove(&ready);
         fs::write(&app, format!("#!/bin/sh\n{script}\n")).unwrap();
         place::runnable(&app).unwrap();
-        (place::open(&app, &[], &[(READY, &ready)]).unwrap(), ready)
+        // Another test that starts a program just then holds the file open for a moment.
+        let mut child = place::open(&app, &[], &[(READY, &ready)]);
+        while child
+            .as_ref()
+            .is_err_and(|why| why.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+            child = place::open(&app, &[], &[(READY, &ready)]);
+        }
+        (child.unwrap(), ready)
     }
 
     #[test]

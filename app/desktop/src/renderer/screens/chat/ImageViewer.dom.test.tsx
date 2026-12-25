@@ -73,3 +73,25 @@ it("zooms with two fingers, and a finger over the zoomed picture moves it", asyn
   expect(picture().alt).toBe("one.png");
   expect(zoom()).toBe("200%");
 });
+
+it("keeps a pinch's zoom through the click Safari sends after it, and a tap later fits the picture again", async () => {
+  await open();
+  const click = () =>
+    act(async () => {
+      picture().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 200, clientY: 300 }));
+      await Promise.resolve();
+    });
+  await finger("pointerdown", 1, 150, 300);
+  await finger("pointerdown", 2, 250, 300);
+  await finger("pointermove", 1, 100, 300);
+  await finger("pointermove", 2, 300, 300);
+  await finger("pointerup", 1, 100, 300);
+  // The second finger may stay a while: the click comes after it.
+  await act(() => new Promise((done) => setTimeout(done, 350)));
+  await finger("pointerup", 2, 300, 300);
+  await click();
+  expect(zoom()).toBe("200%");
+  await act(() => new Promise((done) => setTimeout(done, 350)));
+  await click();
+  expect(zoom()).toBeUndefined();
+});

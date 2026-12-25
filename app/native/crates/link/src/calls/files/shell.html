@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>{title}</title><style nonce="{nonce}">html,body{margin:0;height:100%;background:#fff;color-scheme:light}iframe{display:block;width:100%;height:100%;border:0}</style></head>
+<body><iframe src="{page}" sandbox="allow-scripts" referrerpolicy="no-referrer" title="{title}"></iframe><script nonce="{nonce}">(() => {
+  const frame = document.querySelector("iframe");
+  addEventListener("message", (e) => {
+    if (e.source !== frame.contentWindow || typeof e.data !== "object" || e.data === null) return;
+    const { fleetdArtifactLink: href, key } = e.data;
+    if (key !== "{key}" || typeof href !== "string" || href.length > 2048) return;
+    let to;
+    try { to = new URL(href); } catch { return; }
+    if (!/^https?:$/u.test(to.protocol) || to.origin === location.origin || to.username !== "" || to.password !== "") return;
+    open(to.href, "_blank", "noopener,noreferrer");
+  });
+})();</script></body></html>

@@ -24,6 +24,7 @@ pub mod table;
 mod take;
 #[cfg(test)]
 mod tests;
+mod web;
 mod xlsx;
 mod zip;
 
@@ -91,6 +92,8 @@ pub enum Ask {
     },
     /// The artifact isn't on show any more.
     Left,
+    /// One that is a web page, for this computer's browser: held apart there.
+    Page(Arc<Artifact>),
     /// A file, to be shown by its kind.
     Look {
         bot: BotId,
@@ -134,6 +137,11 @@ pub enum Heard {
         /// The one asked for.
         version: Option<u64>,
         got: Result<Arc<Artifact>, Trouble>,
+    },
+    /// Where the browser finds a report, or why it can't.
+    Page {
+        name: String,
+        at: Result<String, String>,
     },
     Looked {
         file: String,
@@ -270,6 +278,7 @@ pub struct Area {
     open: Option<Open>,
     looks: Vec<Look>,
     transfers: Vec<Transfer>,
+    pages: web::Pages,
 }
 
 type Mine<'a> = &'a mut dyn Desk<Area>;
@@ -724,6 +733,13 @@ impl super::Area for Area {
                 if let Some(open) = &mut self.open {
                     open.name.clear();
                 }
+            }
+            Ask::Page(of) => {
+                let at = self.pages.put(&of.this.title, &of.content);
+                desk.say(Heard::Page {
+                    name: of.name.clone(),
+                    at: at.map_err(Into::into),
+                });
             }
             Ask::Look {
                 bot,

@@ -1,0 +1,20 @@
+A dialog over a dialog takes the presses: which one is on top was read off the place in memory each had, so one opened
+in a place that something gone had left stood on show and took nothing.
+
+diff --git a/crates/rune-runtime/src/runtime/input/focus/mod.rs b/crates/rune-runtime/src/runtime/input/focus/mod.rs
+index ee0fb4f..e2fdb40 100644
+--- a/crates/rune-runtime/src/runtime/input/focus/mod.rs
++++ b/crates/rune-runtime/src/runtime/input/focus/mod.rs
+@@ -680,6 +680,12 @@ impl ModalScope {
+         }
+         if all.is_empty() { return None; }
+         let mut paint_ranks: HashMap<usize, usize> = HashMap::default();
++        if all.len() >= 2 && paint_order.is_empty() {
++            // Nothing is lifted: painted in the tree's order. A slot's number says nothing of it, as slots are used again.
++            for (pos, i) in tree.walk_present().enumerate() {
++                if all.iter().any(|&(idx, _)| idx == i) { paint_ranks.insert(i, pos); }
++            }
++        }
+         if all.len() >= 2 && !paint_order.is_empty() {
+             paint_ranks.reserve(all.len());
+             for &(idx, _) in &all {

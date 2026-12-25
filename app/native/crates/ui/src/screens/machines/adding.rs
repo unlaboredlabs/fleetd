@@ -88,9 +88,14 @@ pub(super) fn runs(s: &mut App, mut runs: Vec<Run>) {
     }
 }
 
-/// The one just started: it is on show unless the person went elsewhere meanwhile.
+/// The one just started: it is on show unless the person went elsewhere meanwhile, or on to another machine's plan.
 pub(super) fn run(mine: &mut Mine, run: Run) {
-    if matches!(mine.view, Some(View::Choose | View::Plan(_) | View::Run(_))) {
+    let shows = match &mine.view {
+        Some(View::Plan(it)) => it.host == run.host,
+        Some(View::Choose | View::Run(_)) => true,
+        _ => false,
+    };
+    if shows {
         mine.goes(Some(View::Run(run.id.clone())));
     }
     let all = mine.runs.get_or_insert_default();
