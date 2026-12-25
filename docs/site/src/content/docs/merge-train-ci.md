@@ -56,8 +56,10 @@ If you rename a job, update the list in the same PR. The train warns when a list
 
 ## Time limits {#ci-time}
 
-- CI gets 45 minutes of running time per commit. Time spent waiting for a free CI computer (runner) doesn't count, up
-  to 2 hours.
+- Each CI job gets 45 minutes, counted from when it starts running. Waiting for a free CI computer (runner) doesn't
+  count while other jobs still start or finish. When none does for 2 hours, CI is out of time.
+- When a batch runs out of time and another batch is built on it, the train stops the first one's CI and waits for the
+  other. If that passes, both land together.
 - A failed check is re-run once. If it passes, the train counts it as flaky and carries on.
 - When no check starts within 15 minutes, fleetd tells the agent that wrote the PR, or its lead if it can't be reached.
   The note names the last check it saw, its provider and the commit it reported on. It also says
@@ -79,6 +81,9 @@ jobs:
 
 The train reads this. A PR joins a batch only once that job passed on the PR itself. The job still runs on main after
 each merge, where a failure opens a fix request.
+
+When the train gives up a batch, it cancels that batch's GitHub Actions runs still queued or running, so the next batch
+gets the computers at once. A batch that merges keeps its runs.
 
 To skip the job when a change doesn't touch it, decide first in a cheap job:
 

@@ -1,7 +1,10 @@
 // The filter bar over all three tabs: range, project, order, machine and role, plus compare with the period before.
-// On one piece of work the range is its own, start to finish, so range, project and compare step aside.
+// On one piece of work the range is its own, start to finish, so range, project and compare step aside. The machine does
+// too, and on one bot: either says already where its time was spent.
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { machineLabel } from "../../../shared/providers";
+import { useNoOwnMachine } from "../../src/data/react";
 import { Button, Dialog, Field, Input, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text } from "../../ui";
 import { ROLE_WORD, stampMs, type Names } from "./format";
 import { RANGES, RANGE_LABEL, ROLES, fieldWhen, parseWhen, period, type Filters, type Range } from "./filters";
@@ -34,14 +37,16 @@ function Chip({ label, disabled, children }: { label: string; disabled?: boolean
 
 export function FilterBar({ filters: f, order, names, nowMs, onFilters, onOrder }: FilterBarProps) {
   const [custom, setCustom] = useState(false);
+  const ours = useNoOwnMachine();
   const projectKey = (p: { machineId: string; projectId: string }) => `${p.machineId}/${p.projectId}`;
   const picked = f.project;
   const projectTitle = picked === undefined ? "All bots" : (names.projects.find((p) => projectKey(p) === projectKey(picked))?.title ?? picked.projectId);
   const orders = [...names.orders.entries()]
-    .filter(([, o]) => f.project === undefined || o.project === projectTitle)
+    .filter(([, o]) => picked === undefined || projectKey(o.ref) === projectKey(picked))
     .sort((a, b) => Number(b[0].replace(/\D/gu, "")) - Number(a[0].replace(/\D/gu, "")))
     .slice(0, 40);
   const orderTitle = order === undefined ? "All work" : (names.orders.get(order)?.title ?? "This work");
+  const machineAside = order !== undefined || picked !== undefined;
   const [since, until] = period(f, nowMs);
 
   return (
@@ -89,17 +94,20 @@ export function FilterBar({ filters: f, order, names, nowMs, onFilters, onOrder 
           ))}
         </MenuRadioGroup>
       </Chip>
-      <Chip label={f.machine ?? "All machines"}>
-        <MenuRadioGroup value={f.machine ?? ALL} onValueChange={(v) => onFilters(v === ALL ? { ...f, machine: undefined } : { ...f, machine: v })}>
-          <MenuRadioItem value={ALL}>All machines</MenuRadioItem>
-          <MenuSeparator />
-          {names.machines.map((m) => (
-            <MenuRadioItem key={m} value={m}>
-              {m}
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-      </Chip>
+      {/* One picked before the last machine went still shows, to be cleared. */}
+      {ours && f.machine === undefined ? null : (
+        <Chip label={f.machine === undefined || machineAside ? "All machines" : machineLabel({}, f.machine)} disabled={machineAside}>
+          <MenuRadioGroup value={f.machine ?? ALL} onValueChange={(v) => onFilters(v === ALL ? { ...f, machine: undefined } : { ...f, machine: v })}>
+            <MenuRadioItem value={ALL}>All machines</MenuRadioItem>
+            <MenuSeparator />
+            {names.machines.map((m) => (
+              <MenuRadioItem key={m} value={m}>
+                {machineLabel({}, m)}
+              </MenuRadioItem>
+            ))}
+          </MenuRadioGroup>
+        </Chip>
+      )}
       <Chip label={f.role === undefined ? "All roles" : ROLE_WORD[f.role]}>
         <MenuRadioGroup
           value={f.role ?? ALL}

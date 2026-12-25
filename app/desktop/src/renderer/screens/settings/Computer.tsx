@@ -2,19 +2,31 @@ import { useCallback, useState } from "react";
 import { Button } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
 import { useNow } from "../live";
+import { CallError } from "../../src/data/queries";
 import { useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { HoldsPlace } from "./HoldsPlace";
-import { SettingsRow, SettingsSection } from "./parts";
+import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 import { imageLine, whereOf } from "./computerModel";
 import s from "./settings.module.css";
 
 /** One of the project's other repos' computer, read with `repo`: in its place at once, filled in once the hub answers. */
 export function RepoComputer({ project, repo }: { project: { machineId: string; projectId: string }; repo: RepoName }) {
   const read = useBotSettings(project, { repo });
-  if (read.failed) return null;
-  return <Computer project={project} settings={read.data?.settings} title={`Computer: ${repo}`} repo={repo} />;
+  const title = `Computer: ${repo}`;
+  if (read.failed) {
+    // A repo the hub doesn't know, or a hub from before a repo had settings of its own: there is no computer to show.
+    if (read.error instanceof CallError && (read.error.error.code === "not_found" || read.error.error.code === "invalid")) return null;
+    return (
+      <SettingsSection title={title}>
+        <GroupNote tone="danger" action={<Button onClick={() => void read.retry()}>Try again</Button>}>
+          {`Couldn't read this repo's computer: ${errorText(read.error)}`}
+        </GroupNote>
+      </SettingsSection>
+    );
+  }
+  return <Computer project={project} settings={read.data?.settings} title={title} repo={repo} />;
 }
 
 const SETTINGS_READ = ["project_settings_get"] as const;

@@ -325,6 +325,7 @@ const cases: Record<keyof Client, Case> = {
     runList,
     ["POST " + runPath + "/rerun", { run: { ...run, id: "actwfrun_again", rerunOf: run.id, createdAt: "2026-12-23T09:05:00Z" }, jobs: [] }],
   ],
+  cancelRun: [(h) => h.cancelRun(repo, time), u],
   postTrainStatus: [
     (h) => h.postTrainStatus(repo, head, "ready"),
     undefined,

@@ -38,3 +38,9 @@ declare module "*.swift" {
   const path: string;
   export default path;
 }
+
+// `import pem from "x.pem" with { type: "text" }`: the certificates a build checks its updates with (update/signed.ts).
+declare module "*.pem" {
+  const text: string;
+  export default text;
+}

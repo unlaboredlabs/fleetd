@@ -5,12 +5,14 @@ import { hostOf, HOSTS } from "../../../shared/gitHost";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { ChevronDown } from "lucide-react";
 import { createContext, useContext, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useToolPages, useToolQueries } from "../../src/data/react";
+import { refusedBy } from "../../src/data/queries";
+import { useDataLayer, useToolPages, useToolQueries } from "../../src/data/react";
 import type { DiffLine, PrDiffOutput, PrFile } from "../../../shared/contracts";
 import { Button, Text, Truncate, VirtualList, cx, renderTokens } from "../../ui";
 import { diffInput, nextFiles } from "./ahead";
 import { diffRows, fileRowIndex, hunkText, sidesOf, statusWords, type DiffMode, type DiffRow, type Page, type Pages } from "./diffModel";
 import { usePageTokens, type PageTokens } from "./tokens";
+import { WithCode } from "./Bits";
 import { stat } from "./words";
 import s from "./prs.module.css";
 
@@ -18,7 +20,7 @@ import s from "./prs.module.css";
 let lastMode: DiffMode = "unified";
 
 /**
- * Pages of lines kept subscribed: the ones scrolled through last. An event refetches each subscribed page, so this
+ * Pages of lines kept subscribed: the ones scrolled through last. A new commit refetches each subscribed page, so this
  * bounds that; a page dropped from it is read again from the cache when it is drawn again.
  */
 const MAX_PAGES = 40;
@@ -48,8 +50,10 @@ export interface DiffPaneProps {
 }
 
 export function DiffPane({ repo, number, additions, deletions, githubDown = false }: DiffPaneProps) {
+  const layer = useDataLayer();
   const filesQuery = useToolPages("pr_files", { repo, number }, nextFiles);
-  const { fetchNextPage, hasNextPage, isFetchingNextPage } = filesQuery;
+  const { fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError } = filesQuery;
+  const moreFailed = isFetchNextPageError && !isFetchingNextPage;
   const files = useMemo(() => filesQuery.data?.pages.flatMap((p) => p.files) ?? [], [filesQuery.data]);
   const total = filesQuery.data?.pages.at(-1)?.total ?? files.length;
 
@@ -106,9 +110,11 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
       return next;
     });
   }, []);
+  // After one that failed, only Retry asks again.
   const more = useCallback(() => {
-    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError]);
+  const moreAgain = useCallback(() => void fetchNextPage(), [fetchNextPage]);
 
   const diff = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const jump = (file: number) => {
@@ -123,11 +129,24 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
     setMode(next);
   };
 
-  if (filesQuery.isError && files.length === 0) {
+  // The workspace's own no is said as it comes (GitHub isn't connected, say): it is still asked again behind it, and the
+  // files take the note's place when they come.
+  const refused = refusedBy(filesQuery.failureReason);
+  const again = async () => {
+    // Now, not at the end of the wait before the next try behind it.
+    await layer.queryClient.cancelQueries({ queryKey: layer.toolQuery("pr_files", { repo, number }).queryKey, exact: true });
+    await filesQuery.refetch();
+  };
+  if ((filesQuery.isError || refused !== undefined) && files.length === 0) {
     return (
-      <div className={s.paneNote} role="alert">
+      <div className={s.paneNote} role="alert" data-screen="prs.changes.error">
         <Text tone="quiet">Couldn’t load the changed files.</Text>
-        <Button onClick={() => void filesQuery.refetch()}>Retry</Button>
+        <Button onClick={() => void again()}>Retry</Button>
+        {refused === undefined ? null : (
+          <Text size="xs" tone="quiet" className={s.why}>
+            <WithCode text={refused.message} />
+          </Text>
+        )}
       </div>
     );
   }
@@ -181,7 +200,7 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
               overscan={40}
               virtualizerRef={diff}
               role="presentation"
-              renderItem={(r) => <Row row={r} mode={mode} want={want} retry={retry} failed={failed} toggle={toggle} more={more} />}
+              renderItem={(r) => <Row row={r} mode={mode} want={want} retry={retry} failed={failed} toggle={toggle} more={more} moreAgain={moreFailed ? moreAgain : undefined} />}
               aria-label="Changes"
             />
           </DiffHost>
@@ -224,9 +243,11 @@ interface RowProps {
   readonly failed: ReadonlySet<string>;
   readonly toggle: (path: string) => void;
   readonly more: () => void;
+  /** Asks for the next page of files again, once it failed. */
+  readonly moreAgain: (() => void) | undefined;
 }
 
-const Row = memo(function Row({ row, mode, want, retry, failed, toggle, more }: RowProps): ReactNode {
+const Row = memo(function Row({ row, mode, want, retry, failed, toggle, more, moreAgain }: RowProps): ReactNode {
   switch (row.kind) {
     case "file":
       return <FileHeader f={row.f} open={row.open} toggle={toggle} />;
@@ -247,7 +268,7 @@ const Row = memo(function Row({ row, mode, want, retry, failed, toggle, more }: 
         </div>
       );
     case "more":
-      return <More left={row.left} more={more} />;
+      return <More left={row.left} more={more} again={moreAgain} />;
   }
 });
 
@@ -397,8 +418,20 @@ function Pending({ path, offset, first, failed, want, retry, split }: { path: st
   return <div className={cx(s.line, split ? s.split : s.unified, s.pending)} aria-hidden />;
 }
 
-function More({ left, more }: { left: number; more: () => void }) {
+function More({ left, more, again }: { left: number; more: () => void; again: (() => void) | undefined }) {
   useEffect(() => more(), [more]);
+  if (again !== undefined) {
+    return (
+      <div className={s.note} role="alert">
+        <Text size="sm" tone="quiet">
+          {left === 1 ? "Couldn’t load 1 more file." : `Couldn’t load ${left} more files.`}
+        </Text>
+        <Button variant="quiet" onClick={again}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className={s.note} aria-busy="true">
       <Text size="sm" tone="quiet">

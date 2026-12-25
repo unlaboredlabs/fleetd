@@ -92,7 +92,8 @@ export interface OpenSession {
 }
 
 let nextSessionId = 1;
-const LONG_PRESS_MS = 700;
+/** As long as a phone's own hold. */
+const LONG_PRESS_MS = 500;
 const longPresses = new WeakMap<EventTarget, { timer: number; x: number; y: number }>();
 
 const cancelLongPressOn = (target: EventTarget): void => {
@@ -153,7 +154,15 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
         y,
         timer: window.setTimeout(() => {
           longPresses.delete(target);
-          if (target.isConnected) openAt(target, x, y);
+          if (!target.isConnected) return;
+          // The finger lifting is the end of the hold, not a press on what it held; one the system takes away never lifts.
+          const over = new AbortController();
+          const lifted = (end: TouchEvent) => {
+            if (end.type === "touchend") end.preventDefault();
+            over.abort();
+          };
+          for (const type of ["touchend", "touchcancel"] as const) document.addEventListener(type, lifted, { capture: true, passive: false, signal: over.signal });
+          openAt(target, x, y);
         }, LONG_PRESS_MS),
       });
     },

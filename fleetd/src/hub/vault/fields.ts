@@ -38,6 +38,11 @@ export type Meta = {
   sink?: SinkMeta;
   /** A bot's variable's other users (share.ts): "all" bots, or the bots it names; absent: its own bot only. */
   usedBy?: "all" | { machineId: string; projectId: string }[];
+  /**
+   * A bot's secret variable kept for the orders that name it (share.ts): the open orders that name it, [] while none
+   * does. Absent: every agent of its bots gets it.
+   */
+  orders?: string[];
   source: Source;
 };
 
@@ -257,6 +262,7 @@ export function metaOf(kind: VaultKind, secret: Secret, given: Partial<Meta>): M
         bytes: size,
         ...(given.sink ? { sink: given.sink } : {}),
         ...(given.usedBy !== undefined && !given.sink ? { usedBy: given.usedBy } : {}),
+        ...(given.orders !== undefined && !given.sink && isSecret ? { orders: given.orders } : {}),
         ...source,
       };
     }

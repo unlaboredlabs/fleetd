@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { McpServer, McpServerSetOutput, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { McpServerRequest } from "../../../shared/ipc";
+import { machineLabel } from "../../../shared/providers";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
@@ -24,7 +25,7 @@ export function useBots(): Bot[] {
 /** A machine's name, for where a Test ran. */
 export const useMachineName = () => {
   const machines = useData((d) => d.machines);
-  return (id: string) => machines[id]?.name ?? id;
+  return (id: string) => machineLabel(machines, id);
 };
 
 /** Saves through main (which seals nothing here: values are plain, kept or vault items) and reads again. */

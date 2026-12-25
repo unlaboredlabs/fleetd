@@ -29,6 +29,8 @@ pub struct Workbook {
     /// The shared strings, one after the other, and where each ends.
     strings: (String, Vec<u32>),
     styles: Vec<Style>,
+    /// How many days after 1899-12-30 its dates are counted from: 1904-01-01 in some.
+    first_day: f64,
 }
 
 /// A workbook with more shared words than this shows the cells it has them for.
@@ -37,7 +39,7 @@ const PART_MOST: usize = 8 * 1024 * 1024;
 /// A table's words, however few its rows: past this it is cut.
 const WORDS_MOST: usize = 64 * 1024 * 1024;
 
-/// A tag and the text after it, up to the next one.
+/// A tag and the text after it, up to the next one; one that is `alone` has none.
 struct Tag<'a> {
     /// Without its prefix; `/` before a closing one's.
     name: &'a str,
@@ -48,10 +50,42 @@ struct Tag<'a> {
     text: &'a str,
 }
 
-fn tags(xml: &str) -> impl Iterator<Item = Tag<'_>> {
-    let mut rest = xml.find('<').map_or("", |at| &xml[at..]);
-    std::iter::from_fn(move || {
-        let inner = rest.strip_prefix('<')?;
+/// Where what begins here with `<` ends, for the two that aren't tags: a comment, and text that is as it stands.
+fn aside(xml: &str) -> Option<Option<usize>> {
+    [("<!--", "-->"), (PLAIN.0, PLAIN.1)]
+        .into_iter()
+        .find(|(open, _)| xml.starts_with(open))
+        .map(|(_, shut)| xml.find(shut).map(|at| at + shut.len()))
+}
+
+const PLAIN: (&str, &str) = ("<![CDATA[", "]]>");
+
+struct Tags<'a> {
+    /// What isn't read yet, from the start of a tag.
+    rest: &'a str,
+    /// Nothing comes after it. Without that, a tag whose text may go on is left for later.
+    whole: bool,
+}
+
+fn tags(xml: &str) -> Tags<'_> {
+    Tags {
+        rest: xml,
+        whole: true,
+    }
+}
+
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        loop {
+            self.rest = &self.rest[self.rest.find('<').unwrap_or(self.rest.len())..];
+            match aside(self.rest) {
+                Some(end) => self.rest = &self.rest[end?..],
+                None => break,
+            }
+        }
+        let inner = self.rest.strip_prefix('<')?;
         // A `>` in an attribute's quotes ends nothing.
         let mut quote = 0;
         let close = inner.bytes().position(|c| {
@@ -64,8 +98,32 @@ fn tags(xml: &str) -> impl Iterator<Item = Tag<'_>> {
             false
         })?;
         let (tag, after) = (&inner[..close], &inner[close + 1..]);
-        let next = after.find('<').unwrap_or(after.len());
-        rest = &after[next..];
+        let mut next = 0;
+        loop {
+            let on = &after[next..];
+            let Some(at) = on.find('<') else {
+                next = after.len();
+                break;
+            };
+            next += at;
+            match aside(&on[at..]) {
+                Some(Some(end)) => next += end,
+                Some(None) => {
+                    next = after.len();
+                    break;
+                }
+                // Too short to tell yet.
+                None if !self.whole && PLAIN.0.starts_with(&on[at..]) => {
+                    next = after.len();
+                    break;
+                }
+                None => break,
+            }
+        }
+        if next == after.len() && !self.whole {
+            return None;
+        }
+        self.rest = &after[next..];
         let alone = tag.ends_with('/');
         let tag = tag.strip_suffix('/').unwrap_or(tag);
         let end = tag.starts_with('/');
@@ -77,9 +135,9 @@ fn tags(xml: &str) -> impl Iterator<Item = Tag<'_>> {
             end,
             attrs,
             alone,
-            text: &after[..next],
+            text: if alone { "" } else { &after[..next] },
         })
-    })
+    }
 }
 
 impl<'a> Tag<'a> {
@@ -87,6 +145,7 @@ impl<'a> Tag<'a> {
         !self.end && self.name == name
     }
 
+    /// The attribute of this name; `:id` is an `id` with any prefix.
     fn raw(&self, key: &str) -> Option<&'a str> {
         let mut rest = self.attrs;
         loop {
@@ -94,7 +153,8 @@ impl<'a> Tag<'a> {
             let after = after.trim_start();
             let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
             let (value, more) = after[1..].split_once(quote)?;
-            if name.trim() == key {
+            let name = name.trim();
+            if name == key || key.starts_with(':') && name.ends_with(key) {
                 return Some(value);
             }
             rest = more;
@@ -103,6 +163,26 @@ impl<'a> Tag<'a> {
 
     fn get(&self, key: &str) -> Option<Cow<'a, str>> {
         self.raw(key).map(words)
+    }
+
+    /// Its text as it reads, without the comments in it.
+    fn words(&self) -> Cow<'a, str> {
+        let Some(mut at) = self.text.find("<!") else {
+            return words(self.text);
+        };
+        let (mut out, mut rest) = (String::new(), self.text);
+        loop {
+            out.push_str(&words(&rest[..at]));
+            rest = &rest[at..];
+            if rest.is_empty() {
+                return out.into();
+            }
+            let end = aside(rest).flatten().unwrap_or(rest.len());
+            let plain = rest[..end].strip_prefix(PLAIN.0);
+            out.push_str(plain.map_or("", |p| p.strip_suffix(PLAIN.1).unwrap_or(p)));
+            rest = &rest[end..];
+            at = rest.find("<!").unwrap_or(rest.len());
+        }
     }
 }
 
@@ -157,7 +237,8 @@ fn words(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// A format's code without its quoted words, its colours and conditions, and its escaped letters.
+/// A format's code without its quoted words, its colours and conditions, its escaped letters, and those it only leaves
+/// room for or fills with.
 fn bare(code: &str) -> String {
     let mut out = String::new();
     let mut chars = code.chars();
@@ -165,7 +246,7 @@ fn bare(code: &str) -> String {
         match c {
             '"' => drop(chars.by_ref().find(|c| *c == '"')),
             '[' => drop(chars.by_ref().find(|c| *c == ']')),
-            '\\' => drop(chars.next()),
+            '\\' | '_' | '*' => drop(chars.next()),
             c => out.push(c),
         }
     }
@@ -189,53 +270,72 @@ fn style(id: u32, own: Option<&str>) -> Style {
             d.bytes().take_while(|c| matches!(c, b'0' | b'#')).count()
         });
         Style::Percent(decimals)
-    } else if code.contains(['d', 'm', 'y', 'h', 's', 'D', 'M', 'Y', 'H', 'S']) {
+    } else if first.contains(['n', 'r', 'l', 'N', 'R', 'L']) {
+        // "General", which some programs write in their own language ("Standard"): no date's code has these letters.
+        Style::Plain
+    } else if first.contains(['d', 'm', 'y', 'h', 's', 'D', 'M', 'Y', 'H', 'S']) {
         Style::Date
     } else {
         Style::Plain
     }
 }
 
-fn target(to: &str) -> String {
-    match to.strip_prefix('/') {
-        Some(from_the_top) => from_the_top.into(),
-        None => format!("xl/{}", to.trim_start_matches("./")),
+/// A part's name as it is looked up: `to` seen from the folder `from`, whatever the case and the slashes.
+fn path(from: &str, to: &str) -> String {
+    let to = crate::calls::approvals::login::decoded(&to.replace('\\', "/"));
+    let from = if to.starts_with('/') { "" } else { from };
+    let mut parts = Vec::new();
+    for part in from.split('/').chain(to.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
     }
+    parts.join("/").to_ascii_lowercase()
 }
 
 impl Workbook {
     pub fn open(file: &impl Ranged) -> Result<Workbook, Fault> {
         let entries = zip::entries(file)?;
-        let named = |name: &str| entries.iter().position(|e| e.name == name);
-        let part = |name: &str, most: usize| {
-            zip::text(file, named(name).map(|i| &entries[i]), most)
-        };
-        if named("xl/workbook.xml").is_none() {
+        let names: BTreeMap<_, _> = entries.iter().enumerate().map(|(i, e)| (path("", &e.name), i)).collect();
+        // Some write a target as if they stood at the top.
+        let named = |to: &str| names.get(&path("xl", to)).or_else(|| names.get(&path("", to))).copied();
+        let part = |entry: Option<usize>, most: usize| zip::text(file, entry.map(|i| &entries[i]), most);
+        let Some(book) = named("workbook.xml") else {
             return Err(Fault::Says("This isn’t a spreadsheet fleetd can read."));
-        }
-        let book = part("xl/workbook.xml", PART_MOST)?;
-        let links = part("xl/_rels/workbook.xml.rels", PART_MOST)?;
-        let styles = part("xl/styles.xml", PART_MOST)?;
-        let shared = part("xl/sharedStrings.xml", STRINGS_MOST)?;
-        let targets: BTreeMap<_, _> = tags(&links)
+        };
+        let book = part(Some(book), PART_MOST)?;
+        let links = part(named("_rels/workbook.xml.rels"), PART_MOST)?;
+        let links: Vec<_> = tags(&links)
             .filter(|t| t.opens("Relationship"))
-            .filter_map(|t| Some((t.get("Id")?, target(&t.get("Target")?))))
+            .filter_map(|t| Some((t.get("Id"), t.get("Type").unwrap_or_default(), t.get("Target")?)))
             .collect();
+        let of = |kind: &str| links.iter().find(|(_, k, _)| k.ends_with(kind)).and_then(|l| named(&l.2));
+        let styles = part(of("/styles").or_else(|| named("styles.xml")), PART_MOST)?;
+        let shared = part(of("/sharedStrings").or_else(|| named("sharedStrings.xml")), STRINGS_MOST)?;
         let mut sheets = Vec::new();
         for (n, tag) in tags(&book).filter(|t| t.opens("sheet")).enumerate() {
             let hidden = matches!(tag.raw("state"), Some("hidden" | "veryHidden"));
-            let path = tag.get("r:id").and_then(|id| targets.get(&id).cloned());
-            let path = path.unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", n + 1));
-            if let (false, Some(entry)) = (hidden, named(&path)) {
+            let link = tag.get(":id").and_then(|id| links.iter().find(|l| l.0.as_ref() == Some(&id)));
+            let entry = match link {
+                Some(link) => named(&link.2),
+                None => named(&format!("worksheets/sheet{}.xml", n + 1)),
+            };
+            if let (false, Some(entry)) = (hidden, entry) {
                 let name = tag.get("name").map(Cow::into_owned);
                 let name = name.unwrap_or_else(|| format!("Sheet {}", sheets.len() + 1));
                 sheets.push(Sheet { name, entry });
             }
         }
+        let mac = tags(&book)
+            .find(|t| t.opens("workbookPr"))
+            .is_some_and(|t| matches!(t.raw("date1904"), Some("1" | "true")));
         Ok(Workbook {
             sheets,
             strings: strings(&shared),
             styles: formats(&styles),
+            first_day: if mac { 1462.0 } else { 0.0 },
             entries,
         })
     }
@@ -252,7 +352,7 @@ impl Workbook {
         match kind {
             "s" => return value.trim().parse().map_or("", |n| self.string(n)).into(),
             "b" => return if value == "1" { "TRUE" } else { "FALSE" }.into(),
-            "str" | "e" | "d" => return words(value),
+            "str" | "e" | "d" => return value.into(),
             _ => {}
         }
         let Some(n) = value.trim().parse::<f64>().ok().filter(|n| n.is_finite()) else {
@@ -260,7 +360,7 @@ impl Workbook {
         };
         match self.styles.get(style) {
             Some(Style::Percent(decimals)) => format!("{:.*}%", *decimals, n * 100.0).into(),
-            Some(Style::Date) => date(n).into(),
+            Some(Style::Date) => date(n, self.first_day).into(),
             _ => number(n).into(),
         }
     }
@@ -281,20 +381,26 @@ impl Workbook {
             table: Table::default(),
             row: None,
             cell: None,
+            next: 0,
             guide: false,
         };
-        let mut left: Vec<u8> = Vec::new();
+        // What isn't read yet: whole letters, and the bytes of one that may not be.
+        let (mut left, mut bytes) = (String::new(), Vec::new());
         zip::read(file, &self.entries[sheet.entry], |part| {
-            left.extend_from_slice(part);
-            // Up to the last tag that has begun: it, and the text after it, may not be whole.
-            let Some(whole) = left.iter().rposition(|c| *c == b'<') else {
-                return true;
+            bytes.extend_from_slice(part);
+            let whole = bytes.iter().rposition(u8::is_ascii).map_or(0, |at| at + 1);
+            left.push_str(&String::from_utf8_lossy(&bytes[..whole]));
+            bytes.drain(..whole);
+            let mut tags = Tags {
+                rest: &left,
+                whole: false,
             };
-            let on = rows.take(&String::from_utf8_lossy(&left[..whole]));
-            left.drain(..whole);
+            let on = rows.take(&mut tags);
+            let read = left.len() - tags.rest.len();
+            left.drain(..read);
             on
         })?;
-        rows.take(&String::from_utf8_lossy(&left));
+        rows.take(&mut tags(&left));
         rows.end();
         rows.table.shrink();
         Ok(rows.table)
@@ -309,6 +415,8 @@ struct Rows<'a> {
     /// The row being read, by its number from 0.
     row: Option<usize>,
     cell: Option<Cell>,
+    /// The column of the row's next cell, where it doesn't say.
+    next: usize,
     /// In a phonetic guide, which isn't the cell's text.
     guide: bool,
 }
@@ -322,8 +430,8 @@ struct Cell {
 
 impl Rows<'_> {
     /// `false`: there are enough.
-    fn take(&mut self, xml: &str) -> bool {
-        for tag in tags(xml) {
+    fn take(&mut self, tags: &mut Tags) -> bool {
+        for tag in tags {
             match (tag.name, tag.end) {
                 ("row", false) => {
                     self.end();
@@ -337,13 +445,15 @@ impl Rows<'_> {
                     }
                     (next..row).for_each(|_| self.table.end_row());
                     self.row = Some(row);
+                    self.next = 0;
                 }
                 ("row", true) => self.end(),
                 ("c", false) if self.row.is_some() => {
                     self.put();
-                    let column = tag.raw("r").and_then(column_of);
+                    let column = tag.raw("r").and_then(column_of).unwrap_or(self.next);
+                    self.next = column + 1;
                     self.cell = Some(Cell {
-                        column: column.unwrap_or(self.table.open()),
+                        column,
                         kind: tag.raw("t").unwrap_or_default().into(),
                         style: tag.raw("s").and_then(|s| s.parse().ok()).unwrap_or(0),
                         value: String::new(),
@@ -353,12 +463,12 @@ impl Rows<'_> {
                 ("rPh", end) => self.guide = !end && !tag.alone,
                 ("v", false) => {
                     if let Some(cell) = &mut self.cell {
-                        cell.value.push_str(tag.text);
+                        cell.value.push_str(&tag.words());
                     }
                 }
                 ("t", false) if !self.guide => {
                     if let Some(cell) = self.cell.as_mut().filter(|c| c.kind == "inlineStr") {
-                        cell.value.push_str(&words(tag.text));
+                        cell.value.push_str(&tag.words());
                     }
                 }
                 _ => {}
@@ -399,7 +509,7 @@ fn strings(xml: &str) -> (String, Vec<u32>) {
         match (tag.name, tag.end) {
             ("si", end) if end || tag.alone => ends.push(text.len() as u32),
             ("rPh", end) => guide = !end && !tag.alone,
-            ("t", false) if !guide => text.push_str(&words(tag.text)),
+            ("t", false) if !guide => text.push_str(&tag.words()),
             _ => {}
         }
     }
@@ -414,7 +524,7 @@ fn formats(xml: &str) -> Vec<Style> {
         let id = || tag.raw("numFmtId").and_then(|n| n.parse().ok()).unwrap_or(0);
         match tag.name {
             "numFmt" => drop(own.insert(id(), tag.get("formatCode").unwrap_or_default())),
-            "cellXfs" => cells = !tag.end,
+            "cellXfs" => cells = !tag.end && !tag.alone,
             "xf" if cells && !tag.end => {
                 let id = id();
                 styles.push(style(id, own.get(&id).map(|c| &**c)));
@@ -444,9 +554,9 @@ fn number(n: f64) -> String {
     format!("{}", n + 0.0)
 }
 
-/// Days since 1899-12-30, the time their fraction: the date, the time, or both.
-fn date(serial: f64) -> String {
-    let minutes = (serial * 1440.0 * 60.0).round() / 60.0;
+/// Days since the workbook's first, the time their fraction: the date, the time, or both.
+fn date(serial: f64, first_day: f64) -> String {
+    let minutes = ((serial + first_day) * 1440.0 * 60.0).round() / 60.0;
     let days = (minutes / 1440.0).floor();
     if !(-700_000.0..=3_000_000.0).contains(&days) {
         return number(serial);

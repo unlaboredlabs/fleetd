@@ -42,7 +42,7 @@ import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { GH_AUTH_FIX, GhError } from "../train/github.ts";
 import { supported } from "../train/host_api.ts";
-import { checkEnvName } from "../vault/fields.ts";
+import { checkStoreName } from "../vault/fields.ts";
 import { vault } from "../vault/index.ts";
 import { setUsedBy } from "../vault/items.ts";
 import type { UsedBy } from "../vault/share.ts";
@@ -186,7 +186,7 @@ async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
       ended = true;
       if (addId !== undefined) cloneDone(hub, addId);
       added(hub, r, repo, true);
-      tell(hub, r, "request", `repo_add: ${repo.name} is cloned and is a repo of the bot now, at ${repo.path ?? "its checkout"} on ${m}. spawn_agent takes it with repo.`);
+      tell(hub, r, "request", `repo_add: ${repo.name} is cloned and is a repo of the bot now, at ${repo.path ?? "its checkout"} on ${m}. spawn_agent takes it with repo. If a fresh computer needs steps before work can start in it, set them with project_setup.`);
     },
     cloneFailed: (problem: ProjectProblem) => {
       ended = true;
@@ -411,7 +411,9 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
   const env = { set: c.env?.set ?? [], remove: c.env?.remove ?? [] };
   const was = new Map(s.env(r).map((v) => [v.name, v]));
   for (const v of env.set) {
-    checkEnvName(v.name);
+    // The name check of an agent's stored variable: one that changes what later sessions run, or where they connect,
+    // is a person's to set.
+    checkStoreName(v.name);
     if (env.remove.includes(v.name)) throw invalid(`${v.name} is both set and removed.`);
     if (looksLikeKey(v.name, v.value)) {
       throw new ToolError(

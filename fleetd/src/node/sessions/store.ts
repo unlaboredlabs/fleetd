@@ -83,6 +83,8 @@ export type SessionLocal = {
   role?: SessionRole;
   usageBotId?: string;
   orderId?: string;
+  /** `SessionLaunch.repoAccess`: it reads its order's variables as an agent that only reads or reviews does. */
+  repoAccess?: "read";
   /** The hosted provider the hub's slot board placed its next start in (node/place/hosted.ts); absent: this machine. */
   hosted?: string;
   size?: { cpu: number; memGb: number };

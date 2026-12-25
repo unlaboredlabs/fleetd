@@ -7,8 +7,7 @@
 // that can take it (machine_roles), which says at once when one already is.
 import { useEffect, useRef, useState } from "react";
 import type { AntigravityStatusOutput } from "../../../shared/contracts";
-import { FLEETD } from "../../../shared/provided";
-import { RUNNER_ID } from "../../../shared/providers";
+import { machineLabel, RUNNER_ID } from "../../../shared/providers";
 import { useData, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
 import { Button, copyText, Field, Input, Text, Truncate } from "../../ui";
@@ -232,5 +231,5 @@ export function useGoogle(): { status: AntigravityStatusOutput | undefined; mach
 /** A machine's name as the team sees it, else its id; the hub's runner on a cloud team is fleetd's computers. */
 export const useMachineName = () => {
   const team = useData((d) => d.machines);
-  return (machineId: string): string => (team[machineId]?.runner === true || machineId === RUNNER_ID ? FLEETD : (team[machineId]?.name ?? machineId));
+  return (machineId: string): string => machineLabel(team, machineId);
 };

@@ -4,17 +4,20 @@
 // App, people's own connections, the orders' tokens handed to nodes, and an admin-only surface.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
-import { githubApps } from "../src/hub/github_app/index.ts";
-import { ASK_GAP_MS, BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, renewNow, refusal, run as runSessions } from "../src/hub/github_app/sessions.ts";
+import { AppGh } from "../src/hub/github_app/gh.ts";
+import { GITHUB_APP_PERMISSIONS, githubApps } from "../src/hub/github_app/index.ts";
+import { accessFor, ASK_GAP_MS, BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, renewNow, refusal, run as runSessions } from "../src/hub/github_app/sessions.ts";
 import { TOKEN_PENDING, UNRENEWED_TOKEN } from "../src/hub/github_app/session_rules.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
+import { CAP_REPO_ACCESS } from "../src/shared/node_link.ts";
+import { seenBy } from "../src/shared/repo_access.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import type { Grant } from "../src/shared/contracts.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
@@ -55,13 +58,22 @@ type Fake = {
   onHold?: () => void;
   /** Each installation token's `repositories`, as minted: absent, every one its installation reaches. */
   mintedFor: Map<string, string[] | undefined>;
+  /** Each installation token's `permissions`, as minted: absent, all its installation holds. */
+  mintedAs: Map<string, Record<string, string> | undefined>;
   /** Each person's token narrowed (`POST /applications/{client_id}/token/scoped`): the one it came from, and its reach. */
-  scoped: Map<string, { from: string; target: string; repositories: string[] }>;
+  scoped: Map<string, { from: string; target: string; repositories: string[]; permissions?: Record<string, string> }>;
+  /** While set, every token made holds this on top of what was asked. */
+  widen?: Record<string, string>;
   /** The narrowed tokens revoked (`DELETE /applications/{client_id}/token`). */
   revokedScoped: string[];
 };
 
 const publicKey = createPublicKey(KEY);
+/** What an account that installed the App gave it: all it asks for. */
+const APP_HOLDS: Record<string, string> = Object.fromEntries(GITHUB_APP_PERMISSIONS);
+/** What a writer's token is asked with, and what one for an agent that only reads or reviews is. */
+const WRITER = { contents: "write", pull_requests: "write", issues: "write", workflows: "write", actions: "write", statuses: "read", checks: "read", metadata: "read" };
+const READER = { contents: "read", pull_requests: "read", issues: "read", actions: "read", statuses: "read", checks: "read", metadata: "read" };
 
 function verified(req: Request): boolean {
   const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
@@ -76,7 +88,7 @@ const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replac
 const refused = (status: number, message: string) => Response.json({ message }, { status });
 
 function fakeGithub(clock: ManualClock) {
-  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [], revokedTokens: [], mintedFor: new Map(), scoped: new Map(), revokedScoped: [] };
+  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [], revokedTokens: [], mintedFor: new Map(), mintedAs: new Map(), scoped: new Map(), revokedScoped: [] };
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -105,7 +117,7 @@ function fakeGithub(clock: ManualClock) {
         }
         if (p === "/app") return Response.json({ id: APP_ID, slug: "fleetd-on-devbox-2" });
         return Response.json([
-          { id: 7, account: { login: "acme" }, repository_selection: "selected" },
+          { id: 7, account: { login: "acme" }, repository_selection: "selected", permissions: APP_HOLDS },
           { id: 8, account: { login: "Solo" }, repository_selection: "all" },
         ]);
       }
@@ -122,9 +134,11 @@ function fakeGithub(clock: ManualClock) {
         }
         const token = `ghs_${access[1]}_${fake.minted.length}`;
         fake.minted.push(token);
-        const asked = (await req.json().catch(() => ({}))) as { repositories?: string[] };
+        const asked = (await req.json().catch(() => ({}))) as { repositories?: string[]; permissions?: Record<string, string> };
         fake.mintedFor.set(token, asked.repositories);
-        return Response.json({ token, expires_at: isoMs(clock.now() + 60 * 60_000) }, { status: 201 });
+        fake.mintedAs.set(token, asked.permissions);
+        const permissions = { ...(asked.permissions ?? APP_HOLDS), ...fake.widen };
+        return Response.json({ token, expires_at: isoMs(clock.now() + 60 * 60_000), permissions }, { status: 201 });
       }
       if (p === "/installation/repositories") {
         const token = bearer(req);
@@ -196,11 +210,12 @@ function fakeGithub(clock: ManualClock) {
       }
       if (/^\/applications\/[^/]+\/token\/scoped$/.test(p) && req.method === "POST") {
         if (req.headers.get("authorization") !== `Basic ${Buffer.from(`Iv23liTEST:${CLIENT_SECRET}`).toString("base64")}`) return refused(401, "Bad credentials");
-        const asked = (await req.json()) as { access_token: string; target: string; repositories: string[] };
+        const asked = (await req.json()) as { access_token: string; target: string; repositories: string[]; permissions?: Record<string, string> };
         if (!fake.liveAccess.includes(asked.access_token)) return refused(404, "Not Found");
         const token = `ghu_scoped_${fake.scoped.size + 1}`;
-        fake.scoped.set(token, { from: asked.access_token, target: asked.target, repositories: asked.repositories });
-        return Response.json({ token, expires_at: null }, { status: 201 });
+        fake.scoped.set(token, { from: asked.access_token, target: asked.target, repositories: asked.repositories, ...(asked.permissions ? { permissions: asked.permissions } : {}) });
+        const installation = { permissions: { ...(asked.permissions ?? APP_HOLDS), ...fake.widen }, repository_selection: "selected" };
+        return Response.json({ token, expires_at: null, installation }, { status: 201 });
       }
       if (/^\/applications\/[^/]+\/token$/.test(p) && req.method === "DELETE") {
         const { access_token } = (await req.json()) as { access_token: string };
@@ -362,21 +377,24 @@ test("a disconnect revokes that person's token alone: another person here linkin
 
 const connectInput = () => ({ code: "good-user-code", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:5123/github/callback" });
 
-/** A machine whose node keeps what it is handed: each `secret_deliver` opened with its box key. */
-function node(l: Lab, machineId: string) {
+/**
+ * A machine whose node keeps what it is handed: each `secret_deliver` opened with its box key. `lacks`: what its
+ * fleetd is too old to list.
+ */
+function node(l: Lab, machineId: string, lacks: string[] = []) {
   const box = crypto.getRandomValues(new Uint8Array(32));
   const machine = { machineId, name: machineId, status: "online", boxPubKey: Buffer.from(publicKeyOf(box)).toString("base64") };
   l.hub.db.conn.query("INSERT INTO machines (machine_id, data) VALUES (?, ?)").run(machineId, JSON.stringify(machine));
-  const got: { sink: string; token: string }[] = [];
+  const got: { sink: string; token: string; name: string }[] = [];
   const state = { online: true, drops: 0 };
   const deliver = async (_m: string, frame: Record<string, unknown>) => {
     const token = new TextDecoder().decode(openSealed(box, new Uint8Array(Buffer.from(String(frame.sealed), "base64")))!);
-    got.push({ sink: String(frame.sink), token });
+    got.push({ sink: String(frame.sink), token, name: String(frame.envName) });
     return { id: "1", fingerprint: `sha256:${got.length}` };
   };
   l.hub.area("link", () => ({
-    can: (m: string) => state.online && m === machineId,
-    lacks: () => false,
+    can: (m: string, cap: string) => state.online && m === machineId && !lacks.includes(cap),
+    lacks: (m: string, cap: string) => state.online && m === machineId && lacks.includes(cap),
     linkId: (m: string) => (state.online && m === machineId ? 1 : undefined),
     request: async (_m: string, frame: Record<string, unknown>) => {
       if (frame.t === "session_call") state.drops++;
@@ -452,12 +470,159 @@ test("an order's agents get a token that reaches their bot's repositories alone,
   await deliver(l.hub, theirs.r, theirs.w, undefined, true);
   const held = n1.got.at(-1)!;
   expect(held.sink).toBe("order:devbox:W2");
-  expect(l.fake.scoped.get(held.token)).toEqual({ from: "ghu_1", target: "acme", repositories: ["web"] });
+  expect(l.fake.scoped.get(held.token)).toEqual({ from: "ghu_1", target: "acme", repositories: ["web"], permissions: WRITER });
   // A clone gets its one repository; a disconnect revokes the narrowed token too.
   const clone = await githubApps(l.hub).tokenFor("acme/api", ["acme/api"]);
   expect(l.fake.mintedFor.get(clone!)).toEqual(["api"]);
+  expect(l.fake.mintedAs.get(clone!)).toEqual(READER);
   await call(l, sam, "github_disconnect");
   expect(l.fake.revokedScoped).toEqual([held.token]);
+});
+
+test("an agent that only reads or reviews gets a token of its own that can only read; a writer's sets no commit status", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  expect([accessFor(l.hub, "devbox", "write"), accessFor(l.hub, "devbox", "read"), accessFor(l.hub, "devbox", "review")]).toEqual(["write", "read", "read"]);
+  // A node offline at a launch isn't taken for one from before read tokens: its task still only reads.
+  n1.state.online = false;
+  expect([accessFor(l.hub, "devbox", "write"), accessFor(l.hub, "devbox", "read"), accessFor(l.hub, "devbox", "review")]).toEqual(["write", "read", "read"]);
+  n1.state.online = true;
+  // The App's own token, for an order nobody's GitHub stands behind.
+  const { r, w } = order(l, "devbox", "acme/web");
+  await deliver(l.hub, r, w, undefined, true, "write");
+  const writers = n1.got.at(-1)!;
+  expect([writers.sink, writers.name]).toEqual(["order:devbox:W1", "GH_TOKEN"]);
+  expect(l.fake.mintedAs.get(writers.token)).toEqual(WRITER);
+  for (const kind of ["read", "review"] as const) await deliver(l.hub, r, w, undefined, false, accessFor(l.hub, "devbox", kind));
+  const readers = n1.got.at(-1)!;
+  // Kept beside the writer's under a name of its own, never in its place, and one for the order's readers and reviewers.
+  expect([readers.sink, readers.name]).toEqual(["order:devbox:W1", "FLEETD_READ_GH_TOKEN"]);
+  expect(n1.got.filter((g) => g.name === "FLEETD_READ_GH_TOKEN").map((g) => g.token)).toEqual([readers.token, readers.token]);
+  expect(readers.token).not.toBe(writers.token);
+  expect(l.fake.mintedAs.get(readers.token)).toEqual(READER);
+  expect(l.fake.mintedFor.get(readers.token)).toEqual(["web"]);
+  expect(kept(l.hub).map((k) => [k.order, k.access, k.blocked])).toEqual([["W1", "write", false], ["W1", "read", false]]);
+  // The same from the starter's own token: narrowed to reading before the agent holds it.
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const theirs = order(l, "devbox", "acme/web", sam.person!.personId, "W2", "p2");
+  await deliver(l.hub, theirs.r, theirs.w, undefined, false, "read");
+  const reads = n1.got.at(-1)!;
+  expect(reads.name).toBe("FLEETD_READ_GH_TOKEN");
+  expect(l.fake.scoped.get(reads.token)).toEqual({ from: "ghu_1", target: "acme", repositories: ["web"], permissions: READER });
+  await deliver(l.hub, theirs.r, theirs.w, undefined, true, "write");
+  const writes = n1.got.at(-1)!;
+  expect(writes.name).toBe("GH_TOKEN");
+  expect(writes.token).not.toBe(reads.token);
+  expect(l.fake.scoped.get(writes.token)?.permissions).toEqual(WRITER);
+  // Each is renewed as what it is, and a disconnect takes both back.
+  l.clock.advance(UNDER_MARGIN);
+  await renew(l.hub);
+  const renewed = n1.got.filter((g) => g.sink === "order:devbox:W2").slice(-2);
+  expect(renewed.map((g) => [g.name, l.fake.scoped.get(g.token)?.permissions]).sort()).toEqual([["FLEETD_READ_GH_TOKEN", READER], ["GH_TOKEN", WRITER]]);
+  await call(l, sam, "github_disconnect");
+  expect(n1.got.slice(-2).map((g) => [g.name, g.token]).sort()).toEqual([["FLEETD_READ_GH_TOKEN", BLOCKED_TOKEN], ["GH_TOKEN", BLOCKED_TOKEN]]);
+});
+
+test("only the workspace's own token, which the merge train posts its status with, can set a commit status", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  // The workspace's own gh, as the train runs it: a stand-in that answers with the token it was given.
+  const gh = join(l.home, "gh-stand-in");
+  writeFileSync(gh, "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n");
+  chmodSync(gh, 0o755);
+  const own = (await new AppGh(githubApps(l.hub), gh, {}).run(["api", "-X", "POST", "repos/acme/web/statuses/0123abc", "-f", "context=fleetd/train"])).stdout;
+  expect(own).toStartWith("ghs_7_");
+  // Never narrowed: all the installation holds, commit statuses among it.
+  expect(l.fake.mintedAs.get(own)).toBeUndefined();
+  expect(APP_HOLDS.statuses).toBe("write");
+  // Every token that leaves the workspace is asked without it: an order's, of either kind and either source, and a clone's.
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const apps = order(l, "devbox", "acme/web");
+  const sams = order(l, "devbox", "acme/web", sam.person!.personId, "W2", "p2");
+  for (const o of [apps, sams]) {
+    await deliver(l.hub, o.r, o.w, undefined, true, "write");
+    await deliver(l.hub, o.r, o.w, undefined, false, "read");
+  }
+  await githubApps(l.hub).tokenFor("acme/api", ["acme/api"]);
+  expect(n1.got).toHaveLength(4);
+  // A token for all an installation reaches stays in the workspace.
+  const whole = l.fake.minted.filter((t) => l.fake.mintedFor.get(t) === undefined);
+  expect(whole).toContain(own);
+  for (const g of n1.got) expect(whole).not.toContain(g.token);
+  const asked = [...l.fake.minted.filter((t) => !whole.includes(t)).map((t) => l.fake.mintedAs.get(t)), ...[...l.fake.scoped.values()].map((t) => t.permissions)];
+  expect(asked).toHaveLength(5);
+  for (const permissions of asked) expect(permissions?.statuses).toBe("read");
+});
+
+test("a token GitHub made with more than was asked is revoked, never handed to an agent", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const { r, w } = order(l, "devbox", "acme/web");
+  l.fake.widen = { contents: "write" };
+  await expect(deliver(l.hub, r, w, undefined, false, "read")).rejects.toThrow("GitHub gave the workspace's App no token");
+  expect(n1.got).toEqual([]);
+  expect(l.fake.revokedTokens).toEqual([l.fake.minted.at(-1)!]);
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const theirs = order(l, "devbox", "acme/web", sam.person!.personId, "W2", "p2");
+  await expect(deliver(l.hub, theirs.r, theirs.w, undefined, false, "read")).rejects.toThrow("more access than asked");
+  expect(n1.got).toEqual([]);
+  expect(l.fake.revokedScoped).toEqual([...l.fake.scoped.keys()]);
+  l.fake.widen = undefined;
+  await deliver(l.hub, theirs.r, theirs.w, undefined, false, "read");
+  expect(l.fake.scoped.get(n1.got.at(-1)!.token)?.permissions).toEqual(READER);
+});
+
+test("an order's first reviewer, launched after its starter disconnected, holds the placeholder GitHub refuses, as its writer does", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const { r, w } = order(l, "devbox", "acme/web", sam.person!.personId);
+  await deliverAtLaunch(l.hub, r, w, undefined, true, r);
+  await call(l, sam, "github_disconnect");
+  const access = accessFor(l.hub, "devbox", "review");
+  expect(access).toBe("read");
+  await deliverAtLaunch(l.hub, r, w, undefined, false, r, access);
+  const held: Record<string, string> = {};
+  for (const g of n1.got) held[g.name] = g.token;
+  expect(seenBy(held, true).GH_TOKEN).toBe(BLOCKED_TOKEN);
+  expect(seenBy(held, false).GH_TOKEN).toBe(BLOCKED_TOKEN);
+  expect(kept(l.hub).map((k) => [k.access, k.blocked])).toEqual([["write", true], ["read", true]]);
+  // Connected again, the sweep hands each its own back: the reviewer's only reads.
+  await call(l, sam, "github_connect", connectInput());
+  l.clock.advance(ASK_GAP_MS);
+  await renew(l.hub);
+  for (const g of n1.got) held[g.name] = g.token;
+  expect(l.fake.scoped.get(seenBy(held, true).GH_TOKEN!)?.permissions).toEqual(READER);
+  expect(l.fake.scoped.get(seenBy(held, false).GH_TOKEN!)?.permissions).toEqual(WRITER);
+});
+
+test("a token is asked with no more than the installation was given; a node from before read tokens keeps one an order", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  // Solo's installation lists no permissions here: what the App asks for is asked.
+  expect(await githubApps(l.hub).permissionsFor("Solo/notes", "read")).toEqual(READER);
+  expect(await githubApps(l.hub).permissionsFor("acme/web", "write")).toEqual(WRITER);
+  const n1 = node(l, "devbox", [CAP_REPO_ACCESS]);
+  expect([accessFor(l.hub, "devbox", "write"), accessFor(l.hub, "devbox", "read"), accessFor(l.hub, "devbox", "review")]).toEqual(["write", "write", "write"]);
+  const { r, w } = order(l, "devbox", "acme/web");
+  await deliver(l.hub, r, w, undefined, false, accessFor(l.hub, "devbox", "review"));
+  expect(n1.got.map((g) => g.name)).toEqual(["GH_TOKEN"]);
+  // A read token is never sent to a node that would keep it where every session reads it.
+  await expect(deliver(l.hub, r, w, undefined, false, "read")).rejects.toThrow("too old");
+  expect(n1.got.map((g) => g.name)).toEqual(["GH_TOKEN"]);
 });
 
 test("a disconnect revokes every narrowed token, those of two bots' first launches at once too", async () => {
@@ -641,7 +806,7 @@ test("an agent whose git found its order's token a placeholder has it renewed no
   l.clock.advance(61 * 60_000);
   l.fake.down = true;
   expect(await deliverAtLaunch(l.hub, r, w, undefined, true, r)).toBe(TOKEN_PENDING);
-  expect(n1.got.at(-1)).toEqual({ sink: "order:devbox:W1", token: UNRENEWED_TOKEN });
+  expect(n1.got.at(-1)).toEqual({ sink: "order:devbox:W1", token: UNRENEWED_TOKEN, name: "GH_TOKEN" });
   // Back a minute on, well before the sweep: an agent's push asks, and the machine holds a token before the answer.
   l.fake.down = false;
   l.clock.advance(60_000);

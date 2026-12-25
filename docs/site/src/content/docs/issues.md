@@ -1,6 +1,6 @@
 ---
 title: Issues as orders
-description: Label a GitHub issue fleetd and the bot starts work on it.
+description: Use a GitHub issue label to start a coding task in fleetd, follow its progress and find the resulting pull request.
 ---
 
 Hand a bot work by labeling a GitHub issue `fleetd`, the way you'd hand it to a teammate.

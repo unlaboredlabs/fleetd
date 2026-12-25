@@ -5,6 +5,7 @@
 import { CHAT_TEXT_MAX, type ChatDelivery, type SteerMode } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { UPLOAD_CUT } from "../../src/data/chat";
+import { returnIsNewLine } from "../../ui/lib/touch";
 
 export interface KeyLike {
   readonly key: string;
@@ -25,7 +26,8 @@ export type SteerKey = KeyLike & { readonly metaKey: boolean; readonly ctrlKey: 
 /** Enter: at the agent's next step. ⌘Enter (Ctrl+Enter off macOS): stop its current step and deliver now. */
 export const steerModeOn = (e: SteerKey): SteerMode | undefined => {
   if (!sendsOn(e)) return undefined;
-  return e.metaKey || e.ctrlKey ? "now" : "queue";
+  if (e.metaKey || e.ctrlKey) return "now";
+  return returnIsNewLine() ? undefined : "queue";
 };
 
 /** The lead composer: ⌘Enter while the lead works sends now (it stops its step); every other send is a plain message. */

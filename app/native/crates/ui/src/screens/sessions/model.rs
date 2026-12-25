@@ -70,6 +70,11 @@ pub fn kind(s: &Session) -> &Kind {
     s.kind.as_ref().unwrap_or(&Kind::Browser)
 }
 
+/// A browser's: it has an address, and what was clicked has a place on the page.
+pub fn is_page(s: &Session) -> bool {
+    matches!(kind(s), Kind::Browser)
+}
+
 pub fn is_phone(kind: &Kind) -> bool {
     matches!(kind, Kind::Android | Kind::Ios)
 }

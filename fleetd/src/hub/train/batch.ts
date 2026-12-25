@@ -6,23 +6,25 @@
 // every member goes alone. The next pass's sweep deletes the scratch branch, which closes a batch PR left open.
 import { hostOf, prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
-import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
+import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, latest, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
+import { batchMade, stopRuns } from "./batch_runs.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { heldPass } from "./held.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
-import { DRAFT, errorText, WAIT_OWN_RED } from "./records.ts";
+import { DRAFT, errorText, WAIT_CI, WAIT_OWN_RED, WAITING } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { type Fast, isRed, short } from "./rules.ts";
+import { Fast, isRed, short, statusRuns } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
+import { notRun, stallWhy, timeAlone } from "./stall.ts";
 import { landedUntested, watchFinished, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
-import { BASE_MOVED, approvalNote, HELD, LEFT_OUT, LINE_STOPPED, PASSED_WAITING, passedWaiting, peopleNote, RULES_HELD } from "./notes.ts";
+import { BASE_MOVED, approvalNote, HELD, LEFT_OUT, LINE_STOPPED, PASSED_WAITING, passedWaiting, RAN_OUT_WAITING, peopleNote, RULES_HELD } from "./notes.ts";
 
 export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
@@ -102,8 +104,8 @@ export type Stage = { pr: number; sha: string; title: string; members: Candidate
 const own = (s: Stage) => s.members.slice(s.members.length - s.added);
 const stageName = (s: Stage) => (s.lone ? `#${s.pr}` : `batch #${s.pr}`);
 
-/** How a batch in CI failed to pass: its CI, still in CI this long after the one ahead passed, or the `hold` label on some of its PRs. */
-type Failed = { kind: "ci"; what: string } | { kind: "late"; waitMs: number } | { kind: "held"; ids: string[] };
+/** How a batch in CI failed to pass: its CI (`ranOut`: what ran out, where it was time alone), still in CI this long after the one ahead passed, or the `hold` label on some of its PRs. */
+type Failed = { kind: "ci"; what: string; ranOut?: string } | { kind: "late"; waitMs: number } | { kind: "held"; ids: string[] };
 const failedWhat = (f: Failed) => (f.kind === "held" ? "had a PR that got the `hold` label" : f.kind === "ci" ? `didn't pass: its CI ${f.what}` : `was still in CI ${Math.floor(f.waitMs / 1000)} s after the one ahead passed`);
 
 /** Why a batch whose CI passed didn't land. */
@@ -566,6 +568,7 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     t.hostRefused(repo);
     return release(t, kept, githubWhy(error));
   }
+  batchMade(t, repo, pr, sha);
   // Its branch already gets the expensive jobs; the label shows it is next.
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");
@@ -633,6 +636,7 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     release(t, kept, githubWhy(error));
     return undefined;
   }
+  batchMade(t, repo, pr, sha);
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");
   if (inCi.length !== kept.length) {
@@ -640,6 +644,8 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     return undefined;
   }
   t.pushed.set(inCi[0]!.change.changeId, [sha, t.nowMs()]);
+  // Its CI's time counts from here, not from when the train turns to it.
+  t.records.startWait(inCi[0]!.change, WAIT_CI, sha, t.nowMs(), WAITING);
   console.info(`train: batch #${pr} of ${repo} in CI behind #${ahead.pr}: ${inCi.map((m) => `#${m.change.prNumber}`).join(", ")}`);
   return { pr, sha, title, members: [...ahead.members, ...inCi], added: inCi.length, lone: false };
 }
@@ -651,8 +657,11 @@ export function stacker(t: Train, repo: string, base: string, chain: Stage[]): B
   let tried: number | undefined;
   return async () => {
     const now = t.nowMs();
-    if (chain.length >= depth || (tried !== undefined && now - tried < every)) return;
+    if (tried !== undefined && now - tried < every) return;
     tried = now;
+    // A batch given up whose runs GitHub hasn't stopped yet; without one it asks nothing.
+    await stopRuns(t, repo, chain);
+    if (chain.length >= depth) return;
     const ahead = chain.at(-1);
     if (!ahead) return;
     const nextStage = await follower(t, repo, base, ahead, chain.length);
@@ -665,20 +674,72 @@ async function ride(t: Train, repo: string, base: string, lead: Stage): Promise<
   const started = t.nowMs();
   const chain: Stage[] = [lead];
   const failed = await stageCi(t, repo, base, lead, undefined, stacker(t, repo, base, chain));
+  if (failed?.kind === "ci" && failed.ranOut !== undefined) return withBehind(t, repo, base, chain, started, failed.ranOut, () => failAlone(t, lead, failed.what));
   if (failed) {
-    dropBehind(t, chain, failedWhat(failed), base);
+    // Before its PRs go alone: their own CI wants the machines.
+    await dropBehind(t, chain, failedWhat(failed), base);
     if (failed.kind === "held") return releaseHeld(t, lead, lead.members, failed.ids);
     if (failed.kind === "ci") return failAlone(t, lead, failed.what);
   }
   await landChain(t, repo, base, chain, started);
 }
 
-/** The batches stacked on `chain`'s first stage, which `what`: their own PRs back in line, for a batch on the base. */
-export function dropBehind(t: Train, chain: Stage[], what: string, base: string): void {
+/**
+ * `chain`'s first stage ran out of time in CI, as `ranOut` says, with none of its checks red: `giveUp` gives it up. The
+ * batch stacked on it tests its PRs too, so while that one can still pass neither is thrown away: it gets its own CI's
+ * whole time, and lands both once it passes, having run each check the first stage still `needs`. Red, held or out of
+ * time as well, it goes, and then the first stage does.
+ */
+export async function withBehind(t: Train, repo: string, base: string, chain: Stage[], started: number, ranOut: string, giveUp: () => Promise<void>, needs: string[] = []): Promise<void> {
+  const lead = chain[0]!;
+  const behind = chain[1];
+  const timedOut = `didn't pass: its CI timed out: ${ranOut}`;
+  if (!behind) {
+    await dropBehind(t, chain, timedOut, base);
+    return giveUp();
+  }
+  console.info(`train: ${stageName(lead)} of ${repo} ran out of time in CI (${ranOut}); batch #${behind.pr} built on it can still land both`);
+  waitNote(t, lead, `${RAN_OUT_WAITING}${ranOut}; batch #${behind.pr} behind it can still land both`);
+  // Its CI is never read again: a batch's runs give their machines to the one behind. A PR's own head keeps its runs.
+  await stopRuns(t, repo, chain.slice(1));
+  const failed = await stageCi(t, repo, base, behind);
+  waitNote(t, lead, undefined);
+  const untested = failed || needs.length === 0 ? [] : notRun(await reported(t, repo, base, behind.sha).catch(() => []), needs);
+  if (untested.length > 0) {
+    const why = `batch #${behind.pr} doesn't run ${untested.join(", ")}, which ${stageName(lead)} ahead still needs; it forms again on ${base}`;
+    for (const stage of chain.slice(1)) release(t, own(stage), why);
+    await stopRuns(t, repo);
+    return giveUp();
+  }
+  // Passed, it is the first stage: every PR in it is its own.
+  if (!failed) return landChain(t, repo, base, [{ ...behind, added: behind.members.length }, ...chain.slice(2)], started);
+  const why = `batch #${behind.pr} ahead of it ${failedWhat(failed)}; it forms again on ${base}`;
+  for (const stage of chain.slice(2)) release(t, own(stage), why);
+  if (failed.kind === "held") {
+    releaseHeld(t, behind, own(behind), failed.ids);
+    for (const m of lead.members) if (failed.ids.includes(m.change.changeId)) t.stepAside(m.change);
+  }
+  await stopRuns(t, repo);
+  await giveUp();
+  if (failed.kind === "ci") await failAlone(t, behind, failed.what);
+}
+
+/** Everything that reported on `sha`: its check runs, and the commit statuses another CI provider posts. */
+async function reported(t: Train, repo: string, base: string, sha: string): Promise<CheckRun[]> {
+  const [runs, statuses] = await Promise.all([hostApi(t, repo).allCheckRuns(repo, sha, base), hostApi(t, repo).statuses(repo, sha)]);
+  return [...latest(runs), ...statusRuns(statuses, new Fast([], { fastChecks: [], afterMerge: [] }))];
+}
+
+/**
+ * The batches stacked on `chain`'s first stage, which `what`: their own PRs back in line, for a batch on the base. The
+ * CI runs of the whole chain's batches stop with it: the first stage is given up too, or a PR alone, whose runs stay.
+ */
+export async function dropBehind(t: Train, chain: Stage[], what: string, base: string): Promise<void> {
   const lead = chain[0];
   if (!lead) return;
   const why = `${stageName(lead)} ahead of it ${what}; it forms again on ${base}`;
   for (const stage of chain.slice(1)) release(t, own(stage), why);
+  await stopRuns(t, lead.members[0]!.change.repo);
 }
 
 /** `chain`, whose first stage passed CI, to merged: the furthest batch that passed lands as one squash of all. */
@@ -718,6 +779,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     if (f.kind === "held") releaseHeld(t, stage, own(stage), f.ids);
     const why = `batch #${stage.pr} ahead of it ${failedWhat(f)}; it forms again on ${base}`;
     for (const behind of chain.slice(at + 1)) release(t, own(behind), why);
+    await stopRuns(t, repo, chain.slice(0, landing + 1));
   }
   // The furthest passed batch lands; one that can't gives way to the nearest passed stage ahead of it still clean.
   let at = landing;
@@ -752,6 +814,8 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     for (const stage of chain.slice(ahead + 1, at + 1)) release(t, own(stage), why);
     at = ahead;
   }
+  // GitHub may still have taken a merge it didn't answer: the next pass reads whether it did.
+  if (landed.ok || landed.unlanded.kind !== "unknown") await stopRuns(t, repo, landed.ok ? [chain[at]!] : []);
   if (landed.ok) {
     if (failed?.[1].kind === "ci") await failAlone(t, chain[failed[0]]!, failed[1].what);
   } else {
@@ -766,7 +830,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
 function waitNote(t: Train, stage: Stage, note: string | undefined): void {
   for (const m of stage.members) {
     const shown = t.records.get(m.change.changeId)?.lastError;
-    if (note === undefined && !shown?.startsWith(PASSED_WAITING)) continue;
+    if (note === undefined && !shown?.startsWith(PASSED_WAITING) && !shown?.startsWith(RAN_OUT_WAITING)) continue;
     t.update(m.change.changeId, ["ci"], (c) => {
       const { lastError: _, ...rest } = c;
       return note === undefined ? rest : { ...rest, lastError: errorText(note) };
@@ -796,7 +860,10 @@ async function stageCi(t: Train, repo: string, base: string, stage: Stage, late?
   if (!outcome) return { kind: "late", waitMs: late?.[1] ?? 0 };
   if (outcome.kind === "green") return undefined;
   if (outcome.kind === "red") return { kind: "ci", what: "red" };
-  if (outcome.kind === "timeout") return { kind: "ci", what: "timed out" };
+  if (outcome.kind === "timeout") {
+    const why = stallWhy(outcome.stall, t.options);
+    return { kind: "ci", what: `timed out: ${why}`, ...(timeAlone(outcome.stall) ? { ranOut: why } : {}) };
+  }
   if (outcome.kind === "held") return outcome;
   return { kind: "ci", what: "superseded" };
 }

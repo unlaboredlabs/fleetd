@@ -20,7 +20,7 @@ import { EmptyState } from "../../ui/States";
 import { SwipeGroup, SwipeRow, useSwipeGroup } from "../../ui/SwipeRow";
 import { confirmDestructive, errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { deleteItem, listItems, moveItem, vaultErrorWords, vaultHub, type Whose } from "./api";
-import { KIND_WORDS, rowLine, sections, SET_ASIDE_WHY, sharedFrom, TEAM_KINDS, teamVault, titleOf } from "./model";
+import { hasReach, KIND_WORDS, reachOf, reachWords, rowLine, sections, SET_ASIDE_WHY, sharedFrom, TEAM_KINDS, teamVault, titleOf } from "./model";
 import { KindTile, useVaultChanged, useVaultNav, useVaultRoute } from "./parts";
 import type { VaultItemSummary, VaultKind } from "./types";
 
@@ -385,7 +385,9 @@ function ItemRowFace({
   const t = useTheme();
   const title = titleOf(item);
   // Another bot's variable says where it's from in place of its kind, so the line fits.
-  const line = note !== undefined && note !== "" && note.startsWith("From ") ? note : [rowLine(item), note].filter(Boolean).join(", ");
+  // A bot's secret says who gets it: every agent, or only the orders that name it.
+  const reach = hasReach(item) ? reachWords(reachOf(item)) : undefined;
+  const line = note !== undefined && note !== "" && note.startsWith("From ") ? [note, reach].filter(Boolean).join(", ") : [rowLine(item), reach, note].filter(Boolean).join(", ");
   const face = (
     <View style={styles.row}>
       <KindTile kind={item.kind} />

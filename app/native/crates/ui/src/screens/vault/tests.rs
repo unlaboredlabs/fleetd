@@ -336,6 +336,23 @@ fn an_edit_sends_only_what_was_typed() {
 }
 
 #[test]
+fn a_value_an_agent_asked_for_keeps_its_name_through_an_edit() {
+    let id = "V0000000000000000000000000000001e";
+    let mut w = listed(Page::BotVault, true);
+    w.click(&format!("vault.item.{id}"));
+    let mut item = Item::wire(call("vault_get", id, "item")).expect("item");
+    // The hub's own key for it, which nobody is to see.
+    item.env = Some("sink:devbox:/home/dev/src/storefront/.env:DATABASE_URL".into());
+    w.hear(Heard::Item(id.into(), Ok(Box::new((item, Vec::new())))));
+    w.asks();
+    w.click("vault.edit");
+    assert!(!w.says("sink:"));
+    w.types("vault.value", HIDDEN);
+    w.click("vault.go");
+    assert_eq!(w.save().1.label, "DATABASE_URL");
+}
+
+#[test]
 fn a_paste_saves_one_by_one_and_goes_on_from_the_one_that_failed() {
     let mut w = listed(Page::BotVault, true);
     w.click("vault.add");

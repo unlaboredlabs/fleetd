@@ -11,15 +11,20 @@ import {
   PC_RESULT_KEEP_MS,
   pcActionSummary,
   pcActivity,
+  pcCharCountLabel,
   pcCommandOutput,
   pcCommandStatus,
   pcFileReadOutput,
+  pcSafeKeyForLog,
+  pcScreenWriteSensitiveValue,
+  pcScrubSensitiveError,
   resolvePersonalComputerTurnOwner,
   selectPersonalComputer,
 } from "../../shared/personal_computer.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
+import { ownTurn } from "../leads/own_turn.ts";
 import { getOn } from "../people/store.ts";
 import { isProject } from "../project_lead/bridge.ts";
 import { store } from "../store/hub_store.ts";
@@ -30,7 +35,65 @@ import { getPersonalComputer, listAllEnabled, listEnabledForPerson, toWireComput
 const mask = new Masker();
 const MAX_BG_JOBS = 128;
 const FILE_RPC_TIMEOUT_MS = 30_000;
+const SCREEN_RPC_TIMEOUT_MS = 30_000;
 const EXTRA_RPC_GRACE_MS = 15_000;
+
+function maskJsonValue(value: unknown): unknown {
+  if (typeof value === "string") return mask.text(value);
+  if (Array.isArray(value)) return value.map(maskJsonValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = maskJsonValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function callSummaryDetail(parsed: ReturnType<typeof parsePersonalComputerCall>): string {
+  switch (parsed.action) {
+    case "run":
+      return parsed.command;
+    case "read_file":
+    case "write_file":
+    case "fetch_file":
+      return parsed.path;
+    case "screenshot":
+      return [parsed.app, parsed.windowTitle].filter(Boolean).join(" · ");
+    case "screen_tree":
+      return [parsed.app, parsed.windowTitle, parsed.root].filter(Boolean).join(" · ");
+    case "screen_act": {
+      if (parsed.act === "type") {
+        return `type ${parsed.ref}: ${pcCharCountLabel(Array.from(parsed.text ?? "").length)}`;
+      }
+      if (parsed.act === "choose") {
+        return parsed.option !== undefined
+          ? `choose ${parsed.ref}: ${pcCharCountLabel(Array.from(parsed.option).length)}`
+          : `choose ${parsed.ref}`;
+      }
+      return `${parsed.act} ${parsed.ref}`;
+    }
+    case "screen_input": {
+      const target = parsed.app ?? parsed.windowTitle;
+      const inTarget = target ? ` in ${target}` : "";
+      if (parsed.inputKind === "type") {
+        return `type${inTarget}: ${pcCharCountLabel(Array.from(parsed.text ?? "").length)}`;
+      }
+      if (parsed.key !== undefined) {
+        const checked = pcSafeKeyForLog(parsed.key);
+        return checked.safe
+          ? `${parsed.inputKind} ${checked.display}${inTarget}`
+          : `${parsed.inputKind}${inTarget}: ${pcCharCountLabel(checked.chars)}`;
+      }
+      return parsed.x !== undefined && parsed.y !== undefined
+        ? `${parsed.inputKind}${inTarget} (${Math.round(parsed.x)}, ${Math.round(parsed.y)})`
+        : `${parsed.inputKind}${inTarget}`;
+    }
+    default:
+      return "";
+  }
+}
 
 type BgJob = {
   ownerPersonId: string;
@@ -238,7 +301,7 @@ export async function personalComputerCall(
 
   // Check #1 (at receipt): every other action requires a lead turn directly answering the owner.
   const turn = resolvePersonalComputerTurnOwner(turnCtx);
-  if (!turn.ok) throw new ToolError("forbidden", turn.message);
+  if (!turn.ok) throw ownTurn(hub, caller.projectRef, caller.threadId) ?? new ToolError("forbidden", turn.message);
   const ownerPersonId = turn.personId;
 
   if (parsed.action === "list") {
@@ -296,12 +359,248 @@ export async function personalComputerCall(
   // Check #2 (right before starting execution): switch still on, owner still in workspace, turn still theirs, online.
   recheckBeforeStart(hub, caller, ownerPersonId, target.computerId);
 
-  const summary = mask.text(
-    pcActionSummary(parsed.action, parsed.action === "run" ? parsed.command : parsed.path),
-  );
+  const summary = mask.text(pcActionSummary(parsed.action, callSummaryDetail(parsed)));
   const logActivity = (status: string) => {
     chat(hub).activity(bot, pcActivity(target.name, summary, mask.text(status)));
   };
+
+  if (
+    parsed.action === "screenshot" ||
+    parsed.action === "screen_tree" ||
+    parsed.action === "screen_act" ||
+    parsed.action === "screen_input"
+  ) {
+    if (target.platform !== "macos") {
+      throw new ToolError("invalid", PC_REFUSE.macOnlyScreen);
+    }
+    const runId = crypto.randomUUID();
+    const id = crypto.randomUUID();
+    recheckBeforeStart(hub, caller, ownerPersonId, target.computerId);
+    logActivity("started");
+    let replyReceived = false;
+    let loggedEnd = false;
+    try {
+      let frame:
+        | Extract<Parameters<typeof pcLink.request>[1], { t: "pc_screenshot" }>
+        | Extract<Parameters<typeof pcLink.request>[1], { t: "pc_screen_tree" }>
+        | Extract<Parameters<typeof pcLink.request>[1], { t: "pc_screen_act" }>
+        | Extract<Parameters<typeof pcLink.request>[1], { t: "pc_screen_input" }>;
+      switch (parsed.action) {
+        case "screenshot":
+          frame = {
+            t: "pc_screenshot",
+            id,
+            runId,
+            botTitle,
+            ...(parsed.app !== undefined ? { app: parsed.app } : {}),
+            ...(parsed.windowTitle !== undefined ? { windowTitle: parsed.windowTitle } : {}),
+            ...(parsed.maxWidth !== undefined ? { maxWidth: parsed.maxWidth } : {}),
+          };
+          break;
+        case "screen_tree":
+          frame = {
+            t: "pc_screen_tree",
+            id,
+            runId,
+            botTitle,
+            ...(parsed.app !== undefined ? { app: parsed.app } : {}),
+            ...(parsed.windowTitle !== undefined ? { windowTitle: parsed.windowTitle } : {}),
+            ...(parsed.root !== undefined ? { root: parsed.root } : {}),
+            ...(parsed.interactiveOnly !== undefined ? { interactiveOnly: parsed.interactiveOnly } : {}),
+            ...(parsed.maxDepth !== undefined ? { maxDepth: parsed.maxDepth } : {}),
+            ...(parsed.maxNodes !== undefined ? { maxNodes: parsed.maxNodes } : {}),
+          };
+          break;
+        case "screen_act":
+          frame = {
+            t: "pc_screen_act",
+            id,
+            runId,
+            botTitle,
+            ref: parsed.ref,
+            act: parsed.act,
+            ...(parsed.text !== undefined ? { text: parsed.text } : {}),
+            ...(parsed.replace !== undefined ? { replace: parsed.replace } : {}),
+            ...(parsed.option !== undefined ? { option: parsed.option } : {}),
+            ...(parsed.direction !== undefined ? { direction: parsed.direction } : {}),
+            ...(parsed.amount !== undefined ? { amount: parsed.amount } : {}),
+          };
+          break;
+        case "screen_input":
+          frame = {
+            t: "pc_screen_input",
+            id,
+            runId,
+            botTitle,
+            inputKind: parsed.inputKind,
+            ...(parsed.app !== undefined ? { app: parsed.app } : {}),
+            ...(parsed.windowTitle !== undefined ? { windowTitle: parsed.windowTitle } : {}),
+            ...(parsed.x !== undefined ? { x: parsed.x } : {}),
+            ...(parsed.y !== undefined ? { y: parsed.y } : {}),
+            ...(parsed.toX !== undefined ? { toX: parsed.toX } : {}),
+            ...(parsed.toY !== undefined ? { toY: parsed.toY } : {}),
+            ...(parsed.button !== undefined ? { button: parsed.button } : {}),
+            ...(parsed.deltaX !== undefined ? { deltaX: parsed.deltaX } : {}),
+            ...(parsed.deltaY !== undefined ? { deltaY: parsed.deltaY } : {}),
+            ...(parsed.key !== undefined ? { key: parsed.key } : {}),
+            ...(parsed.text !== undefined ? { text: parsed.text } : {}),
+          };
+          break;
+      }
+
+      const reply = await pcLink.request(target.computerId, frame, SCREEN_RPC_TIMEOUT_MS);
+      const expectedTag =
+        parsed.action === "screenshot"
+          ? "pc_screenshot_result"
+          : parsed.action === "screen_tree"
+            ? "pc_screen_tree_result"
+            : parsed.action === "screen_act"
+              ? "pc_screen_act_result"
+              : "pc_screen_input_result";
+      if (reply.t !== expectedTag) throw new PcLinkError("lost", PC_REFUSE.lost);
+      replyReceived = true;
+
+      // Check #3: never deliver a late screenshot/tree/action result after switch-off, owner removal, or turn change.
+      recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
+
+      if (reply.stoppedByPerson) {
+        logActivity("stopped by person");
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          stoppedByPerson: true,
+          notice: PC_REFUSE.stoppedByPerson,
+        };
+      }
+      if (reply.stoppedByLead) {
+        logActivity("stopped by lead");
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          stoppedByLead: true,
+          notice: PC_REFUSE.stoppedByLead,
+        };
+      }
+      if (reply.error) {
+        if (reply.missingPermissions && reply.missingPermissions.length > 0) {
+          logActivity("permission needed");
+          loggedEnd = true;
+          throw new ToolError("failed", reply.error);
+        }
+        if (reply.error === PC_REFUSE.screenLocked || reply.error === PC_REFUSE.secureField) {
+          logActivity(reply.error === PC_REFUSE.screenLocked ? "screen locked" : "secure field left alone");
+          loggedEnd = true;
+          throw new ToolError("forbidden", reply.error);
+        }
+        const sensitiveWrite = pcScreenWriteSensitiveValue(parsed);
+        if (sensitiveWrite !== undefined) {
+          const scrubbed = mask.text(pcScrubSensitiveError(reply.error, sensitiveWrite));
+          logActivity("failed");
+          loggedEnd = true;
+          throw new ToolError("failed", scrubbed);
+        }
+        const errText = mask.text(reply.error);
+        logActivity(`failed: ${errText}`);
+        loggedEnd = true;
+        throw new ToolError("failed", errText);
+      }
+
+      if (reply.t === "pc_screenshot_result") {
+        logActivity(
+          reply.width !== undefined && reply.height !== undefined ? `${reply.width}x${reply.height}` : "captured",
+        );
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          ...(reply.jpegB64 !== undefined ? { jpegB64: reply.jpegB64 } : {}),
+          ...(reply.width !== undefined ? { width: reply.width } : {}),
+          ...(reply.height !== undefined ? { height: reply.height } : {}),
+          ...(reply.imageWidth !== undefined ? { imageWidth: reply.imageWidth } : {}),
+          ...(reply.imageHeight !== undefined ? { imageHeight: reply.imageHeight } : {}),
+          ...(reply.app !== undefined ? { app: reply.app } : {}),
+          ...(reply.bundleId !== undefined ? { bundleId: reply.bundleId } : {}),
+          ...(reply.windowTitle !== undefined ? { windowTitle: mask.text(reply.windowTitle) } : {}),
+          ...(reply.windowBounds !== undefined ? { windowBounds: reply.windowBounds } : {}),
+          coordinateSpace: reply.coordinateSpace ?? "logical_points",
+        };
+      }
+
+      if (reply.t === "pc_screen_tree_result") {
+        logActivity(
+          reply.snapshotId
+            ? `${reply.app ?? "app"} (${reply.nodeCount ?? 0} nodes)`
+            : `${reply.apps?.length ?? 0} apps`,
+        );
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          ...(reply.snapshotId !== undefined ? { snapshotId: reply.snapshotId } : {}),
+          ...(reply.app !== undefined ? { app: reply.app } : {}),
+          ...(reply.bundleId !== undefined ? { bundleId: reply.bundleId } : {}),
+          ...(reply.pid !== undefined ? { pid: reply.pid } : {}),
+          ...(reply.windowTitle !== undefined ? { windowTitle: mask.text(reply.windowTitle) } : {}),
+          ...(reply.nodeCount !== undefined ? { nodeCount: reply.nodeCount } : {}),
+          ...(reply.truncated !== undefined ? { truncated: reply.truncated } : {}),
+          ...(reply.tree !== undefined ? { tree: maskJsonValue(reply.tree) } : {}),
+          ...(reply.apps !== undefined ? { apps: maskJsonValue(reply.apps) } : {}),
+        };
+      }
+
+      if (parsed.action === "screen_act" && reply.t === "pc_screen_act_result") {
+        logActivity(reply.background === true ? `${parsed.act} (background)` : parsed.act);
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          ok: true,
+          ref: reply.ref ?? parsed.ref,
+          act: reply.act ?? parsed.act,
+          ...(reply.action !== undefined ? { action: reply.action } : {}),
+          ...(reply.role !== undefined ? { role: reply.role } : {}),
+          ...(reply.label !== undefined ? { label: mask.text(reply.label) } : {}),
+          ...(reply.app !== undefined ? { app: reply.app } : {}),
+          ...(reply.background !== undefined ? { background: reply.background } : {}),
+          ...(reply.option !== undefined ? { option: mask.text(reply.option) } : {}),
+        };
+      }
+
+      if (parsed.action === "screen_input" && reply.t === "pc_screen_input_result") {
+        logActivity(reply.held === true ? `${parsed.inputKind} (held)` : parsed.inputKind);
+        loggedEnd = true;
+        return {
+          computerId: target.computerId,
+          computerName: target.name,
+          platform: target.platform,
+          ok: true,
+          inputKind: reply.inputKind ?? parsed.inputKind,
+          ...(reply.held === true ? { held: true } : {}),
+        };
+      }
+
+      throw new ToolError("failed", `Unexpected response from ${target.name}.`);
+    } catch (error) {
+      const mapped = mapLinkError(error, target.name);
+      if (!loggedEnd) {
+        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
+          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
+        } else if (mapped.code === "forbidden") {
+          logActivity(replyReceived ? "finished, output withheld" : "refused");
+        } else {
+          logActivity("result lost");
+        }
+      }
+      throw mapped;
+    }
+  }
 
   if (parsed.action === "run") {
     const runId = crypto.randomUUID();

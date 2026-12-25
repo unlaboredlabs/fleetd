@@ -243,17 +243,18 @@ fn add_check_in(s: &mut App) {
     let Some(of) = mine.of.clone() else { return };
     mine.echo.remove(CHECK_IN);
     // The same request until it is there: tried again after a lost answer, it isn't added twice.
-    if mine.check_in.is_empty() {
-        mine.check_in = fresh();
+    let id = mine.adding().map_or_else(fresh, String::from);
+    if mine.adding().is_none() {
+        mine.check_in.push((of.clone(), id.clone()));
     }
-    let new = form::check_in(mine.check_in.clone(), &zone);
+    let new = form::check_in(id, &zone);
     act(s, &new.id.clone(), Doing::CheckIn, Ask::Create(of, new));
 }
 
 /// Until the bot has one, turning it on makes it.
 fn no_check_in(s: &App, cx: &Cx<App>) -> El {
     let it = &s.screens.automations;
-    let on = !it.check_in.is_empty() && !it.echo.contains_key(CHECK_IN);
+    let on = it.adding().is_some() && !it.echo.contains_key(CHECK_IN);
     let add = kit::switch(cx, "automations.checkin.on", words::CHECK_IN, on, on || !live(s), add_check_in);
     let row = entry(cx, "automations.checkin", words::CHECK_IN)
         .hint(words::CHECK_IN_ABOUT)

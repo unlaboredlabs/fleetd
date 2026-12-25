@@ -450,7 +450,7 @@ const LineRow = memo(function LineRow({
           <Text size="xs" tone="faint" className={s.undone}>
             Undone
           </Text>
-        ) : (
+        ) : expandableRefreshed && memoryOpen ? null : (
           <Button variant="link" size="sm" className={s.undoBtn} disabled={busy} onClick={runUndo}>
             {busy ? "Undoing…" : undo.kind === "memory" && undo.refreshed === true ? "Undo all" : "Undo"}
           </Button>

@@ -79,6 +79,9 @@ export const CAP_GIT_HOSTS = "git_hosts";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
+/** The node keeps an order's read tokens apart from its writer's and takes `SessionLaunch.repoAccess`
+ * (./repo_access.ts). One without it holds one token an order, which every session of the order reads. */
+export const CAP_REPO_ACCESS = "repo_access";
 export const CAP_SECRET_SINK_CHECK = "secret_sink_check";
 export const CAP_WORKTREE_SETUP = "worktree_setup";
 /** The node builds its bots' computer images, and answers `project_image`. */
@@ -165,6 +168,8 @@ export const CAP_EXACT_MODEL = "exact_model";
 /** Lead and assistant sessions fail rather than substituting a different model. */
 export const CAP_EXACT_LEAD = "exact_lead";
 export const CAP_LEAD_GROUP = "lead_group";
+/** A lead's background sends say whose work they are (./lead_groups.ts), so a person's message joins their turn. */
+export const CAP_ROUTINE_JOINS = "routine_joins";
 export const CAP_PROFILE_NAMES = "profile_names";
 export const CAP_SYSTEM_PROMPT = "system_prompt";
 export const CAP_PROJECT_ERASE = "project_erase";
@@ -178,6 +183,8 @@ export const CAP_LINK_DEFLATE = "link_deflate";
 export const CAP_GATED_TASK_RUN = "gated_task_run";
 export const CAP_MACHINE_RUN = "machine_run";
 export const CAP_GATED_RESUME = "gated_resume";
+/** Takes a `gated_run` entry's `sealed` value (gated_secret.ts): a Vault variable no file on the node holds. */
+export const CAP_GATED_SEALED = "gated_sealed";
 /** Takes `SessionLaunch.ahead`: claude starts with no run, and the launch's prompt goes in with the first send. */
 export const CAP_LAUNCH_AHEAD = "launch_ahead";
 /** Takes `SessionLaunch.confirmStart`: a launch ahead answers only once its session's process runs, else is refused. A

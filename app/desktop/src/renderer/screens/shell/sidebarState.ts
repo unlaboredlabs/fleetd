@@ -1,7 +1,9 @@
 // Whether the sidebar (and the panel beside the chat) shows. Below NARROW_PX each hides itself so the chat keeps its
 // width in a small window; its toggle still shows it there, until the window is narrowed again. Above it, each shows
-// as you last left it.
+// as you last left it. On a tablet held upright, which is that narrow, the list starts shown beside the chat, one side
+// at a time: the panel takes its place while it shows (Shell.tsx).
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { onTouch } from "../../ui/lib/touch";
 import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import type { HeldRow } from "./pins";
 
@@ -22,31 +24,32 @@ export const withHidden = (s: SidebarState, hidden: boolean): SidebarState =>
 
 export const toggled = (s: SidebarState): SidebarState => withHidden(s, !sidebarHidden(s));
 
-/** Narrowing hides it again, whatever was shown narrow before; widening goes back to your wide choice. */
-export const resized = (s: SidebarState, narrow: boolean): SidebarState => (narrow === s.narrow ? s : { ...s, narrow, shownNarrow: false });
+/** Narrowing hides it again (or shows it, `shown`), whatever was shown narrow before; widening goes back to your wide choice. */
+export const resized = (s: SidebarState, narrow: boolean, shown = false): SidebarState => (narrow === s.narrow ? s : { ...s, narrow, shownNarrow: shown });
 
 const narrowQuery = () => window.matchMedia(`(max-width: ${String(NARROW_PX - 1)}px)`);
 
 /** The width as it is now: a resize's change event can arrive after a toggle or a link in the same frame. */
-const now = (s: SidebarState): SidebarState => resized(s, narrowQuery().matches);
+const now = (s: SidebarState, shown = false): SidebarState => resized(s, narrowQuery().matches, shown);
 
 /** A media query, not a resize listener: it fires only when the width crosses. */
-function useSideState(hiddenWide: boolean) {
-  const [state, setState] = useState<SidebarState>(() => ({ narrow: narrowQuery().matches, hiddenWide, shownNarrow: false }));
+function useSideState(hiddenWide: boolean, shownNarrow = false) {
+  const [state, setState] = useState<SidebarState>(() => ({ narrow: narrowQuery().matches, hiddenWide, shownNarrow }));
   useEffect(() => {
     const query = narrowQuery();
-    const onChange = () => setState((s) => resized(s, query.matches));
+    const onChange = () => setState((s) => resized(s, query.matches, shownNarrow));
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
-  }, []);
+  }, [shownNarrow]);
   return [state, setState] as const;
 }
 
-/** The sidebar's visibility and its toggle. */
-export function useSidebar(): { hidden: boolean; toggle: () => void } {
-  const [state, setState] = useSideState(false);
-  const toggle = useCallback(() => setState((s) => toggled(now(s))), [setState]);
-  return { hidden: sidebarHidden(state), toggle };
+/** The sidebar's visibility and its toggle; `alone` where it and the panel take turns beside the chat. */
+export function useSidebar(): { hidden: boolean; alone: boolean; toggle: () => void } {
+  const [touch] = useState(onTouch);
+  const [state, setState] = useSideState(false, touch);
+  const toggle = useCallback(() => setState((s) => toggled(now(s, touch))), [setState, touch]);
+  return { hidden: sidebarHidden(state), alone: touch && state.narrow, toggle };
 }
 
 export interface PanelState {

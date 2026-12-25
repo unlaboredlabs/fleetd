@@ -8,7 +8,7 @@ import type { OnePasswordTest, OnePasswordToken } from "../../../shared/contract
 import { SERVICE_ACCOUNTS } from "../../../shared/signInPicker";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { when } from "../live/when";
@@ -145,6 +145,7 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
   const shown = tried ?? (token?.lastTest === undefined ? undefined : { test: token.lastTest });
   const verdict = shown === undefined ? null : "error" in shown ? { ok: false, text: shown.error } : vaultsLine(shown.test, nowMs);
   const failed = verdict !== null && !verdict.ok;
+  const ours = useNoOwnMachine();
   const sealed = token === undefined ? "" : ` ${sealedLine(token.sealedOn)}`;
   return (
     <SettingsRow
@@ -152,7 +153,7 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
       mark={token === undefined ? "off" : failed ? "needs" : "ready"}
       markLabel={token === undefined ? "1Password: not set up" : failed ? "1Password: needs attention" : "1Password: set up"}
       title="1Password"
-      hint={`${hint} The token is stored encrypted on the workspace's machines. Where a bot has its own 1Password token, that one is used instead.${sealed}`}
+      hint={`${hint} The token is stored encrypted${ours ? "" : " on the workspace's machines"}. Where a bot has its own 1Password token, that one is used instead.${sealed}`}
       line={
         testing ? (
           <span role="status">Testing…</span>
@@ -194,7 +195,7 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
       {removing ? (
         <ConfirmRemove
           title="Remove your 1Password token?"
-          description="Every machine deletes it. Agents started after this fill in logins only where their bot has its own 1Password token (OP_SERVICE_ACCOUNT_TOKEN)."
+          description={`${ours ? "" : "Every machine deletes it. "}Agents started after this fill in logins only where their bot has its own 1Password token (OP_SERVICE_ACCOUNT_TOKEN).`}
           action="Remove"
           onRemove={() => hubCall("onepassword_remove", {}).then(() => (setTried(undefined), refetch(["onepassword_get"])))}
           onClose={() => setRemoving(false)}

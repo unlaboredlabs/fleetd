@@ -149,9 +149,12 @@ export function check(agent: CallerAgent, op: string): void {
 /** `check`, and what only the call itself says. */
 export function checkCall(agent: CallerAgent, call: LeadCall): void {
   check(agent, call.op);
-  if (agent.kind === "person" && (["task_spawn", "task_message", "change_enqueue", "review_plan"].includes(call.op) ||
-      (call.op === "review_choose" && call.choice === "round"))) {
+  // A call from no session carries no person's identity: it starts and continues no work, and answers no review.
+  if (agent.kind === "person" && ["task_spawn", "task_message", "change_enqueue", "review_plan"].includes(call.op)) {
     throw new ToolError("forbidden", "A local shell has no workspace identity to start or continue work.", "Send your request from the signed-in app.");
+  }
+  if (agent.kind === "person" && call.op === "review_choose") {
+    throw new ToolError("forbidden", "A local shell has no workspace identity to answer a review.", "Choose on the PR in the signed-in app.");
   }
   // A tidy reads and writes only its person's own memory.
   if (agent.kind === "memory_refresh" && agent.person !== undefined) {

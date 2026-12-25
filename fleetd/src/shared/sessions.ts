@@ -246,6 +246,12 @@ export type SessionLaunch = {
   mcp?: McpSessionConfig;
   skills?: SkillBundle[];
   orderId?: WorkstreamId;
+  /**
+   * A session of an order's task that only reads or reviews: its `GH_TOKEN` and `FLEETD_GIT_TOKEN` are the order's
+   * read tokens, never its writer's (./repo_access.ts). Only for nodes listing CAP_REPO_ACCESS; absent: the order's
+   * variables as a writer reads them.
+   */
+  repoAccess?: "read";
   setup?: WorktreeSetup;
   claudeAccount?: ClaudeAccount;
   /** The account a session on another provider's model (Antigravity's) runs on, as the hub chose it for whose work it

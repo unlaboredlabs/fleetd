@@ -6,7 +6,11 @@ import { randomUUID } from "node:crypto";
 import {
   PC_REFUSE,
   pcActionSummary,
+  pcScreenInputBannerSummary,
   type PcActiveWork,
+  type PcInputMode,
+  type PcMacPermission,
+  type PersonalComputerScreenAction,
 } from "../shared/personal_computer.ts";
 import {
   isPcUpgradeProofMessage,
@@ -30,6 +34,7 @@ import {
   writePersonalFile,
 } from "./exec.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
+import { MacScreenController, type PcScreenHubFrame } from "./mac_screen.ts";
 
 /** Minimal WebSocket interface compatible with both `ws` (Electron/Node) and WHATWG `WebSocket` (Bun/Node). */
 export interface PcWebSocketLike {
@@ -53,8 +58,15 @@ export type PersonalComputerClientOptions = {
   silenceMs?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
-  onState?: (state: { connected: boolean; active: PcActiveWork | null; error?: string }) => void;
+  /** Optional macOS screen controller override (used by tests to inject a stub helper transport). */
+  macScreen?: MacScreenController;
+  onState?: (state: { connected: boolean; runs: PcActiveWork[]; error?: string }) => void;
   onRevoked?: (reason: string) => void;
+  onPermissionNeeded?: (info: {
+    missing: PcMacPermission[];
+    botTitle: string;
+    action: PersonalComputerScreenAction;
+  }) => void;
 };
 
 type ActiveRun = {
@@ -62,6 +74,7 @@ type ActiveRun = {
   botTitle: string;
   summary: string;
   startedAt: string;
+  inputMode?: PcInputMode;
   stop: (byPerson?: boolean) => Promise<void>;
   done: Promise<void>;
   stoppedByPerson: boolean;
@@ -155,7 +168,11 @@ export class PersonalComputerClient {
   private readonly activeFileOps = new Map<string, ActiveFileOp>();
   private readonly stoppedFetches = new Map<string, { byPerson: boolean }>();
   private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
-  private readonly clientId = randomUUID();
+  private readonly clientId: string;
+  private macScreen: MacScreenController | undefined;
+  /** The key or button a bot holds down between actions, under the id of the action that began it. */
+  private heldInputMeta: { runId: string; botTitle: string; startedAt: string; target?: string } | undefined;
+  private lastScreenTarget: string | undefined;
 
   constructor(
     private readonly config: PcChildConfig,
@@ -166,10 +183,26 @@ export class PersonalComputerClient {
       throw new Error("No WebSocket implementation available for personal computer client.");
     }
     this.wsCtor = ctor;
+    this.clientId = config.clientId && config.clientId.length > 0 ? config.clientId : randomUUID();
     this.heartbeatMs = opts.heartbeatMs ?? PC_HEARTBEAT_INTERVAL_SECS * 1000;
     this.silenceMs = opts.silenceMs ?? PC_HEARTBEAT_TIMEOUT_SECS * 1000;
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 250;
     this.reconnectMaxMs = opts.reconnectMaxMs ?? 5_000;
+    this.macScreen = opts.macScreen;
+  }
+
+  private getMacScreen(): MacScreenController {
+    if (!this.macScreen) {
+      this.macScreen = new MacScreenController({
+        platform: this.config.platform,
+        computerName: this.config.name,
+        ...(this.config.macScreenHelperPath !== undefined ? { helperPath: this.config.macScreenHelperPath } : {}),
+        onPermissionNeeded: (missing, botTitle, action) => {
+          this.opts.onPermissionNeeded?.({ missing, botTitle, action });
+        },
+      });
+    }
+    return this.macScreen;
   }
 
   start(): void {
@@ -177,7 +210,7 @@ export class PersonalComputerClient {
     this.connect();
   }
 
-  /** Stops active work on this computer immediately (works even offline), killing detached descendants and any leftover processes tagged by this client. */
+  /** Stops active work on this computer immediately (works even offline), killing detached descendants, sweeping tagged leftovers, and releasing held keys/buttons. */
   async stopWork(runId?: string, byPerson = true): Promise<boolean> {
     const targets: ActiveRun[] = [];
     if (runId) {
@@ -190,6 +223,9 @@ export class PersonalComputerClient {
       if (byPerson) run.stoppedByPerson = true;
       else run.stoppedByLead = true;
     }
+    // Answers the desktop app before anything is killed: a helper that stays silent after a Stop is frozen.
+    // Not when shutting down: the app may be gone, and a write to it must not end this before the commands are dead.
+    if (byPerson && !this.stopped) this.publishState();
     let stoppedFileOp = false;
     for (const [key, op] of [...this.activeFileOps]) {
       if (runId && key !== runId && op.runId !== runId) continue;
@@ -207,6 +243,15 @@ export class PersonalComputerClient {
         }),
       );
     }
+    let releasedScreen = false;
+    if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
+      releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
+    } else if (this.macScreen && (runId === undefined || targets.length === 0)) {
+      releasedScreen = await this.macScreen.stop(runId, byPerson).catch(() => false);
+    }
+    if (!this.macScreen?.hasHeldInput()) {
+      this.heldInputMeta = undefined;
+    }
     // Sweep any processes still carrying this run's or client's mark (e.g. a leftover child spawned by an earlier command).
     let swept = false;
     if (runId) {
@@ -214,25 +259,29 @@ export class PersonalComputerClient {
         swept = true;
         await killRunTree(undefined, runId).catch(() => {});
       }
-    } else {
+    } else if (this.activeRuns.size === 0) {
       swept = await killClientRuns(this.clientId).catch(() => false);
     }
-    if (targets.length > 0 || swept || stoppedFileOp) {
+    if (targets.length > 0 || swept || stoppedFileOp || releasedScreen) {
       this.publishState();
       return true;
     }
     return false;
   }
 
-  /** Turns off or cleanly stops this child: kills all running work at once, optionally revokes on hub or queues offline revoke. */
+  /** Turns off or cleanly stops this child: kills all running work at once, releases any held keys/buttons, optionally revokes on hub or queues offline revoke. */
   async shutdown(revoke = false): Promise<void> {
     if (this.stopped && (!revoke || this.revoked)) return;
     this.stopped = true;
     if (revoke) this.revoked = true;
     this.clearTimers();
 
-    // Kill every running command + detached descendants first, never waiting on the network.
+    // Kill every running command + detached descendants and release held input first, never waiting on the network.
     await this.stopWork();
+    if (this.macScreen) {
+      await this.macScreen.shutdown().catch(() => {});
+    }
+    this.heldInputMeta = undefined;
 
     const ws = this.ws;
     const wasConnected = this.connected && ws !== undefined && ws.readyState === WS_OPEN;
@@ -260,7 +309,7 @@ export class PersonalComputerClient {
         ws.close(1000, revoke ? "switch turned off" : "shutting down");
       } catch {}
     }
-    this.opts.onState?.({ connected: false, active: null });
+    this.opts.onState?.({ connected: false, runs: [] });
   }
 
   private recordStoppedFetch(key: string, byPerson: boolean): void {
@@ -322,30 +371,40 @@ export class PersonalComputerClient {
     }
   }
 
-  private currentActive(): PcActiveWork | null {
-    const items: Array<{ runId: string; botTitle: string; summary: string; startedAt: string }> = [
-      ...this.activeRuns.values(),
-      ...this.activeFileOps.values(),
-    ];
-    const first = items[0];
-    if (!first) return null;
-    return {
-      runId: first.runId,
-      botTitle: first.botTitle,
-      summary: first.summary,
-      startedAt: first.startedAt,
-      ...(items.length > 1 ? { count: items.length } : {}),
-    };
+  /** Everything at work here, and a key or button a bot still holds down when no pointer action runs. */
+  private currentRuns(): PcActiveWork[] {
+    const runs: PcActiveWork[] = [...this.activeRuns.values(), ...this.activeFileOps.values()].map(
+      ({ runId, botTitle, summary, startedAt, inputMode }: Pick<ActiveRun, "runId" | "botTitle" | "summary" | "startedAt" | "inputMode">) => ({
+        runId,
+        botTitle,
+        summary,
+        startedAt,
+        ...(inputMode === undefined ? {} : { inputMode }),
+      }),
+    );
+    const held = this.heldInputMeta;
+    if (held !== undefined && this.macScreen?.hasHeldInput() === true && !runs.some((run) => run.inputMode === "pointer_keys")) {
+      runs.push({
+        runId: held.runId,
+        botTitle: held.botTitle,
+        summary: held.target ? `Holding pointer or key in ${held.target}` : "Holding pointer or key",
+        startedAt: held.startedAt,
+        inputMode: "pointer_keys",
+      });
+    }
+    return runs;
   }
 
   private publishState(error?: string): void {
-    const active = this.currentActive();
+    const runs = this.currentRuns();
+    // The workspace is told of one: whoever has the pointer and keyboard, else the first.
+    const first = runs.find((run) => run.inputMode === "pointer_keys") ?? runs[0];
     if (this.connected) {
-      this.send({ t: "pc_status", active });
+      this.send({ t: "pc_status", active: first ? { ...first, ...(runs.length > 1 ? { count: runs.length } : {}) } : null });
     }
     this.opts.onState?.({
       connected: this.connected,
-      active,
+      runs,
       ...(error !== undefined ? { error } : {}),
     });
   }
@@ -364,7 +423,7 @@ export class PersonalComputerClient {
         sign: (msg) => signPersonalComputerMessage(this.config.privateKeyB64, msg),
       });
     } catch (err) {
-      this.opts.onState?.({ connected: false, active: this.currentActive(), error: (err as Error).message });
+      this.opts.onState?.({ connected: false, runs: this.currentRuns(), error: (err as Error).message });
       this.scheduleReconnect(false);
       return;
     }
@@ -373,7 +432,7 @@ export class PersonalComputerClient {
     try {
       ws = openWebSocket(this.wsCtor, url, headers);
     } catch (err) {
-      this.opts.onState?.({ connected: false, active: this.currentActive(), error: (err as Error).message });
+      this.opts.onState?.({ connected: false, runs: this.currentRuns(), error: (err as Error).message });
       this.scheduleReconnect(false);
       return;
     }
@@ -396,7 +455,7 @@ export class PersonalComputerClient {
         this.stopped = true;
         this.revoked = true;
         void this.stopWork().finally(() => {
-          this.opts.onState?.({ connected: false, active: null, error: reason || "personal computer access revoked" });
+          this.opts.onState?.({ connected: false, runs: [], error: reason || "personal computer access revoked" });
           this.opts.onRevoked?.(reason || "personal computer access revoked");
         });
         return;
@@ -404,7 +463,7 @@ export class PersonalComputerClient {
 
       this.opts.onState?.({
         connected: false,
-        active: this.currentActive(),
+        runs: this.currentRuns(),
         ...(reason ? { error: reason } : {}),
       });
       this.scheduleReconnect(code === PC_CLOSE.RESTART);
@@ -670,6 +729,110 @@ export class PersonalComputerClient {
         });
         return;
       }
+
+      case "pc_screenshot":
+      case "pc_screen_tree":
+      case "pc_screen_act":
+      case "pc_screen_input": {
+        this.handleScreenFrame(frame);
+        return;
+      }
     }
+  }
+
+  private handleScreenFrame(frame: PcScreenHubFrame): void {
+    const startedAt = new Date().toISOString();
+    const action: PersonalComputerScreenAction =
+      frame.t === "pc_screenshot"
+        ? "screenshot"
+        : frame.t === "pc_screen_tree"
+          ? "screen_tree"
+          : frame.t === "pc_screen_act"
+            ? "screen_act"
+            : "screen_input";
+    const explicitTarget =
+      frame.t === "pc_screenshot" || frame.t === "pc_screen_tree" || frame.t === "pc_screen_input"
+        ? frame.app ?? frame.windowTitle
+        : undefined;
+    if (explicitTarget) this.lastScreenTarget = explicitTarget;
+    const target = explicitTarget ?? this.lastScreenTarget;
+    const summary =
+      frame.t === "pc_screen_input"
+        ? pcScreenInputBannerSummary(frame.inputKind, {
+            ...(target ? { app: target } : {}),
+            ...(frame.key ? { key: frame.key } : {}),
+          })
+        : pcActionSummary(
+            action,
+            frame.t === "pc_screenshot"
+              ? [frame.app, frame.windowTitle].filter(Boolean).join(" · ")
+              : frame.t === "pc_screen_tree"
+                ? [frame.app, frame.windowTitle, frame.root].filter(Boolean).join(" · ")
+                : `${frame.act} ${frame.ref}${frame.option ? ` (${frame.option})` : ""}`,
+          );
+    const inputMode: PcInputMode = frame.t === "pc_screen_input" ? "pointer_keys" : "screen";
+    const controller = this.getMacScreen();
+
+    const entry: ActiveRun = {
+      runId: frame.runId,
+      botTitle: frame.botTitle,
+      summary,
+      startedAt,
+      inputMode,
+      stop: async (byPerson = true) => {
+        await controller.stop(frame.runId, byPerson);
+      },
+      done: Promise.resolve(),
+      stoppedByPerson: false,
+      stoppedByLead: false,
+    };
+    this.activeRuns.set(frame.runId, entry);
+    this.publishState();
+
+    entry.done = controller.handle(frame).then((reply) => {
+      this.activeRuns.delete(frame.runId);
+      const replyTarget =
+        (reply.t === "pc_screenshot_result" || reply.t === "pc_screen_tree_result")
+          ? reply.app ?? reply.windowTitle
+          : reply.t === "pc_screen_act_result"
+            ? reply.app
+            : undefined;
+      if (replyTarget) this.lastScreenTarget = replyTarget;
+      if (controller.hasHeldInput()) {
+        const heldTarget = target ?? this.lastScreenTarget;
+        this.heldInputMeta ??= {
+          runId: frame.runId,
+          botTitle: frame.botTitle,
+          startedAt,
+          ...(heldTarget ? { target: heldTarget } : {}),
+        };
+      } else {
+        this.heldInputMeta = undefined;
+      }
+      const stoppedByPerson = entry.stoppedByPerson || (!entry.stoppedByLead && reply.stoppedByPerson === true);
+      const stoppedByLead = !stoppedByPerson && (entry.stoppedByLead || reply.stoppedByLead === true);
+      this.publishState();
+
+      if (this.stopped || this.revoked) return;
+      if (stoppedByPerson) {
+        this.send({
+          t: reply.t,
+          id: frame.id,
+          runId: frame.runId,
+          stoppedByPerson: true,
+        } as PcClientFrame);
+        return;
+      }
+      if (stoppedByLead) {
+        this.send({
+          t: reply.t,
+          id: frame.id,
+          runId: frame.runId,
+          stoppedByLead: true,
+        } as PcClientFrame);
+        return;
+      }
+      this.send(reply);
+    });
   }
 }

@@ -1,13 +1,16 @@
 // Sealed secrets from the hub (`secret_deliver`): open the box with the node's
 // X25519 key, write the sink under the command roots (mode 0600, atomically) and answer with its fingerprint.
 // Approved commands (`gated_run`) read the values back from those sinks, so a value never crosses the hub in either
-// direction. `<node home>/secret-sinks.json` remembers which sink holds which secret key; it holds no values.
+// direction. `<node home>/secret-sinks.json` remembers which sink holds which secret key; it holds no values. A bot's
+// Vault variable kept for the orders that name it is in no file here: the hub sends it with the one approved run that
+// names it (`sentSecret`).
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { confine, runConfined } from "../cmd/index.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { headUtf16, scrubbedEnv } from "../util.ts";
-import type { GatedResult, GatedRun, SecretDeliver, SecretResult } from "../wire.ts";
+import { openForRun } from "../../shared/gated_secret.ts";
+import type { GatedResult, GatedRun, SecretDeliver, SecretEnvEntry, SecretResult } from "../wire.ts";
 import { deliverOrderVar, orderVar, orderVarNames, ordersHolding, projectVar } from "./env.ts";
 import { fingerprintOf, writeAtomic } from "./files.ts";
 import { parseSecretSink } from "./sink.ts";
@@ -258,6 +261,24 @@ export function readSecret(secretKey: string, ctx: SecretsContext, reader: Secre
   return value;
 }
 
+/**
+ * The value the hub sent with this one run for `entry` (shared/gated_secret.ts): a bot's Vault variable no file here
+ * holds. The command's own order's variable of that name still comes first; then the sent value, opened only when it
+ * was sealed for this request, command, folder and entry. It goes to the command's environment and nowhere else.
+ */
+function sentSecret(frame: GatedRun, entry: SecretEnvEntry, ctx: SecretsContext): string {
+  const { projectId, orderId, requestId } = frame;
+  const envName = entry.envName ?? "";
+  if (envName && projectId && orderId) {
+    const own = orderVar(ctx.home, projectId, orderId, envName);
+    if (own !== undefined) return own;
+  }
+  if (!ctx.boxKey) throw new Error("this node takes no secrets: it has no box key");
+  const value = requestId ? openForRun((sealed) => ctx.boxKey!.open(sealed), { requestId, argv: frame.argv, cwd: frame.cwd, name: entry.name, envName }, entry.sealed ?? "") : undefined;
+  if (!value) throw new Error(`the value sent for ${envName || entry.name} is not for this command on ${ctx.machineId}: ask for a new approval`);
+  return value;
+}
+
 /** Set for an approved command to its request: it runs as one of the node's own processes. */
 export const APPROVED_RUN_ENV = "FLEETD_APPROVED_RUN";
 
@@ -270,12 +291,13 @@ export async function runGated(frame: GatedRun, ctx: SecretsContext): Promise<Ga
   const values: string[] = [];
   for (const entry of frame.secretEnv ?? []) {
     try {
-      const value = readSecret(entry.secretKey, ctx, { projectId: frame.projectId, orderId: frame.orderId, envName: entry.envName });
+      const reader = { projectId: frame.projectId, orderId: frame.orderId, envName: entry.envName };
+      const value = entry.sealed === undefined ? readSecret(entry.secretKey, ctx, reader) : sentSecret(frame, entry, ctx);
       env[entry.name] = value;
       values.push(value);
     } catch (error) {
       // Suggest a new entry for approval, never substitute a value into this command.
-      if (frame.projectId) {
+      if (frame.projectId && entry.sealed === undefined) {
         for (const envName of [entry.envName, entry.name]) {
           if (!envName || projectVar(ctx.home, frame.projectId, envName, ctx.boxKey) === undefined) continue;
           try {

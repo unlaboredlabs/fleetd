@@ -131,7 +131,7 @@ export const ChatPool = memo(
         {pool.entries.map((entry) => {
           const isActive = entry.key === activeKey;
           return (
-            <div key={`${pool.hub}:${entry.key}`} className={cx(s.chatSlot, !isActive && s.chatHidden)} aria-hidden={!isActive || undefined}>
+            <div key={`${pool.hub}:${entry.key}`} className={cx(s.chatSlot, !isActive && s.chatHidden)} aria-hidden={!isActive || undefined} data-chat-hidden={isActive ? undefined : ""}>
               <Boundary part="the chat">
                 <ChatScreen project={entry.project} active={isActive} {...(entry.message !== null ? { message: entry.message } : {})} />
               </Boundary>

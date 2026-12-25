@@ -2,15 +2,17 @@
 // commands that read them back (scrubbed from their output) and keep their result for a gated_resume, node actions,
 // and lead calls relayed over the link with the calling process's session named by the kernel.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { LeadRelay, answerLine, attribute, serveLeadSocket } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { checkSecretSink, deliverSecret, runGated, type SecretsContext } from "../../src/node/secrets/index.ts";
-import { applyProjectEnv } from "../../src/node/secrets/env.ts";
+import { applyProjectEnv, projectVars } from "../../src/node/secrets/env.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
+import { sealForRun } from "../../src/shared/gated_secret.ts";
 import { tempHome } from "../helpers.ts";
 
 // Each command is a process of its own, given up to its timeoutSec: a loaded machine (CI, or a busy devbox) takes
@@ -272,6 +274,85 @@ test("a refused command suggests only a matching Vault variable of its own bot",
     expect(other.error).not.toContain("vault.env");
     expect(JSON.stringify([wrong, alias, missing, other])).not.toContain("dummy-vault-value");
   } finally {
+    home.done();
+  }
+});
+
+test("a value the hub sends with one approved command is used for that run alone and kept nowhere", async () => {
+  const home = tempHome();
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const pub = new Uint8Array(Buffer.from(box.publicKey(), "base64"));
+    const value = "dummy-sent-value";
+    const argv = ["sh", "-c", 'echo "${#PROD_KEY} $PROD_KEY"'];
+    const run = { requestId: "Q1", argv, cwd: home.dir, name: "PROD_KEY", envName: "PROD_KEY" };
+    const entry = { name: "PROD_KEY", secretKey: "vault.env", envName: "PROD_KEY", sealed: sealForRun(pub, run, value) };
+    const frame = { id: "g1", requestId: "Q1", projectId: "p1", argv, cwd: home.dir, timeoutSec: 10, secretEnv: [entry] };
+    const gated = new GatedRuns(home.dir, "devbox");
+    expect(await gated.run(frame, "hub-1", ctx)).toMatchObject({ exitCode: 0, outputTail: `${value.length} [secret]\n` });
+
+    // Nothing of it stays on the computer: no file of the bot's or an order's, no record of the run.
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(join(dir, f.name)) : [join(dir, f.name)]));
+    const kept = files(home.dir).map((f) => readFileSync(f, "latin1")).join("\n");
+    expect(kept).not.toContain(value);
+    expect(kept).not.toContain(entry.sealed);
+    expect(projectVars(home.dir, "p1")).toEqual([]);
+
+    // Sealed for one request, command, folder and entry: any other runs nothing, and says nothing of the value.
+    const other = join(home.dir, "other");
+    mkdirSync(other);
+    const refused = [
+      await runGated({ ...frame, id: "g2", requestId: "Q2" }, ctx),
+      await runGated({ ...frame, id: "g3", requestId: undefined }, ctx),
+      await runGated({ ...frame, id: "g4", argv: ["sh", "-c", 'echo "$PROD_KEY" | rev'] }, ctx),
+      await runGated({ ...frame, id: "g5", cwd: other }, ctx),
+      await runGated({ ...frame, id: "g6", secretEnv: [{ ...entry, name: "OTHER_NAME" }] }, ctx),
+      await runGated({ ...frame, id: "g7", secretEnv: [{ ...entry, sealed: "AAAA" }] }, ctx),
+      // Sealed to another computer's key.
+      await runGated(frame, { ...ctx, boxKey: loadOrCreateBoxKey(other) }),
+    ];
+    for (const r of refused) {
+      expect(r).toMatchObject({ exitCode: null, outputTail: "" });
+      expect(r.error).toContain("is not for this command on devbox: ask for a new approval");
+    }
+    expect((await runGated(frame, { ...ctx, boxKey: undefined })).error).toBe("this node takes no secrets: it has no box key");
+    expect(JSON.stringify(refused)).not.toContain(value);
+
+    // The command's own order's variable of that name still comes first.
+    const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
+    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "vault.env", envName: "PROD_KEY", projectId: "p1" }, ctx);
+    const ordered = { ...frame, id: "g8", orderId: "W31", argv: ["sh", "-c", 'test "$PROD_KEY" = dummy-order-value && echo order'] };
+    expect(await runGated(ordered, ctx)).toMatchObject({ exitCode: 0, outputTail: "order\n" });
+  } finally {
+    home.done();
+  }
+});
+
+test("a computer image's build gets the bot's own variables, never an order's", async () => {
+  const home = tempHome();
+  const service = await SessionService.start({
+    home: home.dir,
+    claudeEnv: join(home.dir, "claude.env"),
+    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    claudeBin: "/bin/true",
+    fleetd: ["/bin/true"],
+  });
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
+    applyProjectEnv(home.dir, "p1", [{ name: "EVERY_AGENT", sealed: seal("dummy-every-agent"), kind: "secret" }], [], box);
+    // A variable kept for the orders that name it reaches the computer only as an order's variable.
+    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-named-only"), secretKey: "vault.env", envName: "NAMED_ONLY", projectId: "p1" }, ctx);
+    const image = service.imageVars("p1");
+    expect(image.env.EVERY_AGENT).toBe("dummy-every-agent");
+    expect(image.env).not.toHaveProperty("NAMED_ONLY");
+    expect(image.secrets).toEqual(["dummy-every-agent"]);
+    expect(JSON.stringify(image)).not.toContain("dummy-named-only");
+  } finally {
+    await service.shutdown();
     home.done();
   }
 });

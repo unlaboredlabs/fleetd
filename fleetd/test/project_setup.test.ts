@@ -238,6 +238,21 @@ test("project_setup refuses a value that looks like a key, a secret a person set
   }
   expect((await refusalOf(k.setup({ env: { set: [{ name: "FLEETD_HOME", value: "/x" }] } }))).code).toBe("invalid");
   expect((await refusalOf(k.setup({ env: { set: [{ name: "A", value: "1" }], remove: ["A"] } }))).message).toBe("A is both set and removed.");
+  // The rule: a name that changes what later sessions run, or where they connect, is a person's to set, never a
+  // lead's: the same names an agent's vault_store refuses. Setup commands are the lead's as before.
+  for (const name of ["BASH_ENV", "NODE_OPTIONS", "LD_PRELOAD", "GIT_SSH_COMMAND", "git_ssh_command"]) {
+    const refused = await refusalOf(k.setup({ env: { set: [{ name: "REGION", value: "eu" }, { name, value: "/tmp/x" }] } }));
+    expect([refused.code, refused.message], name).toEqual(["invalid", `${name} changes what later sessions run: an agent can't store it.`]);
+  }
+  for (const name of ["HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "PIP_INDEX_URL"]) {
+    const refused = await refusalOf(k.setup({ env: { set: [{ name, value: "http://localhost:8080" }] } }));
+    expect(refused.message, name).toBe(`${name} changes where later sessions connect or read their settings: an agent can't store it.`);
+    expect(refused.fix).toContain("a person may set it in the bot's Vault");
+  }
+  // A person still sets one, in the bot's Vault.
+  await k.call(k.ownerDevice, "project_env_set", { ...PROJECT, set: [{ kind: "plain", name: "NODE_OPTIONS", value: "--max-old-space-size=4096" }] });
+  expect(projectSettings(k.hub).env(PROJECT).map((v) => v.name)).toContain("NODE_OPTIONS");
+  await k.call(k.ownerDevice, "project_env_set", { ...PROJECT, remove: ["NODE_OPTIONS"] });
   expect([k.shop()?.title, projectSettings(k.hub).env(PROJECT).map((v) => [v.name, v.kind]), k.lines()]).toEqual(["Shop", [["STRIPE", "secret"]], []]);
   // Such a name alone refuses nothing: a word, a number, a host, a path and a URL with no login in it are plain,
   // digits in them or not, and so is a list of them.

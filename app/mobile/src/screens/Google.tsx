@@ -5,8 +5,9 @@ import { getRandomBytes } from "expo-crypto";
 import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { AntigravityStatusOutput, GeminiKey } from "../../../desktop/src/shared/contracts";
-import { boxesOf, endpointOk, geminiKeyWords, keyOf as keyOfTyped, sealEach } from "../claude";
+import { boxesOf, endpointOk, geminiKeyWords, KEY_LATER, keyOf as keyOfTyped, sealEach } from "../claude";
 import { shallowEqual, useHubMeta, useHubSelect, useSession } from "../hubContext";
+import { oursOnly } from "../machines";
 import { keyOf } from "../store";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -78,19 +79,20 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const t = useTheme();
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const ours = oursOnly(machines);
   const [key, setKey] = useState("");
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const shown = endpoint ?? teamKey?.endpoint ?? "";
-  const words = geminiKeyWords(teamKey);
+  const words = geminiKeyWords(teamKey, ours);
   const save = async () => {
     const typed = key.trim() === "" ? null : keyOfTyped(key);
     if (key.trim() !== "" && typed === null) return setProblem("That isn't an API key: it has spaces or line breaks in it.");
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && teamKey === undefined) return setProblem("Paste the key from Google AI Studio.");
     const boxes = boxesOf(machines);
-    if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine first.");
+    if (typed !== null && boxes.length === 0) return setProblem(ours ? KEY_LATER : "No machine can keep the key yet: add a machine first.");
     setBusy("save");
     setProblem(undefined);
     const ep = shown.trim().replace(/\/+$/u, "");
@@ -109,7 +111,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's Gemini key?",
-      message: "It's removed from every machine. From their next start, agents on Google use a person's or the machine's Google sign-in.",
+      message: ours ? "From their next start, agents on Google use a person's Google sign-in." : "It's removed from every machine. From their next start, agents on Google use a person's or the machine's Google sign-in.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

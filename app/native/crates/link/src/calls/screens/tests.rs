@@ -88,7 +88,7 @@ fn one_screen_is_watched_and_every_picture_of_it_said_to_have_come() {
     // Its computer linked again, and counts anew.
     t.frame(&frame("B1", 8, 1, ""));
     let acks: Vec<_> = t.table.sent.drain(..).skip(1).collect();
-    assert_eq!(acks.len(), 4);
+    assert_eq!(acks.len(), 3, "none for the screen that isn't watched");
     assert_eq!(acks[0], r#"{"t":"browser_frame_ack","seq":4}"#);
     assert_eq!(had.lock().unwrap().len(), 2);
     assert_eq!(had.lock().unwrap()[0].jpeg, [0xff, 0xd8, 0xff]);
