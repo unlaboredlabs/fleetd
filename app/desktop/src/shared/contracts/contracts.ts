@@ -12039,6 +12039,7 @@ export type SpanKind =
   | "tools.parallel"
   | "git"
   | "runner.other"
+  | "run.unsplit"
   | "wait.offline"
   | "queue.lease"
   | "run.queued"
@@ -14156,9 +14157,10 @@ export type WorkStep = WorkMessage & {
 /** A bot's usage over the period. */
 export type WorkspaceUsageBot = {
   counts: WorkspaceUsageCounts;
-  /** The bot's name as people read it; "Removed bots" for those removed since, together. */
+  /** The bot's name as people read it. Without a `projectRef`: "Removed bots" for those removed since, together, and
+   * "Helpers" for fleetd's own short runs that were for no bot. */
   name: string;
-  /** Absent: the bots removed since, together. */
+  /** Absent: no one bot the workspace has. */
   projectRef?: ProjectRef;
 };
 

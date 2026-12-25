@@ -195,12 +195,29 @@ test("the total is the sum of its days, models, bots, people and kinds of work",
   for (const w of out.work!) expect(add(w.models.map((m) => m.tokens))).toEqual(add([w.tokens]));
   for (const d of out.days) expect(Math.round(d.models!.reduce((n, m) => n + m.valueUsd * 1e6, 0))).toBe(Math.round(d.tokens!.valueUsd * 1e6));
 
-  expect(out.bots.map((b) => b.name).sort()).toEqual(["Orvo", "Removed bots"]);
+  expect(out.bots.map((b) => b.name).sort()).toEqual(["Helpers", "Orvo", "Removed bots"]);
   expect(out.members.map((m) => m.person.name).sort()).toEqual(["Maya", "Tom"]);
   expect(out.previous.tokens?.valueUsd).toBe(4);
   expect(out.total.tokens?.billedUsd).toBe(out.models!.find((m) => m.model === "gpt-6.3-astra")!.tokens.valueUsd);
   expect(out.models!.find((m) => m.model === "llama-5-400b")).toMatchObject({ tokens: { valueUsd: 0, unpricedTokens: 4_000 } });
   expect(out.models!.find((m) => m.model === "llama-5-400b")!.company).toBeUndefined();
+});
+
+test("a helper's run in a project that is no bot isn't a removed bot's, and neither are its hours", () => {
+  const rows = [
+    run({ model: "claude-opus-5-6", inputTokens: 10 }, { kind: "other", p: "checkout" }),
+    run({ model: "claude-opus-5-6", inputTokens: 20 }, { kind: "other" }),
+    run({ model: "claude-opus-5-6", inputTokens: 40 }, { kind: "other", p: "erased" }),
+    run({ model: "claude-opus-5-6", inputTokens: 80 }, { kind: "agent", p: "erased" }),
+  ].flatMap(runRows);
+  const shown = (kept: TokenRow[]) => {
+    const i = { now: AT, tz: "UTC", days: 7 as const, people: [], bots: new Map([["M1/orvo", "Orvo"]]) };
+    const botMs = [{ key: "M1/checkout", ms: 5 }, { key: "M1/orvo", ms: 6 }, ...(kept.length > 2 ? [{ key: "M1/erased", ms: 7 }] : [])];
+    const out = assemble({ facts: [], perDay: [], merges: [], fleetMs: [], botMs, personMs: [], now: [], tokens: kept, tokensSince: AT }, i, period(i));
+    return Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs, b.projectRef?.projectId]]));
+  };
+  expect(shown(rows.slice(0, 2))).toEqual({ Orvo: [20, 6, "orvo"], Helpers: [10, 5, undefined] });
+  expect(shown(rows)).toEqual({ Orvo: [20, 6, "orvo"], Helpers: [50, 5, undefined], "Removed bots": [80, 7, undefined] });
 });
 
 test("a period before that runs weren't recorded for is not compared with", () => {
