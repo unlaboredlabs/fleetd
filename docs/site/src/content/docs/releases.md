@@ -128,7 +128,14 @@ and `release.json` and `SHA256SUMS` are not read in its place. Only a directory 
 `FLEETD_BASE_URL`, may hold no `release.signed`: its plain files are read then, and a `release.signed` it does hold
 is checked like any other.
 
+The Linux desktop app (the AppImage) updates itself from the same release. It installs a download only when
+`rollout.signed`, signed by a certificate listed in `release-certs.pem` (built into the app as well), lists the
+file's SHA-256 under `appSha256` for the version the feed named, and the file still holds those bytes when it is
+installed, at a quit or at "Restart to update". Until then nothing is installed, the app runs on, and its next
+check looks again. The Mac app's download is checked by macOS, which takes an update only when it is signed like the
+running app. The deb doesn't update itself.
+
 A fork that publishes its own builds sets the `UPDATES_PRIVATE_KEY_PEM` secret and lists its own certificate in
 `release-certs.pem` and in `site/install.sh`. Without the key, its releases hold no signed files: such a fork empties
 `release-certs.pem` and the script's list, and its builds and its installer then read the plain `release.json`,
-`rollout.json` and `SHA256SUMS`.
+`rollout.json` and `SHA256SUMS`, and its AppImage updates by its feed alone.

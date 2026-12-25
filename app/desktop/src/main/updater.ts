@@ -10,6 +10,8 @@ import { feedUrl } from "./update-feed";
 import { failureReason } from "./update-messages";
 import { buildFeed, guardDied, guardLoaded, guardSkip, guardSkips, guardStart, type Verdict } from "./update-guard";
 import { feedExists, fetchRelease, readJson } from "./update-release";
+import { certificates } from "../../../../fleetd/src/update/signed_check.ts";
+import { checkDownload, installOnlyChecked } from "./update-signed";
 import { bucketOf, channelNow, pulled, rolloutId, stageChannel } from "./update-stage";
 import { step, type UpdateEffect, type UpdateInput } from "./update-state";
 
@@ -131,7 +133,8 @@ export interface QuietInstall {
  * Checks the release feed at launch, every 2 minutes and when a window comes to the front. The packaged macOS app
  * and the AppImage download an update in the background, and install it at the next quiet moment (`quiet`, quiet.ts):
  * the app restarts into it and comes back as it was, without asking. Until then the app offers "Restart to update",
- * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
+ * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team, and the AppImage installs
+ * only a download whose SHA-256 fleetd's signed rollout lists: update-signed.ts). Any other Linux install is the deb (the installer only installs the
  * AppImage), which can't update itself because dpkg needs root: it only checks, and the page offers the download and
  * the command. Dev and test builds have nothing to update to; a fixture (`fixtureFile`) stands in for the feed.
  * `hotPage` says whether a page runs a renderer hot update (renderer-hot-app.ts): its death is that bundle's, which
@@ -142,6 +145,12 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPag
   if (!RELEASE_BUILD || !app.isPackaged || (process.platform !== "darwin" && process.platform !== "linux")) return unsupported();
   const url = feedUrl(process.env["FLEETD_BASE_URL"]);
   const deb = process.platform === "linux" && process.env["APPIMAGE"] === undefined;
+  // Who signs fleetd's releases (fleetd/src/update/release-certs.pem, inlined at build time). A fork that signs nothing
+  // empties the list, and its AppImage then updates by the feed alone, as its other programs read the plain files.
+  const certs = certificates(import.meta.env.MAIN_VITE_FLEETD_RELEASE_CERTS ?? "");
+  const checks = process.platform === "linux" && !deb && certs.length > 0;
+  /** The check of the newest download (update-signed.ts): leaving a build waits for it. The Mac's is Squirrel's own. */
+  let checked: Promise<boolean> = Promise.resolve(true);
   let updater: MacUpdater | AppImageUpdater | DebUpdater | null = null;
   // The app's own stop on a bad build (update-guard.ts): judged from this start on, by its pages' deaths and loads.
   const guard = join(app.getPath("userData"), "update-guard.json");
@@ -191,7 +200,10 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPag
       progressAt = now;
       h.send({ type: "progress", percent });
     });
-    u.on("update-downloaded", ({ version }) => {
+    // The AppImage installs only the file checked here, at a quit and at a restart alike. The signed rollout is the
+    // one beside the release's feed, also for a download from one build's own feed (leaving a build).
+    const gate = checks ? installOnlyChecked(u as AppImageUpdater, () => (u as unknown as { installerPath: string | null }).installerPath) : null;
+    const downloaded = (version: string): void => {
       if (leaving) {
         // Off the bad build at once, to whichever build came down: it is failing under the person.
         if (left || guardSkips(guard, version)) return;
@@ -202,6 +214,16 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPag
         return;
       }
       h.send({ type: "downloaded", version });
+    };
+    u.on("update-downloaded", ({ version, downloadedFile }) => {
+      if (gate === null) return downloaded(version);
+      checked = checkDownload(url, version, downloadedFile, certs).then((c) => {
+        if (c.ok) {
+          gate.allow(downloadedFile, c.sha256);
+          downloaded(version);
+        } else if (!leaving) h.send({ type: "error", reason: c.reason });
+        return c.ok;
+      });
     });
     u.on("error", (error) => h.send({ type: "error", reason: failureReason(error) }));
     updater = u;
@@ -254,9 +276,10 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPag
       });
       if (r?.isUpdateAvailable !== true || guardSkips(guard, r.updateInfo.version)) return false;
       // This check's download, or the one already under way (electron-updater hands back the same one). On the Mac it
-      // settles only if it fails, Squirrel.Mac's install included: done, the app has restarted.
+      // settles only if it fails, Squirrel.Mac's install included: done, the app has restarted. The AppImage's came
+      // down once its check took it too (update-downloaded, which comes before this settles).
       return u.downloadUpdate().then(
-        () => true,
+        () => checked,
         (error: unknown) => {
           console.warn("leaving the build: the download failed:", error instanceof Error ? error.message : error);
           return false;

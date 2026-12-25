@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,9 @@ const { fake } = vi.hoisted(() => ({
       channel: string | null;
       downloads: string[];
       disableDifferentialDownload: boolean;
+      install: (isSilent?: boolean, isForceRunAfter?: boolean) => boolean;
+      installs: [boolean | undefined, boolean | undefined][];
+      installerPath: string | null;
     },
     /** The feed's version, and how many checks read it. */
     feed: "0.6.0",
@@ -32,6 +36,8 @@ const { fake } = vi.hoisted(() => ({
     downloadGate: null as Promise<void> | null,
     /** How many downloads from now fail. */
     failDownloads: 0,
+    /** The file a download leaves. */
+    file: "",
   },
 }));
 
@@ -64,6 +70,13 @@ vi.mock("electron-updater", async () => {
       this.feedUrl = options.url;
     }
     downloading: Promise<unknown> | null = null;
+    // As electron-updater's AppImage updater: the file it would install, and each install it ran.
+    installerPath: string | null = null;
+    installs: [boolean | undefined, boolean | undefined][] = [];
+    install(isSilent?: boolean, isForceRunAfter?: boolean): boolean {
+      this.installs.push([isSilent, isForceRunAfter]);
+      return true;
+    }
     // As electron-updater: a download asked for while one is under way is that one.
     downloadUpdate() {
       if (this.downloading !== null) return this.downloading;
@@ -74,7 +87,10 @@ vi.mock("electron-updater", async () => {
       const gate = fake.downloadGate;
       const download = fails ? Promise.reject(new Error("net::ERR_CONNECTION_RESET")) : (gate ?? Promise.resolve()).then(() => []);
       return (this.downloading = download.finally(() => (this.downloading = null)).then((files) => {
-        if (gate !== null) this.emit("update-downloaded", { version });
+        if (gate !== null) {
+          this.installerPath = fake.file;
+          this.emit("update-downloaded", { version, downloadedFile: fake.file });
+        }
         return files;
       }));
     }
@@ -107,6 +123,7 @@ vi.mock("electron-updater", async () => {
 });
 
 const { LEAVE_RETRY_MS, updates } = await import("./updater");
+const { NOT_LISTED, NOT_SIGNED } = await import("./update-signed");
 
 const flush = () => vi.dynamicImportSettled();
 
@@ -125,9 +142,12 @@ describe("updates()", () => {
     fake.readGate = null;
     fake.downloadGate = null;
     fake.failDownloads = 0;
+    fake.file = "";
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     if (appImage === undefined) delete process.env["APPIMAGE"];
     else process.env["APPIMAGE"] = appImage;
     vi.restoreAllMocks();
@@ -250,6 +270,131 @@ describe("updates()", () => {
     gone?.({}, { id: 3 }, { reason: "crashed" });
     await flush();
     expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
+  });
+
+  // The AppImage's own check of what came down (update-signed.ts), in a build that holds who signs fleetd's releases:
+  // a key made here stands in for it, and the release is a fetch that answers with what the test holds.
+  describe.runIf(process.platform === "linux")("with fleetd's release certificates built in", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const sumOf = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
+    /** The signed rollout the release holds: each app version's AppImage, by its bytes. */
+    let listed: Record<string, string> = {};
+    let asked: string[] = [];
+    const rolloutSigned = (): Uint8Array => {
+      const json = JSON.stringify({ serial: 3, builds: Object.entries(listed).map(([appVersion, bytes]) => ({ appVersion, appSha256: { "fleetd-desktop-linux-x86_64.AppImage": sumOf(bytes) } })) });
+      const head = "fleetd rollout v1\n";
+      return Buffer.concat([Buffer.from(head), Buffer.from(`${sign("sha256", Buffer.from(head + json), privateKey).toString("base64")}\n`), Buffer.from(json)]);
+    };
+    const download = (bytes: string): string => {
+      const file = join(fake.data, "pending.AppImage");
+      writeFileSync(file, bytes);
+      return file;
+    };
+    let warned: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      listed = {};
+      asked = [];
+      vi.stubEnv("MAIN_VITE_FLEETD_RELEASE_CERTS", String(publicKey.export({ type: "spki", format: "pem" })));
+      vi.stubGlobal("fetch", (url: string) => {
+        asked.push(url);
+        return Promise.resolve(new Response(rolloutSigned()));
+      });
+      warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+
+    it("says an update is ready, and installs it, only once the signed rollout lists the file that came down", async () => {
+      listed = { "0.6.0": "the AppImage of 0.6.0" };
+      const handle = updates(null);
+      handle.start();
+      await flush();
+      const u = fake.last;
+      if (!u) throw new Error("no updater");
+      u.installerPath = download("the AppImage of 0.6.0");
+      u.emit("update-downloaded", { version: "0.6.0", downloadedFile: u.installerPath });
+      // A quit before the check ended installs nothing: the next start finds the download again.
+      expect(handle.state().app.kind).toBe("available");
+      expect(u.install(true, false)).toBe(false);
+      await vi.waitFor(() => expect(handle.state().app).toEqual({ kind: "ready", version: "0.6.0" }));
+      expect(asked).toEqual(["https://github.com/unlaboredlabs/fleetd/releases/download/edge/rollout.signed"]);
+      expect(u.install(true, false)).toBe(true);
+      expect(u.install(false, true)).toBe(true);
+      expect(u.installs).toEqual([
+        [true, false],
+        [false, true],
+      ]);
+    });
+
+    it("installs nothing the signed rollout doesn't list, says why, and takes the download at a later check that finds it listed", async () => {
+      listed = { "0.6.0": "another program" };
+      const handle = updates(null);
+      handle.start();
+      await flush();
+      const u = fake.last;
+      if (!u) throw new Error("no updater");
+      u.installerPath = download("the AppImage of 0.6.0");
+      u.emit("update-downloaded", { version: "0.6.0", downloadedFile: u.installerPath });
+      await vi.waitFor(() => expect(handle.state().app).toEqual({ kind: "failed", during: "download", reason: NOT_SIGNED }));
+      expect(u.install(true, false)).toBe(false);
+      expect(u.install(false, true)).toBe(false);
+      // Not named at all yet: the same, in other words.
+      listed = {};
+      u.emit("update-available", { version: "0.6.0" });
+      u.emit("update-downloaded", { version: "0.6.0", downloadedFile: u.installerPath });
+      await vi.waitFor(() => expect(handle.state().app).toEqual({ kind: "failed", during: "download", reason: NOT_LISTED }));
+      expect(u.install(true, false)).toBe(false);
+      expect(u.installs).toEqual([]);
+      // The next check finds the download again (electron-updater keeps it), and the rollout lists it now.
+      listed = { "0.6.0": "the AppImage of 0.6.0" };
+      u.emit("update-available", { version: "0.6.0" });
+      u.emit("update-downloaded", { version: "0.6.0", downloadedFile: u.installerPath });
+      await vi.waitFor(() => expect(handle.state().app).toEqual({ kind: "ready", version: "0.6.0" }));
+      expect(u.install(true, false)).toBe(true);
+      expect(u.installs).toEqual([[true, false]]);
+    });
+
+    it("leaves a failing build only for a download the signed rollout lists", async () => {
+      fake.version = "0.9.231+20261209.e25a8d4";
+      fake.feed = fake.version;
+      writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+      fake.file = download("the AppImage of 0.9.230");
+      fake.downloadGate = Promise.resolve();
+      const restarting = vi.fn();
+      const handle = updates(null, { now: () => Promise.resolve(false), restarting, failed: () => false });
+      handle.start();
+      await flush();
+      const gone = fake.on.get("render-process-gone");
+      gone?.({}, {}, { reason: "crashed" });
+      gone?.({}, {}, { reason: "crashed" });
+      // Not listed: no restart, and it tries again later, as when the download failed.
+      await vi.waitFor(() => expect(warned).toHaveBeenCalledWith(expect.stringMatching(/^update: couldn't leave 0\.9\.231\+20261209\.e25a8d4 yet; trying again in 30 s$/u)));
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining("update: 0.9.230+20261209.aaaaaaa wasn't installed: the signed rollout lists no "));
+      expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
+      expect(restarting).not.toHaveBeenCalled();
+      expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
+      expect(fake.last?.install(true, true)).toBe(false);
+    });
+
+    it("leaves a failing build for the build before once the signed rollout lists its download", async () => {
+      fake.version = "0.9.231+20261209.e25a8d4";
+      fake.feed = fake.version;
+      writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+      fake.file = download("the AppImage of 0.9.230");
+      fake.downloadGate = Promise.resolve();
+      listed = { "0.9.230+20261209.aaaaaaa": "the AppImage of 0.9.230" };
+      const restarting = vi.fn();
+      const handle = updates(null, { now: () => Promise.resolve(false), restarting, failed: () => false });
+      handle.start();
+      await flush();
+      const gone = fake.on.get("render-process-gone");
+      gone?.({}, {}, { reason: "crashed" });
+      gone?.({}, {}, { reason: "crashed" });
+      await vi.waitFor(() => expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true));
+      expect(restarting).toHaveBeenCalledWith("0.9.230+20261209.aaaaaaa");
+      // The release's own rollout, also for a download from the build's own feed.
+      expect(asked).toEqual(["https://github.com/unlaboredlabs/fleetd/releases/download/edge/rollout.signed"]);
+      expect(fake.last?.install(true, true)).toBe(true);
+      expect(warned).not.toHaveBeenCalledWith(expect.stringContaining("couldn't leave"));
+    });
   });
 
   it("leaves an update whose quiet restart failed once to a quit", async () => {
