@@ -3119,6 +3119,11 @@
           "type": "string"
         },
         {
+          "const": "tool_options.changed",
+          "description": "A coding tool's flags or variables changed, or a start of it dropped some: `data.tool`.",
+          "type": "string"
+        },
+        {
           "const": "skills.changed",
           "description": "A hub-kept skill was created, edited, installed, updated or deleted: `data.scope`, `data.projectRef` (project\nscope), `data.names`, `data.by`. skills_list reads them.",
           "type": "string"

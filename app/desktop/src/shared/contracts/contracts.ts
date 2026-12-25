@@ -874,6 +874,67 @@ export type AiConnectionModelRemoveInput = {
 
 export type AiConnectionModelRemoveOutput = AiConnectionModelSetOutput;
 
+/** What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them. */
+export type ToolOptionsDrop = {
+  at: Timestamp;
+  machineId: MachineId;
+  /** `--search`, `HTTPS_PROXY`: never a value. */
+  names: string[];
+};
+
+/** A variable a coding tool starts with. Its value is on the machines alone and never shown. */
+export type ToolOptionsVariable = {
+  /** Machines without its value yet. */
+  missingOn?: MachineId[];
+  name: string;
+};
+
+/** The command-line flags and environment variables fleetd starts one coding tool with beside its own. */
+export type ToolOptionsEntry = {
+  /** Absent: every machine's last start took them all. */
+  dropped?: ToolOptionsDrop[];
+  /** As typed; empty for none. */
+  flags: string;
+  name: string;
+  /** `claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub. */
+  tool: string;
+  variables: ToolOptionsVariable[];
+};
+
+export type ToolOptionsGetInput = { [key: string]: unknown };
+
+export type ToolOptionsGetOutput = {
+  /** The caller may change them: an owner or admin. */
+  canEdit: boolean;
+  next?: string;
+  /** Every coding tool fleetd runs. */
+  tools: ToolOptionsEntry[];
+  truncated?: boolean;
+};
+
+/** A variable as it is to be. */
+export type ToolOptionsSetVariable = {
+  name: string;
+  /** Its value, sealed to each machine. Absent: the saved one stays. */
+  sealed?: ClaudeSeal[];
+};
+
+/** One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes. */
+export type ToolOptionsSetInput = {
+  flags: string;
+  tool: string;
+  variables: ToolOptionsSetVariable[];
+};
+
+export type ToolOptionsSetOutput = {
+  /** Why nothing was saved: what the tool said as it was started with them. */
+  failure?: string;
+  next?: string;
+  /** As it is now. */
+  tool: ToolOptionsEntry;
+  truncated?: boolean;
+};
+
 /** The endpoint a model is on. */
 export type AiModelConnection = {
   id: AiConnectionId;
@@ -5461,6 +5522,7 @@ export type KnownHubEventType =
   | "ai_picks.changed"
   | "ai_models.changed"
   | "ai_connections.changed"
+  | "tool_options.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -14886,6 +14948,8 @@ export interface ToolMap {
   time_spans: { input: TimeSpansInput; output: TimeSpansOutput };
   timings_get: { input: TimingsGetInput; output: TimingsGetOutput };
   timings_report: { input: TimingsReportInput; output: TimingsReportOutput };
+  tool_options_get: { input: ToolOptionsGetInput; output: ToolOptionsGetOutput };
+  tool_options_set: { input: ToolOptionsSetInput; output: ToolOptionsSetOutput };
   usage_resume: { input: UsageResumeInput; output: UsageResumeOutput };
   usage_status: { input: UsageStatusInput; output: UsageStatusOutput };
   vault_audit: { input: VaultAuditInput; output: VaultAuditOutput };

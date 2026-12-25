@@ -153,8 +153,9 @@ files on that computer as your OS user, without a card per command.
   memory, so a teammate who shares a bot can steer its lead (and on the lead's machine, everything runs as the same OS
   user). Everyone on the bot can also read what the lead brings back into chat.
 - **Stop ends what is running.** Pressing **Stop**, flipping the switch off, or quitting the app disconnects at once
-  and stops what is currently running on the computer. Commands that detach themselves or schedule work outside the app
-  (for example via `launchd`, `systemd` or `cron`) are not undone by Stop.
+  and stops what is currently running on the computer, including what a command left in the background. Two things
+  can keep running: work handed to the system (for example via `launchd`, `systemd` or `cron`), and a background
+  program that has cut every tie to the command that started it.
 - **Recorded in Activity.** Every command and file access is recorded in the bot's Activity. On a workspace you run
   yourself, Activity keeps 30 days.
 - **Pairing and accounts.** On a workspace you run yourself, an admin can pair a device in your name (and whoever runs

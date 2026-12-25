@@ -3,7 +3,7 @@
 // no merges, stays open, is cancelled, or comes from an automation or scheduled check.
 import { describe, expect, test } from "bun:test";
 import { render as renderCliMetrics } from "../src/cli/metrics.ts";
-import { runClosed } from "../src/hub/chat/closed.ts";
+import { stampClosed } from "../src/hub/chat/closed.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { setArchived } from "../src/hub/project_lead/store.ts";
 import { setRequested } from "../src/hub/leads/requested.ts";
@@ -256,8 +256,10 @@ describe("metrics_get hub integration & CLI", () => {
       event.run(now - MIN, "workstream.done", PROJECT.machineId, JSON.stringify({
         projectId: PROJECT.projectId, data: { workstreamId: workstream.workstreamId },
       }));
-      event.run(now, "thread.completed", PROJECT.machineId, JSON.stringify({ threadId: "lead" }));
-      expect(runClosed(hub, PROJECT, "lead", now)?.ms).toBe(59 * MIN);
+      const reply = chat(hub).add(PROJECT, { author: "lead", text: "Reviewed.", source: "lead:lead:a", createdMs: now }).message;
+      const ended = event.run(now, "thread.completed", PROJECT.machineId, JSON.stringify({ threadId: "lead" }));
+      stampClosed(hub, PROJECT, "lead", Number(ended.lastInsertRowid));
+      expect(chat(hub).byId(reply.messageId)?.closed?.ms).toBe(59 * MIN);
       const out = await metricsGet(hub, caller("admin", true), { projectRef: PROJECT, since: isoMs(now - DAY), tz: "UTC" });
       expect(out.requests?.doneOrders[0]).toMatchObject({ messageId: asked.messageId, durationMs: 59 * MIN });
     } finally {

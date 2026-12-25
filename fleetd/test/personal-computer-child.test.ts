@@ -3,8 +3,11 @@
 // 2. Stop kills BOTH the command shell AND a detached (`setsid` / double-forked) descendant process,
 //    and tells the lead the person stopped it (not that it failed).
 // 3. Offline switch-off kills running work immediately without waiting for network and records a pending revoke.
-import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -15,6 +18,7 @@ import { LeadRecords } from "../src/hub/leads/records.ts";
 import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
 import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { killClientRuns, runPersonalCommand } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
@@ -404,5 +408,150 @@ describe("personal computer child process lifecycle", () => {
     child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
     await child.stdin.flush();
     expect(await child.exited).toBe(0);
+  }, 15_000);
+});
+
+describe("a process that carries no mark in its environment", () => {
+  // macOS hides the environment of Apple's own programs, so every `sleep` there looks like this one.
+  /** Runs a command in which one Perl starts another: `parent` is what the first does then, `perl` and `then` the second. */
+  function escape({ parent = "exit", perl = "setsid", then = "exec q(/bin/sleep), 60", redirect = "" } = {}) {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-escape-"));
+    const pidFile = join(root, "pid");
+    const script = `use POSIX; fork and ${parent}; ${perl}; open F, q(>${pidFile}); print F $$; close F; ${then}`;
+    const runId = crypto.randomUUID();
+    const clientId = crypto.randomUUID();
+    const run = runPersonalCommand({
+      runId,
+      clientId,
+      command: `env -i /usr/bin/perl -e '${script}' ${redirect}; sleep 60`,
+      timeoutSec: 60,
+      homeDir: root,
+    });
+    const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+    cleanups.push(async () => {
+      if (isAlive(pid())) process.kill(pid(), "SIGKILL");
+      await run.stop();
+      rmSync(root, { recursive: true, force: true });
+    });
+    return { run, runId, clientId, pid };
+  }
+
+  // A process that has ended but isn't reaped yet still answers a signal, so ask ps for its state.
+  const runs = (pid: number) => pid > 1 && /^[^Z]/.test(Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim());
+
+  async function stopEnds({ run, pid }: ReturnType<typeof escape>) {
+    await waitFor(() => runs(pid()), 6000, "the escaped process");
+    await run.stop();
+    expect(await run.promise).toMatchObject({ stoppedByPerson: true });
+    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
+  }
+
+  test("Stop ends one that left the command's group", () => stopEnds(escape()), 15_000);
+
+  // On a Mac these two need the fds Node gives its own ends of the output; Bun, which runs these tests, doesn't tell them.
+  test.skipIf(process.platform === "darwin")(
+    "Stop ends one that holds only the command's output",
+    () => stopEnds(escape({ redirect: "3>&-" })),
+    15_000,
+  );
+
+  test.skipIf(process.platform === "darwin")("Stop ends one that moved the command's output to another fd", () => {
+    return stopEnds(escape({ perl: "setsid; POSIX::dup2(1, 9); POSIX::close($_) for 1..3", then: "sleep 1 while 1" }));
+  }, 15_000);
+
+  test("Stop ends one that lets go of everything when asked to end", () => {
+    return stopEnds(escape({ perl: "setsid; $SIG{TERM} = sub { POSIX::close($_) for 1..3 }", then: "sleep 1 while 1" }));
+  }, 15_000);
+
+  test("Stop ends one that stayed in the command's group, holds nothing and ignores being asked", () => {
+    return stopEnds(escape({ perl: "$SIG{TERM} = q(IGNORE); POSIX::close($_) for 1..3" }));
+  }, 15_000);
+
+  test("Stop ends one known only by its parent, which ends first", () => {
+    return stopEnds(escape({ parent: "do { sleep 60; exit }", perl: "setsid; $SIG{TERM} = q(IGNORE); POSIX::close($_) for 1..3" }));
+  }, 15_000);
+
+  test("the sweep after a crashed helper ends it", async () => {
+    const { clientId, pid } = escape();
+    await waitFor(() => runs(pid()), 6000, "the escaped process");
+    expect(await killClientRuns(clientId)).toBe(true);
+    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
+  }, 15_000);
+
+  test("Stop leaves another program alone that only reads the command's mark file", async () => {
+    const escaped = escape();
+    await waitFor(() => runs(escaped.pid()), 6000, "the escaped process");
+    const part = createHash("sha256").update(escaped.runId).digest("hex").slice(0, 32);
+    const mark = readdirSync(tmpdir()).find((name) => name.startsWith("fleetd-pc-") && name.endsWith(part))!;
+    const fd = openSync(join(tmpdir(), mark), "r");
+    const reader = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", "ignore", "ignore", fd] });
+    closeSync(fd);
+    cleanups.push(() => void reader.kill("SIGKILL"));
+    await stopEnds(escaped);
+    expect(runs(reader.pid!)).toBe(true);
+  }, 15_000);
+
+  /** Starts a command whose shell gets half a second before the run looks at its output, as on a busy computer. */
+  const runOnBusyComputer = (command: string, homeDir: string, timeoutSec = 60) => {
+    const realSpawn = childProcess.spawn;
+    const slowSpawn = spyOn(childProcess, "spawn").mockImplementation(((...args: Parameters<typeof realSpawn>) => {
+      const child = realSpawn(...args);
+      Bun.sleepSync(500);
+      return child;
+    }) as typeof realSpawn);
+    try {
+      return runPersonalCommand({ runId: crypto.randomUUID(), command, timeoutSec, homeDir });
+    } finally {
+      slowSpawn.mockRestore();
+    }
+  };
+
+  test.skipIf(process.platform !== "linux")("Stop leaves another program alone that writes to the same log", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-log-"));
+    const log = openSync(join(root, "log"), "a");
+    const other = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", log, log] });
+    closeSync(log);
+    cleanups.push(() => {
+      other.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    });
+    const run = runOnBusyComputer("exec >>log 2>&1; touch ready; exec sleep 60", root);
+    await waitFor(() => existsSync(join(root, "ready")), 6000, "the command");
+    await run.stop();
+    expect(await run.promise).toMatchObject({ stoppedByPerson: true });
+    expect(runs(other.pid!)).toBe(true);
+  }, 15_000);
+
+  test.skipIf(process.platform !== "linux").each(["Stop", "the time limit"])(
+    "%s ends one that keeps an output the shell moved at once",
+    async (by) => {
+      const root = mkdtempSync(join(tmpdir(), "fleetd-pc-moved-"));
+      const pid = () => (existsSync(join(root, "pid")) ? Number(readFileSync(join(root, "pid"), "utf8")) : 0);
+      cleanups.push(() => {
+        if (runs(pid())) process.kill(pid(), "SIGKILL");
+        rmSync(root, { recursive: true, force: true });
+      });
+      const command = "exec 9>&1 >/dev/null 2>&1; (env -i setsid /bin/sleep 60 3>&- & echo $! >pid); exec sleep 60";
+      const run = runOnBusyComputer(command, root, by === "Stop" ? 60 : 2);
+      await waitFor(() => runs(pid()), 6000, "the detached process");
+      if (by === "Stop") await run.stop();
+      expect(await run.promise).toMatchObject(by === "Stop" ? { stoppedByPerson: true } : { timedOut: true });
+      expect(runs(pid())).toBe(false);
+    },
+    15_000,
+  );
+
+  test("a command gives its result when the temp folder can't be used", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-no-temp-"));
+    const before = process.env.TMPDIR;
+    cleanups.push(() => {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      rmSync(root, { recursive: true, force: true });
+    });
+    writeFileSync(join(root, "file"), "");
+    process.env.TMPDIR = join(root, "file");
+    const run = runPersonalCommand({ runId: crypto.randomUUID(), command: "printf ok", timeoutSec: 5, homeDir: root });
+    expect(await run.promise).toMatchObject({ stdout: "ok", exitCode: 0 });
   }, 15_000);
 });

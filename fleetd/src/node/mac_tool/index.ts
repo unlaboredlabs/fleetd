@@ -30,8 +30,9 @@ import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
 import { answerAsk, BUILD_ROOM, holdersPath, reservedBytes, reserveMacBoot } from "./disk.ts";
-import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
+import { eraseIdleSims, FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
+import { purgeIndex, workRoot } from "./spotlight.ts";
 import { memTotal } from "../build_slots.ts";
 import { installShim, launchEnv, refreshForwarders, removeForwarder } from "./shim.ts";
 
@@ -52,7 +53,7 @@ export function startedIn(node: Node, session: string): string | undefined {
   }
 }
 
-// Agents' folders live in `~/work` as node/mod.rs's: a switch between the builds keeps their pushes, mirrors and cache.
+// Agents' folders live in `~/work`, moved out of the Mac's search index (spotlight.ts `workRoot`).
 // A Mac that runs agents keeps them under its node's home instead: `~/work` there is the person's own. So is Xcode's
 // own DerivedData, which only the agents' Mac sweeps (`xcodeData`): on a person's Mac its builds are theirs.
 export const host = (node: Node, given?: Host) =>
@@ -63,7 +64,7 @@ export const host = (node: Node, given?: Host) =>
       if (process.platform === "darwin") h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
       return h;
     }
-    const h = new Host(join(homeDir(), "work"), loadOrCreateBoxKey(n.home));
+    const h = new Host(process.platform === "darwin" ? workRoot(homeDir()) : join(homeDir(), "work"), loadOrCreateBoxKey(n.home));
     h.xcodeData = join(homeDir(), "Library", "Developer", "Xcode", "DerivedData");
     h.cacheHome = homeDir();
     h.holdersFile = holdersPath(n.home);
@@ -71,6 +72,10 @@ export const host = (node: Node, given?: Host) =>
     if (process.platform === "darwin") {
       h.managedNode = join(nodeBin(n.home), "node");
       h.pruneUnavailableSims = () => pruneUnavailableSims();
+      h.eraseIdleSims = (keep) => eraseIdleSims(keep);
+      h.purgeIndex = purgeIndex;
+      const caches = Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"]).stdout.toString().trim();
+      if (caches) h.moduleCache = join(caches, "clang", "ModuleCache");
       h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
     }
     return h;
