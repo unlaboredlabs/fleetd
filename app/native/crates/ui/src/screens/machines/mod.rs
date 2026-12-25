@@ -12,6 +12,7 @@ mod joins;
 mod list;
 mod look;
 mod mac;
+mod moving;
 mod one;
 mod places;
 mod remove;
@@ -21,6 +22,9 @@ mod slider;
 #[cfg(test)]
 mod tests;
 mod updates;
+
+pub use self::moving::moved_banner;
+pub(crate) use self::moving::offers;
 
 use link::calls::agents;
 use link::calls::machines::{Act, Ask, Boxes, Check, Computer, Found, HERE, Heard, Roles, Setup, Slots, Status, What, Works};
@@ -60,6 +64,7 @@ pub struct State {
     mac: mac::Mine,
     signs: signs::Mine,
     adds: adding::Mine,
+    moving: moving::Mine,
     /// The provider whose key is asked for.
     connects: connect::Mine,
     /// On their way.
@@ -89,14 +94,23 @@ impl Typed {
 
 const COPIED_MS: i64 = 2000;
 
+/// Its page, or one of its pages, is on show.
+fn on(s: &App) -> bool {
+    s.screens.settings.open && s.screens.settings.page == Page::Machines
+}
+
 /// What the page on show reads: only what this workspace has.
 fn shows(s: &App) -> Vec<What> {
-    let settings = &s.screens.settings;
-    if !settings.open || settings.page != Page::Machines {
-        return Vec::new();
-    }
     let has = |call| settings::about(s).serves(call);
-    let mut out = vec![What::Status, What::Roles];
+    // Whether it moved is said over every screen.
+    let mut out = Vec::new();
+    if !settings::about(s).version.is_empty() && !cloud(s) && has("hub_move_status") {
+        out.push(What::Move);
+    }
+    if !on(s) {
+        return out;
+    }
+    out.extend([What::Status, What::Roles]);
     if has("doctor_list") {
         out.push(What::Checks);
     }
@@ -135,28 +149,38 @@ impl Part for State {
         let shown = shows(s);
         let turned = s.screens.machines.shows != shown;
         if turned {
-            if shown.is_empty() {
+            if !on(s) {
                 shut(s);
+                moving::shut(s);
             }
-            if shown.is_empty() != s.screens.machines.shows.is_empty() {
+            let follows = |all: &[What]| all.contains(&What::Status);
+            if follows(&shown) != follows(&s.screens.machines.shows) {
                 // A machine that started again without being missed, and a Mac's checks, come with it alone.
-                s.send(agents::Ask::Feed(!shown.is_empty()).into());
+                s.send(agents::Ask::Feed(follows(&shown)).into());
             }
             s.screens.machines.shows.clone_from(&shown);
-            if !shown.is_empty() && s.screens.machines.open.is_none() {
+            if on(s) && s.screens.machines.open.is_none() {
                 s.screens.machines.adds.follow();
             }
             s.send(Ask::Show(shown).into());
         }
         let slid = capacity::tick(s, now, tx);
         let one = one::tick(s);
-        turned || slid || one
+        let moved = moving::tick(s);
+        turned || slid || one || moved
     }
 
     fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
-        let mine = &s.screens.machines;
-        let up = s.screens.settings.open && s.screens.settings.page == Page::Machines;
-        if up && mine.removing { remove::dialog(s, cx) } else { None }
+        if let Some(asks) = moving::question(s, cx) {
+            return Some(asks);
+        }
+        if !on(s) {
+            return None;
+        }
+        match s.screens.machines.removing {
+            true => remove::dialog(s, cx),
+            false => moving::dialog(s, cx),
+        }
     }
 }
 
@@ -247,12 +271,16 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Run(it) if it.id == HERE => here::goes(s, it),
         Heard::Run(it) => adding::run(&mut mine.adds, it),
         Heard::Plan(it) => adding::plan(&mut mine.adds, it),
+        it @ (Heard::Move(_) | Heard::Targets(_) | Heard::Signed(_) | Heard::Made(_)) => moving::heard(s, it),
         it @ (Heard::Line(_) | Heard::Code(_) | Heard::CodeIs(_) | Heard::Back(_)) => joins::heard(mine, it),
         Heard::Done(act, how) => done(s, act, how),
     }
 }
 
 fn done(s: &mut App, act: Act, how: Result<Option<String>, Trouble>) {
+    if act == Act::MoveInto {
+        return moving::handed(s, how.err());
+    }
     let mine = &mut s.screens.machines;
     mine.busy.retain(|a| *a != act);
     capacity::done(&mut mine.slide, &act, how.as_ref().err());

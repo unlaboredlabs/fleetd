@@ -23,8 +23,15 @@ use crate::model::{AccountTakes, Invitation, KeyStore, Taken, Trouble};
 use crate::net::{NetError, Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
-use crate::wire::Wire;
+use crate::wire::{Time, Wire};
 use crate::{http, space::random_id};
+
+mod moving;
+
+pub(crate) use self::moving::make;
+#[cfg(test)]
+pub(crate) use self::moving::tests::stand_in;
+pub use self::moving::{Takes, Target, handing, targets};
 
 /// How long the browser has to come back.
 const WAIT: Duration = Duration::from_secs(600);
@@ -123,6 +130,16 @@ fn team_by(
     path: &str,
     body: Option<&str>,
 ) -> Result<Vec<u8>, Trouble> {
+    let (origin, key, name) = keyed(config, home, address)?;
+    team_at(&origin, &key, &name, path, body, CALL_WITHIN)
+}
+
+/// The workspace of fleetd cloud at `address`: where it is, this device's key there, and its name.
+fn keyed(
+    config: Option<&Config>,
+    home: &Path,
+    address: &str,
+) -> Result<(Origin, Secret, String), Trouble> {
     let book = Book::read(home);
     let entry = book.at(address).filter(|e| on_cloud(e, config));
     let to = entry.and_then(|e| Some((e, e.origin()?)));
@@ -136,7 +153,7 @@ fn team_by(
         let message = format!("This computer has no key for {}.", entry.name);
         return Err(trouble("unauthorized", message, "Sign in again."));
     };
-    team_at(&origin, &key, &entry.name, path, body)
+    Ok((origin, key, entry.name.clone()))
 }
 
 fn team_at(
@@ -145,8 +162,9 @@ fn team_at(
     name: &str,
     path: &str,
     body: Option<&str>,
+    within: Duration,
 ) -> Result<Vec<u8>, Trouble> {
-    let got = http::signed(origin, Some(key), path, body, CALL_WITHIN);
+    let got = http::signed(origin, Some(key), path, body, within);
     let (status, body) = got.map_err(|_| {
         let message = format!("Can't reach {name}.");
         let fix = "Check your connection, then try again.";
@@ -753,6 +771,11 @@ pub fn keep(
 }
 
 #[cfg(test)]
+pub(crate) fn arrives(body: &str) -> SignedIn {
+    SignedIn::read(body.as_bytes()).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::http::tests::served;
@@ -767,7 +790,7 @@ mod tests {
         let (at, asked) = served(vec![ok, no, odd]);
         let origin = address::service(&at, true).unwrap();
         let key = Secret::new("made-up");
-        let ask = |path| team_at(&origin, &key, "Storefront", path, None);
+        let ask = |path| team_at(&origin, &key, "Storefront", path, None, CALL_WITHIN);
         assert_eq!(ask("/billing/v1").unwrap(), b"{}");
         let why = ask("/a").unwrap_err();
         assert_eq!((&*why.code, &*why.message), ("forbidden", "Owners only."));
@@ -795,7 +818,7 @@ mod tests {
         let origin = address::service(&at, true).unwrap();
         let key = Secret::new("made-up");
         let code = |path, body| {
-            let got = team_at(&origin, &key, "Storefront", path, body);
+            let got = team_at(&origin, &key, "Storefront", path, body, CALL_WITHIN);
             got.unwrap_err().code
         };
         assert_eq!(code("/github/v1/repos", None), "404");

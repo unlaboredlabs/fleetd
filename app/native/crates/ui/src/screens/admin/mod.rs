@@ -15,6 +15,8 @@ mod signin;
 mod tests;
 mod usage;
 
+pub(crate) use self::usage::model::ago;
+
 use link::calls::admin::{Act, Ask, Heard, Of, Once, What};
 use link::calls::admin::{Billing, EmailInvite, Github, Link, Pause, People, RunsOn, SignIn};
 use link::model::{BotId, Command, Trouble};

@@ -3,7 +3,7 @@
 use link::calls::machines::{Act, Computer, Role, SetupDone, Slots, Status};
 use rune::{Cx, El, Tx, el, text};
 
-use super::{State, act, adding, busy, failed, look, open, places, updates};
+use super::{State, act, adding, busy, failed, look, moving, open, places, updates};
 use crate::State as App;
 use crate::icons;
 use crate::kit::{self, Kind};
@@ -42,7 +42,7 @@ pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
         page = page.aside(add(s, cx));
     }
     page = page.children(providers).children(runs).children(updates::card(s, cx));
-    page.child(elsewhere(s, cx))
+    page.child(elsewhere(s, cx)).children(moving::line(s, cx))
 }
 
 /// The names a search lands on this by, besides its own.
@@ -109,7 +109,7 @@ pub(super) fn cap_is(mine: &mut State) {
 
 /// As far as a bot's or a machine's own number goes.
 pub(super) fn top(slots: &Slots) -> u64 {
-    if slots.machines.is_empty() {
+    if slots.machines.is_none() {
         return slots.cap;
     }
     // Room to raise past what the machines fit.
@@ -156,7 +156,7 @@ fn rests(slots: &Slots) -> Option<String> {
             "Not set: a bot's Max agents goes up to {top}, and each machine runs as many as it has room for."
         ));
     };
-    let room: u64 = slots.machines.iter().map(|m| m.cap).sum();
+    let room: u64 = slots.machines.iter().flatten().map(|m| m.cap).sum();
     match room {
         0 => Some(format!("All bots together run at most {}.", look::count(set, "agent"))),
         _ if set >= room => None,
