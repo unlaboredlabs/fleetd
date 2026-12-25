@@ -3,12 +3,8 @@
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { ChatFile, ProjectRef } from "../../../shared/contracts";
-import { useData } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-
-/** Whether the hub keeps a file's versions and lets a person remove one. */
-export const useFileVersions = (): boolean => useData((st) => st.features.includes("file_versions"));
 
 export function RemoveFile(props: { project: ProjectRef; file: Pick<ChatFile, "attachmentId" | "name" | "versions">; onRemoved?: () => void }) {
   const { project, file, onRemoved } = props;

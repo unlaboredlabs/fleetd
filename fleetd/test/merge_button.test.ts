@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
+import { run } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { asksQuestion } from "../src/hub/chat/rules.ts";
 import { queue } from "../src/hub/prs/join.ts";
@@ -14,6 +15,7 @@ import { DEFAULT_RISK_RULES } from "../src/hub/train/merge_rules.ts";
 import { BLOCKED_PREFIX, HELD, PEOPLE } from "../src/hub/train/notes.ts";
 import { ChangeRecords, READY_TO_MERGE, WAIT_PERSON } from "../src/hub/train/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { events } from "../src/hub/store/events.ts";
 import { readySource, readyText } from "../src/hub/train/ready_text.ts";
 import type { Change, ProjectRef } from "../src/shared/contracts.ts";
 import { caller, PROJECT as BOT, testHub } from "./hub-helpers.ts";
@@ -150,6 +152,60 @@ test("a repo with no checks: ready on its review alone, with no word of checks t
   expect(merges(k)).toEqual(["merge #55"]);
 });
 
+/** How many changes the bot's chat says wait for a person's merge, and as it stood at each event the chat follows. */
+function counting(k: Kit) {
+  const now = () => [...k.train.records.toMerge().values()][0] ?? 0;
+  const heard: number[] = [0];
+  const append = k.host.appendEvent.bind(k.host);
+  k.host.appendEvent = (r, type, summary, data) => {
+    append(r, type, summary, data);
+    if (type === "change.held" || type === "change.state") heard.push(now());
+  };
+  return { now, heard: () => heard.at(-1) };
+}
+
+test("a change counts as a person's to merge from the moment it is ready until the press, and the chat hears of both", async () => {
+  const { k } = peopleKit();
+  const count = counting(k);
+  k.pr(57, "fleetd/T57-x", { "src/x.ts": "export const x = 1;\n" });
+  await k.enqueue(57);
+  expect(count.now()).toBe(0);
+  await passes(k, 4);
+  expect([count.now(), count.heard()]).toEqual([1, 1]);
+  k.train.askMerge(REPO, 57, DANA);
+  expect([count.now(), count.heard()]).toEqual([0, 0]);
+  await passes(k, 6);
+  expect(k.change(57).state).toBe("merged");
+  expect([count.now(), count.heard()]).toEqual([0, 0]);
+});
+
+test("one whose checks go red is no longer a person's to merge, and is again once they are green", async () => {
+  const { k } = peopleKit();
+  const count = counting(k);
+  k.pr(58, "fleetd/T58-x", { "src/x.ts": "export const x = 1;\n" });
+  await k.enqueue(58);
+  await passes(k, 4);
+  const green = k.gh.runs;
+  k.gh.runs = () => [{ id: 1, name: "ci", status: "completed", conclusion: "failure", html_url: `https://github.com/${REPO}/actions/runs/1` }];
+  await passes(k, 4);
+  expect([count.now(), count.heard()]).toEqual([0, 0]);
+  k.gh.runs = green;
+  await passes(k, 4);
+  expect([count.now(), count.heard()]).toEqual([1, 1]);
+});
+
+test("one closed without merging is no longer a person's to merge", async () => {
+  const { k } = peopleKit();
+  const count = counting(k);
+  k.pr(59, "fleetd/T59-x", { "src/x.ts": "export const x = 1;\n" });
+  await k.enqueue(59);
+  await passes(k, 4);
+  expect(count.now()).toBe(1);
+  k.gh.pulls.get(59)!.state = "closed";
+  await passes(k, 6);
+  expect([count.now(), count.heard()]).toEqual([0, 0]);
+});
+
 for (const [how, end] of [
   ["closed without merging", {}],
   ["merged on GitHub", { mergedAt: true }],
@@ -228,4 +284,31 @@ test("only a person who may operate the bot can press Merge: a viewer, a lead an
   expect(await press(caller("operate", true, DANA))).toBe("asked");
   expect(records.get(c.changeId)?.mergeAsked).toMatchObject({ by: DANA, patchId: c.patchId });
   expect(auditLog(hub).list({}).events.map((e) => e.summary)).toContain("Pressed Merge on acme/web#7");
+});
+
+test("the bot's chat state says how many changes wait for a person's merge, and tells the apps when that moves", async () => {
+  const { hub } = testHub();
+  void run(hub);
+  const records = new ChangeRecords(hub.db);
+  records.ensureTrain("acme/web", BOT, hub.clock.now());
+  const at = new Date(hub.clock.now()).toISOString();
+  const c = records.create({ changeId: "", projectRef: BOT, repo: "acme/web", prNumber: 7, prUrl: "https://github.com/acme/web/pull/7", branch: "fleetd/x",
+    headSha: "b".repeat(40), patchId: "c".repeat(40), state: "ready", reviews: [], position: 0, lastError: PEOPLE, createdAt: at, updatedAt: at } as unknown as Change);
+  const toMerge = () => chat(hub).state(BOT, false).toMerge;
+  const told = () => events(hub).page(0, ["chat.waiting"]).events.map((e) => (e.data as { toMerge?: number }).toMerge);
+  const say = () => events(hub).append({ at, type: "change.held", machineId: BOT.machineId, projectId: BOT.projectId, summary: "", data: {} });
+  const heard = async (n: number) => {
+    for (let i = 0; i < 100 && told().length < n; i++) await Bun.sleep(10);
+    return told();
+  };
+  expect(toMerge()).toBeUndefined();
+  records.startWait(c, WAIT_PERSON, c.patchId!, hub.clock.now(), READY_TO_MERGE);
+  expect(toMerge()).toBe(1);
+  say();
+  expect(await heard(1)).toEqual([1]);
+  records.endWait(c.changeId, WAIT_PERSON);
+  say();
+  expect(await heard(2)).toEqual([1, undefined]);
+  expect(toMerge()).toBeUndefined();
+  hub.shutdown.abort();
 });

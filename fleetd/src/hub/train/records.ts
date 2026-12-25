@@ -585,6 +585,21 @@ export class ChangeRecords {
     return told?.state === READY_TO_MERGE && told.head === change.patchId && this.wait(change.changeId, WAIT_OWN_RED)?.head !== change.headSha;
   }
 
+  /** How many Changes are a person's to merge right now (`mergeReady`), by their project's "machine/project". */
+  toMerge(): Map<string, number> {
+    const counts = new Map<string, number>();
+    const told = this.db.conn.query<{ data: string }, [string, string]>(
+      "SELECT c.data FROM train_waits w JOIN changes c ON c.n = CAST(substr(w.change_id, 2) AS INTEGER) WHERE w.kind = ?1 AND w.state = ?2",
+    );
+    for (const row of told.all(WAIT_PERSON, READY_TO_MERGE)) {
+      const change = decode(row.data);
+      if (!this.mergeReady(change)) continue;
+      const k = `${change.projectRef.machineId}/${change.projectRef.projectId}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   endWait(changeId: ChangeId, kind: string): void {
     this.db.conn.query("DELETE FROM train_waits WHERE change_id = ?1 AND kind = ?2").run(changeId, kind);
   }

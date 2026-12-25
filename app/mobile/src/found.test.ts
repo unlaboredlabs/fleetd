@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary, WorkspaceFindOutput } from "./desktop";
-import { allHits, findShown, foundOf } from "./found";
+import { allHits, exactKindsFirst, findShown, foundOf } from "./found";
 import type { MessageHit } from "./search";
 
 const club = { machineId: "devbox", projectId: "club" };
@@ -40,8 +40,23 @@ describe("what the hub finds", () => {
   it("adds to the phone's own hits, each message once and newest first", () => {
     const held = (messageId: string, at: string): MessageHit => ({ key: "devbox/club", messageId, seq: 1, at, author: "lead", snippet: "landlord", marks: [[0, 8]] });
     const own = [held("m10", "2026-12-04T10:00:00Z"), held("m8", "2026-12-02T10:00:00Z")];
-    expect(allHits(foundOf(out, projects, "me").messages, own).map((h) => h.messageId)).toEqual(["m10", "m9", "m8"]);
-    expect(allHits([], own)).toBe(own);
+    expect(allHits(foundOf(out, projects, "me").messages, own, "landlord").map((h) => h.messageId)).toEqual(["m10", "m9", "m8"]);
+    expect(allHits([], own, "landlord")).toEqual(own);
+  });
+
+  it("puts what says the words in a row before what holds them apart", () => {
+    const hit = (messageId: string, at: string, snippet: string): MessageHit => ({ key: "devbox/club", messageId, seq: 1, at, author: "lead", snippet, marks: [] });
+    const hub = [hit("old", "2026-10-01T10:00:00Z", "…the Lantern Festival opens"), hit("apart", "2026-12-04T10:00:00Z", "a festival, by lantern")];
+    const held = [hit("newer", "2026-11-01T10:00:00Z", "lantern festival again")];
+    expect(allHits(hub, held, "lantern fest").map((h) => h.messageId)).toEqual(["newer", "old", "apart"]);
+    const kinds = [
+      { texts: ["Festival plan", "each lantern"], rows: ["report"] },
+      { texts: [undefined], rows: [] },
+      { texts: ["the lantern festival"], rows: ["message"] },
+    ];
+    expect(exactKindsFirst("lantern festival", kinds)).toEqual(["message", "report"]);
+    // One word: every kind holds it as well as another.
+    expect(exactKindsFirst("lantern", kinds)).toEqual(["report", "message"]);
   });
 
   it("asks only a live hub that can", () => {

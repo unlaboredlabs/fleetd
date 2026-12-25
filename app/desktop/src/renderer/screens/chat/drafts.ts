@@ -152,6 +152,8 @@ const savedFiles = (attached: readonly Attached[]): SavedFile[] =>
 const isUploaded = (a: Attached): boolean => a.upload?.ok === true;
 
 const appended = (draft: Draft, text: string, chips: readonly DraftChip[] = []) => {
+  // Files sent alone bring no words back: what is in the box stays as it is.
+  if (text === "") return { text: draft.text, chips: draft.chips };
   const prefix = draft.text.trim() === "" ? "" : `${draft.text}\n\n`;
   return { text: prefix + text, chips: [...(draft.chips ?? []), ...shiftChips(chips, prefix.length)] };
 };
@@ -553,7 +555,7 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
     const hasMentions = (d.mentions?.length ?? 0) > 0 || (d.pendingMentions?.length ?? 0) > 0;
     const liveText = hasAt || hasDollar || hasMentions || d.chips?.length ? text : "";
     const trimmedLen = text.trim().length;
-    const sendable = trimmedLen > 0 && trimmedLen <= CHAT_TEXT_MAX;
+    const sendable = (trimmedLen > 0 || d.attached.length > 0) && trimmedLen <= CHAT_TEXT_MAX;
     const rev = drafts.externalRev(key);
     const cached = prev.current;
     if (

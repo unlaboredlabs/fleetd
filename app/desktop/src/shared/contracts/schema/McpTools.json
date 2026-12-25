@@ -30488,6 +30488,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "near": {
+          "$ref": "defs.json#/$defs/ProjectRef",
+          "description": "The bot the person has open: among equal matches, its own come first."
+        },
         "words": {
           "description": "Words and \"quoted phrases\", read as `chat_find` reads them: every one must be in the title, name or text.",
           "maxLength": 200,
@@ -30650,7 +30654,7 @@
       "description": "`workspace_find`: what holds every word in the bots the caller may read, archived ones left out.",
       "properties": {
         "files": {
-          "description": "The words in the name first, then newest.",
+          "description": "The words in a row first, then in the name, then in the bot `near`, then newest.",
           "items": {
             "$ref": "#/$defs/WorkspaceFindFile"
           },
@@ -30664,14 +30668,14 @@
           "type": "boolean"
         },
         "messages": {
-          "description": "Newest first.",
+          "description": "The words in a row first, then in the bot `near`, then newest.",
           "items": {
             "$ref": "#/$defs/WorkspaceFindMessage"
           },
           "type": "array"
         },
         "reports": {
-          "description": "The words in the title first, then newest.",
+          "description": "The words in a row first, then in the title, then in the bot `near`, then newest.",
           "items": {
             "$ref": "#/$defs/WorkspaceFindReport"
           },

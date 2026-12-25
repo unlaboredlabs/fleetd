@@ -6,13 +6,13 @@ import type { ProjectRow } from "../../src/data/selectors";
 import type { ProjectKey } from "./routes";
 import { requestWhat, rowLine, type RowLine, type Waiting } from "../../../shared/rowLine";
 
-/** Why a project wants you: a secret to enter, a command to approve, a reply, or something outside the work. */
-export type WantWord = "secret" | "approve" | "reply" | "blocked";
+/** Why a project wants you: a secret to enter, a command to approve, a reply, a change to merge, or something outside the work. */
+export type WantWord = "secret" | "approve" | "reply" | "merge" | "blocked";
 
 export interface Want {
   /** Undefined while the lead waits on you but the open requests haven't loaded yet: the dot alone, no guess. */
   readonly word: WantWord | undefined;
-  /** How many of that kind wait: secrets or approvals; 1 otherwise. */
+  /** How many of that kind wait: secrets, approvals or changes to merge; 1 otherwise. */
   readonly count: number;
   /** What waits, for the row's line (shared/rowLine.ts). */
   readonly waiting: Waiting;
@@ -76,8 +76,8 @@ export interface MarksIn {
   readonly sections?: ReadonlyArray<{ readonly id: string; readonly chats: ReadonlyArray<ProjectKey> }> | undefined;
 }
 
-/** The most pressing reason first: a secret or an approval blocks a run now; a reply, then a block outside the work. */
-const wantOf = ({ key, needsYou }: ProjectRow, marks: MarksIn): Want | undefined => {
+/** The most pressing reason first: a secret or an approval blocks a run now; a reply, then a change to merge, then a block outside the work. */
+const wantOf = ({ key, needsYou, toMerge }: ProjectRow, marks: MarksIn): Want | undefined => {
   // A teammate's card shows in the chat, but marks only their sidebar.
   const mine = (r: RequestIn) => r.for === undefined || marks.me === undefined || r.for.personId === marks.me;
   const open = marks.requests?.filter((r) => r.state === "open" && projectId(r.projectRef) === key && mine(r));
@@ -97,6 +97,7 @@ const wantOf = ({ key, needsYou }: ProjectRow, marks: MarksIn): Want | undefined
       ? { word: undefined, count: 1, waiting: { kind: "unknown", count: 1 } }
       : { word: "reply", count: 1, waiting: { kind: "reply", count: 1 } };
   }
+  if (toMerge !== undefined && toMerge > 0) return { word: "merge", count: toMerge, waiting: { kind: "merge", count: toMerge } };
   if (marks.blocked?.has(key) === true) {
     const why = marks.blocked.get(key);
     const said = why === undefined || why === "" ? undefined : why;
