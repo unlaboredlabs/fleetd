@@ -59,11 +59,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Sitemap dates use each source file's last commit. Fetch trees, but only the site's blobs.
+          # Sitemap dates use each source file's last commit. Fetch trees, but only the site's blobs, and the App Store
+          # link's (phoneLink.ts), which site.test.mjs holds the phone page to.
           fetch-depth: 0
           sparse-checkout: |
             site
             docs/site
+            app/desktop/src/shared
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:

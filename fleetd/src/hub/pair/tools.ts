@@ -1,4 +1,4 @@
-// pair_code_create: the app's Pair a phone, a `fleetd pair` code for one more device of the caller's person, with the
+// pair_code_create: the app's Open on your phone, a `fleetd pair` code for one more device of the caller's person, with the
 // link to show as a QR. mac_code_create / mac_code_status: Add machine › A Mac for agents' six-digit code.
 import type { Role } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -30,7 +30,7 @@ export function register(tools: Registry): void {
       throw new ToolError(
         "forbidden",
         "Only a person's own device pairs a phone.",
-        "Open Pair a phone in the fleetd app, or run `fleetd pair` on the workspace's machine.",
+        "Choose Open on your phone in the fleetd app, or run `fleetd pair` on the workspace's machine.",
       );
     }
     const role = roleEverywhere(caller);

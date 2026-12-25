@@ -15,7 +15,7 @@
 // open it; it has no rename, no move and no remove, and goes with its last bot. A chat's hold menu hides or unhides it.
 import type { ChatSection, HubError, ToolInput } from "./desktop";
 import type { Typed } from "./hub/client";
-import type { ChatRow } from "./lists";
+import { rowNeedsMe, type ChatRow } from "./lists";
 import { keyOf, refOf, type Key } from "./store";
 
 /** One section: its id (made here when the section is, kept through a rename or a move), its name, its chats. */
@@ -114,8 +114,7 @@ export type SectionLine =
   /** A section's label. `count`: its chats on show; `dot`: one of them needs you or has something unread. */
   | { readonly t: "section"; readonly section: Section; readonly folded: boolean; readonly count: number; readonly dot: boolean };
 
-const needsYou = (r: ChatRow): boolean => r.want !== undefined || r.approvals > 0;
-const asksForYou = (r: ChatRow): boolean => needsYou(r) || (r.unread > 0 && !r.muted) || r.markedUnread;
+const asksForYou = (r: ChatRow): boolean => rowNeedsMe(r) || (r.unread > 0 && !r.muted) || r.markedUnread;
 
 /**
  * The label over the chats in none of the person's sections, once one of theirs shows: Bots, first, folding like any
@@ -141,7 +140,7 @@ export const sectionLines = (rows: readonly ChatRow[], sections: readonly Sectio
   const group = (section: Section, inside: readonly ChatRow[]) => {
     if (inside.length === 0) return;
     const shut = isFolded(folded, section.id);
-    const dot = inside.some(section.id === HIDDEN.id ? needsYou : asksForYou);
+    const dot = inside.some(section.id === HIDDEN.id ? rowNeedsMe : asksForYou);
     lines.push({ t: "section", section, folded: shut, count: inside.length, dot });
     if (!shut) for (const row of inside) lines.push({ t: "chat", row });
   };
