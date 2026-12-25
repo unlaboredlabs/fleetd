@@ -158,8 +158,10 @@ export const IPC = {
   macPersonalRequest: "mac-personal:request",
   /** invoke(MacPersonalPermissionKind) → void. Opens that pane in System Settings › Privacy & Security. */
   macPersonalOpenPane: "mac-personal:open-pane",
-  /** main → renderer: MacPersonalPermissionPrompt, when a bot first asks to see the screen or use an app without permission. */
+  /** main → renderer: a bot asked to see the screen or use an app without permission; the app window takes the prompt. */
   macPersonalPermissionNeeded: "mac-personal:permission-needed",
+  /** invoke() → MacPersonalPermissionPrompt | null. What a bot still waits for, handed out once. */
+  macPersonalTakePrompt: "mac-personal:take-prompt",
   /** invoke() → MacMenuBarRead | null. The menu bar popover's read of this Mac (src/main/menuBar.ts); null until joined. */
   menuBarRead: "menu-bar:read",
   /** invoke(height) → void. The popover's page laid out at this height: the popover takes it. */

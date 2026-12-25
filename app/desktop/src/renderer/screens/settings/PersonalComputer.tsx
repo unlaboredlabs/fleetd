@@ -21,6 +21,8 @@ import { SettingsSection, SwitchRow } from "./parts";
 import p from "./PersonalComputer.module.css";
 import { PersonalComputerPermissions } from "./PersonalComputerPermissions";
 
+const PERMISSIONS_POLL_MS = 1000;
+
 export function PersonalComputerSection() {
   const hub = useHub();
   const platform = window.fleetd.platform;
@@ -53,16 +55,21 @@ export function PersonalComputerSection() {
     const macPersonal = (window.fleetd as { macPersonal?: typeof window.fleetd.macPersonal }).macPersonal;
     if (macPersonal?.permissions === undefined) return;
     let live = true;
-    void macPersonal
-      .permissions()
-      .then((next) => {
-        if (live) setMacPerms(next);
-      })
-      .catch(() => undefined);
+    // Read again while this is on screen: they change in System Settings and in the walkthrough a bot's ask opens.
+    const read = () =>
+      void macPersonal
+        .permissions()
+        .then((next) => {
+          if (live) setMacPerms((was) => (was?.accessibility === next.accessibility && was.screenRecording === next.screenRecording ? was : next));
+        })
+        .catch(() => undefined);
+    read();
+    const timer = window.setInterval(read, PERMISSIONS_POLL_MS);
     return () => {
       live = false;
+      window.clearInterval(timer);
     };
-  }, [platform, on, permsOpen]);
+  }, [platform, on]);
 
   // Only macOS and Linux are supported.
   if (platform !== "darwin" && platform !== "linux") return null;

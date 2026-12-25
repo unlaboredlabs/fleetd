@@ -75,9 +75,13 @@ ipcRenderer.on(IPC.macSetupJoinChanged, (_event: IpcRendererEvent, join: MacJoin
 });
 
 const macPersonalPermissionListeners = new Set<(prompt: MacPersonalPermissionPrompt) => void>();
-ipcRenderer.on(IPC.macPersonalPermissionNeeded, (_event: IpcRendererEvent, prompt: MacPersonalPermissionPrompt) => {
-  for (const listener of macPersonalPermissionListeners) listener(prompt);
-});
+// Taken only by a window that shows it: another one, or a page still loading, leaves it for the app window.
+const takePermissionPrompt = async (): Promise<void> => {
+  if (macPersonalPermissionListeners.size === 0) return;
+  const prompt = (await ipcRenderer.invoke(IPC.macPersonalTakePrompt)) as MacPersonalPermissionPrompt | null;
+  if (prompt !== null) for (const listener of macPersonalPermissionListeners) listener(prompt);
+};
+ipcRenderer.on(IPC.macPersonalPermissionNeeded, () => void takePermissionPrompt());
 const personalComputerListeners = new Set<{ readonly hub: HubId; readonly listener: (snapshot: PersonalComputerSnapshot) => void }>();
 ipcRenderer.on(IPC.personalComputerChanged, (_event: IpcRendererEvent, hub: HubId, snapshot: PersonalComputerSnapshot) => {
   for (const entry of personalComputerListeners) if (entry.hub === hub) entry.listener(snapshot);
@@ -275,6 +279,7 @@ const api: FleetdApi = {
     openPane: (kind) => ipcRenderer.invoke(IPC.macPersonalOpenPane, kind) as Promise<void>,
     onPermissionNeeded: (listener) => {
       macPersonalPermissionListeners.add(listener);
+      void takePermissionPrompt();
       return () => macPersonalPermissionListeners.delete(listener);
     },
   },

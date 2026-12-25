@@ -603,6 +603,7 @@ export const REQUESTS = {
   [IPC.macSetupLeave]: none,
   [IPC.macSetupExit]: none,
   [IPC.macPersonalPermissions]: none,
+  [IPC.macPersonalTakePrompt]: none,
   [IPC.macPersonalRequest]: z.tuple([z.enum(["accessibility", "screen_recording"])]),
   [IPC.macPersonalOpenPane]: z.tuple([z.enum(["accessibility", "screen_recording"])]),
   [IPC.menuBarRead]: none,

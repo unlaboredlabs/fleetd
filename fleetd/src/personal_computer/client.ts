@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   PC_REFUSE,
   pcActionSummary,
+  pcCharCountLabel,
   pcScreenInputBannerSummary,
   type PcActiveWork,
   type PcInputMode,
@@ -273,23 +274,23 @@ export class PersonalComputerClient {
     const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
     this.sweeps = Promise.all([this.sweeps, sweep]);
     const unsure: ActiveRun[] = [];
-    await Promise.all(
-      targets.map(async (run) => {
-        const ended = await run.stop(byPerson).catch(() => undefined);
-        const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
-        if (!sure) unsure.push(run);
-      }),
-    );
+    const ending = targets.map(async (run) => {
+      const ended = await run.stop(byPerson).catch(() => undefined);
+      const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
+      if (!sure) unsure.push(run);
+    });
+    // Keys and buttons go up now, not once the commands are over.
+    const holds = runId === undefined || this.heldInputMeta?.runId === runId;
+    const letGo = holds ? this.macScreen?.releaseHeld().catch(() => false) : undefined;
+    await Promise.all(ending);
     // Before the commands are over: one that can't be ended may stay for long. Once, though the workspace may pass on the same Stop.
     const untold = byPerson ? unsure.filter((run) => run.mayRemain !== true) : [];
     for (const run of untold) run.mayRemain = true;
     if (untold.length > 0) this.opts.onMayRemain?.([...new Set(untold.map((run) => run.botTitle))].join(" and "));
     await Promise.all(targets.map((run) => run.done.catch(() => {})));
-    let releasedScreen = false;
-    if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
-      releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
-    } else if (this.macScreen && (runId === undefined || targets.length === 0)) {
-      releasedScreen = await this.macScreen.stop(runId, byPerson).catch(() => false);
+    let releasedScreen = (await letGo) ?? false;
+    if (this.macScreen && (runId === undefined || (targets.length === 0 && !holds))) {
+      releasedScreen = (await this.macScreen.stop(runId, byPerson).catch(() => false)) || releasedScreen;
     }
     if (!this.macScreen?.hasHeldInput()) {
       this.heldInputMeta = undefined;
@@ -499,11 +500,12 @@ export class PersonalComputerClient {
         return;
       }
 
-      // Never leave a mouse button or key held down if the workspace link drops.
+      // The workspace gives up every screen call with the link, so none runs on here, queued ones included, and no
+      // mouse button or key stays down.
       if (this.macScreen) {
         this.heldInputMeta = undefined;
         void this.macScreen
-          .releaseOnDisconnect()
+          .stop(undefined, false)
           .then((released) => {
             if (released && !this.stopped) this.publishState();
           })
@@ -807,10 +809,6 @@ export class PersonalComputerClient {
         : undefined;
     if (explicitTarget) this.lastScreenTarget = explicitTarget;
     const target = explicitTarget ?? this.lastScreenTarget;
-    const countLabel = (s: string): string => {
-      const n = Array.from(s).length;
-      return n === 1 ? "1 character" : `${n} characters`;
-    };
     const summary =
       frame.t === "pc_screen_input"
         ? pcScreenInputBannerSummary(frame.inputKind, {
@@ -824,9 +822,9 @@ export class PersonalComputerClient {
               : frame.t === "pc_screen_tree"
                 ? [frame.app, frame.windowTitle, frame.root].filter(Boolean).join(" · ")
                 : frame.act === "choose" && frame.option !== undefined
-                  ? `${frame.act} ${frame.ref}: ${countLabel(frame.option)}`
+                  ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.option).length)}`
                   : frame.act === "type" && frame.text !== undefined
-                    ? `${frame.act} ${frame.ref}: ${countLabel(frame.text)}`
+                    ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.text).length)}`
                     : `${frame.act} ${frame.ref}`,
           );
     const inputMode: PcInputMode = frame.t === "pc_screen_input" ? "pointer_keys" : "screen";
