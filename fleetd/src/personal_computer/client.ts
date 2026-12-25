@@ -82,6 +82,8 @@ type ActiveRun = {
   done: Promise<void>;
   stoppedByPerson: boolean;
   stoppedByLead: boolean;
+  /** Whether the person was told that something of it may still be running. */
+  mayRemain?: boolean;
 };
 
 type ActiveFileOp = {
@@ -239,16 +241,22 @@ export class PersonalComputerClient {
       stoppedFileOp = true;
     }
     // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
-    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
-    const unsure = new Set<string>();
+    // A command that begins meanwhile goes on.
+    const newer = () => [...this.activeRuns.keys()].filter((id) => !targets.some((run) => run.runId === id));
+    const sweep = runId === undefined ? killClientRuns(this.clientId, newer).catch(() => undefined) : undefined;
+    const unsure: ActiveRun[] = [];
     await Promise.all(
       targets.map(async (run) => {
         const ended = await run.stop(byPerson).catch(() => undefined);
-        await run.done.catch(() => {});
-        if (!((sweep === undefined ? ended : await sweep)?.sure ?? false)) unsure.add(run.botTitle);
+        const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
+        if (!sure) unsure.push(run);
       }),
     );
-    if (byPerson && unsure.size > 0) this.opts.onMayRemain?.([...unsure].join(" and "));
+    // Before the commands are over: one that can't be ended may stay for long. Once, though the workspace may pass on the same Stop.
+    const untold = byPerson ? unsure.filter((run) => run.mayRemain !== true) : [];
+    for (const run of untold) run.mayRemain = true;
+    if (untold.length > 0) this.opts.onMayRemain?.([...new Set(untold.map((run) => run.botTitle))].join(" and "));
+    await Promise.all(targets.map((run) => run.done.catch(() => {})));
     let releasedScreen = false;
     if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
       releasedScreen = await this.macScreen.releaseHeld().catch(() => false);

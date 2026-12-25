@@ -238,6 +238,14 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     await settle();
     expect(document.body.textContent).toContain("Stopped Fleetd. Something it started may still be running.");
     expect(document.body.textContent).not.toContain("On while fleetd is open.");
+    // Also after Off, and while another command runs.
+    const run = { runId: "r_b", hub: "h1", bot: "Beta", command: "make", startedAt: notice.at };
+    for (const status of [{ kind: "off" }, { kind: "in_use", runs: [run] }, { kind: "error", on: true, message: "The helper stopped." }] as const) {
+      act(() => pushSnapshot({ hub: "h1", status, notice: { ...notice, mayRemain: true }, computerName: "devbox" }));
+      await settle();
+      expect(document.body.textContent).toContain("Stopped Fleetd. Something it started may still be running.");
+    }
+    expect(document.body.textContent).toContain("The helper stopped.");
   });
 
   it("names every bot at work with its command, and Stop all stops exactly those", async () => {

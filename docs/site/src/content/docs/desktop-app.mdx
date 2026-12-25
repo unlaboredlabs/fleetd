@@ -97,9 +97,9 @@ in with your own account (members connected only with a pairing code must sign i
   **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
   `cron`, `open`) or to a program that was already running (`tmux`, Docker) outlives Stop. When fleetd can't be sure
   that the rest has ended, a notification and this setting say that something may still be running: on a Mac when a
-  background program may belong to either of two commands, on Linux when you have no `systemd` user session, and on both
-  when a program runs as another user (`sudo`). What a bot ran is recorded in the workspace's Activity only, on a
-  self-hosted workspace for 30 days.
+  background program may belong to another command, on Linux when you have no `systemd` user session, and on both when a
+  program runs as another user (`sudo`). The setting keeps saying so until you turn the switch on again or quit fleetd.
+  What a bot ran is recorded in the workspace's Activity only, on a self-hosted workspace for 30 days.
 - **Separate from Machines**: this computer does not run agents or host screens and does not count as a
   [machine](/docs/machines). It works alongside a computer that already runs a workspace or is joined as a machine.
 

@@ -1238,9 +1238,26 @@ describe("Stop, in every order of events", () => {
     helper.emit({ t: "may_remain", botTitle: "Alpha" });
     expect(said).toEqual(["Alpha"]);
     expect(manager.snapshot("h1").notice).toMatchObject({ bot: "Alpha", mayRemain: true });
+    // Another command doesn't take it away.
+    helper.state(true, { r2: "Beta: make" });
+    expect(manager.snapshot("h1")).toMatchObject({ status: { kind: "in_use" }, notice: { bot: "Alpha", mayRemain: true } });
+    // Off ends that one: its answer comes later, and Settings says it too.
     await manager.disable("h1");
     helper.emit({ t: "may_remain", botTitle: "Beta" });
     expect(said).toEqual(["Alpha", "Beta"]);
+    expect(manager.snapshot("h1")).toMatchObject({ status: { kind: "off" }, notice: { bot: "Alpha and Beta", mayRemain: true } });
+    await manager.enable("h1");
+    expect(manager.snapshot("h1").notice).toBeUndefined();
+  });
+
+  it("what may still be running isn't said of another workspace in the same slot", async () => {
+    const { manager, child, workspace } = setup();
+    await manager.enable("h1");
+    const helper = child();
+    workspace.address = "https://other.example";
+    manager.onHubsChanged();
+    helper.emit({ t: "may_remain", botTitle: "Alpha" });
+    expect(manager.snapshot("h1").notice).toBeUndefined();
   });
 
   it("a quit right after Off still waits for the helper to end", async () => {

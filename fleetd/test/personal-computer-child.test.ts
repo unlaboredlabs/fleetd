@@ -18,7 +18,8 @@ import { LeadRecords } from "../src/hub/leads/records.ts";
 import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
 import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { killClientRuns, macOrphans, runPersonalCommand } from "../src/personal_computer/exec.ts";
+import { PersonalComputerClient } from "../src/personal_computer/client.ts";
+import { killClientRuns, macOrphans, type MacProcess, runPersonalCommand } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
@@ -494,6 +495,79 @@ describe("a process that carries no mark in its environment", () => {
     expect(runs(reader.pid!)).toBe(true);
   }, 15_000);
 
+  /** Runs `start` as on a Linux without a systemd user session. */
+  function withoutSystemd<T>(start: () => T): T {
+    const before = process.env.XDG_RUNTIME_DIR;
+    process.env.XDG_RUNTIME_DIR = "/nonexistent";
+    try {
+      return start();
+    } finally {
+      if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = before;
+    }
+  }
+
+  /** A helper's client without a workspace. `start` runs a command as the workspace asks for it. */
+  function testClient() {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-client-"));
+    const warned: string[] = [];
+    const { privateKeyB64, pubKey } = generatePersonalComputerKey();
+    const client = new PersonalComputerClient(
+      { hubUrl: "http://127.0.0.1:1", computerId: "pc", name: "devbox", platform: "linux", dataDir: root, privateKeyB64, pubKey, parentPid: process.pid },
+      { homeDir: root, onMayRemain: (bot) => warned.push(bot) },
+    );
+    const inside = client as unknown as { handleFrame(frame: object): void; send(frame: object): boolean };
+    const results = new Map<string, { exitCode: number | null; stdout: string }>();
+    inside.send = (frame) => {
+      const result = frame as { t: string; runId: string; exitCode: number | null; stdout: string };
+      if (result.t === "pc_run_result") results.set(result.runId, result);
+      return true;
+    };
+    const start = (botTitle: string, command: string): string => {
+      const runId = crypto.randomUUID();
+      inside.handleFrame({ t: "pc_run", id: runId, runId, botTitle, command, timeoutSec: 60 });
+      return runId;
+    };
+    cleanups.push(async () => {
+      await client.shutdown();
+      // What a test left alive on purpose.
+      Bun.spawnSync(["pkill", "-KILL", "-f", "^/usr/bin/perl -e use POSIX; fork or setsid; sleep 60"]);
+      rmSync(root, { recursive: true, force: true });
+    });
+    return { client, root, warned, results, start };
+  }
+
+  test("a command that starts while the lead's Stop still ends others goes on", async () => {
+    const { client, root, results, start } = testClient();
+    start("Alpha", "trap '' TERM; touch ready; while :; do sleep 1; done");
+    await waitFor(() => existsSync(join(root, "ready")), 6000, "the command");
+    const stopped = client.stopWork(undefined, false);
+    const later = start("Beta", "echo began; sleep 1; echo ended");
+    await stopped;
+    await waitFor(() => results.has(later), 6000, "the later command");
+    expect(results.get(later)).toMatchObject({ exitCode: 0, stdout: "began\nended\n" });
+  }, 15_000);
+
+  test("the person hears at once of what can't be ended, not when it is over, and once", async () => {
+    const { client, root, results, warned, start } = testClient();
+    const run = start("Alpha", "touch ready; exec sleep 60");
+    await waitFor(() => existsSync(join(root, "ready")), 6000, "the command");
+    const { kill } = process;
+    const denied = spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (signal === 0) return kill.call(process, pid, 0);
+      throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    });
+    cleanups.push(() => denied.mockRestore());
+    const stopping = [client.stopWork(run, true), client.stopWork(run, true)];
+    await waitFor(() => warned.length > 0, 3000, "the warning");
+    await Bun.sleep(100);
+    expect(warned).toEqual(["Alpha"]);
+    expect(results.has(run)).toBe(false);
+    denied.mockRestore();
+    await client.stopWork(undefined, true);
+    await Promise.all(stopping);
+  }, 15_000);
+
   describe("that cut every tie", () => {
     const cutLoose = () => escape({ perl: "setsid; POSIX::close($_) for 0..9" });
     // The person's own systemd keeps each command together. Without one there is no such test.
@@ -502,25 +576,41 @@ describe("a process that carries no mark in its environment", () => {
     test.skipIf(process.platform !== "linux" || !systemd)("Stop ends it, for certain", async () => {
       const { run, pid } = cutLoose();
       await waitFor(() => runs(pid()), 6000, "the escaped process");
-      expect(await run.stop()).toEqual({ found: true, sure: true });
+      expect(await run.stop()).toMatchObject({ found: true, sure: true });
       expect(runs(pid())).toBe(false);
     }, 15_000);
 
     test.skipIf(process.platform !== "linux" || !systemd)("the sweep after a crashed helper ends it, for certain", async () => {
       const { clientId, pid } = cutLoose();
       await waitFor(() => runs(pid()), 6000, "the escaped process");
-      expect(await killClientRuns(clientId)).toEqual({ found: true, sure: true });
+      expect(await killClientRuns(clientId)).toMatchObject({ found: true, sure: true });
       expect(runs(pid())).toBe(false);
     }, 15_000);
 
     test("Stop isn't certain where nothing keeps a command together", async () => {
-      const before = process.env.XDG_RUNTIME_DIR;
-      process.env.XDG_RUNTIME_DIR = "/nonexistent";
-      const { run, pid } = cutLoose();
-      if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
-      else process.env.XDG_RUNTIME_DIR = before;
+      const { run, pid } = withoutSystemd(cutLoose);
       await waitFor(() => runs(pid()), 6000, "the escaped process");
-      expect(await run.stop()).toEqual({ found: true, sure: false });
+      expect(await run.stop()).toMatchObject({ found: true, sure: false });
+    }, 15_000);
+
+    // The command itself holds nothing either, so there is nothing to find but its group.
+    const hidden = "exec env -i /usr/bin/perl -e 'use POSIX; fork or setsid; sleep 60' </dev/null >/dev/null 2>&1 3>&-";
+
+    test("nor where it finds nothing at all", async () => {
+      const { client, warned, start } = testClient();
+      withoutSystemd(() => start("Alpha", hidden));
+      await Bun.sleep(300);
+      await client.stopWork(undefined, true);
+      expect(warned).toEqual(["Alpha"]);
+    }, 15_000);
+
+    test.skipIf(process.platform !== "linux" || !systemd)("nor of one command beside another that is kept together", async () => {
+      const { client, warned, start } = testClient();
+      start("Alpha", "exec sleep 60");
+      withoutSystemd(() => start("Beta", hidden));
+      await Bun.sleep(300);
+      await client.stopWork(undefined, true);
+      expect(warned).toEqual(["Beta"]);
     }, 15_000);
   });
 
@@ -553,6 +643,50 @@ describe("a process that carries no mark in its environment", () => {
       expect(macOrphans([...rows, orphan].map((p) => ({ ...p, version: 0, startedBy: 0 })), 29, [], self)).toBeUndefined();
     });
   });
+
+  test.skipIf(process.platform !== "linux")("on a Mac, Stop leaves alone what an ended command beside it may have left", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-mac-"));
+    // Stands in for the app's addon, over a made-up list.
+    const row = (id: number, pid: number, ppid: number, startedBy: number): MacProcess => ({ pid, ppid, id, version: 1000 + id, startedBy, app: process.pid });
+    const rows = [row(1, 1, 0, 0), row(20, process.pid, 1, 1001)];
+    mkdirSync(join(root, "macProcesses.node"));
+    writeFileSync(join(root, "macProcesses.node", "index.js"), "module.exports = { list: () => globalThis.macRows };");
+    const app = { platform: Object.getOwnPropertyDescriptor(process, "platform")!, tmp: process.env.TMPDIR };
+    // So that Linux's ps takes a Mac's options.
+    process.env.PS_PERSONALITY = "bsd";
+    Object.assign(globalThis, { macRows: rows });
+    Object.defineProperty(process, "platform", { ...app.platform, value: "darwin" });
+    Object.assign(process, { resourcesPath: root });
+    process.env.TMPDIR = root;
+    const left = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
+    cleanups.push(() => {
+      Object.defineProperty(process, "platform", app.platform);
+      if (app.tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = app.tmp;
+      delete process.env.PS_PERSONALITY;
+      left.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    });
+    const start = (clientId: string, command: string) => runPersonalCommand({ runId: crypto.randomUUID(), clientId, command, timeoutSec: 60, homeDir: root });
+    const marks = () => readdirSync(root).filter((name) => name.startsWith("fleetd-pc-")).length;
+
+    const first = start("one", "sleep 60");
+    rows.push(row(30, 1_000_030, process.pid, 1020));
+    const second = start("two", "until [ -e go ]; do sleep 0.05; done");
+    rows.push(row(60, left.pid!, 1, 1055));
+    writeFileSync(join(root, "go"), "");
+    await second.promise;
+    // Nor does turning the second one's workspace off change whose it may be.
+    expect(await killClientRuns("two")).toMatchObject({ sure: false, unclear: true });
+    expect(await first.stop()).toMatchObject({ sure: false, unclear: true });
+    await first.promise;
+    expect(runs(left.pid!)).toBe(true);
+    // Once it is gone, what was kept of the two is dropped, and a later Stop is certain.
+    rows.pop();
+    const third = start("one", "sleep 60");
+    expect(marks()).toBe(1);
+    expect(await third.stop()).toMatchObject({ sure: true });
+  }, 15_000);
 
   /** Starts a command whose shell gets half a second before the run looks at its output, as on a busy computer. */
   const runOnBusyComputer = (command: string, homeDir: string, timeoutSec = 60) => {

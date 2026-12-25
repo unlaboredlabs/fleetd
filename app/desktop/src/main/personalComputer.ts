@@ -371,6 +371,8 @@ export class PersonalComputerManager {
   readonly #current = new Map<HubId, Registration>();
   /** Why the switch is off, for a workspace where turning it on failed. */
   readonly #failed = new Map<HubId, PersonalComputerStatus>();
+  /** What may still be running after a Stop, by the workspace it was for: it stays said, Off or not, until the switch is turned on again. */
+  readonly #remains = new Map<HubId, { readonly origin: string; readonly bots: ReadonlySet<string>; readonly at: string }>();
   #revokes: PendingRevoke[] = [];
   /** Helpers told to end that aren't gone yet: a quit waits for them. */
   readonly #ending = new Set<Promise<void>>();
@@ -435,7 +437,11 @@ export class PersonalComputerManager {
 
   /** Current snapshot for one workspace. */
   snapshot(hub: HubId): PersonalComputerSnapshot {
-    const notice = this.#current.get(hub)?.notice;
+    const remains = this.#remains.get(hub);
+    const notice: PersonalComputerNotice | undefined =
+      remains !== undefined && remains.origin === originOf(this.#ports.workspace(hub))
+        ? { kind: "stopped", bot: [...remains.bots].join(" and "), at: remains.at, mayRemain: true }
+        : this.#current.get(hub)?.notice;
     return { hub, status: this.#status(hub), ...(notice === undefined ? {} : { notice }), computerName: this.#ports.computerName() };
   }
 
@@ -563,17 +569,19 @@ export class PersonalComputerManager {
     const offs = [child.onMessage((message) => this.#onHelperMessage(reg, message)), child.onExit((code) => this.#onHelperExit(reg, code))];
     // Heard to its end, as Off drops the helper at once and Stop may take longer.
     child.onMessage((message) => {
-      if (message.t === "may_remain") this.#mayRemain(reg, message.botTitle);
+      if (message.t === "may_remain") this.#mayRemain(reg, [message.botTitle]);
     });
     reg.helper = { child, clientId, unsubscribe: () => offs.forEach((off) => off()) };
     reg.connected = undefined;
     this.#emit(hub);
   }
 
-  #mayRemain(reg: Registration, bot: string): void {
-    reg.notice = { kind: "stopped", bot, at: new Date(this.#ports.now()).toISOString(), mayRemain: true };
-    this.#ports.mayRemain?.(bot);
-    if (this.#current.get(reg.hub) === reg) this.#emit(reg.hub);
+  #mayRemain({ hub, origin }: Registration, bots: readonly string[]): void {
+    const before = this.#remains.get(hub);
+    const all = new Set([...(before?.origin === origin ? before.bots : []), ...bots]);
+    this.#remains.set(hub, { origin, bots: all, at: new Date(this.#ports.now()).toISOString() });
+    this.#ports.mayRemain?.([...new Set(bots)].join(" and "));
+    if (this.#disposed === undefined) this.#emit(hub);
   }
 
   /** Takes the helper off its registration: nothing it says is heard any more, and no run is left on the sign. */
@@ -609,7 +617,7 @@ export class PersonalComputerManager {
   /** Ends what a helper that died left running of `bots`. */
   async #sweep(reg: Registration, clientId: string, bots: readonly string[]): Promise<void> {
     const ended = await (this.#ports.sweepClientRuns ?? killClientRuns)(clientId).catch(() => undefined);
-    if (ended?.sure !== true && bots.length > 0) this.#mayRemain(reg, [...new Set(bots)].join(" and "));
+    if (ended?.sure !== true && bots.length > 0) this.#mayRemain(reg, bots);
   }
 
   #onHelperMessage(reg: Registration, message: PcChildToApp): void {
@@ -659,6 +667,7 @@ export class PersonalComputerManager {
     const before = this.#current.get(hub);
     if (before !== undefined) this.#end(before);
     this.#failed.delete(hub);
+    this.#remains.delete(hub);
     const reg: Registration = { hub, origin, pairing: pairingOf(workspace), workspace, ...generatePersonalComputerKeyPair(), runs: [], stopping: new Map(), heard: false };
     this.#current.set(hub, reg);
     this.#emit(hub);
@@ -772,7 +781,7 @@ export class PersonalComputerManager {
   }
 }
 
-export type FixturePersonalComputerScenario = "off" | "idle" | "in_use" | "in_use_two" | "stopped" | "stopped_unsure" | "offline" | "offline_in_use" | "off_again" | "error";
+export type FixturePersonalComputerScenario = "off" | "idle" | "in_use" | "in_use_two" | "stopped" | "stopped_unsure" | "off_unsure" | "offline" | "offline_in_use" | "off_again" | "error";
 
 export interface PersonalComputerController {
   snapshot(hub: HubId): PersonalComputerSnapshot;
@@ -833,10 +842,11 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
         break;
       case "stopped":
       case "stopped_unsure":
+      case "off_unsure":
         set(hub, {
           hub,
-          status: { kind: "idle" },
-          notice: { kind: "stopped", bot: "Fleetd", at: ago(0), ...(scenario === "stopped_unsure" ? { mayRemain: true } : {}) },
+          status: { kind: scenario === "off_unsure" ? "off" : "idle" },
+          notice: { kind: "stopped", bot: "Fleetd", at: ago(0), ...(scenario === "stopped" ? {} : { mayRemain: true }) },
           computerName,
         });
         break;

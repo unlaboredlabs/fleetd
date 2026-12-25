@@ -3,7 +3,7 @@ import "./debug-guard";
 import { existsSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme, net, Notification, powerMonitor, screen, session, shell, Tray, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme, net, powerMonitor, screen, session, shell, Tray, utilityProcess } from "electron";
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
@@ -500,6 +500,7 @@ void app.whenReady().then(() => {
     },
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
+  const notifier = new Notifier(opener);
   const personalComputer: PersonalComputerController =
     mode.kind === "fixture"
       ? createFixturePersonalComputer(hostName(), mode.fixture.now)
@@ -519,13 +520,7 @@ void app.whenReady().then(() => {
                 }),
               config,
             ),
-          // Said by the system, as Stop is in the menu bar too, with no window open.
-          mayRemain: (bot) => {
-            if (!Notification.isSupported()) return;
-            const said = new Notification({ title: `Stopped ${bot}`, body: "Something it started may still be running on this computer." });
-            said.on("click", () => opener.command("settings.open"));
-            said.show();
-          },
+          mayRemain: (bot) => notifier.mayRemain(bot),
         });
   const headlessLinux = process.platform === "linux" && !process.env["DISPLAY"] && !process.env["WAYLAND_DISPLAY"];
   const personalComputerTray = new PersonalComputerTray({
@@ -548,7 +543,7 @@ void app.whenReady().then(() => {
       tray: personalComputerTray,
     };
   }
-  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, personalComputer, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
+  macSetup.current = registerIpc(hub, { opener, notifier, log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, personalComputer, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
   if (process.platform === "darwin") {
     setInterval(() => {
       void macSetup.current?.status().then((status) => {

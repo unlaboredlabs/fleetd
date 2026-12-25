@@ -17,6 +17,7 @@ import {
   readlinkSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeSync,
@@ -90,6 +91,24 @@ function markFiles(id: string): string[] {
   }
 }
 
+/** Added to the name of a mark whose command has ended (`dropMarks`). */
+const ENDED = "-ended";
+
+/**
+ * Drops the marks of commands that have ended. On a Mac the mark of one that left something `unclear` stays: without
+ * it that would look like the only other command's, and that one's Stop would end it. `dropOldMarks` drops it later.
+ */
+function dropMarks(files: string[], unclear = false): void {
+  for (const file of files) {
+    try {
+      if (!unclear) rmSync(file, { force: true });
+      else if (!file.endsWith(ENDED)) renameSync(file, file + ENDED);
+    } catch {
+      // A file left behind is no reason to lose the command's result.
+    }
+  }
+}
+
 /** A command's stdout and stderr, which find what still holds them: Python closes fd 3 for what it starts, but not these. */
 type Outputs = {
   /** Linux: what the shell's fd 1 and 2 point to (`socket:[…]`). */
@@ -103,8 +122,9 @@ const runName = (runId: string, clientId = "") => `${MARK_PREFIX}${markPart(clie
 
 // On Linux the shell waits for a line before it starts, so `outputsOf` sees its fd 1 and 2 before the command can move
 // them. If the app ends first, the command never runs. It then has the person's systemd put it in a scope of its own,
-// which nothing it starts can leave by itself: that finds even what cut every other tie. Where there is no such systemd
-// the command runs without. bash where there is one: dash drops exported functions.
+// which nothing it starts can leave by itself: that finds even what cut every other tie, and the mark file says so. Where
+// there is no such systemd the command runs without. bash where there is one: dash drops exported functions.
+const IN_SCOPE = "scope";
 function waitThenRun(name: string, shell: string, args: string[]): [string, string[]] {
   const bash = ["/bin/bash", "/usr/bin/bash"].find(isExecutable);
   const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
@@ -115,6 +135,7 @@ if [ -S "$1/bus" ] && DBUS_SESSION_BUS_ADDRESS="unix:path=$1/bus" busctl --user 
 then
   n=0
   until grep -q "${name}" /proc/$$/cgroup || [ $n = 500 ]; do n=$((n + 1)); sleep 0.002; done
+  [ $n = 500 ] || printf ${IN_SCOPE} >&3
 fi
 shift
 exec "$0" "$@" </dev/null`;
@@ -205,7 +226,7 @@ const newestId = (all: MacProcess[]) => all.reduce((newest, p) => Math.max(newes
 
 /**
  * On a Mac: what the commands that began at `began` started and that has lost its parent, in the app `self` is in.
- * `others` is when the app's other live commands began. One that is newer than another command too may be that one's,
+ * `others` is when the app's other commands began. One that is newer than another command too may be that one's,
  * so it is only `unclear`. Undefined when macOS doesn't tell: an old one, or a copy of the app started from a terminal.
  */
 export function macOrphans(
@@ -223,15 +244,28 @@ export function macOrphans(
   return { pids: mine.map((p) => p.pid), unclear: mine.length < orphans.length };
 }
 
-/** `macOrphans` of the commands with these mark files, which hold when each began. */
+/** What a mark file holds: on a Mac when its command began, on Linux `IN_SCOPE` once it is in one. */
+function readMark(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+const beganAt = (file: string) => Number(readMark(file));
+
+/** On a Mac: drops the marks `dropMarks` kept, once nothing is left that could be of their commands. */
+function dropOldMarks(all: MacProcess[]): void {
+  dropMarks(
+    markFiles("").filter((file) => {
+      const left = file.endsWith(ENDED) ? macOrphans(all, beganAt(file), []) : undefined;
+      return left?.pids.length === 0 && !left.unclear;
+    }),
+  );
+}
+
+/** `macOrphans` of the commands with these mark files. */
 function orphansOnMac(marks: string[]): ReturnType<typeof macOrphans> {
-  const beganAt = (file: string) => {
-    try {
-      return Number(readFileSync(file, "utf8"));
-    } catch {
-      return 0;
-    }
-  };
   if (marks.length === 0) return undefined;
   const others = markFiles("").filter((file) => !marks.includes(file));
   return macOrphans(macProcesses(), Math.min(...marks.map(beganAt)), others.map(beganAt));
@@ -239,14 +273,17 @@ function orphansOnMac(marks: string[]): ReturnType<typeof macOrphans> {
 
 type Found = {
   pids: number[];
-  /** Whether it also saw what cut every tie: on Linux by the command's scope, on a Mac by what macOS knows. */
+  /** Whether it also sees what cut every tie: on Linux by the command's scope, on a Mac by what macOS knows. */
   sawAll: boolean;
   /** Whether something is there that may be this command's or another's. */
   unclear: boolean;
 };
 
-/** Finds every live PID carrying `<key>=<value>` in its environment, or holding its mark file or `outputs` (even processes that called `setsid()` or double-forked). */
-function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
+/**
+ * Finds every live PID carrying `<key>=<value>` in its environment, or holding its mark file or `outputs` (even processes
+ * that called `setsid()` or double-forked), but nothing of the runs `except`.
+ */
+function findTaggedPids(key: string, value: string, outputs?: Outputs, except: string[] = []): Found {
   const needle = `${key}=${value}`;
   const found = new Set<number>();
   const self = process.pid;
@@ -259,13 +296,14 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
   // What the found ones started themselves: node closes fd 3 for its children. The set grows while it is walked.
   const withChildren = (sawAll: boolean, unclear = false): Found => {
     for (const pid of found) childrenOf.get(pid)?.forEach(add);
+    for (const runId of except) findRunPids(runId).forEach((pid) => found.delete(pid));
     return { pids: [...found], sawAll, unclear };
   };
 
+  const marks = markFiles(value).filter((file) => !except.some((runId) => file.includes(markPart(runId))));
   if (process.platform === "linux") {
-    const marks = markFiles(value);
     const part = markPart(value);
-    let inScope = false;
+    const inScopes = marks.length > 0 && marks.every((file) => readMark(file) === IN_SCOPE);
     let entries: string[] = [];
     try {
       entries = readdirSync("/proc");
@@ -283,7 +321,6 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
         if (state === "Z") continue;
         const scope = readFileSync(`/proc/${pid}/cgroup`, "utf8").split(`/${MARK_PREFIX}`)[1];
         if (scope?.includes(part)) {
-          inScope = true;
           add(pid);
           continue;
         }
@@ -294,7 +331,7 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
         // Process exited or owned by another user.
       }
     }
-    return withChildren(inScope);
+    return withChildren(inScopes);
   }
 
   if (process.platform === "darwin") {
@@ -322,7 +359,6 @@ function findTaggedPids(key: string, value: string, outputs?: Outputs): Found {
     } catch {
       // Ignore ps failure; process-group kill still runs.
     }
-    const marks = markFiles(value);
     holdersOnMac(marks, outputs?.fds() ?? []).forEach(add);
     const orphans = orphansOnMac(marks);
     orphans?.pids.forEach(add);
@@ -377,6 +413,8 @@ export type Ended = {
   found: boolean;
   /** Whether all of it is gone for certain, what had cut every tie included. */
   sure: boolean;
+  /** Whether something is left that may be this command's or another's. */
+  unclear?: boolean;
 };
 
 /** Sends SIGTERM to what `find` finds, and to the group of `rootPid`; waits briefly, then SIGKILLs survivors. */
@@ -415,7 +453,7 @@ async function endAll(find: () => Found, rootPid?: number): Promise<Ended> {
     }
     return false;
   };
-  const gone = (): Ended => ({ found, sure: (sawAll || !found) && !unclear });
+  const gone = (): Ended => ({ found, sure: sawAll && !unclear, unclear });
 
   targets = signalPass("SIGTERM");
   // Nothing but the ended shell itself: nothing is left that could have started more.
@@ -434,7 +472,7 @@ async function endAll(find: () => Found, rootPid?: number): Promise<Ended> {
     await delay(20);
   }
   // Such as one that became another user's.
-  return { found, sure: false };
+  return { found, sure: false, unclear };
 }
 
 /**
@@ -448,11 +486,13 @@ export function killRunTree(rootPid: number | undefined, runId: string, outputs?
 /**
  * Terminates any remaining live processes carrying `FLEETD_PC_CLIENT_ID=<clientId>`.
  * Used by switch-off, app quit and after a crashed helper to sweep anything left behind with this client's tag.
+ * `newer` gives the runs that began after it was called: those go on.
  */
-export async function killClientRuns(clientId: string): Promise<Ended> {
-  const ended = await endAll(() => findTaggedPids(PC_CLIENT_ENV_KEY, clientId));
+export async function killClientRuns(clientId: string, newer: () => string[] = () => []): Promise<Ended> {
+  const ended = await endAll(() => findTaggedPids(PC_CLIENT_ENV_KEY, clientId, undefined, newer()));
   // A crashed helper's would make later commands look like they ran beside its own.
-  for (const file of markFiles(clientId)) rmSync(file, { force: true });
+  const going = newer().map(markPart);
+  dropMarks(markFiles(clientId).filter((file) => !going.some((part) => file.includes(part))), ended.unclear);
   return ended;
 }
 
@@ -526,15 +566,13 @@ export function runPersonalCommand(opts: {
   try {
     mark = openSync(markFile, "wx", 0o600);
     // On a Mac it says when the command began, for `macOrphans`.
-    if (process.platform === "darwin") writeSync(mark, String(newestId(macProcesses())));
-  } catch {}
-  const dropMark = () => {
-    try {
-      if (mark !== undefined) rmSync(markFile, { force: true });
-    } catch {
-      // A file left behind is no reason to lose the command's result.
+    if (process.platform === "darwin") {
+      const all = macProcesses();
+      writeSync(mark, String(newestId(all)));
+      dropOldMarks(all);
     }
-  };
+  } catch {}
+  const dropMark = (unclear?: boolean) => dropMarks(mark === undefined ? [] : [markFile], unclear);
 
   let child: ReturnType<typeof spawn> | undefined;
   let outputs: Outputs | undefined;
@@ -624,8 +662,8 @@ export function runPersonalCommand(opts: {
       // Always end anything left behind carrying this run's mark when the command finishes
       // (a long command that should outlive its call uses the `background: true` option).
       const waitKill = stopPromise ?? killRunTree(child?.pid, opts.runId);
-      void waitKill.finally(() => {
-        dropMark();
+      void waitKill.catch(() => undefined).then((ended) => {
+        dropMark(ended?.unclear);
         if (stoppedByPerson) {
           resolveResult({
             stdout: "",
