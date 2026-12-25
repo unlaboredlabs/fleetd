@@ -585,10 +585,10 @@ reached_everyone() {
 
 # pick_build: edge's newest build is still going out in stages, so the CLI is the newest one that has reached everyone:
 # cli_base, cli_sha and version name it. A machine whose fleetd is newer already keeps the release's newest, never an
-# older one than it has. A worker (--version) gets its workspace's own build when the rollout lists it, unpulled and
-# no older than min_build, and the newest that has reached everyone when it doesn't. A release directory of someone's
-# own (FLEETD_BASE_URL) may have no rollout, just its build, and so may the release of a script that lists no
-# certificate (signs), which reads the plain rollout.json.
+# older one than it has. A worker (--version) gets its workspace's own build when the rollout lists it, unpulled, no
+# older than min_build and no older than this machine has, and the newest that has reached everyone when it doesn't.
+# A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build, and so may the release
+# of a script that lists no certificate (signs), which reads the plain rollout.json.
 pick_build() {
   pb_file=rollout.signed
   signs || pb_file=rollout.json
@@ -604,9 +604,14 @@ pick_build() {
   fi
   ! signs || signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+  pb_have=""
+  [ ! -e "$bin_dir/fleetd" ] || pb_have="$("$bin_dir/fleetd" --version 2>/dev/null </dev/null | sed -n 's/^\(fleetd \)\{0,1\}\([0-9][0-9.]*\).*/\2/p' | head -n 1)" || pb_have=""
   pb_pick=""
   [ -z "$hub_version" ] || pb_pick="$(reached_everyone "$hub_version")"
   [ -z "$pb_pick" ] || at_least "${pb_pick%% *}" || pb_pick=""
+  # The workspace's build is older than this machine has: the newest that has reached everyone, as without --version.
+  # shellcheck disable=SC2030 # this one comparison's own floor
+  [ -z "$pb_pick" ] || [ -z "$pb_have" ] || (min_build="$pb_have" && at_least "${pb_pick%% *}") || pb_pick=""
   [ -n "$pb_pick" ] || pb_pick="$(reached_everyone)"
   [ -n "$pb_pick" ] || die "no build of fleetd for $os $arch has reached everyone yet; nothing was changed
 Check this machine's clock (it says $(date -u '+%Y-%m-%d %H:%M') UTC), then run the installer again in a few hours."
@@ -615,7 +620,6 @@ $pb_pick
 PICK
   at_least "$pb_build" || too_old "$pb_build"
   if [ -e "$bin_dir/fleetd" ]; then
-    pb_have="$("$bin_dir/fleetd" --version 2>/dev/null </dev/null | sed -n 's/^\(fleetd \)\{0,1\}\([0-9][0-9.]*\).*/\2/p' | head -n 1)" || pb_have=""
     # shellcheck disable=SC2030 # this one comparison's own floor
     [ -n "$pb_have" ] && (min_build="$pb_have" && at_least "$pb_build") || return 0
   fi

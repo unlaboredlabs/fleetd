@@ -164,6 +164,21 @@ test("a worker whose machine has a newer fleetd than its workspace runs is never
   expect(out.stdout + out.stderr).toContain(other(version("0.9.903"), version("0.9.907")));
 });
 
+test("a worker whose machine has a fleetd between its workspace's build and the newest with everyone gets that newest, not one that was pulled", async () => {
+  const r = release([
+    { build: "0.9.907", passedAt: ago(4), pulledAt: ago(1) },
+    { build: "0.9.906", passedAt: ago(6) },
+    { build: "0.9.905", passedAt: ago(9) },
+    { build: "0.9.903", passedAt: ago(20) },
+  ]);
+  mkdirSync(join(r.bin, ".."), { recursive: true });
+  script(r.bin, `echo "${versionLine(version("0.9.905")).trim()}"\n`);
+  const out = await r.join(version("0.9.903"));
+  expect(out.code, out.stderr).toBe(0);
+  expect(r.has()).toBe(version("0.9.906"));
+  expect(out.stdout + out.stderr).toContain(other(version("0.9.903"), version("0.9.906")));
+});
+
 test("the line `fleetd pair --worker --mac` prints names the workspace's version as a build has it today, and the install line installs that build", async () => {
   const named = version("0.9.906");
   expect(named).toMatch(/^0\.\d+\.\d+\+\d{8}\.[0-9a-f]{7}$/);
