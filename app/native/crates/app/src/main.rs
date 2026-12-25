@@ -15,11 +15,12 @@ mod report;
 mod touch_id;
 mod update;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use link::Command;
-use rune::AppSpec;
+use rune::{AppSpec, CpuFirst};
 use ui::State;
 
 /// Not today's app's (`sh.fleetd.app`): both can be installed and run side by side.
@@ -54,6 +55,7 @@ fn main() {
         ..AppSpec::new("fleetd native", (1180.0, 780.0), State::default, ui::view)
     }
     .with_init(move || first(tell))
+    .cpu_first(drawn())
     // Buttons too, whatever macOS's keyboard navigation setting says, as in today's app.
     .tab_visits_controls(true)
     .on_modifiers(ui::shell::modifiers);
@@ -89,6 +91,16 @@ fn main() {
         crash::on_purpose(&handle);
     })
     .run();
+}
+
+/// How the window is drawn. A computer without a graphics card draws on the processor either way, but would load the
+/// graphics driver to find that out and keep it: half of the program's memory (the same rule is in bench/run.ts).
+fn drawn() -> CpuFirst {
+    let any = |of: &[&str]| of.iter().any(|path| Path::new(path).exists());
+    match cfg!(target_os = "linux") && !any(&["/dev/dri", "/dev/nvidiactl", "/dev/dxg"]) {
+        true => CpuFirst::Only,
+        false => CpuFirst::Auto,
+    }
 }
 
 /// A quit's last word: one line for each part that needs one.
