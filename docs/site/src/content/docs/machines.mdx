@@ -115,11 +115,13 @@ fleetd machine remove builder-1
 
 This revokes its key. Bots stay in the workspace: any lead running on the removed machine carries on on another eligible
 machine (or fleetd's computers on fleetd cloud) with its conversation, repos and files. A machine the workspace set up
-also has its service stopped and removed.
+also has its service stopped and removed. On one that joined with a line, fleetd hears it was removed, asks once more a
+minute later, then stops the agents there and waits. Nothing is deleted: unpushed work stays in `~/.fleetd/node/worktrees`,
+and a new join line brings the machine back.
 
 - `--purge` also deletes fleetd's files on that machine (`~/.fleetd/node`). Your `~/.claude` stays.
 
-For a machine that joined with a line, stop its service there yourself:
+The service stays on a machine that joined with a line. To stop it for good:
 
 <Tabs syncKey="os">
 <TabItem label="macOS">

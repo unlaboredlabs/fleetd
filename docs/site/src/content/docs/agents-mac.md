@@ -351,7 +351,12 @@ is installed and selected.
 Each agent's folder on the Mac holds its pushed work, its own DerivedData and its job logs. It goes once its task
 ends, with any job or simulator the task left running. Each agent keeps its last 20 job logs, each up to 256 MB.
 
-Below 30 GB free, fleetd frees old builds and stops keeping spare simulators warm. It starts another spare only when
+Agents' folders are in `~/work.noindex`, a name macOS doesn't index for search; `~/work` is a link to it. Below 50 GB
+free, fleetd asks macOS to give back what its search index still holds of files long gone.
+
+Below 30 GB free, fleetd frees old builds and the caches agents' tools fill (packages, browsers, compiled modules),
+empties the simulators' logs and resets simulators nobody used for 3 days, except its own and those a task made. It
+also stops keeping spare simulators warm. It starts another spare only when
 at least 30 GB would remain after all reservations, including the spare's own 4 GB. If a task on another computer
 only waits on GitHub checks or a merge, fleetd can free its idle Mac DerivedData without removing its checkout.
 
@@ -370,7 +375,7 @@ Below 20 GB, fleetd refuses new jobs, pushes and simulators except for disk insp
 agent's own folder always runs, if it gives plain full paths and nothing is chained to it; the Mac's shared caches can be
 cleaned only while no Mac job runs.
 
-fleetd deletes only its own folders and the simulators it made. Free anything else yourself. Simulators no installed
+fleetd deletes only its own folders, the simulators it made, and what can be made again. Free anything else yourself. Simulators no installed
 Xcode can run take the most room:
 
 ```sh

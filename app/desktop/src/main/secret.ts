@@ -6,7 +6,8 @@ import { fromBase64, toBase64 } from "../shared/base64";
 import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
-import type { BrowserProxyRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, ToolOptionsRequest } from "../shared/ipc";
+import { VARIABLE_MAX_BYTES } from "../shared/toolOptions";
 
 
 const refused = (message: string, fix?: string): { ok: false; error: HubError } => ({
@@ -262,6 +263,30 @@ export const submitMcpServer = async (
 
 const { sealEach, submitClaudeAccount, submitConnection } = accountKeys(seal);
 export { submitClaudeAccount, submitConnection };
+
+/** The hub starts the tool once before it saves, and a machine without the tool installs it first. */
+export const TOOL_OPTIONS_TIMEOUT_MS = 300_000;
+
+/** A coding tool's flags and variables: each typed value sealed to every machine agents run on, then tool_options_set,
+ * which saves only what the tool started with. No answer or refusal here repeats a value. */
+export const submitToolOptions = async (
+  request: ToolOptionsRequest,
+  call: (tool: "tool_options_set", input: ToolInput<"tool_options_set">, timeoutMs?: number) => Promise<CallOutcome>,
+): Promise<CallOutcome> => {
+  const variables: ToolInput<"tool_options_set">["variables"] = [];
+  for (const { name, value } of request.variables) {
+    if (value === undefined) {
+      variables.push({ name });
+      continue;
+    }
+    if (/\p{Cc}/u.test(value)) return refused(`${name}'s value has a line break in it.`, "Type it on one line.");
+    if (new TextEncoder().encode(value).length > VARIABLE_MAX_BYTES) return refused(`${name}'s value is over ${String(VARIABLE_MAX_BYTES / 1024)} KiB.`, "Put it in a file, and give the file's path.");
+    const sealed = await sealEach(request.boxes, value);
+    if (!sealed.ok) return { ok: false, error: { ...sealed.error, message: `${name}: ${sealed.error.message}` } };
+    variables.push({ name, sealed: sealed.sealed });
+  }
+  return call("tool_options_set", { tool: request.tool, flags: request.flags, variables }, TOOL_OPTIONS_TIMEOUT_MS);
+};
 
 /**
  * A person's 1Password service account token, sealed to every machine agents run on, then onepassword_set. One line

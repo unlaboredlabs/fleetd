@@ -32,6 +32,7 @@ import { AiModels } from "./AiModels";
 import { useEndpoints, useServesEndpoints } from "./endpoints/data";
 import { ProviderPlace } from "./endpoints/place";
 import { Providers } from "./endpoints/Providers";
+import { ToolOptions } from "./tool-options/ToolOptions";
 import { Setups } from "./Setups";
 import { savedHere, worksHere } from "./ownConnect";
 import { useRowsStay, useSetupsWait } from "./setupsRead";
@@ -163,6 +164,7 @@ export function AiPage() {
         {shown && chips ? <Presets /> : null}
         {shown ? <WorkspaceModels /> : null}
         {shown && !endpoints ? <AiModels /> : null}
+        {shown ? <ToolOptions /> : null}
       </div>
     </div>
   );

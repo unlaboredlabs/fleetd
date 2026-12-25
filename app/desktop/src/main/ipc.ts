@@ -18,7 +18,7 @@ import type { PresenceSetting } from "./presence";
 import { cancelGithubApp, createGithubApp } from "./github";
 import { cancelGithubConnect, connectGithub } from "./githubConnect";
 import { signInReturn, signInStart } from "./signInReturn";
-import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
+import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy, submitToolOptions } from "./secret";
 import { applyMenuState } from "./menuState";
 import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
 import type { Notifier } from "./notify";
@@ -154,6 +154,7 @@ export const registerIpc = (
     return result;
   });
   handle(IPC.connectionSubmit, (_event, id, request) => submitConnection(request, call(id)));
+  handle(IPC.toolOptionsSubmit, (_event, id, request) => submitToolOptions(request, call(id)));
   handle(IPC.claudeAccountSubmit, (_event, id, request) => submitClaudeAccount(request, call(id)));
   handle(IPC.onePasswordSubmit, (_event, id, request) => submitOnePassword(request, call(id)));
   // A vault value is shown or copied only once the person proves they're here (main/vault.ts proveHere): macOS's own

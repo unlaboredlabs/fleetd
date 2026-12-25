@@ -5,7 +5,7 @@ import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
 import { CONNECTION_TEST_TIMEOUT_MS } from "../shared/accountKeys";
-import { GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
+import { GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret, submitToolOptions, TOOL_OPTIONS_TIMEOUT_MS } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 
@@ -514,5 +514,43 @@ describe("a model endpoint's key", () => {
     expect(out.ok).toBe(false);
     expect(sent).toEqual([]);
     expect(JSON.stringify(out)).not.toContain(KEY);
+  });
+});
+
+describe("a coding tool's flags and variables", () => {
+  const VALUE = "http://made-up:hunter2@proxy.example:8080";
+  const run = async (request: unknown) => {
+    const parsed = parseRequest(IPC.toolOptionsSubmit, ["hub", request]);
+    if (!parsed.ok) throw new Error(`refused at the IPC boundary: ${parsed.reason}`);
+    const sent: Array<{ input: unknown; timeoutMs?: number | undefined }> = [];
+    const out = await submitToolOptions(parsed.args[1], (_tool, input, timeoutMs) => {
+      sent.push({ input, timeoutMs });
+      return Promise.resolve({ ok: true, output: {} });
+    });
+    return { out, sent };
+  };
+  const boxes = [
+    { machineId: "devbox", boxPubKey: rust.publicKey },
+    { machineId: "buildbox", boxPubKey: rust.publicKey },
+  ];
+
+  it("go with each typed value sealed to every machine and a saved one left as it is, and wait out the start", async () => {
+    await sodium.ready;
+    const { sent } = await run({ tool: "codex", flags: "--no-alt-screen", variables: [{ name: "HTTPS_PROXY", value: VALUE }, { name: "KEPT" }], boxes });
+    expect(sent).toMatchObject([{ input: { tool: "codex", flags: "--no-alt-screen" }, timeoutMs: TOOL_OPTIONS_TIMEOUT_MS }]);
+    expect(JSON.stringify(sent)).not.toContain("hunter2");
+    const { variables } = sent[0]?.input as { variables: Array<{ name: string; sealed?: Array<{ machineId: string; sealed: string }> }> };
+    expect(variables[1]).toEqual({ name: "KEPT" });
+    expect(variables[0]?.sealed?.map((s) => s.machineId)).toEqual(["devbox", "buildbox"]);
+    for (const s of variables[0]?.sealed ?? []) expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(s.sealed), bytes(rust.publicKey), bytes(rust.secretKey)))).toBe(VALUE);
+  });
+
+  it("are refused before they go anywhere when a value can't be one, without repeating it", async () => {
+    for (const value of [`${VALUE}\nmore`, `${VALUE}${"x".repeat(4096)}`]) {
+      const { out, sent } = await run({ tool: "codex", flags: "", variables: [{ name: "HTTPS_PROXY", value }], boxes });
+      expect(out.ok).toBe(false);
+      expect(sent).toEqual([]);
+      expect(JSON.stringify(out)).not.toContain("hunter2");
+    }
   });
 });

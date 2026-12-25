@@ -9,6 +9,7 @@ import { MENU_COMMANDS } from "./menu";
 import { MAC_PANES } from "./macSetup";
 import { IPC, type InvokeChannel } from "./channels";
 import type { HubError } from "./hub";
+import { FLAG_LINE_MAX, VARIABLES_MAX } from "./toolOptions";
 import { REPLAY_EVENT_MAX } from "./metricsGrant";
 
 // A call's input as JSON, at most: in hub.ts, which has no zod, so the hub client reads it without these schemas
@@ -340,6 +341,19 @@ export const ConnectionRequest = z.strictObject({
 export type ConnectionRequest = z.infer<typeof ConnectionRequest>;
 
 /**
+ * A coding tool's own flags and variables (Settings › AI & models › Flags and variables): main seals each typed value to
+ * every machine in `boxes`, then calls tool_options_set. No `value`: the saved one stays. The hub gets the boxes, never
+ * a value.
+ */
+export const ToolOptionsRequest = z.strictObject({
+  tool: z.string().min(1).max(40),
+  flags: z.string().max(FLAG_LINE_MAX),
+  variables: z.array(z.strictObject({ name: z.string().min(1).max(200), value: z.string().min(1).max(SECRET_MAX_BYTES).optional() })).max(VARIABLES_MAX),
+  boxes: Boxes,
+});
+export type ToolOptionsRequest = z.infer<typeof ToolOptionsRequest>;
+
+/**
  * A person's 1Password service account token (Settings › Account › 1Password): main seals it to every machine in
  * `boxes` and calls onepassword_set. The hub gets the boxes, never the value.
  */
@@ -567,6 +581,7 @@ export const REQUESTS = {
   [IPC.signInOpen]: z.tuple([z.string().min(1).max(200).nullable(), z.string().max(8192)]),
   [IPC.claudeAccountSubmit]: z.tuple([HubId, ClaudeAccountRequest]),
   [IPC.connectionSubmit]: z.tuple([HubId, ConnectionRequest]),
+  [IPC.toolOptionsSubmit]: z.tuple([HubId, ToolOptionsRequest]),
   [IPC.onePasswordSubmit]: z.tuple([HubId, OnePasswordRequest]),
   [IPC.vaultSave]: z.tuple([HubId, VaultSaveRequest]),
   [IPC.vaultReveal]: z.tuple([HubId, VaultRevealRequest]),

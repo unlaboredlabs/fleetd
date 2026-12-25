@@ -101,7 +101,8 @@ keeps running on it, and its row says so, as does one on a model no longer liste
 connected says that instead.
 
 Models from anywhere else, such as OpenRouter or a server of your own, come from an endpoint you add with its address and
-a key: see [Model endpoints](/docs/model-endpoints).
+a key: see [Model endpoints](/docs/model-endpoints). To start a coding tool with command-line flags or environment
+variables of your own, see [Flags and variables](/docs/flags-and-variables).
 
 ### One bot's own {#bot-models}
 

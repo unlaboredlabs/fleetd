@@ -4,6 +4,7 @@ import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { exec } from "../util.ts";
+import { proves, remade } from "./remade.ts";
 
 type Receipt = Map<string, string>;
 
@@ -94,9 +95,8 @@ async function fingerprint(root: string, paths: string[], ended: bigint): Promis
     const digest = await stamp(join(root, path), true).catch(() => undefined);
     const was = made.get(path)!;
     const now = await look(path);
-    if (!digest || !now || now.dev !== was.dev || now.ino !== was.ino || now.mode !== was.mode || now.size !== was.size || now.mtimeNs !== was.mtimeNs) return;
-    // Another worktree's install linking the same file of a shared package store changes its ctime, not its contents.
-    if (now.ctimeNs === was.ctimeNs || now.nlink !== was.nlink) files.set(path, digest);
+    // Any change shows in the ctime. So does another worktree linking a package's file, which can't be told from an edit.
+    if (digest && now && now.dev === was.dev && now.ino === was.ino && now.ctimeNs === was.ctimeNs) files.set(path, digest);
   }, BEHIND);
   return files;
 }
@@ -116,18 +116,27 @@ async function localPackageCopy(root: string, path: string): Promise<boolean> {
   return (await readFile(installed)).equals(await readFile(source));
 }
 
-/** `woken`: aborted once the worktree's agent goes on again. Nothing more is deleted from then, and it throws. */
-export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
+/**
+ * Whether the ignored files of the worktree at `root` hold it back, and those deleted from it when something does. Work
+ * is what neither setup's receipts nor, once its agent has `ended`, `remade` accounts for. `woken`: aborted once the
+ * worktree's agent goes on again. Nothing more is deleted from then, and it throws.
+ */
+export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal, ended = true): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
   await recording.get(root);
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
   const files = receipts(root);
+  // First, as it reads no file whole: hashing every package against its receipt takes seconds of disk.
+  const made = ended ? await remade(root, paths) : new Set<string>();
   const known = new Set<string>();
-  await batches(paths, async (path) => {
+  // A target goes on to the next reader only as fleetd left it, so its receipts are read either way.
+  await batches(paths.filter((path) => !made.has(path) || path.startsWith("target/")), async (path) => {
     const receipt = files.get(path);
     if (receipt && receipt === await stamp(join(root, path), receipt.startsWith("sha256:"))) known.add(path);
   });
+  const warm = paths.every((path) => !path.startsWith("target/") || known.has(path));
+  for (const path of made) known.add(path);
   const packages = paths.filter((path) => !known.has(path) && path.split("/").includes("node_modules"));
   for (const path of packages) {
     if (!await localPackageCopy(root, path).catch(() => false)) break;
@@ -139,15 +148,18 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
   if ((held || retained) && disposable.length && root === ownerPath && entry?.kind === "worktree" && storage && !storage.held(entry.owner)) {
     woken?.throwIfAborted();
     invalidate?.();
-    const files = disposable.map((path) => join(root, path));
-    for (let offset = 0; offset < files.length; offset += 64) {
-      const batch = files.slice(offset, offset + 64);
+    // A repository of its own goes only with the whole worktree.
+    const files = disposable.filter((path) => !path.endsWith("/")).map((path) => join(root, path));
+    const groups = [files.filter((file) => !proves(file)), files.filter(proves)];
+    let first = true;
+    for (const batch of groups.flatMap((group) => Array.from({ length: Math.ceil(group.length / 64) }, (_, index) => group.slice(index * 64, (index + 1) * 64)))) {
       const results = await Promise.allSettled(batch.map((file) => unlink(file)));
-      if (offset === 0) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      if (first) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      first = false;
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
       woken?.throwIfAborted();
     }
   }
-  return { held, warm: !unknown.some((path) => path.startsWith("target/")), paths: paths.map((path) => join(root, path)) };
+  return { held, warm, paths: paths.map((path) => join(root, path)) };
 }

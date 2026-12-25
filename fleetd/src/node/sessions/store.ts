@@ -30,10 +30,20 @@ const TURN_HISTORY = `json_extract(json, '$.status') IS NOT 'completed'
   OR json_extract(json, '$.joinedTo') IS NOT NULL OR json_extract(json, '$.supersededBy') IS NOT NULL
   OR json_array_length(json, '$.carriedRunIds') > 0 OR json_extract(json, '$.failure.class') = 'sandbox'`;
 
+/** The sessions a starting node has something to do for: a host or run of theirs may go on, or others share what they
+ * keep. Indexed, as reading every session a machine ever had takes minutes on a busy disk; a change here needs a new
+ * name for the index, or a node that has the old one can't use it. */
+const UNSETTLED = `json_extract(local, '$.pid') IS NOT NULL OR json_extract(local, '$.scratchOf') IS NOT NULL
+  OR json_extract(local, '$.legacyWaiting') IS NOT NULL OR json_array_length(local, '$.monitors') > 0
+  OR json_extract(summary, '$.activeRunId') IS NOT NULL OR json_extract(summary, '$.pendingPermission') IS NOT NULL`;
+/** Sessions read at once by `summaries`, so no other call waits long on it. */
+const SUMMARIES_BATCH = 32;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, summary TEXT NOT NULL, local TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS sessions_unsettled ON sessions (id) WHERE ${UNSETTLED};
 CREATE TABLE IF NOT EXISTS runs (
   session_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (session_id, id));
@@ -143,6 +153,9 @@ export type SessionLocal = {
   [more: string]: unknown;
 };
 
+/** Lets the event loop's waiting work (the link's frames and timers) go first. */
+export const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 export type SessionRow = { summary: SessionSummary; local: SessionLocal };
 
 /** The event's JSON as serde writes an internally tagged enum: its tag first, then its fields. */
@@ -153,6 +166,9 @@ export class NodeStore {
   /** The rid of the last gap span the outbox's drops added (0 when none): later drops raise its count while it's still
    * in the outbox and not sent yet. */
   #openGap = 0;
+  #closed = false;
+  /** The sessions changed since each `snapshot` under way began. */
+  readonly #readers = new Set<Set<string>>();
   constructor(
     path: string,
     readonly eventsKept = EVENTS_KEPT,
@@ -165,6 +181,7 @@ export class NodeStore {
   }
 
   close(): void {
+    this.#closed = true;
     this.db.close();
   }
 
@@ -203,6 +220,7 @@ export class NodeStore {
 
   /** Deletes the project's sessions and everything they hold, and their summaries from the machine stream. */
   forgetSessions(projectId: string): void {
+    if (this.#readers.size) this.#changed(this.db.query<{ id: string }, [string]>("SELECT id FROM sessions WHERE project_id = ?").all(projectId).map((r) => r.id));
     this.tx(() => {
       for (const table of ["runs", "messages", "items", "spans"])
         this.db.query(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)`).run(projectId);
@@ -227,16 +245,69 @@ export class NodeStore {
     return row ? { summary: JSON.parse(row.summary), local: JSON.parse(row.local) } : undefined;
   }
 
+  /** Every session at once: on a machine that ran thousands this holds the node up, so only for rare, small uses. */
   sessions(): SessionRow[] {
-    return this.db
-      .query<{ summary: string; local: string }, []>("SELECT summary, local FROM sessions ORDER BY rowid")
-      .all()
+    return this.#rows("SELECT summary, local FROM sessions ORDER BY rowid");
+  }
+
+  #rows(sql: string): SessionRow[] {
+    return this.db.query<{ summary: string; local: string }, []>(sql).all()
       .map((r) => ({ summary: JSON.parse(r.summary), local: JSON.parse(r.local) }));
+  }
+
+  /** The sessions a starting node has something to do for (`UNSETTLED`). */
+  unsettled(): SessionRow[] {
+    return this.#rows(`SELECT summary, local FROM sessions INDEXED BY sessions_unsettled WHERE ${UNSETTLED} ORDER BY rowid`);
+  }
+
+  #changed(ids: string[]): void {
+    for (const reader of this.#readers) for (const id of ids) reader.add(id);
+  }
+
+  sessionIds(): string[] {
+    return this.db.query<{ id: string }, []>("SELECT id FROM sessions").all().map((r) => r.id);
+  }
+
+  /** Every session's summary, a few read at a time with the node's other work let in between: one changed meanwhile is
+   * as it was when its turn came. Ends early once the store closes. */
+  async *summaries(): AsyncGenerator<SessionSummary> {
+    for (let after = 0; !this.#closed; await yieldTurn()) {
+      const rows = this.db
+        .query<{ rowid: number; summary: string }, [number, number]>("SELECT rowid, summary FROM sessions WHERE rowid > ? ORDER BY rowid LIMIT ?")
+        .all(after, SUMMARIES_BATCH);
+      for (const row of rows) yield JSON.parse(row.summary);
+      if (rows.length < SUMMARIES_BATCH) return;
+      after = rows.at(-1)!.rowid;
+    }
+  }
+
+  /** The projects and sessions as they are at event `seq`, read as `summaries` does. Undefined once the store closes or
+   * nobody has it `wanted` any more. */
+  async snapshot(wanted: () => boolean): Promise<{ seq: number; projects: ProjectInfo[]; sessions: SessionSummary[] } | undefined> {
+    const changed = new Set<string>();
+    this.#readers.add(changed);
+    try {
+      const sessions = new Map<string, SessionSummary>();
+      for await (const summary of this.summaries()) {
+        if (!wanted()) return undefined;
+        sessions.set(summary.sessionId, summary);
+      }
+      if (this.#closed || !wanted()) return undefined;
+      for (const id of changed) {
+        const row = this.session(id);
+        if (row) sessions.set(id, row.summary);
+        else sessions.delete(id);
+      }
+      return { seq: this.latestSeq(), projects: this.projects(), sessions: [...sessions.values()] };
+    } finally {
+      this.#readers.delete(changed);
+    }
   }
 
   /** Saves the session and the runs that changed in one transaction; with `announce`, appends its summary to the
    * machine stream and returns that frame. */
   commit(row: SessionRow, runs: RunInfo[], announce: boolean): MachineEventFrame | undefined {
+    this.#changed([row.summary.sessionId]);
     return this.tx(() => {
       this.db
         .query(

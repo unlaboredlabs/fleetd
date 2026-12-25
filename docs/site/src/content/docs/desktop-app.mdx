@@ -100,8 +100,9 @@ in with your own account (members connected only with a pairing code must sign i
 - **Seeing and stopping activity**: while a bot uses this computer, a quiet line appears in the app window and an item
   appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. Clicking
   **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
-  `cron`, `tmux`) outlives Stop. What a bot ran is recorded in the workspace's Activity only, on a self-hosted workspace
-  for 30 days.
+  `cron`, `tmux`) outlives Stop. So can a background program that has cut every tie to the command that started it:
+  Stop can't find that one, and the line goes away while it still runs. What a bot ran is recorded in the workspace's
+  Activity only, on a self-hosted workspace for 30 days.
 - **Separate from Machines**: this computer does not run agents or host screens and does not count as a
   [machine](/docs/machines). It works alongside a computer that already runs a workspace or is joined as a machine.
 
