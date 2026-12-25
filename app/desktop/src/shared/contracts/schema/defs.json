@@ -1868,6 +1868,12 @@
         "dismissed": {
           "type": "boolean"
         },
+        "dismissedSeq": {
+          "description": "Chat sequence when a person pressed Dismiss on this ask; absent when closed by the lead or a merge.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "end": {
           "maximum": 9007199254740991,
           "minimum": 0,

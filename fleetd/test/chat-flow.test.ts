@@ -81,7 +81,7 @@ test("the first request overtakes the hello: its answer clears the opening quest
   }
 });
 
-const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
+const askCard = (question: string, options = ["Lean", "Full"]) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options })}\n\`\`\``;
 
 test("a question the lead takes back closes with the message that says so: card, words, banner and dot, with no wake", async () => {
   const { call, hub, done } = withFlow();
@@ -168,7 +168,7 @@ test("dismissing an ask clears Needs you, persists without a human answer and wa
   done();
 });
 
-test("a dismissed Connect card is taken as not now and not posted again until the person brings it up", async () => {
+test("a dismissed ask card is taken as not now and not posted again until a person writes", async () => {
   const { call, hub, done } = withFlow();
   try {
     const wakes: { text?: string }[] = [];
@@ -182,6 +182,7 @@ test("a dismissed Connect card is taken as not now and not posted again until th
     // Post a GitHub repo card and dismiss it.
     const first = c.add(PROJECT, { author: "lead", text: `Can't reach it.\n\n${ghCard("acme/private", "To read acme/private")}`, createdMs: 1_000 }).message;
     expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: first.messageId, part: 1 })).toEqual({ ok: true });
+    expect(c.byId(first.messageId)?.parts?.[1]?.dismissedSeq).toBe(first.seq);
     expect(wakes[0]?.text).toContain("not now");
     expect(wakes[0]?.text).toMatch(/retry|post the same card again/i);
 
@@ -191,40 +192,86 @@ test("a dismissed Connect card is taken as not now and not posted again until th
     expect(repeat.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
     expect(chatState(hub, PROJECT).needsYou).toBe(false);
 
-    // Same on the streamed-message finish() path.
+    // Same on the streamed-message finish() path, while a different repo is still allowed right away.
     const streamed = c.add(PROJECT, { author: "lead", text: "", streaming: true, createdMs: 2_500 }).message;
     const finished = c.finish(streamed, `Still blocked.\n\n${ghCard("acme/private", "Allow acme/private")}`);
     expect(finished.text).toBe("Still blocked.");
     expect(finished.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
-    expect(chatState(hub, PROJECT).needsYou).toBe(false);
-
-    // An unrelated human message does not unlock the dismissed repo card, while a different repo is allowed.
-    c.add(PROJECT, { author: "human", text: "How is the other task going?", createdMs: 3_000 });
-    const stillBlocked = c.add(PROJECT, { author: "lead", text: `Still going.\n\n${ghCard("acme/private", "To read acme/private")}`, createdMs: 4_000 }).message;
-    expect(stillBlocked.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
-    const otherRepo = c.add(PROJECT, { author: "lead", text: ghCard("acme/other", "To read acme/other"), createdMs: 4_500 }).message;
+    const otherRepo = c.add(PROJECT, { author: "lead", text: ghCard("acme/other", "To read acme/other"), createdMs: 2_800 }).message;
     expect(otherRepo.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "github", repo: "acme/other" });
 
-    // Once the person brings the repo up again, the card can be posted again.
-    c.add(PROJECT, { author: "human", text: "Actually let's connect acme/private now", createdMs: 5_000 });
-    const reopened = c.add(PROJECT, { author: "lead", text: ghCard("acme/private", "To read acme/private"), createdMs: 6_000 }).message;
+    // Any later human message clears the dismissal, even without naming GitHub or the repo.
+    c.add(PROJECT, { author: "human", text: "ok I'm ready to connect the repo now, send the card again", createdMs: 3_000 });
+    const reopened = c.add(PROJECT, { author: "lead", text: ghCard("acme/private", "To read acme/private"), createdMs: 4_000 }).message;
     expect(reopened.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "github", repo: "acme/private" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
 
-    // Same for other Connect cards and plain asks.
-    const g1 = c.add(PROJECT, { author: "lead", text: googleCard("To send the email"), createdMs: 7_000 }).message;
+    // Same for Google: immediate repost is stripped; natural follow-up without "google" or a reply to the card both clear it.
+    const g1 = c.add(PROJECT, { author: "lead", text: googleCard("To send the email"), createdMs: 5_000 }).message;
     expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: g1.messageId, part: 0 })).toEqual({ ok: true });
-    const g2 = c.add(PROJECT, { author: "lead", text: `Okay.\n\n${googleCard("Connect Google to email")}`, createdMs: 8_000 }).message;
+    const g2 = c.add(PROJECT, { author: "lead", text: `Okay.\n\n${googleCard("Connect Google to email")}`, createdMs: 6_000 }).message;
     expect(g2.text).toBe("Okay.");
     expect(g2.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    c.add(PROJECT, { author: "human", text: "Check my inbox please", createdMs: 7_000 });
+    const g3 = c.add(PROJECT, { author: "lead", text: googleCard("To check your inbox"), createdMs: 8_000 }).message;
+    expect(g3.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "google" });
 
-    const a1 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?"), createdMs: 9_000 }).message;
+    // Dismissing an older Connect card (posted before an earlier human message) still blocks an immediate repost until a newer human message arrives.
+    c.add(PROJECT, { author: "human", text: "I'll check it myself for now", createdMs: 9_000 });
+    expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: g3.messageId, part: 0 })).toEqual({ ok: true });
+    const g4 = c.add(PROJECT, { author: "lead", text: `Sure.\n\n${googleCard("Connect Google")}`, createdMs: 10_000 }).message;
+    expect(g4.text).toBe("Sure.");
+    expect(g4.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    c.add(PROJECT, { author: "human", text: "ok let's do it", replyTo: { messageId: g3.messageId, part: 0 }, createdMs: 11_000 });
+    const g5 = c.add(PROJECT, { author: "lead", text: googleCard("Connect Google"), createdMs: 12_000 }).message;
+    expect(g5.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "google" });
+
+    // Plain asks: exact repost is stripped, updated options are allowed right away, and any later human message unlocks the original.
+    const a1 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?", ["Yes", "No"]), createdMs: 13_000 }).message;
     expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: a1.messageId, part: 0 })).toEqual({ ok: true });
-    const a2 = c.add(PROJECT, { author: "lead", text: `Checking again.\n\n${askCard("Ship to prod now?")}`, createdMs: 10_000 }).message;
+    const a2 = c.add(PROJECT, { author: "lead", text: `Checking again.\n\n${askCard("Ship to prod now?", ["Yes", "No"])}`, createdMs: 14_000 }).message;
     expect(a2.text).toBe("Checking again.");
     expect(a2.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
-    c.add(PROJECT, { author: "human", text: "What about shipping?", createdMs: 11_000 });
-    const a3 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?"), createdMs: 12_000 }).message;
-    expect(a3.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Ship to prod now?" });
+    const updatedOptions = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?", ["Staging first", "Prod", "Hold"]), createdMs: 14_500 }).message;
+    expect(updatedOptions.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Ship to prod now?", options: ["Staging first", "Prod", "Hold"] });
+    c.add(PROJECT, { author: "human", text: "What about shipping?", createdMs: 15_000 });
+    const a3 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?", ["Yes", "No"]), createdMs: 16_000 }).message;
+    expect(a3.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Ship to prod now?", options: ["Yes", "No"] });
+  } finally {
+    done();
+  }
+});
+
+test("asks closed by the lead ([closes]) or a merged PR are not blocked when asked again", () => {
+  const { hub, done } = withFlow();
+  try {
+    const c = chat(hub);
+    const googleCard = (question: string) =>
+      `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question })}\n\`\`\``;
+
+    // Lead takes back a plain ask with [closes mN] and reposts it with no human message in between.
+    const first = c.add(PROJECT, { author: "lead", text: askCard("Deploy to prod?"), createdMs: 1_000 }).message;
+    c.add(PROJECT, { author: "lead", text: `[closes ${first.messageId}] Hold on, let me check first.`, createdMs: 2_000 });
+    expect(c.byId(first.messageId)?.parts?.[0]).toMatchObject({ dismissed: true });
+    expect(c.byId(first.messageId)?.parts?.[0]?.dismissedSeq).toBeUndefined();
+    const repost = c.add(PROJECT, { author: "lead", text: askCard("Deploy to prod?"), createdMs: 3_000 }).message;
+    expect(repost.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Deploy to prod?" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+
+    // Same for a Connect card taken back with [closes mN].
+    const g1 = c.add(PROJECT, { author: "lead", text: googleCard("To send the email"), createdMs: 4_000 }).message;
+    c.add(PROJECT, { author: "lead", text: `[closes ${g1.messageId}] Let me verify first.`, createdMs: 5_000 });
+    const g2 = c.add(PROJECT, { author: "lead", text: googleCard("To send the email"), createdMs: 6_000 }).message;
+    expect(g2.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "google" });
+
+    // A merge question closed by mergeOver does not block asking the same question for a later PR.
+    const merge1 = c.add(PROJECT, { author: "lead", text: askCard("Merge it?"), createdMs: 7_000 }).message;
+    c.mergeOver(PROJECT, 12, "https://github.com/acme/web/pull/12");
+    expect(c.byId(merge1.messageId)?.parts?.[0]?.dismissed).toBe(true);
+    expect(c.byId(merge1.messageId)?.parts?.[0]?.dismissedSeq).toBeUndefined();
+    const merge2 = c.add(PROJECT, { author: "lead", text: askCard("Merge it?"), createdMs: 8_000 }).message;
+    expect(merge2.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Merge it?" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
   } finally {
     done();
   }

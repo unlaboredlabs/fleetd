@@ -336,35 +336,18 @@ export function nudgeWaiting(nudge: ChatNudge, now: number): boolean {
   return nudge.cleared === undefined && at !== undefined && now - at < CHAT_NUDGE_MS;
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+const normAsk = (s: string): string => s.trim().replace(/\s+/gu, " ").toLowerCase();
 
 function askKey(block: AskBlock): string {
   const connect = connectAsk(block);
   if (connect !== undefined) return `connect:${connect.connect}:${connect.repo?.toLowerCase() ?? ""}`;
-  return `ask:${block.question.trim().replace(/\s+/gu, " ").toLowerCase()}`;
-}
-
-function mentionsAsk(text: string, block: AskBlock): boolean {
-  const connect = connectAsk(block);
-  if (connect === undefined) return true;
-  if (connect.connect === "github") {
-    if (connect.repo !== undefined) {
-      const repo = connect.repo.toLowerCase();
-      const slug = repo.includes("/") ? repo.slice(repo.indexOf("/") + 1) : repo;
-      if (text.toLowerCase().includes(repo)) return true;
-      if (slug.length >= 2 && new RegExp(`\\b${escapeRe(slug)}\\b`, "iu").test(text)) return true;
-    }
-    return /\bgithub\b/iu.test(text);
-  }
-  if (connect.connect === "google") return /\b(?:google|gmail|calendar|drive|docs|sheets)\b/iu.test(text);
-  if (connect.connect === "notion") return /\bnotion\b/iu.test(text);
-  if (connect.connect === "paper") return /\bpaper\b/iu.test(text);
-  return true;
+  const options = (block.options ?? []).map(normAsk).join("\0");
+  return `ask:${normAsk(block.question)}\0${options}`;
 }
 
 /**
- * Drops any `ask` card from a new lead message when the same card was dismissed earlier in `history` and the person
- * hasn't brought it up since: Dismiss means "not now", so the lead doesn't post the card again.
+ * Drops any `ask` card from a new lead message when a person pressed Dismiss on the same card earlier in `history` and
+ * nobody has written since: Dismiss means "not now", so the lead doesn't immediately post the card again.
  */
 export function stripDismissedAsks(
   text: string,
@@ -372,18 +355,16 @@ export function stripDismissedAsks(
   history: readonly ChatMessage[],
 ): { text: string; parts: ChatPart[] | undefined } {
   if (!parts?.some((p) => p.block?.kind === "ask")) return { text, parts };
-  const dismissed = new Map<string, AskBlock>();
+  let lastHumanSeq = 0;
   for (const m of history) {
-    if (m.history !== undefined) continue;
-    if (m.author === "lead" && m.state === "final") {
-      for (const p of m.parts ?? []) {
-        if (p.block?.kind === "ask" && p.dismissed === true && p.connected !== true) {
-          dismissed.set(askKey(p.block), p.block);
-        }
-      }
-    } else if (m.author === "human") {
-      for (const [k, block] of dismissed) {
-        if (mentionsAsk(m.text, block)) dismissed.delete(k);
+    if (m.history === undefined && m.author === "human" && m.seq > lastHumanSeq) lastHumanSeq = m.seq;
+  }
+  const dismissed = new Set<string>();
+  for (const m of history) {
+    if (m.history !== undefined || m.author !== "lead" || m.state !== "final") continue;
+    for (const p of m.parts ?? []) {
+      if (p.block?.kind === "ask" && p.dismissed === true && p.connected !== true && p.dismissedSeq !== undefined && p.dismissedSeq >= lastHumanSeq) {
+        dismissed.add(askKey(p.block));
       }
     }
   }

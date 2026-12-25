@@ -1721,10 +1721,15 @@ export class Chat {
     // An offered Connect card shows its button however much was written since.
     const card = own && offersConnect(own) ? own : waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId)?.parts?.[part];
     if (card?.block?.kind !== "ask" || card.dismissed) return false;
+    const latest =
+      this.db.conn
+        .query<{ seq: number }, [string, string]>("SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2")
+        .get(projectRef.machineId, projectRef.projectId)?.seq ?? 0;
     const changed = this.update(messageId, (current) => {
       const target = current.parts?.[part];
       if (target?.block?.kind !== "ask" || target.dismissed) return false;
       target.dismissed = true;
+      target.dismissedSeq = Math.max(current.seq, latest);
       current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
       return true;
     });
