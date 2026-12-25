@@ -176,7 +176,7 @@ pub fn actions(s: &State, item: &Item) -> Vec<Action> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if has(&Place::Tab(at.bot.clone(), Tab::Shipping)) {
+    if has(&Place::Tab(at.bot.clone(), Tab::Shipping)) && !simple(s, &at.bot) {
         out.push(Action {
             title: "Pull requests in this bot",
             run: there(at.clone(), |s, bot, tx| {
@@ -357,11 +357,18 @@ fn commands(s: &State, out: &mut Vec<Item>) {
     }
 }
 
+/// Its panel is one page: what is at work, pull requests, the plan and the history are no places of their own there.
+fn simple(s: &State, bot: &BotId) -> bool {
+    s.bots.iter().any(|b| b.id == *bot && b.simple)
+}
+
 fn places(s: &State, out: &mut Vec<Item>) {
     let here = s.open.as_ref().filter(|_| s.screen == Screen::Chat);
     if let Some(bot) = here {
+        let simple = simple(s, bot);
         let tabs = TABS
             .iter()
+            .filter(|t| !simple || matches!(t.1, Tab::Artifacts | Tab::Pinned))
             .filter(|t| t.4.is_empty() || s.features.iter().any(|f| f == t.4));
         for (id, tab, title, detail, _, also) in tabs {
             let place = Place::Tab(bot.clone(), *tab);

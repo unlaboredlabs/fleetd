@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use link::calls::find::Ask;
 use rune::{
-    Color, ColorSpan, Cx, El, IntoPressHandler, Key, KeyEvent, PointerPress, TextEdit, Tx, col, el,
-    row, text, text_input,
+    Color, ColorSpan, Cx, El, GrowthSpec, IntoPressHandler, Key, KeyEvent, PointerPress, TextEdit,
+    Tx, col, el, row, text, text_input,
 };
 
 use self::items::{Action, At, Item};
@@ -349,10 +349,7 @@ fn typed_in(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.palette.picked = None;
-    let found = Found::new(s);
-    if let Some(first) = found.item(0) {
-        tx.scroll_into_view(format!("{}.label", key(&first.id)));
-    }
+    tx.scroll_to_y(LIST, 0.0);
 }
 
 /// The field's own keys, before it writes them.
@@ -421,7 +418,8 @@ fn search(s: &State, cx: &mut Cx<State>) -> El {
             let item = found.item(found.at);
             let more = item.is_some_and(|i| !items::actions(s, i).is_empty());
             let typed = s.palette.typed.text.trim();
-            (results(t, &found, typed), item.map(|i| key(&i.id)), more)
+            let picked = item.map(|i| key(&i.id));
+            (vec![results(t, found, typed)], picked, more)
         }
     };
     if let Some(picked) = picked {
@@ -486,35 +484,62 @@ fn nothing(t: &'static Theme, says: &'static str) -> El {
     says.mx(12.0).my(12.0)
 }
 
-fn results(t: &'static Theme, found: &Found, typed: &str) -> Vec<El> {
-    let mut out = Vec::new();
+/// The rows, of which only those in sight are built: a key press costs the same whatever it finds.
+fn results(t: &'static Theme, found: Found, typed: &str) -> El {
     if found.rows.is_empty() {
-        out.push(nothing(t, "Nothing matches."));
+        return nothing(t, "Nothing matches.");
     }
+    let found = Rc::new(found);
+    // The words above a group are a row of their own.
+    let mut lines = Vec::new();
     for at in 0..found.rows.len() {
-        let Some(item) = found.item(at) else { continue };
         if let Some(label) = found.label(at) {
-            out.push(heading(t, key(&item.id), label, at == 0));
+            lines.push((at, Some(label)));
         }
-        let lit = if item.id == items::WORDS { "" } else { typed };
-        let (over, id, act) = (item.id.clone(), item.id.clone(), item.run.clone());
-        let mut line = line(t, key(&item.id), &item.title, lit, at == found.at)
-            .on_pointer_move(move |s: &mut State, _: PointerPress| {
-                if s.palette.picked.as_ref() != Some(&over) {
-                    s.palette.picked = Some(over.clone());
-                }
-            })
-            .on_press(move |s: &mut State, tx: &mut Tx| run(s, &id, &act, tx));
-        if !item.detail.is_empty() {
-            let detail = text(item.detail.clone()).font(theme::sm()).color(t.quiet);
-            line = line.child(detail.truncate().grow(1.0).w(0.0).min_w(72.0));
-        }
-        if let Some(keys) = item.command.and_then(shown) {
-            line = line.child(el().grow(1.0)).child(kit::keycap(t, &keys));
-        }
-        out.push(line);
+        lines.push((at, None));
     }
-    out
+    let named = |at: usize| found.item(at).map(|i| (&i.id, &i.title, &i.detail));
+    let version = lines.iter().map(|&(at, label)| (named(at), label));
+    let version = (typed, found.at, t.dark, version.collect::<Vec<_>>());
+    let (all, here) = (found.clone(), lines.clone());
+    let id = move |i: usize| {
+        let (at, label) = here[i];
+        let key = all.item(at).map(|i| key(&i.id)).unwrap_or_default();
+        if label.is_some() { key + ".label" } else { key }
+    };
+    let typed = typed.to_string();
+    let (all, here) = (found.clone(), lines.clone());
+    let build = move |_: &State, i: usize| match (all.item(here[i].0), here[i].1) {
+        (Some(item), Some(label)) => heading(t, key(&item.id), label, i == 0),
+        (Some(item), None) => result(t, item, &typed, here[i].0 == all.at),
+        _ => el(),
+    };
+    col()
+        .key("palette.rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(lines.len(), 36.0, move |_, i| id(i).into(), build)
+        .virtual_rows_version(version)
+}
+
+fn result(t: &'static Theme, item: &Item, typed: &str, picked: bool) -> El {
+    let lit = if item.id == items::WORDS { "" } else { typed };
+    let (over, id, act) = (item.id.clone(), item.id.clone(), item.run.clone());
+    let mut line = line(t, key(&item.id), &item.title, lit, picked)
+        .on_pointer_move(move |s: &mut State, _: PointerPress| {
+            if s.palette.picked.as_ref() != Some(&over) {
+                s.palette.picked = Some(over.clone());
+            }
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| run(s, &id, &act, tx));
+    if !item.detail.is_empty() {
+        let detail = text(item.detail.clone()).font(theme::sm()).color(t.quiet);
+        line = line.child(detail.truncate().grow(1.0).w(0.0).min_w(72.0));
+    }
+    if let Some(keys) = item.command.and_then(shown) {
+        line = line.child(el().grow(1.0)).child(kit::keycap(t, &keys));
+    }
+    line
 }
 
 /// A row's further actions, and the key of the picked one.

@@ -406,13 +406,17 @@ fn page(answer: Result<Json<'_>, CallError>) -> Result<Page, Trouble> {
         message: "The workspace answered in a way this version can’t read.".into(),
         fix: Some("Check for updates.".into()),
     })?;
-    Ok(Page {
+    Ok(hits(out))
+}
+
+pub fn hits(out: HitsOut) -> Page {
+    Page {
         hits: out.hits.into_iter().map(Hit::from).collect(),
         more: out.more,
         count: out.count,
         count_more: out.count_more,
         indexing: out.indexing,
-    })
+    }
 }
 
 /// The hub's calls made here; tests/schema.rs knows them.
