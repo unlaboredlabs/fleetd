@@ -10,6 +10,7 @@ import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
+import { picks } from "../src/hub/projects/picks.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -30,6 +31,7 @@ function withLead() {
   cleanups.push(t.done);
   const launches: string[] = [];
   const sends: string[] = [];
+  const systems: string[] = [];
   t.hub.area(
     "write_queue",
     (h) =>
@@ -44,8 +46,9 @@ function withLead() {
   );
   start(t.hub);
   Object.assign(leadWiring(t.hub).ports, {
-    launch: async (_m: string, input: { prompt: string }) => {
+    launch: async (_m: string, input: { prompt: string; systemPrompt: string }) => {
       launches.push(input.prompt);
+      systems.push(input.systemPrompt);
       return `lead-${launches.length}`;
     },
   });
@@ -80,7 +83,7 @@ function withLead() {
       .events.filter((e) => e.type === "chat.activity")
       .map((e) => (e.data as { label: string }).label);
   const lines = () => chat(t.hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system").map((m) => m.text);
-  return { ...t, launches, sends, call, idle, say, server, sessionHas, lines, activities };
+  return { ...t, launches, systems, sends, call, idle, say, server, sessionHas, lines, activities };
 }
 
 test("a connection turned off or removed while the lead is idle leaves its next session", async () => {
@@ -248,4 +251,63 @@ test("a change of Ask me before it acts restarts no lead without a connection", 
     }
     expect([i, t.sends.length]).toEqual([i, 4]);
   }
+});
+
+const PIN = { model: "claude-sonnet-5-5", reasoning: "high" } as const;
+const TOLD = "A person pinned this bot's agents to Sonnet 5.5, high reasoning: leave `model` and `reasoning` out of `spawn_agent`, and name another only when the person asks for it.";
+const AUTO = "This bot's agents are on Auto";
+
+test("a model set for a bot's agents after its lead started reaches the lead at its next turn, in a fresh session that keeps its chat", async () => {
+  const t = withLead();
+  await t.say("the first thing I said");
+  expect(t.systems[0]).toContain(AUTO);
+
+  // Set while the lead sleeps: its session was told it picks each agent's model, so its next turn is one told of the pin.
+  t.idle();
+  picks(t.hub).set(PROJECT, "agents", PIN);
+  await t.say("start an agent on it");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 0]);
+  expect(t.systems[1]).toContain(TOLD);
+  expect(t.systems[1]).not.toContain(AUTO);
+  expect(t.launches[1]).toContain("the first thing I said");
+
+  // The same model again, or another for the workspace that this bot's own pick wins over: the session stays.
+  t.idle();
+  picks(t.hub).set(PROJECT, "agents", PIN);
+  picks(t.hub).set(undefined, "agents", { model: "claude-opus-5-5", reasoning: "high" });
+  await t.say("and again");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 1]);
+
+  // Back to Auto: the lead picks again.
+  t.idle();
+  picks(t.hub).set(PROJECT, "agents", { auto: true });
+  await t.say("you pick now");
+  expect([t.launches.length, t.sends.length]).toEqual([3, 1]);
+  expect(t.systems[2]).toContain(AUTO);
+  // No connection was added: nothing says one was.
+  expect(t.activities().filter((label) => label.startsWith("Connected"))).toEqual([]);
+});
+
+test("a workspace's model for agents, set after a lead started, reaches a bot that follows it the same way", async () => {
+  const t = withLead();
+  await t.say("hello");
+  t.idle();
+  picks(t.hub).set(undefined, "agents", PIN);
+  await t.say("start an agent");
+  expect(t.launches.length).toBe(2);
+  expect(t.systems[1]).toContain(TOLD);
+});
+
+test("the lead of a bot with no repo on a one-lead machine is told of its agents' model when a person set one, and nothing on Auto", async () => {
+  const t = withLead();
+  Object.assign(leadWiring(t.hub).ports, { oneLeadMode: () => true });
+  await t.say("hello");
+  expect(t.systems[0]).not.toContain(AUTO);
+  expect(t.systems[0]).not.toContain("pinned this bot's agents");
+  t.idle();
+  picks(t.hub).set(PROJECT, "agents", PIN);
+  await t.say("start an agent");
+  expect(t.launches.length).toBe(2);
+  expect(t.systems[1]).toContain(TOLD);
+  expect(t.systems[1]).not.toContain("Available review choices");
 });
