@@ -44,6 +44,12 @@ export const SAVE_MS = 20 * 60_000;
  * seconds apart it was). */
 export const STARTING_POLL_MS = 250;
 export const STARTING_MS = 20_000;
+/** boat's refusals of the supplier-only inbound setting alone, by their codes (docs.boat.dev/network-policy/reference.md,
+ * read 2026-12-25): the key lacks `network.write` (403), the plan has no network controls (403 `plan_required`, never
+ * a size's `machine_class_plan_required`), no host can hold a policy now (409), or the organization sets it (403). */
+export const INBOUND_REFUSALS = /(?<![a-z_])(api_key_action_forbidden|plan_required|network_policy_unsupported|network_policy_managed)(?![a-z_])/;
+/** How long after boat refused the supplier-only inbound setting boxes are made without asking for it again. */
+export const INBOUND_AGAIN_MS = 10 * 60_000;
 /** A template build's first step: only Ubuntu's own apt sources stay (noble's ubuntu.sources), and a change of their
  * release info (an Ubuntu point release) is taken rather than failing `apt-get update`. A file apt fails to fetch
  * (a 503 from snapshot.ubuntu.com) is tried again more often, and the image's command-not-found indexes, which no
@@ -88,28 +94,39 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
     }
   }
 
-  /** Whether boat took the supplier-only inbound setting for this account: false once it refused it (a key without
-   * `network.write`, or no host that can hold a policy now), and every box after is made with the open one. */
-  let closedInbound = true;
+  /** When boat last refused the supplier-only inbound setting, and by which code: boxes are made with the open one
+   * for INBOUND_AGAIN_MS after it, then the setting is asked for again. */
+  let refused: { at: number; code: string } | undefined;
 
   /**
    * A box, made with boat's supplier-only inbound setting (`inbound: boat-only`), so code in a box can't publish a port
    * to the internet around fleetd's signed-in share links (launch sweep, computers S2); fleetd's own link and share
-   * links go through `POST /host`, which that setting keeps. An account whose key may not set it, or a moment no host
-   * can hold it, gets an open box rather than none, said once in the log.
+   * links go through `POST /host`, which that setting keeps. An account that may not set it (a key without boat's
+   * `network.write` action, a plan without its network controls, an organization that sets the policy itself), or a
+   * moment no host can hold it, gets an open box rather than none: boat's refusal of the setting (INBOUND_REFUSALS)
+   * is followed by the same create without it, and only when that one is taken are later boxes made open too, said
+   * once in the log per code. Any other refusal of a create is the create's own and is thrown as it is. The setting
+   * is asked for again after INBOUND_AGAIN_MS, so a key or a plan changed since is used with no restart; the log says
+   * when boat takes it again.
    */
   async function createBox(body: Record<string, unknown>, key: string, signal?: AbortSignal): Promise<any> {
-    if (!closedInbound) return create(body, key, signal);
+    if (refused && now() - refused.at < INBOUND_AGAIN_MS) return create(body, key, signal);
+    let made: any;
     try {
-      return await create({ ...body, network: { inbound: "boat-only" } }, key, signal);
+      made = await create({ ...body, network: { inbound: "boat-only" } }, key, signal);
     } catch (e) {
       const said = e instanceof ProviderError ? `${e.code ?? ""} ${e.said ?? ""}` : "";
-      if (!/api_key_action_forbidden|network_policy_unsupported|network_policy_managed/.test(said)) throw e;
-      closedInbound = false;
-      console.warn(`${new Date().toISOString()} WARN ${NAME} refused the supplier-only inbound setting, so boxes are made open to inbound connections: ${said.trim().slice(0, 200)}`);
+      const code = INBOUND_REFUSALS.exec(said)?.[0];
+      if (!code) throw e;
       // Another key: boat keeps a key's first answer, and this body differs from that one's.
-      return create(body, `${key}-o`.slice(0, 63), signal);
+      made = await create(body, `${key}-o`.slice(0, 63), signal);
+      if (refused?.code !== code) console.warn(`${new Date().toISOString()} WARN ${NAME} refused the supplier-only inbound setting, so boxes are made open to inbound connections: ${said.trim().slice(0, 200)}`);
+      refused = { at: now(), code };
+      return made;
     }
+    if (refused) console.info(`${new Date().toISOString()} INFO ${NAME} take the supplier-only inbound setting again: boxes are made closed to inbound connections`);
+    refused = undefined;
+    return made;
   }
 
   /** boat's answer to a create: the box, and the addresses of the ports asked for (`hostedPorts`). */

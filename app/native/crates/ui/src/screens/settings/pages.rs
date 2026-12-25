@@ -140,6 +140,7 @@ impl Entry {
     const fn finds(self, finds: &'static [Find]) -> Self {
         Self { finds, ..self }
     }
+    #[allow(dead_code, reason = "every page is written now; the next new one starts with it")]
     const fn unwritten(self) -> Self {
         Self {
             to_come: true,
@@ -280,12 +281,10 @@ pub static PAGES: [Entry; 24] = [
         .finds(&[
             find("hub.invite", "Invite someone", &["team", "join", "link", "add person"]),
             find("hub.invites", "Waiting to join", &["open", "pending", "revoke"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::SignIn, "Sign-in", At::Under(Page::People), cloud_admin, admin::signin)
         .about("People: how people sign in to the workspace")
-        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"])
-        .unwritten(),
+        .also(&["sign in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
     page(Page::Hosts, "Connections", At::Index(Section::Workspace), admin, connections::hosts)
         .about("The workspace's GitHub App, and the apps and servers bots reach")
         .also(&["github", "github app", "repositories", "repos", "install"])
@@ -314,12 +313,10 @@ pub static PAGES: [Entry; 24] = [
         .unwritten(),
     page(Page::Browser, "Route browser traffic", At::Under(Page::Machines), cloud_admin, admin::browser)
         .about("Machines: your agents' browser traffic through one of your computers or your own proxy")
-        .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"])
-        .unwritten(),
+        .also(&["browser address", "ip", "ip address", "home ip", "proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),
     page(Page::Share, "Share links", At::Under(Page::Machines), admin, admin::share)
         .about("Machines: dev servers shared as links, and stopping them")
-        .also(&["preview", "dev server", "port", "link", "phone", "tunnel", "expose"])
-        .unwritten(),
+        .also(&["preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
     page(Page::Vault, "Vault", At::Index(Section::Workspace), with_vault, vault::page)
         .about("The workspace's logins, cards and addresses that agents fill")
         .also(&["workspace vault", "team vault", "passwords", "logins", "cards", "credit card", "shared login", "addresses", "activity", "set aside", "secrets"])
@@ -330,9 +327,8 @@ pub static PAGES: [Entry; 24] = [
         .unwritten(),
     page(Page::Usage, "Usage", At::Index(Section::Administration), admin, admin::usage)
         .about("Time and spend by person and bot")
-        .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"])
-        .unwritten(),
-    page(Page::Billing, "Billing", At::Index(Section::Administration), cloud_admin, admin::billing)
+        .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
+    page(Page::Billing, "Billing", At::Index(Section::Administration), admin::sells, admin::billing)
         .about("The plan, credits, spend cap and invoices")
         .also(&["payment", "pay", "stripe", "invoice", "card", "subscription"])
         .finds(&[
@@ -343,15 +339,13 @@ pub static PAGES: [Entry; 24] = [
             find("hub.billing.cap", "Spend cap", &["budget", "monthly"]),
             find("hub.billing.warnings", "Spend warnings", &["alert", "email", "50%", "80%", "low credits", "notify"]),
             find("hub.billing.limits", "Spend limits", &["per member", "per person", "per bot", "budget"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Audit, "Audit log", At::Index(Section::Administration), admin, admin::audit)
         .about("Who did what in the workspace")
         .also(&["history", "who did", "security", "compliance", "export", "csv", "activity"])
         .finds(&[
             find("audit.approved", "Ran without asking", &["checker", "log", "auto-approved", "yolo", "never ask", "history"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Bot, "General", At::Bot, has_bot, bots::bot)
         .also(&["bot settings"])
         .finds(&[
@@ -401,7 +395,7 @@ pub static PAGES: [Entry; 24] = [
             find("projects.mcp", "Bot connections", &["what this bot uses", "this bot's connections"]),
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
-            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(cloud),
+            find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(admin::sells),
         ])
         .unwritten(),
 ];
