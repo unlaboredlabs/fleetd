@@ -3,6 +3,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import type { Write } from "../../src/node/sessions/disk-ops.ts";
+import type { DiskReply, DiskRequest } from "../../src/node/sessions/disk-worker.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { ending, settle } from "../../src/node/sessions/state.ts";
 import type { RunInfo, SessionSummary, ThreadItem } from "../../src/node/sessions/types.ts";
@@ -24,6 +26,33 @@ test("new node databases support incremental space reclamation", async () => {
     file.close();
   } finally {
     await store.close();
+    home.done();
+  }
+});
+
+test("both threads ask a Mac's disk to keep what it was given, not just to take it", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  const threads: Worker[] = [];
+  const say = (worker: Worker, message: DiskRequest) =>
+    new Promise<DiskReply>((resolve) => {
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.postMessage(message);
+    });
+  try {
+    for (const writes of [true, false]) {
+      const thread = new Worker(new URL("../../src/node/sessions/disk-worker.ts", import.meta.url).href);
+      threads.push(thread);
+      expect(await say(thread, { open: path, writes })).toEqual({ opened: true });
+      const batch: Write[] = [["CREATE TABLE IF NOT EXISTS asked (said)", []], ["INSERT INTO asked SELECT fullfsync FROM pragma_fullfsync", []]];
+      expect(await say(thread, { seq: 1, batch })).toEqual({ stored: 1 });
+    }
+    for (const thread of threads) await say(thread, { close: true });
+    const file = new Database(path, { readonly: true });
+    expect(file.query("SELECT said FROM asked").values()).toEqual([[1], [1]]);
+    file.close();
+  } finally {
+    for (const thread of threads) thread.terminate();
     home.done();
   }
 });
@@ -102,6 +131,38 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     expect(store.newestItems("s1", 10)[0].map((i) => i.id)).toEqual(["new0", "new1", "new2"]);
     expect(store.item("s2", "i0")).toBeDefined();
     expect(store.message("s1", "m1")).toBeDefined();
+  } finally {
+    await store.close();
+    home.done();
+  }
+});
+
+test("the newest events are kept by count, those from before a restart among them", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  let store = await NodeStore.open(path, 20);
+  const say = (from: number, to: number) => {
+    const seqs: number[] = [];
+    for (let i = from; i <= to; i++) seqs.push(store.appendEvent({ type: "project_removed", projectId: `p${i}` }).seq);
+    return seqs;
+  };
+  const told = async (after: number) => (await store.eventsAfter(after))?.map(({ event }) => (event as { projectId: string }).projectId);
+  try {
+    const seqs = say(1, 14);
+    for (const from of [15, 19]) {
+      await store.close();
+      store = await NodeStore.open(path, 20);
+      seqs.push(...say(from, from + 3));
+    }
+    expect(await told(seqs[4]!)).toEqual(Array.from({ length: 17 }, (_, i) => `p${i + 6}`));
+    seqs.push(...say(23, 60));
+    expect(await told(seqs[4]!)).toBeUndefined();
+    expect(await told(seqs[39]!)).toEqual(Array.from({ length: 20 }, (_, i) => `p${i + 41}`));
+    await store.close();
+    const file = new Database(path, { readonly: true });
+    file.run("PRAGMA busy_timeout = 5000");
+    expect(file.query("SELECT COUNT(*) FROM machine_events").values()[0]![0]).toBeLessThanOrEqual(22);
+    file.close();
   } finally {
     await store.close();
     home.done();

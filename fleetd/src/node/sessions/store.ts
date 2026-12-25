@@ -21,6 +21,9 @@ import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole
 
 /** How many machine events are kept for `subscribe{after}`; an older cursor gets a snapshot. */
 export const EVENTS_KEPT = 10_000;
+/** How far a node's first event is numbered past the newest in the file: more than a computer that loses its power can
+ * lose of what was told since the disk last had all, so no number is ever given to two events. */
+const SEQ_GAP = 1_000_000;
 export { SPANS_KEPT, SPANS_KEPT_MS } from "./disk-ops.ts";
 
 /** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; its
@@ -150,6 +153,8 @@ export class NodeStore {
   readonly #log: Write[] = [];
   /** The newest machine event's seq. */
   #seq = 0;
+  /** That as the store was opened. */
+  #openedSeq = 0;
   #closed = false;
   /** The sessions only the file has; while `#listing`, those found so far. */
   readonly #away = new Set<string>();
@@ -184,7 +189,7 @@ export class NodeStore {
       // A message or step has the same row number here as in the file.
       for (const table of ["messages", "items"] as const) store.db.run("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [table, seqs[table]]);
     })();
-    store.#seq = seqs.machine_events;
+    store.#seq = store.#openedSeq = seqs.machine_events;
     for (const kept of unsettled) store.#take(kept.row[0], kept);
     store.#listing = store.#list().finally(() => {
       store.#listing = undefined;
@@ -364,11 +369,12 @@ export class NodeStore {
 
   #append(event: MachineEvent): MachineEventFrame {
     const at = new Date().toISOString();
-    const seq = ++this.#seq;
-    this.#keep(
-      ["INSERT INTO machine_events (seq, at, json) VALUES (?, ?, ?)", [seq, at, eventJson(event)]],
-      ["DELETE FROM machine_events WHERE seq <= ?", [Math.max(0, seq - this.eventsKept)]],
-    );
+    this.#seq += this.#seq && this.#seq === this.#openedSeq ? SEQ_GAP : 1;
+    const seq = this.#seq;
+    this.#keep(["INSERT INTO machine_events (seq, at, json) VALUES (?, ?, ?)", [seq, at, eventJson(event)]]);
+    // By count, as the numbers have gaps; now and then, as counting goes through all of them.
+    if (seq % Math.ceil(this.eventsKept / 10) === 0)
+      this.#keep(["DELETE FROM machine_events WHERE seq <= (SELECT seq FROM machine_events ORDER BY seq DESC LIMIT 1 OFFSET ?)", [this.eventsKept]]);
     return { seq, at, event };
   }
 
@@ -675,7 +681,8 @@ export class NodeStore {
     return this.disk.read("steerEventsAfter", after);
   }
 
-  /** The events after `after`, or undefined when some are no longer kept (or `after` is from another database). */
+  /** The events after `after`, or undefined when some are no longer kept, or `after` is from another database or was lost
+   * with the computer's power. */
   async eventsAfter(after: number): Promise<MachineEventFrame[] | undefined> {
     if (after > this.#seq) return undefined;
     if (after === this.#seq) return [];

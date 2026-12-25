@@ -97,7 +97,7 @@ function kept(db: Database, id: string): Kept | undefined {
   };
 }
 
-const seqOf = (db: Database, table: string) => db.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(table)?.seq ?? 0;
+export const seqOf = (db: Database, table: string) => db.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(table)?.seq ?? 0;
 
 function row(db: Database, table: "messages" | "items", sessionId: string, id: string): Row | undefined {
   const row = db.query<{ rid: number; json: string }, [string, string]>(`SELECT rid, json FROM ${table} WHERE session_id = ? AND id = ?`).get(sessionId, id);
@@ -162,10 +162,10 @@ export const reads = {
     const at = entries.findIndex(([, e]) => e.kind !== "message" && e.id === focus.id);
     return [entries.map(([, e]) => e), at < 0 ? undefined : at];
   },
-  /** The events after `after`, or undefined when some are no longer kept. */
+  /** The events after `after`; undefined when neither it nor the next is there: some are no longer kept, or it was lost
+   * with the computer's power, with others a subscriber was told. */
   eventsAfter(db: Database, after: number): MachineEventFrame[] | undefined {
-    const oldest = db.query<{ m: number | null }, []>("SELECT MIN(seq) AS m FROM machine_events").get()?.m ?? null;
-    if (after < seqOf(db, "machine_events") && (oldest === null || oldest > after + 1)) return undefined;
+    if (!db.query("SELECT 1 FROM machine_events WHERE seq IN (?, ?)").get(after, after + 1)) return undefined;
     return db.query<EventRow, [number]>("SELECT seq, at, json FROM machine_events WHERE seq > ? ORDER BY seq").all(after).map(event);
   },
   /** The steer receipts stored past `after` that are still kept, oldest first. */
