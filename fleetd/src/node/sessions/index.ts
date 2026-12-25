@@ -723,7 +723,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
-  /** Sessions whose skills folder is being written again for a message, until it is (`#deliver`). */
+  /** Sessions whose skills folder is being written again for a message, until it is and each call that came meanwhile has
+   * had its turn (`#call`). */
   #skillsUnder = new Map<string, Promise<void>>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
@@ -1493,6 +1494,17 @@ export class SessionService {
       }
     }
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
+    // The agent reads the skills that come with a message, so it is taken once they are there. It is recorded only then:
+    // one a stopping node hasn't recorded, the hub sends the next. Every call for the session keeps its place after it.
+    if (call.op === "send" && c.skills) this.#refreshSkills(c.sessionId, c.skills);
+    const held = call.op === "launch" ? c.workspace.fromSession : c.sessionId;
+    const skillsUnder = this.#skillsUnder.get(held);
+    if (skillsUnder) {
+      // The next one's turn comes once this one is under way, as when each comes in a frame of its own.
+      this.#holdCalls(held, skillsUnder.then(() => new Promise((next) => setImmediate(next))));
+      await skillsUnder;
+      if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    }
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
     switch (call.op) {
       case "project_upsert":
@@ -1541,7 +1553,6 @@ export class SessionService {
         return this.#launchOnce(c as unknown as SessionLaunch);
       case "send": {
         if (c.mcp) this.#refreshMcp(c.sessionId, c.mcp);
-        if (c.skills) this.#refreshSkills(c.sessionId, c.skills);
         // The hub's word on where its claude starts, if none runs: a live one, or a box still there, stays where it is
         // (and the hub, told so by `places`, counts it there).
         if (c.place !== undefined && this.store.session(c.sessionId) && !this.#live.has(c.sessionId) && !hasBox(c.sessionId))
@@ -1980,17 +1991,20 @@ export class SessionService {
   }
 
   /** The hub's skills for a session changed: kept for its next start, and its skills folder written again now, so a
-   * running session reads a new one there (FLEETD_SKILLS_DIR) before its next start lists it. The run is recorded
-   * meanwhile, so messages keep their order and a stop finds it. */
+   * running session reads a new one there (FLEETD_SKILLS_DIR) before its next start lists it. */
   #refreshSkills(id: string, bundles: SkillBundle[]): void {
     const row = this.store.session(id);
     if (!row) return;
     const dir = join(this.home, "sessions", id);
-    const written = Promise.all([skills.keepSkills(dir, bundles), skills.prepare(dir, row.local.cwd)]).then(() => {}, (error) => {
+    const written = Promise.all([this.#skillsUnder.get(id), skills.keepSkills(dir, bundles), skills.prepare(dir, row.local.cwd)]).then(() => {}, (error) => {
       console.log(`${nowIso()} WARN the session's skills were not refreshed: ${(error as Error).message} {"session":"${id}"}`);
     });
-    this.#skillsUnder.set(id, written);
-    void written.then(() => void (this.#skillsUnder.get(id) === written && this.#skillsUnder.delete(id)));
+    this.#holdCalls(id, written);
+  }
+
+  #holdCalls(id: string, until: Promise<void>): void {
+    this.#skillsUnder.set(id, until);
+    void until.then(() => void (this.#skillsUnder.get(id) === until && this.#skillsUnder.delete(id)));
   }
 
   #takeOver(owner: string, id: string): void {
@@ -2745,12 +2759,6 @@ export class SessionService {
   async #deliver(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string], turn?: BenchTurn): Promise<void> {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
-    // A running agent reads the skills that came with a message: it goes once they are there, unless stopped by then.
-    const skillsUnder = this.#live.has(id) ? this.#skillsUnder.get(id) : undefined;
-    if (skillsUnder) {
-      await skillsUnder;
-      if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return void this.#dispatching.delete(runId);
-    }
     const [live, note] = await this.#ensureLive(id, false, turn).finally(() => this.#dispatching.delete(runId));
     turn?.abort.signal.throwIfAborted();
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
