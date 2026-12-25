@@ -57,6 +57,15 @@ let asked = 0;
 let dropped = false;
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (text === "detached-many") {
+    // The turn ends once all six are up in sessions of their own: one still starting then isn't seen as left running.
+    const command = "for i in 1 2 3 4 5 6; do setsid sh -c 'echo >> up; while [ ! -e go ]; do sleep 0.05; done; exit 0' </dev/null >/dev/null 2>&1 & done; until [ \"$(cat up 2>/dev/null | wc -l)\" -eq 6 ]; do sleep 0.02; done";
+    const call = { toolCallId: "many", name: "run_command", kind: "execute", title: "Start servers", rawInput: { CommandLine: command, toolSummary: "Start servers" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: Bun.spawnSync(["sh", "-c", command]).exitCode } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started." } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (["detached-check", "native-check", "shared-check"].includes(text)) {
     const command = text === "native-check" ? "bun test" : "setsid sh -c 'echo $$ > ready; read answer < release; exit 23' </dev/null >/dev/null 2>&1 & cat ready";
     const call = { toolCallId: "check", name: "run_command", kind: "execute", title: "Run check", rawInput: { CommandLine: command, toolSummary: "Run check" } };
@@ -111,6 +120,24 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chosen } });
     reply(id, { stopReason: "end_turn" });
     return;
+  }
+  if (text === "tool-daemons") {
+    // What agent-browser, adb, agent-device and an app run under Xvfb leave behind, under the names and arguments they really run with.
+    const daemon = "$PWD/helpers/agent-device/dist/src/internal/daemon.js";
+    const left = "</dev/null >/dev/null 2>&1 &";
+    const command = [
+      `mkdir -p "$(dirname "${daemon}")"; mkfifo helpers/hold; echo 'echo $$ >> helpers/up; read x < helpers/hold' | tee helpers/serve > "${daemon}"`,
+      `AGENT_BROWSER_DAEMON=1 setsid bash -c 'exec -a "$PWD/bin/agent-browser" bash "$0"' helpers/serve ${left}`,
+      `setsid bash -c 'exec -a adb bash "$0" -L tcp:5037 fork-server server --reply-fd 4' helpers/serve ${left}`,
+      `setsid bash "${daemon}" ${left}`,
+      `for name in dbus-daemon dbus-launch Xvfb; do setsid bash -c 'exec -a "/usr/bin/$1" bash "$0"' helpers/serve $name ${left} done`,
+      `until [ "$(cat helpers/up 2>/dev/null | wc -l)" -eq 6 ]; do sleep 0.02; done`,
+    ].join("\n");
+    const call = { toolCallId: "daemons", name: "run_command", kind: "execute", title: "Open the app", rawInput: { CommandLine: command, toolSummary: "Open the app" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: Bun.spawnSync(["bash", "-c", command]).exitCode } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+    return void reply(id, { stopReason: "end_turn" });
   }
   if (text === "swarm") {
     // agy 1.5.29's swarm adds a worker conversation unasked; its frames after the first name no tool.

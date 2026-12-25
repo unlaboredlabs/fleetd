@@ -70,8 +70,9 @@ import * as bunCopies from "../bun_copies.ts";
 import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
+import { dropOldWork } from "../device/work.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, clearEnvStale, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, markEnvStale, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, staleEnvProjects, writeSessionEnv } from "../secrets/env.ts";
 import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -86,6 +87,7 @@ import { type Given, keepSessionVariables, optionsFor, sessionVariables } from "
 import { holdsSignin, signinDirFor, signinOf } from "../actions/model_signin.ts";
 import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
+import { Keeper } from "../share/keep.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -108,7 +110,7 @@ import * as warm from "../worktree/warm.ts";
 import { beforeSetup, recordSetup } from "../worktree/outputs.ts";
 import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
-import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
+import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, yieldTurn, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
@@ -135,6 +137,7 @@ import {
   type SessionReplyFrame,
   type SessionRole,
   type ThreadEvent,
+  type SessionSummary,
   type ThreadItem,
   type ThreadMessage,
   type FailureClass,
@@ -632,6 +635,10 @@ export class SessionService {
   readonly config: SessionConfig;
   #outlet: ((frame: NodeFrame) => void) | undefined;
   #subscribed = false;
+  /** The snapshot being read for the hub's subscription, and the events since, which go after it. */
+  #reading: { held: MachineEventFrame[] } | undefined;
+  /** The newest rewrite of each project's sessions' variables (`#refreshProjectEnv`). */
+  readonly #envRefresh = new Map<string, object>();
   #followed = new Set<string>();
   #live = new Map<string, Live>();
   #generation = 0;
@@ -643,6 +650,8 @@ export class SessionService {
   #removing = new Map<string, AbortController>();
   /** The clean-up `freeWaiting` has under way. */
   #freeing: { owner: string; woken: AbortController; done: Promise<unknown> } | undefined;
+  /** `freeWaiting` is going through the sessions. */
+  #looking = false;
   /** When `freeWaiting` last looked at a session. */
   #looked = new Map<string, number>();
   #releasing = new Map<string, Promise<SessionOutput>>();
@@ -700,6 +709,9 @@ export class SessionService {
   readonly storage: Storage;
   #storageTimer?: ReturnType<typeof setInterval>;
   #storageScan: Promise<void> | undefined;
+  #nextCachePrune = 0;
+  /** Whether what the nodes before this one left is claimed (`#claimKept`). */
+  #claimed = false;
 
   storageOwners(): string[] {
     return this.storage.sessions(32, this.#now()).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
@@ -753,7 +765,6 @@ export class SessionService {
     const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
     setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
-    const known = new Set<string>();
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
     // their sessions' markers, as it finds them then.
@@ -765,9 +776,8 @@ export class SessionService {
       if (service.store.sessions().length) throw invalid("Offline Bench requires a fresh node");
       return service;
     }
-    for (const row of service.store.sessions()) {
+    for (const row of service.store.unsettled()) {
       const id = row.summary.sessionId;
-      known.add(id);
       if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.unsent))
         service.#takeOver(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
@@ -814,56 +824,19 @@ export class SessionService {
     // The rest of what the VMs left (their tools, disks and homes), now that each one's transcript is back here.
     const vmLeft = sweepVm(config.home);
     if (vmLeft) console.log(`${nowIso()} INFO removed what local VMs left on this machine {"entries":${vmLeft}}`);
-    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known });
+    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known: new Set(service.store.sessionIds()) });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
     else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
-    const storage = service.storage;
-    await storage.reconcile(true);
+    service.storage.setAside();
     const temp = process.env.TMPDIR;
     if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
-      storage.claim(temp, "node-temp", `node:${process.pid}`);
-    service.store.tx(() => {
-      const cacheProjects = new Set(service.store.projects().map(project => project.projectId));
-      for (const row of service.store.sessions()) {
-        if (clone.onVolume(config.home, row.local.cwd)) cacheProjects.add(row.summary.projectId);
-        const owner = storageOwner(row);
-        const name = scratchName(scratchOwner(row));
-        const paths = [[join(config.home, "tmp", name), "scratch"], [agentHomeDir(config.home, name), "home"]] as const;
-        for (const [path, kind] of paths) {
-          if (existsSync(path) && !storage.entry(path)) {
-            try { storage.claim(path, kind, owner); } catch (error) { console.warn(`Storage kept ${path}: ${error}`); }
-          }
-        }
-        if (row.local.baseRef && existsSync(row.local.cwd) && !storage.entry(row.local.cwd)) {
-          try { storage.claim(row.local.cwd, "worktree", owner); } catch (error) { console.warn(`Storage kept ${row.local.cwd}: ${error}`); }
-        }
-      }
-      if (clone.mounted(config.home)) for (const project of cacheProjects) {
-        if (!pathSafe(project)) continue;
-        const dir = join(config.home, "worktrees", ".cow", project);
-        const cache = join(dir, ".bun-cache");
-        if (!existsSync(cache) || storage.entry(cache)) continue;
-        try { storage.claim(cache, "bun-cache", `bun-cache:${dir}`); } catch (error) { console.warn(`Storage kept ${cache}: ${error}`); }
-      }
+      service.storage.claim(temp, "node-temp", `node:${process.pid}`);
+    // Behind the link: a machine keeps thousands of folders and sessions, and going through them takes minutes.
+    service.#nextCachePrune = service.#now() + 10 * 60_000;
+    service.#storageTimer = setInterval(() => void service.housekeep(), 60_000);
+    void removePartials(homeDir()).then((partials) => {
+      if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
     });
-    await service.#releaseRetired().catch(console.warn);
-    let nextCachePrune = service.#now() + 10 * 60_000;
-    service.#storageTimer = setInterval(() => {
-      service.#storageScan ??= storage.reconcile().then(async () => {
-        await service.#releaseRetired();
-        if (service.#now() < nextCachePrune) return;
-        nextCachePrune = service.#now() + 6 * 3600_000;
-        await storage.pruneBunCaches(id => {
-          if (service.#stopping || service.#storageBusy(id)) return true;
-          const row = service.store.session(id);
-          return !row || service.#checking(row);
-        });
-      }).catch(console.warn).finally(() => {
-        service.#storageScan = undefined;
-      });
-    }, 60_000);
-    const partials = removePartials(homeDir());
-    if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
     service.#reaper = setInterval(() => service.reapIdle().catch(console.warn), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
     // Once a day every checkout's warm builds are pruned to node.json's `warmBuilds`.
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
@@ -886,11 +859,67 @@ export class SessionService {
     return service;
   }
 
+  /** One pass over what this machine keeps, a little at a time beside the node's other work: folders on their way out,
+   * those of ended tasks, and at the node's first pass those a node before it left. A pass under way is shared. */
+  housekeep(): Promise<void> {
+    return (this.#storageScan ??= this.#housekeep().catch(console.warn).finally(() => {
+      this.#storageScan = undefined;
+    }));
+  }
+
+  async #housekeep(): Promise<void> {
+    const stopping = () => this.#stopping;
+    // First what a node before this one had no time to finish: the files may hold a removed secret.
+    if (!this.#claimed) for (const projectId of staleEnvProjects(this.home)) await this.#refreshProjectEnv(projectId);
+    await this.storage.reconcile(stopping);
+    if (!this.#claimed) {
+      await this.#claimKept();
+      await dropOldWork(this.home, stopping);
+      this.#claimed = !this.#stopping;
+    }
+    if (this.#stopping) return;
+    await this.#releaseRetired();
+    if (this.#stopping || this.#now() < this.#nextCachePrune) return;
+    this.#nextCachePrune = this.#now() + 6 * 3600_000;
+    await this.storage.pruneBunCaches(id => {
+      if (this.#stopping || this.#storageBusy(id)) return true;
+      const row = this.store.session(id);
+      return !row || this.#checking(row);
+    });
+  }
+
+  /** Claims the folders of a node from before folders had owners. */
+  async #claimKept(): Promise<void> {
+    const { home } = this;
+    const claim = (path: string, kind: "scratch" | "home" | "worktree" | "bun-cache", owner: string) => {
+      if (!existsSync(path) || this.storage.entry(path)) return;
+      try { this.storage.claim(path, kind, owner); } catch (error) { console.warn(`Storage kept ${path}: ${error}`); }
+    };
+    const cacheProjects = new Set(this.store.projects().map(project => project.projectId));
+    for await (const { sessionId } of this.store.summaries()) {
+      if (this.#stopping) return;
+      const row = this.store.session(sessionId);
+      if (!row) continue;
+      if (clone.onVolume(home, row.local.cwd)) cacheProjects.add(row.summary.projectId);
+      const owner = storageOwner(row);
+      const name = scratchName(scratchOwner(row));
+      claim(join(home, "tmp", name), "scratch", owner);
+      claim(agentHomeDir(home, name), "home", owner);
+      if (row.local.baseRef) claim(row.local.cwd, "worktree", owner);
+    }
+    if (this.#stopping || !clone.mounted(home)) return;
+    for (const project of cacheProjects) {
+      if (!pathSafe(project)) continue;
+      const dir = join(home, "worktrees", ".cow", project);
+      claim(join(dir, ".bun-cache"), "bun-cache", `bun-cache:${dir}`);
+    }
+  }
+
   /** Wakes, once, each session whose Monitors were lost in the restart before this node: only after the hub has
    * subscribed (which happens after `beforeSubscribe` has stopped any moved/stale threads and renewed GitHub tokens). */
   #wakeHeld(): void {
     clearTimeout(this.#heldTimer);
-    if (!this.#subscribed) return;
+    if (!this.#subscribed || this.#reading) return;
     for (const id of this.#held.splice(0)) {
       const row = this.store.session(id);
       if (row?.local.legacyWaiting) {
@@ -1178,16 +1207,32 @@ export class SessionService {
   }
 
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
-   * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
-  #refreshProjectEnv(projectId: string): void {
-    const { project, secrets, secretNames } = this.#projectEnv(projectId);
-    for (const row of this.store.sessions()) {
-      if (row.summary.projectId !== projectId) continue;
-      const id = row.summary.sessionId;
+   * starting leads and agents pick up added, edited or removed variables on their very next shell command. Done when
+   * the stopped ones have them too. */
+  #refreshProjectEnv(projectId: string): Promise<void> {
+    const env = this.#projectEnv(projectId);
+    const refresh = (id: string) => {
+      const row = this.store.session(id);
+      if (row?.summary.projectId !== projectId) return;
       const live = this.#live.get(id);
-      if (live) live.secrets = this.#secrets(row, secrets);
-      this.#refreshEnv(row, { project, secretNames });
-    }
+      if (live) live.secrets = this.#secrets(row, env.secrets);
+      this.#refreshEnv(row, env);
+    };
+    const running = new Set([...this.#live.keys(), ...this.#spawning.keys(), ...this.#launching.keys(), ...this.#settingUp.keys()]);
+    for (const id of running) refresh(id);
+    // The stopped ones keep no old value either, but there may be thousands: behind the answer, one at a time.
+    const turn = {};
+    this.#envRefresh.set(projectId, turn);
+    const over = () => this.#stopping || this.#envRefresh.get(projectId) !== turn;
+    return (async () => {
+      for await (const summary of this.store.summaries()) {
+        if (over()) return;
+        if (summary.projectId !== projectId || running.has(summary.sessionId)) continue;
+        refresh(summary.sessionId);
+        await yieldTurn();
+      }
+      if (!over()) clearEnvStale(this.home, projectId);
+    })().catch(console.warn);
   }
 
   /** A welcomed link: the streams go through `send` until the returned function detaches it. */
@@ -1197,6 +1242,7 @@ export class SessionService {
       if (this.#outlet !== send) return;
       this.#outlet = undefined;
       this.#subscribed = false;
+      this.#reading = undefined;
       this.#followed.clear();
       this.#spans.enabled = false;
     };
@@ -1204,7 +1250,8 @@ export class SessionService {
 
   #machine(frame: MachineEventFrame): void {
     if (frame.event.type === "session_updated") this.#announced.set(frame.event.sessionId, Date.now());
-    if (this.#subscribed) this.#outlet?.({ t: "machine_event", ...frame });
+    if (this.#reading) this.#reading.held.push(frame);
+    else if (this.#subscribed) this.#outlet?.({ t: "machine_event", ...frame });
   }
 
   #thread(sessionId: string, event: ThreadEvent): void {
@@ -1407,22 +1454,24 @@ export class SessionService {
         this.#projectRoot(c.projectId);
         let secrets: { name: string; fingerprint: string }[];
         try {
+          markEnvStale(this.home, c.projectId);
           secrets = applyProjectEnv(this.home, c.projectId, c.set ?? [], c.remove ?? [], this.config.boxKey);
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        this.#refreshProjectEnv(c.projectId);
+        void this.#refreshProjectEnv(c.projectId);
         return { kind: "project_env", secrets };
       }
       case "project_env_copy":
         this.#projectRoot(c.from);
         this.#projectRoot(c.to);
         try {
+          markEnvStale(this.home, c.to);
           copyProjectEnv(this.home, c.from, c.to);
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        this.#refreshProjectEnv(c.to);
+        void this.#refreshProjectEnv(c.to);
         return { kind: "done" };
       case "order_env_drop":
         try {
@@ -4802,30 +4851,39 @@ exec /bin/sh "$@"
   /** While the disk is low (`low`, asked of each worktree), writers whose turn is over give up the packages and build
    * output proven to be theirs, the longest idle first; unknown files, edits and scratch stay. */
   async freeWaiting(low: (cwd: string) => boolean): Promise<void> {
-    if (this.#freeing || this.offlineBench) return;
-    const idleSince = (row: SessionRow) => row.summary.latestRun?.endedAt ?? row.summary.updatedAt;
-    const waiting = this.store.sessions().filter(({ local, summary }) =>
-      local.role === "worker" && local.branch && local.baseRef && !local.hosted && !local.superseded && summary.worktreePath === local.cwd);
-    for (const row of waiting.sort((a, b) => idleSince(a).localeCompare(idleSince(b)))) {
-      const id = row.summary.sessionId;
-      const { cwd, workspaceRoot } = row.local;
-      const owner = scratchOwner(row);
-      const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
-      if (this.#stopping) return;
-      const looked = this.#looked.get(id) ?? 0;
-      if (looked > Date.parse(idleSince(row)) && looked > this.#now() - LOOK_AGAIN_MS) continue;
-      if (!existsSync(cwd) || !low(cwd) || busy()) continue;
-      const woken = new AbortController();
-      const done = (async () => {
-        if (await this.#writerBusy(row)) return;
-        this.#looked.set(id, this.#now());
-        await protectStorage(cwd, true);
-        if (busy()) return;
-        await worktree.freeOutputs(workspaceRoot, cwd, () => this.#outputsGone(id, row), woken.signal);
-      })().catch((error) => console.info(`Storage kept ${cwd}: ${(error as Error).message}`));
-      this.#freeing = { owner, woken, done };
-      await done;
-      this.#freeing = undefined;
+    if (this.#looking || this.offlineBench) return;
+    this.#looking = true;
+    try {
+      const idleSince = (summary: SessionSummary) => summary.latestRun?.endedAt ?? summary.updatedAt;
+      const waiting: SessionSummary[] = [];
+      for await (const summary of this.store.summaries()) if (summary.worktreePath) waiting.push(summary);
+      for (const { sessionId: id } of waiting.sort((a, b) => idleSince(a).localeCompare(idleSince(b)))) {
+        await yieldTurn();
+        if (this.#stopping) return;
+        const row = this.store.session(id);
+        if (!row) continue;
+        const { local, summary } = row;
+        if (local.role !== "worker" || !local.branch || !local.baseRef || local.hosted || local.superseded || summary.worktreePath !== local.cwd) continue;
+        const { cwd, workspaceRoot } = local;
+        const owner = scratchOwner(row);
+        const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
+        const looked = this.#looked.get(id) ?? 0;
+        if (looked > Date.parse(idleSince(summary)) && looked > this.#now() - LOOK_AGAIN_MS) continue;
+        if (!existsSync(cwd) || !low(cwd) || busy()) continue;
+        const woken = new AbortController();
+        const done = (async () => {
+          if (await this.#writerBusy(row)) return;
+          this.#looked.set(id, this.#now());
+          await protectStorage(cwd, true);
+          if (busy()) return;
+          await worktree.freeOutputs(workspaceRoot, cwd, () => this.#outputsGone(id, row), woken.signal);
+        })().catch((error) => console.info(`Storage kept ${cwd}: ${(error as Error).message}`));
+        this.#freeing = { owner, woken, done };
+        await done;
+        this.#freeing = undefined;
+      }
+    } finally {
+      this.#looking = false;
     }
   }
 
@@ -4890,7 +4948,11 @@ exec /bin/sh "$@"
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
     const woken = new AbortController();
     this.#removing.set(owner, woken);
-    if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
+    if (removeWorktree === true) {
+      this.storage.removing.add(storageOwner(row));
+      // A removal refused at once (a command still runs there) comes round again too, but not with every heartbeat.
+      this.storage.deferScan(storageOwner(row), this.#now(), 1);
+    }
     try {
       const result = await this.#stopSession(id, removeWorktree, why, superseded, removeWorktree === true ? woken.signal : undefined);
       if (removeWorktree === true && row.local.bench && this.#bench) {
@@ -5071,28 +5133,53 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
+  /** Accepts the hub's subscription. The events after `after` go at once; the snapshot it gets without one, or when
+   * they are no longer all kept, goes behind the answer, as reading thousands of sessions takes a while. */
   #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): SessionOutput {
     this.#subscribed = true;
-    // After the replay below: the hub reads the wakes' runs as they start.
-    queueMicrotask(() => this.#wakeHeld());
+    this.#reading = undefined;
+    const streamed = () => {
+      if (caughtUp) this.#machine({ seq: this.store.latestSeq(), at: nowIso(), event: { type: "caught_up" } });
+      if (spansAfter !== undefined && spansAfter !== null) {
+        // A cursor past every row this outbox ever had is from a reset database: send all of it.
+        this.#spans = { enabled: true, sent: spansAfter > this.store.spansHead() ? 0 : spansAfter };
+        this.#flushSpans();
+      }
+      // After the replay: the hub reads the wakes' runs as they start.
+      queueMicrotask(() => this.#wakeHeld());
+    };
     const replay = after === undefined || after === null ? undefined : this.store.eventsAfter(after);
-    if (replay) for (const f of replay) this.#machine(f);
-    else {
-      // A snapshot carries no steer receipts: those stored past the hub's cursor go first.
-      if (receiptsAfter !== undefined && receiptsAfter !== null) for (const f of this.store.steerEventsAfter(receiptsAfter)) this.#machine(f);
-      this.#machine({
-        seq: this.store.latestSeq(),
-        at: nowIso(),
-        event: { type: "snapshot", projects: this.store.projects(), sessions: this.store.sessions().map((r) => r.summary) },
-      });
-    }
-    if (caughtUp) this.#machine({ seq: this.store.latestSeq(), at: nowIso(), event: { type: "caught_up" } });
-    if (spansAfter !== undefined && spansAfter !== null) {
-      // A cursor past every row this outbox ever had is from a reset database: send all of it.
-      this.#spans = { enabled: true, sent: spansAfter > this.store.spansHead() ? 0 : spansAfter };
-      this.#flushSpans();
-    }
+    if (replay) {
+      for (const f of replay) this.#machine(f);
+      streamed();
+    } else void this.#sendSnapshot(receiptsAfter ?? undefined, streamed);
     return { kind: "done" };
+  }
+
+  async #sendSnapshot(receiptsAfter: number | undefined, streamed: () => void): Promise<void> {
+    const mine = (this.#reading = { held: [] as MachineEventFrame[] });
+    const outlet = this.#outlet;
+    const wanted = () => this.#reading === mine && this.#outlet === outlet && !this.#stopping;
+    while (wanted()) {
+      try {
+        const snapshot = await this.store.snapshot(wanted);
+        if (!snapshot || !wanted()) return;
+        const { seq, projects, sessions } = snapshot;
+        // A snapshot carries no steer receipts: those stored past the hub's cursor go first.
+        const receipts = receiptsAfter === undefined ? [] : this.store.steerEventsAfter(receiptsAfter);
+        this.#reading = undefined;
+        for (const f of receipts) this.#machine(f);
+        this.#machine({ seq, at: nowIso(), event: { type: "snapshot", projects, sessions } });
+        // Of the events before it, those it doesn't show.
+        const shown = ({ seq: at, event: { type } }: MachineEventFrame) =>
+          type === "steer" ? receiptsAfter !== undefined : at <= seq && (type === "session_updated" || type === "project_upserted" || type === "project_removed");
+        for (const f of mine.held) if (!shown(f)) this.#machine(f);
+        return streamed();
+      } catch (error) {
+        console.error(`${nowIso()} ERROR the sessions weren't read for the workspace; reading them again: ${(error as Error).message}`);
+        await Bun.sleep(1_000);
+      }
+    }
   }
 
   #flushSpans(): void {
@@ -5452,6 +5539,17 @@ exec /bin/sh "$@"
     for (const id of this.#live.keys()) out[id] = "local";
     for (const [id, provider] of boxPlaces()) out[id] = provider;
     return out;
+  }
+
+  /** The workspace removed this machine: every session ends for good, with whatever its turns left running, the dev
+   * servers its share links kept too: the links ended with the machine. Their folders stay as they are, unpushed work
+   * included. How many agents were stopped. */
+  async leave(): Promise<number> {
+    const stopped = this.#live.size;
+    await this.stopAll();
+    await new Keeper(join(this.home, "hosts"), { now: Date.now, boxed: () => false }).sync([]);
+    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: new Set(this.store.sessions().map((row) => row.summary.sessionId)) });
+    return stopped;
   }
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */

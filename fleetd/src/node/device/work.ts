@@ -9,6 +9,7 @@
 // both ways: what a command reads (an app to install) is sent first a piece at a time (`put`); what it writes (a
 // screenshot) is fetched back the same way (`get`).
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { secretbox, secretboxOpen } from "../../shared/sealed_box.ts";
@@ -301,6 +302,19 @@ export const ranDone = (ran: Ran): DeviceDone => ({ step: "run", ...ran });
 const failed = (what: string, e: unknown) =>
   new ToolError("failed", `The screen's node could not ${what}: ${(e as Error).message}.`, "try again; if it keeps failing, say so in your result");
 
+/** The folders this node made: the rest are a stopped node's. */
+const made = new Set<string>();
+
+/** Deletes the work folders a stopped node left. */
+export async function dropOldWork(home: string, stopping: () => boolean): Promise<void> {
+  const sessions = join(home, "sessions");
+  for (const name of await readdir(sessions).catch(() => [])) {
+    if (stopping()) return;
+    const dir = join(sessions, name, "device-work");
+    if ((await lstat(dir).catch(() => undefined)) && !made.has(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const isFile = (path: string) => {
   try {
     return lstatSync(path).isFile();
@@ -321,6 +335,8 @@ export class Work {
   }
 
   private ensure(): void {
+    if (!made.has(this.dir)) rmSync(this.dir, { recursive: true, force: true });
+    made.add(this.dir);
     for (const dir of [this.dir, join(this.dir, "in"), join(this.dir, "out")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
@@ -570,5 +586,6 @@ export class Work {
   /** The screen ended: its folder goes. */
   remove(): void {
     rmSync(this.dir, { recursive: true, force: true });
+    made.delete(this.dir);
   }
 }
