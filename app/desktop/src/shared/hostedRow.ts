@@ -5,7 +5,7 @@
 // to press. Pure, so every state is unit-tested and both apps say the same words.
 import type { DegradedCause, MachineStatus, ProviderTrouble, SandboxProviderState, SlotHosted } from "./contracts";
 import { specOf } from "./providers";
-import { startsAgain } from "./startsAgain";
+import { clockAt } from "./startsAgain";
 
 /** The hub's runner as the row reads it; absent on a hub that has none (it can't run one, or nothing hosted is on). */
 export type HostedRunner = { status: MachineStatus; degradedCause?: DegradedCause | undefined; degradedReason?: string | undefined };
@@ -65,6 +65,7 @@ export function hostedRow(
   runner?: HostedRunner,
   live?: Pick<SlotHosted, "limit" | "running" | "trouble">,
   timeZone?: string,
+  nowMs: number = Date.now(),
 ): HostedRow {
   if (!p.connected) return { state: "off", text: null };
   const name = specOf(p.provider).name;
@@ -74,10 +75,12 @@ export function hostedRow(
     return { state: "failed", text, ...(check.fix === undefined ? {} : { fix: check.fix }), action: "test", why: check.reason === "invalid_key" ? "it refused the key" : "its key failed its test" };
   }
   const trouble = live === undefined ? p.trouble : live.trouble;
-  // Their own account's limit (its starts a day): nothing to press or change, only when they start again, in the
-  // person's time. Never "its plan's limit", which reads as the team's own plan.
+  // Their own account's limit (its starts a day): nothing to press or change, only the earliest they start more, in the
+  // person's time: others in line go first, so it promises no start then, and a time gone by isn't said. Never "its
+  // plan's limit", which reads as the team's own plan.
   if (trouble?.reason === "limit" && trouble.what === "start") {
-    const line = `${name} can't start more right now${startsAgain(trouble.freeAt, timeZone)}`;
+    const freeAt = trouble.freeAt === undefined ? Number.NaN : Date.parse(trouble.freeAt);
+    const line = `${name} can't start more ${freeAt > nowMs ? `before ${clockAt(freeAt, timeZone)}` : "right now"}`;
     return { state: "failed", text: `${line}.`, why: "they can't start more right now", line };
   }
   if (trouble !== undefined) {

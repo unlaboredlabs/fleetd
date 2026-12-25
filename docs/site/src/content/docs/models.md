@@ -179,7 +179,7 @@ In **Settings › AI & models**, find **Grok Build** under **Providers**. Choose
 - **Sign in**. Open the link, sign in on Cursor's page for Grok Build and approve access.
   Leave Settings open. It updates automatically; there's no code to paste. Cancel discards the pending sign-in.
 - **Use an API key**. An owner or admin can paste a key from **API Keys** in the xAI Console (`console.x.ai`)
-  and press **Save**. The app seals it to your machines and tests it. xAI bills the key's account separately.
+  and press **Save**. The app seals it and tests it. xAI bills the key's account separately.
 
 Grok Build is included in [The X Subscription](https://docs.grok.com/build/agents-window/help/account-and-billing/pricing)
 (Plus, Premium, Super and Ultra). Legacy Grok Build plans also work. If you have an older SuperGrok or X Premium
