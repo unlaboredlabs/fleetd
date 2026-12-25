@@ -51,10 +51,11 @@ function said(a: Answer): string {
   return m || `HTTP ${a.status}`;
 }
 
-/** The provider's own error code in a refusal's body. */
+/** The provider's own error code in a refusal's body: its code field, else an `error` that is itself a code (one
+ * word such as `plan_required`, beside a `message` in prose), never an `error` that is a sentence. */
 function codeOf(a: Answer): string | undefined {
   const b = a.body;
-  const c = b?.error_code ?? b?.code ?? b?.error?.code;
+  const c = b?.error_code ?? b?.code ?? b?.error?.code ?? (typeof b?.error === "string" && /^[a-z][a-z0-9_]*$/.test(b.error) ? b.error : undefined);
   return typeof c === "string" ? c : undefined;
 }
 

@@ -4,7 +4,7 @@
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
 import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
-import type { AiModel, Brief, Change, KnownHubEventType, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Change, KnownHubEventType, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep, Workstream } from "../../shared/contracts.ts";
 import { CAP_COMMIT_DIFF } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "./bench.ts";
@@ -22,7 +22,7 @@ import { launchConnection } from "../connections/index.ts";
 import { localUsageKey, orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
 import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
 import { usage } from "../usage/wire.ts";
-import { workstreamGet } from "../orders/workstreams.ts";
+import { workstreamGet, workstreamNumber } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
 import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
@@ -307,9 +307,21 @@ export class HubHost implements TrainHost {
 
   workstream(id: string): WorkstreamView | undefined {
     try {
-      const w = workstreamGet(this.hub.db.conn, id);
-      if (!w) return undefined;
-      return { workstreamId: w.workstreamId, projectRef: w.projectRef, hasBrief: w.brief != null, open: w.state === "open", stopped: w.state === "stopped", fromLabel: isLabelBrief(w.brief) };
+      const row = this.hub.db.conn
+        .query<{ data: string; client_request_id: string | null }, [number]>("SELECT data, client_request_id FROM workstreams WHERE n = ?")
+        .get(workstreamNumber(id));
+      if (!row) return undefined;
+      const w = JSON.parse(row.data) as Workstream;
+      return {
+        workstreamId: w.workstreamId,
+        projectRef: w.projectRef,
+        hasBrief: w.brief != null,
+        open: w.state === "open",
+        stopped: w.state === "stopped",
+        fromLabel: isLabelBrief(w.brief),
+        fromFix: Boolean(row.client_request_id?.startsWith("train-fix:")),
+        incident: w.brief?.incident !== undefined,
+      };
     } catch (error) {
       console.warn(`train: workstream ${id} not read: ${error}`);
       return undefined;

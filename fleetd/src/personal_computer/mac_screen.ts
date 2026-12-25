@@ -323,7 +323,7 @@ function actionForFrame(frame: PcScreenHubFrame): PersonalComputerScreenAction {
   }
 }
 
-function resultTypeForFrame(frame: PcScreenHubFrame): PcScreenClientFrame["t"] {
+export function resultTypeForFrame(frame: PcScreenHubFrame): PcScreenClientFrame["t"] {
   switch (frame.t) {
     case "pc_screenshot":
       return "pc_screenshot_result";

@@ -179,6 +179,11 @@
   border-top: 1px solid var(--hairline);
 }
 
+/* Its keys are no use to a finger, and the keyboard needs the footer's room. */
+:root[data-touch] :is(.footer, .list kbd) {
+  display: none;
+}
+
 /* The shortcuts sheet */
 .sheet {
   width: min(720px, calc(100vw - 4 * var(--edge-inset)));

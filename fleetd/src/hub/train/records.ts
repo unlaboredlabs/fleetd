@@ -3,6 +3,7 @@
 import type { Change, ChangeId, ChangeState, ProjectRef, TrainState, WorkstreamId } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 import type { ReadRequirements } from "./github.ts";
+import type { PassedMap } from "./main_ci.ts";
 import { heldFor, waitsForPerson } from "./notes.ts";
 import type { TrainSettings } from "./settings.ts";
 import { encode, HEAD_STATES, isDraft, type ListFilter, parseState, QUEUED_STATES, READY_TO_MERGE, TERMINAL_STATES, type TrainRow, type Wait, WAIT_OWN_RED, WAIT_PERSON, type Watch, type WatchCheck } from "./states.ts";
@@ -432,14 +433,34 @@ export class ChangeRecords {
   }
 
   /** The newest fix order opened for `check` failing on the repo's base, and the commit it failed on. */
-  fixOrder(repo: string, check: string): { sha: string; order: WorkstreamId } | undefined {
+  fixOrder(repo: string, check: string): { sha: string; order: WorkstreamId; atMs: number; commitMs: number } | undefined {
     const row = this.db.conn
-      .query<{ sha: string; workstream_id: string }, [string, string]>(
-        `SELECT sha, workstream_id FROM train_fix_orders WHERE repo = ?1 AND check_name = ?2
-           ORDER BY at_ms DESC, rowid DESC LIMIT 1`,
+      .query<{ sha: string; workstream_id: string; at_ms: number; commit_ms: number }, [string, string]>(
+        `SELECT sha, workstream_id, at_ms, COALESCE(commit_ms, at_ms) AS commit_ms FROM train_fix_orders WHERE repo = ?1 AND check_name = ?2
+           ORDER BY COALESCE(commit_ms, at_ms) DESC, at_ms DESC, rowid DESC LIMIT 1`,
       )
       .get(repo.toLowerCase(), check);
-    return row ? { sha: row.sha, order: row.workstream_id } : undefined;
+    return row ? { sha: row.sha, order: row.workstream_id, atMs: row.at_ms, commitMs: row.commit_ms } : undefined;
+  }
+
+  /** Every fix-order row for `repo`, for closing or waking orders whose checks later passed on a newer commit. */
+  fixOrders(repo: string): { workstreamId: WorkstreamId; checkName: string; sha: string; atMs: number; commitMs: number; healedAtMs: number | null }[] {
+    return this.db.conn
+      .query<{ workstream_id: string; check_name: string; sha: string; at_ms: number; commit_ms: number; healed_at_ms: number | null }, [string]>(
+        `SELECT workstream_id, check_name, sha, at_ms, COALESCE(commit_ms, at_ms) AS commit_ms, healed_at_ms FROM train_fix_orders
+           WHERE repo = ?1 ORDER BY at_ms, rowid`,
+      )
+      .all(repo.toLowerCase())
+      .map((r) => ({ workstreamId: r.workstream_id, checkName: r.check_name, sha: r.sha, atMs: r.at_ms, commitMs: r.commit_ms, healedAtMs: r.healed_at_ms }));
+  }
+
+  /** Records once that `order`'s lead was told its checks passed on a newer commit. */
+  markFixOrderHealed(repo: string, order: WorkstreamId, atMs: number): boolean {
+    return (
+      this.db.conn
+        .query("UPDATE train_fix_orders SET healed_at_ms = ?3 WHERE repo = ?1 AND workstream_id = ?2 AND healed_at_ms IS NULL")
+        .run(repo.toLowerCase(), order, atMs).changes > 0
+    );
   }
 
   hasFixCommit(repo: string, sha: string, order: WorkstreamId): boolean {
@@ -448,10 +469,39 @@ export class ChangeRecords {
   }
 
   /** Records that `check` failing at `sha` is `order`'s to fix. */
-  putFixOrder(repo: string, check: string, sha: string, order: WorkstreamId, atMs: number): boolean {
+  putFixOrder(repo: string, check: string, sha: string, order: WorkstreamId, atMs: number, commitMs = atMs): boolean {
     return this.db.conn
-      .query("INSERT OR IGNORE INTO train_fix_orders (repo, check_name, sha, workstream_id, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)")
-      .run(repo.toLowerCase(), check, sha, order, atMs).changes > 0;
+      .query("INSERT OR IGNORE INTO train_fix_orders (repo, check_name, sha, workstream_id, at_ms, commit_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+      .run(repo.toLowerCase(), check, sha, order, atMs, commitMs).changes > 0;
+  }
+
+  /** Newest known passing commit per check on the default branch, kept across hub restarts. */
+  passedChecks(repo: string): PassedMap {
+    const out: PassedMap = {};
+    const rows = this.db.conn
+      .query<{ check_name: string; sha: string; at_ms: number }, [string]>(
+        "SELECT check_name, sha, at_ms FROM train_main_passed WHERE repo = ?1",
+      )
+      .all(repo.toLowerCase());
+    for (const r of rows) out[r.check_name] = { sha: r.sha, atMs: r.at_ms };
+    return out;
+  }
+
+  /** Records checks that passed on `sha` at `atMs`, advancing only for a different commit at least as new. */
+  putPassedChecks(repo: string, sha: string, atMs: number, names: readonly string[]): boolean {
+    const norm = sha.toLowerCase();
+    if (norm === "" || names.length === 0) return false;
+    const key = repo.toLowerCase();
+    const stmt = this.db.conn.query(
+      `INSERT INTO train_main_passed (repo, check_name, sha, at_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(repo, check_name) DO UPDATE SET sha = excluded.sha, at_ms = excluded.at_ms
+         WHERE sha != excluded.sha AND at_ms <= excluded.at_ms`,
+    );
+    let changed = false;
+    for (const name of names) {
+      if (stmt.run(key, name, norm, atMs).changes > 0) changed = true;
+    }
+    return changed;
   }
 
   /** The revert PR the train opened for culprit commit `sha` (verify.ts), when it opened one. */

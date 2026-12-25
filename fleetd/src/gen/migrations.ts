@@ -295,6 +295,7 @@ import m291 from "../hub/store/migrations/202612250100_project_archived_by.sql" 
 import m292 from "../hub/store/migrations/202612250110_chat_answered_cards.sql" with { type: "text" };
 import m293 from "../hub/store/migrations/202612250120_files_found_and_corrected.sql" with { type: "text" };
 import m294 from "../hub/store/migrations/202612250130_invite_workspace.sql" with { type: "text" };
+import m295 from "../hub/store/migrations/202612250800_train_fix_order_healed.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -592,4 +593,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612250110_chat_answered_cards", sql: m292 },
   { name: "202612250120_files_found_and_corrected", sql: m293 },
   { name: "202612250130_invite_workspace", sql: m294 },
+  { name: "202612250800_train_fix_order_healed", sql: m295 },
 ];

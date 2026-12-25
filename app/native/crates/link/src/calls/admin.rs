@@ -11,6 +11,7 @@ pub mod usage;
 
 pub use net::{Actor, Browser, By, ProxyAt, Route, Share, Shares, Through};
 pub use proxy::proxy_problem;
+pub(super) use net::openable;
 use net::Opening;
 
 use super::files::downloads;
