@@ -164,9 +164,9 @@ test("a summary's tokens are told as the process exits before the next turn, onc
   const { l, startMs } = summarized();
   const events = l.mapper.exited({ code: 0 } as never, at(0));
   expect(events.map((e) => Object.keys(e)[0])).toEqual(["Spans", "Exited"]);
-  expect(spansOf(events)).toMatchObject([{ kind: "run", runId: "wake-1", startMs, endMs: startMs, exclMs: 0, status: "ok", extra: { inputTokens: 100 } }]);
-  // Not the turn's own key: the hub keeps one span a key.
-  expect(spansOf(events)[0]!.key).toBe(`s/wake-1/leftover/${startMs}`);
+  expect(spansOf(events)).toMatchObject([{ kind: "run", runId: "wake-1-leftover", startMs, endMs: startMs, exclMs: 0, status: "ok", extra: { inputTokens: 100 } }]);
+  // Not the turn's own key or id: the hub keeps one span a key, and the hosted runner makes the key from the id.
+  expect(spansOf(events)[0]!.key).toBe("s/wake-1-leftover/run");
   expect(spansOf(l.mapper.exited({ code: 0 } as never, at(1)))).toEqual([]);
 });
 
@@ -185,5 +185,5 @@ test("claude's own turn for a notice is told at the exit too, in a process that 
   const [span, ...rest] = spansOf(m.exited({ code: 0 } as never, at(MIN)));
   expect(rest).toEqual([]);
   expect(span).toMatchObject({ kind: "run", startMs: T0 + MIN, endMs: T0 + MIN, exclMs: 0, extra: { inputTokens: 100 } });
-  expect(span).not.toHaveProperty("runId");
+  expect(span!.key).toBe(`s/${T0 + MIN}-leftover/run`);
 });
