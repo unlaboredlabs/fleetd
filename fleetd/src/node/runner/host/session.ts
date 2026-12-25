@@ -48,6 +48,7 @@ import { Masker } from "../../mask.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { keyFileOf } from "../../actions/accounts.ts";
 import { connectionKey } from "../../actions/connections.ts";
+import { sessionVariables } from "../../actions/tool_options.ts";
 import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
 import { CodexDriver } from "./codex.ts";
 import { attachedImages } from "./attached_images.ts";
@@ -56,7 +57,7 @@ import { claudeRelay } from "./claude_relay.ts";
 import { revision, WriterRecord } from "./writer_record.ts";
 import { usageTags } from "../usage_tags.ts";
 import { liveSessionMasker, loadSessionMasker } from "../../mask_output.ts";
-import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
+import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_PACE_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
 import {
   gitHead,
   inspectUnpushed,
@@ -298,6 +299,8 @@ export async function startSession(program: string, given: string[], sessionId: 
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
   // OpenCode's environment has no variables' file: only its commands get it, by the spec.
   const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE ?? spec?.opencode?.commands.file) : undefined;
+  // The variables its tool itself starts with stay the same while it runs.
+  if (maskHome) (liveMask?.() ?? masker)?.and(new Masker(sessionVariables(join(maskHome, "sessions", sessionId))));
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const prompt = args.indexOf("--append-system-prompt-file");
@@ -392,6 +395,11 @@ class Live {
   #lastMonitor = 0;
   // A queued wake still owns the next turn until the hub sends it back.
   #pendingWakes = new Set<number>();
+  // Background processes still running, and the ended ones no wake has told yet (`#tellEnded`): `line` goes when stopped.
+  #detached = 0;
+  #endedDetached: { id: string; line: string | undefined }[] = [];
+  #endedTimer: ReturnType<typeof setTimeout> | undefined;
+  #endedToldMs = 0;
   readonly #nodeSocket: string | undefined;
   readonly #taskMonitors: boolean;
   readonly #bench: boolean;
@@ -486,6 +494,7 @@ class Live {
     if (cmd === "Interrupt") {
       this.#monitorEpoch++;
       this.#pendingWakes.clear();
+      for (const ended of this.#endedDetached) ended.line = undefined;
       this.#take(this.mapper.stop());
     } else if ("Send" in cmd) {
       const { run_id, mode } = cmd.Send;
@@ -679,7 +688,19 @@ class Live {
     for (const [id, until] of this.#claudeWatches) {
       if (until <= nowMs) this.#claudeWatches.delete(id);
     }
-    return this.#pendingWakes.size > 0 || this.monitors.hasActive() || this.#claudeWatches.size > 0;
+    return this.#pendingWakes.size > 0 || this.#endedDetached.length > 0 || this.monitors.hasActive() || this.#claudeWatches.size > 0;
+  }
+
+  /** One wake for every background process that ended since the last. */
+  #tellEnded(): void {
+    const ended = this.#endedDetached.splice(0);
+    if (this.#phase !== "running") return;
+    this.#push(ended.map(({ id }) => ({ WatchEnded: { tool_use_id: id } })));
+    this.#deliver();
+    const lines = ended.flatMap(({ line }) => line ?? []);
+    if (lines.length === 0) return;
+    this.#endedToldMs = Date.now();
+    this.wakeFromMonitor(lines.join("\n"));
   }
 
   #watchDetached(runId: string): void {
@@ -687,14 +708,16 @@ class Live {
     const id = (child: Proc) => `detached-${child.pid}-${child.start}`;
     const title = (child: Proc) => `Background process ${child.pid}`;
     const jobs = watchDetached(this.marker, (child, status) => {
-      if (this.#phase !== "running") return;
-      this.#push([{ WatchEnded: { tool_use_id: id(child) } }]);
-      this.#deliver();
-      if (epoch !== this.#monitorEpoch) return;
+      this.#detached--;
       const signal = status & 127;
       const reason = signal ? `killed (signal ${signal})` : `exited (code ${status >> 8})`;
-      this.wakeFromMonitor(`${title(child)} ${reason}.`);
+      this.#endedDetached.push({ id: id(child), line: epoch === this.#monitorEpoch ? `${title(child)} ${reason}.` : undefined });
+      // Those that end in one look go together, and while others still run a wake goes at most once a minute, as a
+      // Monitor's lines do: each wake is a turn over the whole conversation.
+      clearTimeout(this.#endedTimer);
+      this.#endedTimer = setTimeout(() => this.#tellEnded(), this.#detached === 0 ? 0 : Math.max(0, this.#endedToldMs + MONITOR_PACE_MS - Date.now()));
     });
+    this.#detached += jobs.length;
     const at = nowIso();
     for (const child of jobs) {
       this.#push([{ Item: {

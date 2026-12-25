@@ -14,6 +14,7 @@ import type {
 } from "../../shared/sessions.ts";
 import { runActive } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
+import type { ToolOptionsStart } from "../../shared/tool_options.ts";
 import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { resultText } from "../tasks/render.ts";
@@ -140,6 +141,8 @@ export type TrackedThread = {
   recreatedFrom?: [WorktreeSource, string | undefined];
   /** What its latest start changed of the MCP servers left out because they didn't answer, and when (node/mcp_reach.ts). */
   mcpSkipped?: { change: McpStartChange; at: string | undefined };
+  /** What its latest start left out of the flags and variables an admin gave its tool. */
+  toolOptions?: ToolOptionsStart;
   /** The steer's run that cut the latest run, if one did. */
   supersededBy?: string;
   keptTurn?: boolean;
@@ -426,6 +429,7 @@ class Applier {
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),
+      ...(session.toolOptions !== undefined ? { toolOptions: session.toolOptions } : {}),
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
       ...(session.latestRun?.failure?.keptTurn ? { keptTurn: true } : {}),
       ...(session.latestRun?.failure?.apiStatus !== undefined ? { apiStatus: session.latestRun.failure.apiStatus } : {}),

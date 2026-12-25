@@ -366,6 +366,8 @@ function MachinePanel({ machine: m, top }: { machine: MachineAgents; top: number
       title="At once"
       titleId={`${id}-label`}
       hint={m.source}
+      line={m.diskFull ? `Its disk has no room for new agents. They start on ${m.machineId} again once it has more free space.` : undefined}
+      lineTone="warning"
       control={
         <>
           {m.set ? (

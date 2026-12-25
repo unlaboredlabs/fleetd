@@ -13,7 +13,11 @@ import { errnoName, exec } from "../util.ts";
  */
 export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
   { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches" },
-  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs" },
+  { rel: "Library/Caches/ms-playwright", label: "Playwright browsers" },
+  { rel: "Library/Caches/dotslash", label: "DotSlash cache" },
+  { rel: "Library/Caches/electron", label: "Electron cache" },
+  { rel: "Library/Caches/ReactNative", label: "React Native cache" },
+  { rel: "Library/Caches/sentry-react-native", label: "Sentry React Native cache" },
   { rel: "Library/Caches/Homebrew", label: "Homebrew cache" },
   { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache" },
   { rel: "Library/Caches/CocoaPods", label: "CocoaPods cache" },
@@ -35,6 +39,10 @@ export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
   { rel: "Library/Developer/Xcode/iOS DeviceSupport", label: "Xcode iOS DeviceSupport cache" },
 ];
 
+/** The simulators' logs under that home. Their service keeps its own open for weeks, so they are cut to nothing where
+ * they are: a deleted one held its space until the service ended (3.3 GB on Dec 25). */
+export const SIMULATOR_LOGS = "Library/Logs/CoreSimulator";
+
 /** What Xcode and SwiftPM build in a DerivedData or `.build`. Agents keep test results beside it. */
 const PRODUCTS = /^(Build|Index(\.noindex)?|ModuleCache\.noindex|CompilationCache\.noindex|SDKStatCaches\.noindex|SDKExplicitPrecompiledModules|out|.+-apple-.+)$/;
 /** Folders in a checkout a build makes, taken only where git ignores them, and what goes from each. `build`, `dist` and
@@ -54,7 +62,7 @@ const RESULTS = /\.xcresult$/i;
 /** The coverage of a test run, beside Xcode's products. */
 const COVERAGE = "ProfileData";
 /** In the agent's own home; a link there to the Mac's person's is never followed. */
-const HOME = [...REBUILDABLE_CACHES.map((c) => c.rel), ".cache", "Library/Caches", ".one/native"];
+const HOME = [...REBUILDABLE_CACHES.map((c) => c.rel), SIMULATOR_LOGS, ".cache", "Library/Caches", ".one/native"];
 
 const isDir = (path: string) => lstat(path).then((s) => s.isDirectory(), () => false);
 
@@ -119,6 +127,27 @@ async function removable(dir: string, path: string): Promise<string[]> {
 export async function clearOutput(dir: string, path: string, quiet: () => boolean): Promise<void> {
   const real = await realpath(dir);
   for (const entry of await removable(real, join(real, path)).catch(() => [])) if (quiet()) await removeEndedFolder(entry).catch(() => undefined);
+}
+
+/** Cuts every file in `dir` to nothing, no link followed. Whether any held something. */
+export async function emptyLogs(dir: string): Promise<boolean> {
+  if (!(await isDir(dir))) return false;
+  let freed = false;
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) freed = (await emptyLogs(path)) || freed;
+    if (!entry.isFile()) continue;
+    const log = await open(path, constants.O_WRONLY | constants.O_NOFOLLOW).catch(() => undefined);
+    if (!log) continue;
+    try {
+      if ((await log.stat()).blocks === 0) continue;
+      await log.truncate(0);
+      freed = true;
+    } finally {
+      await log.close();
+    }
+  }
+  return freed;
 }
 
 /** Removes `dir` whole, its read-only folders too. */

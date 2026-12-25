@@ -14637,6 +14637,18 @@
         "timings_report.output": {
           "$ref": "#/$defs/TimingsReportOutput"
         },
+        "tool_options_get.input": {
+          "$ref": "#/$defs/ToolOptionsGetInput"
+        },
+        "tool_options_get.output": {
+          "$ref": "#/$defs/ToolOptionsGetOutput"
+        },
+        "tool_options_set.input": {
+          "$ref": "#/$defs/ToolOptionsSetInput"
+        },
+        "tool_options_set.output": {
+          "$ref": "#/$defs/ToolOptionsSetOutput"
+        },
         "usage_resume.input": {
           "$ref": "#/$defs/UsageResumeInput"
         },
@@ -15365,6 +15377,10 @@
         "timings_get.output",
         "timings_report.input",
         "timings_report.output",
+        "tool_options_get.input",
+        "tool_options_get.output",
+        "tool_options_set.input",
+        "tool_options_set.output",
         "usage_resume.input",
         "usage_resume.output",
         "usage_status.input",
@@ -16700,6 +16716,10 @@
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "workstreamTitle": {
+          "description": "The order's own title; `title` is the PR's. Absent with no order, and from older services.",
+          "type": "string"
         }
       },
       "required": [
@@ -26919,6 +26939,10 @@
         "compare": {
           "$ref": "#/$defs/Period"
         },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
         "scope": {
           "$ref": "#/$defs/TimeScope"
         },
@@ -26946,6 +26970,10 @@
         },
         "next": {
           "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the findings were narrowed to; absent without one, and from services that can't narrow them."
         },
         "truncated": {
           "type": "boolean"
@@ -27082,6 +27110,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "check": {
+          "description": "Only the runs of this CI check, by its exact name.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
+        "ids": {
+          "description": "Only these spans, as a finding or a path names them; `rule` is then not needed.",
+          "items": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
         "kinds": {
           "items": {
             "$ref": "#/$defs/SpanKind"
@@ -27089,6 +27137,11 @@
           "maxItems": 64,
           "minItems": 1,
           "type": "array"
+        },
+        "label": {
+          "description": "Only spans with exactly this label; with `rule: \"slow_commands\"`, every run of that command.",
+          "maxLength": 500,
+          "type": "string"
         },
         "limit": {
           "default": 200,
@@ -27128,6 +27181,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the spans were narrowed to; absent without one, and from services that can't narrow them."
         },
         "spans": {
           "items": {
@@ -27788,6 +27845,189 @@
       },
       "required": [
         "state"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsDrop": {
+      "description": "What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "description": "`--search`, `HTTPS_PROXY`: never a value."
+        }
+      },
+      "required": [
+        "at",
+        "machineId",
+        "names"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsEntry": {
+      "description": "The command-line flags and environment variables fleetd starts one coding tool with beside its own.",
+      "properties": {
+        "dropped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsDrop"
+          },
+          "maxItems": 500,
+          "description": "Absent: every machine's last start took them all."
+        },
+        "flags": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "As typed; empty for none."
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string",
+          "description": "`claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "name",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsGetInput": {
+      "type": "object"
+    },
+    "ToolOptionsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "type": "boolean",
+          "description": "The caller may change them: an owner or admin."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsEntry"
+          },
+          "maxItems": 50,
+          "description": "Every coding tool fleetd runs."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetInput": {
+      "description": "One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes.",
+      "properties": {
+        "flags": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsSetVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetOutput": {
+      "properties": {
+        "failure": {
+          "type": "string",
+          "description": "Why nothing was saved: what the tool said as it was started with them."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolOptionsEntry",
+          "description": "As it is now."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetVariable": {
+      "description": "A variable as it is to be.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sealed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "description": "Its value, sealed to each machine. Absent: the saved one stays."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsVariable": {
+      "description": "A variable a coding tool starts with. Its value is on the machines alone and never shown.",
+      "properties": {
+        "missingOn": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "maxItems": 500,
+          "description": "Machines without its value yet."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },

@@ -20,8 +20,15 @@ impl<'a> Json<'a> {
     pub fn parse_str(text: &'a str) -> Option<Self> {
         let b = text.as_bytes();
         let start = space(b, 0);
-        let end = check(b, start, 0)?;
+        let end = check(b, start, 0).ok()?;
         (space(b, end) == b.len()).then(|| Json(&text[start..end]))
+    }
+
+    /// Where a text that `parse_str` refused stops being JSON; `None` when it only ends too soon.
+    pub fn fault(text: &str) -> Option<usize> {
+        let b = text.as_bytes();
+        let at = check(b, space(b, 0), 0).map_or_else(|at| at, |end| space(b, end));
+        (at < b.len()).then_some(at)
     }
 
     /// The value's own text.
@@ -121,30 +128,37 @@ fn plain(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// A string from its opening quote to past its closing one.
-fn check_string(b: &[u8], mut i: usize) -> Option<usize> {
+/// A string from its opening quote to past its closing one. An error, here and below, is where the text stops being JSON.
+fn check_string(b: &[u8], mut i: usize) -> Result<usize, usize> {
     i += 1;
     loop {
         i = plain(b, i);
-        match b.get(i)? {
-            b'"' => return Some(i + 1),
-            b'\\' => match b.get(i + 1)? {
+        match b.get(i).ok_or(i)? {
+            b'"' => return Ok(i + 1),
+            b'\\' => match b.get(i + 1).ok_or(i + 1)? {
                 b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 2,
-                b'u' if b.get(i + 2..i + 6)?.iter().all(u8::is_ascii_hexdigit) => i += 6,
-                _ => return None,
+                b'u' if b
+                    .get(i + 2..i + 6)
+                    .ok_or(b.len())?
+                    .iter()
+                    .all(u8::is_ascii_hexdigit) =>
+                {
+                    i += 6
+                }
+                _ => return Err(i),
             },
-            _ => return None,
+            _ => return Err(i),
         }
     }
 }
 
-fn check_number(b: &[u8], mut i: usize) -> Option<usize> {
+fn check_number(b: &[u8], mut i: usize) -> Result<usize, usize> {
     let digits = |mut i: usize| {
         let from = i;
         while matches!(b.get(i), Some(b'0'..=b'9')) {
             i += 1;
         }
-        (i > from).then_some(i)
+        if i > from { Ok(i) } else { Err(i) }
     };
     if b.get(i) == Some(&b'-') {
         i += 1;
@@ -164,43 +178,43 @@ fn check_number(b: &[u8], mut i: usize) -> Option<usize> {
         }
         i = digits(i)?;
     }
-    Some(i)
+    Ok(i)
 }
 
 /// The end of the well-formed value at `i`.
-fn check(b: &[u8], i: usize, depth: u32) -> Option<usize> {
-    let word = |w: &[u8]| b[i..].starts_with(w).then_some(i + w.len());
-    match b.get(i)? {
+fn check(b: &[u8], i: usize, depth: u32) -> Result<usize, usize> {
+    let word = |w: &[u8]| b[i..].starts_with(w).then_some(i + w.len()).ok_or(i);
+    match b.get(i).ok_or(i)? {
         b'"' => check_string(b, i),
         b't' => word(b"true"),
         b'f' => word(b"false"),
         b'n' => word(b"null"),
         open @ (b'{' | b'[') => {
             if depth == DEPTH {
-                return None;
+                return Err(i);
             }
             let object = *open == b'{';
             let close = if object { b'}' } else { b']' };
             let mut i = space(b, i + 1);
             if b.get(i) == Some(&close) {
-                return Some(i + 1);
+                return Ok(i + 1);
             }
             loop {
                 if object {
                     if b.get(i) != Some(&b'"') {
-                        return None;
+                        return Err(i);
                     }
                     i = space(b, check_string(b, i)?);
                     if b.get(i) != Some(&b':') {
-                        return None;
+                        return Err(i);
                     }
                     i = space(b, i + 1);
                 }
                 i = space(b, check(b, i, depth + 1)?);
-                match b.get(i)? {
+                match b.get(i).ok_or(i)? {
                     b',' => i = space(b, i + 1),
-                    c if *c == close => return Some(i + 1),
-                    _ => return None,
+                    c if *c == close => return Ok(i + 1),
+                    _ => return Err(i),
                 }
             }
         }
@@ -481,5 +495,16 @@ mod tests {
             assert_eq!(Json::parse(bad.as_bytes()), None, "{bad:.20}");
         }
         assert_eq!(Json::parse(&[b'"', 0xff, b'"']), None);
+        let at = [
+            ("{\"a\":1,}", 7),
+            ("[1 2]", 3),
+            ("{} {}", 3),
+            ("{\"a\": tru}", 6),
+            ("[01]", 2),
+        ];
+        for (text, at) in at {
+            assert_eq!(Json::fault(text), Some(at), "{text}");
+        }
+        assert_eq!(Json::fault("{\"a\": [1,"), None);
     }
 }

@@ -26,6 +26,8 @@ pub struct Ink<'a> {
     pub code: rune::Color,
     pub hair: rune::Color,
     pub select: rune::Color,
+    /// How far a list's words stand in, and the room between two of its items.
+    pub list: [f32; 2],
 }
 
 impl<'a> Ink<'a> {
@@ -40,6 +42,7 @@ impl<'a> Ink<'a> {
             code: t.selected,
             hair: t.hairline,
             select: t.focus.alpha(0.24),
+            list: [22.0, 4.0],
         }
     }
 
@@ -50,11 +53,12 @@ impl<'a> Ink<'a> {
             mine: true,
             flips,
             text: on,
-            quiet: on.alpha(0.72),
+            quiet: on.alpha(0.82),
             link: on,
             code: rune::Color::BLACK.alpha(0.16),
-            hair: on.alpha(0.24),
+            hair: on.alpha(0.35),
             select: on.alpha(0.3),
+            list: [22.0, 4.0],
         }
     }
 }
@@ -89,13 +93,13 @@ pub fn actions(id: &str, blocks: &[Block], out: &mut Vec<String>) {
     }
 }
 
-fn one(ink: Ink, id: &str, block: &Block, style: TextStyle) -> El {
+pub fn one(ink: Ink, id: &str, block: &Block, style: TextStyle) -> El {
     match block {
         Block::Para(w) => words(ink, w, style),
         Block::Head(w) => words(ink, w, style.strong()).role("heading"),
         Block::Code { lang, code } => code::block(ink, id, lang, code),
         Block::List { from, items } => {
-            let mut list = col().w_full().gap(4.0).role("list");
+            let mut list = col().w_full().gap(ink.list[1]).role("list");
             for (i, item) in items.iter().enumerate() {
                 let number = from.map(|n| n + i as u64);
                 list = list.child(entry(ink, &format!("{id}.{i}."), item, number, style));
@@ -113,7 +117,7 @@ fn one(ink: Ink, id: &str, block: &Block, style: TextStyle) -> El {
                 .pl(12.0)
                 .child(blocks(ink, &format!("{id}q"), inner, style))
         }
-        Block::Table { head, rows, right } => table(ink, id, head, rows, right),
+        Block::Table { head, rows, right } => table(ink, id, head, rows, right, style),
         Block::Rule => el().w_full().h(1.0).fill(ink.hair),
     }
 }
@@ -135,7 +139,7 @@ fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle)
             (mark, if done { "[x] " } else { "[ ] " }.to_string())
         }
         (None, Some(n)) => {
-            let mark = row().w(17.0).justify_end().child(
+            let mark = row().w(ink.list[0] - 5.0).justify_end().child(
                 text(format!("{n}."))
                     .font(style.features("'tnum' 1"))
                     .color(ink.quiet)
@@ -145,11 +149,11 @@ fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle)
         }
         (None, None) => {
             let dot = el().size(5.0, 5.0).radius(radius::PILL).fill(ink.quiet);
-            let mark = row().h(line).w(14.0).items_center().justify_end().child(dot);
+            let mark = row().h(line).w(ink.list[0] - 8.0).items_center().justify_end().child(dot);
             (mark, "• ".into())
         }
     };
-    let mut body = col().grow(1.0).min_w(0.0).gap(4.0);
+    let mut body = col().grow(1.0).min_w(0.0).gap(ink.list[1]);
     for (i, block) in item.blocks.iter().enumerate() {
         let drawn = match block {
             Block::Para(w) if i == 0 => words(ink, w, style).copy_prefix(copy.clone()),
@@ -161,7 +165,7 @@ fn entry(ink: Ink, id: &str, item: &Item, number: Option<u64>, style: TextStyle)
         .w_full()
         .items_start()
         .role("listitem")
-        .child(row().w(22.0).child(mark.a11y_hidden()))
+        .child(row().w(ink.list[0]).child(mark.a11y_hidden()))
         .child(body)
 }
 
@@ -219,7 +223,10 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
     }
     let line = ink.link.alpha(0.4);
     for (r, _) in &w.links {
-        spans.push(Span::new(r.start, r.end).color(ink.link).underline(line));
+        let span = Span::new(r.start, r.end).color(ink.link).underline(line);
+        // The last span over a word is the one drawn: a link that is all code says both.
+        let code = w.marks.iter().any(|(m, k)| *k == Mark::Code && m == r);
+        spans.push(if code { span.mono().size(style.size * 0.87).bg(ink.code, 3.0) } else { span });
     }
     let mut out = rich(w.text.clone(), spans)
         .font(style)
@@ -243,7 +250,11 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
                 .href(to.clone());
             out = out.link(link);
         }
-        out = out.on_link(|_: &mut State, to: &str, tx: &mut Tx| open(to, tx));
+        out = out.on_link(|s: &mut State, to: &str, tx: &mut Tx| {
+            if !crate::screens::files::follow(s, to, tx) {
+                open(to, tx);
+            }
+        });
     }
     out
 }
@@ -257,22 +268,23 @@ pub fn open(to: &str, tx: &mut Tx) {
 }
 
 /// Every column as wide as its words, a long one wrapped; wider than the chat it scrolls by itself.
-pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[bool]) -> El {
+pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[bool], style: TextStyle) -> El {
     let n = head.len();
-    let tracks = vec![GridTrack::fit_content(280.0); n];
-    let mut grid = row().grid_columns(&tracks).role("table");
+    let tracks = vec![GridTrack::auto(); n];
+    let mut grid = row().grid_columns(&tracks).min_w_frac(0.5).max_w_full().role("table");
     let empty = Words::default();
     let lines = std::iter::once((head, theme::xs().strong(), ink.quiet))
-        .chain(rows.iter().map(|r| (&r[..], theme::sm(), ink.text)));
-    for (r, (line, style, color)) in lines.enumerate() {
+        .chain(rows.iter().map(|r| (&r[..], style, ink.text)));
+    for (line, style, color) in lines {
         for c in 0..n {
             let number = right.get(c) == Some(&true);
             let style = if number { style.features("'tnum' 1") } else { style };
             let said = words(Ink { text: color, ..ink }, line.get(c).unwrap_or(&empty), style);
             let cell = row()
-                .py(4.0)
-                .pr(if c + 1 == n { 0.0 } else { 16.0 })
-                .border_sides([0.0, 0.0, if r == rows.len() { 0.0 } else { 1.0 }, 0.0], ink.hair);
+                .pt(4.0)
+                .pb(5.0)
+                .pr(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], ink.hair);
             grid = grid.child(if number {
                 cell.justify_end().child(said.nowrap())
             } else {
@@ -284,5 +296,7 @@ pub fn table(ink: Ink, id: &str, head: &[Words], rows: &[Vec<Words>], right: &[b
         .key(id.to_string())
         .w_full()
         .scroll_x()
-        .child(grid)
+        // As wide as the chat, or as its words need at least: what the table may fill, and how far it scrolls.
+        .grid_columns(&[GridTrack::minmax(GridTrack::min_content(), GridTrack::fr(1.0))])
+        .child(row().child(grid))
 }
