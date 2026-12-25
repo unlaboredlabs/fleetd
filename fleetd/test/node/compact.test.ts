@@ -189,12 +189,12 @@ test("claude's own turn for a notice is told at the exit too, in a process that 
   expect(span!.key).toBe(`s/${T0 + MIN}-leftover/run`);
 });
 
-test("a lead's summary has a size, in place of claude's own analysis and sections", () => {
+test("a lead's summary has a size, in place of claude's own sections", () => {
   expect(LEAD_SUMMARY_MAX).toBeLessThanOrEqual(10_000);
   for (const role of ["lead", "assistant"] as const) {
     const keep = compactInstructions(role)!;
     expect(keep).toContain(`at most ${LEAD_SUMMARY_MAX.toLocaleString("en-US")} characters in all`);
-    expect(keep).toContain("This replaces the analysis and the sections asked for elsewhere");
+    expect(keep).toContain("This replaces the sections asked for elsewhere: only the <summary> block");
     // Each summary carried the last one forward, and grew by it.
     expect(keep).toContain("An earlier summary above is material, not text to copy");
     expect(keep.length).toBeLessThan(HOOK_OUTPUT_MAX);
@@ -203,15 +203,12 @@ test("a lead's summary has a size, in place of claude's own analysis and section
 
 test("a lead's summary keeps what fleetd can't hand out again, and shortens that last", () => {
   const keep = compactInstructions("lead")!;
-  const sections = keep.split("\n").filter((l) => /^\d\. /.test(l));
-  expect(sections.map((l) => l.slice(3).split(/[:,.]/)[0])).toEqual([
-    "Open questions", "Promises", "Corrections and rules the person gave in this conversation that still hold and aren't in your memory",
-    "Open orders", "Follow-ups you set up yourself", "Next",
-  ]);
+  const sections = keep.split("\n").filter((l) => l.startsWith("- "));
+  expect(sections.map((l) => l.slice(2).split(":")[0])).toEqual(["Open questions", "Promises", "Corrections and rules", "Open orders", "Follow-ups", "Next"]);
   expect(sections[0]).toContain("yours to the person and theirs to you, and agents' questions to you");
   expect(sections[2]).toContain("in their words, however old");
   expect(sections[3]).toContain("the next step, and what it waits for");
-  expect(keep).toContain("shorten section 4 first, never 1 to 3");
+  expect(keep).toContain('shorten "Open orders" first, never the three before it');
 });
 
 test("what a lead's summary leaves out is behind a tool a lead has", () => {

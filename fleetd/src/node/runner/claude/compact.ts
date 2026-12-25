@@ -87,22 +87,22 @@ End with "Next step:" and the one concrete thing to do next.`;
 /** The most a lead's summary may be, in characters: claude writes for as long as the text is, and a person may be waiting. */
 export const LEAD_SUMMARY_MAX = 10_000;
 
-// claude's own request asks for an analysis first, then nine sections with code and every message of the person: this
-// says it replaces them. What fleetd keeps itself (agents, chat, decisions) is named by id and read again; a brief is
-// only in the transcript, whose path claude gives after the summary.
-const LEAD_KEEP = `fleetd: how to compact this lead's conversation. A person may be waiting for it, so keep it short: at most ${LEAD_SUMMARY_MAX.toLocaleString("en-US")} characters in all. This replaces the analysis and the sections asked for elsewhere: no analysis, no code, no list of all user messages. Your standing rules and memory are in your system prompt and stay whole.
+// claude's own request (read in 2.1.358) asks for nine sections, with code, every message of the person and every check
+// run: this says it replaces them. What fleetd keeps itself (agents, chat, decisions) is named by id and read again; a
+// brief is only in the transcript, whose path claude gives after the summary.
+const LEAD_KEEP = `fleetd: how to compact this lead's conversation. A person may be waiting for it, so keep it short: at most ${LEAD_SUMMARY_MAX.toLocaleString("en-US")} characters in all. This replaces the sections asked for elsewhere: only the <summary> block, with no analysis, no code, no list of all user messages and no list of checks run. Your standing rules and memory are in your system prompt and stay whole.
 
-Write these sections, each point in a line or two:
-1. Open questions: yours to the person and theirs to you, and agents' questions to you (ask_lead), not yet answered. Quote what was asked, with who and its id.
-2. Promises: what you told the person you'd do, report or ask, and when or after what.
-3. Corrections and rules the person gave in this conversation that still hold and aren't in your memory: in their words, however old, each once. What they stopped or put on hold belongs here.
-4. Open orders: id, title, the next step, and what it waits for (agent, PR, person, time) with its id. Add only what fleetd doesn't know: a limit in its brief that the next step must respect, why you chose something, or what you told an agent that changes its task.
-5. Follow-ups you set up yourself, with their ids.
-6. Next: what you were doing, and the person's last message quoted if you haven't finished with it.
+Write these sections under these headings, each point in a line or two:
+- Open questions: yours to the person and theirs to you, and agents' questions to you (ask_lead), not yet answered. Quote what was asked, with who and its id.
+- Promises: what you told the person you'd do, report or ask, and when or after what.
+- Corrections and rules: what the person gave in this conversation that still holds and isn't in your memory: in their words, however old, each once. What they stopped or put on hold belongs here.
+- Open orders: id, title, the next step, and what it waits for (agent, PR, person, time) with its id. Add only what fleetd doesn't know: a limit in its brief that the next step must respect, why you chose something, or what you told an agent that changes its task.
+- Follow-ups: what you set up yourself, with ids.
+- Next: what you were doing, and the person's last message quoted if you haven't finished with it.
 
 An earlier summary above is material, not text to copy: carry over what is still open or still holds, and drop the rest.
 
-Leave out what you can look up again, and name its id instead: agents, their prompts and PRs (agents), old messages (chat_search, chat_read), decisions (decisions_search), reports (artifact_read), automations (automation_list). The state at each wake lists open orders and their done-when, shortened. No tool reads a whole brief back: it is in your own call in the transcript, so end the summary with "Before editing an order's brief, find its last text in the transcript: an edit replaces all of it." Leave out closed orders, answered questions and handled wakes. If it gets too long, shorten section 4 first, never 1 to 3.`;
+Leave out what you can look up again, and name its id instead: agents, their prompts and PRs (agents), old messages (chat_search, chat_read), decisions (decisions_search), reports (artifact_read), automations (automation_list). The state at each wake lists open orders and their done-when, shortened. No tool reads a whole brief back: it is in your own call in the transcript, so end the summary with "Before editing an order's brief, find its last text in the transcript: an edit replaces all of it." Leave out closed orders, answered questions and handled wakes. If it gets too long, shorten "Open orders" first, never the three before it.`;
 
 /** What claude's summary must keep, by role; none for a person's own thread. */
 export function compactInstructions(role: SessionRole): string | undefined {
