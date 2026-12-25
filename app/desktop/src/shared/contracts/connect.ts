@@ -16,6 +16,15 @@ export const CONNECTS = {
   paper: { label: "Paper", sites: ["paper.design", "app.paper.design"], url: "https://mcp.paper.design" },
 } satisfies Record<Connect, { label: string; sites: string[]; url: string | undefined }>;
 
+/** The step before Google's own page, which never opens without it. Its words are the person's own: change them only
+ * when they say so. */
+export const CONNECT_STEP = {
+  title: "Connect Google",
+  text: "Your bots will be able to use your Gmail, Calendar, Drive, Docs and Sheets.",
+  composioUrl: "https://composio.dev",
+  termsUrl: "https://composio.dev/terms",
+} as const;
+
 /** What a settled ask says in its button's place. */
 export const connectedLine = (service: Connect): string => `${CONNECTS[service].label} is connected`;
 

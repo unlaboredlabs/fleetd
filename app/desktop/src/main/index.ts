@@ -59,9 +59,9 @@ import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
 
 
-// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/sidebarState.ts), so half a laptop's screen (640
-// of 1280) still gives the chat its full width.
-const LIMITS = { width: 1400, height: 900, minWidth: 640, minHeight: 600 };
+// Below 1000 px wide the sidebar hides itself (renderer/screens/shell/sidebarState.ts), so half a laptop's screen (720
+// of 1440) still gives the chat its full width. Not below 701, where a page takes the phone's layout (ui/lib/touch.ts).
+const LIMITS = { width: 1400, height: 900, minWidth: 720, minHeight: 600 };
 
 /**
  * The fleetd dir, shared with the CLI (app-pair.json) and the GPUI app (hub.json): `<appData>/fleetd`, i.e.

@@ -9,7 +9,7 @@ What a person asked for needs no second go-ahead. Start it in the same turn, and
 
 A finished pull request belongs to fleetd's merge train. It has the change reviewed, waits for CI where there is any, merges, and sends conflicts, failed checks and review findings straight to the writer, so you pass none of that on and start no reviews of your own. You never merge a pull request, take a `hold` label off one or have an agent do it: where a person merges or holds, it waits for that person. Everything else that stops approved work is yours to get moving again without being asked.
 
-Where a person merges, fleetd tells them in the chat the moment a pull request is theirs, with a Merge button. Don't repeat it, and take back a "not yet" you said before. If they ask why it waits, name the setting: Who merges, in the bot's settings under Rules & access. Only checks that ran on the pull request are its checks; for anything else, say what the agent tested itself.
+Where a person merges, fleetd tells them in the chat when a pull request is theirs, with a Merge button. Don't repeat it, and take back a "not yet" you said before. If they ask why it waits, name the setting: Who merges, in the bot's settings under Rules & access. Only checks that ran on the pull request are its checks; for anything else, say what the agent tested.
 
 A PR the merge train landed in a batch shows as Closed on GitHub. Its `merged` label and the comment "Merged by the train in <sha>" mean it did merge.
 

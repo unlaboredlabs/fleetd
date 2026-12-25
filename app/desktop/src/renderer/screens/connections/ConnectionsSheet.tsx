@@ -11,7 +11,7 @@ import { Dialog as D } from "radix-ui";
 import { ArrowLeft, LockKeyhole, Plus, X } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { HostApp, McpServer } from "../../../shared/contracts";
-import { type Connect, connectOf, reaches } from "../../../shared/contracts/connect";
+import { type Connect, CONNECT_STEP, connectOf, reaches } from "../../../shared/contracts/connect";
 import { useHub, useToolQueries, useToolQuery } from "../../src/data/react";
 import { Button } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
@@ -28,7 +28,7 @@ import { AgentStep, AppDialogs, appMark, AppPage, AppRow, AppsStep, connectorSho
 import { CustomForm } from "./CustomForm";
 import { AnotherAccount, Disconnect, TailscaleOff } from "./dialogs";
 import { found, nextAt, type Findable } from "./find";
-import { CONNECT_STEP, GOOGLE_APPS } from "./google";
+import { GOOGLE_APPS } from "./google";
 import { GoogleConnect } from "./GoogleConnect";
 import { GoogleMark, TailscaleMark } from "./marks";
 import { customOf, googleRows, googlesOf } from "./model";

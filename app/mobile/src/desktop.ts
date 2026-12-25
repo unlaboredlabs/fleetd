@@ -200,8 +200,7 @@ export {
 export { connectionModel } from "../../desktop/src/shared/connections";
 export { modelFrom, modelLabel, modelName, modelWords, ranName } from "../../desktop/src/shared/modelLabel";
 export { googleConnected, type AgentProviderId } from "../../desktop/src/shared/agentProviders";
-export { type Connect, connectedLine, connectOf, CONNECTS, reaches } from "../../desktop/src/shared/contracts/connect";
-export { CONNECT_STEP } from "../../desktop/src/renderer/screens/connections/google";
+export { type Connect, CONNECT_STEP, connectedLine, connectOf, CONNECTS, reaches } from "../../desktop/src/shared/contracts/connect";
 export { NAMED, namedInput } from "../../desktop/src/renderer/screens/settings/namedServers";
 export { TAILSCALE_MARK } from "../../desktop/src/renderer/screens/connections/logos";
 export {

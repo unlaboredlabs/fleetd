@@ -168,11 +168,12 @@ test.skipIf(!withApp)("uninstall closes the open app, and nothing else that was 
   const dir = join(r.home, "bin");
   mkdirSync(dir);
   const started: ReturnType<typeof Bun.spawn>[] = [];
-  /** A program called `name` running with what an AppImage gives those it starts. */
+  /** A program called `name` running with what an AppImage gives those it starts: a shell that waits for a line, as
+   * Ubuntu's `sleep` is one program with many names and runs under no other. */
   const running = (name: string, appimage: string, ...more: string[]) => {
-    if (!existsSync(join(dir, name))) copyFileSync(Bun.which("sleep")!, join(dir, name));
+    if (!existsSync(join(dir, name))) copyFileSync(Bun.which("sh")!, join(dir, name));
     chmodSync(join(dir, name), 0o755);
-    const proc = Bun.spawn([join(dir, name), "50", ...more], { env: { APPIMAGE: appimage }, stdio: ["ignore", "ignore", "ignore"] });
+    const proc = Bun.spawn([join(dir, name), "-c", "read line", ...more], { env: { APPIMAGE: appimage }, stdio: ["pipe", "ignore", "ignore"] });
     started.push(proc);
     return proc;
   };
