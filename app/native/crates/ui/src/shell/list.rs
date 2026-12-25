@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 use link::model::{Bot, HIDDEN, Section};
-use rune::{Color, Cx, El, PointerPress, Span, Tx, col, el, memo, rich, row, text};
+use rune::{Color, Cx, El, Key, KeyEvent, PointerPress, Span, Tx, col, el, memo, rich, row, text};
 
 use super::order::{self, BOTS, Dot, Line};
 use super::place::{self, Lift, Over, Placed, Thing, What};
@@ -281,7 +281,7 @@ fn time(l: &Drawn, b: &Bot, number: Option<usize>) -> Option<El> {
 }
 
 fn row_line(t: &Theme) -> Color {
-    t.quiet.mix(t.faint, 0.4)
+    theme::toward(t.quiet, t.faint, 0.4)
 }
 
 fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
@@ -405,8 +405,8 @@ fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
         el.fill(t.raised)
             .hover_fill(t.raised)
             .press(t.raised)
-            .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
+            .box_shadow(theme::ring(t.hairline))
     } else {
         el
     };
@@ -464,8 +464,8 @@ fn pin(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
             .fill(t.raised)
             .hover_fill(t.raised)
             .press(t.raised)
-            .box_shadow(theme::ring(t.hairline))
             .box_shadow(theme::drop(2.0, 8.0, 0.0, t.shadow))
+            .box_shadow(theme::ring(t.hairline))
             .opacity(if lift.over == Over::Unpin { 0.6 } else { 1.0 });
     }
     acts(el, b, p.at)
@@ -501,13 +501,44 @@ fn section_name(sections: &[Section], id: &str) -> String {
 fn acts(el: El, b: &Bot, at: [f32; 2]) -> El {
     let (id, title) = (b.id.clone(), b.title.clone());
     let open = b.id.clone();
-    let el = grab(el, What::Bot(b.id.clone()), at, move |s, _| {
+    let el = grab(el, What::Bot(b.id.clone()), at, move |s, tx| {
+        tx.instant();
         s.open_chat(open.clone(), None);
     });
+    let el = match b.pin {
+        Some(_) => el.on_key(moves(b)),
+        None => el,
+    };
     el.on_secondary_press(move |s: &mut State, p: PointerPress, _| {
         let (id, name) = (id.clone(), title.clone());
         s.menu = Some(Menu::at(p, title.clone(), move |s| bot_menu(s, &id, &name)));
     })
+}
+
+/// Alt and an arrow move a pin among the others.
+fn moves(b: &Bot) -> impl Fn(&mut State, &KeyEvent, &mut Tx) -> bool + 'static {
+    let (id, title) = (b.id.clone(), b.title.clone());
+    move |s, e, tx| {
+        let line = order::columns(order::pins(s).len()) as isize;
+        let by = match e.key {
+            Key::Left => -1,
+            Key::Right => 1,
+            Key::Up => -line,
+            Key::Down => line,
+            _ => return false,
+        };
+        if !e.mods.alt || e.mods.cmd || e.mods.ctrl || e.mods.shift {
+            return false;
+        }
+        if !place::step(s, &id, by) {
+            let end = if by < 0 { "first" } else { "last" };
+            tx.announce(
+                format!("{title} is already {end}"),
+                rune::LiveRegion::Polite,
+            );
+        }
+        true
+    }
 }
 
 /// The same menu under the name over its chat.
@@ -545,18 +576,18 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
         item("New section…", move |s, _| {
             section::new(s, new_id.clone(), &new_title)
         })
-        .icon(&icons::PLUS)
         .into(),
     );
     let (open, pin, hide) = (id.clone(), id.clone(), id.clone());
     let mut out = Vec::new();
     if s.screen != Screen::Chat || s.open.as_ref() != Some(id) {
         out.push(
-            item("Open", move |s, _| s.open_chat(open.clone(), None))
-                .icon(&icons::MESSAGE_SQUARE)
-                .into(),
+            item("Open", move |s, tx| {
+                tx.instant();
+                s.open_chat(open.clone(), None);
+            })
+            .into(),
         );
-        out.push(Item::Line);
     }
     let hidden = mine == HIDDEN;
     if !hidden {
@@ -568,25 +599,19 @@ fn bot_menu(s: &State, id: &link::model::BotId, title: &str) -> Vec<Item> {
                     place::pin(s, &pin, usize::MAX);
                 }
             })
-            .icon(if pinned { &icons::PIN_OFF } else { &icons::PIN })
             .into(),
         );
-        out.push(submenu("Move to section", to).icon(&icons::FOLDER).into());
+        out.push(submenu("Move to section", to).into());
     }
     out.push(
         item(if hidden { "Unhide" } else { "Hide" }, move |s, _| {
             place::join(s, &hide, if hidden { BOTS } else { HIDDEN });
         })
-        .icon(if hidden { &icons::EYE } else { &icons::EYE_OFF })
         .into(),
     );
     if chat::stoppable(s).is_some_and(|b| b.id == *id) {
         out.push(Item::Line);
-        out.push(
-            item(format!("Stop {title} and its agents"), |s, _| chat::stop(s))
-                .icon(&icons::SQUARE)
-                .into(),
-        );
+        out.push(item(format!("Stop {title} and its agents"), |s, _| chat::stop(s)).into());
     }
     out
 }
