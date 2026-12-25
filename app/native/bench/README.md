@@ -13,8 +13,8 @@ What is measured here, on one machine and with the same made-up data as today's 
   steps, both apps through the same presses: how long until a page is as it stays, and the pictures while it is
   scrolled and pointed at. Needs `app/desktop` built with `pnpm build:test` and
   `cargo build --release -p probe -p ui --example scenes --bin probe`. `clock.cjs` gives today's app the data's date.
-- `bun bench/setup.ts [--rounds N] [--only ours|today] [--page newbot|automations|skills|skill]`: New bot, 60 automations
-  and 80 skills, the same way: opened, scrolled and left alone.
+- `bun bench/setup.ts [--rounds N] [--only ours|today] [--page start|newbot|automations|skills|skill]`: New bot, 60
+  automations and 80 skills, the same way: opened, scrolled and left alone; Get started only left alone.
 - `window/`: the smallest window with fleetd's list and the long chat (1,550 messages), and the almost empty windows
   that show the floor. Its Rune features can be turned off one by one.
 - `probe/`: starts any X11 program and looks at it only from outside, so both apps are measured alike: when its first

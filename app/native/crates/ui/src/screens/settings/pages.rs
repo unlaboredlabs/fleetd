@@ -183,6 +183,16 @@ pub fn cloud(s: &App) -> bool {
 fn cloud_admin(s: &App) -> bool {
     admin(s) && cloud(s)
 }
+/// An admin's page, asked for by someone who isn't one, or before the workspace has said who they are.
+pub(super) fn refused(s: &App, page: Page) -> bool {
+    let theirs = match page {
+        Page::BotDefaults | Page::People | Page::Hosts | Page::Machines | Page::Share | Page::Usage | Page::Audit => true,
+        // One's own workspace has none, for anybody.
+        Page::SignIn | Page::Browser | Page::Billing => cloud(s) || s.screens.settings.about.is_none(),
+        _ => false,
+    };
+    theirs && !admin(s)
+}
 fn own(s: &App) -> bool {
     !cloud(s)
 }

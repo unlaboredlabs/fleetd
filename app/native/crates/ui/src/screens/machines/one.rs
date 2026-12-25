@@ -64,14 +64,16 @@ pub(super) fn page(s: &App, cx: &Cx<App>, id: &str, name: &str) -> Leaf {
     }
     out = out.children(adding::shown(s, cx));
     out = out.children(admin::people::paused_on(s, cx, id));
-    let is_mac = m.mac || works.is_some_and(|w| w.mac.is_some()) || checks.is_some_and(|all| mac::checked(all, id));
+    // As the Mac says them itself, else as the workspace checked them last.
+    let its = mine.macs.iter().find(|(machine, _)| machine == id).map(|(_, all)| &all[..]).or(checks);
+    let is_mac = m.mac || works.is_some_and(|w| w.mac.is_some()) || its.is_some_and(|all| mac::checked(all, id));
     if is_mac && offline {
         let login = checks.and_then(|all| look::check(all, id, "mac_login"));
         let login = login.filter(|c| c.status == Level::Fail).map(|c| c.message.clone());
         let words = login.unwrap_or_else(|| format!("If this Mac restarted, {}", mac::BACK));
         out = out.child(notice(cx, Tone::Warning, words, None));
     } else if is_mac {
-        out = out.child(mac::setup(s, cx, checks.unwrap_or_default(), id));
+        out = out.child(mac::setup(s, cx, its.unwrap_or_default(), id));
     }
     out = out.children(wrong(s, cx, m, checks));
     out = out.child(capacity::cards(s, cx, id, &m.name));
