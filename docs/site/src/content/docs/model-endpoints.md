@@ -27,7 +27,7 @@ screen, `fleetd init --step claude` asks for the same things in the terminal: ch
 If the test fails, the page says why under the field to correct, and nothing is saved. An endpoint that doesn't list its
 models asks for one model's ID and how much it reads at once, and tests with that.
 
-The key is sealed to your machines, and no one sees it again. Agents never get it: fleetd adds it to their requests on
+The key is sealed, and no one sees it again. Agents never get it: fleetd adds it to their requests on
 the way out.
 
 The address must start with `https://`. Plain `http://` works only for your own network. On fleetd cloud an endpoint is

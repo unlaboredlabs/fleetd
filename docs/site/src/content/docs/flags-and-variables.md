@@ -22,7 +22,7 @@ In the desktop or web app:
 
 Each lead and agent uses them from its next start. Work under way goes on as it is.
 
-A value is encrypted to your machines and never shown again: to change it, type a new one. Everyone in the workspace can
+A value is encrypted and never shown again: to change it, type a new one. Everyone in the workspace can
 read the flags and the variables' names, so put a secret in a variable, never in a flag.
 
 ## What fleetd keeps for itself {#refused}
