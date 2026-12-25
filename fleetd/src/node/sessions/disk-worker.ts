@@ -106,13 +106,14 @@ self.onmessage = ({ data }: MessageEvent<DiskRequest>) => {
     try {
       db = new Database(data.open, { create: true, strict: true });
       db.run("PRAGMA busy_timeout = 5000");
+      // Without it a Mac's disk may still hold a write in its own memory. On both threads: the log is written over once
+      // the other one has moved it into the database.
+      db.run("PRAGMA fullfsync = ON");
       if (data.writes) {
         if (db.query("PRAGMA page_count").values()[0]?.[0] === 0) db.run("PRAGMA auto_vacuum = INCREMENTAL");
         db.run("PRAGMA journal_mode = WAL");
         // NORMAL, which it soon has (`openedSeq`), syncs at checkpoints, not on every commit. The other thread makes them.
         db.run("PRAGMA synchronous = FULL");
-        // Without it a Mac's disk may still hold the write in its own memory.
-        db.run("PRAGMA fullfsync = ON");
         db.run("PRAGMA wal_autocheckpoint = 0");
         // Writes nothing to a file that has it all.
         db.transaction(() => {

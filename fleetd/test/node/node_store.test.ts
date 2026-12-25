@@ -3,6 +3,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import type { Write } from "../../src/node/sessions/disk-ops.ts";
+import type { DiskReply, DiskRequest } from "../../src/node/sessions/disk-worker.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { ending, settle } from "../../src/node/sessions/state.ts";
 import type { RunInfo, SessionSummary, ThreadItem } from "../../src/node/sessions/types.ts";
@@ -24,6 +26,33 @@ test("new node databases support incremental space reclamation", async () => {
     file.close();
   } finally {
     await store.close();
+    home.done();
+  }
+});
+
+test("both threads ask a Mac's disk to keep what it was given, not just to take it", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "sessions.sqlite");
+  const threads: Worker[] = [];
+  const say = (worker: Worker, message: DiskRequest) =>
+    new Promise<DiskReply>((resolve) => {
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.postMessage(message);
+    });
+  try {
+    for (const writes of [true, false]) {
+      const thread = new Worker(new URL("../../src/node/sessions/disk-worker.ts", import.meta.url).href);
+      threads.push(thread);
+      expect(await say(thread, { open: path, writes })).toEqual({ opened: true });
+      const batch: Write[] = [["CREATE TABLE IF NOT EXISTS asked (said)", []], ["INSERT INTO asked SELECT fullfsync FROM pragma_fullfsync", []]];
+      expect(await say(thread, { seq: 1, batch })).toEqual({ stored: 1 });
+    }
+    for (const thread of threads) await say(thread, { close: true });
+    const file = new Database(path, { readonly: true });
+    expect(file.query("SELECT said FROM asked").values()).toEqual([[1], [1]]);
+    file.close();
+  } finally {
+    for (const thread of threads) thread.terminate();
     home.done();
   }
 });
