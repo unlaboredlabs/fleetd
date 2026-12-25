@@ -2,7 +2,7 @@
 // of it, what it says it couldn't, and that the file never passes for a whole one; and where `fleetd doctor` and
 // `fleetd init` look, what they say is wrong and how to mend it.
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { unreachable } from "../src/cli/setup/doctor.ts";
@@ -16,6 +16,9 @@ import { doctor } from "../src/hub/doctor/index.ts";
 import { checkExport } from "../src/hub/transfer/import.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { importInto, place, type Place } from "./transfer-kit.ts";
+
+// Each writes, damages, exports and imports a whole database: a second or more alone, several on a busy machine.
+setDefaultTimeout(30_000);
 
 const places: Place[] = [];
 afterEach(() => {
