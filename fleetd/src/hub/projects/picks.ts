@@ -45,6 +45,7 @@ import { effortFor, pickable } from "../connections/rules.ts";
 import { ConnectionStore } from "../connections/store.ts";
 import { executors } from "../executor/index.ts";
 import { threadOf } from "../leads/stored.ts";
+import { companies } from "../link/join_uses.ts";
 import { leads } from "../leads/index.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
@@ -243,6 +244,17 @@ const now = (hub: Hub) => isoMs(hub.clock.now());
 /** The profile `part` runs on for `r` (none: the workspace's) now. */
 export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): string =>
   profileFor(hub.db.conn, runsOn(hub, r, part, served), now(hub));
+
+/**
+ * Whether nothing runs `part` of `r` only because no model is switched on: endpoints are added with none of their models
+ * on, and there is no other provider, neither the workspace's nor a machine's own Claude login. Auto then names a Claude
+ * model that can't start, whose refusal ("claude is not logged in") sends a person to the wrong place.
+ */
+export function noModelOn(hub: Hub, r: ProjectRef, part: AiPickPart): boolean {
+  if (companies(hub.db).length > 0 || new ConnectionStore(hub.db.conn).on().length > 0) return false;
+  if (store(hub).machinesList().some((m) => executors(hub).cachedRunner(m.machineId)?.login === "logged_in")) return false;
+  return !isConnectionModel(runsOn(hub, r, part).model);
+}
 
 /** The models the workspace offers now, for the pickers: those switched on in Settings › AI. */
 export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] {

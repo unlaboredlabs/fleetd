@@ -99,7 +99,7 @@
       "parts": [
         {
           "links": [],
-          "note": "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Leads and work nobody started run on the owner's sign-in; each person's work runs on their own.",
+          "note": "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Each person's work runs on their own sign-in; work nobody asked for runs on the owner's.",
           "title": "Sign in with your subscription",
           "values": []
         },
@@ -122,7 +122,7 @@
               "url": "https://platform.openai.com/api-keys"
             }
           ],
-          "note": "Press Use an API key beside the company in Settings › AI & models: the app encrypts it on your device. Leads and work nobody started run on it, and machines need no sign-in of their own.",
+          "note": "Press Use an API key beside the company in Settings › AI & models: the app encrypts it on your device. The work of everyone without a sign-in of their own runs on it, and so does work nobody asked for.",
           "title": "Or use an API key",
           "values": [
             {
@@ -210,7 +210,7 @@
           "label": "an added endpoint"
         }
       ],
-      "why": "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough."
+      "why": "Agents think with the model you connect: Claude, Google, OpenAI, Grok Build or your own endpoint. One is enough."
     },
     {
       "fields": [],

@@ -177,3 +177,15 @@ it.each([
   await render([google], inline);
   expect(document.querySelector("[data-sign-ins]") !== null).toBe(inline);
 });
+
+it("offers what anyone may want first, and Custom MCP last, for developers", async () => {
+  // Under one connected, a few more to connect: none of them for developers alone.
+  await render([server("docs")]);
+  expect(button("Connect Notion")).toBeDefined();
+  expect(document.body.textContent).not.toMatch(/Tailscale|Custom MCP/);
+  await render(MANY);
+  await click(button("Add"));
+  const page = document.querySelector("[data-screen='connections.add']")?.textContent ?? "";
+  expect(page.indexOf("For developers")).toBeGreaterThan(page.indexOf("Connect Notion"));
+  expect(page.indexOf("Any other tool, by its address")).toBeGreaterThan(page.indexOf("For developers"));
+});

@@ -1,15 +1,19 @@
 // A chat as the phone lays it out, iMessage's way: a lead message of several parts is several bubbles, and its blocks
-// are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
+// are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
+import { botLine, CONNECTS, isArchived, type Connect, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
-export const chatStarters = (repos: readonly { readonly repoKey?: string }[] | undefined): readonly string[] =>
-  repos?.some((repo) => repo.repoKey !== undefined)
+/** What a chat offers to say first: about its code once a repo of it has a remote, else (and in Simple view) not. */
+export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
+  bot?.simpleMode !== true && bot?.repos?.some((repo) => repo.repoKey !== undefined) === true
     ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"]
     : ["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"];
+
+/** A bot nobody can write to: archived, or deleted by someone else while its chat was open. */
+export const isPutAway = (bot: ProjectSummary | undefined, deletedByOther: boolean): boolean => (bot === undefined ? deletedByOther : isArchived(bot));
 
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
@@ -20,10 +24,12 @@ export const agentName = (m: ChatMessage | undefined): string =>
 
 export type Bubble =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean }
+  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean; readonly connect?: Connect; readonly connected?: boolean }
   | { readonly kind: "pr"; readonly repo: string; readonly number: number; readonly title: string | undefined }
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
+  // `source`: the chart as a report's block spells it, which the reports' own chart reads (ui/report/ReportBlock).
+  | { readonly kind: "chart"; readonly title: string; readonly source: string }
   | { readonly kind: "block"; readonly text: string }
   // `aspect`: its width over its height as the hub read them from the file, so its box is its own size before the picture comes.
   | { readonly kind: "image"; readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined; readonly aspect?: number | undefined }
@@ -31,7 +37,6 @@ export type Bubble =
   | { readonly kind: "preview"; readonly name: string; readonly label: string | undefined; readonly port: number | undefined };
 
 const BLOCK_WORDS: Readonly<Record<string, string>> = {
-  chart: "A chart",
   diff: "A diff",
   agent: "An agent",
   clip: "A clip",
@@ -89,13 +94,15 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
   }
   switch (block.kind) {
     case "ask":
-      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}) }];
+      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}), ...(block.connect !== undefined && block.connect in CONNECTS ? { connect: block.connect } : {}), ...(p.connected ? { connected: true } : {}) }];
     case "pr":
       return [{ kind: "pr", repo: block.repo, number: block.number, title: block.title }];
     case "checklist":
       return [{ kind: "checklist", title: block.title, items: block.items }];
     case "table":
       return [{ kind: "table", title: block.title, columns: block.columns, rows: block.rows }];
+    case "chart":
+      return [{ kind: "chart", title: block.title, source: JSON.stringify({ title: block.title, chart: block.chart, unit: block.unit, x: block.x, series: block.series }) }];
     case "image":
       return [{ kind: "image", attachmentId: block.attachmentId, name: block.caption ?? "Image", caption: block.caption, aspect: aspectOf(block.width, block.height) }];
     case "file":
@@ -321,7 +328,7 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
   if (inline?.kind === "command_approval") {
     // A proposed bot's card stays in the chat once it is answered, and the line says how it went, as the card does.
     const made = inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
-    return made === undefined ? "Asks for your approval" : botLine(made, inline);
+    return made === undefined ? (inline.state === "open" ? "Asks for your approval" : "") : botLine(made, inline);
   }
   if (inline?.kind === "secret_request") return "Asks for a secret";
   const reply = item.author === "human" ? replyOf(item.text) : undefined;
@@ -338,6 +345,8 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
         case "checklist":
         case "table":
           return b.title ?? (b.kind === "table" ? "A table" : "A checklist");
+        case "chart":
+          return b.title;
         case "block":
           return b.text;
         case "image":

@@ -19,7 +19,8 @@
 // session's save landed (or at once, when the bot's sign-ins were forgotten since).
 //
 // Where Playwright's Chrome or agent-browser is missing, the node installs the pinned builds in the background as it
-// starts, and a session's start waits for that install up to INSTALL_WAIT_MS.
+// starts, and Node.js first where the machine has none to install them with; a session's start waits for that install
+// up to INSTALL_WAIT_MS. What it saw of both, the install and Chrome's start, is this machine's `health` (health.ts).
 //
 // A session on a fresh profile outlives the node where the machine can hold its Chrome (held.ts): as the node stops
 // (an update, a restart) it lets go of it, and the next node takes it over from its snapshot, the agent's browser as
@@ -42,6 +43,8 @@ import {
   writePolicyText,
 } from "./agent_browser.ts";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot, type LegacyProfile } from "./broker.ts";
+import { type BrowserHealth, missingLibrary, retryMs, startTrouble, writeHealth } from "./health.ts";
+import { ensureNode } from "./nodejs.ts";
 import { canHold, dropHeld, heldRoot, keepSnapshot, launchHeld, leftHeld, localBox, proven, readEnded, writeEnded } from "./held.ts";
 import type { ScreenBox } from "../place/box_chrome.ts";
 import { vaultFor } from "./onepassword.ts";
@@ -68,8 +71,8 @@ export type Launcher = (kept?: string, extra?: string[]) => Promise<Launched>;
 export const INSTALL_WAIT_MS = 30_000;
 
 /** What installs the browser's parts: the pinned installs, or a test's stand-ins. */
-export type Installer = { agentBrowser: (home: string) => Promise<unknown>; chrome: (home: string) => Promise<unknown> };
-const PINNED: Installer = { agentBrowser: installAgentBrowser, chrome: installChrome };
+export type Installer = { nodejs?: () => Promise<unknown>; agentBrowser: (home: string) => Promise<unknown>; chrome: (home: string) => Promise<unknown> };
+const PINNED: Installer = { nodejs: ensureNode, agentBrowser: installAgentBrowser, chrome: installChrome };
 
 /** Where the broker's browser comes from. */
 type Install =
@@ -88,6 +91,16 @@ const noBrowser = (why: string) =>
     `This machine has no browser for sessions: ${why}.`,
     "session_start again tries the install again; if that fails too, say so in your result: a person must set up the browser on this machine (fleetd docs: Browser sessions)",
   );
+
+/** Chrome didn't start: why, and what the person can run, for the agent to pass on. */
+const notStarted = (why: string) => {
+  const { detail, fix } = startTrouble(why);
+  return new ToolError(
+    "failed",
+    `The browser didn't start. ${detail}.`,
+    fix ? `do without it and say so in your result: a person can mend it by running on this machine: ${fix}` : "try session_start again in a minute; if it fails again, say so in your result",
+  );
+};
 
 /** `ms` in words, to the second. */
 const durationWords = (ms: number) => {
@@ -110,6 +123,10 @@ export class Broker extends BrowserBroker {
   /** Told when the install is done, ready or failed: the starts waiting on it. */
   private installDone: (() => void)[] = [];
   private readonly warmSize: number;
+  /** Installs that failed in a row, and the next try. */
+  private installsFailed = 0;
+  private again: ReturnType<typeof setTimeout> | undefined;
+  private written = "";
 
   constructor(node: Node, launcher?: Launcher, options: BrokerOptions = {}) {
     const self: { broker?: Broker } = {};
@@ -172,12 +189,35 @@ export class Broker extends BrowserBroker {
       this.warmSize,
       typeof sandbox === "boolean" ? sandbox : undefined,
     );
+    pool.onChange = () => this.keepHealth();
     pool.refill();
     this.setInstall({ kind: "ready", pool });
   }
 
+  /** Whether agents can use a browser here, as far as the node has seen. A launch that failed once may have been
+   * unlucky; a missing library never is. */
+  health(): BrowserHealth {
+    const install = this.install;
+    if (install.kind === "wanted") return { state: "starting", detail: "Chrome hasn't started yet" };
+    if (install.kind === "installing") return { state: "installing", detail: `Installing Chrome (${install.step})` };
+    if (install.kind === "missing") return { state: "failed", detail: `Chrome isn't installed: ${install.why.slice(0, 180)}. fleetd tries again every few minutes` };
+    const { failing, started } = install.pool;
+    if (failing && (failing.times > 1 || missingLibrary(failing.why))) return startTrouble(failing.why);
+    return started ? { state: "ready", detail: "Chrome starts here" } : { state: "starting", detail: "Chrome is installed and hasn't started yet" };
+  }
+
+  /** Keeps the health on disk as it changes, for `fleetd init`. */
+  private keepHealth(): void {
+    const health = this.health();
+    const now = JSON.stringify(health);
+    if (now === this.written) return;
+    this.written = now;
+    writeHealth(this.home, health);
+  }
+
   private setInstall(install: Install): void {
     this.install = install;
+    this.keepHealth();
     for (const fn of this.installDone.splice(0)) fn();
   }
 
@@ -192,6 +232,8 @@ export class Broker extends BrowserBroker {
   /** Installs what is missing, step by step, then makes the pool. */
   private async installNow(forSession: boolean): Promise<void> {
     const steps: [string, () => Promise<unknown>][] = [];
+    const { nodejs } = this.installer;
+    if (nodejs) steps.push(["Node.js", nodejs]);
     if (!findAgentBrowser(this.home)) steps.push([`agent-browser ${AGENT_BROWSER_VERSION}`, () => this.installer.agentBrowser(this.home)]);
     if (!this.chrome()) steps.push(["Chrome's headless shell and ffmpeg", () => this.installer.chrome(this.home)]);
     let failed: string | undefined;
@@ -205,11 +247,21 @@ export class Broker extends BrowserBroker {
       }
     }
     const chrome = failed ? undefined : this.chrome();
-    if (chrome) return this.ready(chrome);
+    if (chrome) {
+      this.installsFailed = 0;
+      return this.ready(chrome);
+    }
     const why = failed ?? "the install left no browser";
     console.warn(`${new Date().toISOString()} WARN browser not installed {"error":${JSON.stringify(why)}}`);
     this.setInstall({ kind: "missing", why, owed: forSession });
+    // Tried again by itself: the network may have been away, and no session is sent here while there is no browser.
+    this.installsFailed++;
+    clearTimeout(this.again);
+    if (this.stopped) return;
+    this.again = setTimeout(() => this.beginInstall(false), Math.max(30_000, retryMs(why, this.installsFailed)));
+    this.again.unref?.();
   }
+  private stopped = false;
 
   /** The pool, once the browser is installed: a start during the install waits for it, up to INSTALL_WAIT_MS. A failed
    * install's error goes to one start, the next after it failed, and the start after that installs again. */
@@ -250,7 +302,11 @@ export class Broker extends BrowserBroker {
    * launched now. */
   protected override async launchHere(_thread: string, profile?: string): Promise<Launched> {
     const pool = await this.pool();
-    return profile ? pool.takeKept({ dir: profile, release: () => {} }) : pool.take();
+    try {
+      return await (profile ? pool.takeKept({ dir: profile, release: () => {} }) : pool.take());
+    } catch (e) {
+      throw notStarted((e as Error).message);
+    }
   }
 
   /** Bot `project`'s profile from before on this machine's disk, for a session to run on and import, unless one runs
@@ -360,6 +416,8 @@ export class Broker extends BrowserBroker {
 
   /** As the node stops: each held session is let go of, its snapshot kept, for the next node; the rest end. */
   override async shutdown(): Promise<void> {
+    this.stopped = true;
+    clearTimeout(this.again);
     for (const thread of [...this.sessions.keys()]) {
       if (!this.held(thread)) continue;
       this.keepHeld(thread);

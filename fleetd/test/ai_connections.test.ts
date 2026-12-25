@@ -9,9 +9,13 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { noteRun } from "../src/hub/connections/follow.ts";
 import { connections, launchConnection, servedBy } from "../src/hub/connections/index.ts";
 import { modelChecks } from "../src/hub/doctor/checks.ts";
+import { run as runChat } from "../src/hub/chat/flow.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { launchCall } from "../src/hub/executor/launch_call.ts";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { start } from "../src/hub/leads/loops.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/index.ts";
 import { joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
@@ -611,4 +615,27 @@ test("a launch carries its endpoint without a key, and its effort is one the mod
   expect(call).toMatchObject({ model: ref(KIMI), effort: "low", connection: { name: "Acme", kind: "chat", model: { id: KIMI, images: true, price: { input: 0.6 } } } });
   expect(JSON.stringify(call)).not.toContain(KEY);
   expect(connections(k.hub).all()).toHaveLength(1);
+});
+
+test("with an endpoint and no model on, Status and the held message say so and where; the message goes once one is on", async () => {
+  const k = rig();
+  // The first computer's Claude is logged out, the second has none.
+  Object.assign(executors(k.hub), { cachedRunner: (m: string) => ({ login: m === "lab-a" ? "logged_out" : "unknown" }) });
+  const { id } = await added(k, "Acme", {});
+  const row = async () => (await k.call<{ rows: any[] }>("status_get", {})).rows.find((r) => r.projectRef.projectId === PROJECT.projectId);
+  const where = "No model is switched on. Switch one on in Settings › AI & models";
+  expect(await row()).toMatchObject({ state: "blocked", blockedReason: expect.stringContaining(where), blockedFix: "switch_on_model" });
+  const sent = await k.call<{ message: { messageId: string }; leadWaiting?: string }>("chat_send", { projectRef: PROJECT, text: "Fix the count", clientRequestId: "ask-1" });
+  expect(sent.leadWaiting).toStartWith(where);
+  expect(sent.leadWaiting).toContain("goes in by itself");
+
+  start(k.hub, { sleep: () => new Promise(() => {}) });
+  void runChat(k.hub);
+  const launched: string[] = [];
+  Object.assign(leadWiring(k.hub).ports, { isOnline: () => true, launch: async (_m: string, input: { prompt: string }) => (launched.push(input.prompt), "lead-1") });
+  await k.call("ai_connection_model_set", { connectionId: id, id: KIMI, enabled: true });
+  const until = Date.now() + 3_000;
+  while (launched.length === 0 && Date.now() < until) await Bun.sleep(10);
+  expect(launched[0]).toContain("Fix the count");
+  expect((await row()).state).not.toBe("blocked");
 });

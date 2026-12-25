@@ -198,7 +198,7 @@ const withTurns = (f: Fixture): Fixture => {
   return turn;
 };
 
-/** live-slow-start: a cloud bot getting its files since your message, 20 s ago: "Still starting up" comes 10 s on. */
+/** live-slow-start: a cloud bot getting its files since your message, 20 s ago: "Still starting" comes 10 s on. */
 const slowStart = (base: Fixture): Fixture => {
   const f = Fixture.from(base, "live-slow-start", "A cloud bot starting for 20 s to answer your message.");
   const ref = firstProject(f);

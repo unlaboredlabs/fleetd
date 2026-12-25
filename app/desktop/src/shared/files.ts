@@ -95,6 +95,15 @@ export const safeFileName = (name: string, mime: string): string => {
   return `${base}.${usual}`;
 };
 
+/**
+ * The name a report is saved under: its title with no folders, dots in front or characters Windows refuses in it, and
+ * the extension of what it is saved as.
+ */
+export const reportFileName = (title: string, extension: "pdf" | "html"): string => {
+  const base = title.replace(/[/\\:*?"<>|]/gu, " ").replace(/\p{Cc}/gu, " ").replace(/\s+/gu, " ").replace(/^[. ]+|[. ]+$/gu, "");
+  return `${base === "" ? "Report" : base}.${extension}`;
+};
+
 /** Text a computer runs, rather than shows, when asked to open it: macOS's Python Launcher takes a .py. */
 const RUNS_WHEN_OPENED: ReadonlySet<string> = new Set(["py", "js"]);
 

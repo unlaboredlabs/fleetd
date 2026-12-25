@@ -42,7 +42,7 @@ it("a member sees the bot's rules off, with one line saying only admins change t
   expect(buttons("Who merges").every((b) => b.disabled)).toBe(true);
   // How it merges is fleetd's to choose only while fleetd merges; here people do.
   expect(document.body.textContent).not.toContain("How it merges");
-  expect(buttons("Ask me before it acts").length).toBe(3);
+  expect(buttons("Ask me before it acts").map((b) => b.textContent)).toEqual(["When unsure", "Every send", "Never"]);
   expect(buttons("Ask me before it acts").every((b) => b.disabled)).toBe(true);
   expect(section("Payments")?.textContent).toContain("No card: the lead can't pay at a checkout. Only admins can change this.");
   expect(find("Pick a card…")).toBeUndefined();

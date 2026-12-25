@@ -558,7 +558,7 @@ export const PROOF_BY_USE = "Check changes on screens before merge";
 /** What a change of who merges means, as a call's `next`. */
 export const whoMergesNext = (merges: Merger, host: string = HOSTS.github.name) =>
   merges === "people"
-    ? `The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; its lead says when each of the rest is reviewed and green, for a person to merge on ${host}.`
+    ? `The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; each of the rest gets a Merge button in the chat once it is reviewed and green, and can be merged on ${host} too.`
     : "The merge train merges each of its PRs once it is reviewed and green; one with the `hold` label waits for a person.";
 
 export function register(tools: Registry): void {
@@ -592,9 +592,10 @@ export function register(tools: Registry): void {
     // An older app's onlyMe is dropped as the call is decoded: every project is everyone's on the hub (D491).
     if (input.avatarColor !== undefined) setColor(hub, project, input.avatarColor);
     if (input.avatarShape !== undefined) setShape(hub, store(hub).projectGet(r) ?? project, input.avatarShape);
-    if (input.simpleMode !== undefined && input.simpleMode !== project.simpleMode) {
+    if (input.simpleMode !== undefined) {
+      // Kept even when it already shows this way: from now on it is the person's pick, whatever repo comes.
       setSimpleMode(hub.db.conn, r, input.simpleMode);
-      announce(hub, r, `${project.title}: Simple mode ${input.simpleMode ? "on" : "off"}`, { simpleMode: input.simpleMode });
+      if (input.simpleMode !== project.simpleMode) announce(hub, r, `${project.title}: Simple mode ${input.simpleMode ? "on" : "off"}`, { simpleMode: input.simpleMode });
     }
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.

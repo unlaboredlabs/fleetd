@@ -286,3 +286,32 @@ test("a delete its machine never finished is finished in the hub once that machi
   expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual(["Ada deleted the bot app"]);
   expect(resume(k.hub)).toBe(0);
 });
+
+test("a bot made without a repo is Simple until it has one, and a person's pick of the view stays", async () => {
+  const { hub, machine, add, ok } = await newWorkspace();
+  gh({ hub }, { "repos/acme/shop": { default_branch: "main", allow_squash_merge: true } });
+  const simple = (bot: { machineId: string; projectId: string }) => store(hub).projectGet(bot)?.simpleMode;
+  const notes = await add({ create: true, title: "Notes", intro: false });
+  const kept = await add({ create: true, title: "Kept", intro: false });
+  expect(simple(notes)).toBe(true);
+  // Turned on by a person while it already is: theirs from now on.
+  await ok(key("admin", { human: true }), "project_settings_set", { ...kept, simpleMode: true });
+  const coder = await add({ create: true, title: "Coder", intro: false });
+  await ok(key("admin", { human: true }), "project_settings_set", { ...coder, simpleMode: false });
+  expect(simple(coder)).toBe(false);
+  for (const [bot, path] of [[notes, "/work/api"], [kept, "/work/web"]] as const) {
+    machine.made.set(path, true);
+    await ok(admin, "project_repo_add", { ...bot, path });
+    await settle();
+  }
+  expect(simple(notes)).toBe(false);
+  expect(simple(kept)).toBe(true);
+});
+
+test("a bot made for a repo or from a checkout keeps the developer view", async () => {
+  const { hub, machine, add } = await newWorkspace();
+  const simple = (bot: { machineId: string; projectId: string }) => store(hub).projectGet(bot)?.simpleMode;
+  expect(simple(await add({ create: true, title: "Shop", gitInit: false, intro: true }))).toBe(false);
+  machine.made.set("/work/shop", true);
+  expect(simple(await add({ path: "/work/shop" }))).toBe(false);
+});

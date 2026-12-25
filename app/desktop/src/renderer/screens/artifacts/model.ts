@@ -10,15 +10,11 @@ import { when } from "../live/when";
 /** "Markdown", "HTML"; a format a newer hub adds, as it names it. */
 export const formatWord = (f: ArtifactFormat): string => (f === "md" ? "Markdown" : f === "html" ? "HTML" : String(f).toUpperCase());
 
-/** A row's line under its title: who published it, when, and which version, once there is more than one. */
-export const metaLine = (v: ArtifactVersion, now: number): string =>
-  [v.by, when(v.at, now), ...(v.version > 1 ? [`version ${String(v.version)}`] : [])].join(" · ");
-
 /** A row's hover: its format, who published it, and which version, once there is more than one. */
 export const rowDetail = (v: ArtifactVersion): string => [formatWord(v.format), v.by, ...(v.version > 1 ? [`version ${String(v.version)}`] : [])].join(" · ");
 
-/** A file's hover: its kind and size. */
-export const fileDetail = (f: ChatFile): string => [kindOf(f.mime), fmtBytes(f.bytes)].join(" · ");
+/** A file's hover: its kind and size, and which version, once there is more than one. */
+export const fileDetail = (f: ChatFile): string => [kindOf(f.mime), fmtBytes(f.bytes), ...(f.versions?.[0] === undefined ? [] : [`version ${String(f.versions[0].version)}`])].join(" · ");
 
 /** A version in its picker: "Version 2 · Lead · 3h ago", the newest one so marked. */
 export const versionLabel = (v: ArtifactVersion, newest: number, now: number): string =>

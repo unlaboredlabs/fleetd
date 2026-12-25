@@ -2,21 +2,21 @@
 // whole turn since W949): while your message waits on a reply, the bot at the chat's end in its own look thinking or
 // working, in a slot that comes with your message and that the reply takes (never on the lead's own turns, which
 // mostly end quietly: shared/wake.ts chatWake; its timing, shared/wakeHold.ts), and one quiet line beside it: what the lead does now in plain words (shared/steps.ts:
-// "Editing index.html"), a light passing through them while it is at it (Shimmer.tsx). Never anonymous dots, and no
-// clock. A click or Enter on the line opens the
+// "Editing index.html"), a light passing through them while it is at it (Shimmer.tsx). Never anonymous dots, and a
+// clock only once it has done nothing but think for a minute. A click or Enter on the line opens the
 // turn's last few steps above it, in the same words; a second click, a press outside or Escape closes them. Past
 // RETRY_SAID_MS of Claude not serving it, the line says so ("Claude is overloaded, retrying…"). While the lead can't
 // take it, one plain line instead says why; a start that never came, that it didn't start, with Restart lead beside
 // it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word beside it that rises
-// out as the next rises in. A failed try slumps, with one plain reason and a Try again that counts down to the start's
-// own retry and goes at once when pressed; a press that starts nothing says why beside it.
+// out as the next rises in. A failed try slumps, with the whole reason, when it tries again by itself, and a Try again
+// that goes at once when pressed; a press that starts nothing says why beside it.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { RecentSteps as RecentStepsView } from "./RecentSteps";
 import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle, retryChunk } from "../../ui";
@@ -86,8 +86,8 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return () => clearTimeout(timer);
   }, []);
   const working = atWork(wake);
-  // Ticks only for the words that go by the clock: a slow start's, Claude's retries, Try again's countdown.
-  const now = useHubNow(wake.phase === "waking" || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined));
+  // Ticks only for the words that go by the clock: a slow start's, a long thought's, Claude's retries, a failed start's next try.
+  const now = useHubNow(wake.phase === "waking" || (wake.phase === "thinking" && wake.since !== undefined) || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined));
   const doing = useLeadStep(key);
   // Since when its steps are this turn's; opened mid-turn, with no start among the events this app has, since your message it answers.
   const since = useData((state) => {
@@ -100,9 +100,9 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return asked === undefined ? undefined : Math.max(asked, idle ?? 0);
   });
   // What holds it up, a slow start or Claude's retries outrank the step: they are what the person needs to know.
-  const said = wakeWords(wake, now) ?? workingLine(wake, doing);
+  const said = wakeWords(wake, now) ?? workingLine(wake, doing, now);
   // A reason, or that the lead didn't start: a line that wraps, not a word that gives way to the next.
-  const plain = wake.phase === "held" || wake.phase === "unstarted";
+  const plain = wake.phase === "failed" || wake.phase === "held" || wake.phase === "unstarted";
   // The step at work: its words give way to the next.
   const step = working && wakeWords(wake, now) === undefined;
   const activityLabel = step && status !== undefined && status.endsWait !== true ? status.label : undefined;
@@ -112,11 +112,14 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
         <Shimmer>{activityLabel}</Shimmer>
       </Swap>
     ) : said === undefined ? undefined : step ? (
-      <Swap id={lineKey(wake, said.words)}>
-        <Shimmer>
-          <StepText text={said.words} />
-        </Shimmer>
-      </Swap>
+      <span className={s.counted}>
+        <Swap id={lineKey(wake, said.words)}>
+          <Shimmer>
+            <StepText text={said.words} />
+          </Shimmer>
+        </Swap>
+        {said.count === undefined ? null : <span className={s.count} aria-hidden>{said.count}</span>}
+      </span>
     ) : said.count === undefined ? (
       working || wake.phase === "waking" ? <Shimmer>{said.words}</Shimmer> : said.words
     ) : (
@@ -138,7 +141,7 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
       ) : (
         <span className={plain ? s.reason : s.words}>
           {words === undefined ? null : plain ? words : <Swap id={said?.count === undefined ? (said?.words ?? "") : "slow"}>{words}</Swap>}
-          {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} wake={wake} now={now} /> : null}
+          {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} /> : null}
           {wake.phase === "unstarted" ? <RestartLead project={project} /> : null}
           {wake.phase === "held" && needsModel(wake.reason) ? <ConnectModel className={s.act} /> : null}
           {wake.phase === "held" && accountAtLimit(wake.reason) ? (
@@ -195,7 +198,7 @@ function TurnSteps({ project, since, doing, children }: { project: ProjectRef; s
 }
 
 /** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/wake.ts tryAgainNote). */
-function TryAgain({ project, wake, now }: { project: ProjectRef; wake: Extract<Wake, { phase: "failed" }>; now: number }) {
+function TryAgain({ project }: { project: ProjectRef }) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
@@ -214,7 +217,7 @@ function TryAgain({ project, wake, now }: { project: ProjectRef; wake: Extract<W
           });
         }}
       >
-        {tryAgainLabel(wake, now)}
+        Try again
       </button>
       {note === undefined ? null : (
         <span className={s.note} role="status">

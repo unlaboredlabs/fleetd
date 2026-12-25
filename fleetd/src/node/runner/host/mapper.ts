@@ -282,10 +282,13 @@ export class StreamMapper {
     events.push({ Compacting: false });
   }
 
-  /** A person's (or the watchdog's) stop: the interrupt, then a withdraw of every steer that waited on the turn. The
-   * turn ends interrupted, not superseded, and the steers end withdrawn, never as a new turn after the stop. */
+  /** A person's (or the watchdog's) stop: the interrupt, then a withdraw of every message claude hasn't started, those
+   * sent before the first of them started among them. The turn ends interrupted, not superseded, and they end withdrawn,
+   * never as a new turn after the stop: one claude starts all the same is stopped as it starts (`#lifecycle`). */
   stop(): Input[] {
-    const waiting = this.#steersWaiting;
+    // Behind a cold compaction claude has none of them yet: they end with it.
+    const held = new Set(this.#cold?.held.flatMap((l) => (l.type === "user" ? [l.uuid] : [])));
+    const waiting = this.#openRuns.filter((r) => r !== this.#activeRun && !held.has(r) && !this.#joined.includes(r) && !this.#droppedByStop.includes(r));
     this.#steersWaiting = [];
     this.#sendNow = undefined;
     const out = [this.interrupt()];
@@ -599,6 +602,10 @@ export class StreamMapper {
       // A joined run ends with its turn's `result`.
     } else if (state === "started") {
       this.#startRun(runId, now, out.events);
+      if (this.#droppedByStop.includes(runId)) {
+        remove(this.#droppedByStop, runId);
+        out.replies.push(this.interrupt());
+      }
     } else if (state === "cancelled" && open && this.#withdrawing(runId)) {
       // claude says `cancelled` before it answers the withdraw: that is the withdraw's success. A steer that waited on
       // a stopped turn is dropped the same way.
@@ -963,7 +970,8 @@ export class StreamMapper {
     if (this.#activeRun === runId) this.#activeRun = undefined;
     if (this.#woken === runId) this.#woken = undefined;
     if (this.#afterCold === runId) this.#afterCold = undefined;
-    this.#interrupt = undefined;
+    // A run only withdrawn by the stop ends before the turn it stops: that turn's own end still reads as stopped.
+    if (this.#activeRun === undefined) this.#interrupt = undefined;
     this.#assistantError = undefined;
     this.#declined = undefined;
     this.#refused = undefined;

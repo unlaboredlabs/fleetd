@@ -4,6 +4,7 @@
 // The person may add the login's authenticator secret (`totp`, base32 or an otpauth:// link): the workspace makes the
 // code from it when they typed none, it never goes on to the node, and "Save to Vault" keeps it in the login, so the
 // next code fills by itself.
+import { type Connect, CONNECTS, connectFor } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import type { SecureInputSite, SignInField } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { SIGN_IN_HELD_MINUTES } from "../../shared/node_link.ts";
@@ -55,6 +56,27 @@ export function signInCallerRefusal(kind: string, liveProject: boolean): ToolErr
     return new ToolError("forbidden", "Only a bot's lead or its agents ask for a sign-in, and this session is none.", "tell the person what you wanted to sign in to");
   }
   return undefined;
+}
+
+/**
+ * Why no form opens on a page of a service fleetd connects (contracts/connect.ts): the person presses its Connect
+ * button and gives no password. `tools`: the names of the servers this bot reaches it by, none while it isn't connected.
+ */
+export function signInConnectRefusal(domain: string, kind: string, tools: (service: Connect) => readonly string[]): ToolError | undefined {
+  const service = connectFor(domain);
+  if (service === undefined) return undefined;
+  const { label } = CONNECTS[service];
+  const names = tools(service);
+  const rest = `For a page of its that the connection doesn't reach, or a site that signs in with ${label}, use request_takeover.`;
+  if (names.length > 0) return new ToolError("invalid", `${label} is connected: no password is asked for.`, `Use its tools (${names.map((n) => `mcp__${n}__*`).join(", ")}). ${rest}`);
+  const ask = `{"v":1,"kind":"ask","connect":"${service}","question":"<what you need it for>"}`;
+  return new ToolError(
+    "invalid",
+    `fleetd connects ${label} itself: no password is asked for.`,
+    kind === "lead"
+      ? `Send this fleetd-block in the chat: ${ask}. It shows a Connect ${label} button, and you're woken with its tools once it is connected. ${rest}`
+      : `Tell your lead with ask_lead that this needs ${label} connected: its chat shows the person a Connect ${label} button. ${rest}`,
+  );
 }
 
 /** What the person's box may hold: the page's fields, and the login's authenticator secret. */

@@ -1,6 +1,6 @@
 // A chat's screens on the phone. None of them stands in the thread, live or ended: an agent's screens are its work, not
 // the chat's. Only one whose agent asks the person to take over (a captcha, a sign-in) has a card there, where it
-// asked, with Take over; once taken, handed back or ended, it stays quiet while the chat is open and is gone after. One
+// asked, with Take over until they hand it back; then, or once ended, it stays quiet while the chat is open and is gone after. One
 // that ended while it asked, before the person took it over, has Ask again instead (no Take over for a screen that is
 // gone), until they ask its agent again. While any is live, a small glass mark beside the
 // chat's title says how many ("4 live", and a warm dot while one asks); a tap opens the sheet of their pictures
@@ -62,15 +62,15 @@ export const ScreenRow = memo(function ScreenRow({ chatKey, sessionId }: { chatK
   const nav = useNavigation<NavigationProp<RootParams>>();
   const askAgain = useAskAgain(session);
   // Why it asked: the hub's list drops it once the person has it.
-  const reason = useRef(listed?.takeoverReason);
+  const reason = useRef(listed?.takeoverReason ?? listed?.asked?.reason);
   if (listed === undefined) return null;
   const card = cardOf(listed);
   reason.current = listed.takeoverReason ?? reason.current;
-  const asks = card.reason !== undefined && !card.ended;
+  // Its agent waits until the person hands it back: taken over, it is still theirs to go back to.
+  const asks = !card.ended && (card.reason !== undefined || card.control === "human");
   const again = card.endedAsking?.askedAgain === false;
-  const yours = !card.ended && card.control === "human";
   const kind = KIND_WORD[card.kind];
-  const said = asks || again || yours ? undefined : card.endedAsking !== undefined ? ASKED_AGAIN : card.ended ? "Ended" : "Handed back";
+  const said = asks || again ? undefined : card.endedAsking !== undefined ? ASKED_AGAIN : card.ended ? "Ended" : "Handed back";
   const open = () => {
     haptics.tap();
     nav.navigate("Screen", { key: chatKey, sessionId });
@@ -88,7 +88,7 @@ export const ScreenRow = memo(function ScreenRow({ chatKey, sessionId }: { chatK
           {again ? (
             <Button label="Ask again" size="large" grow busy={askAgain.busy} onPress={() => void askAgain.run(sessionId)} />
           ) : (
-            <Button label={yours ? "Open" : "Take over"} kind={yours ? "tinted" : "filled"} size="large" grow onPress={open} />
+            <Button label="Take over" size="large" grow onPress={open} />
           )}
         </Answers>
       </View>

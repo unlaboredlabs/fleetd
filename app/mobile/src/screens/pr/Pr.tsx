@@ -7,14 +7,16 @@ import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "rea
 import { hostOf, repoText, checksWord, choiceWords, councilOf, findingsWord, reviewerWords, reviewsWord, stateLine, verdictWord, type PrCouncilChoice } from "../../desktop";
 import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
+import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
 import { SkeletonRow } from "../../ui/Skeleton";
 import { confirmDestructive, errorWords, useRead } from "../manage/parts";
-import { choose, invalidatePr, peekPr, readPr } from "./api";
+import { choose, invalidatePr, merge, peekPr, readPr } from "./api";
 import { Council } from "./Council";
-import { githubOf, titleOf } from "./model";
+import { canMerge, githubOf, titleOf } from "./model";
 import { ReviewerChange } from "./ReviewerChange";
+import { useMoves } from "./useMoves";
 
 export function Pr({ route }: ChatInfoProps<"Pr">) {
   const t = useTheme();
@@ -30,6 +32,9 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
     invalidatePr(session, repo, number);
     read.reload();
   }, [session, repo, number, read.reload]);
+  useMoves(session, repo, number, read.reload);
+  const [merging, setMerging] = useState(false);
+  const [notMerged, setNotMerged] = useState<string | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
   const [chosen, setChosen] = useState<{ choice: PrCouncilChoice; revision: string | undefined } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +61,19 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
     setChosen({ choice, revision });
     read.reload();
   };
+  const onMerge = async () => {
+    haptics.tap();
+    setMerging(true);
+    setNotMerged(null);
+    const r = await merge(session, repo, number);
+    setMerging(false);
+    if (r.ok) haptics.success();
+    else {
+      haptics.warning();
+      setNotMerged(`Not merged: ${errorWords(r.error)}`);
+    }
+    read.reload();
+  };
   // Merging with a must-fix open is a person's call on the record: asked once more, as a merge can't be taken back.
   const onChoose = (choice: PrCouncilChoice) =>
     choice.personOnly === true
@@ -63,7 +81,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       : void send(choice);
 
   const shownState = pr === undefined ? undefined : stateLine(pr);
-  const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks);
+  const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks, pr);
   const review = pr === undefined ? undefined : reviewsWord(pr, got?.reviews);
 
   return (
@@ -98,6 +116,16 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
             {checks === undefined ? null : <ListRow title="Checks" value={checks.text.replace(/ · /gu, ", ")} issue={checks.tone === "failed" ? "danger" : undefined} />}
             {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text.replace(/ · /gu, ", ")} issue={review.tone === "needs-you" ? "warning" : review.tone === "failed" ? "danger" : undefined} />}
           </ListSection>
+          {canMerge(pr) ? (
+            <View style={styles.edge}>
+              <Button label="Merge" size="large" busy={merging} disabled={!live} onPress={() => void onMerge()} />
+            </View>
+          ) : null}
+          {notMerged === null ? null : (
+            <Text style={[type.footnote, styles.edge, { color: t.danger }]} accessibilityRole="alert">
+              {notMerged}
+            </Text>
+          )}
           {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={refresh} /> : null}
           {council === undefined ? null : (
             <View style={styles.council}>

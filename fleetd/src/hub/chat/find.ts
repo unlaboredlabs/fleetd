@@ -182,6 +182,23 @@ export function timeTags(sinceMs: number | undefined, untilMs: number | undefine
   return Array.from({ length: m1 - m0 + 1 }, (_, i) => `u${String(Math.floor((m0 + i) / 12))}${String(((m0 + i) % 12) + 1).padStart(2, "0")}`);
 }
 
+/**
+ * The messages holding every term in any of the chats of `bots`, newest first: the workspace's search (hub/find). Each
+ * is read by its number: the index `find` reads by starts at one bot, and would be walked whole here.
+ */
+export function findAcross(conn: Database, bots: readonly ProjectRef[], terms: Term[], limit: number): Pick<Found, "messages" | "indexing"> {
+  const tags = bots.map((r) => `p${hex(`${r.machineId}/${r.projectId}`)}`).join(" OR ");
+  const match = [`tags : (${tags})`, ...terms.map((t) => `text : "${t.tokens.join(" ")}"${t.prefix ? "*" : ""}`)].join(" AND ");
+  const rows = conn
+    .query<{ data: string }, [string, number]>(
+      `SELECT data FROM chat_messages WHERE n IN (
+         SELECT f.rowid FROM chat_find f CROSS JOIN chat_messages m NOT INDEXED ON m.n = CAST(f.rowid AS INTEGER)
+         WHERE chat_find MATCH ?1 AND ${visibleChatSql("m.data")} ORDER BY f.rowid DESC LIMIT ?2) ORDER BY n DESC`,
+    )
+    .all(match, limit);
+  return { messages: rows.map((row) => readStored(conn, row.data)), ...(unfilled(conn) > 1 ? { indexing: true } : {}) };
+}
+
 function seekPins(conn: Database, r: ProjectRef, q: FindQuery): boolean {
   if (!q.has?.includes("pinned")) return false;
   if (!q.terms.length) return true;

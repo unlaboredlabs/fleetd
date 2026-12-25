@@ -3,10 +3,10 @@
 // it reads the repo the card says so, and while no model is connected it says that, with Connect, and starts by itself
 // once one is.
 import type { ProjectSummary } from "../../../shared/contracts";
-import { PERSONAL_STARTERS } from "../../../shared/simpleBot";
-import { Text } from "../../ui";
+import { cx, Text } from "../../ui";
 import { ConnectModel } from "./ConnectModel";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
+import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { runCommand } from "../palette";
 import { useDrafts } from "./drafts";
@@ -28,10 +28,34 @@ export const NO_REPO_STARTERS = [
 
 /**
  * A bot's starters: about its code and CI once a repo of it has a remote; else the no-repo ones (a folder with no remote,
- * as a cloud bot made with no repo has, has no CI to ask about).
+ * as a cloud bot made with no repo has, has no CI to ask about), as in Simple view.
  */
-export const startersOf = (repos: readonly { readonly repoKey?: string | undefined }[] | undefined): readonly string[] =>
-  repos?.some((r) => r.repoKey !== undefined) === true ? STARTERS : NO_REPO_STARTERS;
+export const startersOf = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
+  bot?.simpleMode !== true && bot?.repos?.some((r) => r.repoKey !== undefined) === true ? STARTERS : NO_REPO_STARTERS;
+
+/** The starters: in the empty chat, and under the bot's hello until you write (ChatList). */
+export function Starters({ project, className }: { project: ProjectRef; className?: string | undefined }) {
+  const drafts = useDrafts();
+  const key = projectKey(project);
+  const starters = useData((d) => startersOf(d.projects[key]));
+  return (
+    <div className={cx(s.starters, className)}>
+      {starters.map((text) => (
+        <button
+          key={text}
+          type="button"
+          className={s.starter}
+          onClick={() => {
+            drafts.set(key, (d) => ({ ...d, text }));
+            runCommand("composer.focus");
+          }}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** `connect`: no model connected is what blocks the bot; `reading`: its lead is at work before anything is said. */
 export function EmptyChat({
@@ -47,11 +71,8 @@ export function EmptyChat({
   connect?: boolean;
   reading?: boolean;
 }) {
-  const drafts = useDrafts();
-  const key = projectKey(project);
   // Any repo: the lead reads it before anything is said (the hub's startIntro).
   const repo = !pictured?.simpleMode && (pictured?.repos?.length ?? 0) > 0;
-  const starters = pictured?.simpleMode ? PERSONAL_STARTERS : startersOf(pictured?.repos);
   const said = connect
     ? repo
       ? "Connect a model and I’ll start"
@@ -71,21 +92,7 @@ export function EmptyChat({
             <ConnectModel primary />
           </div>
         ) : reading && repo ? null : (
-          <div className={s.starters}>
-            {starters.map((text) => (
-              <button
-                key={text}
-                type="button"
-                className={s.starter}
-                onClick={() => {
-                  drafts.set(key, (d) => ({ ...d, text }));
-                  runCommand("composer.focus");
-                }}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
+          <Starters project={project} />
         )}
       </div>
     </div>

@@ -1,9 +1,10 @@
 // pr_list, pr_get, pr_files and pr_diff. All read-only.
 import { commitUrl, hostOf, prUrl as buildPrUrl } from "../../shared/git_host.ts";
-import type { Change, PrPriorityOutput, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, PrMergeOutput, PrPriorityOutput, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
-import { isHuman, requireRole } from "../api/grants.ts";
+import { allows } from "../auth/allows.ts";
+import { isHuman, requireRole, whoOf } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { intOr, optionalText, positive, projectRef, repo as repoInput, text } from "../train/input.ts";
@@ -44,6 +45,7 @@ export function register(tools: Registry): void {
   tools.add("pr_files", (hub, caller, input) => prFiles(hub, caller, input as Record<string, unknown>));
   tools.add("pr_diff", (hub, caller, input) => prDiff(hub, caller, input as Record<string, unknown>));
   tools.add("pr_priority", (hub, caller, input) => prPriority(hub, caller, input as Record<string, unknown>));
+  tools.add("pr_merge", (hub, caller, input) => prMerge(hub, caller, input as Record<string, unknown>));
   tools.add("review_choose", (hub, caller, input) => hubReviewChoose(hub, caller, input as Record<string, unknown>));
   tools.add("review_amend", amendReview);
 }
@@ -75,6 +77,34 @@ async function prPriority(hub: Hub, caller: Caller, input: Record<string, unknow
       ? `Marked ${repo}#${number} urgent in the merge train.`
       : `Returned ${repo}#${number} to normal priority in the merge train.`,
   };
+}
+
+/** Whether `caller` may press Merge on a PR of `project`: a person who may operate it, never a lead or an agent. */
+const mayMerge = (caller: Caller, project: ProjectRef): boolean => isHuman(caller) && caller.person !== undefined && allows(caller, "operate", project.machineId);
+
+/** A row as `caller` reads it: only who may merge the PR is offered to (`PrQueue.canMerge`). */
+const forCaller = (caller: Caller, project: ProjectRef, row: PrRow): PrRow => {
+  if (row.queue?.canMerge === undefined || mayMerge(caller, project)) return row;
+  const { canMerge: _, ...queue } = row.queue;
+  return { ...row, queue };
+};
+
+/**
+ * A person's Merge button: the merge train merges the PR for them, with the checks it makes of every other. Never a lead's
+ * or an agent's call, whoever's turn it runs in.
+ */
+async function prMerge(hub: Hub, caller: Caller, input: Record<string, unknown>): Promise<PrMergeOutput> {
+  const repo = repoInput(input, "repo");
+  const number = positive(input, "number");
+  const project = ownerOf(hub, repo, number);
+  if (!project) throw new ToolError("not_found", `No bot of this workspace lands PRs on ${repo}.`, "pr_list shows a bot's PRs.");
+  requireRole(caller, "operate", project.machineId);
+  if (caller.person === undefined || !mayMerge(caller, project)) {
+    throw new ToolError("forbidden", "Only a person may merge this PR.", "Don't merge it or ask another agent to: the person presses Merge in the chat or on the PR.");
+  }
+  const { personId } = caller.person;
+  trainArea(hub).train.askMerge(repo, number, { personId, name: whoOf(caller) });
+  return { asked: true, next: `fleetd is merging ${repo}#${number}.` };
 }
 
 /** GitHub keeps its own cached reader. A missing reader on another host must never fall back to GitHub. */
@@ -141,7 +171,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
     const hit = cached.entries.get(cacheKey);
     if (hit && hit.pagesRead.every(([repo, closed, afterCur]) => gh.isPageFresh(repo, closed, afterCur))) {
       return {
-        prs: hit.prs,
+        prs: hit.prs.map((r) => forCaller(caller, project, r)),
         ...(hit.nextCursor !== undefined ? { nextCursor: hit.nextCursor } : {}),
         ...errorText(hit.githubError),
         at: isoMs(now),
@@ -192,7 +222,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
     });
   }
   return {
-    prs: page.rows,
+    prs: page.rows.map((r) => forCaller(caller, project, r)),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
     ...errorText(page.error),
     at: isoMs(now),
@@ -272,7 +302,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
     ...(mergeSha ? { mergeCommit: commitUrl(repo, mergeSha) } : {}),
   };
   return {
-    pr,
+    pr: forCaller(caller, project, pr),
     ...(reviewAssignment ? { reviewAssignment } : {}),
     body: clip(redact(detail?.body ?? ""), 8000),
     ...(detail && detail.baseRefName !== "" ? { baseBranch: detail.baseRefName } : {}),

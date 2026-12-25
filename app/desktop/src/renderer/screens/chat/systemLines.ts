@@ -55,6 +55,8 @@ export function requestLabel(m: ChatMessage | undefined): SystemLabel | undefine
   if (item === undefined) return undefined;
   // A proposed bot's card stays a card once answered: it becomes the bot (BotCard.tsx).
   if (item.kind === "command_approval" && item.permission?.preview !== undefined && proposal(item.permission.preview) !== undefined) return undefined;
+  // Neither does one a person answered on a workspace of several fold: its own line says who, and to what.
+  if (item.kind === "command_approval" && item.byPerson !== undefined) return undefined;
   const outcome = item.kind === "secret_request" ? secretOutcome(item) : approvalOutcome(item);
   return outcome === undefined ? undefined : { kind: "request", label: outcome.text };
 }

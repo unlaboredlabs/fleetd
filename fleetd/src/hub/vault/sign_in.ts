@@ -1,8 +1,9 @@
 // A sign-in form (request_sign_in, W915): a login page the vault can't fill becomes a secure form in the chat instead of
 // a browser takeover.
 // - `sign_in_open`, from the node hosting the session (a lead's or a task's): a team vault login on the site holding
-//   every asked field answers `vault`, and the node fills it the usual way (vault_fill), with no ask; else the form
-//   opens as a secret request with a `fill:` sink, sealed to the hub's own key.
+//   every asked field answers `vault`, and the node fills it the usual way (vault_fill), with no ask; else, on a page
+//   of a service fleetd connects, none opens and the agent hears of its Connect button; else the form opens as a
+//   secret request with a `fill:` sink, sealed to the hub's own key.
 // - the person's box (`secret_submit`, approvals): opened here, checked, sealed again to the node for its fill; once
 //   it filled, "Save to Vault" keeps the login in the team vault for that site, as the person's, through saveItem (its
 //   audit row and event), so the next sign-in there fills with no ask. The box may add the login's authenticator
@@ -34,6 +35,7 @@ import {
   SIGN_IN_KEY,
   signInCallerRefusal,
   signInCallRefusal,
+  signInConnectRefusal,
   type SignInInput,
   signInLabel,
   signInFill,
@@ -46,6 +48,7 @@ import { clip } from "../approvals/text.ts";
 import { get as browserSession } from "../browser/store.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
+import { mcpServers } from "../mcp_servers/index.ts";
 import { isProject } from "../project_lead/bridge.ts";
 import { steerTasks } from "../steer/index.ts";
 import { events } from "../store/events.ts";
@@ -72,10 +75,14 @@ export function openSignIn(hub: Hub, caller: LeadCaller, call: LeadCall): Record
   const site = { domain: String(input.site?.domain ?? "").toLowerCase(), name: String(input.site?.name ?? "") };
   const v = vault(hub);
   const a = approvals(hub);
+  const given = loginGivenIn(hub, r, sessionId, site.domain);
   if (!v.keys.locked && v.problem === undefined) {
     const hit = vaultLogin(v.usable(), site.domain, fields);
-    if (hit && !vaultTried(fields, loginGivenIn(hub, r, sessionId, site.domain))) return { vault: { itemId: hit.itemId, label: hit.label } };
+    if (hit && !vaultTried(fields, given)) return { vault: { itemId: hit.itemId, label: hit.label } };
   }
+  // Past a login the vault gave there, its code or a corrected password is still the person's to type.
+  const connects = given.size > 0 ? undefined : signInConnectRefusal(site.domain, caller.agent.kind, (service) => mcpServers(hub).connected(r, service).map((s) => s.name));
+  if (connects) throw connects;
   // Asked again for the same fields while the form is still open: the same card.
   const open = a
     .list({ projectRef: r, states: ["open"], limit: 100 })

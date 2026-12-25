@@ -305,19 +305,19 @@ export const stepDone = (view: StartView, step: StepId): boolean => {
 const stepPassed = (view: StartView, step: StepId): boolean => stepDone(view, step) || (view.who === "owner" && step === "model" && view.model.later !== undefined);
 
 /**
- * The steps the page shows, in order: the same three on both paths. A teammate's workspace has its bots already:
+ * The steps the page shows, in order: the same two on both paths, the bot's start under them. A teammate's workspace has its bots already:
  * theirs open first, and their own GitHub is one row under them.
  */
-export const stepsOf = (view: StartView): readonly StepId[] =>
-  view.who === "owner" ? ["repo", "model", "start"] : view.github.at === "skipped" ? ["project"] : ["project", "github"];
+export const stepsOf = (view: StartView): readonly Exclude<StepId, "start">[] =>
+  view.who === "owner" ? ["repo", "model"] : view.github.at === "skipped" ? ["project"] : ["project", "github"];
 
-/** The one step open now: the first not done; for a teammate, always the workspace's bots. */
+/** The one step open now: the first not done, then the start; for a teammate, always the workspace's bots. */
 export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepPassed(view, s)) ?? "start"));
 
 /** How many steps are left, for the quiet Finish setting up row once the person has gone on to the app. */
 export const stepsLeft = (view: StartView): number => {
   if (view.who === "teammate") return view.github.at === "skipped" || stepDone(view, "github") ? 0 : 1;
-  return stepsOf(view).filter((s) => !stepDone(view, s)).length;
+  return [...stepsOf(view), "start" as const].filter((s) => !stepDone(view, s)).length;
 };
 
 /**

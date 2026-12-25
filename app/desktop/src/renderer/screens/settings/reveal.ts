@@ -23,6 +23,9 @@ export function revealNext(key: string | null) {
  */
 export const openItem: { close?: (() => void) | undefined } = {};
 
+/** Providers' form for an endpoint of your own: it opens as the page shows (endpoints/Providers.tsx). */
+export const ADD_ENDPOINT = "ai.endpoint.add";
+
 /**
  * The option waiting for its page, for a page that must open something first to show it (Providers opens the
  * row that holds it). Reading it leaves it for the element marked with it.

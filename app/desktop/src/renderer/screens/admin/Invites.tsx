@@ -9,9 +9,11 @@ import { useHub, useSeveralHubs } from "../../src/data/react";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { expiresLine, nameProblem, ROLE_HELP, roleWord } from "./model";
 import { onlyHere } from "../addMachine/model";
+import { inviteWorkspace } from "../../../shared/pairing";
 import { settingsPath } from "../../../shared/settingsPages";
-import { HintLines, SettingsListRow, SettingsRow, SettingsSection } from "../settings/parts";
+import { SettingsListRow, SettingsRow, SettingsSection } from "../settings/parts";
 import { useReveal } from "../settings/search";
+import { useInvitePays } from "../settings/yourWork";
 import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
 
@@ -49,12 +51,14 @@ function InviteForm({ onCreated, onCancel }: { onCreated: (out: InviteCreateOutp
   const [error, setError] = useState<string | undefined>(undefined);
   const problem = nameProblem(name);
   const nameId = useId();
+  const workspace = inviteWorkspace(hub.label);
+  const pays = useInvitePays(role);
   const create = () => {
     setTried(true);
     if (problem !== undefined) return;
     setBusy(true);
     setError(undefined);
-    call("invite_create", { name: name.trim(), role })
+    call("invite_create", { name: name.trim(), role, ...(workspace === undefined ? {} : { workspace }) })
       .then((out) => {
         onCreated(out);
         setName("");
@@ -83,7 +87,7 @@ function InviteForm({ onCreated, onCancel }: { onCreated: (out: InviteCreateOutp
       {/* The same choice as each person's row below, so a role is picked one way on the page. */}
       <SettingsRow
         title="Role"
-        hint={<HintLines lines={INVITE_ROLES.map((r) => [roleWord(r), ROLE_HELP[r]] as const)} />}
+        line={pays === undefined ? ROLE_HELP[role] : `${ROLE_HELP[role] ?? ""} ${pays}`}
         control={<Select aria-label="Role" className={a.role} value={role} options={INVITE_ROLES.map((r) => ({ value: r, label: roleWord(r) }))} onValueChange={setRole} />}
       />
       <SettingsRow

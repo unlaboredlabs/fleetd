@@ -6,10 +6,12 @@ import { afterAll, afterEach, expect, it, vi } from "vitest";
 
 const opened: string[] = [];
 const shown: string[] = [];
+/** What the person picks in the Save window. */
+let picked: { canceled: boolean; filePath: string } = { canceled: true, filePath: "" };
 vi.mock("electron", () => ({
   app: { getPath: () => "/nowhere" },
   BrowserWindow: { fromWebContents: () => null },
-  dialog: { showSaveDialog: vi.fn() },
+  dialog: { showSaveDialog: () => Promise.resolve(picked) },
   shell: {
     openPath: (path: string) => {
       opened.push(path);
@@ -19,7 +21,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-const { downloadFile, openFile, showDownloaded } = await import("./files");
+const { downloadFile, openFile, saveFile, showSaved } = await import("./files");
 
 const request = { projectRef: { machineId: "devbox", projectId: "ivy" }, attachmentId: "F7" };
 const dir = mkdtempSync(join(tmpdir(), "fleetd-files-test-"));
@@ -71,10 +73,22 @@ it("shows only a file it saved in its folder", async () => {
   const downloads = join(dir, "downloads-shown");
   const out = await downloadFile({ call: hubFile("pebble.png", "image/png", Buffer.from("x")) }, request, downloads);
   if (!out.ok) throw new Error(out.message);
-  expect(showDownloaded(out.path)).toEqual({ ok: true });
+  expect(showSaved(out.path)).toEqual({ ok: true });
   expect(shown).toEqual([out.path]);
-  expect(showDownloaded("/etc/passwd")).toEqual({ ok: false, message: "fleetd didn't save that file." });
+  expect(showSaved("/etc/passwd")).toEqual({ ok: false, message: "fleetd didn't save that file." });
   expect(shown).toEqual([out.path]);
+});
+
+it("says where it saved a file and opens no folder by itself: that would put another window over the app", async () => {
+  const call = hubFile("order.csv", "text/csv", Buffer.from("a,b"));
+  const page = {} as Parameters<typeof saveFile>[2];
+  picked = { canceled: false, filePath: join(dir, "picked.csv") };
+  expect(await saveFile({ call }, request, page)).toEqual({ ok: true, path: join(dir, "picked.csv"), name: "picked.csv" });
+  expect(readFileSync(join(dir, "picked.csv"), "utf8")).toBe("a,b");
+  expect(shown).toEqual([]);
+  expect(showSaved(join(dir, "picked.csv")), "shown when asked").toEqual({ ok: true });
+  picked = { canceled: true, filePath: "" };
+  expect(await saveFile({ call }, request, page), "cancelled: nothing to say").toEqual({ ok: true });
 });
 
 /** A workspace that links its file at files/<token>: each call of attachment_link a fresh token. */

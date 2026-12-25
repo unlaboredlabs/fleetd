@@ -9,7 +9,7 @@
 import type { DegradedCause, MachineStatus, SlotHosted } from "../../../shared/contracts";
 import { hostedRow } from "../../../shared/hostedRow";
 import { specOf } from "../../../shared/providers";
-import { WORKSPACE_DELETED, type HubState } from "../../../shared/hub";
+import { notInWorkspace, WORKSPACE_DELETED, type HubState } from "../../../shared/hub";
 import { clock } from "../../../shared/clock";
 import type { Act } from "../updates/model";
 import type { Quiet } from "../updates/quiet";
@@ -95,6 +95,7 @@ export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null
   // On the web a key comes with the sign-in, so a refused one is signed in again (HubStatus).
   // Its workspace was deleted (fleetd cloud's final close): nothing to sign in to again, only to remove from here.
   if (hub.phase === "refused" && hub.message === WORKSPACE_DELETED) return { ...named, mark: "danger", text: `${name} was deleted`, does: { to: "hubs" } };
+  if (notInWorkspace(hub)) return { ...named, mark: "danger", text: `You’re no longer in ${name}`, does: { to: "hubs" } };
   // A fleetd cloud workspace's key came with the account's sign-in: on the desktop too it is signed in again (Settings ›
   // fleetd account), never paired with a code.
   if (hub.phase === "refused" && cloud && !onWeb()) return { ...named, mark: "danger", text: `${name} ended this app's sign-in`, action: "Sign in again", does: { to: "pair" } };

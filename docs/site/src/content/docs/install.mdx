@@ -35,8 +35,9 @@ You don't need `sudo`, and fleetd doesn't run as root: Claude Code won't run age
 ### Logged in as root {#root}
 
 Most servers log you in as root. There, the installer offers to make a user named `fleetd`, adds what fleetd needs
-with apt (`gh` from GitHub's packages, `git`, `xz-utils`, `iproute2`, those missing), and installs and runs
-`fleetd init` as that user. Without a terminal it changes nothing and prints the commands to do the same.
+with apt (`gh` from GitHub's packages, `git`, `xz-utils`, `iproute2`, and the libraries agents' browser needs, those
+missing), and installs and runs `fleetd init` as that user. Without a terminal it changes nothing and prints the
+commands to do the same.
 
 fleetd then belongs to the user `fleetd`, so at root's prompt `fleetd` isn't a command. Switch to that user first:
 
@@ -49,7 +50,8 @@ fleetd init
 
 - The CLI: `~/.fleetd/bin/fleetd`, linked from `~/.local/bin/fleetd`.
 - On a Mac: the desktop app, `/Applications/fleetd.app`, or where a copy already is (`~/Applications` when your account can't write to `/Applications`). A Mac keeps one copy: when fleetd opens and finds an older one in the other Applications folder, it moves that one to the Trash.
-- On Linux with a display: the desktop app as an AppImage, with an entry in your app menu.
+- On Linux (x64) with a display: the desktop app as an AppImage, with an entry in your app menu. On Linux arm64 you get
+  the CLI alone: agents and a workspace run there, and you use the app from another computer or your phone.
 
 Every download is checked against the release's checksums, which the installer reads out of the release's
 [signed file](/docs/releases#signed): a release fleetd's updates key didn't sign installs nothing. The check needs
@@ -129,8 +131,9 @@ curl -fsSL https://fleetd.sh | sh -s -- --no-init
 
 ## Builds
 
-You install the newest build: a new one comes after each change to fleetd that passes its tests. From then on your workspace
-takes builds in stages, at the [update speed](/docs/releases#speed) you pick. See [Builds & rollout](/docs/releases).
+You install the newest build that has reached everyone: each one passes its tests, then goes out in stages over three hours.
+From then on your workspace takes builds at the [update speed](/docs/releases#speed) you pick. See
+[Builds & rollout](/docs/releases).
 
 ## Build from source {#from-source}
 

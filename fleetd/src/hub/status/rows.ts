@@ -199,6 +199,7 @@ export function read(hub: Hub, fresh: Fresh, now: number, only?: ProjectRef): Pr
       noMachine: noEligibleMachine && !moved,
       needsModel: noModel || (machine?.status === "degraded" && machine.degradedCause === "claude_login"),
     };
+    if (!moved && leads(hub).noModel(r)) said.noModelOn = true;
     // Another machine is online, but it can't take this bot: why it waits for its own.
     const stuck = leads(hub).stuck(r, leadMachines);
     const blocked = stuck ? [stuck.why, stuck.detail].filter(Boolean).join(": ") : machineBlock(said);

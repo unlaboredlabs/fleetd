@@ -501,11 +501,23 @@ export class WriteQueue {
     return (this.hub.db.conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM queued_writes WHERE steer_id = ?").get(steer)?.n ?? 0) > 0;
   }
 
-  retireChat(thread: ThreadRef, messageId: string): void {
+  /** A stopped turn's message goes no more. `over`: nor does a later turn queued for it (`hub/leads/own_turn.ts`). */
+  retireChat(thread: ThreadRef, messageId: string, over: boolean): void {
     const id = `chat:${messageId}`;
-    const removed = this.hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NOT NULL
-      AND (client_request_id = ? OR client_request_id GLOB ?)`).run(thread.machineId, thread.threadId, id, `${id}:again:*`);
+    const removed = this.hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ?
+      AND ((client_request_id = ? AND sent_ms IS NOT NULL) OR (client_request_id GLOB ? AND (sent_ms IS NOT NULL OR ?)))`)
+      .run(thread.machineId, thread.threadId, id, `${id}:again:*`, over);
     if (removed.changes) this.changed(thread.machineId);
+  }
+
+  /** The people's messages that still wait here for the lead's machine, by the turns queued for them: they go by themselves. */
+  heldChats(r: ProjectRef, thread: ThreadRef): Set<string> {
+    const rows = this.hub.db.all<{ request: string }>(`SELECT client_request_id AS request FROM queued_writes
+      WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL AND client_request_id GLOB 'chat:*'`, [thread.machineId, thread.threadId]);
+    return new Set(rows.flatMap(({ request }) => {
+      const input = runInput(this.hub, r, thread, sendRunId(thread, request));
+      return [...this.chatIds(r, thread, request), ...(input?.kind === "chat" ? input.messageIds : [])];
+    }));
   }
 
   /** Drops a steer still waiting here for its machine; true when this call did. One being sent now is not dropped. */

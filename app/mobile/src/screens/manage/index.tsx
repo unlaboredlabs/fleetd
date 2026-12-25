@@ -93,7 +93,7 @@ const InfoStack = createNativeStackNavigator<ChatInfoParams>();
  * pushed over its chat as one screen of the root stack, with a bar of their own that slides in and out with them. The root stack's bar stays
  * hidden over the chat and these, as over the chats list: one it shows and hides again on the way back stood over the
  * screen sliding in, then slid off late (Chat's chatOptions). Info, first in this stack, has a back button of its own
- * to the chat.
+ * to the chat, as has a report opened from the list's search, first in it.
  */
 function ChatInfo() {
   const t = useTheme();
@@ -120,7 +120,7 @@ function ChatInfo() {
       <InfoStack.Screen name="SkillHistory" getComponent={() => (require("./SkillHistory") as typeof import("./SkillHistory")).SkillHistory} options={pushed(t, "History")} />
       <InfoStack.Screen name="SkillVersion" getComponent={() => (require("./SkillVersion") as typeof import("./SkillVersion")).SkillVersion} options={({ route }) => pushed(t, `Version ${String(route.params.version)}`)} />
       <InfoStack.Screen name="Artifacts" getComponent={() => (require("../artifacts/Artifacts") as typeof import("../artifacts/Artifacts")).Artifacts} options={pushed(t, "Artifacts")} />
-      <InfoStack.Screen name="Artifact" getComponent={() => (require("../artifacts/Artifact") as typeof import("../artifacts/Artifact")).Artifact} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
+      <InfoStack.Screen name="Artifact" getComponent={() => (require("../artifacts/Artifact") as typeof import("../artifacts/Artifact")).Artifact} options={({ navigation, route }) => ({ ...pushed(t, ""), ...(navigation.getState().routes[0]?.key === route.key ? backTo(t, () => root.goBack()) : {}), headerStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } })} />
       <InfoStack.Screen name="ArtifactVersions" getComponent={() => (require("../artifacts/ArtifactVersions") as typeof import("../artifacts/ArtifactVersions")).ArtifactVersions} options={pushed(t, "Versions")} />
       <InfoStack.Screen name="Dms" getComponent={() => (require("../dms/Dms") as typeof import("../dms/Dms")).Dms} options={pushed(t, "DMs Between Agents")} />
       <InfoStack.Screen name="Dm" getComponent={() => (require("../dms/Dm") as typeof import("../dms/Dm")).Dm} options={pushed(t, "DM")} />

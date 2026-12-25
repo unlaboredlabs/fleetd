@@ -69,8 +69,11 @@ export function requestAttention(r: HumanRequest): Attention | undefined {
   return command && (command.class === "money" || command.class === "irreversible") ? "urgent" : "loud";
 }
 
-/** How the chat shows a request: the record's fields, in the item's terms. */
-export function chatItem(r: HumanRequest): ChatItem {
+/**
+ * How the chat shows a request: the record's fields, in the item's terms. `several`: the workspace has more than one
+ * person, so an answered approval names who answered it and stays in the chat (chat/rules.ts `isChatVisible`).
+ */
+export function chatItem(r: HumanRequest, several = false): ChatItem {
   const line = (s: string, max: number) => {
     const first = clip((s.split(/\r?\n/)[0] ?? s).trim(), max);
     return first.length > 0 ? first : undefined;
@@ -100,6 +103,7 @@ export function chatItem(r: HumanRequest): ChatItem {
     });
   }
   const state = ["approved", "denied", "ran", "failed"].includes(r.state) ? r.state : "open";
+  const byPerson = several && state !== "open" && r.answeredBy?.startsWith("human:") ? r.answeredByPerson : undefined;
   return strip({
     kind: "command_approval",
     requestId: r.requestId,
@@ -115,6 +119,7 @@ export function chatItem(r: HumanRequest): ChatItem {
     note,
     answeredAt: r.answeredAt,
     by,
+    byPerson,
     finishedAt: r.finishedAt,
   });
 }

@@ -313,7 +313,8 @@ export function noticeOf(event: HubEvent, shape: NoticeShape, found: NoticeFound
     collapse = collapseKey(`request/${shape.requestId}`);
     const r = found.request;
     if (r && r.state === "open") [body, category] = approvalNotice(r);
-    else body = event.summary;
+    // Answered meanwhile, or not found: never the event's summary, which names it by its id.
+    else body = "Asks for your approval";
   } else {
     if (shape.kind === "alert" && shape.sessionId !== undefined) {
       // A screen whose agent asks for the person (`request_takeover`): one notification per screen.

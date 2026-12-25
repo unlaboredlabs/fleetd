@@ -1,7 +1,8 @@
 // Pure chat visibility & transient activity status rules shared by desktop, web, and mobile.
 // Chat keeps only messages (human, lead, agent/relay) and items waiting on the person (open approval cards,
-// open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK), and the
-// card a new bot was proposed on, which stays and becomes the bot.
+// open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK), the card a
+// new bot was proposed on, which stays and becomes the bot, and, where several people share a workspace, an approval
+// one of them answered ("Approved by Ada"). And the line saying who stopped the bot.
 // Every other system line passes as a transient status under the lead's bubble and lives in Activity.
 import type { ChatActivityKind, ChatMessage, ChatWaitNotice } from "./contracts";
 import { isBotCard } from "./proposal";
@@ -23,10 +24,11 @@ export interface TransientStatus {
   readonly receivedAtMs: number;
 }
 
-/** Whether a chat message belongs in the chat view: messages, what currently waits on the person, and new bots' cards. */
-export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
-  if (m.item !== undefined) return m.item.state === "open" || isBotCard(m.item);
+/** Whether a chat message belongs in the chat view: messages, what currently waits on the person, an approval a person answered on a workspace of several (`byPerson`), new bots' cards, and who stopped the bot. */
+export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered" | "stop">): boolean {
+  if (m.item !== undefined) return m.item.state === "open" || (m.item.kind === "command_approval" && m.item.byPerson !== undefined) || isBotCard(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
+  if (m.stop) return true;
   if (m.author === "system") return m.remembered?.hold === "waiting";
   return true;
 }
@@ -54,6 +56,9 @@ export function latestLeadAt(messages: readonly Pick<ChatMessage, "author" | "st
   }
   return undefined;
 }
+
+/** The words of the newest line kept for a stopped turn (`ChatMessage.stop`): a status that says the same isn't shown beside it. */
+export const keptStop = (messages: readonly Pick<ChatMessage, "stop" | "text">[] | undefined): string | undefined => messages?.findLast((m) => m.stop)?.text;
 
 /** Problem statuses where the lead cannot run stay visible in the status slot until the person sends again or the lead works. */
 export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): boolean =>
@@ -98,9 +103,10 @@ export function activeTransientStatus(
     readonly sending?: boolean | undefined;
     readonly askedMs?: number | undefined;
     readonly latestLeadMs?: number | undefined;
+    readonly kept?: string | undefined;
   },
 ): TransientStatus | undefined {
-  if (status === undefined) return undefined;
+  if (status === undefined || status.label === opts.kept) return undefined;
   // An in-flight send or newer message from the person supersedes any earlier status.
   if (opts.sending === true) return undefined;
   if (opts.askedMs !== undefined && opts.askedMs > status.eventMs) return undefined;

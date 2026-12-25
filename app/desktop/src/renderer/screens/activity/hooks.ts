@@ -6,13 +6,11 @@ import { useData, useDataLayer, useToolPages } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import type { ProjectKey } from "../shell/routes";
 import { useDmsServed } from "../dms/hooks";
-import { ACTIVITY_EVENT, DM_EVENT, hubWideFor, inFeed, linesOf, typesFor, type KindFilter, type Line } from "./model";
+import { ACTIVITY_EVENT, DM_EVENT, hubWideFor, inFeed, linesOf, sinceAdded, typesFor, type Line, type Shown } from "./model";
 import { useActivitySeen } from "./seen";
 
 /** Events per page: about two screens of rows. */
 const PAGE = 50;
-
-const NO_FILTER: KindFilter = new Set();
 
 const olderThan = (page: ToolOutput<"events_list">) => {
   const last = page.events[page.events.length - 1];
@@ -30,7 +28,7 @@ function useStreamed(project: ProjectKey): readonly HubEvent[] {
     const take = (events: readonly HubEvent[]) =>
       setHeld((h) => {
         const last = h[h.length - 1]?.seq ?? 0;
-        const fresh = events.filter((e) => e.seq > last && inFeed(e, ours, NO_FILTER));
+        const fresh = events.filter((e) => e.seq > last && inFeed(e, ours, "everything"));
         return fresh.length === 0 ? h : [...h, ...fresh];
       });
     take(store.getState().events);
@@ -56,32 +54,33 @@ export interface ActivityFeed {
   readonly retryOlder: () => void;
 }
 
-/** `project`'s activity under `filter`: the pages read so far, with what streamed in since above them. */
-export function useActivityFeed(project: ProjectKey, filter: KindFilter, enabled = true): ActivityFeed {
+/** `project`'s activity as `shown`: the pages read so far, with what streamed in since above them. */
+export function useActivityFeed(project: ProjectKey, shown: Shown, enabled = true): ActivityFeed {
   // Hubs before DMs or chat_activity reject unknown event types in events_list.
   const dms = useDmsServed();
   const chatActivityServed = useData((s) => s.features.includes("chat_activity"));
   const input = useMemo(
     () => ({
       projectRef: { machineId: project.machineId, projectId: project.projectId },
-      types: typesFor(filter).filter((t) => (dms || t !== DM_EVENT) && (chatActivityServed || t !== ACTIVITY_EVENT)),
-      hubWide: hubWideFor(filter),
+      types: typesFor(shown).filter((t) => (dms || t !== DM_EVENT) && (chatActivityServed || t !== ACTIVITY_EVENT)),
+      hubWide: hubWideFor(shown),
       limit: PAGE,
     }),
-    [project.machineId, project.projectId, filter, dms, chatActivityServed],
+    [project.machineId, project.projectId, shown, dms, chatActivityServed],
   );
   const pages = useToolPages("events_list", input, olderThan, { enabled });
   const streamed = useStreamed(project);
   const read = pages.data?.pages;
-  const lines = useMemo(() => {
-    if (read === undefined) return undefined;
-    const events = read.flatMap((p) => p.events);
+  const { lines, whole } = useMemo(() => {
+    if (read === undefined) return { lines: undefined, whole: false };
+    const { events, whole } = sinceAdded(read.flatMap((p) => p.events));
     // Only what is newer than the read: an older streamed event would sit below a gap the next page hasn't filled.
     const top = events[0]?.seq ?? 0;
     const after = streamed.filter((e) => e.seq > top);
-    return linesOf([...after, ...events].filter((e) => inFeed(e, project, filter)));
-  }, [read, streamed, project, filter]);
-  const { fetchNextPage, refetch, hasNextPage, isFetchingNextPage, isFetchNextPageError } = pages;
+    return { lines: linesOf([...after, ...events].filter((e) => inFeed(e, project, shown))), whole };
+  }, [read, streamed, project, shown]);
+  const { fetchNextPage, refetch, isFetchingNextPage, isFetchNextPageError } = pages;
+  const hasNextPage = pages.hasNextPage && !whole;
   // Stable between renders, so the list's end asks for the next page once, not on every render.
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
@@ -101,8 +100,8 @@ export function useActivityFeed(project: ProjectKey, filter: KindFilter, enabled
 }
 
 /**
- * How many of `project`'s activity lines came in since the person last looked at its Activity, for a tab's count:
- * from the events this window holds, none before the person has ever looked. Never reads the hub.
+ * How many of `project`'s activity lines came in since the person last looked at its Activity, for a tab's count, of
+ * those it opens on: from the events this window holds, none before the person has ever looked. Never reads the hub.
  */
 export function useActivityUnread(project: ProjectKey): number {
   const seen = useActivitySeen(projectKey(project));
@@ -111,7 +110,7 @@ export function useActivityUnread(project: ProjectKey): number {
       (s) => {
         if (seen === undefined) return 0;
         let n = 0;
-        for (const e of s.events) if (e.seq > seen && inFeed(e, project, NO_FILTER)) n++;
+        for (const e of s.events) if (e.seq > seen && inFeed(e, project, "highlights")) n++;
         return n;
       },
       [seen, project],

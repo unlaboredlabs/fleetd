@@ -16,6 +16,8 @@ describe("a proposed bot's card in the chat", () => {
   it("stays a card once answered, where any other request folds into a line", () => {
     for (const id of ["Q61", "Q63", "Q66", "Q67", "Q70"]) expect(requestLabel(message(id))).toBeUndefined();
     expect(requestLabel(command)?.kind).toBe("request");
+    // On a workspace of several, nor does one a person answered: its own line says who, and to what.
+    expect(requestLabel({ ...command, item: { ...command.item, byPerson: { personId: "p_ada", name: "Ada" } } } as ChatMessage)).toBeUndefined();
   });
 
   it("asks in the chats list while it waits, and says how it went after", () => {

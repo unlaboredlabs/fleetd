@@ -170,7 +170,7 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
           </ListSection>
         </>
       ) : null}
-      {/* How fleetd merges: nothing to pick while people merge on GitHub. */}
+      {/* How fleetd merges: nothing to pick while people merge. */}
       {shown !== "fleetd" ? null : limits.serialOnly ? (
         <ListSection>
           <ListRow title="How it merges" detail={limits.line} chevron={false} />

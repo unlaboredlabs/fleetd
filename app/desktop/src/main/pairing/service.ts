@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { ConnectOutcome } from "../../shared/hub";
-import type { PairTarget } from "../../shared/hubs";
+import type { HubId, PairTarget } from "../../shared/hubs";
 import {
   CODE_SHAPE,
   hubOrigin,
@@ -11,6 +11,7 @@ import {
   type AppPair,
   type KeyStore,
   type PairFailure,
+  type PairLook,
   type PairOutcome,
   type PairRequest,
   type PairStart,
@@ -18,7 +19,7 @@ import {
   type SetupOutcome,
 } from "../../shared/pairing";
 import { privateHubOrigin, readAppPairFile, removeAppPairFile, type FileRead } from "./appPairFile";
-import { probe, redeem, type Fetch } from "./hubHttp";
+import { look, probe, redeem, type Fetch } from "./hubHttp";
 import { systemCAs } from "../trust";
 import { openSetup, realTerminalDeps } from "./terminal";
 
@@ -29,6 +30,8 @@ export interface PairingDeps {
   readonly fetch: Fetch;
   /** The hubs' connect: validates, saves the key with safeStorage into the hub `target` names, connects. */
   readonly connect: (url: string, key: string, target?: PairTarget) => ConnectOutcome;
+  /** The workspace this app holds a key for at an address, and whether that key was refused. */
+  readonly listed: (url: string) => { readonly id: HubId; readonly label: string; readonly refused: boolean } | null;
   /** app-pair.json pairs by itself only on first run: no key saved, none refused. */
   readonly firstRun: () => boolean;
   readonly appPairFile: string;
@@ -52,6 +55,7 @@ const deviceName = (): string => hostname().trim().replace(/\.local$/u, "") || "
 export const realPairingDeps = (
   fleetdDir: string,
   connect: PairingDeps["connect"],
+  listed: PairingDeps["listed"],
   firstRun: () => boolean,
   keyStore: KeyStore,
 ): PairingDeps => ({
@@ -62,6 +66,7 @@ export const realPairingDeps = (
     return globalThis.fetch(url, init);
   },
   connect,
+  listed,
   firstRun,
   appPairFile: join(fleetdDir, "app-pair.json"),
   readFile: readAppPairFile,
@@ -113,6 +118,18 @@ export class PairingService {
     return this.#pair(origin.origin, request.code, false, request.target);
   }
 
+  /** What an opened link leads to, for the screen to ask before joining. */
+  async look(request: PairRequest): Promise<PairLook> {
+    const origin = hubOrigin(request.hub);
+    if (!origin.ok) return { kind: "failed", reached: false, failure: origin.failure };
+    const code = normalizeCode(request.code);
+    if (code === null) return { kind: "failed", reached: false, failure: { code: "", message: "This link is damaged.", fix: "Copy the whole link and open it again, or ask for a new one." } };
+    const found = await look(this.#deps.fetch, origin.origin, code);
+    if (found.kind !== "invite") return found;
+    const at = this.#deps.listed(origin.origin);
+    return at === null || at.refused ? found : { ...found, here: { id: at.id, label: at.label } };
+  }
+
   /** Pairs from app-pair.json, read again here: the page only asks, it never supplies the code or the hub. */
   async auto(): Promise<PairOutcome> {
     const fail = (message: string): PairOutcome => ({
@@ -148,7 +165,7 @@ export class PairingService {
     if (!result.ok) return result;
     const connected = this.#deps.connect(origin, result.paired.key, target);
     return connected.ok
-      ? { ok: true, hubName: result.paired.hubName }
+      ? { ok: true, hubName: result.paired.hubName, hub: this.#deps.listed(origin)?.id }
       : {
           ok: false,
           failure: {

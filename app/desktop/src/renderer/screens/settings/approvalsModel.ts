@@ -15,8 +15,8 @@ export const MODES: ReadonlyArray<{ readonly mode: ApprovalMode; readonly label:
   },
   {
     mode: "ask",
-    label: "Always",
-    description: "Every send, share, first visit to a site and final confirm waits for you on a card.",
+    label: "Every send",
+    description: "Sends, shares, final confirms and the lead’s first visit to a site you didn’t name wait for you. Its agents open sites without asking.",
   },
   {
     mode: "yolo",

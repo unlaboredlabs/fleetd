@@ -311,8 +311,9 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     t.noteDecision(change, decided);
     let hold: string | undefined;
     if (pull.draft) hold = DRAFT;
-    else if (decided.by === "person") hold = peopleNote(repo);
+    // A hold comes first: a Merge button on a PR someone holds would only say so once pressed.
     else if (held(pull)) hold = HELD;
+    else if (decided.by === "person") hold = peopleNote(repo);
     else if (waiting) hold = waiting.note;
     else hold = await person.ruled(t, change, pull.base.ref);
     const shown = change.lastError;

@@ -82,6 +82,8 @@ export type ExportOptions = {
    * (a rule that reads other rows, an order's state, may say otherwise a moment later). Absent: a transaction of its own.
    */
   snapshot?: Database;
+  /** What a damaged database didn't give up (salvage.ts), a line each: the file says it is incomplete, and lacks these. */
+  lost?: string[];
 };
 
 /** How far an export is: `rows`, tables written of all; `files`, bytes of the files copied of all. */
@@ -335,6 +337,7 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
       fleetd: o.fleetd,
       format: FORMAT,
       header: headerPart,
+      ...(o.lost ? { incomplete: o.lost } : {}),
       machines,
       ...(o.part ? { part: o.part.kind } : {}),
       // In the order fleetd runs them.

@@ -12,6 +12,16 @@ export type ToolOptions = { tool: CodingToolId; flags: ToolFlag[]; variables: st
  * whose value this machine doesn't hold. */
 export type ToolOptionsStart = { tool: CodingToolId; dropped: string[]; missing: string[]; at: Timestamp };
 
+/** What one program took of one set of options when it was last asked: the places of the flags and the names of the
+ * variables it refused. `key` is that program and that set. */
+export type ToolProof = { key: string; at: number; dropped: { flags: number[]; variables: string[] } };
+
+/** What `fleetd tool-options <file>` reads on one of fleetd cloud's computers, which keeps nothing itself: the proofs the
+ * cloud has, or `trial` for options an admin is about to save. The file holds the values; it is removed once read. */
+export type ToolOptionsAsk = { tool: CodingToolId; program: string; flags: ToolFlag[]; variables: [name: string, value: string][]; proofs?: ToolProof[]; trial?: true };
+/** …and what it prints, on one line. `proof`: what to keep; none when the tool doesn't start without them either. */
+export type ToolOptionsTold = { proof?: ToolProof; failure?: string; notHere?: true };
+
 /** The node's calls (CAP_TOOL_OPTIONS). */
 export type ToolOptionsCall =
   /** Every tool's options as they are now. A tool or a variable it doesn't name is forgotten, its value with it. */

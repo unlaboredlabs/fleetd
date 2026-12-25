@@ -230,19 +230,23 @@ function NoTeam({ email, removed, actions }: { email: string; removed: string | 
   // Undefined while it is being made, and once made while the app opens on it (a second press would make another);
   // a refusal says why in place of the line.
   const [refused, setRefused] = useState<WebFailure | null | undefined>(null);
+  // "You’re no longer in Lantern Workshop. Ask its owner …": what happened heads the page, whom to ask goes under it.
+  const at = removed?.search(/\. Ask /u) ?? -1;
+  const headline = (at < 0 ? removed : removed?.slice(0, at)) ?? "";
+  const ask = at < 0 ? "" : removed?.slice(at + 2);
   const make = () => {
     setRefused(undefined);
     void actions.makeTeam().then((failure) => setRefused(failure ?? undefined));
   };
   return (
-    <Stage id="web.no-team" bot="idle" title={removed === undefined ? "No workspace yet" : removed.replace(/\.$/u, "")}>
+    <Stage id="web.no-team" bot="idle" title={removed === undefined ? "No workspace yet" : headline}>
       <Text strong>{removed === undefined ? `${email} isn't in a fleetd workspace` : `Signed in as ${email}`}</Text>
       <Text tone="quiet">
         {refused
           ? `${refused.message} ${refused.fix ?? ""}`.trim()
           : removed === undefined
             ? "Make one of your own, or ask a teammate to invite this email."
-            : "Make a workspace of your own, or ask a teammate to invite this email."}
+            : `${ask} Or make a workspace of your own.`}
       </Text>
       <div className={st.actions}>
         <Button variant="primary" size="md" disabled={refused === undefined} onClick={make}>

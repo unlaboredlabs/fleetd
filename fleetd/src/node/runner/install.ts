@@ -110,8 +110,22 @@ export function autoupdaterOff(settings: string): boolean {
 
 /** Turns Claude Code's background update off in its user settings, keeping every other setting. Whether it changed
  * the file; throws why an unreadable one is left alone. */
-export function turnAutoupdaterOff(settings: string): boolean {
-  if (autoupdaterOff(settings)) return false;
+export const turnAutoupdaterOff = (settings: string): boolean =>
+  !autoupdaterOff(settings) &&
+  changeEnv(settings, (env) => {
+    env[AUTOUPDATER_OFF[0]] = AUTOUPDATER_OFF[1];
+  });
+
+/** Takes that line out again, for an uninstall: only as fleetd wrote it, never another value of the person's. */
+export const turnAutoupdaterOn = (settings: string): boolean =>
+  existsSync(settings) &&
+  changeEnv(settings, (env) => {
+    if (env[AUTOUPDATER_OFF[0]] !== AUTOUPDATER_OFF[1]) return false;
+    delete env[AUTOUPDATER_OFF[0]];
+  });
+
+/** Changes the `env` of Claude Code's user settings; `change` answers false to leave the file as it is. */
+function changeEnv(settings: string, change: (env: Record<string, unknown>) => false | void): boolean {
   // A settings.json linked from dotfiles stays a link: the file it points at is the one rewritten.
   let path = settings;
   try {
@@ -129,7 +143,8 @@ export function turnAutoupdaterOff(settings: string): boolean {
   const obj = root as Record<string, unknown>;
   const env = (obj.env ??= {});
   if (typeof env !== "object" || env === null || Array.isArray(env)) throw new Error(`${path}'s \`env\` isn't an object`);
-  (env as Record<string, unknown>)[AUTOUPDATER_OFF[0]] = AUTOUPDATER_OFF[1];
+  if (change(env as Record<string, unknown>) === false) return false;
+  if (Object.keys(env).length === 0) delete obj.env;
   mkdirSync(dirname(path), { recursive: true });
   // Through a sibling and a rename, keeping its permissions (a settings file may hold a key).
   const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o644;

@@ -18,6 +18,8 @@ export interface ReplyTarget {
 export interface BubbleActions {
   readonly simple?: boolean;
   readonly project: ProjectRef;
+  /** Nobody can write to it (archived or deleted): its questions take no answer. */
+  readonly closed?: boolean;
   /** The person this app acts as (hub_info's me), for highlighting `@You` mention chips. */
   readonly me?: string | undefined;
   /** Sends words to the lead as you (an ask's button). */

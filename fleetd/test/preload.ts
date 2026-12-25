@@ -26,7 +26,11 @@ mock.module("../src/hub/doctor/index.ts", () => ({
 class NoSync extends sqlite.Database {
   constructor(...args: ConstructorParameters<typeof sqlite.Database>) {
     super(...args);
-    super.run("PRAGMA synchronous = OFF");
+    try {
+      super.run("PRAGMA synchronous = OFF");
+    } catch {
+      // A damaged file is for the test's own code to meet.
+    }
   }
   override run(sql: string, ...params: unknown[]) {
     // HubDb sets PRAGMA synchronous = NORMAL in its constructor; ignore synchronous changes in tests so WAL checkpoints

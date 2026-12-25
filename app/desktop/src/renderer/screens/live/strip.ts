@@ -8,7 +8,7 @@ import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
 import { parseMs } from "./format";
 import { ciWaitsIn, isPrOf, mergeWords, waitWords } from "./waits";
-import { describe, isChecker, isFinal, isWorking, onOfflineMachine, type Line } from "./words";
+import { describe, isChecker, isFinal, isWorking, notBegun, onOfflineMachine, type Line, waitsForComputer, withoutOldChecks } from "./words";
 
 export interface ProjectRef {
   readonly machineId: string;
@@ -20,7 +20,7 @@ export interface ProjectRef {
  * idle one waits (on its checks, its PR, a Monitor, its lead's answer: words.ts describe), and counts with the queued
  * as waiting.
  */
-const shownLanes = (lanes: readonly AgentLane[]): AgentLane[] => lanes.filter((l) => l.role !== "lead" && !isFinal(l.status));
+const shownLanes = (lanes: readonly AgentLane[]): readonly AgentLane[] => withoutOldChecks(lanes.filter((l) => l.role !== "lead" && !isFinal(l.status)), (l) => l);
 
 /**
  * The project's agents that no card lists, from the hub's agents list (agents_list, read by the island), live-merged:
@@ -44,14 +44,14 @@ const isOn = (l: AgentLane, pr: PrRef): boolean =>
 export type AgentState = "working" | "needsYou" | "onHold" | "waiting" | "queued";
 
 const stateOf = (l: AgentLane): AgentState =>
-  isWorking(l.status) ? "working" : l.status === "waiting" ? "needsYou" : l.status === "queued" ? "queued" : l.status === "idle" ? "waiting" : "onHold";
+  waitsForComputer(l) ? "queued" : isWorking(l.status) ? "working" : l.status === "waiting" ? "needsYou" : l.status === "queued" ? "queued" : l.status === "idle" ? "waiting" : "onHold";
 
 /** Which group of the card an agent is in: what wants attention (it waits on you, stalled, or is stuck: its line's
  * warning or danger tone), at work, or waiting (on something of its own, a usage limit, or a free slot). */
 export type AgentGroup = "attention" | "working" | "waiting";
 
 const groupOf = (l: AgentLane, line: Line): AgentGroup =>
-  l.status === "waiting" || l.status === "stalled" || line.tone === "warning" || line.tone === "danger" ? "attention" : isWorking(l.status) ? "working" : "waiting";
+  l.status === "waiting" || l.status === "stalled" || line.tone === "warning" || line.tone === "danger" ? "attention" : isWorking(l.status) && !waitsForComputer(l) ? "working" : "waiting";
 
 /** The order the lanes go in: what wants attention first, then what runs, then what waits. */
 const ORDER: Readonly<Record<AgentGroup, number>> = { attention: 0, working: 1, waiting: 2 };
@@ -187,7 +187,7 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
     state: stateOf(l),
     group: groupOf(l, line),
     line,
-    doing: working ? doingWords(l, line) : (waitsOn ?? line.words),
+    doing: notBegun(l) ? line.words : working ? doingWords(l, line) : (waitsOn ?? line.words),
     ...(waitsOn === undefined ? {} : { waitsOn }),
     ...(progress === undefined ? {} : { progress }),
     ...(samples === undefined || sparkEnd === undefined ? {} : { spark: { endAt: sparkEnd, samples: samples.slice(-SPARK_COLS * 2) } }),
@@ -265,9 +265,9 @@ export const selectStrip = (project: ProjectRef): ((s: DataState) => Strip | und
   selector = (s: DataState) => {
     const w = work(s);
     if (w === undefined) return undefined;
-    const extra = shownLanes(offBoard(s, key, w.lanes));
+    const extra = offBoard(s, key, w.lanes).filter((l) => l.role !== "lead" && !isFinal(l.status));
     const more = Math.max(0, leftOut(s, key) - extra.length);
-    const next = stripOf([...shownLanes(w.lanes), ...extra], w.prs, (m) => s.machines[m]?.status, more);
+    const next = stripOf(shownLanes([...w.lanes, ...extra]), w.prs, (m) => s.machines[m]?.status, more);
     if (last !== undefined && sameStrip(last, next)) return last;
     last = next;
     return next;

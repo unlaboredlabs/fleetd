@@ -1,6 +1,7 @@
 // A lead's block that didn't show (it broke a rule, or this build can't draw it), as the words it holds: a table or
-// checklist as plain lines, a chart as its labels and numbers, any other kind as its text fields. Never its JSON, and
-// never markup: the caller draws these as plain text. The block failed its checks, so every field is read warily.
+// checklist as plain lines, a chart as its labels and numbers, a question with its choices. Any other kind is a thing
+// to open (a preview, a file, a PR), whose fields say nothing on their own: it holds no words. Never its JSON, and never
+// markup: the caller draws these as plain text. The block failed its checks, so every field is read warily.
 // Plain code with no imports: the desktop and the phone both draw it.
 
 /** At most this many lines; a cut block ends in "…". */
@@ -21,13 +22,14 @@ const row = (cells: unknown): string =>
 
 function lines(v: Json): string[] {
   const title = words(v.title);
-  const out = title ? [title] : [];
+  const out: string[] = [];
   switch (v.kind) {
     case "table": {
-      out.push(row(v.columns), ...list(v.rows).map(row));
+      out.push(title, row(v.columns), ...list(v.rows).map(row));
       break;
     }
     case "checklist":
+      out.push(title);
       for (const item of list(v.items)) {
         const text = isObject(item) ? words(item.text) : words(item);
         if (text) out.push(`${isObject(item) && item.done === true ? "☑" : "☐"} ${text}`);
@@ -37,6 +39,7 @@ function lines(v: Json): string[] {
       const series = list(v.series).filter(isObject);
       const unit = words(v.unit);
       const named = series.length > 1;
+      out.push(title);
       for (const [i, x] of list(v.x).entries()) {
         const values = series
           .map((s) => {
@@ -49,12 +52,10 @@ function lines(v: Json): string[] {
       }
       break;
     }
-    default:
-      for (const [key, field] of Object.entries(v)) {
-        if (key === "v" || key === "kind" || key === "title") continue;
-        const text = Array.isArray(field) ? row(field) : words(field);
-        if (text) out.push(text);
-      }
+    case "ask":
+      out.push(words(v.question));
+      for (const option of list(v.options)) if (words(option)) out.push(`• ${words(option)}`);
+      break;
   }
   return out.filter((l) => l !== "");
 }

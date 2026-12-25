@@ -7,6 +7,8 @@ import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from "r
 import { Path, Svg } from "react-native-svg";
 import { readCall, textStart, unquoted } from "../desktop";
 import { FSI, markRuns, PDI } from "../exact";
+import { useHubSelect } from "../hubContext";
+import { waitsOnOther } from "../lists";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { Exact, Runs } from "../ui/Exact";
@@ -269,12 +271,14 @@ export function More({ words, failed, onPress }: { words: string; failed?: strin
 }
 
 /** The answers side by side; how it went in their place, as tall as they were, once `said`. */
-export function Answers({ said, children }: { said?: string | undefined; children: ReactNode }) {
+export function Answers({ said, requestId, children }: { said?: string | undefined; requestId?: string | undefined; children: ReactNode }) {
   const t = useTheme();
+  const other = useHubSelect((s) => (requestId === undefined ? undefined : waitsOnOther(s, requestId)));
   // Two words don't fit half a row each at the larger text sizes: one under the other, the yes on top.
   const stacked = useWindowDimensions().fontScale > 1.4;
   return (
     <View>
+      {other === undefined || said !== undefined ? null : <Text style={[type.subhead, styles.waits, { color: t.secondary }]}>{`Waiting on ${other}`}</Text>}
       <View
         style={[styles.answers, stacked && styles.stacked, said !== undefined && styles.gone]}
         pointerEvents={said === undefined ? "auto" : "none"}
@@ -320,6 +324,7 @@ export const styles = StyleSheet.create({
   code: { fontFamily: mono },
   under: { flexDirection: "row", alignItems: "center", gap: space.lg, minHeight: 36 },
   more: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28 },
+  waits: { paddingBottom: space.sm },
   answers: { flexDirection: "row", gap: space.md, marginTop: space.xs },
   stacked: { flexDirection: "column-reverse", gap: space.sm },
   gone: { opacity: 0 },

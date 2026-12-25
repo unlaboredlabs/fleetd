@@ -100,7 +100,7 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
         </ListSection>
       )}
       {ended.length === 0 ? null : (
-        <ListSection header="Ended" footer="Find older screens on each agent’s page. Watch recordings in Screens on desktop or web.">
+        <ListSection header="Ended" footer="Find older screens on each agent’s page. Watch recordings in Screens on a computer.">
           {ended.map((s) => {
             const c = cardOf(s);
             if ((c.kind === "ios" || c.kind === "android") && c.endedAsking?.askedAgain !== false) {

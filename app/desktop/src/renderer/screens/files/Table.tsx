@@ -6,7 +6,8 @@
 import { Copy } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Button, copyText, cx, Text } from "../../ui";
-import { bounds, columnsOf, hasHeader, isIn, letters, rangeName, selectedText, step, summary, visibleColumns, widthsOf, type Cell, type Selection } from "./grid";
+import { bounds, columnsOf, hasHeader, isIn, letters, rangeName, runsTo, selectedText, step, summary, visibleColumns, widthsOf, type Cell, type Selection } from "./grid";
+import type { SheetRows } from "./xlsx";
 import f from "./files.module.css";
 
 const ROW = 26;
@@ -16,9 +17,11 @@ const OVER = 12;
 const figures = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 const viewport = (el: HTMLDivElement) => ({ top: el.scrollTop, height: el.clientHeight, left: el.scrollLeft, width: el.clientWidth });
 
-export function Table({ rows, more, note, tabs }: { rows: readonly (readonly string[])[]; more: boolean; note?: string | undefined; tabs?: ReactNode }) {
+/** `set` and `looks`: a sheet's own column widths, and its cells' fills, colours and bold. */
+export function Table(props: { rows: readonly (readonly string[])[]; more: boolean; note?: string | undefined; tabs?: ReactNode; set?: SheetRows["widths"]; looks?: SheetRows["looks"] }) {
+  const { rows, more, note, tabs, set, looks } = props;
   const columns = Math.max(1, columnsOf(rows));
-  const widths = useMemo(() => widthsOf(rows, columns), [rows, columns]);
+  const widths = useMemo(() => widthsOf(rows, columns, set), [rows, columns, set]);
   const header = useMemo(() => hasHeader(rows), [rows]);
   const gutter = Math.max(44, String(rows.length).length * 8 + 16);
   const total = gutter + widths.reduce((s, w) => s + w, 0);
@@ -107,6 +110,8 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
 
   const line = (r: number) => {
     const row = rows[r] ?? [];
+    // The column the text before a cell has run on to: no line is drawn through it.
+    let under = -1;
     return (
       <div key={r} className={cx(f.gridRow, r === 0 && header && f.gridHeader)} role="row" aria-rowindex={r + 1}>
         <span className={f.gridGutter} data-row={r} role="rowheader">
@@ -115,11 +120,19 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
         {spacer}
         {visible.columns.map(({ size, index: c }) => {
           const v = row[c] ?? "";
+          const look = looks?.[r]?.[c];
+          const end = runsTo(row, c, widths);
+          under = Math.max(under, end);
+          const style: Record<string, string | number> = { width: size };
+          if (look?.fill !== undefined) style["--fill"] = look.fill;
+          if (look?.color !== undefined) style["--ink"] = look.color;
           return (
             <span
               key={c}
-              className={cx(f.gridCell, isIn(sel, r, c) && f.gridOn, sel?.focus[0] === r && sel.focus[1] === c && f.gridFocus)}
-              style={{ width: size }}
+              className={cx(f.gridCell, under > c && f.gridUnder, look?.bold === true && f.gridBold, isIn(sel, r, c) && f.gridOn, sel?.focus[0] === r && sel.focus[1] === c && f.gridFocus)}
+              style={style}
+              data-fill={look?.fill === undefined ? undefined : ""}
+              data-ink={look?.color === undefined ? undefined : ""}
               aria-colindex={c + 1}
               data-r={r}
               data-c={c}
@@ -127,7 +140,7 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
               role="gridcell"
               title={v.length > 40 ? v : undefined}
             >
-              {v}
+              {end === c ? v : <span style={{ width: widths.slice(c, end + 1).reduce((s, w) => s + w, 0) }}>{v}</span>}
             </span>
           );
         })}

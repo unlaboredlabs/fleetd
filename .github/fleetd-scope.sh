@@ -60,8 +60,12 @@ paths=(
   app/desktop/src/shared/timeParts.ts
   # The one rule for the app icon's number, which the hub's push badge counts by, and the cases every app counts alike.
   app/desktop/src/shared/chatUnseen.ts app/desktop/src/shared/chatUnseenCases.ts
+  # Connecting a model, which `fleetd init` does in the terminal with the app's own code.
+  app/desktop/src/shared/accountKeys.ts app/desktop/src/shared/companies.ts app/desktop/src/shared/endpointForm.ts
   # How a pick names a model on an added endpoint, which the hub and the apps read alike.
   app/desktop/src/shared/connections.ts
+  # What the apps show of a card that didn't, which a test holds against what the hub tells its bot.
+  app/desktop/src/shared/blockText.ts
   # Which flags and variables a coding tool may be given, which the apps, the hub and the machines read alike.
   app/desktop/src/shared/toolOptions.ts
 )

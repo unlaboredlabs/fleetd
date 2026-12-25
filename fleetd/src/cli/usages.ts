@@ -386,7 +386,7 @@ export const MACHINE_ADD_USAGE = `  machine add <ssh-host> | --local [--machine-
             [--claude-config-dir <dir>]
              set up a machine to run agents, over SSH (--local: this machine): copies this fleetd
              there (for another OS or processor, this version's release build for it, checked
-             against its signed release; there is no Linux ARM build yet), checks its claude
+             against its signed release: Linux and macOS, x64 or arm64), checks its claude
              (installed, version >=2.1.300, <2.2.0, logged in), connects it to the workspace and
              runs fleetd there as a user service, then waits until the machine is online. It
              prints every command first; --dry-run only prints them (for a fresh machine, without
