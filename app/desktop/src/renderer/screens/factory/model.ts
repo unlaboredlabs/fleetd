@@ -390,7 +390,14 @@ export interface Sort {
 }
 export const DEFAULT_SORT: Sort = { key: "date", desc: true };
 
-const sortValue = (m: MetricsMerge, key: SortKey): number | string | undefined => {
+/** An order's title by its id, from the board: only for a service that doesn't send one with the merge. */
+export type OrderTitle = (workstreamId: string) => string | undefined;
+
+/** What the list calls a merge's order; undefined when it had none. */
+export const orderName = (m: MetricsMerge, titleOf?: OrderTitle): string | undefined =>
+  m.workstreamId === undefined ? undefined : m.workstreamTitle?.trim() || titleOf?.(m.workstreamId)?.trim() || "An order";
+
+const sortValue = (m: MetricsMerge, key: SortKey, titleOf?: OrderTitle): number | string | undefined => {
   switch (key) {
     case "date":
       return m.mergedAt;
@@ -401,7 +408,7 @@ const sortValue = (m: MetricsMerge, key: SortKey): number | string | undefined =
       return r === undefined ? ROUTES.length : ROUTES.indexOf(r);
     }
     case "order":
-      return m.workstreamId === undefined ? undefined : Number(m.workstreamId.replace(/\D/gu, "")) || m.workstreamId;
+      return orderName(m, titleOf);
     case "toMerged":
       return m.orderToMergedMs;
     case "prOpen":
@@ -416,10 +423,10 @@ const sortValue = (m: MetricsMerge, key: SortKey): number | string | undefined =
 };
 
 /** Sorted by a column; rows with no value for it go last either way, then newest first. */
-export const sortMerges = (merges: readonly MetricsMerge[], sort: Sort): MetricsMerge[] =>
+export const sortMerges = (merges: readonly MetricsMerge[], sort: Sort, titleOf?: OrderTitle): MetricsMerge[] =>
   merges.toSorted((a, b) => {
-    const x = sortValue(a, sort.key);
-    const y = sortValue(b, sort.key);
+    const x = sortValue(a, sort.key, titleOf);
+    const y = sortValue(b, sort.key, titleOf);
     if (x === undefined || y === undefined) {
       if (x !== y) return x === undefined ? 1 : -1;
     } else if (x !== y) {
@@ -455,7 +462,7 @@ export const csvCell = (v: string | number | undefined): string => {
 };
 
 /** The list as CSV, every column the screen has, durations in minutes. */
-export const mergesCsv = (merges: readonly MetricsMerge[]): string => {
+export const mergesCsv = (merges: readonly MetricsMerge[], titleOf?: OrderTitle): string => {
   const mins = (ms: number | undefined) => (ms === undefined ? undefined : Math.round(ms / MIN));
   const rows: (string | number | undefined)[][] = [
     [
@@ -483,7 +490,7 @@ export const mergesCsv = (merges: readonly MetricsMerge[]): string => {
       m.prNumber,
       m.title,
       m.route,
-      m.workstreamId,
+      orderName(m, titleOf),
       mins(m.orderToMergedMs),
       mins(m.prOpenToMergedMs),
       mins(m.pipeline?.ciWallMs),
