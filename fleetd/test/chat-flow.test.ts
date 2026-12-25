@@ -194,6 +194,31 @@ test("a Connect ask waits until the service is connected, then says so and wakes
   done();
 });
 
+test("a Connect card still offered after the person wrote something else can be dismissed, and the lead can take it back", async () => {
+  const { hub, call, done } = withFlow();
+  try {
+    const c = chat(hub);
+    const offer = (question: string) => c.add(PROJECT, { author: "lead", text: `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question })}\n\`\`\`` }).message;
+    const part = (messageId: string) => c.byId(messageId)?.parts?.[0];
+    const first = offer("To find the mail");
+    const second = offer("To save the file");
+    await call(human, "chat_send", { projectRef: PROJECT, text: "I found the mail myself", clientRequestId: "found" });
+    // Answered in words: neither waits on the person any more, and both still show their button.
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    expect([part(first.messageId)?.dismissed, part(second.messageId)?.dismissed]).toEqual([undefined, undefined]);
+
+    await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: first.messageId, part: 0 });
+    expect(part(first.messageId)?.dismissed).toBe(true);
+    const state = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(state).toContain(`- ${second.messageId} To save the file`);
+    expect(state).not.toContain("To find the mail");
+    c.add(PROJECT, { author: "lead", text: `[closes ${second.messageId}] No need to connect Google.` });
+    expect(part(second.messageId)?.dismissed).toBe(true);
+  } finally {
+    done();
+  }
+});
+
 test("only a human can dismiss a card and a sibling stays open", async () => {
   const { call, hub, done } = withFlow();
   const { message } = chat(hub).add(PROJECT, { author: "lead", text: [askCard("First?"), askCard("Second?")].join("\n\n") });

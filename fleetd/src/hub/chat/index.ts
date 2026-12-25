@@ -177,6 +177,9 @@ type StateParts = {
 /** The hub's chat, `chat(hub)`. */
 export const chat = (hub: Hub) => hub.area("chat", (h) => new Chat(h));
 
+/** Whether a part offers a Connect button still. */
+const offersConnect = (part: ChatPart): boolean => part.block?.kind === "ask" && part.block.connect !== undefined && part.dismissed !== true;
+
 export class Chat {
   private readonly db: HubDb;
   private readonly deltas = new Set<(delta: ChatDelta) => void>();
@@ -1052,7 +1055,7 @@ export class Chat {
       r.machineId,
       r.projectId,
     ).filter(isWaitingChatItem);
-    const questions = this.questions(r);
+    const questions = waitingQuestions(this.asked(r));
     const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
     const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
     const messages = after === undefined ? range.slice(-limit) : range.slice(0, limit);
@@ -1629,9 +1632,15 @@ export class Chat {
     return { reason, at: this.nowTs() };
   }
 
-  /** The lead's questions still waiting for an answer in the chat, oldest first. */
+  /**
+   * The lead's questions still open in the chat, oldest first: those that wait for an answer, and each Connect card still
+   * offered. Words connect no service, so whatever was said since, its card stays until it is connected, dismissed or
+   * taken back.
+   */
   questions(r: ProjectRef): ChatMessage[] {
-    return waitingQuestions(this.asked(r));
+    const messages = this.asked(r);
+    const waiting = new Map(waitingQuestions(messages).map((m) => [m.messageId, m]));
+    return messages.flatMap((m) => waiting.get(m.messageId) ?? (m.author === "lead" && m.state === "final" && m.parts?.some(offersConnect) ? m : []));
   }
 
   /**
@@ -1657,7 +1666,7 @@ export class Chat {
 
   dismissAsk(message: ChatMessage, part: number): boolean {
     const { projectRef, messageId } = message;
-    const waiting = waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId);
+    const waiting = this.questions(projectRef).find((candidate) => candidate.messageId === messageId);
     const card = waiting?.parts?.[part];
     if (card?.block?.kind !== "ask" || card.dismissed) return false;
     const changed = this.update(messageId, (current) => {
