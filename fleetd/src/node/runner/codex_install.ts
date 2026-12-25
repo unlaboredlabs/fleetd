@@ -8,10 +8,12 @@
 // and two installs at once (two nodes on one machine, two sessions starting together) both end on the same verified
 // file. A pin's move installs beside the old one: a session still running the old binary keeps it.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fleetdDir } from "../../shared/home.ts";
+import { fileSha256 } from "../../update/index.ts";
 import { homeDir } from "../util.ts";
 import { platform, RELEASE, TESTED, VERSION_LINE } from "./codex_release.ts";
 
@@ -49,13 +51,6 @@ export async function codexVersion(binary: string, home = join(installRoot(), "p
   } catch {
     return undefined;
   }
-}
-
-/** A file's sha256, read in chunks (the binary is about 300 MB). */
-export async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
-  return hash.digest("hex");
 }
 
 /** What fetching takes; tests stand in a fake. */
@@ -101,6 +96,13 @@ export function sweepStaging(root: string, now: number) {
   }
 }
 
+/** `tar` with `args`, off the event loop: a CLI's archive takes it seconds. */
+export async function untar(args: string[], what: string): Promise<void> {
+  const tar = Bun.spawn(["tar", ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const [said, code] = await Promise.all([new Response(tar.stderr).text(), tar.exited]);
+  if (code !== 0) throw new Error(`unpacking ${what} failed: ${said.trim()}`);
+}
+
 async function unpack(get: Fetch, staged: string, release: Archive, triple: string): Promise<string> {
   const sum = release.sha256[triple];
   const binarySum = release.binarySha256[triple];
@@ -109,12 +111,11 @@ async function unpack(get: Fetch, staged: string, release: Archive, triple: stri
   if (createHash("sha256").update(payload).digest("hex") !== sum) throw new Error(`the Codex ${TESTED} download doesn't match its checksum`);
   const member = release.member(triple);
   const archive = join(staged, `${member}.tar.gz`);
-  writeFileSync(archive, payload);
-  const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, member], { stdout: "ignore", stderr: "pipe" });
-  if (tar.exitCode !== 0) throw new Error(`unpacking Codex failed: ${tar.stderr.toString().trim()}`);
+  await writeFile(archive, payload);
+  await untar(["-xzf", archive, "-C", staged, member], "Codex");
   const unpacked = join(staged, member);
   if (!existsSync(unpacked) || !statSync(unpacked).isFile()) throw new Error(`the Codex download holds no \`${member}\``);
-  if ((await sha256File(unpacked)) !== binarySum) throw new Error(`the Codex binary in the download doesn't match its checksum`);
+  if ((await fileSha256(unpacked)) !== binarySum) throw new Error(`the Codex binary in the download doesn't match its checksum`);
   chmodSync(unpacked, 0o755);
   return unpacked;
 }
@@ -156,7 +157,7 @@ async function intact(root: string, release: Release, triple: string): Promise<b
     if (verified?.root === root && verified.stamp === stamp(root)) return true;
     for (const [path, archive] of [[hostPath(root), release.codeModeHost], [pinnedPath(root), release]] as const) {
       const file = statSync(path);
-      if (!file.isFile() || !(file.mode & 0o100) || (await sha256File(path)) !== archive.binarySha256[triple]) return false;
+      if (!file.isFile() || !(file.mode & 0o100) || (await fileSha256(path)) !== archive.binarySha256[triple]) return false;
     }
     remember(root);
     return true;

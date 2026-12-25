@@ -24,7 +24,7 @@ import {
   cliAsset,
   errText,
   Failure,
-  fileSha256Hex,
+  fileSha256,
   FLAVOUR,
   HttpFeed,
   build,
@@ -150,7 +150,7 @@ export function fetch(update: NodeUpdate, p: Place, feed: Feed, edge: Feed = fee
     const s = await sumsOf(update, feed, edge);
     keepSums(p, to, s);
     // This binary is the hub's too, which the hub puts in place itself.
-    if (p.services.some(isHubService) || isBuild(p.exe, s, asset) || isBuild(fetched(p), s, asset)) return;
+    if (p.services.some(isHubService) || (await isBuild(p.exe, s, asset)) || (await isBuild(fetched(p), s, asset))) return;
     await checkedTo(feed, s, asset, fetched(p));
   });
 }
@@ -182,12 +182,12 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
     const nextPath = fetched(p);
     // Avoid hashing the same multi-tens-of-MB binary twice while validating kept sums and install state.
     const hashes = new Map<string, string | null>();
-    const matches = (path: string, sums: Map<string, string>): boolean => {
+    const matches = async (path: string, sums: Map<string, string>): Promise<boolean> => {
       const want = sums.get(asset);
       if (want === undefined) return false;
       if (!hashes.has(path)) {
         try {
-          hashes.set(path, fileSha256Hex(path));
+          hashes.set(path, await fileSha256(path));
         } catch {
           hashes.set(path, null);
         }
@@ -195,9 +195,9 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
       return hashes.get(path) === want;
     };
     const kept = keptSums(p, to);
-    const s = kept && (matches(p.exe, kept) || matches(nextPath, kept)) ? kept : await sumsOf(update, feed, edge);
+    const s = kept && ((await matches(p.exe, kept)) || (await matches(nextPath, kept))) ? kept : await sumsOf(update, feed, edge);
     // On the hub's machine the hub's update already put this build at the shared path.
-    const inPlace = matches(p.exe, s);
+    const inPlace = await matches(p.exe, s);
     const prev = join(dir(p), "fleetd.prev");
     let running: Uint8Array;
     try {
@@ -213,7 +213,7 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
         throw new Failure("install", `couldn't keep the running binary for a rollback: ${(error as Error).message}; nothing was changed`);
       }
     } else {
-      if (!matches(nextPath, s)) {
+      if (!(await matches(nextPath, s))) {
         await checkedTo(feed, s, asset, nextPath);
         hashes.delete(nextPath);
       }
