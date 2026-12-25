@@ -24,19 +24,34 @@ function extractCFunction(source: string, signaturePrefix: string): string {
 describe("macPersonalScreen.m security invariants", () => {
   const helperSrc = readFileSync(resolve(__dirname, "../../build/macPersonalScreen.m"), "utf8");
 
-  it("protects fleetd's own app and excludes protected windows atomically on both capture paths", () => {
+  it("protects fleetd's own app and what lies under the pointer", () => {
     expect(helperSrc).toContain('@"sh.fleetd.app"');
     expect(helperSrc).toContain('@"sh.fleetd.app."');
     expect(helperSrc).toContain('getenv("FLEETD_SELF_PID")');
     expect(helperSrc).toContain('getenv("FLEETD_SELF_BUNDLE_ID")');
     expect(helperSrc).toContain('"/fleetd.app/"');
-    expect(helperSrc).toContain("excludingWindows:excluded");
-    // Legacy macOS 12-13 path captures only explicit non-protected window IDs and never falls back to CGDisplayCreateImage.
-    expect(helperSrc).toContain("CGWindowListCreateImageFromArray");
-    expect(helperSrc).not.toContain("CGDisplayCreateImage");
     expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y), &anyProtectedWindow)");
     expect(helperSrc).toContain("if (err != kAXErrorSuccess || !hit) return anyProtectedWindow;");
     expect(helperSrc).toContain("layer >= mainMenuWindowLevel");
+  });
+
+  it("captures the whole screen only from windows it names, so one that opens meanwhile stays out", () => {
+    // macOS 14 and later: every ScreenCaptureKit filter lists what may be seen, none lists what to leave out.
+    const filters = [...helperSrc.matchAll(/\[\[SCContentFilter alloc\] (\w+):\w+(?: (\w+):(\w+))?/gu)]
+      .map((m) => m.slice(1).filter(Boolean).join(" "));
+    expect(filters).toEqual(["initWithDesktopIndependentWindow", "initWithDisplay includingWindows allowed"]);
+    expect(helperSrc).toContain(
+      "if (!owner || isProtectedBundleId(owner.bundleIdentifier) || isProtectedPid(owner.processID)) continue;\n" +
+        "              [allowed addObject:w];",
+    );
+    expect(helperSrc).toContain("cfg.includeChildWindows = NO;");
+    // macOS 12-13: the same rule by window ID, and never the display itself.
+    const legacy = extractCFunction(helperSrc, "static CGImageRef captureDisplayExcludingProtectedLegacy(");
+    expect(legacy).toContain("if (!pidNum || isProtectedPid((pid_t)pidNum.intValue)) continue;");
+    expect(legacy).toContain("img = fromArrayFn(displayBounds, allowedIds, kCGWindowImageBestResolution);");
+    expect(helperSrc).not.toContain("CGDisplayCreateImage");
+    expect([...helperSrc.matchAll(/return fn\(CGRectNull, (\w+), windowId,/gu)].map((m) => m[1]))
+      .toEqual(["kCGWindowListOptionIncludingWindow"]);
   });
 
   it("refuses clicks on protected windows beneath pass-through system overlays without blocking other apps' menus or floating panels", () => {

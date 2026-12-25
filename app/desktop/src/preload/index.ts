@@ -8,7 +8,7 @@ import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, Billin
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
-import type { MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
+import type { MacPersonalPermissionPrompt, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { KeyStore, PairLook, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
@@ -74,6 +74,14 @@ ipcRenderer.on(IPC.macSetupJoinChanged, (_event: IpcRendererEvent, join: MacJoin
   for (const listener of macJoinListeners) listener(join);
 });
 
+const macPersonalPermissionListeners = new Set<(prompt: MacPersonalPermissionPrompt) => void>();
+// Taken only by a window that shows it: another one, or a page still loading, leaves it for the app window.
+const takePermissionPrompt = async (): Promise<void> => {
+  if (macPersonalPermissionListeners.size === 0) return;
+  const prompt = (await ipcRenderer.invoke(IPC.macPersonalTakePrompt)) as MacPersonalPermissionPrompt | null;
+  if (prompt !== null) for (const listener of macPersonalPermissionListeners) listener(prompt);
+};
+ipcRenderer.on(IPC.macPersonalPermissionNeeded, () => void takePermissionPrompt());
 const personalComputerListeners = new Set<{ readonly hub: HubId; readonly listener: (snapshot: PersonalComputerSnapshot) => void }>();
 ipcRenderer.on(IPC.personalComputerChanged, (_event: IpcRendererEvent, hub: HubId, snapshot: PersonalComputerSnapshot) => {
   for (const entry of personalComputerListeners) if (entry.hub === hub) entry.listener(snapshot);
@@ -269,6 +277,11 @@ const api: FleetdApi = {
     permissions: () => ipcRenderer.invoke(IPC.macPersonalPermissions) as Promise<MacPersonalPermissionsStatus>,
     request: (kind) => ipcRenderer.invoke(IPC.macPersonalRequest, kind) as Promise<MacPersonalPermissionsStatus>,
     openPane: (kind) => ipcRenderer.invoke(IPC.macPersonalOpenPane, kind) as Promise<void>,
+    onPermissionNeeded: (listener) => {
+      macPersonalPermissionListeners.add(listener);
+      void takePermissionPrompt();
+      return () => macPersonalPermissionListeners.delete(listener);
+    },
   },
   menuBar: {
     read: () => ipcRenderer.invoke(IPC.menuBarRead) as Promise<MacMenuBarRead | null>,

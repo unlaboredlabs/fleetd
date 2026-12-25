@@ -567,6 +567,34 @@ test("Stop of a held button lets go of it and leaves every other bot's work and 
   }
 });
 
+test("Stop of everything lets go of a held key at once, not once a command that is slow to end is over", async () => {
+  const transport = new StubTransport(() => Promise.resolve({ ok: true, held: true }));
+  const home = mkdtempSync(join(tmpdir(), "fleetd-mac-hold-"));
+  const client = new PersonalComputerClient(
+    { hubUrl: "http://127.0.0.1:1", computerId: "pc_1", name: "devbox", platform: "macos", dataDir: home, privateKeyB64: "", pubKey: "", parentPid: process.pid },
+    { macScreen: new MacScreenController({ platform: "macos", computerName: "devbox", transport }), homeDir: home },
+  );
+  const inside = client as unknown as { handleFrame(frame: PcHubFrame): void; activeRuns: Map<string, object> };
+  let commandOver!: () => void;
+  const done = new Promise<void>((resolve) => (commandOver = resolve));
+  try {
+    inside.handleFrame({ t: "pc_screen_input", id: "h", runId: "h", botTitle: "Editor", inputKind: "key_down", key: "shift" });
+    await (inside.activeRuns.get("h") as { done: Promise<void> }).done;
+    inside.activeRuns.set("slow", { runId: "slow", botTitle: "Build", summary: "sudo sleep 60", startedAt: "", stop: () => Promise.resolve({ found: true, sure: false }), done });
+    const stopping = client.stopWork();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transport.releasedCalls).toBe(1);
+    inside.activeRuns.delete("slow");
+    commandOver();
+    expect(await stopping).toBe(true);
+    expect(transport.releasedCalls).toBe(1);
+  } finally {
+    commandOver();
+    await client.shutdown();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a helper that shuts down kills its commands before it says anything to an app that may be gone", async () => {
   const home = mkdtempSync(join(tmpdir(), "fleetd-pc-bye-"));
   const said: number[] = [];
@@ -584,4 +612,218 @@ test("a helper that shuts down kills its commands before it says anything to an 
     await client.shutdown();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+describe("macOS helper env, idle & disconnect release, and option redaction", () => {
+  test("ProcessMacScreenTransport forwards FLEETD_SELF_PID and FLEETD_SELF_BUNDLE_ID to the helper", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-env-"));
+    try {
+      const bin = join(dir, "echo-env-helper.py");
+      writeFileSync(
+        bin,
+        [
+          "#!/usr/bin/env python3",
+          "import os, sys, json",
+          "for line in sys.stdin:",
+          "    r = json.loads(line)",
+          '    print(json.dumps({"id": r["id"], "ok": True, "app": os.environ.get("FLEETD_SELF_BUNDLE_ID", ""), "windowTitle": os.environ.get("FLEETD_SELF_PID", "")}), flush=True)',
+          '    if r.get("cmd") == "quit":',
+          "        break",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(bin, 0o755);
+
+      const transport = new ProcessMacScreenTransport(bin, { selfPid: 54321, selfBundleId: "sh.fleetd.app" });
+      try {
+        const res = await transport.send({ id: "env1", cmd: "tree" }, 5000);
+        expect(res.ok).toBe(true);
+        expect(res.app).toBe("sh.fleetd.app");
+        expect(res.windowTitle).toBe("54321");
+      } finally {
+        await transport.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("MacScreenController auto-releases held input after idle timeout and notifies onHeldReleased", async () => {
+    const transport = new StubTransport(async (req) => ({
+      ok: true,
+      ...(req.inputKind === "key_down" ? { held: true } : {}),
+    }));
+    let notified = 0;
+    const ctrl = new MacScreenController({
+      platform: "macos",
+      computerName: "My Mac",
+      transport,
+      heldIdleMs: 40,
+      onHeldReleased: () => {
+        notified += 1;
+      },
+    });
+    try {
+      await ctrl.handle({ t: "pc_screen_input", id: "k1", runId: "k1", botTitle: "Docs", inputKind: "key_down", key: "shift" });
+      expect(ctrl.hasHeldInput()).toBe(true);
+      await new Promise((r) => setTimeout(r, 90));
+      expect(ctrl.hasHeldInput()).toBe(false);
+      expect(transport.releasedCalls).toBe(1);
+      expect(notified).toBe(1);
+    } finally {
+      await ctrl.shutdown();
+    }
+  });
+
+  test("a held key is let go once idle also when the last queued call was stopped before it ran", async () => {
+    let finishKeyDown: (() => void) | undefined;
+    const transport = new StubTransport(
+      (req) =>
+        new Promise((resolve) => {
+          finishKeyDown = () => resolve({ ok: true, held: true });
+          if (req.cmd !== "input") throw new Error("the stopped call must not run");
+        }),
+    );
+    const ctrl = new MacScreenController({ platform: "macos", computerName: "My Mac", transport, heldIdleMs: 40 });
+    try {
+      const down = ctrl.handle({ t: "pc_screen_input", id: "A", runId: "A", botTitle: "Docs", inputKind: "key_down", key: "shift" });
+      const tree = ctrl.handle({ t: "pc_screen_tree", id: "B", runId: "B", botTitle: "Docs", app: "TextEdit" });
+      await Promise.resolve();
+      expect(await ctrl.stop("B")).toBe(true);
+      finishKeyDown?.();
+      expect((await down).error).toBeUndefined();
+      expect((await tree).stoppedByPerson).toBe(true);
+      expect(ctrl.hasHeldInput()).toBe(true);
+      await new Promise((r) => setTimeout(r, 90));
+      expect(ctrl.hasHeldInput()).toBe(false);
+      expect(transport.releasedCalls).toBe(1);
+    } finally {
+      await ctrl.shutdown();
+    }
+  });
+
+  test("PersonalComputerClient redacts choose option and type text in on-computer banner summaries, and ends every screen call and releases held input on disconnect", async () => {
+    const seenSummaries: string[] = [];
+    const transport = new StubTransport(async (req) => ({
+      ok: true,
+      ...(req.inputKind === "key_down" ? { held: true } : {}),
+    }));
+    let closeSocket: ((code: number, reason: string) => void) | undefined;
+    class FakeWs {
+      readyState = 1;
+      private listeners = new Map<string, ((ev: unknown) => void)[]>();
+      constructor() {
+        closeSocket = (code, reason) => {
+          this.readyState = 3;
+          for (const fn of this.listeners.get("close") ?? []) fn({ code, reason });
+        };
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      send() {}
+      close() {}
+    }
+    const home = mkdtempSync(join(tmpdir(), "fleetd-mac-redact-"));
+    const client = new PersonalComputerClient(
+      {
+        hubUrl: "http://127.0.0.1:1",
+        computerId: "pc_1",
+        name: "devbox",
+        platform: "macos",
+        dataDir: home,
+        privateKeyB64: Buffer.alloc(32, 1).toString("base64"),
+        pubKey: Buffer.alloc(32, 2).toString("base64"),
+        parentPid: process.pid,
+      },
+      {
+        WebSocket: FakeWs as unknown as NonNullable<ConstructorParameters<typeof PersonalComputerClient>[1]>["WebSocket"],
+        macScreen: new MacScreenController({ platform: "macos", computerName: "devbox", transport, heldIdleMs: 0 }),
+        homeDir: home,
+        reconnectBaseMs: 60_000,
+        reconnectMaxMs: 60_000,
+        onState: ({ runs }) => {
+          for (const run of runs) seenSummaries.push(run.summary);
+        },
+      },
+    );
+    const inside = client as unknown as {
+      handleFrame(frame: PcHubFrame): void;
+      activeRuns: Map<string, { done: Promise<void> }>;
+      currentRuns(): PcActiveWork[];
+    };
+    try {
+      client.start();
+      inside.handleFrame({
+        t: "pc_screen_act",
+        id: "a1",
+        runId: "a1",
+        botTitle: "Docs",
+        ref: "s1:e4",
+        act: "choose",
+        option: "Secret Bank Account",
+      });
+      await inside.activeRuns.get("a1")?.done;
+
+      inside.handleFrame({
+        t: "pc_screen_act",
+        id: "a2",
+        runId: "a2",
+        botTitle: "Docs",
+        ref: "s1:e5",
+        act: "type",
+        text: "my secret value",
+      });
+      await inside.activeRuns.get("a2")?.done;
+
+      expect(seenSummaries.some((s) => s.includes("Secret Bank Account"))).toBe(false);
+      expect(seenSummaries.some((s) => s.includes("my secret value"))).toBe(false);
+      expect(seenSummaries).toContain("app action: choose s1:e4: 19 characters");
+      expect(seenSummaries).toContain("app action: type s1:e5: 15 characters");
+
+      // Hold a key and drop the socket: held input must be released and cleared from the sign.
+      inside.handleFrame({
+        t: "pc_screen_input",
+        id: "k1",
+        runId: "k1",
+        botTitle: "Docs",
+        inputKind: "key_down",
+        key: "shift",
+      });
+      await inside.activeRuns.get("k1")?.done;
+      expect(inside.currentRuns().some((r) => r.inputMode === "pointer_keys")).toBe(true);
+
+      closeSocket?.(1006, "network lost");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(transport.releasedCalls).toBe(1);
+      expect(inside.currentRuns()).toEqual([]);
+
+      // Drop it again while an app is slow to read and a key press waits behind: the press never happens.
+      let finishTree: (() => void) | undefined;
+      transport.handler = (req) =>
+        req.cmd === "tree"
+          ? new Promise((resolve) => {
+              finishTree = () => resolve({ ok: true });
+            })
+          : Promise.resolve({ ok: true, held: true });
+      const before = transport.sent.length;
+      client["connect"]();
+      inside.handleFrame({ t: "pc_screen_tree", id: "t1", runId: "t1", botTitle: "Docs", app: "TextEdit" });
+      inside.handleFrame({ t: "pc_screen_input", id: "k2", runId: "k2", botTitle: "Docs", inputKind: "key_down", key: "shift" });
+      const waiting = [...inside.activeRuns.values()].map((run) => run.done);
+      expect(waiting).toHaveLength(2);
+      await Promise.resolve();
+      closeSocket?.(1006, "network lost");
+      finishTree?.();
+      await Promise.all(waiting);
+      expect(transport.sent.slice(before).map((req) => req.cmd)).toEqual(["tree"]);
+      expect(inside.currentRuns()).toEqual([]);
+    } finally {
+      await client.shutdown();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

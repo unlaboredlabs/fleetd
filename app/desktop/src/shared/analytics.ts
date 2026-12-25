@@ -72,7 +72,7 @@ GitHosts Github GoogleSignIn Guide HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
 Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
-PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
+PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
