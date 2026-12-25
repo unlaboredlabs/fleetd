@@ -12,7 +12,7 @@ import { Avatar } from "../../ui/Avatar";
 import { Icon } from "../../ui/Icon";
 import { dur, ease, PRESSED_OPACITY, swapIn, swapOut, useReduceMotion } from "../../ui/motion";
 import { StateGlyph } from "../../ui/StateGlyph";
-import type { AgentLine, Glance } from "./model";
+import { figuresOf, type AgentLine, type Glance } from "./model";
 
 const DIGITS = { fontVariant: ["tabular-nums" as const] };
 /** SF Rounded, for the page's big numbers: soft as the beings are. */
@@ -83,7 +83,8 @@ const Tap = ({ onPress, children, label }: { onPress: (() => void) | undefined; 
   </Pressable>
 );
 
-/** Its name large on the left with the bot beside it, then two numbers, then its merges a day over two weeks, as bars. */
+/** Its name large on the left with the bot beside it, then what there is to count: its numbers, and its merges a day over
+ * two weeks, as bars. A bot that merged nothing shows neither. */
 export const Hero = memo(function Hero({ project: p, state, glance, days, onBot }: {
   project: ProjectSummary;
   state: BotState | undefined;
@@ -93,11 +94,12 @@ export const Hero = memo(function Hero({ project: p, state, glance, days, onBot 
   onBot: (() => void) | undefined;
 }) {
   const t = useTheme();
+  const figures = figuresOf(glance);
   return (
     <View style={styles.hero}>
       <View style={styles.top}>
         <View style={styles.grow}>
-          <Text style={[styles.name, { color: t.label }]} numberOfLines={2} selectable>
+          <Text style={[styles.name, { color: t.label }]} numberOfLines={2} maxFontSizeMultiplier={1.6} selectable>
             {p.title}
           </Text>
           <LiveLine state={state} working={glance.working} />
@@ -106,15 +108,22 @@ export const Hero = memo(function Hero({ project: p, state, glance, days, onBot 
           <Avatar name={p.title} size={84} picture={p} />
         </Tap>
       </View>
-      <View style={styles.figures}>
-        <Figure value={glance.merged} label="Merged this week" />
-        <Figure value={glance.orders} label={glance.orders === 1 ? "Order open" : "Orders open"} />
-      </View>
-      <Bars days={days} color={paintOf(p.avatarColor, t.dark).body} empty={t.fill} />
-      <View style={styles.barsFoot}>
-        <Text style={[type.caption, { color: t.quiet }]}>2 weeks ago</Text>
-        <Text style={[type.caption, { color: t.quiet }]}>Today</Text>
-      </View>
+      {figures.length === 0 ? null : (
+        <View style={styles.figures}>
+          {figures.map((f) => (
+            <Figure key={f.key} value={f.value} label={f.label} />
+          ))}
+        </View>
+      )}
+      {days.some((n) => n > 0) ? (
+        <>
+          <Bars days={days} color={paintOf(p.avatarColor, t.dark).body} empty={t.fill} />
+          <View style={styles.barsFoot}>
+            <Text style={[type.caption, { color: t.quiet }]}>2 weeks ago</Text>
+            <Text style={[type.caption, { color: t.quiet }]}>Today</Text>
+          </View>
+        </>
+      ) : null}
     </View>
   );
 });
@@ -125,7 +134,7 @@ function Figure({ value, label }: { value: number; label: string }) {
   return (
     <View style={styles.figure}>
       <Count value={value} style={[styles.figureValue, ROUNDED, { color: t.label }]} />
-      <Text style={[type.footnote, { color: t.quiet }]} numberOfLines={1}>
+      <Text style={[type.footnote, { color: t.quiet }]}>
         {label}
       </Text>
     </View>
@@ -215,7 +224,7 @@ const styles = StyleSheet.create({
   top: { flexDirection: "row", alignItems: "center", gap: space.lg },
   name: { fontSize: 34, lineHeight: 40, fontWeight: "700", marginBottom: 4 },
   figures: { flexDirection: "row", gap: space.lg, marginTop: space.xl, marginBottom: space.md },
-  figure: { width: 128, gap: 1 },
+  figure: { minWidth: 128, flexShrink: 1, gap: 1 },
   figureValue: { fontSize: 28, lineHeight: 34, fontWeight: "600" },
   bars: { flexDirection: "row", alignItems: "flex-end", height: BARS_HEIGHT, gap: 4 },
   bar: { flex: 1, borderRadius: shape.bar },

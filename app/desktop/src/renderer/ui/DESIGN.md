@@ -18,7 +18,7 @@ breaks a rule changes this page in the same PR and says why.
     title and its rows, list, form or empty state together on the card (`--settings-card`, `--settings-card-edge`)
     against the quieter page (`--settings-canvas`). Leave room between groups, no lines between rows. A table
     (Usage's per-bot spend, the Audit log) keeps one hairline under its head; Usage's figures share a card. A flow
-    inside a page (Add machine, an invite, Pair a phone) is built of the same sections, never loose rows;
+    inside a page (Add machine, an invite) is built of the same sections, never loose rows;
   - a row is a title in regular weight and **one control at its right end** (`SettingsRow`); a row that holds a list
     or a form puts it under its title, full width;
   - **at rest a row is its title and its control; what explains it is its `hint`.** The hint shows under the title, in

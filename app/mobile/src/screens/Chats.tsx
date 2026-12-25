@@ -27,7 +27,7 @@ import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
 import { shallowEqual, useHubMeta, useHubSelect, type ChatsParams, type RootParams } from "../hubContext";
-import { chatList, chatsState, rowLine, sameChatRow, type ChatRow, type Filter } from "../lists";
+import { chatList, chatsState, rowLine, rowNeedsMe, sameChatRow, type ChatRow, type Filter } from "../lists";
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
@@ -39,6 +39,7 @@ import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
 import { shape, space, type, useTheme } from "../theme";
+import { searchColors } from "../ui/searchColors";
 import { archiveWords, UNDO_MS } from "../archive";
 import { useAnnounce } from "../ui/announce";
 import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
@@ -267,10 +268,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
           swiped.close();
           void session.readCorpus();
         },
-        tintColor: t.accent,
+        ...searchColors(t),
       },
     });
-  }, [navigation, t.accent, session, swiped, ownBars, noBots]);
+  }, [navigation, t, session, swiped, ownBars, noBots]);
 
   // This hub's pins, only of chats it has: a pin of another hub's never counts or goes up.
   const rawPins = pinsOf(prefs, paired.hub);
@@ -282,9 +283,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       case "all":
         return all;
       case "unread":
-        return all.filter((r) => r.unread > 0 || r.markedUnread || r.want !== undefined);
+        return all.filter((r) => r.unread > 0 || r.markedUnread || rowNeedsMe(r));
       case "needsYou":
-        return all.filter((r) => r.approvals > 0);
+        return all.filter(rowNeedsMe);
       case "pinned":
         return all.filter((r) => r.pinned);
       case "archived":
@@ -409,7 +410,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       for (let i = 0; i < all.length; i++) {
         const r = all[i]!;
         if ((r.unread > 0 && !r.muted) || r.markedUnread) unread++;
-        if (r.approvals > 0) needsYou++;
+        if (rowNeedsMe(r)) needsYou++;
       }
     }
     return { unread, needsYou };
@@ -488,7 +489,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     ) : filter === "unread" ? (
       <EmptyState icon="doneAll" title="All Caught Up" body="Nothing you haven't read." />
     ) : filter === "needsYou" ? (
-      <EmptyState icon="doneAll" title="All Caught Up" body="When a bot asks before it acts, its chat shows up here." />
+      <EmptyState icon="doneAll" title="All Caught Up" body="When a bot asks you something or needs your OK, its chat shows up here." />
     ) : filter === "pinned" ? (
       <EmptyState icon="pin" title="No Pinned Chats" body="Swipe a chat right, or hold it, and pin it to keep it on top." />
     ) : filter === "archived" ? (
@@ -881,7 +882,7 @@ function BuildCapsule({
 
 /**
  * Android's filters, a row of chips over the list, as chat apps' folder tabs: the chosen one filled with the accent.
- * Unread counts its chats in the accent, Needs you its approvals' chats in the rows' approval orange.
+ * Unread counts its chats in the accent, Needs you the chats that wait on you in the rows' own orange.
  */
 function Filters({ choices, value, onChange, counts }: { choices: readonly FilterChoice[]; value: Filter; onChange: (f: Filter) => void; counts: { readonly unread: number; readonly needsYou: number } }) {
   const t = useTheme();

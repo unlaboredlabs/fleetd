@@ -84,7 +84,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("shows the cloud's link as a QR code, never in an attribute, and Get the phone app opens the app's page", async () => {
+it("shows the cloud's link as a QR code, never in an attribute, and the iPhone app's button goes to the App Store", async () => {
   render();
   expect(text()).toContain("Making a code…");
   await settle();
@@ -92,8 +92,10 @@ it("shows the cloud's link as a QR code, never in an attribute, and Get the phon
   expect(document.querySelector('svg[role="img"]')).not.toBeNull();
   expect(text()).toContain("Scan with your phone's camera.");
   expect(document.body.innerHTML).not.toContain("fp_");
-  act(() => button("Get the phone app")?.click());
-  expect(opened).toEqual(["https://fleetd.sh/docs/mobile"]);
+  act(() => button("Get the iPhone app")?.click());
+  expect(opened).toEqual(["https://apps.apple.com/us/app/fleetd/id6828359033"]);
+  expect(text()).toContain("Android: not yet.");
+  expect(text()).not.toContain("Workspace");
 });
 
 it("on a self-hosted hub, shows its pairing code with how long it lasts, and asks the cloud nothing", async () => {
@@ -104,4 +106,7 @@ it("on a self-hosted hub, shows its pairing code with how long it lasts, and ask
   expect(minted).toEqual([]);
   expect(text()).toContain("Scan with the fleetd app on your phone, or its camera.");
   expect(text()).toContain("Works once, for 15 more minutes");
+  // For a phone whose camera can't scan it.
+  expect(text()).toContain("http://devbox:4790");
+  expect(text()).toContain("ABCD-EFGH");
 });

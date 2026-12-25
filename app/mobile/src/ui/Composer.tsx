@@ -11,7 +11,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Compo
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { AttachmentRef } from "../desktop";
-import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
+import { emptyDraft, expired, sendSlot, settled, STOP_AFTER_SEND_MS, type DraftFile, type DraftReply, type FileDone } from "../drafts";
 import { changeDraftQuiet, useDraft } from "../draftsStore";
 import { androidPickerInput, chipCaret, chipRuns, chipText, editChips, shiftSpans, type DraftChip } from "../modelChips";
 import {
@@ -120,6 +120,13 @@ export const Composer = memo(function Composer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const typed = useRef<string | undefined>(undefined);
+  // The last send, while Stop still waits to take its place (sendSlot).
+  const [justSent, setJustSent] = useState(0);
+  useEffect(() => {
+    if (justSent === 0) return;
+    const timer = setTimeout(() => setJustSent(0), STOP_AFTER_SEND_MS);
+    return () => clearTimeout(timer);
+  }, [justSent]);
   const [androidKeys] = useState(androidPickerInput);
   const [correction, setCorrection] = useState<string>();
   useLayoutEffect(() => { if (correction !== undefined) setCorrection(undefined); }, [correction]);
@@ -210,7 +217,7 @@ export const Composer = memo(function Composer({
     }
   };
   const setFiles = (change: (now: readonly DraftFile[]) => readonly DraftFile[]) => onDraft((d) => ({ ...d, files: change(d.files) }));
-  const slot = sendSlot({ ...draft, text: hasText ? "x" : "" }, onStop !== undefined);
+  const slot = sendSlot({ ...draft, text: hasText ? "x" : "" }, onStop !== undefined, justSent > 0);
   const ready = slot === "send";
   const stop = slot === "stop";
 
@@ -284,6 +291,7 @@ export const Composer = memo(function Composer({
       const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
       const pending = up.length < sent.length ? { count: sent.length, files: whenUp(liveText, sent, fresh.reply, fresh.mentions, fresh.chips) } : undefined;
       onSend(liveText, up, fresh.reply, pending, sentMentions, fresh.chips);
+      setJustSent((n) => n + 1);
       picker.close();
       textRef.current = "";
       caretRef.current = 0;
@@ -500,13 +508,14 @@ export const Composer = memo(function Composer({
                     {field}
                   </NativeInput>
                 ) : <View style={styles.grow}>{field}</View>}
-                <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop ? "auto" : "none"}>
+                <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop || justSent > 0 ? "auto" : "none"}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={stop ? "Stop" : "Send"}
                     {...(stop ? { accessibilityHint: "Stops what the bot is doing now" } : {})}
                     accessibilityElementsHidden={!ready && !stop}
                     importantForAccessibility={ready || stop ? "yes" : "no-hide-descendants"}
+                    disabled={!ready && !stop}
                     onPress={stop ? onStop : send}
                     hitSlop={8}
                     style={({ pressed }) => [styles.send, { backgroundColor: stop ? t.label : t.accentFill }, pressed && styles.pressed]}
