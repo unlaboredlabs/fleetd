@@ -1,5 +1,6 @@
 // An isolated hub wired to a real node session service. Only the provider is a stand-in. Exercise the same
 // permission wait, queued send, superseding stop and ahead start the linked-machine path uses.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -94,11 +95,17 @@ async function linkedLead(prompt: string, runtimeMode: string) {
     await done();
     throw error;
   }
-  return { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log, bin };
+  /** How far the hub was told the newest turn of a session is: the computer tells only what it has stored. */
+  const turn = (threadId: string) => {
+    const told = ex.tracked({ machineId, threadId });
+    if (told?.summary.lastError) throw new Error(told.summary.lastError.message);
+    return told?.runId ? told.summary.status : undefined;
+  };
+  return { t, hub, ex, node, call, attach, turn, pick, done, old, model, next, at, log, bin };
 }
 
 test("an idle lead's switch waits for nothing the old session still does, and the chat goes on with all it held", async () => {
-  const { hub, node, attach, pick, done, old, next } = await linkedLead("hello there", "full-access");
+  const { hub, node, attach, turn, pick, done, old, next } = await linkedLead("hello there", "full-access");
   try {
     await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
     // The computer never says the old session stopped.
@@ -115,7 +122,7 @@ test("an idle lead's switch waits for nothing the old session still does, and th
     // The switch itself ran no turn; the next message is the new lead's first.
     expect(node.store.runs(threadId)).toEqual([]);
     await send(hub, owner, { projectRef: r, clientRequestId: "next", text: "and on Sunday?" });
-    await until("the next reply", () => node.store.runs(threadId).some((run) => run.status === "completed"));
+    await until("the next reply in the hub", () => turn(threadId) === "completed");
     await mirror(hub, r, { machineId: r.machineId, threadId });
     expect(node.store.runs(threadId)).toHaveLength(1);
     expect(node.store.runs(old).map((run) => run.status)).toEqual(["completed"]);
@@ -199,7 +206,7 @@ test("a computer whose fleetd can't confirm a start keeps its lead, mid-turn, an
 }, 30_000);
 
 test("saving a lead pick takes over an actual blocked session and its queued message once", async () => {
-  const { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log } = await linkedLead("cmd echo first", "approval-required");
+  const { t, hub, ex, node, call, attach, turn, pick, done, old, model, next, at, log } = await linkedLead("cmd echo first", "approval-required");
   try {
     const { machineId } = r;
     const permission = await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
@@ -236,11 +243,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     expect((await lateAnswers[1])?.result).toMatchObject({ err: { code: "not_found" } });
     expect(node.store.runs(old).map((run) => run.status)).toEqual(["interrupted", "interrupted"]);
     expect(node.store.session(old)?.summary.pendingPermission).toBeUndefined();
-    await until("the reply", () => {
-      const run = node.store.session(threadId)?.summary.latestRun;
-      if (run?.failure) throw new Error(run.failure.message);
-      return run?.status === "completed";
-    });
+    await until("the reply in the hub", () => turn(threadId) === "completed");
     await until("the actual runner model", () => view(hub, r).leadRunning?.model === next);
     expect(node.store.session(threadId)?.summary.leadModel).toBe(next);
     await mirror(hub, r, { machineId, threadId });
@@ -253,6 +256,38 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     expect(prompts[1]).toContain("check the example");
     expect(prompts[1]).not.toContain('"cmd echo first"');
   } finally {
+    await done();
+  }
+}, 30_000);
+
+test("a switch made while the old lead's reply isn't stored yet waits for it, and the reply is in the chat once", async () => {
+  const { t, node, hub, call, attach, turn, pick, done, old, next, log } = await linkedLead("cmd echo first", "approval-required");
+  // Another program holds the database: nothing the computer does can be stored.
+  const other = new Database(join(t.home, "node/sessions.sqlite"));
+  try {
+    const { requestId } = await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+    const area = await attach();
+    await until("the prompt in the hub", () => turn(old) === "waiting");
+    other.run("PRAGMA busy_timeout = 5000");
+    other.run("BEGIN IMMEDIATE");
+    const answered = call("answer", { sessionId: old, requestId, decision: { behavior: "allow" } });
+    await until("the turn's end on the computer", () => node.store.runs(old)[0]?.status === "completed");
+    await pick();
+    await mirror(hub, r, { machineId: r.machineId, threadId: old });
+    expect([turn(old), chat(hub).page(r, undefined, undefined, 50).messages]).toEqual(["waiting", []]);
+    expect(view(hub, r).leadRunning?.model).not.toBe(next);
+    other.run("ROLLBACK");
+    expect((await answered)?.result).toHaveProperty("ok");
+    await until("the new model in the row", () => {
+      const error = area.switchError(r);
+      if (error) throw new Error(error);
+      return view(hub, r).leadRunning?.model === next;
+    });
+    expect(chat(hub).page(r, undefined, undefined, 50).messages.map((m) => m.text)).toEqual(["allow"]);
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["completed"]);
+    expect(readFileSync(log, "utf8").split("cmd echo first")).toHaveLength(2);
+  } finally {
+    other.close();
     await done();
   }
 }, 30_000);
