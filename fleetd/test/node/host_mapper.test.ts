@@ -216,9 +216,9 @@ const texts = (events: RunnerEvent[]): string[] => events.flatMap((e) => (typeof
 const line = (v: unknown): Line => decode(v)!;
 const none: Classify = () => undefined;
 
-test("Claude Code 2.1.355 runs Bash and remembers its answer across a cold resume", () => {
-  const first = replay("claude-2.1.355-allowlisted-tool.jsonl");
-  const resumed = replay("claude-2.1.355-resume.jsonl");
+test("Claude Code 2.1.358 runs Bash and remembers its answer across a cold resume", () => {
+  const first = replay("claude-2.1.358-allowlisted-tool.jsonl");
+  const resumed = replay("claude-2.1.358-resume.jsonl");
   expect(items(first.events)).toContainEqual(expect.objectContaining({ status: "completed", kind: expect.objectContaining({ type: "command" }) }));
   for (const turn of [first, resumed]) expect(runEnds(turn.events).map(([, outcome]) => outcome)).toEqual([{ Completed: { text: "apricot" } }]);
 });
