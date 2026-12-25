@@ -259,6 +259,26 @@ describe("the supplier-only inbound setting", () => {
     });
   }
 
+  test("a plan's refusal worded as boat's docs give it (`error` the code, `message` in prose) still makes the box, open", async () => {
+    const { s, p } = make("boat");
+    // docs.boat.dev/limits.md, "Plan features", read 2026-12-25: no `code`, and the message doesn't name the code.
+    const message = "Your plan does not include network controls. It comes with the $500/month plan and higher: run `boat billing plan 500` or open Billing in the dashboard.";
+    s.refuseNetwork = { status: 403, body: { error: "plan_required", perk: "networkControls", message, requiredPlanDollars: 500, billingUrl: "https://example.test/billing" } };
+    const lines = await logged(async () => {
+      const box = await create(p, "sess-1");
+      expect(s.boxes.get(box.id).req.network).toBeUndefined();
+    });
+    expect(creates(s)).toEqual(["boat-only", "open"]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("plan_required");
+    // A size's refusal in the same wording is the create's own, with its code read.
+    const { s: other, p: sized } = make("boat");
+    other.refuseNetwork = { status: 403, body: { error: "machine_class_plan_required", message: "This size needs a higher plan." } };
+    const e = await create(sized, "sess-2").catch((e) => e);
+    expect([e.status, e.code]).toEqual([403, "machine_class_plan_required"]);
+    expect(creates(other)).toEqual(["boat-only"]);
+  });
+
   test("any other refusal of a create is thrown as it is, and the next box is asked with the setting again", async () => {
     for (const [status, code, reason] of [
       [403, "machine_class_plan_required", "billing"],
