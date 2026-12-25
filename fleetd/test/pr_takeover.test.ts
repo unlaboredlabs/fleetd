@@ -44,6 +44,14 @@ test("a finished command's pushes are the branches git says it updated, or its o
   expect(branches("git push origin fix/a", "", { status: "failed" }, 128)).toEqual([]);
   expect(branches("git push origin fix/a", "", { status: "running" })).toEqual([]);
   expect(branches("git push --dry-run origin fix/a")).toEqual([]);
+  // A dry run prints what a real push does: it counts for nothing, and the real one beside it still counts.
+  const would = `${to}   ab12cd3..ef45ab6  fix/a -> fix/a\n`;
+  for (const flag of ["--dry-run", "-n", "-un", "--dry"]) expect(branches(`git push ${flag} origin fix/a`, would)).toEqual([]);
+  expect(branches("git push origin fix/a \\\n  --dry-run 2>&1 | tail -2", would)).toEqual([]);
+  expect(branches("git --no-pager push --dry-run origin fix/a", would)).toEqual([]);
+  expect(branches("git push -n origin fix/a && git push origin fix/a", would + would)).toEqual(["acme/web#fix/a"]);
+  expect(branches("git push -n origin fix/a && git push -q origin fix/a", would)).toEqual(["#fix/a"]);
+  expect(branches("git push -n origin fix/a; git push origin fix/a", `${would}${to} ! [rejected]        fix/a -> fix/a (fetch first)\n`, {}, 1)).toEqual([]);
   expect(branches("git push origin --delete fix/a", `${to} - [deleted]         fix/a\n`)).toEqual([]);
   expect(branches("git push origin :fix/a")).toEqual([]);
   expect(branches('git push origin HEAD:"$BRANCH"')).toEqual([]);
