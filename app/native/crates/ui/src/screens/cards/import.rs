@@ -99,13 +99,13 @@ fn tick(p: &Paper, i: usize, item: &ImportItem) -> El {
     };
     let mut title = Say::new(t, theme::md(), ink, false);
     title.marks(&item.title, false);
-    let mut site = Say::new(t, theme::md(), quiet, false);
+    let mut site = Say::new(t, theme::xs(), quiet, false);
     site.marks(item.site.as_deref().unwrap_or_default(), false);
     let site = (item.site.as_deref().is_some_and(|s| !s.is_empty()))
         .then(|| site.build().min_w(0.0).shrink());
     let more = row()
         .gap(8.0)
-        .child(text(kind(&item.kind)).font(theme::md()).color(quiet))
+        .child(text(kind(&item.kind)).font(theme::xs()).color(quiet))
         .children(site);
     let el = row()
         .items_start()
