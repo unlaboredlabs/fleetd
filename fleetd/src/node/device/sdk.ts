@@ -8,6 +8,7 @@
 // (`default_boot`): every session's copy starts from that snapshot with `-read-only`, so nothing it does is kept.
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { current as currentScope } from "../runner/scope.ts";
 import { writeAtomic } from "../secrets/files.ts";
@@ -303,16 +304,17 @@ async function download(pkg: Package, file: string): Promise<void> {
   }
   if (!response.ok || !response.body) throw new Error(`cannot download ${name}: HTTP ${response.status}`);
   const hash = createHash(pkg.sha1 ? "sha1" : "sha256");
-  const out = Bun.file(file).writer();
+  // Off the node's one thread, each piece whole before the next (Bun's own file writer writes on it).
+  const out = await open(file, "w");
   try {
     for await (const chunk of response.body) {
       hash.update(chunk);
-      out.write(chunk);
+      await out.writeFile(chunk);
     }
   } catch (e) {
     throw new Error(`downloading ${name} failed: ${(e as Error).message}`);
   } finally {
-    await out.end();
+    await out.close();
   }
   const got = hash.digest("hex");
   if (got !== (pkg.sha1 ?? pkg.sha256)) {
