@@ -19,8 +19,8 @@ use rune_objc::block::Block;
 use rune_objc::foundation::{NSMutableDictionary, NSURL};
 use rune_objc::runtime::{AnyObject, Class, Imp, NSInteger, NSUInteger, Sel, objc_getProtocol};
 use rune_objc::{
-    ClassBuilder, NO, NSString, RcBlock, Retained, YES, autoreleasepool, lookup_class, msg_send,
-    register_once, sel,
+    NO, NSString, RcBlock, Retained, YES, autoreleasepool, lookup_class, msg_send, register_once,
+    sel,
 };
 
 #[link(name = "WebKit", kind = "framework")]
@@ -31,11 +31,13 @@ const ALLOW: NSInteger = 1;
 /// `WKPermissionDecisionDeny`.
 const DENY: NSInteger = 2;
 
-/// What today's app refuses in its session: everything but the report's own pages and what stands inside them.
+/// What today's app refuses in its session: everything but the report's own pages and what stands inside them. The last
+/// lets the outer page's ask for a window come as far as `another`, which makes none.
 const RULES: &str = r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
 {"trigger":{"url-filter":"^fleetd-report:"},"action":{"type":"ignore-previous-rules"}},
 {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
-{"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}]"#;
+{"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https?:","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}]"#;
 
 struct Shown {
     /// What answers for it: an older view's asks find nothing.
