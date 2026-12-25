@@ -19,9 +19,10 @@
 # never in a command's arguments, which any user on the machine can list (ps). --code still works, for older lines.
 # --mac joins the agents' Mac (docs: agents-mac.md): run in Terminal logged in at the Mac's screen (an admin's account
 # is fine), which it checks before it downloads anything; it installs no app there.
-# --version (in the agents' Mac's join line) installs the workspace's own build and channel: a tagged version from its own
-# release, an edge one from the edge release, which holds the workspace's build until main moves on and a newer one after;
-# the workspace's Update then brings the workspace level with it. FLEETD_CHANNEL is then not read.
+# --version (in the agents' Mac's join line) installs the workspace's own build and channel: a tagged version (1.2.3)
+# from its own release, an edge one (0.9.819+20261224.0123abc) from its build's release when edge's signed rollout lists
+# it; one edge no longer offers gives the newest build that has reached everyone, and the workspace's Update then brings
+# the workspace level with it. FLEETD_CHANNEL is then not read.
 #
 # FLEETD_CHANNEL=edge|stable picks the release (default edge, the newest build of main; nightly, its name until
 # D203, is edge too). Every build goes out on edge (D701); stable, a tagged release, has none yet, and says so.
@@ -556,10 +557,12 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
 # reached_everyone: the newest build in rollout.json (the signed file's, newest first) that passed its tests at least 3
 # hours ago, when the staged rollout has it with everyone (fleetd/src/update/rollout.ts), and was neither halted nor
 # pulled, as "<build> <version> <sha256 of this machine's CLI>"; nothing when there is none. Times compare as text.
+# reached_everyone <version>: the build of that version instead, however far it has gone out (a workspace runs it),
+# unless it was pulled.
 reached_everyone() {
   re_until=$(($(date +%s) - 3 * 60 * 60))
   re_until="$(date -u -d "@$re_until" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$re_until" +%Y-%m-%dT%H:%M:%SZ)"
-  tr -d ' \t\r\n' <"$tmp/rollout.json" | awk -v until="$re_until" -v asset="fleetd-bun-$os-$arch" '
+  tr -d ' \t\r\n' <"$tmp/rollout.json" | awk -v until="$re_until" -v asset="fleetd-bun-$os-$arch" -v named="${1:-}" '
     function text(entry, name) {
       if (!match(entry, "\"" name "\":\"[^\"]*\"")) return ""
       return substr(entry, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
@@ -570,7 +573,10 @@ reached_everyone() {
         entry = "\"build\":" entries[i]
         passed = text(entry, "passedAt")
         sha = text(entry, asset)
-        if (passed == "" || passed > until || text(entry, "haltedAt") text(entry, "pulledAt") != "" || length(sha) != 64) continue
+        if (named != "") {
+          if (text(entry, "version") != named) continue
+          if (text(entry, "pulledAt") != "" || length(sha) != 64) exit
+        } else if (passed == "" || passed > until || text(entry, "haltedAt") text(entry, "pulledAt") != "" || length(sha) != 64) continue
         print text(entry, "build"), text(entry, "version"), sha
         exit
       }
@@ -579,8 +585,10 @@ reached_everyone() {
 
 # pick_build: edge's newest build is still going out in stages, so the CLI is the newest one that has reached everyone:
 # cli_base, cli_sha and version name it. A machine whose fleetd is newer already keeps the release's newest, never an
-# older one than it has. A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build,
-# and so may the release of a script that lists no certificate (signs), which reads the plain rollout.json.
+# older one than it has. A worker (--version) gets its workspace's own build when the rollout lists it, unpulled and
+# no older than min_build, and the newest that has reached everyone when it doesn't. A release directory of someone's
+# own (FLEETD_BASE_URL) may have no rollout, just its build, and so may the release of a script that lists no
+# certificate (signs), which reads the plain rollout.json.
 pick_build() {
   pb_file=rollout.signed
   signs || pb_file=rollout.json
@@ -596,7 +604,10 @@ pick_build() {
   fi
   ! signs || signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
-  pb_pick="$(reached_everyone)"
+  pb_pick=""
+  [ -z "$hub_version" ] || pb_pick="$(reached_everyone "$hub_version")"
+  [ -z "$pb_pick" ] || at_least "${pb_pick%% *}" || pb_pick=""
+  [ -n "$pb_pick" ] || pb_pick="$(reached_everyone)"
   [ -n "$pb_pick" ] || die "no build of fleetd for $os $arch has reached everyone yet; nothing was changed
 Check this machine's clock (it says $(date -u '+%Y-%m-%d %H:%M') UTC), then run the installer again in a few hours."
   IFS=' ' read -r pb_build pb_version pb_sha <<PICK
@@ -1506,7 +1517,7 @@ main() {
   # The workspace's own channel, from its version.
   case "$hub_version" in
     "") ;;
-    *-edge.* | *-nightly.*) channel=edge ;;
+    *-edge.* | *-nightly.* | *+*) channel=edge ;;
     *) channel=stable ;;
   esac
   case "$channel" in
@@ -1577,16 +1588,14 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
     version="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"cliVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   cli_base=""
   cli_sha=""
-  # A worker takes the workspace's own version (--version), and stable has no stages.
-  if [ "$channel" = edge ] && [ -z "$hub_version" ]; then pick_build; fi
+  # Stable has no stages: its release is its build.
+  if [ "$channel" = edge ]; then pick_build; fi
   done_step Release "$channel${version:+ · $version}"
 
-  # The edge release holds the workspace's build until main moves on: then this machine gets the newer one, and says so.
-  if [ "$channel" = edge ] && [ -n "$hub_version" ] && [ -f "$tmp/release.json" ]; then
-    edge_now="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"cliVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-    if [ -n "$edge_now" ] && [ "$edge_now" != "$hub_version" ]; then
-      say "your workspace runs an older edge build ($hub_version) than the newest ($edge_now), which this machine gets. To bring the workspace level, press Update in the app on your main machine (or run fleetd update on the workspace's machine)."
-    fi
+  # The edge release offers the workspace's build while its rollout lists it: after that this machine gets another one,
+  # and says so.
+  if [ "$channel" = edge ] && [ -n "$hub_version" ] && [ -n "$version" ] && [ "$version" != "$hub_version" ]; then
+    say "the edge release doesn't offer your workspace's build ($hub_version), so this machine gets $version. To bring the workspace level, press Update in the app on your main machine (or run fleetd update on the workspace's machine)."
   fi
 
   # The install_* functions set installed=1. They are never called as an `if` condition, where `set -e` is off.
