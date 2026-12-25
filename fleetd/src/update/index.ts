@@ -22,7 +22,6 @@
 // The Rust build downloads a release's packed `<asset>.lzma` when its SHA256SUMS lists one; Bun has no LZMA decoder,
 // so this port always takes the plain asset, which every release has beside it, checked against the same line.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync, copyFileSync, realpathSync } from "node:fs";
-import { mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { UpdateStage } from "../shared/contracts.ts";
 import { VERSION } from "../shared/version.ts";
@@ -65,7 +64,7 @@ export interface Feed {
   /** The asset's bytes, or a thrown Error in plain words: for the small files. */
   get(name: string): Promise<Uint8Array>;
   /** The asset's chunks to `sink` as they arrive. */
-  stream?(name: string, sink: (chunk: Uint8Array) => void | Promise<void>): Promise<void>;
+  stream?(name: string, sink: (chunk: Uint8Array) => void): Promise<void>;
   /** Who signs this feed's files, in place of fleetd's own list: a test's stand-in release names its test key here.
    * A real feed (HttpFeed) never names its own, and nothing outside the program (a variable, a file) sets it. */
   readonly signers?: readonly string[];
@@ -226,7 +225,7 @@ export class HttpFeed implements Feed {
     }
   }
 
-  async stream(name: string, sink: (chunk: Uint8Array) => void | Promise<void>): Promise<void> {
+  async stream(name: string, sink: (chunk: Uint8Array) => void): Promise<void> {
     let url = `${this.base}/${name}`;
     let link: string | undefined;
     let got = 0;
@@ -257,7 +256,7 @@ export class HttpFeed implements Feed {
               return `GET \`${url}\`: operation timed out`;
             }
             if (read.done) return expected !== undefined && got < expected ? `GET \`${url}\`: the body ended at byte ${got} of ${expected}` : "";
-            await sink(read.value);
+            sink(read.value);
             got += read.value.length;
           }
         })();
@@ -379,31 +378,34 @@ export async function checkedTo(feed: Feed, s: Sums, name: string, path: string)
     const actual = await downloadTo(feed, name, fileOf(s, name), part);
     matchSums(s, name, actual);
     try {
-      await rename(part, path);
+      renameSync(part, path);
     } catch (e) {
       throw notKept(path, e);
     }
   } catch (e) {
-    await rm(part, { force: true });
+    rmSync(part, { force: true });
     throw e;
   }
 }
 
-/** Streams the asset `name`, as the release's `file`, into a new file at `part`, hashing it on the way: its SHA-256.
- * Every write is off the event loop: the disk makes a writer of so much wait once it falls behind. */
+/** Streams the asset `name`, as the release's `file`, into a new file at `part`, hashing it on the way: its SHA-256. */
 async function downloadTo(feed: Feed, name: string, file: string, part: string): Promise<string> {
-  let out: Awaited<ReturnType<typeof open>>;
   try {
-    await mkdir(dirname(part), { recursive: true });
-    out = await open(part, "w", 0o755);
+    mkdirSync(dirname(part), { recursive: true });
+  } catch (e) {
+    throw notKept(part, e);
+  }
+  let fd: number;
+  try {
+    fd = openSync(part, "w", 0o755);
   } catch (e) {
     throw notKept(part, e);
   }
   const sha = new Bun.CryptoHasher("sha256");
   try {
-    const sink = async (chunk: Uint8Array) => {
+    const sink = (chunk: Uint8Array) => {
       try {
-        for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at, chunk.length - at)).bytesWritten;
+        writeSync(fd, chunk);
       } catch (e) {
         throw new Error(`couldn't write \`${part}\`: ${why(e)}`);
       }
@@ -411,18 +413,18 @@ async function downloadTo(feed: Feed, name: string, file: string, part: string):
     };
     try {
       if (feed.stream) await feed.stream(file, sink);
-      else await sink(await feed.get(file));
+      else sink(await feed.get(file));
     } catch (e) {
       throw downloadFailed(name, why(e));
     }
     try {
-      await out.chmod(0o755);
-      await out.sync();
+      chmodSync(part, 0o755);
+      fsyncSync(fd);
     } catch (e) {
       throw notKept(part, e);
     }
   } finally {
-    await out.close();
+    closeSync(fd);
   }
   return sha.digest("hex");
 }
@@ -436,11 +438,11 @@ function matchSums(s: Map<string, string>, name: string, actual: string): void {
 }
 
 /** Whether the file at `path` is the build the sums name for `asset`. */
-export async function isBuild(path: string, s: Map<string, string>, asset: string): Promise<boolean> {
+export function isBuild(path: string, s: Map<string, string>, asset: string): boolean {
   const want = s.get(asset);
   if (want === undefined) return false;
   try {
-    return (await fileSha256(path)) === want;
+    return fileSha256Hex(path) === want;
   } catch {
     return false;
   }
@@ -457,18 +459,6 @@ export function parseSums(text: string): Sums {
 }
 
 export const sha256Hex = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-/** A file's SHA-256, read off the event loop a piece at a time (`Bun.file(path).stream()` reads on it). */
-export async function fileSha256(path: string): Promise<string> {
-  const sha = new Bun.CryptoHasher("sha256");
-  const file = await open(path);
-  try {
-    const piece = Buffer.allocUnsafe(1 << 20);
-    for (let n; (n = (await file.read(piece, 0, piece.length, null)).bytesRead) > 0; ) sha.update(piece.subarray(0, n));
-  } finally {
-    await file.close();
-  }
-  return sha.digest("hex");
-}
 export const fileSha256Hex = (path: string) => new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
 
 /** Which implementation a build is (update/mod.rs `Flavour`): each updates to its own flavour's asset, so a machine

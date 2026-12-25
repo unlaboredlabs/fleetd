@@ -1,7 +1,5 @@
 // The node's small helpers.
-import { access, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
 export { headUtf16, tailUtf16 } from "./text.ts";
 
 // The temp dir too: without it a command's temp files go to /tmp, which may be held in memory.
@@ -22,22 +20,6 @@ export const gitCommandEnv = (): Env => ({ ...scrubbedEnv(), ...passed(GIT_SSH_E
 export const selfArgv = (): string[] => (Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main]);
 
 export const homeDir = () => process.env.HOME || homedir() || "/";
-
-/** The sessions, of every one that ever ran here, that hold the file `at` names. A machine keeps tens of thousands of
- * their folders, and looking into each takes a busy disk many seconds: a few at a time, off the event loop. */
-export async function sessionsWith(home: string, at: (thread: string) => string): Promise<string[]> {
-  const threads = await readdir(join(home, "sessions")).catch((e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return [];
-    throw e;
-  });
-  const found: string[] = [];
-  const looking = threads.values();
-  const look = async () => {
-    for (const thread of looking) if (await access(at(thread)).then(() => true, () => false)) found.push(thread);
-  };
-  await Promise.all(Array.from({ length: 8 }, look));
-  return found;
-}
 
 /** RFC 3339 with milliseconds and `Z`, as chrono's `to_rfc3339_opts(Millis, true)`. */
 export const nowIso = () => new Date().toISOString();

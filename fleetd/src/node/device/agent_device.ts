@@ -8,11 +8,9 @@
 // to reach, so this keeps an honest agent from fighting the person, as the browser's proxy does.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import { writeAtomic } from "../secrets/files.ts";
-import { sessionsWith } from "../util.ts";
 import {
   AGENT_DEVICE_INTEGRITY as TARBALL_INTEGRITY,
   AGENT_DEVICE_SKILL_SHA256 as SKILL_SHA256,
@@ -154,11 +152,15 @@ export const controlPath = (home: string, thread: string) => join(home, "session
 
 /** A new local pool takes over no emulators. A crash can leave a session pointing at a port the pool will
  * reuse. Drop those assignments before any boot, leaving in-box configs on their own machines untouched. */
-export async function clearLocalAssignments(home: string): Promise<void> {
-  const config = (thread: string) => join(sessionDir(home, thread), "config.json");
-  for (const thread of await sessionsWith(home, config)) {
-    await rm(config(thread), { force: true });
-    await rm(controlPath(home, thread), { force: true });
+export function clearLocalAssignments(home: string): void {
+  const sessions = join(home, "sessions");
+  if (!existsSync(sessions)) return;
+  for (const entry of readdirSync(sessions, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const config = join(sessionDir(home, entry.name), "config.json");
+    if (!existsSync(config)) continue;
+    rmSync(config, { force: true });
+    rmSync(controlPath(home, entry.name), { force: true });
   }
 }
 

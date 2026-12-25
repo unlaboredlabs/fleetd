@@ -4,14 +4,12 @@
 // workspace's Gemini API key (`gemini-key.json`). A bot's own Vault variables reach shell commands only (via BASH_ENV).
 // it from Google's release channel, its checksum checked, at the first session that needs it. The launch itself, which
 // a box shares, is ./antigravity_spec.ts.
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { notingFile } from "../../shared/installed.ts";
 import { homeDir, type Env } from "../util.ts";
-import { untar } from "./codex_install.ts";
 import { AUTOUPDATE_OFF, loginEnv, planOf, SIGNED_IN_ASK } from "./antigravity_spec.ts";
 
 export * from "./antigravity_spec.ts";
@@ -75,23 +73,21 @@ export async function install(get: Fetch = fetchBytes, target = localBinary()): 
   if (createHash("sha512").update(payload).digest("hex") !== manifest.sha512) throw new Error("the Antigravity download doesn't match its checksum");
   const dir = join(target, "..");
   mkdirSync(dir, { recursive: true });
-  // Its own: agents that start together on a machine without agy each install it.
-  const staged = join(dir, `.agy-${randomUUID()}`);
-  try {
-    if (manifest.url.includes(".tar.gz")) {
-      mkdirSync(staged);
-      await writeFile(join(staged, "agy.tar.gz"), payload);
-      await untar(["-xzf", join(staged, "agy.tar.gz"), "-C", staged], "Antigravity");
-      const unpacked = join(staged, "antigravity");
-      if (!existsSync(unpacked)) throw new Error("the Antigravity download holds no `antigravity` binary");
-      chmodSync(unpacked, 0o755);
-      renameSync(unpacked, target);
-    } else {
-      await writeFile(staged, payload, { mode: 0o755 });
-      renameSync(staged, target);
-    }
-  } finally {
+  const staged = join(dir, `.agy-${process.pid}`);
+  rmSync(staged, { recursive: true, force: true });
+  if (manifest.url.includes(".tar.gz")) {
+    mkdirSync(staged);
+    writeFileSync(join(staged, "agy.tar.gz"), payload);
+    const tar = Bun.spawnSync(["tar", "-xzf", join(staged, "agy.tar.gz"), "-C", staged], { stderr: "pipe" });
+    if (tar.exitCode !== 0) throw new Error(`unpacking Antigravity failed: ${tar.stderr.toString().trim()}`);
+    const unpacked = join(staged, "antigravity");
+    if (!existsSync(unpacked)) throw new Error("the Antigravity download holds no `antigravity` binary");
+    chmodSync(unpacked, 0o755);
+    renameSync(unpacked, target);
     rmSync(staged, { recursive: true, force: true });
+  } else {
+    writeFileSync(staged, payload, { mode: 0o755 });
+    renameSync(staged, target);
   }
   return target;
 }

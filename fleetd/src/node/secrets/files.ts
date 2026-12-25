@@ -3,26 +3,9 @@
 import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
-
-const beside = (target: string) => join(dirname(target), `.${basename(target)}.fleetd-${randomBytes(6).toString("hex")}`);
-
-/** `writeAtomic` off the event loop and without the fsync, which waits as long as the disk is busy: for what is
- * written afresh before it is next needed (a launch's files, the node's own commands), so nothing reads it after a
- * power cut. */
-export async function writeFresh(target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> {
-  const tmp = beside(target);
-  try {
-    await writeFile(tmp, bytes, { flag: "wx", mode });
-    await rename(tmp, target);
-  } catch (error) {
-    await rm(tmp, { force: true });
-    throw error;
-  }
-}
 
 export function writeAtomic(target: string, bytes: Uint8Array | string, mode = 0o600): void {
-  const tmp = beside(target);
+  const tmp = join(dirname(target), `.${basename(target)}.fleetd-${randomBytes(6).toString("hex")}`);
   const fd = openSync(tmp, "wx", mode);
   try {
     writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes);

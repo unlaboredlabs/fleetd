@@ -142,16 +142,13 @@ export class Devices implements Screens {
   private readonly pressed = new Set<string>();
   private readonly housekeeping: Timer;
   private readonly kvm: KvmCheck;
-  /** Once no session is pointed at an emulator of the node before this one: none boots until then. */
-  readonly cleared: Promise<void>;
 
   constructor(
     private readonly node: Node,
     private readonly options: DevicesOptions = {},
   ) {
     this.kvm = options.kvm ?? kvm;
-    this.cleared = clearLocalAssignments(node.home);
-    this.cleared.catch((e) => console.warn(`android sessions don't start: the ones before this start weren't cleared: ${(e as Error).message}`));
+    clearLocalAssignments(node.home);
     const killed = existsSync(deviceDir(node.home)) ? killLeftovers(sdkAt(node.home)) : 0;
     if (killed > 0) console.info(`${killed} emulators a stopped node left running were killed`);
     const swept = sweepRuns(sdkAt(node.home));
@@ -176,7 +173,7 @@ export class Devices implements Screens {
   /** Makes the pool and starts filling it. */
   ready(sdk: Sdk): void {
     const pool = new Pool(sdk, this.options.warm ?? 1, this.kvm);
-    void this.cleared.then(() => pool.refill(), () => {});
+    pool.refill();
     this.install = { at: "ready", pool };
     this.onReady?.();
   }
@@ -323,7 +320,6 @@ export class Devices implements Screens {
       const pool = this.pool();
       let lent;
       try {
-        await this.cleared;
         lent = await pool.take();
       } catch (e) {
         throw new ToolError("failed", `The Android emulator did not start: ${(e as Error).message}.`, "try session_start again");

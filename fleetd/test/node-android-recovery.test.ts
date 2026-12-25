@@ -299,7 +299,6 @@ test("a closed local emulator's port reused by another session after restart giv
   startupCleanups(home);
   const next = new Devices(t.node, { kvm: () => ({ ok: "direct" as const }), warm: 0 });
   cleanups.push(() => next.shutdown());
-  await next.cleared;
   writeConfig(home, "replacement", "emulator-5554");
   expect(run("replacement").stdout.toString().trim()).toBe("emulator-5554");
   const stale = run("previous");
@@ -324,7 +323,7 @@ test("session_start kind android takes agent-device over from a held Mac sim for
   await until(() => devices.usable());
 
   // Simulate a held Mac simulator: device-remote/agent-device sits ahead of the Android wrapper on PATH.
-  await installForwarder(t.node.home, "t1", ["/nonexistent/fleetd"]);
+  installForwarder(t.node.home, "t1", ["/nonexistent/fleetd"]);
   const forwarderPath = join(forwarderDir(t.node.home, "t1"), "agent-device");
   expect(existsSync(forwarderPath)).toBe(true);
 

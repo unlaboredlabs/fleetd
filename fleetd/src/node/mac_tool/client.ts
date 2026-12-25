@@ -14,8 +14,8 @@
 // run, and a push sends nothing. Every answer says which Mac it is (`mac`), for the line `fleetd mac` prints.
 //
 // TODO(bun): the action log of the session's runs, and following a background run to its end.
-import { existsSync, statSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { copyFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import type { ScreenControl } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -76,17 +76,17 @@ async function git(dir: string, args: string[], env: Record<string, string> = {}
 }
 
 /** The top of the git checkout `dir` is in. */
-async function checkoutOf(dir: string): Promise<string | undefined> {
-  const out = await run(["git", "-C", dir, "rev-parse", "--show-toplevel"]);
-  return out.code === 0 ? out.stdout.trim() : undefined;
+function checkoutOf(dir: string): string | undefined {
+  const out = Bun.spawnSync(["git", "-C", dir, "rev-parse", "--show-toplevel"], { stdout: "pipe", stderr: "pipe" });
+  return out.exitCode === 0 ? out.stdout.toString().trim() : undefined;
 }
 
 /**
  * The worktree a call comes from: the top of the git checkout its cwd is in, else of the folder the node started the
  * session in (`started`, its record's: a restarted task's is the worktree it took over), for a call from its scratch dir.
  */
-export async function worktreeOf(cwd: string, started: string | undefined): Promise<string> {
-  const top = (await checkoutOf(cwd)) ?? (started ? await checkoutOf(started) : undefined);
+export function worktreeOf(cwd: string, started: string | undefined): string {
+  const top = checkoutOf(cwd) ?? (started ? checkoutOf(started) : undefined);
   if (top) return top;
   throw new ToolError("invalid", `${cwd} is in no git checkout, and this session has no worktree of its own`, "Run mac from inside a worktree.");
 }
@@ -95,11 +95,8 @@ export async function worktreeOf(cwd: string, started: string | undefined): Prom
 export async function snapshot(worktree: string, scratch: string, parent?: string): Promise<string> {
   const index = join(scratch, "mac-push.index");
   const real = await git(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-  await rm(index, { force: true });
-  await copyFile(real, index).catch((e: NodeJS.ErrnoException) => {
-    // A checkout with nothing added yet has none.
-    if (e.code !== "ENOENT") throw e;
-  });
+  rmSync(index, { force: true });
+  if (existsSync(real)) copyFileSync(real, index);
   const env = { GIT_INDEX_FILE: index };
   try {
     await git(worktree, ["add", "--all", "."], env);
@@ -113,7 +110,7 @@ export async function snapshot(worktree: string, scratch: string, parent?: strin
     }
     return await git(worktree, ["commit-tree", tree, "-m", "fleetd mac push", ...(parent ? ["-p", parent] : [])], WHO);
   } finally {
-    await rm(index, { force: true });
+    rmSync(index, { force: true });
   }
 }
 
@@ -133,7 +130,7 @@ export async function pack(worktree: string, scratch: string, snap: string, know
   const revs = `${snap}\n${knownIds.map((k) => `^${k}\n`).join("")}`;
   const out = await run(["git", "-C", worktree, "pack-objects", "--revs", "--thin", "--stdout", "--quiet"], { stdin: new TextEncoder().encode(revs), stdout: Bun.file(path) });
   if (out.code !== 0) {
-    await rm(path, { force: true });
+    rmSync(path, { force: true });
     throw new Error(`git pack-objects failed: ${out.stderr.trim()}`);
   }
   return path;
@@ -156,36 +153,32 @@ export function destination(worktree: string, path: string, to: string | null | 
   return dest;
 }
 
-/** What is at `path`, following links: nothing, a folder, or anything else. */
-const kindOf = (path: string) => stat(path).then((s) => (s.isDirectory() ? "folder" : "file"), () => undefined);
-
-async function merge(from: string, to: string): Promise<void> {
-  const there = await kindOf(to);
-  if (!there) return rename(from, to);
-  if (there !== "folder") throw new Error(`${to} is a file, and a folder came`);
-  for (const name of await readdir(from)) {
+function merge(from: string, to: string): void {
+  if (!existsSync(to)) return renameSync(from, to);
+  if (!statSync(to).isDirectory()) throw new Error(`${to} is a file, and a folder came`);
+  for (const name of readdirSync(from)) {
     const [f, t] = [join(from, name), join(to, name)];
-    if ((await kindOf(f)) === "folder") await merge(f, t);
-    else if ((await kindOf(t)) === "folder") throw new Error(`${t} is a folder, and a file came`);
-    else await rename(f, t);
+    if (statSync(f).isDirectory()) merge(f, t);
+    else if (existsSync(t) && statSync(t).isDirectory()) throw new Error(`${t} is a folder, and a file came`);
+    else renameSync(f, t);
   }
 }
 
 /** A pulled piece into place: a file as it is, a folder's tar.gz unpacked and merged, never with links or `..`. */
 export async function place(part: string, dest: string, folder: boolean): Promise<void> {
-  await mkdir(dirname(dest), { recursive: true });
+  mkdirSync(dirname(dest), { recursive: true });
   if (!folder) {
-    if ((await kindOf(dest)) === "folder") throw new Error(`${dest} is a folder`);
+    if (existsSync(dest) && statSync(dest).isDirectory()) throw new Error(`${dest} is a folder`);
     try {
-      return await rename(part, dest);
+      return renameSync(part, dest);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
     }
-    const stage = await mkdtemp(join(dirname(dest), ".mac-pull-"));
+    const stage = mkdtempSync(join(dirname(dest), ".mac-pull-"));
     try {
       const file = join(stage, "pull.part");
       await copyFile(part, file);
-      return await rename(file, dest);
+      return renameSync(file, dest);
     } finally {
       await rm(stage, { recursive: true, force: true });
     }
@@ -196,13 +189,13 @@ export async function place(part: string, dest: string, folder: boolean): Promis
   const linked = listed.stdout.split("\n").some((l) => l.startsWith("l") || l.startsWith("h"));
   const climbs = names.some((n) => n.startsWith("/") || n.split("/").includes(".."));
   if (linked || climbs) throw new Error("the folder's archive holds links or paths outside it");
-  const unpack = await mkdtemp(join(dirname(dest), ".mac-pull-"));
+  const unpack = mkdtempSync(join(dirname(dest), ".mac-pull-"));
   try {
     const out = await run(["tar", "-xzf", part, "-C", unpack, "--no-same-owner"]);
     if (out.code !== 0) throw new Error(`tar failed: ${out.stderr.trim()}`);
-    const [top] = await readdir(unpack);
+    const top = readdirSync(unpack)[0];
     if (!top) throw new Error("the folder came back empty");
-    await merge(join(unpack, top), dest);
+    merge(join(unpack, top), dest);
   } finally {
     await rm(unpack, { recursive: true, force: true });
   }
@@ -213,8 +206,8 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 export class MacClient {
   constructor(
     private readonly side: MacSide,
-    /** The `mac` the forwarder runs: on an agent's node, the file on its sessions' PATH (mac_tool/index.ts `client`). */
-    private readonly mac: () => string[] = () => [...selfArgv(), "mac"],
+    /** The command the forwarder runs: the node's pinned binary (mac_tool/index.ts `self`). */
+    private readonly self: () => string[] = selfArgv,
   ) {}
 
   private async find(thread: string, cwd: string): Promise<Mac> {
@@ -266,9 +259,9 @@ export class MacClient {
   }
 
   /** Puts the forwarding agent-device first on the session's PATH, as the session now holds a simulator. */
-  private async forward(thread: string): Promise<void> {
+  private forward(thread: string): void {
     try {
-      await installForwarder(this.side.home, thread, this.mac());
+      installForwarder(this.side.home, thread, this.self());
     } catch (e) {
       throw failed(`agent-device wasn't put on your PATH: ${(e as Error).message}`);
     }
@@ -320,7 +313,7 @@ export class MacClient {
           ...(call.wait ? { wait: true } : {}),
         });
         if (done.step === "sim_start") {
-          await this.forward(thread);
+          this.forward(thread);
           return { step: "sim_start", udid: done.udid, device: done.device };
         }
         if (done.step === "sim_queued") return { step: "sim_queued", place: done.place, secs: done.secs ?? null, why: done.why };
@@ -347,7 +340,7 @@ export class MacClient {
           ...(call.wait ? { wait: true } : {}),
         });
         if (done.step === "phone_start") {
-          await this.forward(thread);
+          this.forward(thread);
           return { step: "phone_start", udid: done.udid, device: done.device, ...(done.app ? { app: done.app } : {}) };
         }
         if (done.step === "phone_queued") return { step: "phone_queued", place: done.place, why: done.why };
@@ -365,10 +358,10 @@ export class MacClient {
     }
   }
 
-  private async scratch(thread: string) {
+  private scratch(thread: string) {
     const root = join(this.side.home, "tmp");
-    await mkdir(root, { recursive: true });
-    const dir = await mkdtemp(join(root, "mac-"));
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, "mac-"));
     storageAt(dir)?.claim(dir, "transfer", `transfer:${thread}`);
     return { dir, [Symbol.dispose]: () => discard(dir) };
   }
@@ -376,7 +369,7 @@ export class MacClient {
   private async push(thread: string, worktree: string, mac: Mac): Promise<Record<string, unknown>> {
     // The agent's own Mac runs its jobs in the worktree itself: nothing to copy.
     if (mac.here) return { step: "push", folder: worktree, sentBytes: 0 };
-    using transfer = await this.scratch(thread);
+    using transfer = this.scratch(thread);
     const scratch = transfer.dir;
     const [have] = await this.sendAgain(thread, worktree, mac, { step: "have" });
     if (have.step !== "have") throw failed("the Mac answered have with another step's");
@@ -400,7 +393,7 @@ export class MacClient {
       try {
         sent = await this.put(thread, worktree, mac, path, have.raw);
       } finally {
-        await rm(path, { force: true });
+        rmSync(path, { force: true });
       }
       packName = "push.pack";
     }
@@ -410,19 +403,19 @@ export class MacClient {
   }
 
   private async put(thread: string, worktree: string, mac: Mac, path: string, raw: boolean): Promise<number> {
-    const total = (await stat(path)).size;
+    const total = statSync(path).size;
     if (total > PUSH_MAX) {
       throw refuse(
         `the push is ${total >> 20} MB, more than the Mac takes (${PUSH_MAX >> 20} MB)`,
         "add what doesn't belong (build output, downloads) to .gitignore and push again",
       );
     }
-    const file = await open(path, "r");
+    const fd = openSync(path, "r");
     try {
       let offset = 0;
       for (;;) {
         const piece = Buffer.alloc(Math.min(PIECE, total - offset));
-        if (piece.length > 0) await file.read(piece, 0, piece.length, offset);
+        if (piece.length > 0) readSync(fd, piece, 0, piece.length, offset);
         const last = piece.length === 0 || offset + piece.length >= total;
         const step: Step = { step: "put", name: "push.pack", offset, dataB64: raw ? "" : piece.toString("base64") };
         const [done] = await this.sendAgain(thread, worktree, mac, step, raw ? piece : undefined);
@@ -431,15 +424,15 @@ export class MacClient {
         if (last) return offset;
       }
     } finally {
-      await file.close();
+      closeSync(fd);
     }
   }
 
   private async pull(thread: string, worktree: string, mac: Mac, path: string, to: string | undefined): Promise<Record<string, unknown>> {
     const dest = destination(worktree, path, to);
-    using transfer = await this.scratch(thread);
+    using transfer = this.scratch(thread);
     const part = join(transfer.dir, "pull.part");
-    const file = await open(part, "w");
+    const fd = openSync(part, "w");
     let offset = 0;
     let folder = false;
     let restarted = false;
@@ -462,19 +455,19 @@ export class MacClient {
         folder = done.folder;
         const data = done.dataB64 === "" ? raw : Buffer.from(done.dataB64, "base64");
         if (done.total > PULL_MAX || offset + data.length > PULL_MAX) throw refuse("the pull is larger than the node takes");
-        for (let at = 0; at < data.length; ) at += (await file.write(data, at, data.length - at, offset + at)).bytesWritten;
+        writeSync(fd, data, 0, data.length, offset);
         offset += data.length;
         if (offset >= done.total || data.length === 0) break;
       }
     } finally {
-      await file.close();
+      closeSync(fd);
     }
     try {
       await place(part, dest, folder);
     } catch (e) {
       throw failed(`the pull wasn't placed: ${(e as Error).message}`);
     } finally {
-      await rm(part, { force: true });
+      rmSync(part, { force: true });
     }
     return { step: "pull", path: dest, bytes: offset };
   }

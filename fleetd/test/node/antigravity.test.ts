@@ -3,7 +3,7 @@
 // prompt passed, the profile's model and thinking level set, permissions fenced or asked, a stop, a resume, and the
 // sign-in and key failures.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
 import { marker } from "../../src/node/runner/host.ts";
@@ -158,21 +158,4 @@ test("an install takes Google's manifest, checks the payload's sha512 and refuse
   expect(await agy.version(target)).toBe("1.6.4");
   expect(agy.versionOk("1.6.4")).toBe(true);
   expect(agy.versionOk("1.4.9")).toBe(false);
-});
-
-test("agents that start together on a machine without agy each get it, from an archive or a plain file", async () => {
-  const from = join(root, "packed");
-  mkdirSync(from);
-  const program = Buffer.concat([Buffer.from("#!/bin/sh\necho 1.6.4\nexit 0\n"), Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))]);
-  writeFileSync(join(from, "antigravity"), program);
-  Bun.spawnSync(["tar", "-czf", join(from, "agy.tar.gz"), "-C", from, "antigravity"]);
-  for (const [name, payload] of [["agy.tar.gz", readFileSync(join(from, "agy.tar.gz"))], ["agy", program]] as const) {
-    const sha512 = new Bun.CryptoHasher("sha512").update(payload).digest("hex");
-    const get = async (url: string) => (url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.4", url: `https://dl.devbox.example/${name}`, sha512 })) : payload);
-    const target = join(root, `together-${name}`, "agy");
-    const installs = await Promise.allSettled([agy.install(get, target), agy.install(get, target), agy.install(get, target)]);
-    expect(installs.map((i) => (i.status === "fulfilled" ? i.value : String(i.reason)))).toEqual([target, target, target]);
-    expect(readFileSync(target).equals(program)).toBe(true);
-    expect(readdirSync(join(target, ".."))).toEqual(["agy"]);
-  }
 });
