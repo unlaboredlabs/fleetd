@@ -1,7 +1,7 @@
-# The experimental native desktop app (app/native, in Rust): builds it for Linux and macOS and measures it. It runs only
-# for app/native and itself, is never a required check, and publishes nothing: the programs and the numbers are files of
-# the run. Nothing else waits for it and it takes nothing from the rest: no cache (the repo's space is the other
-# apps').
+# The experimental native desktop app (app/native, in Rust): builds it for Linux and measures it; native-mac.yml does so
+# for macOS. It runs only for app/native and itself, is never a required check, and publishes nothing: the programs and
+# the numbers are files of the run. Nothing else waits for it and it takes nothing from the rest: no cache (the repo's
+# space is the other apps'), no Mac runner.
 name: Native app
 
 on:
@@ -55,33 +55,6 @@ jobs:
         if: always()
         with:
           name: native-linux-x64
-          path: |
-            app/native/target/release/fleetd-native
-            app/native/target/numbers.json
-
-  mac:
-    # Mac runners are few and the other apps' releases need them: of pull requests that stand on each other, only the
-    # lowest uses one.
-    if: github.event_name != 'pull_request' || github.base_ref == 'main'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: rustup toolchain install
-      - run: ./rune.sh
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # What only a Mac can break: its crash records, its menu, and a window without a title bar.
-      - run: cargo test --locked -p fleetd-native
-      - run: cargo test --locked -p ui --test window
-      - run: cargo build --locked --release -p fleetd-native -p bench-window
-      - run: bun bench/run.ts --json target/numbers.json
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: native-macos-arm64
           path: |
             app/native/target/release/fleetd-native
             app/native/target/numbers.json
