@@ -20,7 +20,8 @@
 // pinned to a slot's 4 CPUs instead (#2257), Electron's GPU process put 16 of its threads on CPUs 0-3, whatever CPUs it
 // had, and four pinned desktop checks ran CPUs 0-3 at 100% with the load at 158 and most cores idle.
 // The run's scope sits beside its session's, so it takes only what the session's memory cap has left (memoryLeft),
-// and the wrapper watches it for kills by that cap and tells the agent, as the session's host does for its own scope.
+// and as many processes and threads as a session may have. The wrapper watches it for either limit, ends a run that
+// meets one and tells the agent, as the session's host does for its own scope (runner/host/memory.ts).
 import { closeSync, existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -30,7 +31,7 @@ import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
 import { KEEPS_ON, noteWaiting, reserveBuild, reserveMacBoot } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
-import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
+import { agentsSlice, sliceCgroupPath, tasksMax } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
 
 export const COMMAND = "heavy-slot";
@@ -239,10 +240,10 @@ export function callerSlice(path: string, cgroupRoot = "/sys/fs/cgroup", slice =
   return existsSync(dir) ? slice : undefined;
 }
 
-/** How a heavy run's scope is set up: its CPUs, its memory cap (memoryLeft), the shared agents slice (`callerSlice`),
- * the unit it is bound to (callerUnit), and whether the quota's period is short (`CPUQuotaPeriodSec=10ms`, where this
- * systemd takes it). */
-export type RunScope = { cpus: number; memory?: Memory; slice?: string; unit?: string; shortPeriod: boolean };
+/** How a heavy run's scope is set up: its CPUs, its memory cap (memoryLeft), its most tasks (tasksMax), the shared
+ * agents slice (`callerSlice`), the unit it is bound to (callerUnit), and whether the quota's period is short
+ * (`CPUQuotaPeriodSec=10ms`, where this systemd takes it). */
+export type RunScope = { cpus: number; memory?: Memory; tasks: number; slice?: string; unit?: string; shortPeriod: boolean };
 
 /** The quota's period: a run held back waits at most this long at a time, where the default 100 ms let a run that sized
  * itself to all 32 CPUs stall a test's 5 ms timer for up to 103 ms. */
@@ -262,6 +263,7 @@ export function quotaArgs(r: RunScope): string[] {
     args.push(`--property=MemoryMax=${r.memory.max}`);
     if (r.memory.swapMax !== undefined) args.push(`--property=MemorySwapMax=${r.memory.swapMax}`);
   }
+  args.push(`--property=TasksMax=${r.tasks}`);
   if (r.unit !== undefined) args.push(`--property=BindsTo=${r.unit}`, `--property=After=${r.unit}`);
   args.push("--");
   return args;
@@ -295,6 +297,7 @@ function capped(home: string, slots: number): string[] | undefined {
       const r: RunScope = {
         cpus: slotShare(m.cores, reservedCpus(m.cores), slots),
         shortPeriod,
+        tasks: tasksMax(m.cores),
         ...(memory ? { memory } : {}),
         ...(s !== undefined ? { slice: s } : {}),
         ...(unit ? { unit } : {}),
@@ -309,8 +312,8 @@ function capped(home: string, slots: number): string[] | undefined {
 }
 
 /** Once the run `pid` is in its own scope (systemd-run moves itself there, then execs the run), watches that scope for
- * kills by its memory cap as the session's host watches the session's (runner/host/memory.ts), and notes each where the
- * session's hook hands it to the agent: the run's scope is outside the session's, which the host's watch can't see.
+ * its limits as the session's host watches the session's (runner/host/memory.ts). A run that meets one ends, and its
+ * output and the session's note say why: the run's scope is outside the session's, which the host's watch can't see.
  * Nothing outside a session (no FLEETD_RUNNER_SESSION). */
 async function watchRun(home: string, pid: number): Promise<(() => void) | undefined> {
   const session = process.env.FLEETD_RUNNER_SESSION?.split(".")[0];
@@ -320,7 +323,7 @@ async function watchRun(home: string, pid: number): Promise<(() => void) | undef
     const path = cgroupPath(pid);
     if (path === undefined) return undefined;
     // As the node names it (place/index.ts hostDir): the host's dir is the node home's hosts/<session>.
-    if (path !== mine) return watchMemory(noteFile(join(home, "hosts", session)), join("/sys/fs/cgroup", path), undefined, true);
+    if (path !== mine) return watchMemory(noteFile(join(home, "hosts", session)), { cgroup: join("/sys/fs/cgroup", path), outside: true, tell: (words) => process.stderr.write(`${words}\n`) });
   }
   return undefined;
 }

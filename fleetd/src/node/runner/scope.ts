@@ -4,14 +4,21 @@
 // scope of its own a host outlives the node, and the next node re-adopts it. One build the kernel kills for memory
 // also lands in that one scope, which has `OOMPolicy=continue`, rather than failing the node's whole unit.
 //
-// Each session's scope has a memory cap (`memoryCap`): the machine's memory less a reserve for the system, the hub, the
-// node and the other agents, and its swap the same way. The cap is there so one session can't starve the rest, not to
-// share memory out (the OOM score already makes an agent the kernel's pick). The reserve is a quarter of the machine,
-// at least 4 GB and at most half: on the devbox the hub (2 GB at most since Nov 10), the node (4.8 GB) and the system
-// (3.9 GB) together peak near 11 GB with some 30 agents, and what a node needs grows with the agents its machine fits,
-// while a 16 GB laptop must still fit one build (10.6 GB, a build slot's size). On 2026-11-21 one agent's `bun` grew to
-// 58 GB of the devbox's 59 GB before the kernel killed it (scope peak 55.9 GB); its cap is now 44.6 GB. Past it the
-// kernel kills the scope's largest process there, the rest of the machine untouched, and the agent is told
+// All agents together have a memory cap (`memoryCap`): the machine's memory less a reserve for the system, the hub and
+// the node, and its swap the same way. The reserve is a quarter of the machine, at least 4 GB and at most half: on the
+// devbox the hub (2 GB at most since Nov 10), the node (4.8 GB) and the system (3.9 GB) together peak near 11 GB with
+// some 30 agents, and what a node needs grows with the agents its machine fits, while a 16 GB laptop must still fit one
+// build (10.6 GB, a build slot's size). On 2026-11-21 one agent's `bun` grew to 58 GB of the devbox's 59 GB before the
+// kernel killed it.
+//
+// Each session's scope has limits of its own below that, so one that runs away meets them before the others feel it:
+// its memory (`sessionCap`, half the machine) and its processes and threads (`tasksMax`). Until 2026-12-25 a session's
+// memory cap was the shared one and its tasks had no limit: a `git clone` that started itself over and over reached
+// 1,250 processes and 37 GB in two minutes, the shared cap was full, and there the kernel killed the largest process of
+// any agent, eight times over, never one of the small gits. What an ordinary session needs, on the devbox: of 9,996
+// scopes in the week before, half peaked under 0.6 GB, 99% under 7.2 GB and 99.9% under 24 GB, page cache included,
+// which the cap takes back first; the most tasks of 30 live sessions were 753. The clone took all agents together from
+// some 2,000 tasks to 10,506. At either limit the command that ran into it ends, whole, and its agent is told why
 // (./host/memory.ts).
 //
 // Per-session caps alone still let many agents together exhaust the machine: on 2026-12-11 concurrent mobile builds
@@ -20,7 +27,8 @@
 // the node, cloudflared and tailscaled for ~5 minutes with no single scope crossing 44.6 GB. Every agent scope, heavy
 // run (../heavy_slots.ts), held browser and local Android emulator now runs in one shared user slice (`AGENTS_SLICE`)
 // configured with the same aggregate memory and swap caps plus a CPU quota (`sliceCpuQuota`) that leaves 1/8 of the
-// cores for the system, the hub and the node.
+// cores for the system, the hub and the node. When that shared cap is what fills up, the kernel takes from the
+// session that holds the most: the scores of a session's commands follow what it holds (./host/memory.ts).
 //
 // `systemd-run --scope` moves itself into the new scope and then execs the command, so the host keeps the pid and the
 // session the node gave it. A scope never fails a session: when systemd-run doesn't start the host, the session starts
@@ -109,8 +117,10 @@ export type Scope = {
   nodeUnit?: string;
   /** `OOMPolicy=continue` on the scope; an older systemd that can't set it on a scope still gets a scope. */
   oomContinue: boolean;
-  /** The session's memory cap (`memoryCap`), in bytes; a systemd that can't set it still gets a scope. */
+  /** The session's memory cap (`sessionCap`), in bytes; a systemd that can't set it still gets a scope. */
   memory?: Cap;
+  /** The processes and threads the session may have at once (`tasksMax`). */
+  tasks?: number;
   /** Shared user slice (`AGENTS_SLICE`) that caps every agent workload together; absent where slice properties aren't supported. */
   slice?: string;
   /** The properties applied to `slice`, for the startup log. */
@@ -128,8 +138,21 @@ export const MIN_RESERVE = 4 * 1024 ** 3;
 /** What a session leaves of `total` bytes for the rest of the machine: a quarter, at least `MIN_RESERVE`, at most half. */
 export const reserve = (total: number) => Math.min(Math.max(total / 4, MIN_RESERVE), total / 2);
 
-/** The cap of every session on a machine with `memory` bytes of memory and `swap` of swap: each less its reserve. */
+/** The cap of all agents together on a machine with `memory` bytes of memory and `swap` of swap: each less its reserve. */
 export const memoryCap = (memory: number, swap: number): Cap => ({ max: Math.floor(memory - reserve(memory)), swapMax: Math.floor(swap - reserve(swap)) });
+
+/** What one session may always hold where the machine has it: one build at its largest (10.6 GB) and the agent itself. */
+export const MIN_SESSION = 12 * 1024 ** 3;
+
+/** The cap of each session of such a machine: half its memory, at least `MIN_SESSION`, never above all agents' own. */
+export function sessionCap(memory: number, swap: number): Cap {
+  const all = memoryCap(memory, swap);
+  return { max: Math.min(all.max, Math.max(MIN_SESSION, Math.floor(memory / 2))), swapMax: all.swapMax };
+}
+
+/** The processes and threads a session, or a heavy run beside it, may have at once (`TasksMax=`) on `cores` CPUs: 128
+ * for each, as programs start threads by the CPU, and at least 4,096. */
+export const tasksMax = (cores: number) => Math.max(4096, cores * 128);
 
 /** The CPUs every agent workload in `AGENTS_SLICE` may use together, of `cores`: leaves `Math.ceil(cores / 8)` for the
  * system, the hub and the node (as `heavy_slots.ts` `reservedCpus` and `load/index.ts` `agentsFit` leave them).
@@ -203,6 +226,7 @@ export const hostScope = (scope: Scope): Scope => ({
   program: scope.program,
   oomContinue: scope.oomContinue,
   ...(scope.memory ? { memory: scope.memory } : {}),
+  ...(scope.tasks !== undefined ? { tasks: scope.tasks } : {}),
   ...(scope.slice !== undefined ? { slice: scope.slice } : {}),
   ...(scope.sliceProps !== undefined ? { sliceProps: scope.sliceProps } : {}),
   env: scope.env,
@@ -214,6 +238,7 @@ function scopeArgs(scope: Scope, sessionId: string): string[] {
   if (scope.slice !== undefined) args.push(`--slice=${scope.slice}`);
   if (scope.oomContinue) args.push("--property=OOMPolicy=continue");
   if (scope.memory) args.push(`--property=MemoryMax=${scope.memory.max}`, `--property=MemorySwapMax=${scope.memory.swapMax}`);
+  if (scope.tasks !== undefined) args.push(`--property=TasksMax=${scope.tasks}`);
   if (scope.nodeUnit !== undefined) args.push(`--property=PartOf=${scope.nodeUnit}`, `--property=Before=${scope.nodeUnit}`);
   args.push("--");
   return args;
@@ -536,7 +561,7 @@ function settle(scope: Scope | undefined, why: string): void {
 function log(before: Scope | undefined, now: Scope | undefined, why: string): void {
   if (!before && now) {
     console.log(
-      `${nowIso()} INFO each session runs in a systemd scope of its own {"nodeUnit":${JSON.stringify(now.nodeUnit ?? null)},"slice":${JSON.stringify(now.slice ?? null)},"sliceProps":${JSON.stringify(now.sliceProps ?? null)},"oomContinue":${now.oomContinue},"memoryMax":${now.memory?.max ?? null},"memorySwapMax":${now.memory?.swapMax ?? null}}`,
+      `${nowIso()} INFO each session runs in a systemd scope of its own {"nodeUnit":${JSON.stringify(now.nodeUnit ?? null)},"slice":${JSON.stringify(now.slice ?? null)},"sliceProps":${JSON.stringify(now.sliceProps ?? null)},"oomContinue":${now.oomContinue},"memoryMax":${now.memory?.max ?? null},"memorySwapMax":${now.memory?.swapMax ?? null},"tasksMax":${now.tasks ?? null}}`,
     );
   } else if (before && !now) {
     console.warn(`${nowIso()} WARN sessions start without a systemd scope until the next check in ${RECHECK_MS / 60_000} min: ${why}`);
@@ -560,19 +585,22 @@ async function probe(): Promise<Scope | undefined> {
   // An older systemd may refuse a property on a scope or slice: the most it takes wins, and a bare scope still keeps
   // the node alive.
   const cap = memoryCap(totalmem(), swapTotal());
+  const own = sessionCap(totalmem(), swapTotal());
+  const cores = machineCores();
   const targetSlice = agentsSlice();
   const systemctl = targetSlice ? findOnPath("systemctl") : undefined;
   const sliceProps =
-    targetSlice && systemctl ? await configureSlice(systemctl, targetSlice, cap, sliceCpuQuota(machineCores()), env) : undefined;
+    targetSlice && systemctl ? await configureSlice(systemctl, targetSlice, cap, sliceCpuQuota(cores), env) : undefined;
   const slices: (string | undefined)[] = targetSlice && sliceProps ? [targetSlice, undefined] : [undefined];
   const tries: Scope[] = [];
   for (const slice of slices)
-    for (const memory of [cap, undefined])
+    for (const memory of [own, undefined])
       for (const oomContinue of [true, false]) {
         const props: Scope = {
           program,
           oomContinue,
           ...(memory ? { memory } : {}),
+          tasks: tasksMax(cores),
           ...(slice !== undefined ? { slice, ...(sliceProps ? { sliceProps } : {}) } : {}),
           env,
         };

@@ -104,6 +104,10 @@ export class Server {
     }
   }
 
+  get session(): Session | undefined {
+    return this.#session;
+  }
+
   serve(session: Session): void {
     this.#session = session;
   }
@@ -280,13 +284,13 @@ export async function main(argv: string[]): Promise<number> {
   // Before the first spawn, so claude and everything it starts signal only this session's processes.
   const fenced = fence();
   if (!fenced.fenced) warn(`the session is not fenced: its processes may signal any of this user's: ${fenced.why}`);
-  watchMemory(noteFile(dir));
+  let server: Server | undefined;
+  watchMemory(noteFile(dir), { agent: () => server?.session?.pid, tell: (words) => server?.session?.tell(words) });
   recordLeftIn(leftFile(dir));
   // A dev server its session shared stays through its sweeps while the link is open (../kept.ts).
   keepFor(dir, session);
   adoptOrphans();
   const watcher = watchHostExit(dir, session);
-  let server: Server;
   try {
     server = await host(dir, session, program, args, marker);
   } catch (error) {
