@@ -36,8 +36,10 @@ fn titles(data: &Figures) -> BTreeMap<String, String> {
         .requests
         .iter()
         .flat_map(|r| r.open_orders.iter().chain(&r.done_orders));
+    let named = named.filter_map(|r| Some((r.order.clone(), r.title.clone()?)));
+    let merged = data.merges.iter();
     named
-        .filter_map(|r| Some((r.order.clone(), r.title.clone()?)))
+        .chain(merged.filter_map(|m| Some((m.order.clone()?, m.order_title.clone()?))))
         .collect()
 }
 
@@ -164,5 +166,45 @@ impl Rows {
             slow,
             orders,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use link::json::Json;
+    use link::wire::Wire;
+
+    use super::*;
+
+    #[test]
+    fn a_merge_brings_its_orders_title() {
+        // An order in neither list of the requests, as one that was stopped or that nobody asked for.
+        let text = r#"{"since":"2026-10-13T00:00:00Z","until":"2026-10-19T12:00:00Z","days":[],"mergesTotal":2,"merges":[
+            {"mergedAt":"2026-10-19T11:00:00Z","repo":"github.com/acme/web","prNumber":1,"route":"train","touches":0,
+             "workstreamId":"o1","workstreamTitle":"Zip the exports"},
+            {"mergedAt":"2026-10-19T10:00:00Z","repo":"github.com/acme/web","prNumber":2,"route":"train","touches":0,
+             "workstreamId":"o2","workstreamTitle":"Fix the currency cache"}],
+            "coverage":{"repos":[],"stale":[],"invisible":[]},"tiles":{
+            "merged":{"n":2,"perDay":1,"byRoute":{"train":2,"fleetdByHand":0,"outside":0,"direct":0},"spark":[]},
+            "orderToMerged":{"n":0,"fromOpened":0,"noOrder":0,"spark":[]},
+            "human":{"totalMs":0,"lowMs":0,"prs":0,"outsideTotalMs":0,"outsidePrs":0,"spark":[]},
+            "throughFleetd":{"n":0,"lines":[],"spark":[]}}}"#;
+        let data = Figures::wire(Json::parse(text.as_bytes()).expect("json")).expect("figures");
+        let want = Want {
+            since: 0,
+            until: None,
+            compare: false,
+            bot: None,
+        };
+        let page = Page::of(want, Arc::new(data));
+        let by = Sort {
+            key: model::Key::Order,
+            down: false,
+        };
+        let rows = Rows::of(&page, page.data.clone(), None, by);
+        assert_eq!(rows.all, [1, 0], "sorted by the titles");
+        let title = |id: &str| rows.orders.get(id).cloned();
+        let csv = model::csv(rows.all.iter().map(|i| &rows.from.merges[*i]), &title);
+        assert!(csv.contains(",Fix the currency cache,") && csv.contains(",Zip the exports,"), "{csv}");
     }
 }

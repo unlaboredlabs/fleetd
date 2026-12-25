@@ -540,6 +540,7 @@ pub mod tests {
             title: Some("Orders keep their place".into()),
             route: Route::Train,
             order: took.map(|_| format!("o{number}")),
+            order_title: None,
             bot: None,
             requested_at: took.map(|ms| Time(at - ms)),
             basis: None,

@@ -319,6 +319,7 @@ wire! {
         title "title": Option<String>,
         route "route": Route,
         order "workstreamId": Option<String>,
+        order_title "workstreamTitle": Option<String>,
         bot "projectRef": Option<BotId>,
         requested_at "requestedAt": Option<Time>,
         basis "requestedBasis": Option<Basis>,

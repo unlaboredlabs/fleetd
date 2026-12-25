@@ -18,12 +18,17 @@ const NOW: i64 = 1_792_411_200_000;
 
 /// A week of `n` merges, the first the newest; every one took a minute longer than the one before it.
 fn figures(n: usize) -> Figures {
+    figures_at(n, n, 0)
+}
+
+/// The same `minute` minutes later, with `n` of the last day's `total` merges in the list.
+fn figures_at(n: usize, total: usize, minute: usize) -> Figures {
     let days: Vec<String> = (13..=19)
         .map(|d| {
             format!(
                 r#"{{"day":"2026-10-{d}","human":[],"notCounted":[],
                 "merged":{{"train":{},"fleetdByHand":0,"outside":0,"direct":0}}}}"#,
-                if d == 19 { n } else { 0 }
+                if d == 19 { total } else { 0 }
             )
         })
         .collect();
@@ -40,9 +45,9 @@ fn figures(n: usize) -> Figures {
         })
         .collect();
     let text = format!(
-        r#"{{"since":"2026-10-13T00:00:00Z","until":"2026-10-19T12:00:00Z","days":[{}],"merges":[{}],"mergesTotal":{n},
+        r#"{{"since":"2026-10-13T00:00:00Z","until":"2026-10-19T12:{minute:02}:00Z","days":[{}],"merges":[{}],"mergesTotal":{total},
         "coverage":{{"repos":[],"stale":[],"invisible":["Work in another editor."]}},"tiles":{{
-        "merged":{{"n":{n},"perDay":1,"byRoute":{{"train":{n},"fleetdByHand":0,"outside":0,"direct":0}},"spark":[]}},
+        "merged":{{"n":{total},"perDay":1,"byRoute":{{"train":{n},"fleetdByHand":0,"outside":0,"direct":0}},"spark":[]}},
         "orderToMerged":{{"n":{n},"fromOpened":0,"noOrder":0,"spark":[]}},
         "human":{{"totalMs":60000,"lowMs":30000,"prs":{n},"outsideTotalMs":0,"outsidePrs":0,"spark":[]}},
         "throughFleetd":{{"n":{n},"lines":[],"spark":[]}}}}}}"#,
@@ -90,6 +95,23 @@ impl Window {
 
     fn hear(&mut self, answer: Result<Arc<Figures>, CallError>) {
         let heard = calls::Heard::Factory(Heard::Figures(self.want.clone(), answer));
+        self.rt.update(|s, _| s.apply(Event::Heard(heard)));
+        self.later();
+    }
+
+    /// What was asked for a column alone, since the last time this was asked.
+    fn detail(&self) -> Option<Want> {
+        let mut asked = self.sent.try_iter().filter_map(|c| match c {
+            Command::Ask(calls::Ask::Factory(Ask::Detail(want))) => Some(want),
+            _ => None,
+        });
+        let first = asked.next();
+        assert!(asked.next().is_none(), "asked once");
+        first
+    }
+
+    fn hear_detail(&mut self, want: Want, figures: Figures) {
+        let heard = calls::Heard::Factory(Heard::Figures(want, Ok(Arc::new(figures))));
         self.rt.update(|s, _| s.apply(Event::Heard(heard)));
         self.later();
     }
@@ -221,6 +243,27 @@ fn a_day_is_let_go_of_by_the_same_press_in_place() {
         // The same days read anew don't take the day from under the pointer.
         w.hear(Ok(Arc::new(figures(5))));
     }
+}
+
+#[test]
+fn a_picked_day_follows_the_figures_read_anew() {
+    let mut w = Window::new(5);
+    w.rt.update(|_, tx| tx.focus("factory.lead", true));
+    w.later();
+    w.key(Key::End);
+    w.key(Key::Enter);
+    assert_eq!(w.detail(), None, "all of the day came with the answer");
+    // More merged than the answer lists.
+    w.hear(Ok(Arc::new(figures_at(5, 8, 1))));
+    let first = w.detail().expect("the day is asked for by itself");
+    w.hear_detail(first.clone(), figures(8));
+    assert!(w.row(8).is_some());
+    w.hear(Ok(Arc::new(figures_at(5, 9, 2))));
+    let next = w.detail().expect("and again as it goes on");
+    assert!(next.until > first.until);
+    assert!(w.row(8).is_some(), "what it showed stands meanwhile");
+    w.hear_detail(next, figures(9));
+    assert!(w.row(9).is_some());
 }
 
 #[test]

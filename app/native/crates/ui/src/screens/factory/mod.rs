@@ -395,7 +395,21 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
     let page = &mut s.screens.factory;
     match heard {
         Heard::Has(has) => page.has = Some(has),
-        Heard::Figures(want, answer) => page.hold(want, answer),
+        Heard::Figures(want, answer) => {
+            let was = page.detail();
+            page.hold(want, answer);
+            let moved = page.detail().filter(|w| Some(w) != was.as_ref());
+            let held = |w: &Want| matches!(page.answers.get(w), Some(Ok(_)));
+            let Some(want) = moved.filter(|w| !held(w)) else {
+                return;
+            };
+            // Read anew, the picked column reaches further than its own merges do. They stand until the rest is here.
+            if let Some(Ok(merges)) = was.and_then(|w| page.answers.get(&w)).cloned() {
+                page.answers.insert(want.clone(), Ok(merges));
+                page.list();
+            }
+            s.send(Ask::Detail(want).into());
+        }
     }
 }
 
@@ -404,8 +418,8 @@ pub(crate) fn why(e: &CallError) -> String {
     let says = match e.code.as_str() {
         "offline" | "disconnected" => OFFLINE,
         "timeout" => "The workspace took too long to answer. Try a shorter range.",
-        "forbidden" => "This app’s key can’t read time data on this workspace.",
-        "not_found" => "The workspace has no time data for this yet.",
+        "forbidden" => "This app’s key can’t read these figures on this workspace.",
+        "not_found" => "The workspace has no figures for this yet.",
         _ => "The workspace couldn’t answer.",
     };
     match &e.fix {
