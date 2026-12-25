@@ -42,15 +42,11 @@ button.row:hover {
   height: 14px;
 }
 
-.words,
 .name {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.words {
-  flex: 1;
 }
 
 /* Words around a hub's or machine's name: the name alone gives way, so what is wrong is never cut. */

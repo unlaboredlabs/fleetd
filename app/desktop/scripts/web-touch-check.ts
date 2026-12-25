@@ -61,7 +61,27 @@ const phone = async () => {
   await page.waitForTimeout(300);
   const [height, below] = await under();
   if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
+  // The keyboard goes, and an answer comes in the same moment: the end stays in view for a reader who was at it.
+  const pad = (row: 0 | -1, side: "Top" | "Bottom", px: string) => page.evaluate(`[...document.querySelectorAll("main [data-index]")].at(${String(row)}).style.padding${side} = "${px}"`);
+  await pad(0, "Top", "600px");
+  await page.waitForTimeout(300);
   await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
+  await page.waitForTimeout(50);
+  await pad(-1, "Bottom", "200px");
+  await page.waitForTimeout(300);
+  const [, after] = await under();
+  if (after > 1) found.push(`${at}, a chat once the keyboard went: what comes next ends ${String(after)} px below the view`);
+  await pad(0, "Top", "");
+  await pad(-1, "Bottom", "");
+  // What the empty box says while its bot works is longer than a phone's row: it stays on one.
+  const boxes = await page.locator(CHAT).evaluate((el: { placeholder: string; clientHeight: number }) => {
+    const [words, one] = [el.placeholder, el.clientHeight];
+    el.placeholder = "Message storefront. It reads this at its next step, or as soon as it can";
+    const long = el.clientHeight;
+    el.placeholder = words;
+    return [one, long];
+  });
+  if (boxes[0] !== boxes[1]) found.push(`${at}, the empty message box: ${String(boxes[1])} px tall with a long line in it, ${String(boxes[0])} with a short one`);
   // A message's menu: a tap beside it closes that and presses nothing under it.
   await page.locator("main [data-context-menu]", { hasText: "Two calls" }).dispatchEvent("contextmenu", { clientX: 150, clientY: 250 });
   await page.locator('[role="menu"]').waitFor();

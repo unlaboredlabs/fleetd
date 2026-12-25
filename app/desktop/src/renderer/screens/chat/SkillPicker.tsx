@@ -1,10 +1,13 @@
 // The composer's `$` list (skillPickerModel.ts has the rules): the project's skills that fit what follows `$`, above the
 // box. ↑/↓ move, Tab or Enter picks, Esc closes; the mouse picks too. The composer asks it first on each key.
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
-import { Text, useShownYet } from "../../ui";
+import { Suspense, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
+import { preloadable, preloadWhenIdle, useShownYet } from "../../ui";
 import { useData, useToolQuery } from "../../src/data/react";
 import { completions, namedSkills, pick, skillToken, type SkillOption } from "./skillPickerModel";
-import s from "./skillPicker.module.css";
+
+// The list itself comes after the first chat, once the app is idle, as the `@` picker does.
+const SkillListView = preloadable(() => import("./SkillList").then((m) => m.SkillList));
+preloadWhenIdle(SkillListView);
 
 interface ProjectRef {
   readonly machineId: string;
@@ -29,20 +32,6 @@ export function useSkillPicker(project: ProjectRef, text: string, setText: (text
   const token = hasDollar ? skillToken(text, Math.min(caret, text.length)) : null;
   const options = token === null || token.start === closedAt ? [] : completions(token.query, skills);
   const at = Math.min(index, Math.max(options.length - 1, 0));
-  // Drawn fixed over the chat, as menus are, just above the box's top edge.
-  const anchor = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<CSSProperties>({});
-  const open = options.length > 0;
-  useLayoutEffect(() => {
-    if (!open) return;
-    const measure = () => {
-      const r = anchor.current?.getBoundingClientRect();
-      if (r) setPlace({ left: r.left + 8, width: Math.max(r.width - 16, 0), bottom: document.body.clientHeight - r.top + 4 });
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [open]);
 
   const choose = (o: SkillOption) => {
     if (token === null) return;
@@ -79,28 +68,9 @@ export function useSkillPicker(project: ProjectRef, text: string, setText: (text
 
   const popup =
     options.length === 0 ? null : (
-      <div className={s.anchor} ref={anchor}>
-        <ul className={s.list} style={place} role="listbox" aria-label="Skills">
-        {options.map((o, i) => (
-          <li
-            key={o.name}
-            role="option"
-            aria-selected={i === at}
-            className={s.option}
-            data-active={i === at || undefined}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              choose(o);
-            }}
-          >
-            <Text size="sm" strong>{`$${o.name}`}</Text>
-            <Text size="xs" tone="quiet" className={s.description}>
-              {o.description}
-            </Text>
-          </li>
-        ))}
-        </ul>
-      </div>
+      <Suspense fallback={null}>
+        <SkillListView options={options} at={at} choose={choose} />
+      </Suspense>
     );
 
   return { onKeyDown, track, popup, named: (t: string) => namedSkills(t, known) };
