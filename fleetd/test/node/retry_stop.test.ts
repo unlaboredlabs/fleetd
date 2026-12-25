@@ -542,6 +542,7 @@ test("a stop reaches the agent on a full disk, and so does the end of its proces
 test("a workspace that links again while the disk is full is told of a run's end that waited for room", async () => {
   const session = await lead();
   try {
+    await session.ok("subscribe", {});
     await session.store().flushed();
     const after = session.store().latestSeq();
     // Handed over before the disk is known to be full.

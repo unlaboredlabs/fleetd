@@ -150,6 +150,8 @@ export class NodeStore {
   readonly #log: Write[] = [];
   /** The newest machine event's seq. */
   #seq = 0;
+  /** That as the store was opened: what of earlier nodes' events the file has. */
+  startSeq = 0;
   #closed = false;
   /** The sessions only the file has; while `#listing`, those found so far. */
   readonly #away = new Set<string>();
@@ -184,7 +186,7 @@ export class NodeStore {
       // A message or step has the same row number here as in the file.
       for (const table of ["messages", "items"] as const) store.db.run("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [table, seqs[table]]);
     })();
-    store.#seq = seqs.machine_events;
+    store.#seq = store.startSeq = seqs.machine_events;
     for (const kept of unsettled) store.#take(kept.row[0], kept);
     store.#listing = store.#list().finally(() => {
       store.#listing = undefined;

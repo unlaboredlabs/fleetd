@@ -649,6 +649,8 @@ export class SessionService {
   readonly config: SessionConfig;
   #outlet: ((frame: NodeFrame) => void) | undefined;
   #subscribed = false;
+  /** The hub's cursor as it first subscribed to this node: what an earlier one told it. */
+  #heard: number | undefined;
   /** The snapshot being read for the hub's subscription, and the events since, which go after it. */
   #reading: { held: MachineEventFrame[] } | undefined;
   /** The newest rewrite of each project's sessions' variables (`#refreshProjectEnv`). */
@@ -5167,15 +5169,17 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
-  /** Accepts the hub's subscription. What it gets goes behind the answer, as reading it takes a while: the events after
-   * `after`, or the snapshot it gets without one, or when they are no longer all kept. */
-  #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): SessionOutput {
+  /** Accepts the hub's subscription. The events after `after` go before the answer, up to `caught_up`: the hub judges by
+   * them, once it has the answer, whether it can go on from there. The snapshot it gets without a cursor, or when they are
+   * no longer all kept, goes behind it: reading that takes a while. */
+  async #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): Promise<SessionOutput> {
     this.#subscribed = true;
+    this.#heard ??= after ?? 0;
     const mine = (this.#reading = { held: [] as MachineEventFrame[] });
     const outlet = this.#outlet;
     const wanted = () => this.#reading === mine && this.#outlet === outlet && !this.#stopping;
+    const replayed = after !== undefined && after !== null && (await this.#sendEvents(after, mine.held, wanted));
     void (async () => {
-      const replayed = after !== undefined && after !== null && (await this.#sendEvents(after, mine.held, wanted));
       if (!replayed) await this.#sendSnapshot(receiptsAfter ?? undefined, mine.held, wanted);
       // Undone meanwhile: the link went, or the hub subscribed again.
       if (this.#reading || this.#outlet !== outlet || this.#stopping) return;
@@ -5192,8 +5196,10 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
-  /** The events after `after`, then those `held` since; false when they are no longer all kept. */
+  /** The events after `after`, then those `held` since; false when they are no longer all kept, or `after` counts events
+   * lost with the computer's power: their numbers were given out again, and what the hub has under them is another's. */
   async #sendEvents(after: number, held: MachineEventFrame[], wanted: () => boolean): Promise<boolean> {
+    if (after > this.store.startSeq && after <= this.#heard!) return false;
     const replay = await this.store.eventsAfter(after).catch((error) => {
       console.warn(`${nowIso()} WARN the events weren't read for the workspace, which gets every session anew: ${(error as Error).message}`);
       return undefined;
