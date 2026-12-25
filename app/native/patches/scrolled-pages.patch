@@ -1,3 +1,99 @@
+diff --git a/crates/rune-cpu-boot/src/painter.rs b/crates/rune-cpu-boot/src/painter.rs
+index facdc4c2..6001dcfc 100644
+--- a/crates/rune-cpu-boot/src/painter.rs
++++ b/crates/rune-cpu-boot/src/painter.rs
+@@ -87,6 +87,8 @@ pub struct CpuPainter {
+     /// Per-page content-epoch observation and bounded crop-digest cache, decoupled from GPU
+     /// `ImagePage::dirty` upload rects so CPU-only windows avoid re-hashing unchanged images.
+     image_stamps: ImageStamps,
++    /// How far the corners reach that the window cuts out of each painted frame (`cut_corners`).
++    cut: u32,
+     /// Monotonic generation bumped on every paint, recolour, or `forget()`; `upload_plan_for`
+     /// trusts a scroll-copy plan only for the matching generation, size, and stride.
+     generation: u64,
+@@ -167,6 +169,7 @@ impl CpuPainter {
+             fill_scratch: Mutex::new(fill::FillScratch::default()),
+             layer_cache: LayerCache::default(),
+             image_stamps: ImageStamps::default(),
++            cut: 0,
+             generation: 0,
+         }
+     }
+@@ -213,6 +216,10 @@ impl CpuPainter {
+         self.image_stamps.clear_observed();
+     }
+ 
++    /// The window clears the buffer's four corners, `radius` pixels round, after each paint: a scroll
++    /// moves no pixels out of them and none into them. A window that changes `radius` calls `forget`.
++    pub fn cut_corners(&mut self, radius: f32) { self.cut = radius.max(0.0).ceil() as u32; }
++
+     /// Whether this painter currently holds retained tile state for `size`.
+     #[cfg_attr(not(any(target_os = "linux", target_os = "macos", test)), allow(dead_code))]
+     #[inline]
+@@ -454,6 +461,16 @@ impl CpuPainter {
+             let (tx, ty) = (t as u32 % bins.cols, t as u32 / bins.cols);
+             tx * TILE_W < s.rect[2] && (tx + 1) * TILE_W > s.rect[0] && ty * TILE_H < s.rect[3] && (ty + 1) * TILE_H > s.rect[1]
+         };
++        // The corners the window cut out hold no pixels to move, and take none.
++        let (w, h, reach) = (scene.size.0 as i32, scene.size.1 as i32, self.cut as i32);
++        let cut = |t: usize, dx: i32, dy: i32| {
++            let (x, y) = ((t as u32 % bins.cols * TILE_W) as i32, (t as u32 / bins.cols * TILE_H) as i32);
++            let (x1, y1) = ((x + TILE_W as i32).min(w), (y + TILE_H as i32).min(h));
++            reach > 0 && (x - dx < reach || x1 - dx > w - reach) && (y - dy < reach || y1 - dy > h - reach)
++        };
++        if let Some(s) = shift.as_mut().filter(|_| reach > 0) {
++            for t in 0..s.clean.len() { s.clean[t] &= !cut(t, 0, 0) && !cut(t, s.dx, s.dy); }
++        }
+         // Tighten the shift region to the tile bounding box of clean changed tiles inside `s.rect`
+         // so stationary chrome outside a sliding pane stays untouched even under `NO_CLIP`; inside
+         // that box any non-clean tile (e.g. a floating overlay) is dirtied so a rectangular
+diff --git a/crates/rune-cpu-boot/src/scroll.rs b/crates/rune-cpu-boot/src/scroll.rs
+index 6e592964..757d9b29 100644
+--- a/crates/rune-cpu-boot/src/scroll.rs
++++ b/crates/rune-cpu-boot/src/scroll.rs
+@@ -100,7 +100,7 @@ pub(super) struct Shift<'a> {
+     pub rect: [u32; 4],
+     pub dx: i32,
+     pub dy: i32,
+-    pub clean: &'a [bool],
++    pub clean: &'a mut [bool],
+ }
+ 
+ /// Reusable scratch buffers for [`plan`], retained on [`CpuPainter`](super::CpuPainter) so
+@@ -477,7 +477,7 @@ pub(super) fn plan<'a>(
+     });
+     scratch.clean_bool.clear();
+     scratch.clean_bool.extend(scratch.clean_atomic.iter_mut().map(|a| *a.get_mut()));
+-    Some(Shift { rect, dx, dy, clean: &scratch.clean_bool })
++    Some(Shift { rect, dx, dy, clean: &mut scratch.clean_bool })
+ }
+ 
+ /// Whether tile `t` (pixels `r`) draws what the old frame drew `(dx, dy)` pixels back.
+diff --git a/crates/rune-host/src/render/cpu_boot/stub.rs b/crates/rune-host/src/render/cpu_boot/stub.rs
+index 4f5efaee..2ff810a4 100644
+--- a/crates/rune-host/src/render/cpu_boot/stub.rs
++++ b/crates/rune-host/src/render/cpu_boot/stub.rs
+@@ -387,6 +387,8 @@ impl CpuPainter {
+ 
+     pub fn forget(&mut self) {}
+ 
++    pub fn cut_corners(&mut self, _radius: f32) {}
++
+     #[doc(hidden)] pub fn has_retained_size(&self, _size: (u32, u32)) -> bool {
+         false
+     }
+diff --git a/crates/rune-host/src/window/linux/cpu_frame.rs b/crates/rune-host/src/window/linux/cpu_frame.rs
+index 0f10efd1..9fe768d8 100644
+--- a/crates/rune-host/src/window/linux/cpu_frame.rs
++++ b/crates/rune-host/src/window/linux/cpu_frame.rs
+@@ -293,6 +293,7 @@ impl CpuFrameBackend for LinuxCpuFrame {
+             cpu.frames.forget();
+         }
+         let Cpu { frames, painter, needs_gpu_log, .. } = &mut *cpu;
++        painter.cut_corners(radius);
+         let opts = CpuPaintOpts { size, dt: state.dt, update_ms: state.update_ms, sync_resident_caches: true, report_degraded_blocker: true };
+         match paint_cpu_frames(
+             frames, painter, &mut *host.app, &host.frame_capture, opts,
 diff --git a/crates/rune-runtime-paint/src/runtime/paint/build.rs b/crates/rune-runtime-paint/src/runtime/paint/build.rs
 index 494684a4..baa59b42 100644
 --- a/crates/rune-runtime-paint/src/runtime/paint/build.rs
@@ -45,10 +141,10 @@ index 0dbd4676..f84ce98a 100644
  /// recomputes `sticky::shift` without repainting the sticky subtree.
  #[derive(Clone, Copy, PartialEq)]
 diff --git a/crates/rune/src/window/surface/spatial_damage_tests.rs b/crates/rune/src/window/surface/spatial_damage_tests.rs
-index b85a5b58..fcaee151 100644
+index b85a5b58..32f530c5 100644
 --- a/crates/rune/src/window/surface/spatial_damage_tests.rs
 +++ b/crates/rune/src/window/surface/spatial_damage_tests.rs
-@@ -938,3 +938,73 @@ fn loop_spatial_patch_handles_scrolled_empty_revert_and_fail_closed() {
+@@ -938,3 +938,114 @@ fn loop_spatial_patch_handles_scrolled_empty_revert_and_fail_closed() {
          assert_eq!(rt.core().paint.spatial.last_damage_gen, 0);
      });
  }
@@ -120,5 +216,46 @@ index b85a5b58..fcaee151 100644
 +                assert_pixels_eq(&render_cpu(&cpu, w, h), &render_cpu(&fresh, w, h), w, &format!("{kind:?} again, {y}"));
 +            }
 +        }
++    }
++}
++
++/// A page as tall as the window beside a still column, under a window whose corners are round: what
++/// the window cut out of the last frame is not moved into the page, and stays cut out.
++#[cfg(target_os = "linux")]
++#[test]
++fn a_scroll_leaves_the_corners_a_cpu_window_cuts_out() {
++    fn view(_: &(), _: &mut Cx<()>) -> El {
++        crate::row()
++            .size(590.0, 390.0)
++            .child(el().size(130.0, 390.0).shrink_by(0.0).fill(rgb(0.12, 0.14, 0.18)))
++            .child(col().key("vp").size(460.0, 390.0).shrink_by(0.0).scroll(ScrollSpec::default()).children((0..30).map(|i| {
++                el().size(460.0, 72.0).shrink_by(0.0).fill(palette(i)).child(crate::text(format!("Row {i} of the page")))
++            })))
++    }
++    use crate::window::linux::cpu_frame::clear_corners;
++    for scale in [1.0f32, 1.5, 2.0] {
++        let (w, h, radius) = ((590.0 * scale) as u32, (390.0 * scale) as u32, 12.0 * scale);
++        let mut rt = Runtime::new((), view, (590.0, 390.0), Env::new(true, scale));
++        rt.set_renderer_kind(crate::RendererKind::Cpu);
++        rt.frame(0.0);
++        let mut painter = cpu_boot::CpuPainter::new(1);
++        painter.cut_corners(radius);
++        let mut kept = vec![0u8; (w * h * 4) as usize];
++        let mut moved = 0;
++        for (k, y) in [0.0, 24.0, 48.0, 120.0, 119.0, 163.7, 600.0, 580.0, 610.0, 0.0].into_iter().enumerate() {
++            set_scroll_y(&mut rt, "vp", y);
++            rt.frame(k as f64 / 60.0);
++            let core = rt.core();
++            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), CLEAR)
++                .srgb_blend(core.srgb_blend())
++                .fade_stops(core.fade_stops());
++            let painted = painter.paint(&scene, &mut Target::new(&mut kept, w, h)).expect("cpu_boot paints");
++            clear_corners(&mut kept, w as usize * 4, (w, h), radius, &painted.rects);
++            moved += usize::from(painted.scrolled.is_some());
++            let mut fresh = render_cpu(&rt, w, h);
++            clear_corners(&mut fresh, w as usize * 4, (w, h), radius, &[[0, 0, w, h]]);
++            assert_pixels_eq(&kept, &fresh, w, &format!("scroll {y} at {scale}"));
++        }
++        assert!(moved >= 5, "the painter moved the scroll's pixels in {moved} steps");
 +    }
 +}
