@@ -13,6 +13,8 @@ export const SCRCPY_VERSION = "5.0.1";
  * the other's server) and whose own devices aren't the agents'.
  */
 export const ADB_SERVER_PORT = 15037;
+/** What the phone reaches to show it has internet, by name and over TLS's port: the host Android's own check asks. */
+export const REACHED = "www.google.com";
 /** The virtual device sessions copy. */
 export const AVD = "fleetd-android-35";
 

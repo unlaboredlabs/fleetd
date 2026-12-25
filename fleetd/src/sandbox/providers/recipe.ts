@@ -18,6 +18,7 @@ import {
   CLIENT_PACKAGES,
   EMULATOR_PACKAGES,
   type Package,
+  REACHED,
   wrapperScript,
 } from "../../node/device/pins.ts";
 import { TESTED } from "../../node/runner/claude_pins.ts";
@@ -123,7 +124,7 @@ export const CLAUDE_PATH = "/opt/claude/.local/bin/claude";
  * /opt, symlinked to node/place/box_emulator.ts BOX_ROOT at /var/tmp/fleetd-android so /var/tmp resets never wipe it). */
 export const ANDROID_BAKED = "/opt/fleetd-android";
 export const ANDROID_ROOT = "/var/tmp/fleetd-android";
-const ANDROID_SNAPSHOT = `${ANDROID_BAKED}/avd/${AVD}.avd/snapshots/default_boot`;
+export const ANDROID_SNAPSHOT = `${ANDROID_BAKED}/avd/${AVD}.avd/snapshots/default_boot`;
 
 /** What a template must hold before it is saved, run as the box's own user (the one a session runs as) in the build's
  * box, its last step (each provider's `build`, BuildOptions.check): the Claude Code a start runs, at CLAUDE_PATH and
@@ -181,8 +182,9 @@ function androidPackageStep(p: Package): string {
 }
 
 /** RUN steps that install the pinned Android SDK, AVD, and tools (scrcpy, ffmpeg, agent-device) into `ANDROID_BAKED`
- * (symlinked at `ANDROID_ROOT`), then best-effort cold-boot once to save the `default_boot` Quick Boot snapshot. If
- * KVM is absent or the bake fails, the template still builds cleanly and `bootIn` falls back to cold boot. */
+ * (symlinked at `ANDROID_ROOT`), then best-effort cold-boot once, wait until the phone is online, and save it as the
+ * `default_boot` Quick Boot snapshot every start resumes. If KVM is absent or the bake fails, the template still builds
+ * cleanly and `bootIn` falls back to cold boot. */
 function androidBakeSteps(): string {
   const sdk = `${ANDROID_ROOT}/sdk`;
   const avdHome = `${ANDROID_ROOT}/avd`;
@@ -241,6 +243,9 @@ function androidBakeSteps(): string {
     `     done; \\`,
     `     [ "$booted" = "1" ] || { tail -n 40 ${word(`${ANDROID_ROOT}/bake.log`)} >&2; false; }; } \\`,
     `   && { for cmd in "settings put global window_animation_scale 0" "settings put global transition_animation_scale 0" "settings put global animator_duration_scale 0" "settings put global stay_on_while_plugged_in 7" "svc power stayon true"; do ${word(adb)} -s ${serial} shell $cmd || true; done; \\`,
+    // Online first: a phone saved while it joins its Wi-Fi joins anew at every start, 5 to 12 s at best.
+    `     online=0; for i in $(seq 1 60); do ${word(adb)} -s ${serial} shell "nc -w 3 ${REACHED} 443 </dev/null >/dev/null 2>&1 && echo online" | grep -q online && { online=1; break; }; sleep 1; done; \\`,
+    `     [ "$online" = "1" ] || echo "fleetd: the Android phone didn't get online before its snapshot" >&2; \\`,
     `     ${word(adb)} -s ${serial} emu kill || true; \\`,
     `     for i in $(seq 1 120); do kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
     `     ! kill -0 "$ep" 2>/dev/null || { kill -9 "$ep" 2>/dev/null || true; false; }; } \\`,

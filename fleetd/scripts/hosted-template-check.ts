@@ -8,7 +8,7 @@
 import base from "../src/sandbox/image/Dockerfile" with { type: "text" };
 import { boat } from "../src/sandbox/providers/boat.ts";
 import { ANDROID_BOX_SIZE } from "../src/sandbox/providers/common.ts";
-import { hosted, templateName } from "../src/sandbox/providers/recipe.ts";
+import { ANDROID_SNAPSHOT, hosted, templateName } from "../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../src/node/runner/claude.ts";
 
 const key = process.env.BOAT_API_KEY ?? "";
@@ -35,7 +35,7 @@ async function phone(): Promise<void> {
     files: [{ path: script, content: await built.outputs[0]!.text() }],
   });
   try {
-    await client.start(box.id, { argv: ["sh", "-c", `bun ${script} > ${log} 2>&1; echo "exit $?" >> ${log}`], env: {} });
+    await client.start(box.id, { argv: ["sh", "-c", `{ [ -f ${ANDROID_SNAPSHOT}/snapshot.pb ] && echo "phone: saved in the image, booted" || echo "phone: not saved in the image (its bake failed or was skipped), so it boots cold"; bun ${script}; } > ${log} 2>&1; echo "exit $?" >> ${log}`], env: {} });
     const until = Date.now() + 5 * 60_000;
     let said = "";
     while (!/^exit \d+$/m.test(said) && Date.now() < until) {

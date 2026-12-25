@@ -7,13 +7,14 @@ import { agentEnv, binDir, entry, sessionDir, VERSION as AGENT_DEVICE_VERSION, w
 import { AndroidSessions, type AndroidBox, type DeviceHost } from "../src/node/device/devices.ts";
 import { type Lent } from "../src/node/device/emulator.ts";
 import { Devices, start as startDevices } from "../src/node/device/index.ts";
-import { CLIENT_PACKAGES } from "../src/node/device/pins.ts";
+import { AVD, CLIENT_PACKAGES } from "../src/node/device/pins.ts";
 import { router } from "../src/node/device/router.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { startupCleanups } from "../src/node/index.ts";
 import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { BOX_ROOT, boxAgentEnv, boxControlPath, boxSessionDir, networkIn, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
+import { ANDROID_BAKED, ANDROID_ROOT, hostedDockerfile, parse } from "../src/sandbox/providers/recipe.ts";
 import { browserResult } from "../src/cli/agent_mcp/results.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { testNode } from "./node_helpers.ts";
@@ -209,6 +210,60 @@ test("session_start waits until the phone reaches the internet, and says in one 
   expect(await networkIn(phone({ NC_SAYS: "nc: www.google.com:443: No address associated with hostname" }), 1_000)).toBe("nc: www.google.com:443: No address associated with hostname");
   const offline: AndroidBox = { ...phone({}), run: async (r) => (r.argv[2]?.includes("wlan0") ? { exitCode: 0, timedOut: false, outputTail: "its Wi-Fi hasn't connected\n" } : phone({}).run(r)) };
   expect(await start(offline)).toContain("The phone has no internet yet: its Wi-Fi hasn't connected.");
+
+  // A boot that took most of what one call may wait leaves the network too little of it: the start says to come back,
+  // as while it boots, and the next one opens the session on the same boot, online.
+  rmSync(join(root, "looks"));
+  let boots = 0;
+  const slow: AndroidBox = { ...phone({}), run: async (r) => {
+    if (r.argv[2]?.includes("FLEETD_REATTACHED")) boots++;
+    return phone({ JOINS: "1000" }).run(r);
+  } };
+  const sessions = new AndroidSessions({
+    inBox: () => slow, bootWaitMs: 1_000, call: async () => ({}), send() {}, secrets: () => [],
+    recordings: { open: () => ({ append() {}, filled() {}, end: async () => ({ files: [] }) }) },
+  });
+  cleanups.push(() => sessions.letGo());
+  await expect(sessions.start("slow", "/w", "test")).rejects.toThrow(/^The Android emulator is starting in your sandbox: it booted and is joining its network/);
+  expect(sessions.live("slow")).toBeUndefined();
+  writeFileSync(join(root, "looks"), ".\n".repeat(1_000));
+  const joined = await sessions.start("slow", "/w", "test");
+  expect(joined.serial).toBe(SERIAL);
+  expect(joined.offline).toBeUndefined();
+  expect(boots).toBe(1);
+});
+
+test("the hosted image saves its phone once it is online, and saves it all the same when it never is", async () => {
+  const t = testNode("box");
+  cleanups.push(t.done);
+  const bake = parse(hostedDockerfile()).steps.map((s) => s.args[0]!).find((s) => s.includes("emu kill"))!;
+  const build = async (joins: number) => {
+    const root = join(t.node.home, `image-${joins}`);
+    for (const dir of ["sdk/platform-tools", "sdk/emulator", "bin", `avd/${AVD}.avd`]) mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, "kvm"), "");
+    script(join(root, "bin/sleep"), "exec /bin/sleep 0.01\n");
+    script(join(root, "sdk/emulator/emulator"), `trap 'mkdir -p "${root}/avd/${AVD}.avd/snapshots/default_boot"; touch "${root}/avd/${AVD}.avd/snapshots/default_boot/snapshot.pb"; exit 0' TERM\necho $$ > '${root}/pid'\nwhile :; do /bin/sleep 0.02; done\n`);
+    // Stand in for adb: its phone has booted once the emulator runs, and is online from its `joins`th look on.
+    script(join(root, "sdk/platform-tools/adb"), `case "$*" in
+  *getprop*) [ -s '${root}/pid' ] && echo 1 ;;
+  *" nc "*|*"shell nc"*) echo look >> '${root}/did'; [ $(grep -c look '${root}/did') -ge ${joins} ] && echo online ;;
+  *"emu kill"*) echo saved >> '${root}/did'; kill "$(cat '${root}/pid')" ;;
+esac
+exit 0
+`);
+    const p = Bun.spawn(["sh", "-c", bake.replaceAll(ANDROID_BAKED, root).replaceAll(ANDROID_ROOT, root).replaceAll("/dev/kvm", join(root, "kvm"))], {
+      env: { PATH: `${join(root, "bin")}:/usr/bin:/bin` }, stdout: "ignore", stderr: "pipe",
+    });
+    expect(await p.exited).toBe(0);
+    expect(existsSync(join(root, `avd/${AVD}.avd/snapshots/default_boot/snapshot.pb`))).toBe(true);
+    return { did: readFileSync(join(root, "did"), "utf8").trim().split("\n"), said: await new Response(p.stderr).text() };
+  };
+  const online = await build(3);
+  expect(online.did).toEqual(["look", "look", "look", "saved"]);
+  expect(online.said).not.toContain("online");
+  const never = await build(1_000);
+  expect(never.did.at(-1)).toBe("saved");
+  expect(never.said).toContain("the Android phone didn't get online before its snapshot");
 });
 
 test("plain adb in a hosted agent's box is its session's emulator, held back while a person has control, and the box's own adb with no session", async () => {
