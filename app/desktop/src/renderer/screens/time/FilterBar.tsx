@@ -1,5 +1,6 @@
 // The filter bar over all three tabs: range, project, order, machine and role, plus compare with the period before.
-// On one piece of work the range is its own, start to finish, so range, project and compare step aside.
+// On one piece of work the range is its own, start to finish, so range, project and compare step aside. The machine does
+// too, and on one bot: either says already where its time was spent.
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { machineLabel } from "../../../shared/providers";
@@ -41,10 +42,11 @@ export function FilterBar({ filters: f, order, names, nowMs, onFilters, onOrder 
   const picked = f.project;
   const projectTitle = picked === undefined ? "All bots" : (names.projects.find((p) => projectKey(p) === projectKey(picked))?.title ?? picked.projectId);
   const orders = [...names.orders.entries()]
-    .filter(([, o]) => f.project === undefined || o.project === projectTitle)
+    .filter(([, o]) => picked === undefined || projectKey(o.ref) === projectKey(picked))
     .sort((a, b) => Number(b[0].replace(/\D/gu, "")) - Number(a[0].replace(/\D/gu, "")))
     .slice(0, 40);
   const orderTitle = order === undefined ? "All work" : (names.orders.get(order)?.title ?? "This work");
+  const machineAside = order !== undefined || picked !== undefined;
   const [since, until] = period(f, nowMs);
 
   return (
@@ -94,7 +96,7 @@ export function FilterBar({ filters: f, order, names, nowMs, onFilters, onOrder 
       </Chip>
       {/* One picked before the last machine went still shows, to be cleared. */}
       {ours && f.machine === undefined ? null : (
-        <Chip label={f.machine === undefined ? "All machines" : machineLabel({}, f.machine)}>
+        <Chip label={f.machine === undefined || machineAside ? "All machines" : machineLabel({}, f.machine)} disabled={machineAside}>
           <MenuRadioGroup value={f.machine ?? ALL} onValueChange={(v) => onFilters(v === ALL ? { ...f, machine: undefined } : { ...f, machine: v })}>
             <MenuRadioItem value={ALL}>All machines</MenuRadioItem>
             <MenuSeparator />

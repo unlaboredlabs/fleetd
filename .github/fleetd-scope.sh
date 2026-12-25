@@ -66,6 +66,8 @@ paths=(
   app/desktop/src/shared/connections.ts
   # What the apps show of a card that didn't, which a test holds against what the hub tells its bot.
   app/desktop/src/shared/blockText.ts
+  # Which flags and variables a coding tool may be given, which the apps, the hub and the machines read alike.
+  app/desktop/src/shared/toolOptions.ts
 )
 
 run=true

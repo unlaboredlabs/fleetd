@@ -128,6 +128,8 @@ export const TOOLS = {
   ai_model_set: { scope: "operate", module: "src/hub/projects" },
   ai_model_add: { scope: "operate", module: "src/hub/projects" },
   ai_model_remove: { scope: "operate", module: "src/hub/projects" },
+  tool_options_get: { scope: "read", module: "src/hub/tool_options" },
+  tool_options_set: { scope: "admin", module: "src/hub/tool_options" },
   ai_connections_get: { scope: "read", module: "src/hub/connections" },
   ai_connection_models_get: { scope: "read", module: "src/hub/connections" },
   ai_connection_add: { scope: "admin", module: "src/hub/connections" },

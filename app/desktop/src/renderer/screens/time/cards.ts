@@ -21,6 +21,7 @@ import { partLabel, partOf } from "../../../shared/timeParts";
 import { humanizeKey } from "../../ui";
 import { fmtTokens } from "../live/format";
 import { barLabel, bucketShares, ranOn, type Bar, type Model } from "./model";
+import type { Span } from "./types";
 
 export interface Card {
   readonly title: string;
@@ -45,6 +46,13 @@ const DECIDED: Record<string, string> = {
   policy: "the machine's policy, at once",
   hub_rule: "a bot tool rule",
   lead: "the lead",
+};
+
+/** What a click on one step does, in the timeline and on the critical path alike. */
+const clickHint = (span: Span): string => {
+  const host = span.extra?.url === undefined ? undefined : webHostOf(span.extra.url);
+  if (span.extra?.url !== undefined) return `Click to open the check${host ? ` on ${host.name}` : ""}.`;
+  return span.itemId !== undefined && span.threadId !== undefined ? "Click to open the transcript." : "Click to zoom to it.";
 };
 
 export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: number): Card => {
@@ -100,20 +108,13 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
     lines.push(`answered by ${x.decidedBy === "human" ? (x.answeredBy === undefined ? "you" : `you (${x.answeredBy})`) : (DECIDED[x.decidedBy] ?? x.decidedBy)}`);
   }
   if (x?.httpStatus !== undefined) {
-    lines.push(`retried on HTTP ${x.httpStatus}${x.statedDelayMs === undefined ? "" : ` · claude said wait ${fmtDur(x.statedDelayMs)}`}`);
+    lines.push(`retried on HTTP ${x.httpStatus}${x.statedDelayMs === undefined ? "" : ` · told to wait ${fmtDur(x.statedDelayMs)}`}`);
   }
   const waited = waitWords(span);
   if (waited !== undefined) lines.push(waited);
   // The hub's exact reason as well, where the agents list's words put it differently ("machine cap: 1 of 1 running…").
   if (waited !== undefined && x?.reason !== undefined && !waited.includes(x.reason.trim())) lines.push(x.reason);
   if (x?.runnerMs !== undefined) lines.push(`the agent's own figure: ${fmtDur(x.runnerMs)}`);
-  const host = x?.url === undefined ? undefined : webHostOf(x.url);
-  const hint =
-    x?.url !== undefined
-      ? `Click to open the check${host ? ` on ${host.name}` : ""}.`
-      : span.itemId !== undefined && span.threadId !== undefined
-        ? "Click to open the transcript."
-        : "Click to zoom to it.";
   return {
     title: spanTitle(span, humanizeKey),
     mono: titleIsMachineText(span),
@@ -121,7 +122,7 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
     lines,
     onPath: bar.onPath,
     ...(mark === undefined ? {} : { note: mark.why }),
-    hint,
+    hint: clickHint(span),
   };
 };
 
@@ -149,7 +150,7 @@ export const pathCard = (m: Model, seg: number): Card => {
   const s = m.path[seg];
   if (s === undefined) return { title: "", mono: false, lines: [], hint: "" };
   const when = `${fmtDur(s.end - s.start)} · ${clockMs(s.start)} to ${clockMs(s.end)}`;
-  if (s.span === undefined) {
+  if (s.part === undefined) {
     return {
       title: "Nothing running",
       mono: false,
@@ -160,13 +161,14 @@ export const pathCard = (m: Model, seg: number): Card => {
     };
   }
   const row = s.row === undefined ? undefined : m.rows[s.row];
+  const span = s.span === undefined ? undefined : m.spans[s.span];
   const who = row === undefined ? "" : `${row.name} · `;
   return {
     title: s.label ?? kindWord(s.kind),
     mono: s.label !== undefined,
-    ...(s.part === undefined ? {} : { tag: partLabel(s.part) }),
+    tag: partLabel(s.part),
     lines: [`${who}${when}`],
     note: "On the critical path: the work's wall time is these steps end to end.",
-    hint: "Click to open it.",
+    hint: span === undefined ? "Click to zoom to it." : clickHint(span),
   };
 };

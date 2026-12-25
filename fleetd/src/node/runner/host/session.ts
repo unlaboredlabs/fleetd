@@ -48,6 +48,7 @@ import { Masker } from "../../mask.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { keyFileOf } from "../../actions/accounts.ts";
 import { connectionKey } from "../../actions/connections.ts";
+import { sessionVariables } from "../../actions/tool_options.ts";
 import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
 import { CodexDriver } from "./codex.ts";
 import { attachedImages } from "./attached_images.ts";
@@ -298,6 +299,8 @@ export async function startSession(program: string, given: string[], sessionId: 
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
   // OpenCode's environment has no variables' file: only its commands get it, by the spec.
   const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE ?? spec?.opencode?.commands.file) : undefined;
+  // The variables its tool itself starts with stay the same while it runs.
+  if (maskHome) (liveMask?.() ?? masker)?.and(new Masker(sessionVariables(join(maskHome, "sessions", sessionId))));
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const prompt = args.indexOf("--append-system-prompt-file");

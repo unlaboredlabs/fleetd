@@ -16,6 +16,7 @@ import { register as r9g } from "../claude_accounts/gemini.ts";
 import { register as r9m } from "../model_accounts/tools.ts";
 import { register as r9o } from "../claude_accounts/openai.ts";
 import { register as rConnections } from "../connections/tools.ts";
+import { register as rToolOptions } from "../tool_options/tools.ts";
 import { register as r10 } from "../doctor/tools.ts";
 import { register as r11 } from "../executor/tools.ts";
 import { register as rFind } from "../find/tools.ts";
@@ -82,6 +83,7 @@ export function registerAll(tools: Registry): void {
   r9m(tools); // hub/model_accounts: each person's Google sign-in and pick
   r9o(tools); // hub/claude_accounts: the workspace's OpenAI key
   rConnections(tools); // hub/connections
+  rToolOptions(tools); // hub/tool_options
   r10(tools); // hub/doctor
   r11(tools); // hub/executor
   rFind(tools); // hub/find

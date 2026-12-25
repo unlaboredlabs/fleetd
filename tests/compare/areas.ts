@@ -255,6 +255,8 @@ const GIVEN: Readonly<Record<string, unknown>> = {
   // Well-formed: what refuses it is that no machine joins to test it (REFUSALS).
   ai_connection_add: { name: "areas", address: "https://areas.invalid/v1" },
   ai_model_add: { company: "claude", model: "claude-areas-test" },
+  // None at all: any would need a machine to start the tool with them.
+  tool_options_set: { tool: "codex", flags: "", variables: [] },
 };
 
 /**
