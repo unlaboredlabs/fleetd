@@ -11,7 +11,7 @@ use rune::{
 
 use super::dom::{Outline, Row};
 use super::film::Film;
-use super::live;
+use super::{live, own};
 use super::model::{self, Stands};
 use super::step::{Does, Tone};
 use super::tape::{Known, Tape, Told};
@@ -296,6 +296,7 @@ pub(super) fn settle(s: &mut App) {
 
 /// At each wake. Says whether the window looks different, and how soon it will again.
 pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
+    let here = own::here(s, tx.window_key());
     let Some(r) = at(s) else {
         return (false, None);
     };
@@ -316,7 +317,8 @@ pub(super) fn tick(s: &mut App, tx: &mut Tx) -> (bool, Option<Duration>) {
         }
     }
     let step = r.step();
-    if r.steps && r.page.is_none() && r.reached != step && !r.known.steps.is_empty() {
+    // Its list follows in the window it is in: the other one leaves that to it.
+    if here && r.steps && r.page.is_none() && r.reached != step && !r.known.steps.is_empty() {
         r.reached = step;
         if let Some(step) = step {
             tx.scroll_into_view_in(STEPS, row_key(step));

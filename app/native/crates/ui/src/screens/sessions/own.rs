@@ -66,6 +66,7 @@ fn open(s: &mut App, tx: &mut Tx) {
     let Some(open) = &mut me.open else { return };
     open.at = Where::Window;
     let back = std::mem::take(&mut me.here).back;
+    live::known(s);
     if super::on_page(s) && back == Screen::Chat {
         s.turn(back);
     }

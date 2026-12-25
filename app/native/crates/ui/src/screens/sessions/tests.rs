@@ -1013,7 +1013,11 @@ fn a_screen_moves_to_a_window_of_its_own_and_the_next_one_opens_there() {
     rt.update(|s, tx| crate::screens::go(s, Place::Live(session("S1").bot, "S1".into()), tx));
     pass(&mut rt, 1.0);
     acts(&sent);
+    let at = "https://shop.example.com/";
+    let live = Live { session: "S1".into(), control: Control::Agent, width: 960, height: 600, url: Some(at.into()) };
+    heard(&mut rt.state, Heard::Live(live));
     click(&mut rt, "screen.window", 2.0);
+    assert_eq!(rt.state.screens.sessions.here.address.text, at, "its address goes with it");
     assert_eq!(acts(&sent), [Act::Take("S1".into())], "it is moved to be used");
     // The app's own window has its list again, and the screen goes on being watched.
     assert!(rt.presented("screen.stage").is_none(), "it left the app's own window");
@@ -1042,4 +1046,32 @@ fn a_screen_moves_to_a_window_of_its_own_and_the_next_one_opens_there() {
     pass(&mut own, 4.0);
     assert!(super::own::out(&own.state));
     assert_eq!(own.state.screens.sessions.sent.watch.as_deref(), Some("S2"));
+}
+
+#[test]
+fn the_steps_follow_a_recording_in_the_window_it_is_in() {
+    let mut w = window(ended());
+    w.reads();
+    let mut own = Runtime::new(std::mem::take(&mut w.rt.state), super::own::view, (1180.0, 200.0), Env::new(true, 1.0));
+    own.set_window_key(Some("screen"));
+    own.window_focus(true);
+    own.state.screens.sessions.open.as_mut().unwrap().at = Where::Window;
+    let pass = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..10 {
+            let now = from + 0.1 * f64::from(i);
+            rt.update_if(|s, tx| State::tick(s, now, tx));
+            rt.frame(now);
+        }
+    };
+    pass(&mut own, 1.0);
+    let sees = |rt: &Runtime<App>| rt.presented("step.5").is_some_and(|([_, y, _, high], ..)| y + high <= 200.0);
+    assert!(!sees(&own), "the last step is further down");
+    // The app's own window looks first.
+    own.state.screens.sessions.replay.as_mut().unwrap().at = 10_000.0;
+    w.rt.state = std::mem::take(&mut own.state);
+    pass(&mut w.rt, 2.0);
+    own.state = std::mem::take(&mut w.rt.state);
+    own.invalidate();
+    pass(&mut own, 3.0);
+    assert!(sees(&own));
 }

@@ -250,9 +250,10 @@ impl Film {
 /// What a player says, for a person.
 fn plain(why: &str, file: &File) -> &'static str {
     if cfg!(target_os = "linux") {
-        if why.contains("missing GStreamer codec plugin") || why.contains("is not installed") {
+        let lacks = ["missing GStreamer codec plugin", "missing a plug-in", "is not installed"];
+        if lacks.iter().any(|l| why.contains(l)) {
             return if *file == File::Mp4 {
-                "Its video is H.264, which GStreamer on this computer can’t read yet. Install GStreamer’s libav plugin, then start fleetd again."
+                "Its video is H.264, which GStreamer on this computer can’t read yet. Install GStreamer’s bad and libav plugins, then start fleetd again."
             } else {
                 "Its video is VP9, which GStreamer on this computer can’t read yet. Install GStreamer’s good plugins, then start fleetd again."
             };
@@ -338,8 +339,10 @@ mod tests {
         let none = "GStreamer runtime library libgstreamer-1.0.so.0 is unavailable (install GStreamer 1.0 …)";
         assert!(plain(none, &File::Video).contains("which this computer doesn’t have"));
         let codec = "Your installation lacks a plug-in (missing GStreamer codec plugin; install …)";
-        assert!(plain(codec, &File::Mp4).contains("libav plugin"));
-        assert!(plain(codec, &File::Video).contains("good plugins"));
+        for codec in [codec, "Your GStreamer installation is missing a plug-in."] {
+            assert!(plain(codec, &File::Mp4).contains("bad and libav plugins"));
+            assert!(plain(codec, &File::Video).contains("good plugins"));
+        }
         assert!(plain("broken file", &File::Mp4).contains("Save it"));
     }
 }

@@ -643,7 +643,8 @@ fn address(line: El, s: &App, cx: &mut Cx<App>, x: &Session) -> El {
         .child(field)
 }
 
-fn known(s: &mut App) {
+/// The address is again the one the page is at.
+pub(super) fn known(s: &mut App) {
     let me = &mut s.screens.sessions;
     let url = me.live.as_ref().and_then(|l| l.url.clone());
     addressed(&mut me.here, url.as_deref());
