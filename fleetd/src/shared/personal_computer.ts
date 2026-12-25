@@ -794,7 +794,6 @@ const PC_SAFE_NAMED_KEYS = new Set([
   "return",
   "enter",
   "tab",
-  "space",
   "backspace",
   "delete",
   "forwarddelete",
@@ -861,8 +860,9 @@ export function pcCharCountLabel(count: number): string {
 /**
  * Classifies a `screen_input` key string for Activity and the desktop sign.
  * Only known named keys (Return, Tab, Escape, arrows, F1–F12, modifiers) and cmd/ctrl shortcuts
- * may be shown; bare single characters, shift/option/alt + single character, and unrecognized
- * strings count as typed text and are logged only by character count.
+ * (including cmd/ctrl + space) may be shown; bare single characters, bare/shift/option/alt space,
+ * shift/option/alt + single character, and unrecognized strings count as typed text and are logged
+ * only by character count.
  */
 export function pcSafeKeyForLog(key: string): { safe: true; display: string } | { safe: false; chars: number } {
   const rawChars = Array.from(key).length;
@@ -887,7 +887,7 @@ export function pcSafeKeyForLog(key: string): { safe: true; display: string } | 
   if (PC_SAFE_NAMED_KEYS.has(mainLower)) {
     return { safe: true, display: trimmed };
   }
-  if (Array.from(main).length === 1) {
+  if (Array.from(main).length === 1 || mainLower === "space") {
     if (prefixes.some((mod) => PC_COMMAND_MODIFIERS.has(mod))) {
       return { safe: true, display: trimmed };
     }
