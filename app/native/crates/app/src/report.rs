@@ -3,7 +3,8 @@
 //!
 //! The view keeps nothing and can load nothing: its two pages (link: calls/files/web.rs) come from this file, at
 //! addresses that nothing else answers, each with its policy; a list of rules of WebKit's refuses every other address
-//! besides; and no frame may leave for another. A link the person clicks opens in the browser.
+//! besides, and the view may reach no host at all; and no frame may leave for another. A link the person clicks opens
+//! in the browser.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -99,6 +100,14 @@ unsafe fn open(host: *mut AnyObject, framed: Framed) -> bool {
         let off = sel!(_setPeerConnectionEnabled:);
         if msg_send![may, respondsToSelector: off] {
             let (): () = msg_send![may, _setPeerConnectionEnabled: NO];
+        }
+        // No host may be reached, by whatever way: before macOS 15.5 the rules aren't asked about a preconnect.
+        let hosts = sel!(_setAllowedNetworkHosts:);
+        if msg_send![with.as_ptr(), respondsToSelector: hosts] {
+            let Some(none) = new(c"NSSet") else {
+                return false;
+            };
+            let (): () = msg_send![with.as_ptr(), _setAllowedNetworkHosts: none.as_ptr()];
         }
         let view: *mut AnyObject = msg_send![views, alloc];
         let nowhere = rune_objc::core_graphics::CGRect::default();
