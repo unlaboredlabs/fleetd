@@ -120,14 +120,16 @@ jobs:
           FLEETD_TEST_AGENT_BROWSER="$bin" FLEETD_TEST_CHROME="$(command -v google-chrome)" FLEETD_REQUIRE_AGENT_BROWSER=1 \
             bun test test/agent-browser-shapes.test.ts
       # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
-      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. The one
-      # live test that holds the fence when the pin moves; the file's other tests take two minutes and are run by hand
-      # (docs/CONTRIBUTING.md). A name that matches no test fails the step.
-      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own
+      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. And it goes on
+      # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
+      # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
+      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
         if: steps.scope.outputs.run == 'true'
         run: |
           bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
           OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
       - run: npm ci --prefix tests/lab --no-audit --no-fund
         if: steps.scope.outputs.run == 'true'
         working-directory: ${{ github.workspace }}

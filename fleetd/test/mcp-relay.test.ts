@@ -107,10 +107,10 @@ function relay(name = "paper") {
 const call = (id: number, name = "get_basic_info") => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } });
 const textOf = (m: Json) => ((m.result as Json).content as { text: string }[])[0]!.text;
 
-test("a session reaches a signed-in server through the relay, and its config holds no token", () => {
+test("a session reaches a signed-in server through the relay, and its config holds no token", async () => {
   const token = paper.issue();
   hold(token);
-  const config = sessionConfig(home.dir, kept(dir), undefined, SESSION, relayServer(["/opt/fleetd"], "/n/node.sock", SESSION));
+  const config = await sessionConfig(home.dir, kept(dir), undefined, SESSION, relayServer(["/opt/fleetd"], "/n/node.sock", SESSION));
   expect(JSON.parse(config.json).mcpServers.paper).toEqual({
     type: "stdio",
     command: "/opt/fleetd",

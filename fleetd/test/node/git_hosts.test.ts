@@ -276,7 +276,7 @@ test("the runner keeps a host's token under its repo there, and its git answers 
 test("the node keeps FLEETD_GIT_TOKEN as an order's variable only as a token of these hosts, exports it, and masks it", async () => {
   const home = tmp();
   const bytes = (s: string) => new TextEncoder().encode(s);
-  deliverOrderVar(home, "p1", "W7", GIT_TOKEN_ENV, bytes(TOKEN));
+  await deliverOrderVar(home, "p1", "W7", GIT_TOKEN_ENV, bytes(TOKEN));
   expect(readFileSync(orderScriptPath(home, "p1", "W7")!, "utf8")).toBe(`export ${GIT_TOKEN_ENV}='${TOKEN}'\n`);
   expect(orderVarsForSpawn(home, "p1", "W7").vars).toEqual([[GIT_TOKEN_ENV, TOKEN]]);
   const shown = loadSessionMasker(home, "p1", "W7").text(`remote: bad credentials for x-access-token:${TOKEN}`);
@@ -285,13 +285,13 @@ test("the node keeps FLEETD_GIT_TOKEN as an order's variable only as a token of 
   for (const not of ["ghs_a_github_token", "anything else"]) {
     let said = "";
     try {
-      deliverOrderVar(home, "p1", "W7", GIT_TOKEN_ENV, bytes(not));
+      await deliverOrderVar(home, "p1", "W7", GIT_TOKEN_ENV, bytes(not));
     } catch (error) {
       said = (error as Error).message;
     }
     expect(said).toBe("FLEETD_GIT_TOKEN takes only a GitCafe or Origin installation token");
   }
-  expect(() => deliverOrderVar(home, "p1", "W7", "FLEETD_NODE_SOCK", bytes(TOKEN))).toThrow("FLEETD_NODE_SOCK is reserved for fleetd itself: an order can't set it");
+  await expect(deliverOrderVar(home, "p1", "W7", "FLEETD_NODE_SOCK", bytes(TOKEN))).rejects.toThrow("FLEETD_NODE_SOCK is reserved for fleetd itself: an order can't set it");
   expect(orderVarsForSpawn(home, "p1", "W7").vars).toEqual([[GIT_TOKEN_ENV, TOKEN]]);
 });
 

@@ -6,7 +6,7 @@ use link::calls;
 use link::calls::approvals::Item;
 use link::calls::files::{Ask, Heard, Listing, Summary, To, Version};
 use link::json::Json;
-use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
+use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Look, Message, Relay, Turn};
 use link::wire::{Time, Wire};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
@@ -160,6 +160,96 @@ fn show_goes_to_the_card_that_waits() {
     assert!(in_sight(&rt), "{:?}", rt.presented("card.ask"));
 }
 
+/// What waits on me comes first, then what stops the bot, then what there is to look at; that is seen once it stood in
+/// view for a second, and one the workspace refuses waits again without being sent over and over.
+#[test]
+fn one_thing_at_a_time_stands_over_the_box() {
+    use link::calls::plan;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let (mut rt, sent) = waits();
+    let turn = Turn {
+        blocked: Some("devbox is offline".into()),
+        looks: vec![Look {
+            message: "m59".into(),
+            at: now.as_millis() as i64,
+            reason: "the new page".into(),
+        }],
+        ..Turn::default()
+    };
+    let mut at = 1.5;
+    let mut tell = |rt: &mut Runtime<State>, event| {
+        rt.update(|s, _| s.apply(event));
+        for _ in 0..6 {
+            at += 0.25;
+            rt.update_if(|s, tx| ui::poll(s, at, tx));
+            rt.frame(at);
+        }
+        ["waiting", "blocked", "looks"].map(|key| rt.presented(key).is_some())
+    };
+    let turned = |turn: &Turn| Event::Turns(vec![(bot(), turn.clone())]);
+    let live = Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    });
+    // It is in view all along: put away from it, nothing is seen.
+    rt.window_focus(false);
+    tell(&mut rt, live);
+    assert_eq!(tell(&mut rt, turned(&turn)), [true, false, false]);
+    // A teammate is asked, not me.
+    let mut theirs = rt.state.messages[0].clone();
+    theirs.whom = Some("someone".into());
+    rt.state.me.id = "me".into();
+    let theirs = Event::Message {
+        bot: bot(),
+        message: Box::new(theirs),
+    };
+    assert_eq!(tell(&mut rt, theirs), [false, true, false]);
+    let free = Turn {
+        blocked: None,
+        ..turn
+    };
+    assert_eq!(tell(&mut rt, turned(&free)), [false, false, true]);
+    let seen = || {
+        let look = |c| match c {
+            Command::Ask(calls::Ask::Plan(plan::Ask::Look { look, aside, .. })) => {
+                Some((look, aside))
+            }
+            _ => None,
+        };
+        sent.try_iter().filter_map(look).collect::<Vec<_>>()
+    };
+    assert_eq!(seen(), []);
+    rt.window_focus(true);
+    assert_eq!(tell(&mut rt, turned(&free)), [false; 3]);
+    let look = free.looks[0].clone();
+    assert_eq!(seen(), [(look.clone(), false)]);
+    let refused = Event::Heard(calls::Heard::Plan(plan::Heard::Unseen(look)));
+    assert_eq!(tell(&mut rt, refused), [false, false, true]);
+    assert_eq!(seen(), []);
+}
+
+#[test]
+fn a_message_written_offline_says_so_and_can_be_taken_back() {
+    let (mut rt, sent) = window(Message {
+        failed: None,
+        ..failed()
+    });
+    assert!(rt.presented("edit.native-1").is_none(), "it is on its way");
+    rt.update(|s, _| {
+        s.apply(Event::Conn(Conn::Offline {
+            hub: String::new(),
+            cloud: false,
+            cause: link::model::Cause::default(),
+            retry_at: 0,
+        }))
+    });
+    rt.frame(1.05);
+    press(&mut rt, "edit.native-1");
+    let gone = |c| matches!(c, Command::Discard { client_id, .. } if client_id == "native-1");
+    assert!(sent.try_iter().any(gone));
+}
+
 /// History names the request; the chat has it on a message with an id of its own.
 #[test]
 fn a_request_is_found_by_its_own_id_and_a_lost_one_not_looked_for_for_ever() {
@@ -227,27 +317,31 @@ fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen
     use ui::screens::Screen;
     for settings in [true, false] {
         let (mut rt, _sent) = waits();
+        let frame = |rt: &mut Runtime<State>, at| {
+            rt.update_if(|s, tx| ui::poll(s, at, tx));
+            rt.frame(at);
+        };
         rt.update(|s, tx| match settings {
             true => {
                 run(s, Do::Settings, tx);
             }
             false => s.turn(Screen::Updates),
         });
-        rt.frame(1.5);
-        rt.frame(2.0);
+        frame(&mut rt, 1.5);
+        frame(&mut rt, 2.0);
         assert_eq!(rt.presented("settings").is_some(), settings);
         rt.update(|s, tx| {
             run(s, Do::Palette, tx);
         });
-        rt.frame(2.5);
+        frame(&mut rt, 2.5);
         let keys = "waiting on".chars().map(|c| Key::Text(c.to_string()));
         for (i, key) in keys.chain([Key::Enter]).enumerate() {
             let mods = Mods::default();
             rt.key(KeyEvent { key, mods });
-            rt.frame(3.0 + i as f64 * 0.05);
+            frame(&mut rt, 3.0 + i as f64 * 0.05);
         }
         for i in 0..20 {
-            rt.frame(4.0 + f64::from(i) * 0.1);
+            frame(&mut rt, 4.0 + f64::from(i) * 0.1);
         }
         assert!(rt.presented("settings").is_none());
         assert_eq!(rt.state.screen, Screen::Chat);
@@ -363,12 +457,27 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         &mut rt,
         vec![Event::NotStopped(id.clone(), "Offline".into())]
     ));
-    // Its word stands clear of the button.
-    assert!(rt.state.toast.is_some());
+    // Why is said at the box, which grows up over the button's own place.
+    assert!(rt.state.toast.is_none());
+    let at = rt.presented("stop").expect("it").0;
     rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
     rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
     rt.frame(0.1);
     assert_eq!(stops(&asked), 1);
+    // Offline it stands and waits.
+    let away = Event::Conn(Conn::Offline {
+        hub: String::new(),
+        cloud: false,
+        cause: link::model::Cause::default(),
+        retry_at: 0,
+    });
+    let why = Event::NotStopped(id.clone(), "Offline".into());
+    assert!(shown(&mut rt, vec![why, away]));
+    let at = rt.presented("stop").expect("it").0;
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.1);
+    assert_eq!(stops(&asked), 0);
     assert!(!shown(&mut rt, vec![bots(false)]));
 }
 
@@ -382,7 +491,7 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         text: "One line.\n\n".repeat(if mine { 1 } else { 5 }),
         ..Message::default()
     };
-    let rise = |still: bool| {
+    let rise = |from: u64, still: bool| {
         let mut s = State::default();
         s.apply(Event::Conn(Conn::Live {
             hub: String::new(),
@@ -396,7 +505,7 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         s.apply(Event::Opened(bot()));
         s.apply(Event::Page {
             bot: bot(),
-            messages: (1..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
+            messages: (from..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
             more: false,
         });
         let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
@@ -423,14 +532,18 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         }
         tops
     };
-    let tops = rise(false);
+    let tops = rise(1, false);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert!(tops[0] - tops[1] < 30.0, "not in one step: {tops:?}");
     assert!(tops.is_sorted_by(|a, b| a >= b), "and never back: {tops:?}");
 
-    let tops = rise(true);
+    let tops = rise(1, true);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert_eq!(tops[1], tops[39], "at once for who wants less motion");
+
+    // In a chat shorter than its window it comes under what is there, which stands still.
+    let tops = rise(19, false);
+    assert!(tops.iter().all(|t| *t == tops[0]), "{tops:?}");
 }
 
 fn file(attachment: &str, name: &str, mime: &str) -> File {
@@ -653,6 +766,83 @@ fn a_pasted_skill_is_read_whatever_else_was_written() {
     assert_eq!(asks(&sent), 1, "a draft");
 }
 
+/// A `/` finds a model, its effort and its speed in one go; it goes with the words as one piece, and a path is none.
+#[test]
+fn a_model_is_picked_with_a_slash_and_goes_with_the_message() {
+    use link::calls::models::{Ask, Catalog, Heard, Read};
+    use link::json::Json;
+    use link::wire::Wire;
+    use rune::Key;
+    let (mut rt, sent) = window(Message::default());
+    rt.state.features = vec!["ai_chips".into()];
+    rt.state.apply(Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    }));
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(1.1);
+    let at = std::cell::Cell::new(1.1);
+    let frame = |rt: &mut Runtime<State>| {
+        at.set(at.get() + 0.1);
+        rt.update_if(|s, tx| ui::poll(s, at.get(), tx));
+        rt.frame(at.get());
+    };
+    let write = |rt: &mut Runtime<State>, words: &str| {
+        for c in words.chars() {
+            rt.ime(rune::Ime::Commit(c.to_string()));
+            frame(rt);
+        }
+    };
+    let key = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        frame(rt);
+    };
+    write(&mut rt, "Have /");
+    frame(&mut rt);
+    let both = |c| matches!(c, Command::Ask(calls::Ask::Models(Ask::Show(r))) if r == [Read::Catalog, Read::Presets]);
+    assert!(sent.try_iter().any(both), "read once they are wanted");
+    let models = r#"{"models":[{"model":"claude-opus-5-6","name":"Opus 5.6","efforts":["low","high"],"speeds":["fast"]},
+        {"model":"gpt-6.3-astra","name":"GPT-6.3 Astra","efforts":["low","high"],"speeds":[]}]}"#;
+    let models = Catalog::wire(Json::parse_str(models).unwrap()).unwrap();
+    let hear = |rt: &mut Runtime<State>, heard| {
+        rt.update(|s, _| s.apply(Event::Heard(calls::Heard::Models(heard))))
+    };
+    hear(&mut rt, Heard::Catalog(Ok(models)));
+    hear(&mut rt, Heard::Presets(Ok(Vec::new())));
+    frame(&mut rt);
+    assert!(rt.presented("slash.1").is_some());
+    write(&mut rt, "opus high fast");
+    assert!(rt.presented("slash.1").is_none(), "one is left");
+    // The model, its effort and its speed, each one press.
+    for _ in 0..3 {
+        key(&mut rt, Key::Enter);
+    }
+    assert!(rt.presented("slash.0").is_none());
+    write(&mut rt, "fix /usr/bin and /");
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Enter);
+    let say = sent.try_iter().find_map(|c| match c {
+        Command::Send { say, .. } => Some(say),
+        _ => None,
+    });
+    let say = say.unwrap();
+    assert_eq!(say.text, "Have Opus 5.6 high fast fix /usr/bin and");
+    let [chip] = &say.chips[..] else {
+        panic!("{:?}", say.chips)
+    };
+    assert_eq!(&say.text[chip.at.clone()], "Opus 5.6 high fast");
+    let chosen = (
+        chip.model.as_str(),
+        chip.level.as_deref(),
+        chip.speed.as_deref(),
+    );
+    assert_eq!(chosen, ("claude-opus-5-6", Some("high"), Some("fast")));
+}
+
 /// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.
 #[test]
 fn a_message_can_stop_the_step_the_bot_is_at() {
@@ -796,8 +986,126 @@ fn a_message_is_pinned_from_its_menu() {
     rt.frame(1.1);
     menu(&mut rt);
     press(&mut rt, PIN);
+    rt.frame(1.2);
+    assert_eq!(
+        focused(&rt).as_deref(),
+        Some("say.m1.0"),
+        "back where it was"
+    );
     let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
     assert!(sent.try_iter().any(pins));
+    // From a right-click the person goes on writing.
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(1.3);
+    let [x, y, ..] = rt.presented("say.m1.0").unwrap().0;
+    rt.secondary_down(x + 9.0, y + 9.0);
+    rt.secondary_up(x + 9.0, y + 9.0);
+    rt.frame(1.4);
+    press(&mut rt, "menu-0");
+    rt.frame(1.5);
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+}
+
+/// The arrow keys go through what two bots wrote each other as through any message, and into the buttons of its code;
+/// its menu pins it, and a pin shows it opened.
+#[test]
+fn a_folded_group_is_walked_and_pinned_by_keyboard() {
+    let of = |id: &str, seq, relay: bool, text: &str| Message {
+        id: id.into(),
+        seq,
+        text: text.into(),
+        author: Author::Lead,
+        by: relay.then_some("Garden").map(Into::into),
+        relay: relay.then_some(Relay::From),
+        ..Message::default()
+    };
+    let code = "Run this:\n\n```sh\nbun run seed\n```";
+    let all = vec![
+        of("m1", 1, false, "First"),
+        of("m2", 2, true, "Is the seed new?"),
+        of("m3", 3, true, code),
+        of("m4", 4, false, "Last"),
+    ];
+    let (mut rt, sent) = chat(all);
+    rt.update(|s, tx| {
+        s.hear(Event::Features(vec!["chat_find_pins".into()]), tx);
+        let none = calls::agents::Heard::Pins(bot(), Ok(Vec::new()));
+        s.hear(Event::Heard(calls::Heard::Agents(none)), tx);
+    });
+    rt.update_if(|s, tx| ui::poll(s, 1.1, tx));
+    rt.frame(1.1);
+    rt.update(|_, tx| tx.focus("say.m4.0", true));
+    rt.frame(1.1);
+    let at = std::cell::Cell::new(1.1);
+    let go = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..3 {
+            at.set(at.get() + 0.1);
+            rt.update_if(|s, tx| ui::poll(s, at.get(), tx));
+            rt.frame(at.get());
+        }
+        focused(rt).unwrap_or_default()
+    };
+    use rune::Key::{Down, Enter, Left, Right, Up};
+    assert_eq!(go(&mut rt, Up), "relay.m2");
+    assert_eq!(go(&mut rt, Up), "say.m1.0");
+    assert_eq!(go(&mut rt, Down), "relay.m2");
+    assert_eq!(go(&mut rt, Enter), "relay.m2", "open now");
+    assert_eq!(go(&mut rt, Down), "say.m2.0");
+    assert_eq!(go(&mut rt, Down), "say.m3.0");
+    assert_eq!(go(&mut rt, Right), "m3.0.1/nowrap");
+    assert_eq!(
+        go(&mut rt, Enter),
+        "m3.0.1/nowrap",
+        "pressed, and still there"
+    );
+    assert_eq!(go(&mut rt, Left), "say.m3.0");
+    go(&mut rt, Enter);
+    // The words twice, then the pin: there is no Reply.
+    assert_eq!(go(&mut rt, Up), "menu-3");
+    assert_eq!(go(&mut rt, Enter), "say.m3.0");
+    let pin = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m3");
+    assert!(sent.try_iter().any(pin));
+    assert_eq!(go(&mut rt, Down), "say.m4.0");
+    // Folded again, the pin of its second text opens it there.
+    press(&mut rt, "relay.m2");
+    go(&mut rt, Up);
+    assert!(rt.presented("say.m3.0").is_none());
+    rt.state.screens.chat.goto = Some("m3".into());
+    go(&mut rt, Up);
+    assert!(rt.presented("say.m3.0").is_some());
+}
+
+/// Opened at the end of a long chat, a group's line stays under the pointer and its texts are there with the press.
+#[test]
+fn a_group_opens_under_the_line_that_was_pressed() {
+    let said = |n: u64, relay: bool| Message {
+        id: format!("m{n}"),
+        seq: n,
+        text: "One line.\n\nAnother.\n\nA third.".into(),
+        author: Author::Lead,
+        by: relay.then_some("Garden").map(Into::into),
+        relay: relay.then_some(Relay::From),
+        ..Message::default()
+    };
+    let (mut rt, _sent) = chat((1..20).map(|n| said(n, n == 17 || n == 18)).collect());
+    let line = |rt: &Runtime<State>| rt.presented("relay.m17").expect("the line").0[1];
+    let before = line(&rt);
+    press(&mut rt, "relay.m17");
+    assert_eq!(line(&rt), before);
+    let texts = rt.presented("say.m17.0").expect("the first text").0;
+    assert!(
+        texts[1] > before && texts[3] > 40.0,
+        "whole at once: {texts:?}"
+    );
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    let all = rt.elements();
+    all.into_iter().find(|e| e.focused).and_then(|e| e.key)
 }
 
 /// Rune draws a field's further lines over what is below it unless a box that scrolls holds them.

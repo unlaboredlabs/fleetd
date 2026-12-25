@@ -68,6 +68,8 @@ pub struct Label {
     /// A thought of the model's, or a message: read as prose, quiet.
     pub prose: bool,
     pub group: Option<Group>,
+    /// When it began, for a list that says so.
+    pub at: i64,
 }
 
 /// What an agent does this moment, as the live feed says it.

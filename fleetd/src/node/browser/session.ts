@@ -36,7 +36,7 @@ export interface DownloadList {
   /** `Browser.downloadWillBegin`. */
   began(params: Record<string, unknown>): void;
   /** `Browser.downloadProgress`: true when one completed and the list changed. */
-  progress(params: Record<string, unknown>): boolean;
+  progress(params: Record<string, unknown>): boolean | Promise<boolean>;
   /** Makes its folder where Chrome runs (a hosted box's list, in the box) before Chrome is told to save there. */
   ready?(): Promise<void>;
 }
@@ -734,7 +734,7 @@ export class Session implements GuardSession {
         this.downloads?.began(e.params);
         return;
       case "Browser.downloadProgress":
-        if (this.downloads?.progress(e.params)) this.onDownload?.();
+        void Promise.resolve(this.downloads?.progress(e.params)).then((listed) => listed && this.onDownload?.());
         return;
       case "Target.targetInfoChanged": {
         const info = e.params.targetInfo as { targetId?: string; url?: string };

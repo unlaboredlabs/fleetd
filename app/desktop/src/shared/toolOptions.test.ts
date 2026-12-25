@@ -27,7 +27,7 @@ describe("a typed line of flags", () => {
   it("may name any flag fleetd doesn't use, one it never heard of too", () => {
     for (const { id } of CODING_TOOLS) expect(said(id, "--made-up-tomorrow yes")).toBeUndefined();
     expect(said("claude", "--max-turns 40 --debug")).toBeUndefined();
-    expect(said("opencode", "--log-level DEBUG --print-logs")).toBeUndefined();
+    expect(said("opencode", "--log-level debug --print-logs")).toBeUndefined();
     expect(said("codex", "-c model_verbosity=low -c tools.view_image=false --enable fast_shell")).toBeUndefined();
     expect(said("antigravity", "--disable-telemetry")).toBeUndefined();
   });
@@ -47,7 +47,7 @@ describe("fleetd's own flags", () => {
     ["codex", ["-c model=gpt", "-c 'model=\"gpt\"'", "--config=model_reasoning_effort=low", "-c \"model\"=x", "-c mcp_servers.x.command=sh", "-c approval_policy=never", "-c sandbox_mode=read-only", "-c features.multi_agent=true", "-c features={multi_agent=true}", "--enable multi_agent", "--enable=hooks", "--disable plugins", "--profile x", "--listen ws://0.0.0.0", "-c openai_base_url=http://x", "-c model_providers.x.base_url=http://x", "-c shell_environment_policy.inherit=none", "-c notify=[]"]],
     ["antigravity", ["--gemini-dir /x", "-gemini-dir /x", "--gemini_dir=/x", "--dangerously-skip-permissions", "--cloud_code_endpoint x", "--login", "--sandbox"]],
     ["grok", ["--model grok-5", "-m x", "--reasoning-effort low", "--no-subagents", "--subagents", "--memory", "--always-approve", "--no-auto-update"]],
-    ["opencode", ["--port 1", "--cwd /", "--hostname 0.0.0.0", "--no-mdns", "--mdnsDomain x", "--pure", "--help"]],
+    ["opencode", ["--port 1", "--cwd /", "--hostname 0.0.0.0", "--no-mdns", "--mdnsDomain x", "--pure", "--login", "--wizard", "--help"]],
   ];
   it.each(cases)("%s refuses them, however they are written, with the reason", (tool, lines) => {
     for (const line of lines) expect(said(tool, line), line).toMatch(/^-\S+ can't be set here\. .+\.$/u);
@@ -76,7 +76,7 @@ describe("a variable's name", () => {
       ["model picked", ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_EXTRA_BODY", "OPENCODE_MODELS_PATH"]],
       ["reasoning level", ["CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_EFFORT"]],
       ["starts every agent itself", ["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "CLAUDE_CODE_SUBAGENT_MODEL", "GROK_SUBAGENTS"]],
-      ["a restart needs to find again", ["CODEX_HOME", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_DB", "HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "GROK_HOME", "GEMINI_HOME", "OPENCODE_DISABLE_PROJECT_CONFIG", "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_RESTRICTED"]],
+      ["a restart needs to find again", ["CODEX_HOME", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_DB", "HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "GROK_HOME", "GEMINI_HOME", "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_FILEWATCHER_DISABLE", "OPENCODE_SIMULATE", "OPENCODE_PTY_HANDOFF", "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_RESTRICTED"]],
       ["shrinks long conversations", ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "AGY_CLI_AUTO_COMPACT_OVERRIDE"]],
       ["tested with", ["DISABLE_AUTOUPDATER", "GROK_DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE"]],
       ["loosens checks", ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "BASH_ENV", "NODE_TLS_REJECT_UNAUTHORIZED", "GIT_SSH_COMMAND", "ld_preload", "OPENCODE_RIPGREP_PATH", "OPENCODE_PTY_BIN", "OPENCODE_GIT_BASH_PATH", "OPENCODE_CLAUDE_PATH", "OPENCODE_FLAGS", "OPENCODE_BROWSER_ALLOW_PRIVATE_LAN", "AGY_PROXY_STRICT_SSL", "AGY_CLI_DISABLE_SAFETY_FILTERING", "AGY_CLI_ALLOW_AUTO_AGENT_MODE_WITHOUT_SANDBOX", "ANTIGRAVITY_NODE_PATH", "ANTIGRAVITY_PYTHON", "ANTIGRAVITY_AGENTAPI_EXE", "CLAUDE_CODE_PROCESS_WRAPPER", "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"]],
@@ -87,7 +87,7 @@ describe("a variable's name", () => {
   });
 
   it("is free otherwise", () => {
-    for (const name of ["MAX_THINKING_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "ENABLE_TOOL_SEARCH", "HTTPS_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "RUST_LOG", "ACME_API_KEY", "OTEL_EXPORTER_OTLP_ENDPOINT", "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_CERT_STORE", "CODEX_CA_CERTIFICATE", "ANTHROPIC_BETAS", "ACME_BIN", "GOOGLE_LOG_DIR", "_x"]) {
+    for (const name of ["MAX_THINKING_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "ENABLE_TOOL_SEARCH", "HTTPS_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "RUST_LOG", "ACME_API_KEY", "OTEL_EXPORTER_OTLP_ENDPOINT", "OPENCODE_LOG_LEVEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_CERT_STORE", "CODEX_CA_CERTIFICATE", "ANTHROPIC_BETAS", "ACME_BIN", "GOOGLE_LOG_DIR", "_x"]) {
       expect(variableProblem(name), name).toBeUndefined();
     }
   });

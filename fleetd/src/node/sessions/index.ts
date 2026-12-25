@@ -13,7 +13,7 @@
 import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { access, rm } from "node:fs/promises";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
@@ -75,7 +75,7 @@ import { buildJobsHere } from "../load/index.ts";
 import { dropOldWork } from "../device/work.ts";
 import { removePartials } from "../repos/index.ts";
 import { applyProjectEnv, clearEnvStale, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, markEnvStale, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, staleEnvProjects, writeSessionEnv } from "../secrets/env.ts";
-import { shellQuote, writeAtomic, writeFresh, writeNow, writeSynced } from "../secrets/files.ts";
+import { changesMade, shellQuote, inOrder, writeAtomic, writeFresh, writeSynced } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
@@ -494,6 +494,7 @@ const OPENCODE_STATE = "opencode-session";
 
 /** In a session's directory: the marks of fleetd's tools its claude started with (cli/agent_mcp/tools.ts `toolMarks`). */
 const TOOLS_FILE = "tools.json";
+const PRIVATE = { recursive: true, mode: 0o700 };
 /** What an agent hears first in its next turn when its worktree's packages and build output went meanwhile. */
 const OUTPUTS_GONE = "fleetd: Installed packages and build output in your worktree were removed to free disk space: install them again before running checks.";
 /** The same of a worktree made again at its place, which has neither; what a setup brings back is the agent's to see. */
@@ -525,6 +526,9 @@ const scratchName = (sessionId: string) => createHash("sha256").update(sessionId
 const scratchOwner = (row: SessionRow) => row.local.scratchOf ?? row.summary.sessionId;
 const storageOwner = (row: SessionRow) => `session:${scratchOwner(row)}`;
 
+/** A bot's variables, those of them that are secret, and the names of these. */
+type ProjectEnv = { project: [string, string][]; secrets: [string, string][]; secretNames: ReadonlySet<string> };
+
 /** One live session's process, through its host. */
 type Live = {
   generation: number;
@@ -548,6 +552,8 @@ type Live = {
   /** The run the node interrupted because claude said nothing after the machine woke: it ends as a network failure,
    * so the node's retry resumes it. */
   slept?: string;
+  /** The marks of the fleetd tools its claude started on (null: not known) until TOOLS_FILE says them. */
+  toolMarks?: Record<string, string> | null;
   /** Its process died under a turn: that turn's end came, its `Exited` follows. A new message waits for the next start. */
   died?: boolean;
   /** A full disk refused one of the node's writes since the last run ended: what its CLI died of too. */
@@ -717,6 +723,9 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
+  /** Sessions whose skills folder is being written again for a message, until it is and each call that came meanwhile has
+   * had its turn (`#call`). */
+  #skillsUnder = new Map<string, Promise<void>>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
@@ -790,6 +799,7 @@ export class SessionService {
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
     // their sessions' markers, as it finds them then.
     const adoptedHosts: number[] = [];
+    const refreshed: Promise<void>[] = [];
     // Sessions whose claude went with the last node while a Monitor of theirs was kept: woken once the sweep below is
     // done, or it would stop the host each wake starts.
     const lost: string[] = [];
@@ -813,7 +823,7 @@ export class SessionService {
           const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
           if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
           if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated && !service.#gated(row)) {
-            service.#adopt(row, link);
+            refreshed.push(service.#adopt(row, link));
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
             if (host) adoptedHosts.push(host);
@@ -848,7 +858,8 @@ export class SessionService {
     const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known: (ids) => service.store.known(ids) });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
     else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
-    service.storage.setAside();
+    await service.storage.setAside();
+    await Promise.all(refreshed);
     const temp = process.env.TMPDIR;
     if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
       service.storage.claim(temp, "node-temp", `node:${process.pid}`);
@@ -891,7 +902,7 @@ export class SessionService {
   async #housekeep(): Promise<void> {
     const stopping = () => this.#stopping;
     // First what a node before this one had no time to finish: the files may hold a removed secret.
-    if (!this.#claimed) for (const projectId of staleEnvProjects(this.home)) await this.#refreshProjectEnv(projectId);
+    if (!this.#claimed) for (const projectId of staleEnvProjects(this.home)) await (await this.#refreshProjectEnv(projectId)).stopped;
     await this.storage.reconcile(stopping);
     if (!this.#claimed) {
       await this.#claimKept();
@@ -954,7 +965,8 @@ export class SessionService {
     }
   }
 
-  #adopt(row: SessionRow, link: HostLink): void {
+  /** Takes over a session that ran on; done once its `env.sh` is written again. */
+  #adopt(row: SessionRow, link: HostLink): Promise<void> {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
     live.account = planOf(row);
@@ -971,9 +983,7 @@ export class SessionService {
     this.#live.set(id, live);
     // Its `env.sh` is as this node writes it from its next command on: one a node from before agents had homes of their
     // own wrote names the person's (../agent_home.ts).
-    try {
-      this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
-    } catch {}
+    const refreshed = this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
     // A previous run may still be in backoff. It is active in the summary, but it does not own
     // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
     for (const wait of row.local.retryWaits ?? []) {
@@ -982,6 +992,7 @@ export class SessionService {
     }
     void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId, new Set(row.local.stoppedRetryIds));
     this.update(id, () => {});
+    return refreshed;
   }
 
   #settleRestarted(id: string): void {
@@ -1143,7 +1154,7 @@ export class SessionService {
     return this.store.project(projectId)?.workspaceRoot;
   }
 
-  #projectEnv(projectId: string) {
+  #projectEnv(projectId: string): ProjectEnv {
     const entries = projectEntries(this.home, projectId);
     const project: [string, string][] = entries.map(({ name, value }) => [name, value]);
     const secretValues = new Set(entries.filter((entry) => entry.secret).map((entry) => entry.value));
@@ -1197,11 +1208,12 @@ export class SessionService {
 
   /** The home of its own a session's commands run with on this machine (../agent_home.ts), made and linked here;
    * undefined for one in a hosted box, whose home is the box's, and where agents get none (Windows). */
-  #agentHome(row: SessionRow, prepare = true): string | undefined {
+  async #agentHome(row: SessionRow, prepare = true): Promise<string | undefined> {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return undefined;
     const dir = agentHomeDir(this.home, scratchName(scratchOwner(row)));
     if (!prepare) return dir;
-    prepareAgentHome(dir, this.#userHome());
+    await this.storage.left(dir);
+    await prepareAgentHome(dir, this.#userHome());
     this.storage.claim(dir, "home", storageOwner(row));
     return dir;
   }
@@ -1209,52 +1221,61 @@ export class SessionService {
   /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables. A lead
    * whose project kept a HOME of its own still runs its commands there, with what it installed there on the PATH
    * (D234, kept by D310); every other session on this machine runs them in a home of its own, never the person's. */
-  #ownHome(row: SessionRow, prepare = true): string | undefined {
+  async #ownHome(row: SessionRow, prepare = true): Promise<string | undefined> {
     const role = row.local.role ?? "plain";
     const kept = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     if (kept !== undefined) return kept;
-    const home = this.#agentHome(row, prepare);
+    const home = await this.#agentHome(row, prepare);
     return home === undefined ? undefined : agentHomeEnv(home);
   }
 
-  /** Writes again the `env.sh` a session already has, with the bot's variables `env` as they are now. */
-  #refreshEnv(row: SessionRow, env: { project: [string, string][]; secretNames: ReadonlySet<string> }): void {
+  /** Writes a session's `env.sh` with the bot's variables `env`: one after another, so what a start or a change read
+   * first never lands on what a later one wrote. */
+  #writeEnv(row: SessionRow, env: ProjectEnv, prepare = true, again = false): Promise<void> {
     const envFile = join(this.home, "sessions", row.summary.sessionId, "env.sh");
-    if (!existsSync(envFile)) return;
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
-    try {
-      // Project updates also refresh stopped sessions. Claiming their homes again would recreate them
-      // and reset the owner's worktree retention clock. A new host prepares its home at launch.
-      writeSessionEnv(envFile, env.project, orderScript, this.#ownHome(row, this.#live.has(row.summary.sessionId)), env.secretNames);
-    } catch {}
+    return inOrder(`${envFile} vars`, async () => {
+      if (again && !existsSync(envFile)) return;
+      const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
+      await writeSessionEnv(envFile, env.project, orderScript, await this.#ownHome(row, prepare), env.secretNames);
+    });
+  }
+
+  /** Writes again the `env.sh` a session already has, with the bot's variables `env` as they are now. */
+  #refreshEnv(row: SessionRow, env: ProjectEnv): Promise<void> {
+    // Project updates also refresh stopped sessions. Claiming their homes again would recreate them
+    // and reset the owner's worktree retention clock. A new host prepares its home at launch.
+    return this.#writeEnv(row, env, this.#live.has(row.summary.sessionId), true).catch(() => {});
   }
 
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
-   * starting leads and agents pick up added, edited or removed variables on their very next shell command. Done when
-   * the stopped ones have them too. */
-  #refreshProjectEnv(projectId: string): Promise<void> {
+   * starting leads and agents pick up added, edited or removed variables on their very next shell command: done once
+   * those have them, and `stopped` once the stopped ones do too. */
+  async #refreshProjectEnv(projectId: string): Promise<{ stopped: Promise<void> }> {
     const env = this.#projectEnv(projectId);
     const refresh = (row: SessionRow | undefined) => {
       if (row?.summary.projectId !== projectId) return;
       const live = this.#live.get(row.summary.sessionId);
       if (live) live.secrets = this.#secrets(row, env.secrets);
-      this.#refreshEnv(row, env);
+      return this.#refreshEnv(row, env);
     };
     const running = new Set([...this.#live.keys(), ...this.#spawning.keys(), ...this.#launching.keys(), ...this.#settingUp.keys()]);
-    for (const id of running) refresh(this.store.session(id));
+    const refreshed = Promise.all([...running].map((id) => refresh(this.store.session(id))));
     // The stopped ones keep no old value either, but there may be thousands: behind the answer, one at a time.
     const turn = {};
     this.#envRefresh.set(projectId, turn);
     const over = () => this.#stopping || this.#envRefresh.get(projectId) !== turn;
-    return (async () => {
+    const stopped = (async () => {
       for await (const row of this.store.sessions(projectId)) {
         if (over()) return;
         if (running.has(row.summary.sessionId)) continue;
-        refresh(row);
+        await refresh(row);
         await yieldTurn();
       }
+      await refreshed;
       if (!over()) clearEnvStale(this.home, projectId);
     })().catch(console.warn);
+    await refreshed;
+    return { stopped };
   }
 
   /** A welcomed link: the streams go through `send` until the returned function detaches it. The hub hears of nothing
@@ -1473,6 +1494,17 @@ export class SessionService {
       }
     }
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
+    // The agent reads the skills that come with a message, so it is taken once they are there. It is recorded only then:
+    // one a stopping node hasn't recorded, the hub sends the next. Every call for the session keeps its place after it.
+    if (call.op === "send" && c.skills) this.#refreshSkills(c.sessionId, c.skills);
+    const held = call.op === "launch" ? c.workspace.fromSession : c.sessionId;
+    const skillsUnder = this.#skillsUnder.get(held);
+    if (skillsUnder) {
+      // The next one's turn comes once this one is under way, as when each comes in a frame of its own.
+      this.#holdCalls(held, skillsUnder.then(() => new Promise((next) => setImmediate(next))));
+      await skillsUnder;
+      if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    }
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
     switch (call.op) {
       case "project_upsert":
@@ -1488,7 +1520,7 @@ export class SessionService {
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        void this.#refreshProjectEnv(c.projectId);
+        await this.#refreshProjectEnv(c.projectId);
         return { kind: "project_env", secrets };
       }
       case "project_env_copy":
@@ -1500,11 +1532,11 @@ export class SessionService {
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        void this.#refreshProjectEnv(c.to);
+        await this.#refreshProjectEnv(c.to);
         return { kind: "done" };
       case "order_env_drop":
         try {
-          forgetOrderVars(this.home, c.projectId, c.orderId, c.name, c.fingerprint);
+          await forgetOrderVars(this.home, c.projectId, c.orderId, c.name, c.fingerprint);
         } catch (error) {
           throw invalid((error as Error).message);
         }
@@ -1521,7 +1553,6 @@ export class SessionService {
         return this.#launchOnce(c as unknown as SessionLaunch);
       case "send": {
         if (c.mcp) this.#refreshMcp(c.sessionId, c.mcp);
-        if (c.skills) this.#refreshSkills(c.sessionId, c.skills);
         // The hub's word on where its claude starts, if none runs: a live one, or a box still there, stays where it is
         // (and the hub, told so by `places`, counts it there).
         if (c.place !== undefined && this.store.session(c.sessionId) && !this.#live.has(c.sessionId) && !hasBox(c.sessionId))
@@ -1736,7 +1767,7 @@ export class SessionService {
         }
         const cwd = c.cwd ?? sharer?.local.cwd;
         // The agent's server runs as its commands do: in the agent's own home (../agent_home.ts).
-        const serveHome = c.start === true && sharer ? this.#agentHome(sharer) : undefined;
+        const serveHome = c.start === true && sharer ? await this.#agentHome(sharer) : undefined;
         const out = await servePort(join(this.home, "hosts"), {
           thread: c.thread,
           port: c.port,
@@ -1920,7 +1951,7 @@ export class SessionService {
       if (readdirSync(dir).length) throw invalid(`${FOLDER_NOT_EMPTY}${dir}`);
     }
     if (!dryRun) {
-      mkdirSync(dir, { recursive: true });
+      await mkdir(dir, { recursive: true });
       if (gitInit) await worktree.initWithCommit(dir);
     }
     return { kind: "folder", path: dir };
@@ -1965,12 +1996,15 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) return;
     const dir = join(this.home, "sessions", id);
-    try {
-      skills.keepSkills(dir, bundles);
-      skills.prepare(dir, row.local.cwd);
-    } catch (error) {
+    const written = Promise.all([this.#skillsUnder.get(id), skills.keepSkills(dir, bundles), skills.prepare(dir, row.local.cwd)]).then(() => {}, (error) => {
       console.log(`${nowIso()} WARN the session's skills were not refreshed: ${(error as Error).message} {"session":"${id}"}`);
-    }
+    });
+    this.#holdCalls(id, written);
+  }
+
+  #holdCalls(id: string, until: Promise<void>): void {
+    this.#skillsUnder.set(id, until);
+    void until.then(() => void (this.#skillsUnder.get(id) === until && this.#skillsUnder.delete(id)));
   }
 
   #takeOver(owner: string, id: string): void {
@@ -2174,7 +2208,7 @@ export class SessionService {
         console.log(`${nowIso()} INFO recreated a lost worktree to take over {"sessionId":"${id}","from":"${lost.kind}"}`);
         recreatedFrom = lost.kind;
         // Rebuilt, it has none of what setup made there before.
-        setup.record(taken.local.cwd, undefined);
+        await setup.record(taken.local.cwd, undefined);
         prompt = `${worktree.sourceNote(lost, restore)}\n\n${prompt}`;
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
@@ -2202,7 +2236,7 @@ export class SessionService {
       }
     } else if (launch.isolated) {
       cwd = join(this.home, "isolated");
-      mkdirPrivate(cwd);
+      await mkdir(cwd, PRIVATE);
     }
     stages.done("worktree");
     if (turn) {
@@ -2301,7 +2335,7 @@ export class SessionService {
     }
     if (launch.mcpRole && launch.mcp) await this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local, mcp.keepFirst);
     try {
-      skills.keepSkills(dir, launch.skills ?? []);
+      await skills.keepSkills(dir, launch.skills ?? []);
     } catch (error) {
       throw new Refusal("internal", `cannot keep the session's skills: ${(error as Error).message}`);
     }
@@ -2938,7 +2972,7 @@ export class SessionService {
     if (given.start) stages.done("tool options");
     Object.assign(env, Object.fromEntries(given.variables));
     const spec = await this.#spec(row, resume, env);
-    keepSessionVariables(join(this.home, "sessions", id), given.variables);
+    await keepSessionVariables(join(this.home, "sessions", id), given.variables);
     // The agent hears that its worktree was rebuilt before anything else, so it checks what is left; and a claude
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
     const skipped = this.#mcpSkipped.get(id);
@@ -3057,12 +3091,11 @@ export class SessionService {
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
     if (tools) {
       const marks = join(this.home, "sessions", id, TOOLS_FILE);
-      try {
-        if (fresh) writeNow(marks, JSON.stringify(toolMarks(tools)));
-        else rmSync(marks, { force: true });
-      } catch (error) {
+      live.toolMarks = fresh ? toolMarks(tools) : null;
+      const kept = live.toolMarks ? writeFresh(marks, JSON.stringify(live.toolMarks)) : inOrder(marks, () => rm(marks, { force: true }));
+      kept.catch((error) => {
         console.warn(`${nowIso()} WARN the marks of the session's fleetd tools were not kept {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
-      }
+      }).finally(() => delete live.toolMarks);
     }
     stages.end();
     if (ahead && note) {
@@ -3089,13 +3122,17 @@ export class SessionService {
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
     const home = opencodeHome(dir);
+    const stateFile = join(dir, OPENCODE_STATE);
     const { [claude.ORDER_ENV_FILE_ENV]: envFile, ...own } = spec.env;
+    // Only for when OpenCode can't open the conversation it has, as after an update of its own.
+    const history = existsSync(stateFile) ? await this.#conversation(row.summary.sessionId) : undefined;
     const acp = opencodeSpec.spec({
-      ...this.#acpOptions(row, spec, join(dir, OPENCODE_STATE)),
+      ...this.#acpOptions(row, spec, stateFile),
       home,
       connection,
       env: own,
       ...(envFile ? { envFile } : {}),
+      ...(history ? { history } : {}),
     });
     await writeFresh(join(dir, "acp.json"), JSON.stringify(acp));
     return { program, args: opencodeSpec.args(), env: this.#acpEnv(row, opencodeSpec.spawnEnv(own, home), mark) };
@@ -3259,8 +3296,8 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     const home = join(dir, "codex");
-    mkdirPrivate(home);
-    const shellHome = this.#agentHome(row);
+    await mkdir(home, PRIVATE);
+    const shellHome = await this.#agentHome(row);
     const startup = join(dir, ".zshenv");
     await writeFresh(startup, [
       "unset BASH_ENV ZDOTDIR",
@@ -3324,11 +3361,11 @@ exec /bin/sh "$@"
   async #spec(row: SessionRow, resume: boolean, base: Env): Promise<claude.SessionSpec> {
     const id = row.summary.sessionId;
     const sessionsDir = join(this.home, "sessions");
-    mkdirPrivate(sessionsDir);
+    await mkdir(sessionsDir, PRIVATE);
     const ignore = join(sessionsDir, ".ignore");
-    if (!existsSync(ignore)) writeFileSync(ignore, "# fleetd: sessions' files; searches skip them.\n*\n", { mode: 0o600 });
+    if (!existsSync(ignore)) await writeFile(ignore, "# fleetd: sessions' files; searches skip them.\n*\n", { mode: 0o600 });
     const dir = join(sessionsDir, id);
-    mkdirPrivate(dir);
+    await mkdir(dir, PRIVATE);
     const sock = leadSocketPath(this.home);
     const role = row.local.role ?? "plain";
     const env: Env = { ...base };
@@ -3351,11 +3388,11 @@ exec /bin/sh "$@"
     // so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can never hijack the harness's model login.
     // Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)).vars : [];
-    const { project, secretNames } = this.#projectEnv(row.summary.projectId);
+    const projectEnv = this.#projectEnv(row.summary.projectId);
+    const { project } = projectEnv;
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId, readsOnly(row)) : undefined;
     const envFile = join(dir, "env.sh");
-    writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
+    await this.#writeEnv(row, projectEnv);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -3369,7 +3406,7 @@ exec /bin/sh "$@"
     // The configured servers of the session's role, their secrets resolved here, then fleetd's own. The file holds
     // secrets, so it is written as the node's secret files are (0600).
     const kept = mcp.kept(dir);
-    const sessionMcp = mcp.sessionConfig(this.home, kept, fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
+    const sessionMcp = await mcp.sessionConfig(this.home, kept, fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
     const mcpConfig = join(dir, "mcp.json");
     // A server reached by address that doesn't answer from here is left out of this start, rather than claude waiting
     // 30 s on it before its first request, and the agent hears it with its next message (../mcp_reach.ts). Not for a
@@ -3410,7 +3447,7 @@ exec /bin/sh "$@"
       systemPrompt = join(dir, "system-prompt.md");
       await writeFresh(systemPrompt, row.local.systemPrompt);
     }
-    const prepared = skills.prepare(dir, row.local.cwd);
+    const prepared = await skills.prepare(dir, row.local.cwd);
     env[skills.DIR_ENV] = skills.skillsDir(dir);
     const settings = join(dir, "settings.json");
     const helperModel = claude.helperModelOf(row.summary.model);
@@ -3471,7 +3508,8 @@ exec /bin/sh "$@"
       console.warn(`${nowIso()} WARN heavy runs won't take turns: the heavy-run wrapper was not written: ${(error as Error).message}`);
     }
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
-    mkdirPrivate(scratch);
+    await this.storage.left(scratch);
+    await mkdir(scratch, PRIVATE);
     this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
     // The screens' areas: an agent's session gets their tools' variables and skills (Rust's browser SessionHooks).
@@ -4012,7 +4050,7 @@ exec /bin/sh "$@"
     let copy = held ? read() : new Uint8Array();
     let piece = copyPiece(copy, held);
     if (piece.offset === 0 || !(piece.end > piece.offset)) {
-      rmSync(file, { force: true });
+      await rm(file, { force: true });
       if (existsSync(join(home, opencodeSpec.DATABASE))) {
         const made = Bun.spawn([...this.config.fleetd, "opencode-snapshot", "--home", home, "--out", file], { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: process.env });
         const [said, code] = await Promise.all([new Response(made.stderr).text(), made.exited]);
@@ -4022,7 +4060,7 @@ exec /bin/sh "$@"
       copy = read();
       piece = copyPiece(copy, held);
     }
-    if (!piece.more) rmSync(file, { force: true });
+    if (!piece.more) await rm(file, { force: true });
     return { offset: piece.offset, size: copy.length, sha256: piece.sha256, dataB64: Buffer.from(copy.subarray(piece.offset, piece.end)).toString("base64"), more: piece.more };
   }
 
@@ -4159,8 +4197,8 @@ exec /bin/sh "$@"
     const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
     if (!tools && !upgrade) return;
     // None: started by a node from before the marks, with tools unknown, so it starts again once.
-    let started: Record<string, string> | undefined;
-    try {
+    let started = live.toolMarks ?? undefined;
+    if (live.toolMarks === undefined) try {
       started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
     } catch {}
     if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
@@ -4304,7 +4342,7 @@ exec /bin/sh "$@"
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
       if (row.local.branch && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${recreatedBare(!!row.local.setup)}`;
-      setup.record(row.local.cwd, undefined);
+      await setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
     // One made before worktrees were locked is locked now, for the rest of its session.
@@ -4379,7 +4417,8 @@ exec /bin/sh "$@"
     const vars = [...projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n)), ...order];
     for (const [k, v] of vars) if (exportable(k) && !(k in env)) env[k] = v;
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
-    mkdirPrivate(scratch);
+    await this.storage.left(scratch);
+    await mkdir(scratch, PRIVATE);
     this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
     const commands = plan.commands ?? [];
@@ -4414,7 +4453,7 @@ exec /bin/sh "$@"
       bunCopies.addToPath(this.home, env, row.local.cwd);
     }
     // Setup runs where the agent's commands will: in the agent's own home, not the person's (../agent_home.ts).
-    const setupHome = place.kind === "process" ? this.#agentHome(row) : undefined;
+    const setupHome = place.kind === "process" ? await this.#agentHome(row) : undefined;
     if (setupHome !== undefined) intoHome(env, setupHome);
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
@@ -5583,6 +5622,7 @@ exec /bin/sh "$@"
 
   async #close(): Promise<void> {
     this.#masking.stop();
+    await changesMade();
     await this.storage.close();
     await this.store.close();
   }

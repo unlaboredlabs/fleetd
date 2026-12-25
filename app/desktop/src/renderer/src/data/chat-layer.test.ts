@@ -78,9 +78,9 @@ const connected = async (batch?: Batch, initial = [msg(1), msg(2)]) => {
 const items = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
   selectChat(KEY)(layer.store.getState())?.items.map((i) => [i.id, i.state]);
 
-/** The chat's line in the list of bots. */
-const line = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
-  toSidebar(selectShownProjects(layer.store.getState()))?.find((p) => p.key === KEY)?.say.text;
+/** The chat's row in the list of bots, and its line. */
+const row = (layer: Awaited<ReturnType<typeof connected>>["layer"]) => toSidebar(selectShownProjects(layer.store.getState()), { requests: [] })?.find((p) => p.key === KEY);
+const line = (layer: Awaited<ReturnType<typeof connected>>["layer"]) => row(layer)?.say.text;
 
 afterEach(() => vi.useRealTimers());
 
@@ -209,6 +209,20 @@ describe("sending", () => {
     layer.chat.discard(KEY, "c2");
     expect(items(layer)?.some(([id]) => id === "c2")).toBe(false);
     expect(line(layer)).not.toBe("Not sent");
+  });
+
+  it("a change that waits for a person to merge it marks the bot in the list, until it is merged; a question comes first", async () => {
+    const { fake, layer } = await connected();
+    const state = (seq: number, patch: object) => fake.send(chatEvent(seq, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2, ...patch }));
+    state(9, { toMerge: 1 });
+    expect(row(layer)?.want?.word).toBe("merge");
+    expect(line(layer)).toBe("A change to merge");
+    state(10, { toMerge: 2 });
+    expect(line(layer)).toBe("2 changes to merge");
+    state(11, { toMerge: 2, needsYou: true });
+    expect(row(layer)?.want?.word).toBe("reply");
+    state(12, {});
+    expect(row(layer)?.want).toBeUndefined();
   });
 
   const notNow: Answer = { ok: false, error: { code: "failed", message: "This workspace made 1200 requests this minute, its limit.", reason: "not_now" } };

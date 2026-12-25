@@ -94,3 +94,102 @@ fn a_page_beside_any_row_asks_for_no_other() {
     assert_eq!(reads(true, 11..=60), ["after 10"]);
     assert_eq!(reads(false, 450..=499), ["before 500"]);
 }
+
+/// A workspace of the cloud, open on a bot that is blocked: what is asked for once its admin is known.
+#[test]
+fn a_bill_not_paid_offers_billing_and_a_machine_of_ones_own_in_each_workspace() {
+    use link::calls::{self, Ask, admin, settings};
+    use link::json::Json;
+    use link::model::{Bot, Conn, Machine, Turn, Workspace};
+    use rune::{Env, Runtime};
+    let unpaid = r#"{"setUp":true,"providedOn":true,"currency":"eur","plan":null,
+        "credits":{"leftCents":0,"capCents":null,"capSpentCents":0,"expiring":null},"free":null,
+        "usage":{"from":"2026-01-01T00:00:00.000Z","to":"2026-02-01T00:00:00.000Z","seconds":0,"cents":0,"bySize":[]},
+        "held":"credits","notice":null,"canBuy":true,"plans":[],"topUps":[],"rates":[]}"#;
+    let machine = |id: &str, status: &str, runner| Machine { id: id.into(), status: status.into(), runner, ..Machine::default() };
+    let bot = BotId { machine: "cloud".into(), project: "shop".into() };
+    let (link, sent) = channel();
+    let mut rt = Runtime::new(State { link: Some(link), ..State::default() }, crate::view, (1000.0, 700.0), Env::new(false, 1.0));
+    let mut at = 0.0;
+    let mut tell = |rt: &mut Runtime<State>, events: Vec<Event>| {
+        rt.update(|s, _| events.into_iter().for_each(|e| s.apply(e)));
+        for _ in 0..4 {
+            at += 0.25;
+            rt.update_if(|s, tx| crate::poll(s, at, tx));
+            rt.frame(at);
+        }
+        ["blocked.machine", "blocked.billing", "blocked.add"].map(|key| rt.presented(key).is_some())
+    };
+    let asks = || sent.try_iter().filter(|c| matches!(c, Command::Ask(Ask::Admin(admin::Ask::Read(admin::What::Billing))))).count();
+    for workspace in ["one", "two"] {
+        let turn = Turn { blocked: Some("No credits left".into()), ..Turn::default() };
+        let all = [workspace].map(|id| Workspace { id: id.into(), ..Workspace::default() });
+        let mut opened = vec![
+            Event::Workspaces { all: all.into(), current: workspace.into(), me: Default::default() },
+            Event::Bots(vec![Bot { id: bot.clone(), ..Bot::default() }]),
+            Event::Opened(bot.clone()),
+            Event::Conn(Conn::Live { hub: String::new(), protocol: link::PROTOCOL }),
+            Event::Machines(vec![machine("cloud", "degraded", true)]),
+            Event::Turns(vec![(bot.clone(), turn)]),
+        ];
+        // The second says who asks before the window has drawn again.
+        if workspace == "one" {
+            assert_eq!(tell(&mut rt, std::mem::take(&mut opened)), [false; 3]);
+        }
+        let about = settings::About { version: String::new(), admin: true, without: vec!["sandboxes".into()] };
+        opened.push(Event::Heard(calls::Heard::Settings(settings::Heard::About(about))));
+        assert_eq!(tell(&mut rt, opened), [false; 3], "{workspace}");
+        assert_eq!(asks(), 1, "{workspace}: read once it is known who asks");
+        let bill = admin::told(admin::What::Billing, Ok(Json::parse_str(unpaid).unwrap())).unwrap();
+        assert_eq!(tell(&mut rt, vec![Event::Heard(calls::Heard::Admin(bill))]), [false, true, true], "{workspace}");
+    }
+    let own = vec![machine("cloud", "degraded", true), machine("devbox", "online", false)];
+    assert_eq!(tell(&mut rt, vec![Event::Machines(own)]), [false, true, false], "one of their own is there");
+    assert_eq!(asks(), 0);
+    // Their own machine is away too: what the hub says fixes it is the way out, and nothing else.
+    tell(&mut rt, vec![Event::Machines(vec![machine("cloud", "offline", false)])]);
+    let ways = ["blocked.machine", "blocked.billing", "blocked.add", "blocked.connect", "blocked.models"];
+    for (fix, way) in [
+        ("open_machine", "blocked.machine"),
+        ("billing", "blocked.billing"),
+        ("connect_model", "blocked.connect"),
+        ("switch_on_model", "blocked.models"),
+    ] {
+        let turn = Turn { blocked: Some("It can’t start".into()), fix: Some(fix.into()), ..Turn::default() };
+        tell(&mut rt, vec![Event::Turns(vec![(bot.clone(), turn)])]);
+        let shown: Vec<&str> = ways.into_iter().filter(|key| rt.presented(key).is_some()).collect();
+        assert_eq!(shown, [way], "{fix}");
+    }
+}
+
+/// Each bot numbers its own messages, and a workspace its bots.
+#[test]
+fn a_question_hidden_in_one_chat_is_not_in_another() {
+    use link::model::{Author, Bot, Workspace};
+    use rune::{Env, Runtime};
+    let bot = |project: &str| BotId { machine: "devbox".into(), project: project.into() };
+    let mut rt = Runtime::new(State::default(), crate::view, (1000.0, 700.0), Env::new(false, 1.0));
+    let mut at = 0.0;
+    let mut open = |rt: &mut Runtime<State>, workspace: &str, project: &str| {
+        let asks = Message { id: "m12".into(), seq: 12, author: Author::Lead, text: "Ship it?".into(), ..Message::default() };
+        let all = [workspace].map(|id| Workspace { id: id.into(), ..Workspace::default() });
+        let bots = ["shop", "site"].map(|p| Bot { id: bot(p), needs_you: true, ..Bot::default() });
+        rt.update(|s, _| {
+            s.apply(Event::Workspaces { all: all.into(), current: workspace.into(), me: Default::default() });
+            s.apply(Event::Bots(bots.into()));
+            s.apply(Event::Opened(bot(project)));
+            s.apply(Event::Page { bot: bot(project), messages: vec![asks], more: false });
+        });
+        for _ in 0..4 {
+            at += 0.25;
+            rt.frame(at);
+        }
+        rt.presented("waiting.hide").map(|r| r.0)
+    };
+    let [x, y, w, h] = open(&mut rt, "one", "shop").expect("it waits on me");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    assert!(open(&mut rt, "one", "site").is_some());
+    assert!(open(&mut rt, "one", "shop").is_none(), "hidden until there is a new one");
+    assert!(open(&mut rt, "two", "shop").is_some());
+}

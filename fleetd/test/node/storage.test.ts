@@ -871,7 +871,7 @@ test("restart releases the previous node's disposable storage, never a leased fo
   await first.close();
   const next = new Storage(home.dir, ledgerOn(db));
   try {
-    next.setAside();
+    await next.setAside();
     await next.reconcile();
     expect(next.sessions().sort()).toEqual(["held-profile", "worktree"]);
     await expect(next.erase(join(home.dir, "scratch"))).rejects.toThrow("held");
@@ -897,14 +897,14 @@ test("a recording stays through a failed upload; restart finds it without a time
   const dir = join(root, "recording");
   const db = new Database(":memory:");
   const first = new Storage(home.dir, ledgerOn(db));
-  writeMeta(dir, { sessionId: "recording", kind: "browser", threadId: "agent", cwd: root, purpose: "test", startedAt: new Date(0).toISOString(), credentialsFilled: 0 });
+  await writeMeta(dir, { sessionId: "recording", kind: "browser", threadId: "agent", cwd: root, purpose: "test", startedAt: new Date(0).toISOString(), credentialsFilled: 0 });
   writeFileSync(join(dir, "actions.jsonl"), "{}");
-  expect(waitingIn(root, [], 1)).toEqual([]);
+  expect(await waitingIn(root, [], 1)).toEqual([]);
   await first.close();
   const next = new Storage(home.dir, ledgerOn(db));
   try {
-    expect(waitingIn(root, ["recording"], 2)).toEqual([]);
-    expect(waitingIn(root, [], 3)).toEqual([dir]);
+    expect(await waitingIn(root, ["recording"], 2)).toEqual([]);
+    expect(await waitingIn(root, [], 3)).toEqual([dir]);
     await expect(upload(async () => { throw new Error("offline"); }, dir)).rejects.toThrow("offline");
     expect(next.entry(dir)?.kind).toBe("recording");
     await upload(async (_thread, _cwd, _op, args) => ({ bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length }), dir);

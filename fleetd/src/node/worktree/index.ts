@@ -4,8 +4,8 @@
 // off the event loop: a worktree add that takes a minute under load never stalls the node's link or its sessions.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { inTurn } from "../util.ts";
@@ -225,7 +225,7 @@ export const ensure = (root: string, path: string, branch: string, start: string
     if (on === branch) return lock(root, path);
     if (on !== undefined) throw new GitError(`${path} is already a worktree on ${on ?? "a detached HEAD"}, not ${branch}`);
     if (existsSync(path)) throw new GitError(`${path} exists and is not a worktree of ${root}`);
-    mkdirSync(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
     if (await branchExists(root, branch)) await git(root, ["worktree", "add", path, branch]);
     else await git(root, ["worktree", "add", "--no-track", "-b", branch, path, start]);
     await lock(root, path);
@@ -240,7 +240,7 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     if (on === null) await git(root, [...REMOVE, path]);
     else if (on !== undefined) throw new GitError(`${path} is already a worktree on ${on}, not detached`);
     if (existsSync(path)) throw new GitError(`${path} exists and is not a worktree of ${root}`);
-    mkdirSync(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
     await git(root, ["worktree", "add", "--detach", path, start]);
     await lock(root, path);
     await shareCheckout(path, join(dirname(path), ".template"), git);
@@ -342,7 +342,7 @@ async function bundleTip(home: string, path: string, owner: string, head: string
   const root = join(dirname(home), "archive");
   const leaf = join(root, basename(path));
   for (const dir of [root, leaf]) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    await mkdir(dir, { recursive: true, mode: 0o700 });
     if (!entry(dir)?.isDirectory()) throw new GitError(`Not an archive directory: ${dir}`);
   }
   const saved = await mkdtemp(join(leaf, "tip-"));

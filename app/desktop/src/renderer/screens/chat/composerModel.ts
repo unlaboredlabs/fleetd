@@ -44,10 +44,10 @@ export const recallsOn = (e: KeyLike & { readonly metaKey: boolean; readonly ctr
 /** chat_send's limit on a message's text (ChatSendInput.text, JSON string length); more goes in as a file. */
 export const MAX_CHARS = CHAT_TEXT_MAX;
 
-/** The trimmed text, or why it can't be sent. "1 go" and "nvm" are messages like any other; files need a word. */
+/** The trimmed text, or why it can't be sent. "1 go" and "nvm" are messages like any other, and so are files alone. */
 export function checkMessage(text: string, attachments: number): { ok: true; text: string } | { ok: false; reason: string } {
   const t = text.trim();
-  if (t === "") return { ok: false, reason: attachments > 0 ? "Add a few words about the files." : "" };
+  if (t === "" && attachments === 0) return { ok: false, reason: "" };
   if (t.length > MAX_CHARS) return { ok: false, reason: `A message is at most ${MAX_CHARS.toLocaleString("en-US")} characters; this is ${t.length.toLocaleString("en-US")}. Attach the rest as a file.` };
   return { ok: true, text: t };
 }

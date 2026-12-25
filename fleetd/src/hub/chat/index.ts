@@ -30,6 +30,7 @@ import { leadWakes } from "../api/leads.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
@@ -163,6 +164,16 @@ const VERSIONS = `CREATE TEMP TABLE IF NOT EXISTS chat_versions (machine_id TEXT
     INSERT OR REPLACE INTO chat_versions VALUES (NEW.machine_id, NEW.project_id, random()); END;
   CREATE TEMP TRIGGER IF NOT EXISTS chat_versions_delete AFTER DELETE ON main.chat_messages BEGIN
     INSERT OR REPLACE INTO chat_versions VALUES (OLD.machine_id, OLD.project_id, random()); END;`;
+
+/** What every project's state reads from the hub's own tables, read once for all of them (`stateBatch`). */
+type StateBatch = {
+  orderWaits: Map<string, string>;
+  versions?: Map<string, number>;
+  onHub: Set<string>;
+  nudges: Map<string, ChatMessage[]>;
+  /** Changes a person can merge now (train/records.ts). */
+  toMerge: Map<string, number>;
+};
 
 /** What a project's chat state takes from its messages, kept until they change (`Chat.state`). */
 type StateParts = {
@@ -1187,7 +1198,7 @@ export class Chat {
   }
 
   /** Preloads the per-hub tables `state()` reads across every project so `states()` runs O(1) queries. */
-  stateBatch(): { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> } {
+  stateBatch(): StateBatch {
     const orderWaits = new Map<string, string>();
     for (const row of this.hub.db.all<{ m: string; p: string; reason: string }>(
       "SELECT machine_id AS m, project_id AS p, payer_turn AS reason FROM workstreams WHERE state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n",
@@ -1221,7 +1232,7 @@ export class Chat {
       if (list) list.push(m);
       else nudges.set(k, [m]);
     }
-    return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges };
+    return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges, toMerge: new ChangeRecords(this.db).toMerge() };
   }
 
   /** What a project's state takes from its messages alone, read again only when they changed (`version`). */
@@ -1292,7 +1303,7 @@ export class Chat {
     leadWorking: boolean,
     leadAsleep = false,
     leadIdleAt?: string,
-    batch?: { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> },
+    batch?: StateBatch,
   ): ProjectChatState {
     const k = key(r);
     const orderWait = batch
@@ -1307,6 +1318,7 @@ export class Chat {
     const { last, openItems } = parts;
     const waits = waitsFor(parts.waiting, isOnHub);
     const nudges = this.nudgesListed(r, batch ? (batch.nudges.get(k) ?? []) : undefined);
+    const toMerge = (batch?.toMerge ?? new ChangeRecords(this.db).toMerge()).get(k);
     const status = statusShown(this.statusOf(r), parts.humanMs);
     this.loadWaitEnded(r);
     const waitEnded = this.waitEnded.get(k) ?? undefined;
@@ -1330,6 +1342,7 @@ export class Chat {
       ...(last ? { lastMessageAt: last.createdAt } : {}),
       ...(openItems.length > 0 ? { openItems } : {}),
       ...(nudges.length > 0 ? { nudges } : {}),
+      ...(toMerge !== undefined ? { toMerge } : {}),
       ...(status ? { status: { line: status.line, at: isoMs(status.atMs) } } : {}),
       ...(waitEnded !== undefined ? { waitEndedAt: isoMs(waitEnded) } : {}),
       ...(waitEndedNotice !== undefined ? { waitEndedNotice } : {}),
@@ -1571,6 +1584,7 @@ export class Chat {
       state.orderWait ?? null,
       (state.openItems ?? []).map((i) => i.messageId),
       (state.nudges ?? []).map((n) => n.messageId),
+      state.toMerge ?? 0,
       state.status?.line ?? null,
       state.waitEndedAt ?? null,
       state.waitEndedNotice?.at ?? null,

@@ -44,8 +44,8 @@ function relay(answer: (call: Json) => Promise<Json>) {
 const call = (name: string, args: Json) => ({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } });
 const textOf = (m: Json) => ((m.result as Json).content as { text: string }[])[0]!.text;
 
-test("a session reaches Google through the relay alone, with no address or header of its own", () => {
-  const config = sessionConfig(home.dir, kept(dir), undefined, "th-1", relayServer(["/opt/fleetd"], "/n/node.sock", "th-1"));
+test("a session reaches Google through the relay alone, with no address or header of its own", async () => {
+  const config = await sessionConfig(home.dir, kept(dir), undefined, "th-1", relayServer(["/opt/fleetd"], "/n/node.sock", "th-1"));
   expect(JSON.parse(config.json).mcpServers).toEqual({
     google: { type: "stdio", command: "/opt/fleetd", args: ["mcp-relay", "--server", "google"], env: { FLEETD_NODE_SOCK: "/n/node.sock", FLEETD_THREAD_ID: "th-1" } },
   });

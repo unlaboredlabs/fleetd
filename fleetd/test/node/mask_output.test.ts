@@ -118,7 +118,7 @@ test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conver
 test("Claude's relay masks a late order delivery even when it started with no secrets", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fleetd-claude-mask-"));
   const file = join(dir, "env.sh");
-  writeSessionEnv(file, [], orderEnvFile(dir, "p1", "W7"));
+  await writeSessionEnv(file, [], orderEnvFile(dir, "p1", "W7"));
   const upstream = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
@@ -132,7 +132,7 @@ test("Claude's relay masks a late order delivery even when it started with no se
     const body = JSON.stringify({ text: "devbox-fixture-only" });
     const post = () => fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body });
     expect((await post()).status).toBe(400);
-    deliverOrderVar(dir, "p1", "W7", "DEVBOX_LATE_VAR", Buffer.from("devbox-fixture-only"));
+    await deliverOrderVar(dir, "p1", "W7", "DEVBOX_LATE_VAR", Buffer.from("devbox-fixture-only"));
     expect((await post()).status).toBe(204);
   } finally {
     relay?.stop();

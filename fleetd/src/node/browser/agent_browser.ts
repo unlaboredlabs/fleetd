@@ -3,9 +3,10 @@
 // own, and agent-browser's skill as a plugin. The broker hands these to the node core's launch of the agent's claude
 // (`node.area("launch")`, Rust's `SessionHooks::env` and `plugin_dirs`). The node installs the pinned release from npm
 // where it is missing (`install`).
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { writeWrapper } from "../build_slots.ts";
+import { writeInto } from "../secrets/files.ts";
 import { pluginFiles } from "./agent_browser_plugin.ts";
 import { policy, sessionEnv, sessionLauncher, VERSION } from "./agent_browser_policy.ts";
 import { npmEnv } from "./npm.ts";
@@ -94,16 +95,10 @@ function makePlugin(skill: string, plugin: string): void {
 /** Where a session's policy file is. */
 export const policyPath = (home: string, thread: string) => join(home, "sessions", thread, "agent-browser-policy.json");
 
-export const writePolicy = (home: string, thread: string, credentials: boolean): void => writePolicyText(home, thread, policy(credentials));
+export const writePolicy = (home: string, thread: string, credentials: boolean): Promise<void> => writePolicyText(home, thread, policy(credentials));
 
 /** Writes a session's policy file with `text` (`policy`'s). */
-export function writePolicyText(home: string, thread: string, text: string): void {
-  const path = policyPath(home, thread);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const next = `${path}.next`;
-  writeFileSync(next, text, { mode: 0o600 });
-  renameSync(next, path);
-}
+export const writePolicyText = (home: string, thread: string, text: string): Promise<void> => writeInto(policyPath(home, thread), text);
 
 /** A session's claude's environment for its browser: agent-browser first on PATH, at the session's proxy. */
 export function env(home: string, thread: string, cdp: string, path: string | undefined): [string, string][] {

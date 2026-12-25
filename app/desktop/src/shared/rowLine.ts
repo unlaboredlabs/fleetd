@@ -10,9 +10,9 @@ import { WAITS_FOR_COMPUTER, type LeadStart } from "./wake";
 
 /** What waits on you in a chat, the most pressing first: its kind, how many, and the first one's words. */
 export interface Waiting {
-  /** Something to approve (a command, a new bot), a secret to enter, a sign-in to fill, a reply, a block outside the work, or something the
-   * open requests haven't said yet. */
-  readonly kind: "approve" | "secret" | "signIn" | "reply" | "blocked" | "unknown";
+  /** Something to approve (a command, a new bot), a secret to enter, a sign-in to fill, a reply, a change a person merges, a block outside
+   * the work, or something the open requests haven't said yet. */
+  readonly kind: "approve" | "secret" | "signIn" | "reply" | "merge" | "blocked" | "unknown";
   readonly count: number;
   /** The first one's words: what the request is about (requestWhat), or why it is blocked. */
   readonly what?: string | undefined;
@@ -77,6 +77,8 @@ export const waitingLine = (w: Waiting, status: string | undefined): RowLine => 
       return { lead: many ? `${n} sign-ins:` : "Sign in:", text: what, tone: "want" };
     case "blocked":
       return what === undefined ? { text: "Blocked", tone: "want" } : { lead: "Blocked:", text: what, tone: "want" };
+    case "merge":
+      return { text: many ? `${n} changes to merge` : "A change to merge", tone: "want" };
     case "reply":
       return { text: status ?? "Waiting for your reply", tone: "want" };
     case "unknown":

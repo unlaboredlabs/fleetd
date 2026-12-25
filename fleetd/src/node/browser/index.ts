@@ -212,7 +212,7 @@ export class Broker extends BrowserBroker {
     const now = JSON.stringify(health);
     if (now === this.written) return;
     this.written = now;
-    writeHealth(this.home, health);
+    void writeHealth(this.home, health);
   }
 
   private setInstall(install: Install): void {
@@ -365,9 +365,14 @@ export class Broker extends BrowserBroker {
 
   /** Keeps the snapshot of the agent session's held browser session beside its Chrome, sealed to this node's box key,
    * for the next node. */
-  keepHeld(thread: string): void {
+  async keepHeld(thread: string): Promise<void> {
     const snapshot = this.held(thread);
-    if (snapshot) keepSnapshot(snapshot.handle.dir, this.boxKey().seal(new TextEncoder().encode(JSON.stringify(snapshot))));
+    if (!snapshot) return;
+    try {
+      await keepSnapshot(snapshot.handle.dir, this.boxKey().seal(new TextEncoder().encode(JSON.stringify(snapshot))));
+    } catch (e) {
+      console.warn(`${new Date().toISOString()} WARN a browser session wasn't kept for the next node {"error":${JSON.stringify((e as Error).message)}}`);
+    }
   }
 
   /** The snapshot of the agent session's browser session, if its Chrome is held past the node. */
@@ -420,7 +425,7 @@ export class Broker extends BrowserBroker {
     clearTimeout(this.again);
     for (const thread of [...this.sessions.keys()]) {
       if (!this.held(thread)) continue;
-      this.keepHeld(thread);
+      await this.keepHeld(thread);
       this.keep(thread);
     }
     await super.shutdown();
@@ -447,14 +452,14 @@ function nodeHost(node: Node, broker: () => Broker): BrokerHost {
     ),
     // The box got the node's files as they were at its launch, before this.
     policy: async (thread, text) => {
-      writePolicyText(home, thread, text);
+      await writePolicyText(home, thread, text);
       const boxed = broker().boxed?.(thread);
       if (boxed && boxed !== "starting") await boxed.box.write(policyPath(home, thread), new TextEncoder().encode(text), 0o600);
     },
     proxy: (sessions) => Proxy.start(home, sessions),
     vaultFor: vaultFor(home),
     // What a held session's snapshot holds changed: kept again, so even a node that dies takes it over at its start.
-    changed: (thread) => broker().keepHeld(thread),
+    changed: (thread) => void broker().keepHeld(thread),
     // The recording is in this machine's folder, whatever comes of the session's box; one a stop cuts short is ended and
     // sent by the next node's sweep.
     answersEarly: true,

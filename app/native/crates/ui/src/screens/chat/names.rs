@@ -4,10 +4,10 @@
 use std::ops::Range;
 
 use link::calls::names::{Ask, Heard, One, Skill};
-use link::model::{BotId, Mention, Named};
+use link::model::{BotId, Chip, Mention, Named};
 use rune::{Align, Cx, El, Key, KeyEvent, PillStyle, PointerPress, Side, TextEdit, Tx, col, el, row, text};
 
-use super::{bubble, composer};
+use super::{bubble, composer, slash};
 use crate::State;
 use crate::kit;
 use crate::theme::{self, Theme, Weight, radius};
@@ -292,15 +292,17 @@ fn starts(words: &str, name: &str) -> Option<usize> {
     (!next.is_alphanumeric() && next != '_').then_some(end)
 }
 
-/// The words to write on, with whom they name in one piece each.
-pub(super) fn edit(words: &str, all: &[Mention]) -> TextEdit {
-    let mut out = TextEdit::new(words);
-    let found = runs(words, all);
-    if !found.is_empty() {
-        let marks = found.into_iter().map(|(at, i)| rune::MarkRange::new(at, rune::Mark::Pill(id(&all[i].who))));
-        out = TextEdit::from_parts(words, marks.collect(), Vec::new());
-        out.set_caret(words.len());
+/// The words to write on, with whom they name and the models they pick in one piece each.
+pub(super) fn edit(words: &str, all: &[Mention], chips: &[Chip]) -> TextEdit {
+    let named = runs(words, all).into_iter().map(|(at, i)| (at, id(&all[i].who)));
+    let mut found: Vec<_> = slash::marks(words, chips).chain(named).collect();
+    if found.is_empty() {
+        return TextEdit::new(words);
     }
+    found.sort_by_key(|(at, _)| at.start);
+    let marks = found.into_iter().map(|(at, id)| rune::MarkRange::new(at, rune::Mark::Pill(id)));
+    let mut out = TextEdit::from_parts(words, marks.collect(), Vec::new());
+    out.set_caret(words.len());
     out
 }
 
@@ -329,6 +331,46 @@ pub(super) fn tell(s: &State, field: El) -> El {
     }
 }
 
+/// A list that stands over the box, and a line in it.
+pub(super) fn frame(t: &Theme, key: &'static str, label: &'static str, wide: f32, high: f32) -> El {
+    col()
+        .key(key)
+        .role("listbox")
+        .label(label)
+        .w(wide)
+        .max_h(high)
+        .scroll(rune::ScrollSpec::default())
+        .padding(4.0)
+        .radius(radius::ROW)
+        .fill(t.raised)
+}
+
+pub(super) fn line(
+    t: &Theme,
+    key: String,
+    picked: bool,
+    point: impl Fn(&mut State) + 'static,
+    pick: impl Fn(&mut State) + 'static,
+) -> El {
+    let line = row()
+        .key(key)
+        .role("option")
+        .a11y_selected(picked)
+        .w_full()
+        .gap(8.0)
+        .radius(radius::SM)
+        .tab_index(-1)
+        .preserve_focus_on_press(true)
+        .on_pointer_move(move |s: &mut State, _: PointerPress| point(s))
+        .on_press(move |s: &mut State, _: &mut Tx| pick(s));
+    if picked { line.fill(t.selected) } else { line }
+}
+
+/// Between two groups of a list.
+pub(super) fn rule(t: &Theme) -> El {
+    el().w_full().h(1.0).fill(t.hairline).mt(4.0)
+}
+
 /// The list over the box.
 pub(super) fn list(s: &State, cx: &mut Cx<State>, l: &super::Look, wide: f32) -> Option<El> {
     let t = l.t;
@@ -336,34 +378,14 @@ pub(super) fn list(s: &State, cx: &mut Cx<State>, l: &super::Look, wide: f32) ->
     let names = &s.screens.chat.names;
     let picked = names.picked.min(all.len() - 1);
     let whom = word.sign == '@';
-    let mut out = col()
-        .key(LIST)
-        .role("listbox")
-        .label(if whom { "Mention a bot or teammate" } else { "Skills" })
-        .w(if whom { (wide - 16.0).min(260.0) } else { wide - 16.0 })
-        .max_h(if whom { 248.0 } else { 240.0 })
-        .scroll(rune::ScrollSpec::default())
-        .padding(4.0)
-        .radius(radius::ROW)
-        .fill(t.raised);
+    let mut out = match whom {
+        true => frame(t, LIST, "Mention a bot or teammate", (wide - 16.0).min(260.0), 248.0),
+        false => frame(t, LIST, "Skills", wide - 16.0, 240.0),
+    };
     let mut before = None;
     for (n, i) in all.iter().enumerate() {
-        let line = row()
-            .key(row_key(n))
-            .role("option")
-            .a11y_selected(n == picked)
-            .w_full()
-            .gap(8.0)
-            .radius(radius::SM)
-            .tab_index(-1)
-            .preserve_focus_on_press(true)
-            .on_pointer_move(move |s: &mut State, _: PointerPress| {
-                if s.screens.chat.names.picked != n {
-                    s.screens.chat.names.picked = n;
-                }
-            })
-            .on_press(move |s: &mut State, _: &mut Tx| pick(s, n));
-        let line = if n == picked { line.fill(t.selected) } else { line };
+        let point = move |s: &mut State| s.screens.chat.names.picked = n;
+        let line = line(t, row_key(n), n == picked, point, move |s: &mut State| pick(s, n));
         if whom {
             let one = &names.people[*i];
             let bot = is_bot(one);
@@ -371,7 +393,7 @@ pub(super) fn list(s: &State, cx: &mut Cx<State>, l: &super::Look, wide: f32) ->
                 let head = text(if bot { "Bots" } else { "People" });
                 let head = head.font(theme::xs().medium()).color(t.quiet);
                 let head = row().w_full().px(8.0).pt(4.0).pb(2.0).child(head);
-                let gap = before.is_some().then(|| el().w_full().h(1.0).fill(t.hairline).mt(4.0).mb(4.0));
+                let gap = before.is_some().then(|| rule(t).mb(4.0));
                 out = out.children(gap).child(head);
                 before = Some(bot);
             }
@@ -421,7 +443,7 @@ mod tests {
     #[test]
     fn a_word_at_the_caret_asks_for_a_name() {
         let at = |words: &str| {
-            let edit = edit(words, &[one("Ada", false).is]);
+            let edit = edit(words, &[one("Ada", false).is], &[]);
             word(&edit).map(|w| (w.sign, w.typed.to_string()))
         };
         assert_eq!(at("ask @web si"), Some(('@', "web si".into())));
@@ -446,6 +468,6 @@ mod tests {
         let words = "@ada lovelace, @Adam and x@Ada; (@ÜNAL)";
         let found: Vec<_> = runs(words, &all).into_iter().map(|(r, i)| (&words[r], i)).collect();
         assert_eq!(found, [("@ada lovelace", 1), ("@ÜNAL", 2)]);
-        assert_eq!(mentions(&edit("@Ada and @Ada", &all)), [all[0].clone()]);
+        assert_eq!(mentions(&edit("@Ada and @Ada", &all, &[])), [all[0].clone()]);
     }
 }

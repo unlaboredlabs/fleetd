@@ -9539,6 +9539,11 @@ export type ProjectChatState = {
    */
   status?: ChatStatusLine;
   /**
+   * How many of the project's changes are reviewed, green and wait for a person to merge them. Absent: none, or an older
+   * hub.
+   */
+  toMerge?: number;
+  /**
    * When the wait on the person's newest message ended without a lead reply (Stop, a failed turn, or a quiet turn that
    * didn't answer). Absent when none ended a wait.
    */

@@ -202,7 +202,11 @@ pub fn main() -> Res<()> {
             out.push(w.open(pid, press, name)?);
         } else if let Some(part) = part.strip_prefix("beside:") {
             let (at, name) = part.split_once(':').ok_or("beside:<x>,<y>:<name>")?;
-            out.push(w.beside(pid, at, name)?);
+            let (name, moves) = match name.split_once(':') {
+                Some((name, moves)) => (name, moves.parse()?),
+                None => (name, MOVES),
+            };
+            out.push(w.beside(pid, at, name, moves)?);
         } else if let Some(part) = part.strip_prefix("turn:") {
             let (name, each) = part.split_once(':').unwrap_or((part, "30"));
             let each: usize = each.parse()?;
@@ -267,11 +271,21 @@ pub fn main() -> Res<()> {
         ));
     }
     if let Some(part) = parts.iter().find_map(|p| p.strip_prefix("search:")) {
-        let (letter, words) = part.split_once(':').ok_or("search:<letter>:<words>")?;
-        let letter = *letter.as_bytes().first().ok_or("search:<letter>:<words>")?;
-        let (open, first, stand) = w.search(letter, words.as_bytes())?;
+        const HOW: &str = "search:<letter>:<words>:<x>,<y>,<w>,<h>";
+        let [letter, words, area] = part.split(':').collect::<Vec<_>>()[..] else {
+            return Err(HOW.into());
+        };
+        let letter = *letter.as_bytes().first().ok_or(HOW)?;
+        let area: Vec<u16> = area.split(',').map(str::parse).collect::<Result<_, _>>()?;
+        let [x, y, wide, high] = area[..] else {
+            return Err(HOW.into());
+        };
+        let area = Area(x as i16, y as i16, wide, high);
+        let (shows, open, first, stand) = w
+            .search(letter, words.as_bytes(), area)
+            .inspect_err(|_| drop(w.shot()))?;
         out.push(format!(
-            "\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
+            "\"showsMs\":{shows:.1},\"openMs\":{open:.1},\"typedP50Ms\":{:.1},\"typedP95Ms\":{:.1},\"foundP50Ms\":{:.1},\"foundP95Ms\":{:.1},\"foundMaxMs\":{:.1}",
             at(&first, 0.5),
             at(&first, 0.95),
             at(&stand, 0.5),
@@ -328,12 +342,7 @@ pub fn main() -> Res<()> {
         let drawn = w.pictures(took, |_, _| Ok(()))?;
         out.push(frames(name, &drawn, took, cpu_ms(pid)? - before));
     }
-    if let Some(file) = std::env::var_os("BENCH_SHOT") {
-        let whole = w.picture(Area(0, 0, w.size.0, w.size.1))?;
-        let mut ppm = format!("P6 {} {} 255\n", w.size.0, w.size.1).into_bytes();
-        ppm.extend(pixels(&whole).flat_map(|p| [p[2], p[1], p[0]]));
-        fs::write(file, ppm)?;
-    }
+    w.shot()?;
     println!("{{{}}}", out.join(","));
     Ok(())
 }
@@ -342,6 +351,17 @@ pub fn main() -> Res<()> {
 const MOVES: usize = 1500;
 
 impl Win {
+    /// Keeps the window's picture where `BENCH_SHOT` says.
+    fn shot(&self) -> Res<()> {
+        let Some(file) = std::env::var_os("BENCH_SHOT") else {
+            return Ok(());
+        };
+        let (w, h) = self.size;
+        let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+        ppm.extend(pixels(&self.picture(Area(0, 0, w, h))?).flat_map(|p| [p[2], p[1], p[0]]));
+        Ok(fs::write(file, ppm)?)
+    }
+
     /// Right of the list and above the box to write in, in both apps.
     fn chat(&self) -> Area {
         let (w, h) = self.size;
@@ -422,20 +442,19 @@ impl Win {
         })
     }
 
-    /// Presses a key and, for as long, notes when the window's picture first changed and when it last did: a caret
-    /// that blinks is no change.
-    fn follow(&self, key: u8, long: Duration) -> Res<(Option<f64>, f64)> {
+    /// Presses a key and, for as long, notes when the picture there first changed and when it last did: a caret that
+    /// blinks is no change, and what moves elsewhere in the window isn't seen.
+    fn follow(&self, key: u8, there: Area, long: Duration) -> Res<(Option<f64>, f64)> {
         while self.changed(Duration::ZERO)? {}
-        let whole = Area(0, 0, self.size.0, self.size.1);
-        let mut before = self.picture(whole)?;
+        let mut before = self.picture(there)?;
         let from = Instant::now();
         self.press(2, 3, key)?;
         let (mut first, mut last) = (None, 0.0);
         while from.elapsed() < long {
             if self.changed(Duration::from_millis(1))? {
                 let now = ms(from.elapsed());
-                let picture = self.picture(whole)?;
-                if columns(&before, &picture, self.size.0 as usize) >= 5 {
+                let picture = self.picture(there)?;
+                if columns(&before, &picture, there.2 as usize) >= 5 {
                     first = first.or(Some(now));
                     last = now;
                     before = picture;
@@ -446,28 +465,30 @@ impl Win {
     }
 
     /// Opens a search with Ctrl and this letter, and types the words with 400 ms after each letter, four times over:
-    /// how long until it is open, and from each press to its letter and to the last change of what was found.
-    fn search(&self, open: u8, words: &[u8]) -> Res<(f64, Vec<f64>, Vec<f64>)> {
+    /// how long until it shows and until it stands, and from each press to its letter and to the last change of what was found.
+    fn search(&self, open: u8, words: &[u8], area: Area) -> Res<(f64, f64, Vec<f64>, Vec<f64>)> {
         const ESCAPE: u32 = 0xff1b;
         self.x
             .set_input_focus(InputFocus::PARENT, self.id, x11rb::CURRENT_TIME)?;
         let key = self.keyboard()?;
         let code = |sym: u32| key(sym).ok_or("no such key");
-        let (mut opened, mut first, mut stand) = (Vec::new(), Vec::new(), Vec::new());
+        let [mut shows, mut opened, mut first, mut stand] = [const { Vec::new() }; 4];
         for round in 0..5 {
             self.x
                 .xtest_fake_input(2, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
-            let open = self.follow(code(u32::from(open))?, Duration::from_secs(1))?;
+            let open = self.follow(code(u32::from(open))?, area, Duration::from_secs(1))?;
             self.x
                 .xtest_fake_input(3, code(CONTROL)?, 0, self.root, 0, 0, 0)?;
             self.x.flush()?;
+            shows.push(open.0.ok_or("the search never showed")?);
             opened.push(open.1);
             for letter in words {
                 let (at, last) =
-                    self.follow(code(u32::from(*letter))?, Duration::from_millis(400))?;
+                    self.follow(code(u32::from(*letter))?, area, Duration::from_millis(400))?;
                 // The first round warms it up.
                 if round > 0 {
-                    first.push(at.ok_or("a letter never showed")?);
+                    first
+                        .push(at.ok_or("a letter never showed: is the word free of narrow ones?")?);
                     stand.push(last);
                 }
             }
@@ -478,28 +499,28 @@ impl Win {
                 sleep(Duration::from_millis(400));
             }
         }
-        for all in [&mut opened, &mut first, &mut stand] {
+        for all in [&mut shows, &mut opened, &mut first, &mut stand] {
             all.sort_by(f64::total_cmp);
         }
-        Ok((at(&opened, 0.5), first, stand))
+        Ok((at(&shows, 0.5), at(&opened, 0.5), first, stand))
     }
 
-    /// Presses `<x>,<y>` or `ctrl+<letter>`, and says when something moved and when the page stood as it stays: ms from
+    /// Presses `<x>,<y>`, `ctrl+<letter>` or a letter alone, and says when something moved and when the page stood as it stays: ms from
     /// the press, the processor time until then, and the pictures on the way.
     fn open(&self, pid: u32, press: &str, name: &str) -> Res<String> {
         let page = self.chat();
-        let letter = press.strip_prefix("ctrl+").and_then(|k| k.bytes().next());
-        let codes = match letter {
-            Some(letter) => {
-                self.focus()?;
-                let key = self.keyboard()?;
-                let ctrl = key(CONTROL).ok_or("no Ctrl key")?;
-                Some((ctrl, key(u32::from(letter)).ok_or("no such key")?))
-            }
-            None => {
-                self.point(spot(press)?)?;
-                None
-            }
+        let codes = if press.contains(',') {
+            self.point(spot(press)?)?;
+            None
+        } else {
+            self.focus()?;
+            let key = self.keyboard()?;
+            let letter = press.bytes().last().ok_or("no such key")?;
+            let ctrl = match press.starts_with("ctrl+") {
+                true => Some(key(CONTROL).ok_or("no Ctrl key")?),
+                false => None,
+            };
+            Some((ctrl, key(u32::from(letter)).ok_or("no such key")?))
         };
         // The list's own signs may move all the time, so only the page has to stand still.
         let mut last = self.picture(page)?;
@@ -513,9 +534,13 @@ impl Win {
         while self.changed(Duration::ZERO)? {}
         let (from, before) = (Instant::now(), cpu_ms(pid)?);
         if let Some((ctrl, key)) = codes {
-            self.x.xtest_fake_input(2, ctrl, 0, self.root, 0, 0, 0)?;
+            if let Some(ctrl) = ctrl {
+                self.x.xtest_fake_input(2, ctrl, 0, self.root, 0, 0, 0)?;
+            }
             self.press(2, 3, key)?;
-            self.x.xtest_fake_input(3, ctrl, 0, self.root, 0, 0, 0)?;
+            if let Some(ctrl) = ctrl {
+                self.x.xtest_fake_input(3, ctrl, 0, self.root, 0, 0, 0)?;
+            }
             self.x.flush()?;
         } else {
             self.press(4, 5, 1)?;
@@ -547,7 +572,7 @@ impl Win {
 
     /// Presses a spot beside the chat, where the signs of agents at work never stand still: ms until the whole window
     /// shows what it settles on, but for such signs, and the processor time of that and the seconds after it.
-    fn beside(&self, pid: u32, press: &str, name: &str) -> Res<String> {
+    fn beside(&self, pid: u32, press: &str, name: &str, moves: usize) -> Res<String> {
         self.point(spot(press)?)?;
         let whole = Area(0, 0, self.size.0, self.size.1);
         let from = Instant::now();
@@ -563,7 +588,7 @@ impl Win {
                 continue;
             }
             let (at, picture) = (ms(from.elapsed()), self.picture(whole)?);
-            if differ(&seen[seen.len() - 1].1, &picture) > MOVES {
+            if differ(&seen[seen.len() - 1].1, &picture) > moves {
                 seen.push((at, picture));
                 last = Instant::now();
                 // Only the first and the latest are looked at again.
@@ -573,7 +598,7 @@ impl Win {
             }
         }
         let end = seen[seen.len() - 1].1.clone();
-        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= MOVES);
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= moves);
         Ok(format!(
             "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
             shown.map_or(0.0, |(at, _)| *at),

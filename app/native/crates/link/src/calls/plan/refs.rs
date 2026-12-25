@@ -54,6 +54,11 @@ impl Kind {
     pub fn named(self) -> bool {
         matches!(self, Kind::Agent | Kind::Order)
     }
+
+    /// Whether it is ours only when the bot has it: "D1" is as often a database and "F12" a key.
+    pub fn owned(self) -> bool {
+        matches!(self, Kind::Decision | Kind::File)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +122,14 @@ pub fn named(text: &str, name: impl Fn(&str) -> Option<String>) -> String {
 pub fn asks(text: &str) -> impl Iterator<Item = &str> {
     split(text).into_iter().filter_map(|part| match part {
         Part::Id(kind, id) if kind.named() => Some(id),
+        _ => None,
+    })
+}
+
+/// The ids in `text` that are ours only if the bot has them.
+pub fn owns(text: &str) -> impl Iterator<Item = &str> {
+    split(text).into_iter().filter_map(|part| match part {
+        Part::Id(kind, id) if kind.owned() => Some(id),
         _ => None,
     })
 }
@@ -295,5 +308,6 @@ mod tests {
             "Fix the login waits on T13 and D4"
         );
         assert_eq!(asks("T12, D4, W3").collect::<Vec<_>>(), ["T12", "W3"]);
+        assert_eq!(owns("T12, D4, F3").collect::<Vec<_>>(), ["D4", "F3"]);
     }
 }

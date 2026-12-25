@@ -3,12 +3,12 @@
 // that drove the device (its `agent-device` commands, fleetd's session tools), kept as a browser session's is
 // (node/browser/record.ts). The video is the device's own H.264 copied into MP4 (`video_mp4`); the watchers get that
 // H.264 too while every one decodes it and their links carry it, else JPEGs decoded from it.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { BrowserAction, BrowserControl } from "../../shared/contracts.ts";
 import { RECORDING_FILES } from "../../shared/screens_wire.ts";
-import { appendAction, files as recordedFiles, type Meta, Mp4Sink, Scrub, type Steps, writeMeta } from "../browser/record.ts";
-import { mkdirPrivate } from "../config.ts";
+import { appendAction, files as recordedFiles, type Meta, Mp4Sink, Scrub, scrubFile, type Steps, writeMeta } from "../browser/record.ts";
+import { inOrder } from "../secrets/files.ts";
 import { controlPath, release } from "./agent_device.ts";
 import type { Lent } from "./emulator.ts";
 import { type Frame, type Input, Stream } from "./scrcpy.ts";
@@ -86,10 +86,10 @@ export class Session {
    * Takes a lent emulator and starts recording it. The stream connects in the background (about a second): the
    * agent's first command needn't wait for it, and the video starts with its first keyframe.
    */
-  static open(lent: Lent, sdk: Sdk, opened: Opened, startStream: StreamStarter = Stream.start): Session {
-    mkdirSync(opened.dir, { recursive: true, mode: 0o700 });
+  static async open(lent: Lent, sdk: Sdk, opened: Opened, startStream: StreamStarter = Stream.start): Promise<Session> {
+    await mkdir(opened.dir, { recursive: true, mode: 0o700 });
     const session = new Session(lent, opened);
-    session.writeMeta();
+    await session.writeMeta();
     const onFrame = (frame: Frame) => {
       if (session.closed) return;
       if (frame.video) {
@@ -161,9 +161,9 @@ export class Session {
     };
   }
 
-  writeMeta(endedAt?: string): void {
+  async writeMeta(endedAt?: string): Promise<void> {
     try {
-      writeMeta(this.dir, this.meta(endedAt));
+      await writeMeta(this.dir, this.meta(endedAt));
     } catch (e) {
       console.warn(`device ${this.id}: session file not written: ${(e as Error).message}`);
     }
@@ -220,26 +220,30 @@ export class Session {
 
   /**
    * Who drives the device: a person takes it (`human`: the agent's `agent-device` refuses until they hand it back), or
-   * hands it back (`handing_back`, until the agent's next command, then `agent`). Logged as a step.
+   * hands it back (`handing_back`, until the agent's next command, then `agent`). Logged as a step; done once the
+   * agent's `agent-device` knows.
    */
-  setControl(control: BrowserControl, by: string): void {
+  async setControl(control: BrowserControl, by: string): Promise<void> {
     const before = this.controlNow;
     this.controlNow = control;
     if (before === control) return;
     const file = controlPath(this.home, this.thread);
     this.lent?.control?.(control === "human");
     if (control === "human") {
-      try {
-        mkdirPrivate(dirname(file));
-        writeFileSync(file, "human\n");
-      } catch (e) {
-        console.warn(`device ${this.id}: control file not written: ${(e as Error).message}`);
-      }
       this.step("takeover", { by }, true, undefined, 0);
+      await inOrder(file, async () => {
+        await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+        await writeFile(file, "human\n");
+      }).catch((e: Error) => console.warn(`device ${this.id}: control file not written: ${e.message}`));
     } else {
-      rmSync(file, { force: true });
       if (before === "human") this.step("handback", { by }, true, undefined, 0);
+      await this.uncontrolled();
     }
+  }
+
+  private uncontrolled(): Promise<void> {
+    const file = controlPath(this.home, this.thread);
+    return inOrder(file, () => rm(file, { force: true })).catch(() => {});
   }
 
   /** Logs one step: a tool call of the agent's, or fleetd's own, and returns its number. */
@@ -256,11 +260,7 @@ export class Session {
       ...(result === undefined ? {} : { result: [...result].slice(0, RESULT_CHARS).join("") }),
       durationMs,
     };
-    try {
-      appendAction(this.dir, action, this.scrub, this.steps, this.id);
-    } catch (e) {
-      console.warn(`device ${this.id}: action not logged: ${(e as Error).message}`);
-    }
+    appendAction(this.dir, action, this.scrub, this.steps, this.id);
     return seq;
   }
 
@@ -280,21 +280,17 @@ export class Session {
     this.lent?.release();
     this.lent = undefined;
     release(this.home, this.thread);
+    void this.uncontrolled();
     if (sink) {
       const why = await sink.finish(this.offsetMs());
       if (why) {
-        rmSync(join(this.dir, RECORDING_FILES.video_mp4.name), { force: true });
+        await rm(join(this.dir, RECORDING_FILES.video_mp4.name), { force: true });
         this.setNote(`no video: ${why}`);
       }
     }
     // The action log was scrubbed line by line as it was written; scrubbed once more whole, with every secret known.
-    const actions = join(this.dir, RECORDING_FILES.actions.name);
-    try {
-      writeFileSync(actions, this.scrub.text(readFileSync(actions, "utf8")));
-    } catch {
-      // No steps logged.
-    }
-    this.writeMeta(new Date().toISOString());
+    await scrubFile(this.dir, RECORDING_FILES.actions.name, this.scrub).catch(() => {});
+    await this.writeMeta(new Date().toISOString());
     return recordedFiles(this.dir);
   }
 }

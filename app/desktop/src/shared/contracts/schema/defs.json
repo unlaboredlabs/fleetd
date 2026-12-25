@@ -4204,6 +4204,12 @@
           "$ref": "#/$defs/ChatStatusLine",
           "description": "Where things stand, in the lead's own short line (`checklist`'s `status`): what the sidebar and the phone's chat list show\nunder the bot's name. Absent: none written, a person wrote since, or an older hub."
         },
+        "toMerge": {
+          "description": "How many of the project's changes are reviewed, green and wait for a person to merge them. Absent: none, or an older\nhub.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
         "waitEndedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "When the wait on the person's newest message ended without a lead reply (Stop, a failed turn, or a quiet turn that didn't answer). Absent when none ended a wait."
