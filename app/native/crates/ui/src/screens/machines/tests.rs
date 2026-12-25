@@ -34,6 +34,7 @@ const BOXES: &str = r#"{"boxPubKey":"hlLeW6mod+bgBTbWuOfMEw==","placing":true,"l
 const UPDATE: &str = r#"{"ready":"0.9.1","settings":{"auto":false,"drainMinutes":60,"speed":"steady"}}"#;
 
 mod adding;
+mod here;
 mod joins;
 
 struct Window {

@@ -466,12 +466,13 @@ fn findings_that_cannot_be_read_anew_say_so() {
 }
 
 #[test]
-fn a_machine_is_picked_over_all_work_alone() {
+fn no_machine_is_picked_on_a_bot_or_a_piece_of_work() {
     let bot = r#"{"machine":"devbox","project":{"machineId":"m","projectId":"p"}}"#;
-    let on_bot = Window::picked(bot);
-    assert!(matches!(on_bot.show().want.scope, Scope::Bot(_)));
-    let on_work = Window::on_work_with(r#"{"machine":"devbox"}"#);
-    for mut w in [on_bot, on_work] {
+    let on_bot = || Window::picked(bot);
+    let on_work = || Window::on_work_with(r#"{"machine":"devbox"}"#);
+    // One window at a time: several are more than a test's stack holds.
+    for open in [&on_bot as &dyn Fn() -> Window, &on_work] {
+        let mut w = open();
         w.later();
         let [x, y, ..] = w.words("All machines").expect("it narrows to none");
         w.rt.pointer_down(x + 4.0, y + 4.0);
@@ -479,6 +480,10 @@ fn a_machine_is_picked_over_all_work_alone() {
         w.later();
         assert!(w.rt.state.menu.is_none(), "and can't be picked");
     }
+}
+
+#[test]
+fn a_machine_picked_narrows_all_work_to_it() {
     let mut on_all = Window::picked(r#"{"machine":"devbox"}"#);
     assert_eq!(on_all.show().want.scope, Scope::Machine("devbox".into()));
     on_all.later();
