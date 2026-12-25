@@ -294,9 +294,13 @@ fn arrows_go_from_row_to_row_and_enter_opens_the_one_they_are_on() {
 fn a_card_that_is_gone_asks_for_no_more_frames() {
     let (mut rt, _sent) = window(&[row_json("")]);
     let change = r#"{"changes":[{"changeId":"X1","repo":"acme/storefront","prNumber":233,"branch":"b","state":"ci","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}]}"#;
+    let train = |rt: &mut Runtime<App>, state: &str| {
+        let change = of::<Changes>(&change.replace("\"ci\"", &format!("\"{state}\"")));
+        hear(&mut rt.state, Heard::Train(bot(), Ok(change.changes)));
+        draw(rt);
+    };
     rt.window_focus(true);
-    hear(&mut rt.state, Heard::Train(bot(), Ok(of::<Changes>(change).changes)));
-    draw(&mut rt);
+    train(&mut rt, "ci");
     let wakes = |s: &App| {
         let mut tx = Tx::default();
         s.screens.pulls.band.tick(0.0, &mut tx);
@@ -309,6 +313,11 @@ fn a_card_that_is_gone_asks_for_no_more_frames() {
     super::open(&mut rt.state, None, &mut Tx::default());
     draw(&mut rt);
     assert!(wakes(&rt.state), "and again once it is back");
+    // CI is done: the card stays, without its band.
+    train(&mut rt, "merging");
+    assert!(!wakes(&rt.state));
+    train(&mut rt, "ci");
+    assert!(wakes(&rt.state));
 }
 
 #[test]
