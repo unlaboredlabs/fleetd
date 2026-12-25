@@ -119,26 +119,37 @@ if may_open_pr "$@"; then
 fi
 `;
 
-/** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH outside its folder that isn't a
+/** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH after its folder that isn't a
  * fleetd wrapper, run with the order's `GH_TOKEN` as it is now, renewed first through `fleetd` (`exe`, its argv) when
- * it is a placeholder for want of one. */
+ * it is a placeholder for want of one. After its folder, as any wrapper on a PATH hands on: a stand-in earlier on PATH
+ * (a test's `git` that does one thing itself and runs the `git` it found for the rest) that runs this wrapper is not
+ * run again by it. Only when nothing follows its folder, or its folder isn't on PATH, the first one anywhere on it. */
 export function script(home: string, name: (typeof WRAPPED)[number], exe: string[], addresses: Addresses = {}): string {
   const remote = name === "gh" ? "remote=1" : `remote=\nfor a in "$@"; do\n  case "$a" in ${GIT_REMOTE.join("|")}) remote=1; break ;; esac\ndone`;
   return `#!/bin/sh
 ${MARK}
 skip=${quoted(binDir(home))}
 real=
+before=
+past=
 set -f
 IFS=:
 for d in $PATH; do
-  [ "$d" = "$skip" ] && continue
+  if [ "$d" = "$skip" ]; then
+    past=1
+    continue
+  fi
   [ -f "$d/${name}" ] && [ -x "$d/${name}" ] || continue
   [ "$(head -c 256 "$d/${name}" 2>/dev/null | sed -n '2{p;q;}')" = ${quoted(MARK)} ] && continue
-  real=$d/${name}
-  break
+  if [ -n "$past" ]; then
+    real=$d/${name}
+    break
+  fi
+  [ -n "$before" ] || before=$d/${name}
 done
 unset IFS
 set +f
+[ -n "$real" ] || real=$before
 if [ -z "$real" ]; then
   echo "fleetd: no ${name} on PATH beside fleetd's ${name} wrapper" >&2
   exit 127
