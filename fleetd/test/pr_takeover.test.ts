@@ -148,13 +148,13 @@ test("an agent's push on its machine's stream makes it the PR's writer, until an
   start(hub);
   const opener = writer("running");
   const change = park(7, opener);
-  const taker = writer("running");
   const push = (threadId: string, at: string) =>
     executors(hub).handleFrame(projectRef.machineId, { t: "thread_event", sessionId: threadId, at, event: { type: "item", ...pushItem(opener.branch, at) } });
   const rows = () => hub.db.all("SELECT head FROM train_waits WHERE kind = 'pushed'");
   push(opener.threadId, AT);
   expect(rows()).toEqual([]);
   expect(writerOf(train, change.prUrl)).toBe(opener.taskId);
+  const taker = writer("running");
   push(taker.threadId, later(5));
   expect(writerOf(train, change.prUrl)).toBe(taker.taskId);
   // The opener's earlier push, read again when its thread is followed afresh, takes nothing back; a later one does.
@@ -193,6 +193,31 @@ test("an agent started for a PR loses it to one that pushes to its branch later,
   expect(writerOf(train, change.prUrl)).toBe(helper.taskId);
   push(opener.threadId, later(20));
   expect(writerOf(train, change.prUrl)).toBe(opener.taskId);
+});
+
+test("the opener's first push after an agent was started for its PR takes it back", () => {
+  const { hub, projectRef, train, writer, park } = rig();
+  const opener = writer("running");
+  const change = park(7, opener);
+  const push = (threadId: string, at: string) => keepPushes(hub.db, { machineId: projectRef.machineId, threadId }, pushesOf(pushItem(opener.branch, at)));
+  const helper = writer("running", { pr: change.prUrl, createdAt: later(5) });
+  // Its push from before, read again now, takes nothing back.
+  push(opener.threadId, later(3));
+  expect(writerOf(train, change.prUrl)).toBe(helper.taskId);
+  push(opener.threadId, later(10));
+  expect(writerOf(train, change.prUrl)).toBe(opener.taskId);
+});
+
+test("the writer a lead named keeps the PR by a push over an agent started for it before that push", () => {
+  const { hub, projectRef, train, writer, park } = rig();
+  const opener = writer("running");
+  const change = park(7, opener);
+  const push = (threadId: string, at: string) => keepPushes(hub.db, { machineId: projectRef.machineId, threadId }, pushesOf(pushItem(opener.branch, at)));
+  const named = writer("running");
+  train.assignWriter(change, named.taskId, true);
+  writer("running", { pr: change.prUrl, createdAt: later(20) });
+  push(named.threadId, later(30));
+  expect(writerOf(train, change.prUrl)).toBe(named.taskId);
 });
 
 test("a push counts from an agent on another machine than its project's, and from a thread it had before a fresh restart", () => {
