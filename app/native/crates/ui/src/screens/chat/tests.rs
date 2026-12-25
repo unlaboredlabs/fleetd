@@ -193,3 +193,32 @@ fn a_question_hidden_in_one_chat_is_not_in_another() {
     assert!(open(&mut rt, "one", "shop").is_none(), "hidden until there is a new one");
     assert!(open(&mut rt, "two", "shop").is_some());
 }
+
+/// The hub takes an import's words for a question, and says so of its bot; what waits is the card, in its message.
+#[test]
+fn an_import_is_no_question_above_the_composer() {
+    use link::calls::approvals::Item;
+    use link::model::{Author, Bot};
+    use link::shapes::ImportCard;
+    use link::wire::Wire;
+    use rune::{Env, Runtime};
+    let bot = BotId { machine: "devbox".into(), project: "shop".into() };
+    let bar = |card: Option<Item>| {
+        let mut rt = Runtime::new(State::default(), crate::view, (1000.0, 700.0), Env::new(false, 1.0));
+        rt.update(|s, _| {
+            s.apply(Event::Bots(vec![Bot { id: bot.clone(), needs_you: true, ..Bot::default() }]));
+            s.apply(Event::Opened(bot.clone()));
+            let asks = Message { id: "m12".into(), seq: 12, author: Author::Lead, card: card.map(Box::new), ..Message::default() };
+            s.apply(Event::Page { bot: bot.clone(), messages: vec![asks], more: true });
+            s.screens.chat.heard = true;
+        });
+        for i in 1..5 {
+            rt.frame(i as f64 / 4.0);
+        }
+        rt.presented("waiting").is_some()
+    };
+    assert!(bar(None), "an older page may hold what it asked");
+    let card = r#"{"proposalId":"VP1","state":"open","items":[{"ref":"op://a/b","kind":"login","title":"b"}]}"#;
+    let card = ImportCard::wire(link::json::Json::parse_str(card).unwrap()).unwrap();
+    assert!(!bar(Item::import(&card)));
+}

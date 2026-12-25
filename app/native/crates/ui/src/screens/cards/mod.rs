@@ -6,6 +6,7 @@ mod approval;
 mod bot;
 pub(super) mod frame;
 mod google;
+mod import;
 mod own;
 pub(super) mod say;
 mod secret;
@@ -48,8 +49,6 @@ pub struct Cards {
     long: BTreeSet<String>,
     /// The cards shown while they waited, with what they said then: answered, they stay as they were.
     seen: RefCell<BTreeMap<String, Seen>>,
-    /// The pictures of pages the cards asked for, by attachment.
-    shots: RefCell<BTreeMap<String, shot::Shot>>,
     /// How wide the chat leaves a card; none before the first is laid out.
     wide: Option<f32>,
 }
@@ -101,10 +100,20 @@ impl Cards {
                 own.after = after;
                 own.sent = Some(now);
             }
-            Heard::Failed { request, code } => {
+            Heard::Failed { request, code, why } => {
                 self.form.failed(&request);
                 let own = self.own(&request);
                 own.failed = own.acting.take().map(|tried| (tried, code));
+                own.why = why;
+            }
+            // The answer to what was sent from here may still come: it knows more, and takes this one's place.
+            Heard::Ended { request, now } => {
+                let own = self.own(&request);
+                if own.sent.is_none() {
+                    own.over();
+                    own.acting = None;
+                    own.sent = Some(now);
+                }
             }
             Heard::Picker { request, now } => {
                 if self.form.heard(&request, now) {
@@ -277,6 +286,7 @@ pub fn card(s: &State, message: &Message, cx: &mut Cx<State>) -> Option<El> {
         About::Bot(made) => bot::card(&p, made, cx),
         About::Secret { .. } => secret::card(&p, cx),
         About::SignIn { .. } => signin::card(&p, cx),
+        About::Import { .. } => import::card(&p, cx),
         _ => approval::card(&p, cx),
     };
     Some(match folded {

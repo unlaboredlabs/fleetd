@@ -16,6 +16,7 @@ pub type Outcome = (Tone, String);
 
 pub const SAVE_OFFLINE: &str = "Offline: save it once the workspace is back.";
 pub const APPROVE_OFFLINE: &str = "Offline: approve once the workspace is back.";
+pub const IMPORT_OFFLINE: &str = "Offline: import once the workspace is back.";
 pub const NO_SEAL_TO: &str =
     "This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine.";
 /// A state from a newer hub: no raw word, just what to do.
@@ -141,6 +142,19 @@ pub fn outcome(item: &Item, now: &Now) -> Option<Outcome> {
             })
         }
         (About::SignIn { .. } | About::Secret { .. }, _) => quiet(NEWER),
+        (About::Import { .. }, State::Denied) => quiet("Not imported"),
+        (About::Import { .. }, State::Stored) => {
+            let said = match now.imported {
+                None => "Imported into the vault".into(),
+                Some(1) => "Imported 1 item into the vault".into(),
+                Some(n) => format!("Imported {n} items into the vault"),
+            };
+            match &now.missed {
+                None => quiet(&said),
+                Some(missed) => of(Tone::Danger, &format!("{said}. {missed}")),
+            }
+        }
+        (About::Import { .. }, _) => quiet(NEWER),
         // What asked had stopped, and no person said no.
         (_, State::Denied) if now.by == Some(By::Hub) => quiet("Expired"),
         _ if item.action().is_some() => {
@@ -292,6 +306,9 @@ pub enum Tried {
     /// A new bot.
     Create,
     Decline,
+    /// Items of the person's 1Password.
+    Import,
+    DismissImport,
 }
 
 /// A failed answer as one plain sentence, by the error's code: the hub's own message never shows, since it can name
@@ -306,6 +323,8 @@ pub fn failure(tried: Tried, code: &str, machine: &str) -> (String, bool) {
         Tried::Skip => "Not skipped",
         Tried::Create => "Not created",
         Tried::Decline => "Not answered",
+        Tried::Import => "Not imported",
+        Tried::DismissImport => "Not dismissed",
     };
     match (code, tried) {
         ("offline" | "disconnected", _) => (format!("{not}: you're offline."), true),

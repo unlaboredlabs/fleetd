@@ -1,5 +1,6 @@
 //! What the person did on a card and typed for it, until the hub knows.
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use link::calls::approvals::words::Tried;
@@ -12,6 +13,8 @@ pub struct Own {
     pub acting: Option<Tried>,
     /// What didn't go through, and the error's code.
     pub failed: Option<(Tried, String)>,
+    /// Why, where the workspace itself says it.
+    pub why: Option<String>,
     /// It asked once more, about this: a command's confirmation, or nothing for what has none.
     pub confirming: Option<String>,
     /// When it did. A second click of a double click lands where "Yes" now is.
@@ -31,6 +34,8 @@ pub struct Own {
     pub keep: bool,
     /// What failed came from the form behind "Other ways": the card's own fields hold nothing to send again.
     pub from_form: bool,
+    /// The items of an import that are to stay where they are.
+    pub unticked: BTreeSet<String>,
 }
 
 impl Default for Own {
@@ -38,6 +43,7 @@ impl Default for Own {
         Self {
             acting: None,
             failed: None,
+            why: None,
             confirming: None,
             asked: None,
             sent: None,
@@ -50,6 +56,7 @@ impl Default for Own {
             otp: plain(),
             keep: true,
             from_form: false,
+            unticked: BTreeSet::new(),
         }
     }
 }
