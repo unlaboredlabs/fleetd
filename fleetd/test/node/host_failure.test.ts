@@ -5,6 +5,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { classify, evidence as make, gatewayLimit, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
+import { START_TIMEOUT_MS } from "../../src/node/runner/host.ts";
+import { LIST_MS } from "../../src/node/runner/host/gemini_relay.ts";
 import { isModelRefused } from "../../src/node/sessions/state.ts";
 import { decode } from "../../src/node/runner/host/protocol.ts";
 
@@ -157,3 +159,26 @@ test("auth_unavailable with an upstream rate or usage limit classifies as that l
 });
 
 /** The hub's limit table (gateway texts, cooldown, the CLI's epoch suffix); a text with no reset names none. */
+
+test("a process killed by SIGKILL says it may have run out of memory, and any other signal doesn't", () => {
+  const e = evidence("sigkill-mid-tool");
+  expect(e.exit?.signal).toBe(9);
+  expect(classify(e)!.message).toContain("was killed by SIGKILL before the run finished, as the kernel does when its computer runs out of memory");
+  expect(classify({ ...e, exit: { code: null, signal: 15, stderr_tail: "" } })!.message).toMatch(/was killed by SIGTERM before the run finished(?!, as)/);
+});
+
+// The two command-line tools' own words, as they gave up on a stand-in that closed every answer halfway (24 Dec 2026):
+// classed `other`, each ended the agent's task at once.
+test("an answer that stops halfway each time is the network's, in claude's words and in Grok's", () => {
+  for (const text of [
+    "API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request. Response: content-type event-stream, body is an event stream",
+    "Internal error: Agent stopped retrying: Agent turn stopped after repeated resume attempts made no progress",
+    // Grok's for one that went silent partway each time.
+    "Internal error: terminated",
+  ])
+    expect(classify(make({ isError: true, text, nowMs: NOW }))?.class).toBe("network");
+});
+
+test("a Gemini endpoint that hangs while asked for its models is given up on well before the node gives up on the launch", () => {
+  expect(LIST_MS).toBeLessThanOrEqual(START_TIMEOUT_MS / 2);
+});

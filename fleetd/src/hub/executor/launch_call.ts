@@ -54,6 +54,8 @@ export type LaunchOptions = {
   mcpRole?: McpAgentRole;
   gitTools?: SessionLaunch["gitTools"];
   orderId?: string;
+  /** SessionLaunch.repoAccess. */
+  repoAccess?: "read";
   setup?: WorktreeSetup;
   /** These tools and no other, in place of the project's own allow rules. */
   onlyTools?: string[];
@@ -165,6 +167,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(mcp !== undefined ? { mcp } : {}),
     ...(skills.length > 0 ? { skills } : {}),
     ...(options.orderId !== undefined ? { orderId: options.orderId } : {}),
+    ...(options.orderId !== undefined && options.repoAccess === "read" ? { repoAccess: "read" as const } : {}),
     ...(options.setup !== undefined ? { setup: options.setup } : {}),
     ...(options.claudeAccount !== undefined ? { claudeAccount: options.claudeAccount } : {}),
     ...(options.modelAccount !== undefined ? { modelAccount: options.modelAccount } : {}),

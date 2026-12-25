@@ -17,10 +17,10 @@ home screen
 install(ed|s|ing)? (fleetd )?(via|with|through|using) npm
 
 # fleetd no longer runs on T3 Code: the node runs the claude CLI itself, and `fleetd machine add` installs nothing from
-# npm. T3 Code is a product of its own that home.html, fleetd.txt and README.md may name beside others (the comparison),
-# so these match only what would say fleetd uses, needs or installs it.
-\bt3code\b
-\b(us(e|es|ed|ing)|runs?|running|needs?|requires?|installs?|installing|starts?|through|via|with|on|by|inside|bundled) (the )?T3\b
+# npm. Comparisons may recommend a separate app ("start with T3 Code or Orca") and link its own repository.
+# Still reject claims that fleetd uses, needs or installs it.
+(?<!github\.com/pingdotgg/)\bt3code\b
+\b(us(e|es|ed|ing)|runs?|running|needs?|requires?|installs?|installing|starts?|through|via|with(?! T3 Code or Orca\b)|on|by|inside|bundled) (the )?T3\b
 \bT3( Code)?('s|’s)? (servers?|session|threads?|provider|node|CLI|daemon|install|version|port)\b
 from npm
 

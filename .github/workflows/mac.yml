@@ -372,11 +372,15 @@ jobs:
 
   hosted-template:
     # The hosted sandbox template built from scratch at boat.dev, as a runner builds it the first time, then deleted
-    # (fleetd/scripts/hosted-template-check.ts): its recipe runs on boat's current base image and fetches from outside
+    # (fleetd/scripts/hosted-template-check.ts), once the Android phone in a box from it reached the internet: its recipe runs on boat's current base image and fetches from outside
     # (apt, Claude Code's installer, pinned downloads), so it can break with no commit here, and a runner builds it only
     # when its account has none. Needs the BOAT_API_KEY secret (a boat.dev key of fleetd's own); without it, a warning.
-    # Like the link check: nightly and on its own manual run, never in release.yml's call, not in the issue below.
-    if: ${{ github.workflow == 'Nightly' && (github.event_name == 'schedule' || inputs.only == 'hosted') }}
+    # Like the link check: nightly and on its own manual run, never in release.yml's call, not in the issue below. On
+    # main only: the key is the `release` environment's, which only main's jobs reach.
+    if: ${{ github.workflow == 'Nightly' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.only == 'hosted') }}
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -434,10 +438,10 @@ jobs:
 
   report:
     # A failed (or timed out) Mac job on main opens one `macos-nightly-failed` issue, or comments on the one open; a run
-    # with every Mac job green closes it. Runs off main, a release's among them, and a manual run of one part report
-    # nothing.
+    # with every Mac job green closes it. Runs off main, a release's call (which runs on main too) and a manual run of
+    # one part report nothing.
     needs: [fleetd-macos, ios-simulators, desktop-macos, qa, mobile]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.only || 'all') == 'all' }}
+    if: ${{ !cancelled() && github.workflow == 'Nightly' && github.ref == 'refs/heads/main' && (inputs.only || 'all') == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

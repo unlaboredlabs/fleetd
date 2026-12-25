@@ -98,6 +98,10 @@ type CachedSkill = {
 };
 
 const SKILL_CACHE_MAX = 2048;
+/** How old a file's or folder's stamps must be before what was read is cached. Stamps move by the file system's tick (a
+ * few ms on FUSE and older Linux kernels, up to 2 s elsewhere), so one changed twice within a tick reads the same after:
+ * a script added right after the skill was cached stayed unseen until the folder next changed. */
+const SETTLED_MS = 2_000;
 const skillCache = new Map<string, CachedSkill>();
 
 function statSig(path: string): StatSig | undefined {
@@ -125,12 +129,18 @@ function allSigsMatch(sigs: readonly StatSig[]): boolean {
   return true;
 }
 
+/** Whether any later change to these shows in their stamps. A stamp in the future never counts as settled. */
+function settled(sigs: readonly StatSig[], now: number): boolean {
+  return sigs.every((s) => Math.max(s.mtimeMs, s.ctimeMs) + SETTLED_MS < now);
+}
+
 function readCachedSkill(dir: string): CachedSkill | undefined {
   const hit = skillCache.get(dir);
   if (hit && allSigsMatch(hit.dirSigs) && sigMatches(hit.mdSig) && (!hit.installSig || sigMatches(hit.installSig))) {
     return hit;
   }
   if (hit) skillCache.delete(dir);
+  const readAt = Date.now();
   let topEntries: import("node:fs").Dirent[];
   try {
     topEntries = readdirSync(dir, { withFileTypes: true });
@@ -186,7 +196,7 @@ function readCachedSkill(dir: string): CachedSkill | undefined {
       }
       dirSigs.push(s);
     }
-    if (ok) {
+    if (ok && settled([...dirSigs, mdSig, ...(installSig ? [installSig] : [])], readAt)) {
       entry.dirSigs = dirSigs;
       if (skillCache.size >= SKILL_CACHE_MAX) skillCache.clear();
       skillCache.set(dir, entry);
@@ -199,6 +209,7 @@ function readCachedBundle(dir: string): CachedBundle | undefined {
   const cached = readCachedSkill(dir);
   if (!cached) return undefined;
   if (cached.bundle && allSigsMatch(cached.bundle.supportSigs)) return cached.bundle;
+  const readAt = Date.now();
   const files: SkillFile[] = [{ path: SKILL_FILE, text: cached.text }];
   let totalBytes = Buffer.byteLength(cached.text);
   const supportSigs: StatSig[] = [];
@@ -222,7 +233,7 @@ function readCachedBundle(dir: string): CachedBundle | undefined {
     files.push({ path: rel, text });
   }
   const bundle: CachedBundle = { supportSigs, files: files.slice(0, SKILL_FILES_CAP), totalBytes };
-  if (canCache) cached.bundle = bundle;
+  if (canCache && settled(supportSigs, readAt)) cached.bundle = bundle;
   return bundle;
 }
 

@@ -6,6 +6,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import type { ToolInput, ToolName, ToolOutput } from "../../../shared/contracts";
 import { FIRST_HUB } from "../../../shared/hubs";
+import { noneOwn } from "../../../shared/providers";
 import type { HubSet, HubSetStore, HubView } from "./hubs";
 import { callKey, type DataLayer } from "./queries";
 import { selectLiveText, selectNotLive, type LiveAgent } from "./selectors";
@@ -103,6 +104,12 @@ const AlwaysOn = () => {
 
 /** Whether what is on screen here is a fleetd cloud team's; false outside any hub's scope. */
 export const useCloudTeam = (): boolean => useContext(HubContext)?.cloud === true;
+
+/** Whether what is on screen here is a cloud team's with no machine of its own: what names or asks for one is left out. */
+export const useNoOwnMachine = (): boolean => {
+  const none = useData((d) => d.fresh && noneOwn(d.machines));
+  return useCloudTeam() && none;
+};
 
 /** The hub of what is on screen here: the screen's, or a sidebar group's. */
 export const useHub = (): HubView => {

@@ -14307,6 +14307,18 @@
         "push_relay_set.output": {
           "$ref": "#/$defs/PushRelaySetOutput"
         },
+        "replay_answer_get.input": {
+          "$ref": "#/$defs/ReplayAnswerGetInput"
+        },
+        "replay_answer_get.output": {
+          "$ref": "#/$defs/ReplayAnswer"
+        },
+        "replay_answer_set.input": {
+          "$ref": "#/$defs/ReplayAnswerSetInput"
+        },
+        "replay_answer_set.output": {
+          "$ref": "#/$defs/ReplayAnswer"
+        },
         "requests_list.input": {
           "$ref": "#/$defs/RequestsListInput"
         },
@@ -15243,6 +15255,10 @@
         "push_devices_list.output",
         "push_relay_set.input",
         "push_relay_set.output",
+        "replay_answer_get.input",
+        "replay_answer_get.output",
+        "replay_answer_set.input",
+        "replay_answer_set.output",
         "requests_list.input",
         "requests_list.output",
         "pr_priority.input",
@@ -16684,6 +16700,10 @@
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "workstreamTitle": {
+          "description": "The order's own title; `title` is the PR's. Absent with no order, and from older services.",
+          "type": "string"
         }
       },
       "required": [
@@ -22578,6 +22598,43 @@
       ],
       "type": "object"
     },
+    "ReplayAnswer": {
+      "description": "A person's own answer to the apps' question about masked replays. Absent: not answered.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "no",
+            "yes"
+          ],
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ReplayAnswerGetInput": {
+      "type": "object"
+    },
+    "ReplayAnswerSetInput": {
+      "properties": {
+        "answer": {
+          "enum": [
+            "no",
+            "yes"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "type": "object"
+    },
     "RepoCoverage": {
       "description": "What a repo's figures were read from.",
       "properties": {
@@ -26866,6 +26923,10 @@
         "compare": {
           "$ref": "#/$defs/Period"
         },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
         "scope": {
           "$ref": "#/$defs/TimeScope"
         },
@@ -26893,6 +26954,10 @@
         },
         "next": {
           "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the findings were narrowed to; absent without one, and from services that can't narrow them."
         },
         "truncated": {
           "type": "boolean"
@@ -27029,6 +27094,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "check": {
+          "description": "Only the runs of this CI check, by its exact name.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
+        "ids": {
+          "description": "Only these spans, as a finding or a path names them; `rule` is then not needed.",
+          "items": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
         "kinds": {
           "items": {
             "$ref": "#/$defs/SpanKind"
@@ -27036,6 +27121,11 @@
           "maxItems": 64,
           "minItems": 1,
           "type": "array"
+        },
+        "label": {
+          "description": "Only spans with exactly this label; with `rule: \"slow_commands\"`, every run of that command.",
+          "maxLength": 500,
+          "type": "string"
         },
         "limit": {
           "default": 200,
@@ -27075,6 +27165,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the spans were narrowed to; absent without one, and from services that can't narrow them."
         },
         "spans": {
           "items": {
@@ -28496,6 +28590,14 @@
         "last4": {
           "$ref": "defs.json#/$defs/CardLast4"
         },
+        "orders": {
+          "description": "A bot's secret variable kept for the orders that name it: the open orders that name it, [] while none does. Only\nthose orders' agents get it. Absent: every agent of its bots gets it.",
+          "items": {
+            "$ref": "defs.json#/$defs/WorkstreamId"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
         "secret": {
           "description": "An env variable that is never shown in a list (it may be revealed).",
           "type": "boolean"
@@ -28767,6 +28869,14 @@
         "scope": {
           "$ref": "defs.json#/$defs/VaultScope",
           "description": "A new variable's: `project` or `order`. A new login, card or address names none: it goes in the team\nvault (`person` or `hub` there is an older app's, refused with `vault_update_app`)."
+        },
+        "reach": {
+          "description": "A bot's secret variable: which of its agents get it. `all`: every agent. `orders`: only the agents of the orders\nthat name it (a lead names them, `vault_share`). Absent: unchanged, and every agent for a new one.",
+          "enum": [
+            "all",
+            "orders"
+          ],
+          "type": "string"
         },
         "sealed": {
           "$ref": "#/$defs/SealedSecret",

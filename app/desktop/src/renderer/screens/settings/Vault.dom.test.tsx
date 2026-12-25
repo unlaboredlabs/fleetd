@@ -4,10 +4,12 @@
 // hide again when the window loses focus; Copy goes through main too, so the page never holds a copied value; Add sends
 // the typed fields to main to seal, never to the hub, and names no scope; an item only its creator or an admin may
 // show or change says so; items set aside for the person have a section of their own, only when there are some; an
-// older hub's items are one list.
+// older hub's items are one list. A new item opens whatever the search shows; the trash has no add button and counts
+// an item's days left; an activity row says "refused" once and names no id; an import or a pasted .env that stops
+// partway keeps what it showed and says what was saved.
 import { act, type ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import type { VaultItemSummary } from "../../../shared/contracts";
+import type { VaultAuditEntry, VaultImportCandidate, VaultItemSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../../../shared/ipc";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -34,6 +36,9 @@ const teamCard: VaultItemSummary = { ...base, canEdit: false, canReveal: false, 
 const oldCard: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000004", kind: "card", scope: "person", label: "Sam's Amex", meta: { source: { kind: "typed" }, brand: "amex", last4: "0005" } };
 const oldEnv: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000005", kind: "env", scope: "person", label: "OPENAI_KEY", envName: "OPENAI_KEY", meta: { source: { kind: "typed" }, secret: true } };
 const stripe: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000003", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: { source: { kind: "typed" }, secret: true, fingerprint: "ab12cd34", bytes: 20 } };
+/** Kept for the orders that name it: one open order does. */
+const deploy: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000006", label: "DEPLOY_KEY", envName: "DEPLOY_KEY", meta: { source: { kind: "typed" }, secret: true, orders: ["W7"] } };
+const region: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000007", label: "REGION", envName: "REGION", value: "eu-west", meta: { source: { kind: "typed" }, secret: false } };
 
 let calls: Array<{ tool: string; input: unknown }>;
 let saves: VaultSaveRequest[];
@@ -42,7 +47,17 @@ let copies: VaultCopyRequest[];
 let card: { ref: string; label?: string; brand?: string; last4?: string } | undefined;
 /** What vault_list {} gives: the team's items, and those set aside for the caller. */
 let team: VaultItemSummary[];
+/** What vault_list gives for the bot: its variables. */
+let bot: VaultItemSummary[];
 const TEAM = ["vault", "vault_team"];
+/** What vault_list { trash } gives. */
+let trashed: VaultItemSummary[];
+/** What vault_get gives as an item's activity. */
+let activity: VaultAuditEntry[];
+/** The variables main refuses to save, by name. */
+let unsavable: Set<string>;
+/** The person's 1Password: whether their token is saved, what a search finds, and the refs an import can't store. */
+let onePassword: { token: boolean; found: VaultImportCandidate[]; fails: Set<string> };
 
 beforeEach(() => {
   calls = [];
@@ -51,6 +66,11 @@ beforeEach(() => {
   copies = [];
   card = undefined;
   team = [amazon, teamCard];
+  bot = [stripe];
+  trashed = [];
+  activity = [{ n: 4, atMs: Date.parse(AT), action: "fill", outcome: "ok", data: { site: "amazon.com", fields: ["password"] } }];
+  unsavable = new Set();
+  onePassword = { token: false, found: [], fails: new Set() };
   vi.stubGlobal("fleetd", {
     platform: "linux",
     fixture: null,
@@ -58,8 +78,11 @@ beforeEach(() => {
     copy: () => Promise.resolve(),
     vault: {
       save: (_hub: string, r: VaultSaveRequest): Promise<CallOutcome> => {
+        if (r.envName !== undefined && unsavable.has(r.envName)) return Promise.resolve({ ok: false, error: { code: "unavailable", message: "The workspace didn't answer" } });
         saves.push(r);
-        return Promise.resolve({ ok: true, output: { item: { ...amazon, itemId: "V00000000000000000000000000000009", label: r.label ?? "" } } });
+        const item = { ...amazon, itemId: "V00000000000000000000000000000009", label: r.label ?? "" };
+        if (r.kind !== "env") team = [...team, item];
+        return Promise.resolve({ ok: true, output: { item } });
       },
       reveal: (_hub: string, r: VaultRevealRequest) => {
         reveals.push(r);
@@ -87,13 +110,25 @@ const render = async (hash: string, features: string[] = TEAM, page?: ReactNode,
       calls.push({ tool, input });
       const i = input as { machineId?: string; kind?: string };
       if (tool === "vault_list") {
-        const all = i.machineId === undefined ? team : (i as { usable?: boolean }).usable === true ? [stripe, teamCard] : [stripe];
+        const all = (i as { trash?: boolean }).trash === true ? trashed : i.machineId === undefined ? team : (i as { usable?: boolean }).usable === true ? [stripe, teamCard] : bot;
         return Promise.resolve({ ok: true, output: { items: all.filter((x) => i.kind === undefined || x.kind === i.kind) } });
       }
       if (tool === "vault_get") {
         const id = (input as { itemId: string }).itemId;
-        const item = [amazon, teamCard, stripe, oldCard, oldEnv].find((x) => x.itemId === id);
-        return Promise.resolve({ ok: true, output: { item, activity: [{ n: 4, atMs: Date.parse(AT), action: "fill", outcome: "ok", data: { site: "amazon.com", fields: ["password"] } }] } });
+        const item = [...team, ...trashed, teamCard, stripe, oldCard, oldEnv, deploy, region].find((x) => x.itemId === id);
+        return Promise.resolve({ ok: true, output: { item, activity } });
+      }
+      if (tool === "onepassword_get") return Promise.resolve({ ok: true, output: onePassword.token ? { token: { sealedOn: [{ machineId: "devbox", fingerprint: "0b5e55ed" }], savedAt: AT } } : {} });
+      if (tool === "vault_import_search") return Promise.resolve({ ok: true, output: { items: onePassword.found } });
+      if (tool === "vault_import") {
+        const refs = (input as { refs: string[] }).refs;
+        return Promise.resolve({
+          ok: true,
+          output: {
+            items: refs.filter((r) => !onePassword.fails.has(r)).map(() => amazon),
+            errors: refs.filter((r) => onePassword.fails.has(r)).map((ref) => ({ ref, message: "it couldn't be stored" })),
+          },
+        });
       }
       if (tool === "vault_status") return Promise.resolve({ ok: true, output: { hubBoxKey: "k", keyMode: "file", locked: false, keyMissing: false, recoverySaved: true, migration: { done: true, machines: [] } } });
       if (tool === "vault_move") return Promise.resolve({ ok: true, output: { item: { ...amazon } } });
@@ -234,6 +269,42 @@ it("adds a login by handing its typed fields to main to seal, never to the hub, 
   expect(JSON.stringify(calls)).not.toContain(CANARY);
 });
 
+it("says on each secret's row who gets it, and sets it with one switch where a variable is added or edited", async () => {
+  bot = [stripe, deploy, region];
+  await render("#/settings/project-vault?for=devbox/shop");
+  const line = (name: string) => dom.host.querySelector<HTMLElement>(`[data-vault-row][aria-label='${name}']`)?.textContent;
+  expect(line("STRIPE_KEY")).toContain("Secret · Every agent");
+  expect(line("DEPLOY_KEY")).toContain("Secret · Named orders only");
+  expect(line("REGION")).not.toMatch(/Every agent|Named orders/u);
+
+  // A new variable is every agent's until the switch says otherwise; a plain one has no such switch.
+  const variable = (await openPlus()).find((m) => m.textContent === "Variable");
+  if (variable === undefined) throw new Error("no Variable item");
+  await click(variable);
+  const reach = () => {
+    const el = document.querySelector<HTMLElement>("[data-vault-reach-switch]");
+    if (el === null) throw new Error("no switch for who gets it");
+    return el;
+  };
+  expect(reach().getAttribute("aria-checked")).toBe("false");
+  expect(document.body.textContent).toContain("Every agent of this bot gets it.");
+  await type(fieldByLabel("Name"), "PROD_KEY");
+  await type(fieldByLabel("Value"), CANARY);
+  await click(reach());
+  expect(document.body.textContent).toContain("Only the agents of orders the bot's lead names it for get it.");
+  await click(button("Add"));
+  expect(saves).toEqual([{ kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "PROD_KEY", envName: "PROD_KEY", secret: true, reach: "orders", fields: { value: CANARY } }]);
+
+  // Its own page says who gets it; Edit shows the switch as it is, and turning it off gives it to every agent again.
+  await openRow("DEPLOY_KEY");
+  expect(panel()?.querySelector("[data-vault-reach='orders']")?.textContent).toContain("Only the agents of orders that name it: 1 open now.");
+  await click(button("Edit", head() ?? dom.host));
+  expect(reach().getAttribute("aria-checked")).toBe("true");
+  await click(reach());
+  await click(button("Save"));
+  expect(saves[1]).toEqual({ itemId: deploy.itemId, label: "DEPLOY_KEY", secret: true, reach: "all" });
+});
+
 it("starts every pasted variable as a secret, keeps Plain for the value it was chosen for only, and saves them so", async () => {
   await render("#/settings/project-vault?for=devbox/shop");
   const paste = (await openPlus()).find((m) => m.textContent === "Paste .env…");
@@ -281,4 +352,111 @@ it("virtualizes long vault lists instead of mounting every row into the DOM", as
     offsetSpy.mockRestore();
     rectSpy.mockRestore();
   }
+});
+
+const menuItem = async (text: string) => {
+  const found = (await openPlus()).find((m) => m.textContent === text);
+  if (found === undefined) throw new Error(`no ${text} item`);
+  await click(found);
+};
+const search = () => {
+  const el = dom.host.querySelector<HTMLInputElement>("input[aria-label='Search the vault']");
+  if (el === null) throw new Error("no search field");
+  return el;
+};
+
+it("opens an item just added even when the search or the kind filter hides its row", async () => {
+  await render("#/settings/vault");
+  await type(search(), "Visa");
+  await menuItem("Login");
+  await type(fieldByLabel("Websites"), "github.com");
+  await type(fieldByLabel("User name"), "sam");
+  await type(fieldByLabel("Password"), CANARY);
+  await click(button("Add"));
+  for (let i = 0; i < 3; i++) await settle();
+  // The search still shows only the card, and the new login's page is open.
+  expect(search().value).toBe("Visa");
+  expect(head()?.textContent).toContain("github.com");
+  expect(panel()).not.toBeNull();
+});
+
+it("offers no add button in the trash, and counts an item's days left there", async () => {
+  const DAY = 86_400_000;
+  trashed = [{ ...amazon, itemId: "V00000000000000000000000000000008", label: "Old shop", deletedMs: Date.now() - 29 * DAY - 3_600_000 }];
+  await render("#/settings/vault");
+  expect(() => button("Add to the vault")).not.toThrow();
+  await click(button("Trash"));
+  expect(dom.host.textContent).toContain("Old shop");
+  expect(() => button("Add to the vault")).toThrow();
+  await openRow("Old shop");
+  expect(panel()?.textContent).toContain("Gone for good within a day.");
+  expect(panel()?.textContent).not.toMatch(/Gone for good on/u);
+  await click(button("Back to Vault"));
+  await click(button("Back to the vault"));
+  expect(() => button("Add to the vault")).not.toThrow();
+});
+
+it("says a refused fill once, and names an agent by its title or as an agent, never by an id", async () => {
+  activity = [
+    { n: 6, atMs: Date.parse(AT), action: "fill_refused", outcome: "refused", taskId: "T4242", data: { site: "amazon.co.uk", message: "amazon.co.uk isn't one of its sites", by: "task:T4242" } },
+    { n: 5, atMs: Date.parse(AT), action: "reveal", outcome: "ok", data: { by: "human:Sam's laptop" } },
+  ];
+  await render("#/settings/vault");
+  await openRow("Amazon");
+  const text = panel()?.textContent ?? "";
+  expect(text.match(/refused/giu)).toHaveLength(1);
+  expect(text).toContain("An agent");
+  expect(text).toContain("Sam's laptop");
+  expect(text).not.toContain("T4242");
+});
+
+it("keeps an import's results when some items fail, with only those still ticked", async () => {
+  onePassword = {
+    token: true,
+    found: [
+      { ref: "op://Agents/github", title: "GitHub", kind: "login", vault: "Agents" },
+      { ref: "op://Agents/stripe", title: "Stripe", kind: "login", vault: "Agents" },
+    ],
+    fails: new Set(["op://Agents/stripe"]),
+  };
+  await render("#/settings/vault");
+  await menuItem("Import from 1Password…");
+  const field = document.querySelector<HTMLInputElement>("input[aria-label='Search 1Password']");
+  if (field === null) throw new Error("no 1Password search");
+  await type(field, "s");
+  await click(button("Search"));
+  await click(button("Import 2"));
+  const group = document.querySelector<HTMLElement>("[role='group'][aria-label='1Password items']");
+  // Both results are still there: GitHub imported and unticked, Stripe ticked for another try.
+  expect(group?.textContent).toContain("GitHub");
+  expect(group?.textContent).toContain("imported");
+  expect(group?.textContent).toContain("Stripe");
+  expect(document.querySelector("[role='alert']")?.textContent).toBe("Stripe: it couldn't be stored");
+  await click(button("Import 1"));
+  expect(calls.filter((c) => c.tool === "vault_import").map((c) => (c.input as { refs: string[] }).refs)).toEqual([["op://Agents/github", "op://Agents/stripe"], ["op://Agents/stripe"]]);
+});
+
+it("names the page a missing 1Password token is added on", async () => {
+  await render("#/settings/vault");
+  await menuItem("Import from 1Password…");
+  expect(() => button("Open Account")).not.toThrow();
+  expect(document.body.textContent).toContain("Settings › Account › 1Password");
+  expect(document.body.textContent).not.toContain("Open Accounts");
+});
+
+it("says which pasted variables were saved when one fails, marks them, and saves only the rest next", async () => {
+  unsavable = new Set(["B"]);
+  await render("#/settings/project-vault?for=devbox/shop");
+  await menuItem("Paste .env…");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  await type(text, "A=one\nB=two\nC=three");
+  await click(button("Save 3"));
+  expect(document.querySelector("[role='alert']")?.textContent).toBe("B wasn't saved: The workspace didn't answer. Saved: A. Not saved yet: C.");
+  const rows = [...document.querySelectorAll("[role='list'][aria-label='Variables'] [role='listitem']")].map((r) => r.textContent);
+  expect(rows.map((r) => r.endsWith("Saved"))).toEqual([true, false, false]);
+  // The same paste again sends only what isn't saved yet.
+  unsavable = new Set();
+  await click(button("Save 2"));
+  expect(saves.map((r) => r.envName)).toEqual(["A", "B", "C"]);
 });

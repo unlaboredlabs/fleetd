@@ -29,6 +29,7 @@ async function ask(t: NonNullable<typeof turn>): Promise<Wire[] | undefined> {
   const body = await Promise.race([res.text(), t.cutting.promise]);
   if (body === undefined) return undefined;
   const content: Wire[] = [];
+  put({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } } });
   for (const [, data] of body.matchAll(/^data: (.*)$/gm)) {
     const { type, index, content_block, delta } = JSON.parse(data!) as Wire;
     if (type === "content_block_start") content[index] = { ...content_block };
@@ -61,6 +62,16 @@ async function call(t: NonNullable<typeof turn>, use: Wire): Promise<string> {
 async function run(first: Wire): Promise<void> {
   const t = (turn = { uuid: first.uuid as string, cutting: Promise.withResolvers<void>() } as NonNullable<typeof turn>);
   life(t.uuid, "started");
+  if (first.message.content === "/compact") {
+    put({ type: "system", subtype: "status", status: "compacting" });
+    const summary = await ask(t);
+    put({ type: "system", subtype: "status", status: null, compact_result: summary ? "success" : "failed" });
+    if (summary) {
+      history.splice(0, history.length, { role: "user", content: summary });
+      put({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 15, post_tokens: 390 } });
+    } else put({ type: "assistant", message: { id: `${t.uuid}-1`, role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "Compaction canceled." }] } });
+    return ended(t, { subtype: "success", is_error: false, result: summary ? "" : "Compaction canceled." });
+  }
   history.push({ role: "user", content: [{ type: "text", text: first.message.content }] });
   const joined: string[] = [];
   let answer = "";
@@ -88,7 +99,11 @@ async function run(first: Wire): Promise<void> {
     }
   }
   for (const uuid of joined) life(uuid, "completed");
-  put({ type: "result", subtype: t.cut === "stop" ? "error_during_execution" : "success", is_error: t.cut === "stop", result: answer, terminal_reason: t.cut ? "aborted_tools" : "completed", user_message_uuid: t.uuid });
+  ended(t, { subtype: t.cut === "stop" ? "error_during_execution" : "success", is_error: t.cut === "stop", result: answer, terminal_reason: t.cut ? "aborted_tools" : "completed" });
+}
+
+function ended(t: NonNullable<typeof turn>, result: Wire): void {
+  put({ type: "result", ...result, user_message_uuid: t.uuid });
   life(t.uuid, t.cut ? "cancelled" : "completed");
   turn = undefined;
   const next = queue.shift();

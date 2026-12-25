@@ -357,10 +357,10 @@ export class Views {
   }
 
   /** Newest first. */
-  async actions(r: ThreadRef, limit: number, failedOnly: boolean): Promise<Action[]> {
+  async actions(r: ThreadRef, limit: number, failedOnly: boolean, stepsOnly = false): Promise<Action[]> {
     this.summaryOf(r);
     const w = await this.view(r);
-    const picked = actionsOf(w.view, limit, failedOnly);
+    const picked = actionsOf(w.view, limit, failedOnly, stepsOnly);
     await this.fillOutputs(
       r,
       w,

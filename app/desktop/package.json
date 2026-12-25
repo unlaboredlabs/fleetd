@@ -33,7 +33,7 @@
     "debug-guard-check": "node scripts/debug-guard-check.ts",
     "build:test": "MAIN_VITE_FLEETD_TEST_BUILD=1 electron-vite build",
     "build:hot-lab": "MAIN_VITE_FLEETD_TEST_BUILD=1 MAIN_VITE_FLEETD_HOT_LAB=1 electron-vite build",
-    "build:web": "vite build -c vite.web.config.ts --logLevel warn && node scripts/web-check.ts"
+    "build:web": "vite build -c vite.web.config.ts --logLevel warn && node scripts/web-check.ts && FLEETD_CHECK_WEB_ASSETS=1 vitest run src/shared/analytics.test.ts -t 'web bundle positions'"
   },
   "dependencies": {
     "@napi-rs/keyring": "2.1.1",
@@ -65,6 +65,7 @@
     "happy-dom": "21.0.3",
     "lucide-react": "1.59.0",
     "pdfjs-dist": "6.5.438",
+    "posthog-js": "1.467.7",
     "radix-ui": "1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",

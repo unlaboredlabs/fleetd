@@ -46,12 +46,15 @@ export function pendingRecoveries(hub: Hub, lead: StoredLead): Trigger[] {
   });
 }
 
+/** Keeps that the lead is to carry on after the run, so a hub that restarts first still sees to it; false when known. */
+export const saveRecovery = (hub: Hub, project: ProjectRef, run: InterruptedRun, text: string): boolean =>
+  hub.db.conn.query(`INSERT INTO lead_run_inputs (machine_id, project_id, thread_machine, thread_id, run_id, input, recovery)
+    VALUES (?, ?, ?, ?, ?, '{"kind":"unknown"}', ?) ON CONFLICT DO UPDATE SET recovery = excluded.recovery WHERE recovery IS NULL`)
+    .run(...key(project, run), JSON.stringify({ text, carries: run.carries })).changes > 0;
+
 export async function beginRecovery(hub: Hub, project: ProjectRef, run: InterruptedRun, text: string): Promise<Trigger | undefined> {
   const params = key(project, run);
-  const saved = hub.db.conn.query(`INSERT INTO lead_run_inputs (machine_id, project_id, thread_machine, thread_id, run_id, input, recovery)
-    VALUES (?, ?, ?, ?, ?, '{"kind":"unknown"}', ?) ON CONFLICT DO UPDATE SET recovery = excluded.recovery WHERE recovery IS NULL`)
-    .run(...params, JSON.stringify({ text, carries: run.carries }));
-  if (!saved.changes) return;
+  if (!saveRecovery(hub, project, run, text)) return;
   const cutOff = await resolveRecovery(hub, project, run);
   if (!cutOff || hub.shutdown.signal.aborted) return;
   if (cutOff.messageIds) {
@@ -72,9 +75,7 @@ export async function resolveRecovery(hub: Hub, project: ProjectRef, run: Interr
       return;
     }
     const inputs = [...turn].map((id) => runInput(hub, project, thread, id));
-    if (inputs.some((input) => input?.kind === "unknown" && input.cutOff !== undefined)) {
-      endWait(hub, project, runId, held, "The model request failed again. Check what ran before asking the lead to continue.");
-    } else if (inputs.some((input) => input?.kind === "chat") ? held.length > 0 : run.carries) {
+    if (inputs.some((input) => input?.kind === "chat") ? held.length > 0 : run.carries) {
       result = { ...run, messageIds: held.map((message) => message.messageId) };
     }
   });

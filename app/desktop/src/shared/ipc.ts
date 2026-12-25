@@ -9,6 +9,7 @@ import { MENU_COMMANDS } from "./menu";
 import { MAC_PANES } from "./macSetup";
 import { IPC, type InvokeChannel } from "./channels";
 import type { HubError } from "./hub";
+import { REPLAY_EVENT_MAX } from "./metricsGrant";
 
 // A call's input as JSON, at most: in hub.ts, which has no zod, so the hub client reads it without these schemas
 // (the web's first load would otherwise carry zod for one number).
@@ -348,7 +349,7 @@ export type OnePasswordRequest = z.infer<typeof OnePasswordRequest>;
 const VaultId = z.string().regex(/^V[0-9a-f]{32}$/u);
 /** A field's name as a kind has it: `password`, `number`, `postalCode`. */
 const VaultField = z.string().regex(/^[a-zA-Z0-9]{1,32}$/u);
-/** What an item is called in Touch ID's prompt and the confirm: "Amazon's password", its label and a field's name. */
+/** What an item is called in the computer's own check (main/vault.ts proveHere): "Amazon's password", its label and a field's name. */
 const VaultLabel = z.string().min(1).max(200);
 /** The hub's longest item label (vault fields.ts LABEL_MAX). */
 const VAULT_LABEL_MAX = 120;
@@ -369,13 +370,14 @@ export const VaultSaveRequest = z.strictObject({
   sites: z.array(z.string().min(1).max(253)).max(20).optional(),
   envName: EnvName.optional(),
   secret: z.boolean().optional(),
+  reach: z.enum(["all", "orders"]).optional(),
   billingAddress: VaultId.optional(),
   // ENV_VALUE_MAX_BYTES UTF-8 bytes at most for a variable's value; the hub checks each kind's bytes.
   fields: z.record(VaultField, z.string().max(ENV_VALUE_MAX_BYTES)).optional(),
 });
 export type VaultSaveRequest = z.infer<typeof VaultSaveRequest>;
 
-/** Some of an item's fields to show, after Touch ID or a confirm naming `label`. */
+/** Some of an item's fields to show, after the computer's own check, which names `label`. */
 export const VaultRevealRequest = z.strictObject({ itemId: VaultId, label: VaultLabel, fields: z.array(VaultField).min(1).max(12) });
 export type VaultRevealRequest = z.infer<typeof VaultRevealRequest>;
 export type VaultRevealOutcome = { readonly ok: true; readonly fields: Record<string, string> } | { readonly ok: false; readonly error: HubError };
@@ -576,10 +578,18 @@ export const REQUESTS = {
   [IPC.macSetupUpdateHub]: z.tuple([z.string().max(2048)]),
   [IPC.macSetupLeave]: none,
   [IPC.macSetupExit]: none,
+  [IPC.macPersonalPermissions]: none,
+  [IPC.macPersonalRequest]: z.tuple([z.enum(["accessibility", "screen_recording"])]),
+  [IPC.macPersonalOpenPane]: z.tuple([z.enum(["accessibility", "screen_recording"])]),
   [IPC.menuBarRead]: none,
   [IPC.menuBarFit]: z.tuple([z.number().int().min(80).max(4000)]),
   [IPC.menuBarHide]: none,
   [IPC.menuBarMenu]: none,
+  [IPC.personalComputerState]: z.tuple([HubId]),
+  [IPC.personalComputerEnable]: z.tuple([HubId]),
+  [IPC.personalComputerDisable]: z.tuple([HubId]),
+  [IPC.personalComputerStop]: z.tuple([HubId, z.string().min(1).max(1024)]),
+  [IPC.personalComputerActive]: none,
   [IPC.projectsPickFolder]: none,
   [IPC.projectsReadDrop]: z.tuple([DropPath]),
   [IPC.softwareCompositing]: none,
@@ -592,6 +602,13 @@ export const REQUESTS = {
   [IPC.appTheme]: z.tuple([z.enum(["system", "light", "dark"])]),
   [IPC.appMenuState]: z.tuple([MenuState]),
   [IPC.appLinkHandler]: z.tuple([LinkHandlerClaim.nullable()]),
+  [IPC.appMetrics]: z.tuple([HubId, z.union([
+    z.null(), z.enum(["account_connected", "approval_answered"]),
+    z.strictObject({ key: z.string().max(128), screen: z.string().max(32) }),
+  ])]),
+  [IPC.appReplay]: z.tuple([HubId, z.strictObject({
+    key: z.string().max(128), session: z.uuid(), window: z.uuid(), events: z.array(z.string().max(REPLAY_EVENT_MAX)).max(5000),
+  }).nullable()]),
   [IPC.appPresence]: z.tuple([z.boolean().nullable()]),
   [IPC.appLog]: z.tuple([ErrorReport]),
   [IPC.appReportProblem]: z.tuple([z.string().max(20_000).nullable()]),

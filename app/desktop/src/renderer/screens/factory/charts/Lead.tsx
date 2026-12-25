@@ -5,7 +5,7 @@ import { Dialog, Text } from "../../../ui";
 import { stampMs } from "../../time/format";
 import { dayLabel, fmtMs, routeTotal, type Column } from "../model";
 import { bounds, direction, linePath, timeAxis, trendOf, type Bucket, type Timing } from "../trend";
-import { useWidth, type Hover } from "./parts";
+import { LEFT, useWidth, type Hover } from "./parts";
 import s from "../Factory.module.css";
 
 interface LeadChartProps {
@@ -88,7 +88,6 @@ function Summary({ data, weekly }: Pick<LeadChartProps, "data" | "weekly">) {
   );
 }
 
-const LEFT = 58;
 const TOP = 12;
 const HEIGHT = 156;
 const BARS = 44;
@@ -127,6 +126,7 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
   const selected = picked && trend?.[columns.indexOf(picked)];
   const note = picked ? `${picked.label}${cuts.includes(picked) ? " (partial)" : ""}${selected ? ` · ${times(selected)} · ${selected.n} timed` : ""}` :
     `Select a ${weekly ? "week" : "day"} to inspect merges${cuts.length ? ` · Partial: ${cuts.map((c) => c.label).join(", ")}` : ""}`;
+  const few = !picked && trend?.some((b) => b.n > 0 && b.n < 10) === true;
   return (
     <section className={s.lead} aria-labelledby="factory-lead">
       <Summary data={data} weekly={weekly} />
@@ -205,8 +205,7 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
         })}
       </div>
       <div className={s.sectionHead}>
-        <Text tone={picked ? "default" : "quiet"} size="xs">{note}{axis.root ? " · Square-root time scale" : ""}</Text>
-        {!picked && trend?.some((b) => b.n > 0 && b.n < 10) ? <Text size="xs" tone="quiet">· Under 10 changes, p90 marks the slowest.</Text> : null}
+        <Text tone={picked ? "default" : "quiet"} size="xs">{note}{axis.root ? " · Square-root time scale" : ""}{few ? " · Under 10 changes, p90 marks the slowest." : ""}</Text>
         {picked ? <button type="button" className={s.linkish} onClick={() => onPick(picked)}>Clear selection</button> : null}
       </div>
     </section>

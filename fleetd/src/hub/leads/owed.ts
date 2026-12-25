@@ -16,7 +16,11 @@ import { runWindow } from "./requested.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { leadSource } from "../chat/history.ts";
 
-type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null };
+type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null; settled: string | null };
+
+/** What `settled` holds of an order still owed (`settled_ms` null) when a reply may have given its answer already: one
+ * by a run that had the result among other things, or the one that settled an earlier result. */
+const TOLD = "told";
 
 /** How long after its last agent's end a result with no wake to its lead counts as still on its way at a start: one
  * debouncing when the hub stopped for an upgrade. Older ones are history, never replayed. */
@@ -57,7 +61,8 @@ export function noteResult(hub: Hub, r: ProjectRef, workstreamId: string): void 
     .query(
       `INSERT INTO research_owed (workstream_id, machine_id, project_id, through_ms, raised_ms) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT (workstream_id) DO UPDATE SET through_ms = excluded.through_ms, raised_ms = excluded.raised_ms,
-         asked_ms = NULL, ask_request = NULL, checked_seq = NULL, settled_ms = NULL, settled = NULL WHERE excluded.through_ms > research_owed.through_ms`,
+         asked_ms = NULL, ask_request = NULL, checked_seq = NULL, settled_ms = NULL,
+         settled = CASE WHEN settled IN ('closed', 'answered', '${TOLD}') THEN '${TOLD}' END WHERE excluded.through_ms > research_owed.through_ms`,
     )
     .run(workstreamId, r.machineId, r.projectId, agents.endedMs, nowMs(hub.clock));
 }
@@ -73,7 +78,7 @@ export function owedOpen(hub: Hub, r: ProjectRef): { workstreamId: string; throu
 
 const open = (hub: Hub, r: ProjectRef) =>
   hub.db.all<Row>(
-    "SELECT workstream_id, through_ms, raised_ms, asked_ms, ask_request, checked_seq FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms, workstream_id",
+    "SELECT workstream_id, through_ms, raised_ms, asked_ms, ask_request, checked_seq, settled FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms, workstream_id",
     [r.machineId, r.projectId],
   );
 
@@ -91,11 +96,11 @@ const closedAt = (hub: Hub, workstreamId: string) =>
   )[0]?.at ?? undefined;
 
 /** Asks the lead for the order's answer. It counts as asked once the wake reached the lead (`askTaken`). */
-function ask(hub: Hub, r: ProjectRef, workstreamId: string, title: string, state: string): void {
+function ask(hub: Hub, r: ProjectRef, workstreamId: string, title: string, state: string, told: boolean): void {
   leads(hub).wakes.trigger(r, {
     kind: "line",
     line: OWED_LINE,
-    text: owedLine(workstreamId, title, askAlone(state)),
+    text: owedLine(workstreamId, title, askAlone(state), told),
     fold: `owed:${workstreamId}`,
     workstreamId,
   });
@@ -132,7 +137,7 @@ export function asksToGo(hub: Hub, r: ProjectRef, triggers: Trigger[], working: 
     if (!isAsk(t)) return [t];
     if (lone.includes(t) && t !== goes) return [];
     const w = readWorkstream(hub.db.conn, t.workstreamId!);
-    return [{ ...t, text: owedLine(t.workstreamId!, w?.title ?? "", t === goes) } as Trigger];
+    return [{ ...t, text: owedLine(t.workstreamId!, w?.title ?? "", t === goes, owedRow(hub, t.workstreamId!)?.settled === TOLD) } as Trigger];
   });
 }
 
@@ -199,7 +204,7 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
     `SELECT input FROM lead_run_inputs WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4 AND run_id = ?5`,
     [r.machineId, r.projectId, thread.machineId, thread.threadId, end.run],
   )[0];
-  const took = input === undefined ? undefined : (JSON.parse(input.input) as { kind: string; workstreamId?: string });
+  const took = input === undefined ? undefined : (JSON.parse(input.input) as { kind: string; workstreamId?: string; continuations?: string[] });
   // Its own reply, by source, never by when it landed: `(quiet)` lands nothing, and another run's late reply isn't its.
   // A bubble its `reply` call posted mid-turn is its own too, by the run its source names (chat/calls.ts), as of when it
   // landed: one posted before a result came answers something else.
@@ -213,13 +218,14 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
       [r.machineId, r.projectId, prefix],
     )[0]?.at ?? undefined;
   return {
+    run: end.run,
     wakes,
     human,
     closed,
     replied: landed !== undefined && landed.author === "lead" && landed.state === "final",
     ...(calledMs === undefined ? {} : { calledMs }),
     ...(beganMs === undefined ? {} : { beganMs, joined: woken.filter((x) => x.at >= beganMs).map((x) => x.wake) }),
-    ...(took === undefined ? {} : { boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
+    ...(took === undefined ? {} : { took: took.continuations ?? (took.workstreamId === undefined ? [] : [took.workstreamId]), boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
   };
 }
 
@@ -312,10 +318,27 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
       continue;
     }
     const since = ends.filter((e) => e.ms >= row.raised_ms);
+    // A closed order's own ask is answered in its own run only; one taken while the order was open, by any reply since,
+    // up to the close.
+    const closedMs = askAlone(w.state) ? closedAt(hub, id) : undefined;
+    const run = row.ask_request === null ? {} : { run: sendRunId(thread, row.ask_request) };
+    const askedOpen = row.asked_ms !== null && !(askAlone(w.state) && askSpent(row.asked_ms, closedMs));
+    const asked = row.asked_ms === null ? undefined : { ...run, ...(askedOpen ? { fromMs: row.asked_ms } : {}) };
+    let told = row.settled === TOLD;
     let how: "closed" | "answered" | undefined;
     for (const end of since) {
       if (row.checked_seq !== null && end.seq <= row.checked_seq) continue;
-      if ((how = settledBy(turnAt(end), id, row.raised_ms)) !== undefined) break;
+      const turn = turnAt(end);
+      const before = closedMs === undefined || (turn.beganMs !== undefined && turn.beganMs <= closedMs);
+      const did = settledBy(turn, id, row.raised_ms, before || !askedOpen ? asked : undefined);
+      if (did === "told") told ||= before;
+      else if ((how = did) !== undefined) break;
+    }
+    // A reply may have given it: the close says it did, as does a turn that took the ask and had nothing to add.
+    if (how === undefined && told) {
+      if (askAlone(w.state)) how = "closed";
+      else if (row.asked_ms !== null && since.some((e) => e.ms > row.asked_ms!)) how = "answered";
+      else if (row.settled !== TOLD) hub.db.conn.query("UPDATE research_owed SET settled = ?2 WHERE workstream_id = ?1 AND settled_ms IS NULL").run(id, TOLD);
     }
     if (how !== undefined) {
       settle(hub, id, how);
@@ -346,17 +369,21 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
     // Asked once a turn that took the result ended (`checked_seq`): an ask whose send failed goes at the next check, a
     // reconnect's too, with no new end.
     if (later || (newest === undefined && row.checked_seq === null) || agentsOf(hub, r, id).live) continue;
-    ask(hub, r, id, w.title, w.state);
+    ask(hub, r, id, w.title, w.state, told);
   }
 }
 
+const owedRow = (hub: Hub, workstreamId: string) =>
+  hub.db.all<{ settled: string | null }>("SELECT settled FROM research_owed WHERE workstream_id = ?1 AND settled_ms IS NULL", [workstreamId])[0];
+
 /** Whether an ask for order `workstreamId`'s answer may still go to its lead: owed, the order not stopped, and none of
- * its agents at work again (a follow-up researcher, one waiting on a Monitor). */
+ * its agents at work again (a follow-up researcher, one waiting on a Monitor), nor closed after a reply that may have
+ * given it. */
 export function stillOwed(hub: Hub, r: ProjectRef, workstreamId: string): boolean {
   const w = readWorkstream(hub.db.conn, workstreamId);
   if (!w || !same(w.projectRef, r) || w.state === "stopped") return false;
-  const owed = hub.db.all<{ n: number }>("SELECT 1 AS n FROM research_owed WHERE workstream_id = ?1 AND settled_ms IS NULL", [workstreamId]).length > 0;
-  return owed && !agentsOf(hub, r, workstreamId).live;
+  const owed = owedRow(hub, workstreamId);
+  return owed !== undefined && !(askAlone(w.state) && owed.settled === TOLD) && !agentsOf(hub, r, workstreamId).live;
 }
 
 /**
@@ -399,7 +426,7 @@ export function resumeOwed(hub: Hub): void {
     )
     .run();
   const rows = hub.db.all<Row & { machine_id: string; project_id: string }>(
-    "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE settled_ms IS NULL",
+    "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms, checked_seq, settled FROM research_owed WHERE settled_ms IS NULL",
   );
   for (const row of rows) {
     const r = { machineId: row.machine_id, projectId: row.project_id };
@@ -420,6 +447,6 @@ export function resumeOwed(hub: Hub): void {
     // Marked as asked for at a check (0 when no end was looked at yet: none is skipped), so a send of this ask the node
     // refuses goes again at the next check, a reconnect's too.
     hub.db.conn.query("UPDATE research_owed SET checked_seq = coalesce(checked_seq, 0) WHERE workstream_id = ?1").run(row.workstream_id);
-    ask(hub, r, row.workstream_id, w.title, w.state);
+    ask(hub, r, row.workstream_id, w.title, w.state, row.settled === TOLD);
   }
 }

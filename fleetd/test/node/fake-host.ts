@@ -224,4 +224,4 @@ process.on("SIGTERM", () => {
 // What the session's claude would have been started with, for tests to read.
 writeFileSync(join(dir, "env.json"), JSON.stringify(process.env));
 writeFileSync(join(dir, "argv.json"), JSON.stringify(argv));
-writeFileSync(join(dir, "host.json"), JSON.stringify({ protocol: 1, leadGroup: !session.startsWith("devbox-legacy") || undefined, liveOrderMask: true, boundaryJoins: true, hostPid: process.pid, hostStart: null, pid: process.pid, start: null, marker: process.env.FLEETD_RUNNER_SESSION ?? "" }));
+writeFileSync(join(dir, "host.json"), JSON.stringify({ protocol: 1, leadGroup: !session.startsWith("devbox-legacy") || undefined, liveOrderMask: true, boundaryJoins: true, routineJoins: true, hostPid: process.pid, hostStart: null, pid: process.pid, start: null, marker: process.env.FLEETD_RUNNER_SESSION ?? "" }));

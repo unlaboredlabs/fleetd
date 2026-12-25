@@ -78,11 +78,25 @@
       ],
       "type": "object"
     },
+    "AppAnalytics": {
+      "properties": {
+        "host": { "type": "string", "const": "https://eu.i.posthog.com" },
+        "token": { "type": "string" },
+        "distinctId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "internal": { "type": "boolean" },
+        "test": { "type": "boolean" }
+      },
+      "required": ["host", "token", "distinctId", "workspaceId"],
+      "additionalProperties": false,
+      "type": "object"
+    },
     "AppServerMessage": {
       "oneOf": [
         {
           "description": "Sent once the key is accepted.",
           "properties": {
+            "analytics": { "$ref": "#/$defs/AppAnalytics" },
             "features": {
               "description": "The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none.",
               "items": {

@@ -7,10 +7,16 @@
 // security S4). A file from before keeps its plain secrets until it is next read, when they are sealed in place. An
 // order's `.sh` stays plain, as a session's shell sources it at each command: its folder, as the project's, carries an
 // `.ignore` that ripgrep and the tools built on it (Claude Code's Grep) skip it by.
+//
+// An order has two scripts (shared/repo_access.ts). `<order>.sh` is a writer's, as before. `<order>.read.sh` is what a
+// session that only reads or reviews sources: the same variables, but its `GH_TOKEN` and `FLEETD_GIT_TOKEN` are the
+// order's read tokens, kept under names of fleetd's own, and never the writer's. While the order holds no read token
+// that script sets none.
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GIT_TOKEN_ENV, hostOfToken } from "../../shared/git_login.ts";
+import { readAs, seenBy } from "../../shared/repo_access.ts";
 import { NO_XDG } from "../agent_home.ts";
 import { mkdirPrivate } from "../config.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
@@ -217,10 +223,14 @@ const plain = (id: string) => /^[A-Za-z0-9_-]+$/.test(id);
 const orderFile = (home: string, projectId: string, orderId: string) =>
   plain(projectId) && plain(orderId) ? join(home, ORDER_DIR, projectId, `${orderId}.json`) : undefined;
 export const exportable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !envNameReserved(name) && name !== "OP_SERVICE_ACCOUNT_TOKEN";
-/** A name an order's variable may have: any a bot's may, and fleetd's own `FLEETD_GIT_TOKEN`, the order's token for
- * its repo's host (shared/git_login.ts), which only the workspace hands over and only as a token of such a host. */
-const orderNameReserved = (name: string) => envNameReserved(name) && name !== GIT_TOKEN_ENV;
+/** A name an order's variable may have: any a bot's may, fleetd's own `FLEETD_GIT_TOKEN`, the order's token for
+ * its repo's host (shared/git_login.ts), which only the workspace hands over and only as a token of such a host, and
+ * the names its read tokens are kept under (shared/repo_access.ts), which no session is given as they are. */
+const orderNameReserved = (name: string) => envNameReserved(name) && name !== GIT_TOKEN_ENV && readAs(name) === undefined;
 const orderExportable = (name: string) => exportable(name) || name === GIT_TOKEN_ENV;
+
+const READ_SCRIPT = ".read.sh";
+const scriptOf = (path: string, read: boolean) => path.replace(/\.json$/, read ? READ_SCRIPT : ".sh");
 
 /** Harness auth and gateway variables cleared before a session's shell exports the bot's own variables, so shell
  * commands never inherit the workspace's model login or proxy while still letting a bot set any of them itself. */
@@ -293,15 +303,18 @@ function writeOrder(path: string, order: OrderFile, shown: string): void {
   } catch (error) {
     throw new Error(`cannot write ${shown}: ${why(error)}`);
   }
-  const script = Object.keys(order.vars)
-    .sort()
-    .filter(orderExportable)
-    .map((n) => `export ${n}=${shellQuote(order.vars[n]!)}\n`)
-    .join("");
-  try {
-    writeAtomic(path.replace(/\.json$/, ".sh"), script);
-  } catch (error) {
-    throw new Error(`cannot write ${shown.replace(".json", ".sh")}: ${why(error)}`);
+  for (const read of [false, true]) {
+    const vars = seenBy(order.vars, read);
+    const script = Object.keys(vars)
+      .sort()
+      .filter(orderExportable)
+      .map((n) => `export ${n}=${shellQuote(vars[n]!)}\n`)
+      .join("");
+    try {
+      writeAtomic(scriptOf(path, read), script);
+    } catch (error) {
+      throw new Error(`cannot write ${shown.replace(".json", read ? READ_SCRIPT : ".sh")}: ${why(error)}`);
+    }
   }
 }
 
@@ -319,7 +332,7 @@ export function deliverOrderVar(home: string, projectId: string, orderId: string
   } catch {
     throw new Error(`${name}'s value is not UTF-8 text`);
   }
-  if (name === GIT_TOKEN_ENV && hostOfToken(text) === undefined) throw new Error(`${name} takes only a GitCafe or Origin installation token`);
+  if ((readAs(name) ?? name) === GIT_TOKEN_ENV && hostOfToken(text) === undefined) throw new Error(`${name} takes only a GitCafe or Origin installation token`);
   const shown = `${ORDER_DIR}/${projectId}/${orderId}.json`;
   let order: OrderFile;
   try {
@@ -348,17 +361,20 @@ export function deliverOrderVar(home: string, projectId: string, orderId: string
   writeOrder(path, order, shown);
 }
 
-/** The order's variables for a claude the node starts now, and a digest of them (a change restarts its sessions). */
-export function orderVarsForSpawn(home: string, projectId: string, orderId: string): { vars: Vars; digest?: string } {
+/**
+ * The order's variables for a claude the node starts now, and a digest of them (a change restarts its sessions).
+ * `read`: as a session that only reads or reviews gets them (`seenBy`).
+ */
+export function orderVarsForSpawn(home: string, projectId: string, orderId: string, read = false): { vars: Vars; digest?: string } {
   const path = orderFile(home, projectId, orderId);
   if (!path || !existsSync(path)) return { vars: [] };
   try {
     const bytes = readFileSync(path);
-    const order = JSON.parse(bytes.toString("utf8")) as OrderFile;
-    const vars: Vars = Object.keys(order.vars)
+    const seen = seenBy((JSON.parse(bytes.toString("utf8")) as OrderFile).vars, read);
+    const vars: Vars = Object.keys(seen)
       .sort()
       .filter((n) => !orderNameReserved(n))
-      .map((n) => [n, order.vars[n]!]);
+      .map((n) => [n, seen[n]!]);
     if (vars.length === 0) return { vars: [] };
     return { vars, digest: createHash("sha256").update(bytes).digest("hex").slice(0, 16) };
   } catch {
@@ -366,7 +382,18 @@ export function orderVarsForSpawn(home: string, projectId: string, orderId: stri
   }
 }
 
-/** The order's variable `name`, for one of that order's approved commands; undefined when it holds none. */
+/** Every value the order holds on this machine, its tokens of both kinds: what its sessions' output is masked of. */
+export function orderValues(home: string, projectId: string, orderId: string): Vars {
+  const path = orderFile(home, projectId, orderId);
+  if (!path) return [];
+  try {
+    return Object.entries(readJson<OrderFile>(path, { vars: {} }).vars).sort(([a], [b]) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+/** The order's variable `name`, as kept; undefined when it holds none. */
 export function orderVar(home: string, projectId: string, orderId: string, name: string): string | undefined {
   const path = orderFile(home, projectId, orderId);
   if (!path) return undefined;
@@ -400,14 +427,26 @@ export function ordersHolding(home: string, projectId: string, name: string): st
     .sort();
 }
 
-/** The order's script (`<order>.sh`): its variables as `export` lines, rewritten whenever one changes. */
-export function orderScriptPath(home: string, projectId: string, orderId: string): string | undefined {
-  return orderFile(home, projectId, orderId)?.replace(/\.json$/, ".sh");
+/**
+ * The order's script: its variables as `export` lines, rewritten whenever one changes. `<order>.sh`, or, for a session
+ * that only reads or reviews (`read`), `<order>.read.sh`.
+ */
+export function orderScriptPath(home: string, projectId: string, orderId: string, read = false): string | undefined {
+  const path = orderFile(home, projectId, orderId);
+  if (!path) return undefined;
+  const script = scriptOf(path, read);
+  // An order's file from before it had a read script gets one at its first use.
+  if (read && existsSync(path) && !existsSync(script)) {
+    try {
+      writeOrder(path, readJson<OrderFile>(path, { vars: {} }), `${ORDER_DIR}/${projectId}/${orderId}.json`);
+    } catch {}
+  }
+  return script;
 }
 
 /** A session of the order's `CLAUDE_ENV_FILE`: one line that sources the order's script as it is at each command. */
-export function orderEnvFile(home: string, projectId: string, orderId: string): string | undefined {
-  const path = orderScriptPath(home, projectId, orderId);
+export function orderEnvFile(home: string, projectId: string, orderId: string, read = false): string | undefined {
+  const path = orderScriptPath(home, projectId, orderId, read);
   if (!path) return undefined;
   const at = shellQuote(path);
   return `if [ -r ${at} ]; then . ${at}; fi\n`;
@@ -419,7 +458,7 @@ export function forgetOrderVars(home: string, projectId: string, orderId: string
   if (!path) return;
   const shown = `${ORDER_DIR}/${projectId}/${orderId}.json`;
   const removeAll = () => {
-    for (const f of [path.replace(/\.json$/, ".sh"), path]) rmSync(f, { force: true });
+    for (const f of [scriptOf(path, false), scriptOf(path, true), path]) rmSync(f, { force: true });
   };
   if (name === undefined) return removeAll();
   let order: OrderFile;

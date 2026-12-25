@@ -5,16 +5,16 @@
 // out as it closes it (AppFrame), only by transform, so the chat beside it never lays out again mid-way; leaving the
 // project's chat takes it away at once. Its contents load with its first opening, and once it has gone nothing in it
 // reads from the hub. Its way in is the chat's pill at the top row's start (no panel icon), ⌥⌘B and the View menu.
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Boundary } from "../../src/Boundary";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { onWeb } from "../../src/web";
-import { Arriving, preloadable, useShownYet } from "../../ui";
-import { navigate } from "./navigation";
+import { Arriving, preloadable, usePhone, useShownYet } from "../../ui";
+import { goBack, navigate } from "./navigation";
 import { ResizeEdge } from "./ResizeEdge";
 import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode } from "./panelWidth";
-import { backView, listView, panelRoute, type PanelView, type ProjectKey, type Screen } from "./routes";
+import { backView, listView, panelPresentation, panelRoute, projectSkills, type PanelView, type ProjectKey, type Screen } from "./routes";
 import { usePanel } from "./sidebarState";
 import s from "./shell.module.css";
 
@@ -48,11 +48,23 @@ const PanelHandle = createContext<{ readonly shown: boolean; readonly toggle: ()
 export const PanelHandleProvider = PanelHandle.Provider;
 export const usePanelHandle = () => useContext(PanelHandle);
 
-export function useProjectPanel(screen: Screen): ProjectPanelState {
+/** One step up from the panel's view, for a phone's Back: from an item its list, from a list the chat. */
+export const panelUp = (project: ProjectKey, view: PanelView, simple?: boolean): Screen => {
+  // Skills' list is the project's settings.
+  if (view.tab === "skills") return projectSkills(project);
+  const back = backView(view) ?? (panelPresentation(view, simple) === "saved" ? listView("agents") : null);
+  return back === null ? { id: "project", project, message: null } : panelRoute(project, back);
+};
+
+/**
+ * The panel's state for the screen on show. On a phone it is a place of its own, open while the route names it, so the
+ * browser's Back closes it; elsewhere it is a side of the window, open as you left it.
+ */
+export function useProjectPanel(screen: Screen, phone = false): ProjectPanelState {
   const panel = usePanel();
   const project = screen.id === "project" ? screen.project : null;
   const routed = screen.id === "project" ? screen.panel : undefined;
-  const shown = project !== null && !panel.hidden;
+  const shown = project !== null && (phone ? routed !== undefined : !panel.hidden);
 
   // A route that names a view opens the panel on it before paint, so a link never shows it closed first.
   const routedKey = routed === undefined ? null : JSON.stringify(routed);
@@ -75,7 +87,11 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
   const simple = useData((store) => project !== null && store.projects[projectKey(project)]?.simpleMode);
   const view = useMemo(() => routed ?? listView(simple ? "agents" : panel.tab), [routed, simple, panel.tab]);
   const open = !panel.hidden;
-  const { toggle } = panel;
+  const toggle = useCallback(() => {
+    if (!phone || project === null) panel.toggle();
+    else if (shown) goBack({ id: "project", project, message: null });
+    else navigate(panelRoute(project, view));
+  }, [phone, project, shown, view, panel.toggle]); // eslint-disable-line react-hooks/exhaustive-deps
   return useMemo(() => ({ project, shown, open, view, toggle }), [project, shown, open, view, toggle]);
 }
 
@@ -86,13 +102,12 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
  */
 export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; sidebarPx: number }) {
   const { project, view, shown } = panel;
-  const simple = useData((store) => project !== null && store.projects[projectKey(project)]?.simpleMode);
   const aside = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(false);
   const mode: PanelMode = wide ? "wide" : "normal";
   const [widths, setWidth] = usePanelWidths();
   const windowWidth = useWindowWidth();
-  const overlay = simple && windowWidth <= 700;
+  const overlay = usePhone();
   useLayoutEffect(() => {
     if (overlay) aside.current?.focus();
   }, [overlay]);
@@ -121,7 +136,6 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
     <aside
       ref={aside}
       id="project-panel"
-      data-simple-panel={simple || undefined}
       className={s.panel}
       aria-label={PANEL_LABEL}
       tabIndex={-1}

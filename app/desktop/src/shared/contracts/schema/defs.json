@@ -6806,6 +6806,9 @@
             "restore",
             "share",
             "unshare",
+            "kept_for_orders",
+            "for_every_agent",
+            "named_for_order",
             "import",
             "rotate",
             "unlock"
@@ -7210,6 +7213,14 @@
         "count": {
           "minimum": 1,
           "type": "integer"
+        },
+        "inputMode": {
+          "enum": [
+            "command",
+            "screen",
+            "pointer_keys"
+          ],
+          "type": "string"
         },
         "runId": {
           "type": "string"

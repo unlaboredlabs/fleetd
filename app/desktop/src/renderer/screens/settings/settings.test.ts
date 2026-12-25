@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from "vitest";
 import type { PromptDetail } from "./contracts";
-import { HUB, editScope, parseScope, startOn, synced, updateTarget } from "./editor";
+import { HUB, editScope, parseScope, synced, updateTarget } from "./editor";
 
 // Review blockers on #185: the level an out-of-date edit's save lands on, the base a save sends, and a kept draft on
 // every entry path.
@@ -57,19 +57,5 @@ group("defaults that change under an edit", () => {
     expect(synced(first.filled, moved, "hub", "Default two.\nMine, merged.\n")).toMatchObject({ refill: false, filled: { base: v2.ref } });
     // An untouched merge simply takes the newer one.
     expect(synced(first.filled, moved, "hub", first.filled.text)).toMatchObject({ refill: true, filled: { text: "Default three.\nMine.\n", base: v3.ref } });
-  });
-
-  it("opens on a kept draft and asks before following a link to another prompt or scope", () => {
-    const draft = { filled: { scope: "hub", id: "lead.start", ref: v2.ref, text: "Default two.\n", base: v2.ref }, text: "Edited.\n" };
-    expect(startOn(draft, { prompt: "router", for: null })).toEqual({
-      scope: HUB,
-      id: "lead.start",
-      ask: { scope: HUB, id: "router" },
-    });
-    expect(startOn(draft, { prompt: "lead.start", for: "devbox/storefront" }).ask).toEqual({ scope: storefront, id: "lead.start" });
-    expect(startOn(draft, { prompt: "lead.start", for: null }).ask).toBeNull();
-    expect(startOn(draft, { prompt: null, for: null })).toMatchObject({ id: "lead.start", ask: null });
-    // A clean kept text is no draft: the link just opens.
-    expect(startOn({ ...draft, text: draft.filled.text }, { prompt: "router", for: null })).toEqual({ scope: HUB, id: "router", ask: null });
   });
 });

@@ -27,7 +27,8 @@ import { pairAgainTitle } from "../hub/pairLink";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams, type SettingsParams } from "../hubContext";
 import { atRest, MY_NAME_MAX, NameField, shownName, type NameEdit } from "../myName";
 import { askNotifications, sendTest } from "../notifications";
-import { keptByWorkspace, SWITCHES } from "../notifySwitches";
+import { oursOnly } from "../machines";
+import { keptByWorkspace, switchesFor, type SwitchKey } from "../notifySwitches";
 import { setSwitch, useSwitches } from "../notifySwitchesStore";
 import { disconnectShown } from "../team";
 import { space, type, useTheme } from "../theme";
@@ -125,8 +126,9 @@ export function Settings() {
       .then(read);
   };
   const switches = useSwitches();
+  const ours = useHubSelect((s) => oursOnly(s.machines)) === true;
   // Kept on the phone at once, then sent with its registration: the workspace holds back what's off from then on.
-  const onSwitch = (key: (typeof SWITCHES)[number]["key"], on: boolean) => {
+  const onSwitch = (key: SwitchKey, on: boolean) => {
     haptics.select();
     setSwitch(key, on);
     session.registerPush();
@@ -214,7 +216,7 @@ export function Settings() {
         {allowed === undefined ? null : allowed !== "on" ? (
           <ListRow title={allowed === "ask" ? "Turn On Notifications" : "Notifications"} {...(allowed === "off" ? { value: "Off" } : {})} onPress={onAllow} />
         ) : kept ? (
-          SWITCHES.map((s) => <ListRow key={s.key} title={s.title} accessory={<Switch value={switches[s.key]} onValueChange={(on) => onSwitch(s.key, on)} trackColor={{ true: t.accentFill }} thumbColor={switches[s.key] ? t.onAccent : undefined} ios_backgroundColor={t.fill} accessibilityLabel={s.title} />} />)
+          switchesFor(ours).map((s) => <ListRow key={s.key} title={s.title} accessory={<Switch value={switches[s.key]} onValueChange={(on) => onSwitch(s.key, on)} trackColor={{ true: t.accentFill }} thumbColor={switches[s.key] ? t.onAccent : undefined} ios_backgroundColor={t.fill} accessibilityLabel={s.title} />} />)
         ) : (
           <ListRow title="Notifications" value="On" onPress={onAllow} />
         )}

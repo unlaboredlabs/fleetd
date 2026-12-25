@@ -37,7 +37,7 @@ export function useSkillPicker(project: ProjectRef, text: string, setText: (text
     if (!open) return;
     const measure = () => {
       const r = anchor.current?.getBoundingClientRect();
-      if (r) setPlace({ left: r.left + 8, width: Math.max(r.width - 16, 0), bottom: window.innerHeight - r.top + 4 });
+      if (r) setPlace({ left: r.left + 8, width: Math.max(r.width - 16, 0), bottom: document.body.clientHeight - r.top + 4 });
     };
     measure();
     window.addEventListener("resize", measure);

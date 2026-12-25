@@ -19,7 +19,8 @@ import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../../shared/
 import type { Hub } from "../api/hub.ts";
 import { isoMs, parseMs } from "../train/seams.ts";
 import { Mutex } from "../train/mutex.ts";
-import { DEFAULT_ENDPOINTS, type Endpoints, jwt, nameTries, readTest, signer, slugOf, testSaid } from "./app_rules.ts";
+import { githubPermissions, permissionsKey, type RepoAccess, widerThan } from "../../shared/repo_access.ts";
+import { DEFAULT_ENDPOINTS, type Endpoints, GITHUB_APP_PERMISSIONS, jwt, nameTries, readTest, signer, slugOf, testSaid } from "./app_rules.ts";
 import { step } from "../../shared/timing.ts";
 
 export { DEFAULT_ENDPOINTS, type Endpoints, GITHUB_APP_PERMISSIONS, GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, jwt, manifest, nameTries, newAppPage, slugOf, USER_CALLBACK } from "./app_rules.ts";
@@ -112,8 +113,10 @@ type Install = {
   all: boolean;
   /** `owner/name`, lowercase. */
   repos: Set<string>;
+  /** What the account gave the App there, as GitHub lists it: no token is asked for more. */
+  permissions?: Record<string, string>;
   token?: Token;
-  /** Tokens limited to some of its repositories (`scopeKey`), as handed to a bot's agents. */
+  /** Tokens limited to some of its repositories, and to what one kind of agent may do there, as handed to a bot's agents. */
   scoped?: Map<string, Token>;
 };
 
@@ -343,14 +346,19 @@ export class GithubApps {
   /**
    * Mints installation `id`'s token, kept for `remove` to revoke. `removals`: their count when the caller started; when
    * the App was removed since, the token is revoked at once and this fails. `names`: the repositories (names, within the
-   * installation's account) the token reaches; absent, every one the installation does.
+   * installation's account) the token reaches; absent, every one the installation does. `permissions`: all it may do
+   * there; absent, all the installation may. One GitHub made with more than asked is revoked, and this fails.
    */
-  private async mint(token: string, id: number, removals: number, names?: string[]): Promise<Token> {
-    const limit = names === undefined ? undefined : { repositories: names };
+  private async mint(token: string, id: number, removals: number, names?: string[], permissions?: Record<string, string>): Promise<Token> {
+    const limit = names === undefined ? undefined : { repositories: names, ...(permissions ? { permissions } : {}) };
     const body = ((await this.call("POST", `/app/installations/${id}/access_tokens`, token, limit)) ?? {}) as Record<string, unknown>;
     const expires = typeof body.expires_at === "string" ? parseMs(body.expires_at) : undefined;
     const value = body.token;
     if (typeof value !== "string" || value === "") return fail("GitHub sent no installation token");
+    if (permissions && widerThan((body.permissions ?? {}) as Record<string, unknown>, permissions)) {
+      await this.revoke([value]);
+      return fail("GitHub made a token with more access than asked: it was revoked");
+    }
     const minted = { value, expiresMs: expires ?? this.nowMs() + 60 * 60_000 };
     if (this.removals !== removals) {
       await this.revoke([value]);
@@ -426,7 +434,12 @@ export class GithubApps {
         repositoryCount: count,
         repositories: all ? [] : repos.slice(0, 100),
       });
-      installs.push({ id, account: account.toLowerCase(), all, repos: new Set(repos.map((r) => r.toLowerCase())), token: minted });
+      const given = i.permissions;
+      const permissions =
+        given !== null && typeof given === "object"
+          ? Object.fromEntries(Object.entries(given as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"))
+          : undefined;
+      installs.push({ id, account: account.toLowerCase(), all, repos: new Set(repos.map((r) => r.toLowerCase())), ...(permissions ? { permissions } : {}), token: minted });
     }
     return { installs, read: { ...app, installations: seen }, skipped };
   }
@@ -493,19 +506,32 @@ export class GithubApps {
 
   /**
    * An installation token for `repo` (`owner/name`) when the App is installed on it; undefined otherwise. `scope`: the
-   * repositories (`owner/name`) it may reach, `repo` among them (what a bot's agents or a clone get); absent, every one
-   * its installation reaches (the hub's own `gh`).
+   * repositories (`owner/name`) it may reach, `repo` among them, for a token that leaves the hub (a clone's): it can
+   * only read. Absent, every one its installation reaches with all it may do there (the hub's own `gh`, which the
+   * merge train posts its commit status with), never sent anywhere.
    */
   async tokenFor(repo: string, scope?: string[]): Promise<string | undefined> {
-    return (await this.installationToken(repo, TOKEN_MARGIN_MS, scope))?.token;
+    return (await this.installationToken(repo, TOKEN_MARGIN_MS, scope, scope === undefined ? undefined : "read"))?.token;
   }
 
-  /** `tokenFor` with at least `marginMs` left, and when it ends. */
-  async installationToken(rawRepo: string, marginMs: number, scope?: string[]): Promise<{ token: string; expiresMs: number } | undefined> {
-    const repo = rawRepo.toLowerCase();
-    if (!isGitHubRepo(repo)) return undefined;
+  /** The installation that reaches `repo` (lowercase), as last read. */
+  private installOf(repo: string): Install | undefined {
     const owner = ownerOf(repo);
-    const removals = this.removals;
+    return this.cache.installs.find((i) => i.account === owner && (i.all || i.repos.has(repo)));
+  }
+
+  /**
+   * The permissions a token of `access` for `repo` is asked with (shared/repo_access.ts), never more than its
+   * installation was given.
+   */
+  async permissionsFor(rawRepo: string, access: RepoAccess): Promise<Record<string, string>> {
+    const repo = rawRepo.toLowerCase();
+    await this.current(this.removals);
+    return githubPermissions(GITHUB_APP_PERMISSIONS, access, isGitHubRepo(repo) ? this.installOf(repo)?.permissions : undefined);
+  }
+
+  /** The App, opened, its installations read again first when that is due; undefined without one. */
+  private async current(removals: number): Promise<{ app: GithubApp; pem: string } | undefined> {
     let opened: { app: GithubApp; pem: string } | undefined;
     try {
       opened = this.opened();
@@ -537,8 +563,24 @@ export class GithubApps {
         one();
       }
     }
-    if (this.cache.appId !== app.appId) return undefined;
-    const install = this.cache.installs.find((i) => i.account === owner && (i.all || i.repos.has(repo)));
+    return this.cache.appId === app.appId ? opened : undefined;
+  }
+
+  /**
+   * `tokenFor` with at least `marginMs` left, and when it ends. `access`: all a token with a `scope` may do there
+   * (`permissionsFor`), by the kind of work of the agent it is for; such a token is never made with all the
+   * installation may.
+   */
+  async installationToken(rawRepo: string, marginMs: number, scope?: string[], access: RepoAccess = "read"): Promise<{ token: string; expiresMs: number } | undefined> {
+    const repo = rawRepo.toLowerCase();
+    if (!isGitHubRepo(repo)) return undefined;
+    const owner = ownerOf(repo);
+    const removals = this.removals;
+    const opened = await this.current(removals);
+    if (!opened) return undefined;
+    const { app, pem } = opened;
+    const now = this.nowMs();
+    const install = this.installOf(repo);
     if (!install) return undefined;
     // The names of the scope's repositories this installation reaches; never wider than the scope.
     const names =
@@ -548,14 +590,15 @@ export class GithubApps {
             .filter((s) => isGitHubRepo(s) && ownerOf(s) === owner && (install.all || install.repos.has(s)))
             .map(nameOf)
             .sort();
-    const key = names?.join(",");
+    const permissions = names === undefined ? undefined : githubPermissions(GITHUB_APP_PERMISSIONS, access, install.permissions);
+    const key = names === undefined ? undefined : permissions === undefined ? names.join(",") : `${names.join(",")} ${permissionsKey(permissions)}`;
     const had = key === undefined ? install.token : install.scoped?.get(key);
     if (had && had.expiresMs - now > marginMs) return { token: had.value, expiresMs: had.expiresMs };
     const id = install.id;
     let minted: Token | undefined;
     let why = "";
     try {
-      minted = await this.mint(this.jwtFor(app, pem), id, removals, names);
+      minted = await this.mint(this.jwtFor(app, pem), id, removals, names, permissions);
     } catch (error) {
       why = (error as Error).message;
     }

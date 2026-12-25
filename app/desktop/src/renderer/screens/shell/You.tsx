@@ -11,7 +11,7 @@ import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, Mes
 import { memo, useState, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
-import { Arriving, Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadOnReach, preloadWhenIdle, THEME_MODES, type ThemeMode, Tooltip, useShownYet, useTheme } from "../../ui";
+import { Arriving, Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadOnReach, preloadWhenIdle, THEME_MODES, type ThemeMode, Tooltip, usePhone, useShownYet, useTheme } from "../../ui";
 import { openShortcuts } from "../palette/state";
 import { ConnectionsSheet } from "../connections/sheet";
 import { openConnections, useConnectionsOpen } from "../connections/state";
@@ -106,6 +106,9 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
   const said = [name, app?.text, screens.needs].filter((x) => x != null).join(", ");
   const roleWord = me === undefined ? "" : me.role.charAt(0).toUpperCase() + me.role.slice(1);
   const [phone, setPhone] = useState(false);
+  // On a phone neither a key nor a way onto a phone says anything.
+  const onAPhone = usePhone();
+  const keys = (id: Parameters<typeof display>[0]) => (onAPhone ? undefined : display(id, platform));
 
   return (
     <div className={s.you}>
@@ -144,7 +147,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
           </MenuItem>
           <MenuItem
             icon={<Factory aria-hidden />}
-            hint={factory ? display("factory.open", platform) : undefined}
+            hint={factory ? keys("factory.open") : undefined}
             {...(screen.id === "factory" || screen.id === "time" ? { "aria-current": "page" as const } : {})}
             {...preloadOnReach(factory ? reachable.factory : reachable.time)}
             onSelect={() => go(factory ? { id: "factory", project: null } : { id: "time", orderId: null })}
@@ -152,17 +155,21 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
             Factory
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={() => setPhone(true)}>
-            Open on your phone
-          </MenuItem>
-          <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" {...preloadOnReach(reachable.settings)} onSelect={() => go({ id: "settings", tab: "general" })}>
+          {onAPhone ? null : (
+            <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={() => setPhone(true)}>
+              Open on your phone
+            </MenuItem>
+          )}
+          <MenuItem icon={<Settings aria-hidden />} hint={keys("settings.open")} data-opens="settings" {...preloadOnReach(reachable.settings)} onSelect={() => go({ id: "settings", tab: "general" })}>
             Settings
           </MenuItem>
           <AppearanceSub />
           <SidebarSub go={go} />
-          <MenuItem icon={<Keyboard aria-hidden />} hint={display("shortcuts.show", platform)} onSelect={openShortcuts}>
-            Keyboard shortcuts
-          </MenuItem>
+          {onAPhone ? null : (
+            <MenuItem icon={<Keyboard aria-hidden />} hint={keys("shortcuts.show")} onSelect={openShortcuts}>
+              Keyboard shortcuts
+            </MenuItem>
+          )}
           <MenuItem icon={<LifeBuoy aria-hidden />} hint={<ArrowUpRight className={s.youOut} aria-hidden />} onSelect={() => void window.fleetd.openExternal(DOCS)}>
             Help & docs
           </MenuItem>

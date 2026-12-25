@@ -67,6 +67,7 @@ export type Pull = {
   merged: boolean;
   merged_at?: string | null;
   created_at?: string | null;
+  closed_at?: string | null;
   merge_commit_sha?: string | null;
   body?: string | null;
   head: PullHead;
@@ -124,6 +125,7 @@ export type ShaRun = {
   workflow_url?: string;
   status?: string;
   conclusion?: string | null;
+  created_at?: string;
 };
 
 /** `unclear`: the host may still have taken the merge, or take it yet (`HostMerge.landed`). */
@@ -291,6 +293,8 @@ export type HostChecks = {
   rerunJob(repo: string, job: number): Promise<void | Unsupported>;
   rerunFailedJobs(repo: string, run: number): Promise<void | Unsupported>;
   rerunRun(repo: string, run: number): Promise<void | Unsupported>;
+  /** Stops the queued and running jobs of `run`; done when it has ended already. */
+  cancelRun(repo: string, run: number): Promise<void | Unsupported>;
   /** Puts fleetd's own `fleetd/train` check on `sha`, passed. */
   postTrainStatus(repo: string, sha: string, description: string): Promise<void>;
 };

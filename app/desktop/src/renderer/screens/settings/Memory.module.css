@@ -186,7 +186,7 @@
 /* Entries read as a group's rows, apart by their room alone; their actions and where they came from under the pointer. */
 .cardActions {
   align-items: center;
-  opacity: 0;
+  opacity: var(--at-rest);
   transition: opacity var(--dur-quick);
 }
 .card:hover .cardActions,
