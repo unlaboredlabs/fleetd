@@ -46,8 +46,12 @@ fn limit() {
     #[cfg(unix)]
     {
         use rustix::process::{Resource, Rlimit, setrlimit};
+        #[cfg(target_os = "macos")]
+        let memory = taken() + MEMORY;
+        #[cfg(not(target_os = "macos"))]
+        let memory = MEMORY;
         // Without them the window's own time limit stands.
-        for (what, most) in [(Resource::As, MEMORY), (Resource::Nofile, 3)] {
+        for (what, most) in [(Resource::As, memory), (Resource::Nofile, 3)] {
             let most = Rlimit {
                 current: Some(most),
                 maximum: Some(most),
@@ -55,6 +59,27 @@ fn limit() {
             let _ = setrlimit(what, most);
         }
     }
+}
+
+/// The address space this run has from its start: hundreds of GB on macOS, which refuses a limit below it. So it is
+/// the lowest limit it takes, to the MB.
+#[cfg(target_os = "macos")]
+fn taken() -> u64 {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let maximum = getrlimit(Resource::As).maximum;
+    let (mut refused, mut fits) = (0, 1 << 47);
+    while fits - refused > 1 << 20 {
+        let half = refused + (fits - refused) / 2;
+        let most = Rlimit {
+            current: Some(half),
+            maximum,
+        };
+        match setrlimit(Resource::As, most) {
+            Ok(()) => fits = half,
+            Err(_) => refused = half,
+        }
+    }
+    fits
 }
 
 /// Draws what `from` asks for until it closes; `gone` hears that at once, whatever is being drawn.
